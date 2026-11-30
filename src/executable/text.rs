@@ -91,6 +91,14 @@ impl TextNamespace {
         }
     }
 
+    /// Board banks use their own local row space. The board overlay projects
+    /// these rows into the main UI namespace; they are not partial UI banks.
+    pub(crate) fn board_local(off: &[u8], bin: &[u8]) -> Self {
+        let mut namespace = Self::identity(off.len() / 2);
+        namespace.bank = Some(bank_identity(off, bin));
+        namespace
+    }
+
     fn bind_offsets(&mut self, runs: &[super::text_banks::OffsetRun]) -> Result<(), String> {
         for run in runs {
             for i in 0..run.count {

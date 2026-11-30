@@ -74,7 +74,7 @@ impl Name {
         openmt2001::board_style::board_directory(installer, self.as_str())
     }
     pub fn language(&self, installer: &Path) -> Result<PackedLanguage, String> {
-        PackedLanguage::load(&self.directory(installer).join("tycoon"))
+        PackedLanguage::load_board(&self.directory(installer).join("tycoon"))
     }
     pub fn load(path: &Path) -> Result<Self, String> {
         match fs::read(path.with_extension("board")) {
