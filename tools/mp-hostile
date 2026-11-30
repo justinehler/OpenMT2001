@@ -1,0 +1,344 @@
+#!/usr/bin/env python3
+"""Test-only localhost adversarial driver for real headless game processes.
+
+The third engine joins normally through a bounded frame relay. Only its
+outbound TCP stream is changed; host and honest client execute normal code.
+No remote destination or fixture contents are accepted by this tool.
+"""
+import argparse
+import json
+import os
+from pathlib import Path
+import select
+import signal
+import socket
+import struct
+import subprocess
+import threading
+import time
+
+
+def frame(tag, payload=b"", session=bytes(16), sequence=0):
+    return struct.pack("<4sHHI16sQ", b"OMT1", 1, tag, len(payload), session, sequence) + payload
+
+
+def request(serial, owner, kind, payload):
+    return struct.pack("<QBIB", serial, owner, kind, len(payload)) + payload
+
+
+def inbox(sender, recipient, kind, argument=0, extra=0):
+    p = bytearray(48)
+    struct.pack_into("<I", p, 4, kind)
+    p[20:22] = bytes([sender, recipient])
+    struct.pack_into("<II", p, 24, argument, extra)
+    return bytes(p)
+
+
+def auction(kind, action=0, player=0, amount=0, delayed=0):
+    p = bytearray(56)
+    struct.pack_into("<I", p, 4, kind)
+    p[16] = delayed
+    struct.pack_into("<III", p, 20, action, player, amount)
+    return bytes(p)
+
+
+def probes(case, slot):
+    """(tag, payload) pairs; encode invalid nested fields without codec help."""
+    owner = slot + 1
+    if case == "indices":
+        pairs = [(0x10, struct.pack("<bBHf", 7, 0, 65535, 1)),
+                 (0x11, struct.pack("<IIIB3x", 0, 0xffffffff, owner, 0)),
+                 (0x12, struct.pack("<III", 0, 0xffffffff, owner)),
+                 (0x13, struct.pack("<IB3x", 0xffffffff, slot)),
+                 (0x15, struct.pack("<I", 0xffffffff)),
+                 (0x18, struct.pack("<I6h7f", 0xffffffff, *([0] * 6), *([0.] * 7))),
+                 (0x1a, struct.pack("<III", 0xffffffff, slot, 0xffffffff)),
+                 (0x16, struct.pack("<ihB", 1, 32767, owner))]
+        return [(13, request(100000 + i, owner, kind, payload))
+                for i, (kind, payload) in enumerate(pairs)]
+    if case in ("inbox", "flood"):
+        packets = [(20, inbox(slot, 0xff, kind, 0xffffffff, 0xffffffff))
+                   for kind in [0x22, 0x23, 0x24, 0x26, 0x27, 0x29, 0x2a,
+                                0x2e, 0x2f, 0x30, 0x32, 0x33, 0x34]]
+        return packets * (1000 if case == "flood" else 1)
+    if case in ("construction-floats", "terms-floats"):
+        result = []
+        for i, bits in enumerate([0x7fc00000, 0x7f800000, 0xff800000,
+                                  0x7f7fffff, 0xff7fffff]):
+            if case == "construction-floats":
+                p = bytearray(40)
+                p[:6] = bytes([7, 0, 1, 0, 1, 1])
+                p[21] = owner
+                for at in (24, 28, 32, 36):
+                    struct.pack_into("<I", p, at, bits)
+                kind = 0x0f
+            else:
+                p = bytearray(44)
+                for at in range(16, 44, 4):
+                    struct.pack_into("<I", p, at, bits)
+                kind = 0x18
+            result.append((13, request(100000 + i, owner, kind, p)))
+        return result
+    if case == "offers":
+        return [(20, inbox(slot, 0xff, 0x23, 7, bits)) for bits in
+                [0x7fc00000, 0x7f800000, 0xff800000, 0x7f7fffff, 0xff7fffff]]
+    if case == "wrong-owner":
+        return [(13, request(100000, 1, 0x16, struct.pack("<ihB", 1, 7, 1))),
+                (20, inbox(0, 0xff, 0x34, 0))]
+    if case == "auction":
+        return [(13, request(100000 + i, owner, 0x1f,
+                             auction(0x1f, action, player, amount)))
+                for i, (action, player, amount) in enumerate([
+                    (4, 5, 0), (3, 0, 0), (0, slot, 0x7fffffff),
+                    (0, slot, 0x80000000), (0, 5, 1), (1, slot, 0)])]
+    if case == "authority":
+        return [(15, struct.pack("<QI", 0, 0xffffffff))]
+    if case == "authority-result":
+        return [(13, request(100000, 1, 9, struct.pack("<II", 0, 2)))]
+    if case == "generation":
+        return [(26, struct.pack("<BI", slot, 0xffffffff))]
+    return []
+
+
+class Relay:
+    """Frame-aware relay, limited to one MiB queued per direction."""
+    def __init__(self, port, case):
+        self.target = port
+        self.case = case
+        self.listener = socket.socket()
+        self.listener.bind(("127.0.0.1", 0))
+        self.listener.listen()
+        self.listener.settimeout(.1)
+        self.port = self.listener.getsockname()[1]
+        self.stop = threading.Event()
+        self.fire = threading.Event()
+        self.injected = threading.Event()
+        self.errors = []
+        self.sent = 0
+        self.rejected = 0
+        self.threads = []
+        self.thread = threading.Thread(target=self.accept)
+        self.thread.start()
+
+    def accept(self):
+        while not self.stop.is_set():
+            try:
+                client, _ = self.listener.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                return
+            t = threading.Thread(target=self.connection, args=(client,))
+            self.threads.append(t)
+            t.start()
+
+    def connection(self, client):
+        server = None
+        try:
+            server = socket.create_connection(("127.0.0.1", self.target), timeout=10)
+            sockets = [client, server]
+            for s in sockets:
+                s.setblocking(False)
+                s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            buffers = {s: bytearray() for s in sockets}
+            queues = {s: bytearray() for s in sockets}
+            session, next_sequence, delta, slot = None, 0, 0, None
+            while not self.stop.is_set():
+                if self.fire.is_set() and session and slot and not self.injected.is_set():
+                    output = bytearray()
+                    for tag, payload in probes(self.case, slot):
+                        output.extend(frame(tag, payload, session, next_sequence))
+                        next_sequence += 1
+                        delta += 1
+                        self.sent += 1
+                    if self.case in ("malformed", "truncated", "oversized", "session", "sequence"):
+                        bad = bytearray(frame(20, inbox(slot, 0xff, 0x34, 0), session, next_sequence))
+                        if self.case == "malformed":
+                            bad[:4] = b"NOPE"
+                        elif self.case == "truncated":
+                            bad = bad[:40]
+                        elif self.case == "oversized":
+                            struct.pack_into("<I", bad, 8, 0xffffffff)
+                        elif self.case == "session":
+                            bad[12:28] = bytes([255]) * 16
+                        else:
+                            struct.pack_into("<Q", bad, 28, next_sequence + 100)
+                        output.extend(bad)
+                        self.sent += 1
+                    queues[server].extend(output)
+                    self.injected.set()
+                readable = [s for s in sockets if len(queues[sockets[1 - sockets.index(s)]]) < 1024 * 1024]
+                reads, writes, _ = select.select(readable, [s for s in sockets if queues[s]], [], .01)
+                for s in reads:
+                    data = s.recv(65536)
+                    if not data:
+                        return
+                    buffers[s].extend(data)
+                    while len(buffers[s]) >= 36:
+                        length = struct.unpack_from("<I", buffers[s], 8)[0] + 36
+                        if length > 2560:
+                            raise RuntimeError("engine emitted oversized frame")
+                        if len(buffers[s]) < length:
+                            break
+                        p = bytes(buffers[s][:length])
+                        del buffers[s][:length]
+                        tag = struct.unpack_from("<H", p, 6)[0]
+                        target = server if s is client else client
+                        if s is server and tag == 5:
+                            session, slot = p[12:28], p[36]
+                        if s is server and tag == 16:
+                            self.rejected += 1
+                        if s is client and tag not in (4, 9, 25, 28):
+                            sequence = struct.unpack_from("<Q", p, 28)[0] + delta
+                            next_sequence = sequence + 1
+                            p = p[:28] + struct.pack("<Q", sequence) + p[36:]
+                        # A truncated frame must stay truncated until EOF, rather
+                        # than consuming the next honest engine frame as its tail.
+                        if not (s is client and self.injected.is_set() and self.case == "truncated"):
+                            queues[target].extend(p)
+                        if len(queues[target]) > 2 * 1024 * 1024:
+                            raise RuntimeError("relay queue exceeded bound")
+                for s in writes:
+                    count = s.send(queues[s])
+                    del queues[s][:count]
+        except (ConnectionResetError, BrokenPipeError):
+            pass  # Disconnection of the offending peer is an allowed result.
+        except Exception as error:
+            if not self.stop.is_set():
+                self.errors.append(str(error))
+        finally:
+            client.close()
+            if server:
+                server.close()
+
+    def close(self):
+        self.stop.set()
+        self.listener.close()
+        self.thread.join()
+        for t in self.threads:
+            t.join()
+
+
+def events(path):
+    result = []
+    if path.exists():
+        for line in path.read_text().splitlines():
+            try:
+                result.append(json.loads(line))
+            except ValueError:
+                pass
+    return result
+
+
+def port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def run(args, case, stage):
+    out = Path(args.out) / f"{stage}-{case}"
+    out.mkdir(parents=True, exist_ok=False)
+    target = port()
+    relay = Relay(target, case)
+    common = [args.game, "headless", "--ticks", str(args.ticks), "--pace-ms", "2",
+              "--fixtures", "--dialogs", "last", "--auctions", "pass"]
+    host = common + ["--host", str(target), "--scenario", "net0", "--players", "3", "--ai", "1"]
+    if stage == "auction":
+        host += ["--actions", "tools/mp-soak-actions/auction-request-host.txt", "--auctions", "wait"]
+    processes, files = [], []
+    fired, dropped, resumed, stopped_at = False, False, False, None
+    peak = [0, 0, 0]
+    result = {}
+    started = time.monotonic()
+    try:
+        for name, command in [("host", host),
+                              ("honest", common + ["--join", f"127.0.0.1:{target}"]),
+                              ("bad", common + ["--join", f"127.0.0.1:{relay.port}"])]:
+            stdout, stderr = open(out / f"{name}.log", "w"), open(out / f"{name}.err", "w")
+            files += [stdout, stderr]
+            processes.append(subprocess.Popen(command, stdout=stdout, stderr=stderr))
+            if name == "honest":
+                # Admit the honest peer first, making it the migration successor.
+                deadline = time.monotonic() + 30
+                while "2/3 humans" not in (out / "host.err").read_text():
+                    if time.monotonic() > deadline or processes[0].poll() is not None:
+                        raise RuntimeError("honest client did not join")
+                    time.sleep(.05)
+        while time.monotonic() - started < args.timeout:
+            logs = [events(out / f"{name}.log") for name in ("host", "honest", "bad")]
+            tick = max((e.get("tick", 0) for e in logs[0]), default=0)
+            bidding = any(e.get("auction") == "bidding" for e in logs[0])
+            ready = (stage == "city" and tick >= 1250 or stage == "auction" and bidding
+                     or stage == "migration" and tick >= 2500)
+            if ready and not fired:
+                if case == "stall":
+                    processes[2].send_signal(signal.SIGSTOP)
+                    stopped_at = time.monotonic()
+                else:
+                    relay.fire.set()
+                fired = True
+            if stopped_at and not resumed and time.monotonic() - stopped_at >= 5:
+                processes[2].send_signal(signal.SIGCONT)
+                resumed = True
+            if stage == "migration" and fired and not dropped and (
+                    relay.injected.is_set() or case == "stall"):
+                processes[0].kill()
+                dropped = True
+            for i, process in enumerate(processes):
+                if process.poll() is None:
+                    value = subprocess.run(["ps", "-o", "rss=", "-p", str(process.pid)],
+                                           capture_output=True, text=True).stdout.strip()
+                    if value:
+                        peak[i] = max(peak[i], int(value))
+            if processes[1].poll() is not None and (dropped or processes[0].poll() is not None):
+                break
+            time.sleep(.1)
+        honest = [1] if dropped else [0, 1]
+        logs = [events(out / f"{name}.log") for name in ("host", "honest", "bad")]
+        reached = [max((e.get("tick", 0) for e in log), default=0) for log in logs]
+        compare = subprocess.run([args.game, "headless", "--compare", "--lost", "2",
+                                  *(["--lost", "0"] if dropped else []),
+                                  *[str(out / f"{name}.log") for name in ("host", "honest", "bad")]],
+                                 capture_output=True, text=True)
+        passed = (fired and (case == "stall" or relay.injected.is_set())
+                  and all(processes[i].poll() == 0 and reached[i] >= args.ticks for i in honest)
+                  and compare.returncode == 0 and not relay.errors)
+        result = dict(case=case, stage=stage, passed=passed, tick=reached,
+                      exits=[p.poll() for p in processes], injected=relay.sent,
+                      rejected=relay.rejected, peak_rss_kib=peak,
+                      promoted=any(e.get("event") == "promoted" for e in logs[1]),
+                      comparison=(compare.stdout + compare.stderr).strip(), relay_errors=relay.errors)
+        if not passed:
+            result["errors"] = [(out / f"{name}.err").read_text()[-2500:]
+                                for name in ("host", "honest", "bad")]
+    finally:
+        for p in processes:
+            if p.poll() is None:
+                p.send_signal(signal.SIGCONT)
+                p.kill()
+            p.wait()
+        relay.close()
+        for f in files:
+            f.close()
+    print(json.dumps(result), flush=True)
+    return result.get("passed", False)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("game")
+    parser.add_argument("--out", required=True)
+    parser.add_argument("--ticks", type=int, default=6000)
+    parser.add_argument("--timeout", type=int, default=200)
+    parser.add_argument("--stage", choices=["city", "auction", "migration"], default="city")
+    parser.add_argument("--cases", default="indices,inbox,construction-floats,terms-floats,offers,wrong-owner,auction,authority,authority-result,generation,malformed,truncated,oversized,session,sequence,flood,stall")
+    args = parser.parse_args()
+    failed = 0
+    for case in args.cases.split(","):
+        failed += not run(args, case, args.stage)
+    return bool(failed)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
