@@ -541,6 +541,72 @@ mod tests {
             pending: [0; 3],
         }
     }
+
+    #[test]
+    fn owned_trade_queues_sale_before_marking_selection_pending() {
+        let bytes = image_bytes();
+        let image = PeImage::parse(&bytes).unwrap();
+        let mut buildings = [[0; 916]; 1];
+        put(&mut buildings[0], 0x1c, 0);
+        let mut businesses = [[0; 544]; 1];
+        businesses[0][10] = 1;
+        put(&mut businesses[0], 0x210, 31);
+        let catalog = BusinessCatalog::from_rows([[0; 116]; 45]);
+        let categories = [[0; 380]; 52];
+        let mut world = business_controls::World {
+            building_parameters: crate::building_parameters::BuildingKinds::from_image(&image)
+                .unwrap(),
+            image: &image,
+            selected: Some(0),
+            selected_category: 30,
+            current_player: 7,
+            player_references: &[7],
+            cash: 0.,
+            allowance: 0,
+            affordability_override: false,
+            hour: 1,
+            ownership_tick: 10000,
+            categories: &categories,
+            buildings: &mut buildings,
+            businesses: &businesses,
+            catalog: &catalog,
+            products: &[[[0; 2]; 6]; 45],
+            commodities: &[[0; 28]; 32],
+        };
+        let mut queue = crate::local_commands::Queue::default();
+        business_controls::activate(Action::Trade, &mut world, |call, world| {
+            match call {
+                Call::Disable(Action::Trade) => (),
+                Call::Sale { business } => {
+                    assert_eq!(world.buildings[0][0x3e], 0);
+                    let mut packet = [0; 28];
+                    crate::business_sale::Command {
+                        business,
+                        player: 0,
+                    }
+                    .write_packet(&mut packet);
+                    queue.submit(packet, 10000, true, |_| {
+                        panic!("sale applied during submission")
+                    })?;
+                }
+                other => panic!("unexpected trade call {other:?}"),
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(world.buildings[0][0x3e], 1);
+        assert_eq!(world.businesses[0][10], 1);
+        let mut applied = Vec::new();
+        for tick in [10001, 10024, 10025] {
+            queue
+                .drain(&mut [tick, tick], |packet| {
+                    applied.push((tick, word(packet, 4), word(packet, 20), packet[24]));
+                    Ok(())
+                })
+                .unwrap();
+        }
+        assert_eq!(applied, [(10025, 19, 31, 0)]);
+    }
     #[test]
     fn production_conversion_list_keeps_display_order_fit_and_daytime_prices() {
         let bytes = image_bytes();
