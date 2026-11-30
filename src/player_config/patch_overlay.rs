@@ -48,11 +48,6 @@ impl OverlayPlan {
             .to_owned();
         let mut files = BTreeMap::new();
         let mut remaining_entries = MAX_FILES;
-        let standard = if source.assets.content_join("gamedata").is_dir() {
-            "gamedata"
-        } else {
-            "Standard"
-        };
         let scripts = source
             .intro_map
             .parent()
@@ -60,7 +55,7 @@ impl OverlayPlan {
             .ok_or_else(|| invalid("Missing scripts root"))?;
         for (input, output) in [
             (
-                source.assets.content_join(standard),
+                source.assets.content_join("Standard"),
                 PathBuf::from("Standard"),
             ),
             (
@@ -76,6 +71,19 @@ impl OverlayPlan {
             (source.executable.clone(), PathBuf::from("mc.exe")),
         ] {
             collect(&input, &output, &mut files, 0, &mut remaining_entries)?;
+        }
+        // An installed `gamedata` folder is the same folder as `Standard`, and its
+        // files replace the cabinet copies when a source holds both.
+        let mut installed = BTreeMap::new();
+        collect(
+            &source.assets.content_join("gamedata"),
+            Path::new("Standard"),
+            &mut installed,
+            0,
+            &mut remaining_entries,
+        )?;
+        for file in installed.into_values() {
+            insert(&mut files, file, true)?;
         }
         // Extracted installer layouts can keep loading images alongside the
         // base language banks even when text comes from a separate patch.
@@ -113,6 +121,7 @@ impl OverlayPlan {
             } else {
                 entry.relative_path.clone()
             };
+            let target = staged_target(target);
             insert(
                 &mut files,
                 File {
@@ -280,6 +289,17 @@ impl StagedOverlay {
     }
     pub fn retain(self) {
         let _ = self.directory.keep();
+    }
+}
+/// The patch writes into the installed `gamedata` folder, which the staged copy
+/// keeps under its cabinet name so that patch files join and replace the base.
+fn staged_target(target: PathBuf) -> PathBuf {
+    let mut parts = target.components();
+    match parts.next() {
+        Some(Component::Normal(first)) if first.eq_ignore_ascii_case("gamedata") => {
+            Path::new("Standard").join(parts.as_path())
+        }
+        _ => target,
     }
 }
 fn selection(indices: &[usize]) -> Selection<'_> {

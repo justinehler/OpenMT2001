@@ -217,9 +217,9 @@ pub(super) fn validate(paths: &GamePaths) -> Result<(), String> {
         paths
             .scene_root
             .content_join("BuildEditorModels/BuildFile.dat"),
-        asset_directory(&paths.assets).content_join("Screens/DeepRed.tga"),
-        asset_directory(&paths.assets).content_join("infogrames.mpg"),
-        asset_directory(&paths.assets).content_join("sound/high/spot_any_ui_lightclick.wav"),
+        asset_file(&paths.assets, "Screens/DeepRed.tga"),
+        asset_file(&paths.assets, "infogrames.mpg"),
+        asset_file(&paths.assets, "sound/high/spot_any_ui_lightclick.wav"),
         loading_image(&paths.assets, &paths.language, "Warning.tga"),
         loading_image(&paths.assets, &paths.language, "loading.tga"),
     ] {
@@ -319,11 +319,28 @@ pub fn discover(folder: &Path, locale: Option<&str>) -> Result<GamePaths, String
 #[path = "discovery_tests.rs"]
 pub(super) mod tests;
 
-fn asset_directory(assets: &Path) -> PathBuf {
-    if assets.content_join("gamedata").is_dir() {
-        assets.content_join("gamedata")
+/// The disc cabinets call the asset folder `Standard`; an installed game calls it
+/// `gamedata`, which is where the original executable opens these files. The 1.4
+/// patch writes into that installed folder and ships only the files it adds, so a
+/// copy holding both names is one folder: each file comes from `gamedata` if it
+/// is there and from `Standard` otherwise.
+fn asset_file(assets: &Path, name: &str) -> PathBuf {
+    let installed = assets.content_join("gamedata").content_join(name);
+    if installed.is_file() {
+        installed
     } else {
-        assets.content_join("Standard")
+        asset_directory(assets).content_join(name)
+    }
+}
+
+/// The folder expected to hold the complete set, so errors name the right one.
+fn asset_directory(assets: &Path) -> PathBuf {
+    let standard = assets.content_join("Standard");
+    let installed = assets.content_join("gamedata");
+    if !standard.is_dir() && installed.is_dir() {
+        installed
+    } else {
+        standard
     }
 }
 

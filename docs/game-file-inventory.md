@@ -115,7 +115,10 @@ failures. Setup will report known older or unrecognized/mixed inputs once and at
 
 Interactive setup accepts installed folders, mounted/physical disc roots, copied
 disc folders and ISO files. Installed layout aliases retain the existing
-behavior. Disc setup plans the `Standard`, `US`/`EURO1`/`EURO2`, `parameters` and
+behavior. The cabinet `Standard/` group and the installed `gamedata/` folder are
+one folder: the 1.4 patch writes only its added files into `gamedata/`, so a
+source holding both names is read file by file with `gamedata/` first, and a
+patched copy stages the patch's `gamedata/` files into `Standard/`. Disc setup plans the `Standard`, `US`/`EURO1`/`EURO2`, `parameters` and
 `scripts` cabinet groups, plus the loose `max/` tree and `mc.exe`. It excludes
 installer/support groups and loose setup programs. The resulting five paths are
 `assets = <data root>`, `scene_root = <data root>/max`,
