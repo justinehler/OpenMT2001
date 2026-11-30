@@ -193,13 +193,20 @@ impl World {
         let mut ai_neighbors = crate::ai_neighbors::Cache::default();
         ai_neighbors.refresh(&categories, image)?;
         let (roads, road_segment_count) = board.traffic_roads()?;
-        let road_network = crate::traffic::road::construction::RoadNetwork::build(
-            &roads,
-            road_segment_count,
-            &mut categories,
-            52,
-            &crate::traffic::road::construction::ConstructionSettings::from_v14(image)?,
-        )?;
+        let road_network =
+            match crate::traffic::road::construction::ConstructionSettings::from_v14(image) {
+                Ok(settings) => crate::traffic::road::construction::RoadNetwork::build(
+                    &roads,
+                    road_segment_count,
+                    &mut categories,
+                    52,
+                    &settings,
+                )?,
+                Err(_) => crate::traffic::road::construction::RoadNetwork::unavailable(
+                    roads,
+                    road_segment_count,
+                ),
+            };
         Ok(Self {
             clock,
             city: City {

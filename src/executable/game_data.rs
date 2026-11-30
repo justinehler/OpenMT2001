@@ -41,5 +41,6 @@ pub fn extract(
     }
     super::text_fields::extract(image, &mut builder, &report)?;
     economy::extract(image, &mut builder)?;
+    super::transport::extract(image.raw(), &mut builder)?;
     builder.finish()
 }
