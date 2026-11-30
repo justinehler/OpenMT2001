@@ -30,7 +30,12 @@ impl Intro {
             view.auction.reframe(&self.renderer, self.world_size)?;
             view.auction
                 .update_participants(&self.renderer, &auction.participants)?;
-            view.auction_panel.set_world_size(self.world_size);
+            view.auction_panel
+                .set_projection(crate::auction_panel::projection::Projection::new(
+                    self.world_size,
+                    self.frame_layout,
+                    self.frame_target.physical_size(),
+                ));
             view.auction
                 .update_spotlights(&self.renderer, &auction.spotlights)?;
             let scene = &view

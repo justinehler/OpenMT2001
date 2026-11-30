@@ -12,6 +12,10 @@ use std::{fs, path::Path};
 #[path = "auction_maps.rs"]
 mod maps;
 
+#[path = "auction_projection.rs"]
+pub mod projection;
+use projection::Projection;
+
 struct Panel {
     base: Vec<Surface>,
     fill: Surface,
@@ -288,12 +292,12 @@ pub struct View {
     cue_latch: Option<usize>,
     key: Option<(openmt2001::auction_panel::Auction, Option<usize>, bool)>,
     pub prepared: Option<PreparedScene>,
-    world_size: Option<[f32; 2]>,
+    projection: Projection,
 }
 impl View {
-    pub fn set_world_size(&mut self, size: [f32; 2]) {
-        if self.world_size != Some(size) {
-            self.world_size = Some(size);
+    pub fn set_projection(&mut self, projection: Projection) {
+        if self.projection != projection {
+            self.projection = projection;
             self.key = None;
             self.prepared = None;
         }
@@ -410,7 +414,7 @@ impl View {
                         a.maps.as_ref(),
                         &a.participants,
                         toggle_indicator(a.hidden_bid_toggle_enabled, a.bid_voice_gate),
-                        self.world_size.unwrap_or([1280., 960.]),
+                        self.projection,
                     )
                 })
                 .transpose()?;
@@ -712,14 +716,14 @@ impl Assets {
             None,
             &[],
             toggle_indicator(true, false),
-            [1280., 960.],
+            Projection::default(),
         )
     }
     fn participant_surfaces(
         &self,
         surfaces: &mut Vec<Surface>,
         participants: &[crate::auction_labels::Participant],
-        world_size: [f32; 2],
+        projection: Projection,
     ) -> Result<(), String> {
         if participants.is_empty() {
             return Ok(());
@@ -727,7 +731,7 @@ impl Assets {
         let characters = participants.iter().map(|p| p.character).collect::<Vec<_>>();
         let poses = crate::auction_scene::initial_layout(&characters)?;
         let camera = glam::Mat4::from_cols_array(
-            &crate::auction_scene::Assets::camera_matrix_for_size(world_size)?,
+            &crate::auction_scene::Assets::camera_matrix_for_size(projection.world_size)?,
         );
         let rect = |[x, y, w, h]: [f32; 4]| [x, y, x + w, y + h];
         for (participant, pose) in participants.iter().zip(&poses[7..]) {
@@ -735,7 +739,7 @@ impl Assets {
             // their seat, using the same camera and aspect as the scene.
             let [x, y, z] = pose.position;
             let clip = camera * glam::Vec4::new(x, y - 1., z, 1.);
-            let projected = [(clip.x / clip.w + 1.) * 320., (1. - clip.y / clip.w) * 240.];
+            let projected = projection.anchor(clip);
             let bounds = crate::auction_labels::Bounds::from_projected(
                 projected,
                 [640, 480],
@@ -840,7 +844,7 @@ impl Assets {
         maps: Option<&openmt2001::auction_panel::Maps>,
         participants: &[crate::auction_labels::Participant],
         toggle: Option<usize>,
-        world_size: [f32; 2],
+        projection: Projection,
     ) -> Result<PreparedScene, String> {
         let surfaces = self.surfaces_with_info(
             state,
@@ -850,7 +854,7 @@ impl Assets {
             maps,
             participants,
             toggle,
-            world_size,
+            projection,
         )?;
         renderer.prepare(
             &surfaces.iter().map(Surface::draw).collect::<Vec<_>>(),
@@ -885,11 +889,11 @@ impl Assets {
         maps: Option<&openmt2001::auction_panel::Maps>,
         participants: &[crate::auction_labels::Participant],
         toggle: Option<usize>,
-        world_size: [f32; 2],
+        projection: Projection,
     ) -> Result<Vec<Surface>, String> {
         let mut surfaces = self.bid.base.clone();
         surfaces.push(self.bid.fill.clone());
-        self.participant_surfaces(&mut surfaces, participants, world_size)?;
+        self.participant_surfaces(&mut surfaces, participants, projection)?;
         self.map_surfaces(&mut surfaces, info, maps)?;
         if let Some(info) = info {
             let bounds = |name| {
@@ -1422,7 +1426,7 @@ mod bid_facing_tests {
                     None,
                     &[],
                     toggle_indicator(true, false),
-                    [1280., 960.],
+                    Projection::default(),
                 )
                 .unwrap();
             let mut checker = Surface::solid();

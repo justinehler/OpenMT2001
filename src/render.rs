@@ -1863,7 +1863,7 @@ fn ui_render_geometry(
 /// 1707x960 fixed-scale target at 16:9 has an odd margin), so the size is
 /// rounded and the origin floored; the canvas is then at most one pixel off
 /// centre.
-fn aspect_ui_viewport(width: u32, height: u32) -> [u32; 4] {
+pub fn aspect_ui_viewport(width: u32, height: u32) -> [u32; 4] {
     let scale = (width as f32 / 4.).min(height as f32 / 3.);
     let w = ((scale * 4.).round() as u32).clamp(1, width.max(1));
     let h = ((scale * 3.).round() as u32).clamp(1, height.max(1));
