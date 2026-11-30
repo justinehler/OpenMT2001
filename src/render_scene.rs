@@ -847,7 +847,7 @@ fn assemble_with_style_internal(
                     key,
                     draw: usize::MAX,
                     start,
-                    inputs: CityLightingInputs::Normals(source_normals.clone()),
+                    inputs: CityLightingInputs::Normals(source_normals.clone().into()),
                     runtime: runtime_slot.map(|slot| (slot, runtime_poses[ordinal])),
                 });
             }
@@ -1384,10 +1384,10 @@ fn assemble_with_style_internal(
                                 inputs: if tint != 0xffffffff {
                                     CityLightingInputs::Constant { color: tint, count }
                                 } else if pose.yaw == 0. {
-                                    CityLightingInputs::Normals(source_normals)
+                                    CityLightingInputs::Normals(source_normals.into())
                                 } else {
                                     CityLightingInputs::OrientedNormals {
-                                        normals: source_normals,
+                                        normals: source_normals.into(),
                                         pose,
                                     }
                                 },
@@ -2197,9 +2197,9 @@ type FacadeInputs = Vec<([f32; 3], [f32; 2])>;
 // from a draw's mode, which may combine several objects in one material batch.
 #[derive(Clone)]
 enum CityLightingInputs {
-    Normals(Vec<[f32; 3]>),
+    Normals(LightingNormals),
     OrientedNormals {
-        normals: Vec<[f32; 3]>,
+        normals: LightingNormals,
         pose: crate::street_furniture::Pose,
     },
     Constant {
@@ -2207,6 +2207,51 @@ enum CityLightingInputs {
         count: usize,
     },
 }
+/// Consecutive equal source normals shade identically within one object pose.
+/// Retain their original order and exact bits, without expanding triangle corners
+/// again for each within-hour lighting sample.
+#[derive(Clone)]
+struct LightingNormals {
+    count: usize,
+    runs: Vec<NormalRun>,
+}
+
+#[derive(Clone)]
+struct NormalRun {
+    normal: [f32; 3],
+    count: usize,
+}
+
+impl From<Vec<[f32; 3]>> for LightingNormals {
+    fn from(normals: Vec<[f32; 3]>) -> Self {
+        let count = normals.len();
+        let mut runs: Vec<NormalRun> = Vec::new();
+        for normal in normals {
+            if let Some(previous) = runs.last_mut()
+                && previous.normal.map(f32::to_bits) == normal.map(f32::to_bits)
+            {
+                previous.count += 1;
+            } else {
+                runs.push(NormalRun { normal, count: 1 });
+            }
+        }
+        Self { count, runs }
+    }
+}
+
+impl LightingNormals {
+    fn len(&self) -> usize {
+        self.count
+    }
+
+    #[cfg(test)]
+    fn iter(&self) -> impl Iterator<Item = &[f32; 3]> {
+        self.runs
+            .iter()
+            .flat_map(|run| std::iter::repeat_n(&run.normal, run.count))
+    }
+}
+
 #[derive(Clone)]
 struct CityLightingSpan {
     key: (usize, usize),
@@ -2276,8 +2321,13 @@ fn relight_city(
             CityLightingInputs::Constant { .. } => continue,
         };
         let colors = normals
+            .runs
             .iter()
-            .map(|&normal| palette.shade_static(normal, direction))
+            .map(|run| {
+                palette
+                    .shade_static(run.normal, direction)
+                    .map(|colors| (run.count, colors))
+            })
             .collect::<Result<Vec<_>, _>>()?;
         pending.push((span.draw, span.start, colors));
     }
@@ -2285,9 +2335,18 @@ fn relight_city(
     for (index, start, colors) in pending {
         let draw = &mut draws[index];
         let specular = draw.specular.as_mut().unwrap();
-        for (offset, [diffuse, shine]) in colors.into_iter().enumerate() {
-            draw.vertices[start + offset][3..6].copy_from_slice(&unpack(diffuse));
-            specular[start + offset] = unpack(shine);
+        let mut offset = start;
+        for (count, [diffuse, shine]) in colors {
+            let diffuse = unpack(diffuse);
+            let shine = unpack(shine);
+            for (vertex, specular) in draw.vertices[offset..offset + count]
+                .iter_mut()
+                .zip(&mut specular[offset..offset + count])
+            {
+                vertex[3..6].copy_from_slice(&diffuse);
+                *specular = shine;
+            }
+            offset += count;
         }
         changed.push(index);
     }
@@ -4681,3 +4740,6 @@ mod draw_distance_tests;
 
 #[cfg(test)]
 mod scene_build_bench;
+
+#[cfg(test)]
+mod lighting_run_tests;
