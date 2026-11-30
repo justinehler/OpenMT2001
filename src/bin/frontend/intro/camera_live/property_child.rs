@@ -1390,7 +1390,9 @@ mod preflight_regressions {
         p.main.notice_text.bounds[1] = 0.;
         p.current = Some(selected());
         let selected_owner = owner(p.current);
-        p.main.property.inputs.categories[0].title = 9999;
+        // Positive out-of-bank IDs now have neutral optional-label fallback.
+        // A negative native identifier remains malformed and must not commit.
+        p.main.property.inputs.categories[0].title = u32::MAX;
         assert!(
             unchanged_on_error(&mut p, |p| select_mode_owned(p, &selected_owner, 1))
                 .contains("identifier")

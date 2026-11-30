@@ -232,6 +232,47 @@ fn synthetic_assets() -> Assets {
     }
 }
 
+#[test]
+fn expired_prompt_snapshot_prepares_while_the_worker_holds_the_queue_lock() {
+    let assets = synthetic_assets();
+    let worker = SharedState::for_worker();
+    worker.lock().submit(Request {
+        script: None,
+        dialog: Some(crate::human_dialog::Dialog {
+            title: 0,
+            body: 1,
+            portrait: crate::human_dialog::NO_PORTRAIT,
+            timeout_ticks: Some(0),
+            ..Default::default()
+        }),
+        title: 0,
+        body: 1,
+        dismissal_id: 0,
+        card: None,
+    });
+    let snapshot = worker.snapshot([5.; 2]).unwrap();
+    let (locked, ready) = std::sync::mpsc::channel();
+    let (release, released) = std::sync::mpsc::channel();
+    let shared = worker.clone();
+    let thread = std::thread::spawn(move || {
+        let mut state = shared.lock();
+        assert!(state.timeout_event().is_some());
+        state.finish_dismiss(vec![]);
+        locked.send(()).unwrap();
+        released.recv().unwrap();
+    });
+    ready.recv().unwrap();
+    // The worker has expired the live head and still holds its queue lock.
+    // This is the surface preparation used by prepare_snapshot, whose only
+    // state argument is an owned Snapshot, never a MutexGuard or SharedState.
+    let surfaces = assets.snapshot_surfaces(&snapshot, [0.; 2]);
+    release.send(()).unwrap();
+    thread.join().unwrap();
+    assert!(!surfaces.unwrap().is_empty());
+    // A later frame finds no head and skips preparation altogether.
+    assert!(worker.snapshot([5.; 2]).is_none());
+}
+
 fn abandonment_state(portrait: u32) -> State {
     let dialog = crate::human_dialog::Dialog {
         portrait,
@@ -300,6 +341,32 @@ fn synchronization_warning_ids_render_through_the_prompt_owner() {
         assert!(samples.dialogs.dismiss(state.take_dialog_replies()[0]));
     }
     assert!(samples.dialogs.next_request().is_none());
+}
+
+#[test]
+fn late_command_warning_uses_the_blocking_prompt_owner_and_original_literal_id() {
+    use openmt2001::network::{
+        commands::LATE_MESSAGE,
+        synchronization::sample::{Dialogs, WARNING_TITLE},
+    };
+    let mut assets = synthetic_assets();
+    for id in [LATE_MESSAGE, WARNING_TITLE] {
+        assets.warning_strings.insert(id, vec![b'W' - 32; 8]);
+    }
+    let mut dialogs = Dialogs::default();
+    dialogs.push(LATE_MESSAGE);
+    let mut state = State::default();
+    state.submit(dialogs.next_request().unwrap());
+    assert!(dialogs.is_waiting());
+    assert!(dialogs.next_request().is_none());
+    let surfaces = assets
+        .message_surfaces(&state, true, [0.; 2], None)
+        .unwrap();
+    assert!(portraits_drawn(&surfaces).is_empty());
+    assert!(surfaces.iter().any(|s| !s.vertices.is_empty()));
+    state.dialog_button(0);
+    assert!(dialogs.dismiss(state.take_dialog_replies()[0]));
+    assert!(!dialogs.is_waiting());
 }
 
 #[test]

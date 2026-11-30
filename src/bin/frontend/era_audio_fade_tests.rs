@@ -211,6 +211,23 @@ fn queued_decode_keeps_outgoing_member_registered_for_focus_actions() {
 }
 
 #[test]
+fn frontend_music_retires_pending_era_and_replaces_it_without_a_city_tick() {
+    let (mut player, mut output) = owner(100);
+    let stale = select(&mut player, 1, true);
+    let token = player.pending_token.clone().unwrap();
+    let (sender, receiver) = mpsc::channel();
+    player.frontend_with(receiver).unwrap();
+    assert!(!token.is_current());
+    assert!(stale.send(Ok(vec![0.75; 32768])).is_err());
+    assert!(player.song.is_none());
+    sender.send(Ok(vec![-0.25; 32768])).unwrap();
+    player.poll().unwrap();
+    window(&mut output, -0.25);
+    assert!(player.pending.is_none());
+    assert!(!player.change_queued);
+}
+
+#[test]
 fn effects_only_commit_preserves_outgoing_member_and_next_fade_sample() {
     let (mut player, mut output) = owner(63);
     let _pending = select(&mut player, 1, true);
@@ -238,4 +255,26 @@ fn effects_only_commit_preserves_outgoing_member_and_next_fade_sample() {
     window(&mut output, 0.5 * crate::music_gain::amplitude(39));
     player.audio.commit_levels(None, previous, true);
     assert_eq!(player.song.as_ref().unwrap().source_level(), 63);
+}
+
+#[test]
+fn frontend_music_completion_waits_for_decode_and_retains_a_service_failure() {
+    let (mut player, _output) = owner(100);
+    let (sender, receiver) = mpsc::channel();
+    player.frontend_with(receiver).unwrap();
+    assert!(!player.frontend_music_ready().unwrap());
+    sender.send(Err("frontend decode refused".into())).unwrap();
+    assert_eq!(player.poll(), Err("frontend decode refused".into()));
+    // The normal audio drain may have logged the error before End polls it.
+    player.poll().unwrap();
+    assert_eq!(
+        player.frontend_music_ready(),
+        Err("frontend decode refused".into())
+    );
+    let (sender, receiver) = mpsc::channel();
+    player.frontend_with(receiver).unwrap();
+    assert!(!player.frontend_music_ready().unwrap());
+    sender.send(Ok(vec![0.25; 32768])).unwrap();
+    assert!(player.frontend_music_ready().unwrap());
+    assert!(player.song.is_some());
 }

@@ -18,6 +18,7 @@ pub fn auction(
     profiles: &[[u8; 0x650]],
     state: Option<Auction>,
 ) -> Result<bool, String> {
+    crate::ai_trace::player("guard", player);
     if word(&player.bytes, 0x240) == 7 {
         player.bytes[0xcb4] = 0;
         return Ok(true);
@@ -40,7 +41,14 @@ pub fn auction(
     let limit = (word(&player.bytes, 0xcb8) as i32).wrapping_add(500);
     let cash = f32::from_bits(word(&player.bytes, 4));
     // FILD(i32) and FLD(f32) are exact here; f64 preserves the comparison.
-    if state.progress < cap || f64::from(limit) >= f64::from(cash) {
+    let blocked = state.progress < cap || f64::from(limit) >= f64::from(cash);
+    if let Some(tick) = crate::ai_trace::tick() {
+        eprintln!(
+            "GUARD t={tick} slot={} countdown={} threshold={cap} cash={cash} limit={limit} blocked={blocked}",
+            player.bytes[0x1bc], state.progress
+        );
+    }
+    if blocked {
         put(&mut player.bytes, 0x240, 7);
         return Ok(true);
     }

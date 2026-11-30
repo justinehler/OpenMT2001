@@ -70,6 +70,8 @@ unsafe extern "C" {
     fn mt4_iterate_binding(runtime: *mut c_void, name: *const c_char) -> c_int;
     fn mt4_new() -> *mut c_void;
     fn mt4_free(runtime: *mut c_void);
+    fn mt4_retire_on_end(runtime: *mut c_void, enabled: c_int);
+    fn mt4_session_ended(runtime: *mut c_void) -> c_int;
     fn mt4_error(runtime: *mut c_void) -> *const c_char;
     fn mt4_warning_count(runtime: *mut c_void) -> u64;
     fn mt4_warning_message(runtime: *mut c_void, index: usize) -> *const c_char;
@@ -222,6 +224,15 @@ pub struct Runtime {
     _single_thread: PhantomData<Rc<()>>,
 }
 impl Runtime {
+    /// Live offline sessions retire event admission inside Game.End's C adapter.
+    /// A shared borrow is sufficient: Runtime is confined to its owning thread.
+    pub fn retire_on_end(&self, enabled: bool) {
+        unsafe { mt4_retire_on_end(self.raw.as_ptr(), c_int::from(enabled)) }
+    }
+    pub fn session_ended(&self) -> bool {
+        unsafe { mt4_session_ended(self.raw.as_ptr()) != 0 }
+    }
+
     /// Advance the original countdown list once. Nested script admissions use
     /// the same list, preserving traversal order rather than buffering events.
     pub fn tick_events(
@@ -293,7 +304,15 @@ impl Runtime {
                 event: crate::script_events::Event,
                 events: &mut crate::script_events::Events,
             ) -> Result<Option<f64>, String> {
-                (self.invoke)(self.vm, event, events)
+                if self.vm.session_ended() {
+                    return Ok(None);
+                }
+                let result = (self.invoke)(self.vm, event, events);
+                if self.vm.session_ended() {
+                    Ok(None)
+                } else {
+                    result
+                }
             }
             fn release(&mut self, reference: u32) -> Result<(), String> {
                 self.vm.release_reference(reference)
@@ -303,11 +322,17 @@ impl Runtime {
                 event: crate::script_events::Event,
                 events: &mut crate::script_events::Events,
             ) -> Result<Option<f64>, String> {
+                if self.vm.session_ended() {
+                    return Ok(None);
+                }
                 self.ai.invoke(event, events)
             }
             fn release_ai(&mut self, reference: u32) -> Result<(), String> {
                 self.ai.release(reference)
             }
+        }
+        if self.session_ended() {
+            return Ok(());
         }
         events.tick(&mut Host {
             vm: self,
@@ -624,6 +649,9 @@ impl Runtime {
         arguments: &[f64],
         handler: &mut Handler<'_>,
     ) -> Result<f64, String> {
+        if self.session_ended() {
+            return Ok(0.);
+        }
         let name = CString::new(name).map_err(|_| "Lua function name contains NUL")?;
         let mut bridge = Bridge { handler };
         let mut number = 0.;
@@ -638,7 +666,11 @@ impl Runtime {
                 &mut number,
             )
         })?;
-        Ok(number)
+        if self.session_ended() {
+            Err("Game.End retired the current script invocation".into())
+        } else {
+            Ok(number)
+        }
     }
     /// Capture a weak function reference, as original004d5d00 does. The handle
     /// belongs to this VM and must be released after its scheduled event ends.
@@ -659,9 +691,16 @@ impl Runtime {
         argument: i32,
         handler: &mut Handler<'_>,
     ) -> Result<Option<f64>, String> {
+        if self.session_ended() {
+            return Ok(None);
+        }
         let (_, number, present) =
             self.reference_operation(14, None, reference, f64::from(argument), handler)?;
-        Ok(present.then_some(number))
+        if self.session_ended() {
+            Err("Game.End retired the current script invocation".into())
+        } else {
+            Ok(present.then_some(number))
+        }
     }
     pub fn release_reference(&mut self, reference: u32) -> Result<(), String> {
         self.reference_operation(15, None, reference, 0., &mut |_, _| {
@@ -744,9 +783,12 @@ impl Runtime {
         arguments: &[f64],
         handler: &mut Handler<'_>,
     ) -> Result<(), String> {
+        if self.session_ended() {
+            return Ok(());
+        }
         let name = CString::new(name).map_err(|_| "Lua chunk/function name contains NUL")?;
         let mut bridge = Bridge { handler };
-        self.check(unsafe {
+        let result = self.check(unsafe {
             mt4_run(
                 self.raw.as_ptr(),
                 name.as_ptr(),
@@ -757,7 +799,15 @@ impl Runtime {
                 dispatch,
                 (&mut bridge as *mut Bridge<'_>).cast(),
             )
-        })
+        });
+        // Unwind the already-entered Rust calendar/command continuation too.
+        // The Session/Host recognizes retirement separately from script errors
+        // and settles the retained End before reporting a later failure.
+        if result.is_ok() && self.session_ended() {
+            Err("Game.End retired the current script invocation".into())
+        } else {
+            result
+        }
     }
 }
 impl Drop for Runtime {
@@ -1613,3 +1663,6 @@ mod function_alias_tests;
 #[cfg(test)]
 #[path = "lua4/timed_event_load_tests.rs"]
 mod timed_event_load_tests;
+
+#[cfg(test)]
+mod older_content_tests;

@@ -1,5 +1,7 @@
 //! Original40f260 Locator business list and live report navigation.
 use crate::ui::{self, Surface};
+#[path = "locator/activity.rs"]
+pub mod activity;
 #[path = "locator/navigator_report.rs"]
 mod navigator_report;
 #[path = "locator/report_text.rs"]
@@ -135,6 +137,24 @@ pub struct Assets {
     scrollbar: [f32; 4],
     scrollbar_textures: [[Surface; 4]; 2],
 }
+// Native 0x42ad50 expresses projected markers in a 640x480 screen canvas.
+// Aspect expands that canvas with the world, preserving marker dimensions;
+// the legacy layouts retain the exact original coordinates and projection.
+pub(crate) fn world_overlay_canvas(renderer: &Renderer, world_size: [f32; 2]) -> [f32; 2] {
+    if renderer.aspect_ui_enabled() {
+        world_size.map(|side| side * 0.5)
+    } else {
+        [640., 480.]
+    }
+}
+
+fn world_overlay_point(clip: glam::Vec4, canvas: [f32; 2]) -> [f32; 2] {
+    [
+        (clip.x / clip.w + 1.) * (canvas[0] * 0.5),
+        (1. - clip.y / clip.w) * (canvas[1] * 0.5),
+    ]
+}
+
 impl Assets {
     pub fn apply_board(
         &mut self,
@@ -2322,6 +2342,7 @@ impl Assets {
         player.set_visible_rows(self.finance_layout().list.visible_rows());
         Ok(Locator {
             strategic_state: None,
+            activity: Default::default(),
             city_info: false,
             city_people: None,
             people_mode: 0,
@@ -2397,7 +2418,9 @@ impl Assets {
         report_mode: u32,
         message_counter: &mut u32,
     ) -> Result<PreparedScene, String> {
+        let canvas = world_overlay_canvas(renderer, scene.world_size);
         let mut surfaces = Vec::new();
+        let colors = colors.or_else(|| state.activity_colors());
         let layers = state.map_layers();
         // 0x42a752 submits residents on every City View page. Other pages
         // retain the marker mode selected by City Information (global5336bc).
@@ -2416,7 +2439,7 @@ impl Assets {
                     if clip.w <= 0. || clip.z < 0. || clip.z > clip.w {
                         continue;
                     }
-                    let point = [(clip.x / clip.w + 1.) * 320., (1. - clip.y / clip.w) * 240.];
+                    let point = world_overlay_point(clip, canvas);
                     dots.quad(
                         crate::people_markers::quad(point),
                         [[0., 1.], [0., 0.], [1., 0.], [1., 1.]],
@@ -2440,7 +2463,7 @@ impl Assets {
                     if clip.w <= 0. || clip.z < 0. || clip.z > clip.w {
                         continue;
                     }
-                    let point = [(clip.x / clip.w + 1.) * 320., (1. - clip.y / clip.w) * 240.];
+                    let point = world_overlay_point(clip, canvas);
                     for [l, t] in crate::prestige_stars::positions(
                         report.values[id],
                         point,
@@ -2469,7 +2492,7 @@ impl Assets {
                     if clip.w <= 0. || clip.z < 0. || clip.z > clip.w {
                         continue;
                     }
-                    let point = [(clip.x / clip.w + 1.) * 320., (1. - clip.y / clip.w) * 240.];
+                    let point = world_overlay_point(clip, canvas);
                     let badge = report.badges[id];
                     let mut background = Surface::solid();
                     for (radius, color) in [
@@ -2539,7 +2562,7 @@ impl Assets {
                     if clip.w <= 0. || clip.z < 0. || clip.z > clip.w {
                         continue;
                     }
-                    let point = [(clip.x / clip.w + 1.) * 320., (1. - clip.y / clip.w) * 240.];
+                    let point = world_overlay_point(clip, canvas);
                     let c = rights.categories[id];
                     // 0x42b773 skips mode 2 in the map producer, although
                     // the shared 0x42b3a0 marker painter supports that mode.
@@ -2598,7 +2621,7 @@ impl Assets {
                     if clip.w <= 0. || clip.z < 0. || clip.z > clip.w {
                         continue;
                     }
-                    let point = [(clip.x / clip.w + 1.) * 320., (1. - clip.y / clip.w) * 240.];
+                    let point = world_overlay_point(clip, canvas);
                     let label = crate::strategic_labels::label_point(
                         point,
                         self.ownership_label_widths[id],
@@ -2656,7 +2679,7 @@ impl Assets {
             let [x, z] = self.category_centers[id];
             let clip = glam::Mat4::from_cols_array(&scene.camera) * glam::Vec4::new(x, 0., z, 1.);
             if clip.w > 0. && clip.z >= 0. && clip.z <= clip.w {
-                let point = [(clip.x / clip.w + 1.) * 320., (1. - clip.y / clip.w) * 240.];
+                let point = world_overlay_point(clip, canvas);
                 //Actual42bff0 counter is owned by D, advanced at UI dispatch.
                 let bracket = crate::strategic_selection::brackets(point, *message_counter as i32);
                 *message_counter = bracket.counter as u32;
@@ -2859,6 +2882,10 @@ impl Assets {
             surfaces.push(solid);
             surfaces.extend(fonts);
         } //C body and child owners
+        // 0x42ad50 projects civic icons/labels from category world centres;
+        // footprints and the other D markers share the map viewport. Only the
+        // following C panel surfaces belong to the centred 4:3 HUD under aspect.
+        let world_overlay_count = 1 + world_surfaces.len();
         world_surfaces.extend(surfaces);
         surfaces = world_surfaces;
         let footprint = if d_body {
@@ -2868,30 +2895,38 @@ impl Assets {
         };
         let mut ground = footprint.draw();
         ground.view_projection = Some(scene.camera);
+        let camera = [
+            2. / 640.,
+            0.,
+            0.,
+            0.,
+            0.,
+            -2. / 480.,
+            0.,
+            0.,
+            0.,
+            0.,
+            1.,
+            0.,
+            -1.,
+            1.,
+            0.,
+            1.,
+        ];
+        let mut world_camera = camera;
+        world_camera[0] = 2. / canvas[0];
+        world_camera[5] = -2. / canvas[1];
         let mut draws = vec![ground];
-        draws.extend(surfaces.iter().map(Surface::draw));
-        renderer.prepare(
-            &draws,
-            [
-                2. / 640.,
-                0.,
-                0.,
-                0.,
-                0.,
-                -2. / 480.,
-                0.,
-                0.,
-                0.,
-                0.,
-                1.,
-                0.,
-                -1.,
-                1.,
-                0.,
-                1.,
-            ],
-            None,
-        )
+        draws.extend(surfaces.iter().enumerate().map(|(index, surface)| {
+            let mut draw = surface.draw();
+            if index < world_overlay_count - 1 {
+                draw.view_projection = Some(world_camera);
+            }
+            draw
+        }));
+        let mut prepared = renderer.prepare(&draws, camera, None)?;
+        prepared.set_world_overlay_prefix(world_overlay_count)?;
+        Ok(prepared)
     }
     // 40d080 creates the common font1/style4 page title; 40fe50 selects
     // LOCATOR (1451) or COMMISSION POLL (11) in that same widget.
@@ -3236,7 +3271,11 @@ impl Assets {
             );
             surfaces.push(icon);
         }
-        let name = state.player.name()?;
+        let name = finance_player_name(
+            &state.player,
+            &self.tab,
+            self.strings.first().ok_or("finance language map missing")?,
+        )?;
         let token = [b'%' - 32, b's' - 32];
         let format = &self.strings[1446];
         let at = format
@@ -3344,7 +3383,15 @@ impl Assets {
         let owned = state
             .strategic_state
             .as_ref()
-            .and_then(|s| (s.owned_index != u32::MAX).then_some(s.owned_index));
+            .and_then(|s| (s.owned_index != u32::MAX).then_some(s.owned_index))
+            .or_else(|| match state.hover {
+                Some(Action::OwnedBusiness(index)) => scene
+                    .inspection_buildings
+                    .get(index)
+                    .and_then(|b| b.runtime_slot.or(b.saved_slot))
+                    .and_then(|slot| state.activity_owned_reference(slot)),
+                _ => None,
+            });
         for building in &scene.inspection_buildings {
             let base = if let Some(colors) = colors {
                 let slot = building
@@ -3527,7 +3574,15 @@ fn tutorial_control(action: Action) -> Option<u32> {
         _ => None,
     }
 }
+// 0x411860 separates list selection from the tab/button tutorial producers.
+fn tutorial_event(action: Action) -> Option<u32> {
+    match action {
+        Action::Select(_) => None,
+        _ => tutorial_control(action),
+    }
+}
 pub struct Locator {
+    activity: activity::View,
     strategic_state: Option<strategic::State>,
     saved_panels: bool,
     catalog: Option<BusinessCatalog>,
@@ -3725,6 +3780,7 @@ impl Locator {
         visible: usize,
         owned_visible: usize,
     ) -> Result<(), String> {
+        self.activity = old.activity.clone();
         self.flash_tick = old.flash_tick;
         // Resolve the financial roster slot, never the old roster position.
         let selected = old
@@ -3904,6 +3960,9 @@ impl Locator {
         if self.strategic_state.is_some() {
             return;
         } //owned rows update in the synchronous native callback
+        if self.refresh_activity_owned(&scene.inspection_buildings) {
+            return;
+        }
         let mut rows = Vec::new();
         if let Some(current) = self.player.current {
             for category in 0..52 {
@@ -4145,8 +4204,17 @@ impl Locator {
         p: Option<[i32; 2]>,
         pressed: bool,
     ) -> Option<usize> {
-        self.tutorial_activated = None;
         self.refresh_scene(scene);
+        self.mouse_input(assets, p, pressed)
+    }
+
+    fn mouse_input(
+        &mut self,
+        assets: &Assets,
+        p: Option<[i32; 2]>,
+        pressed: bool,
+    ) -> Option<usize> {
+        self.tutorial_activated = None;
         self.pointer(assets, p);
         let action = p.map(|p| assets.hit(self, p)).unwrap_or(Action::None);
         if pressed {
@@ -4157,7 +4225,7 @@ impl Locator {
         if self.pressed.take() != Some(action) {
             return None;
         }
-        self.tutorial_activated = tutorial_control(action);
+        self.tutorial_activated = tutorial_event(action);
         match action {
             Action::OwnershipBlock(category) => {
                 // 0x430a70 retains the list index before the parent event28.
@@ -4178,6 +4246,10 @@ impl Locator {
                 self.people_mode = crate::people_markers::step(self.people_mode, right);
             }
             Action::CityMode(ownership) => {
+                // 0x410bc0 -> 0x4105c7: even the active People tab resets.
+                if ownership == 0 {
+                    self.people_mode = 0;
+                }
                 self.rights_mode = ownership == 2;
                 self.ownership_mode = ownership == 3;
                 self.prestige_mode = ownership == 1;
@@ -4196,6 +4268,15 @@ impl Locator {
                 self.city_info = false;
             }
             Action::City => {
+                // 0x410ee0 re-applies the retained City page on a tab change.
+                // Showing the existing panel (0x40f550) does not do this.
+                if !self.city_info
+                    && !self.prestige_mode
+                    && !self.rights_mode
+                    && !self.ownership_mode
+                {
+                    self.people_mode = 0;
+                }
                 self.poll_info = false;
                 self.open = !self.open || !self.city_info;
                 self.city_info = true;
@@ -5658,13 +5739,12 @@ mod tests {
             for category in [None, Some(8), Some(0)] {
                 state.select_poll_category(category);
                 let prepared = assets.prepare(&renderer, &state, &scene).unwrap();
-                assert!(
-                    assets
-                        .footprints(&state, &scene)
-                        .unwrap()
-                        .vertices
-                        .is_empty()
-                );
+                // 0x41109f enables footprints on Commission Poll; the
+                // category selection at 0x411d00 leaves that flag alone.
+                // Retain the owner-coloured quads checked on People above.
+                let poll_footprints = assets.footprints(&state, &scene).unwrap();
+                assert_eq!(poll_footprints.vertices, footprints.vertices);
+                assert_eq!(poll_footprints.alpha, footprints.alpha);
                 #[cfg(feature = "capture")]
                 if let Ok(prefix) = std::env::var("OPENMT2001_CONSUMER_POLLS_CAPTURE") {
                     capture(
@@ -6237,6 +6317,26 @@ mod tests {
 pub mod refresh_ui_tests {
     use super::*;
     #[test]
+    fn commission_poll_categories_retain_footprints_without_locator_highlights() {
+        let mut state = fresh();
+        state.poll_info = true;
+        // City Information subtab choices survive switching to Poll.
+        state.prestige_mode = true;
+        state.ownership_mode = true;
+        for open in [true, false, true] {
+            state.open = open;
+            for category in [None, Some(8), Some(0)] {
+                state.select_poll_category(category);
+                // 0x41109f enables the flag consumed at 0x4b7876;
+                // 0x411d00 changes the selected category, not this flag.
+                let layers = state.map_layers();
+                assert_eq!(layers.footprints, open);
+                assert!(!layers.locate_highlight);
+            }
+        }
+    }
+
+    #[test]
     fn city_view_map_layers_follow_each_page_and_locator_tab() {
         let mut state = fresh();
         for page in [Action::City, Action::Player, Action::Toggle, Action::Poll] {
@@ -6376,9 +6476,24 @@ pub mod refresh_ui_tests {
             state.open = true;
         }
     }
+    #[test]
+    fn locator_type_selection_keeps_admission_without_tutorial_event() {
+        for kind in 0..45 {
+            assert_eq!(tutorial_control(Action::Select(kind)), Some(31));
+            assert_eq!(tutorial_event(Action::Select(kind)), None);
+        }
+        for (action, event) in [
+            (Action::Mode(1), 25),
+            (Action::Mode(2), 26),
+            (Action::Toggle, 22),
+        ] {
+            assert_eq!(tutorial_event(action), Some(event));
+        }
+    }
     pub fn fresh() -> Locator {
         Locator {
             strategic_state: None,
+            activity: Default::default(),
             city_info: false,
             city_people: None,
             people_mode: 0,
@@ -7059,3 +7174,42 @@ mod main_title_tests {
 #[cfg(test)]
 #[path = "locator/fidelity_tests.rs"]
 mod fidelity_tests;
+
+#[cfg(test)]
+#[path = "locator/people_entry_tests.rs"]
+mod people_entry_tests;
+
+fn finance_player_name(
+    state: &crate::player_info::State,
+    tab: &[u8],
+    alphabet: &[u8],
+) -> Result<Vec<u8>, String> {
+    ui::supported_text(tab, &state.name(alphabet)?)
+}
+
+#[test]
+fn peer_names_all_bytes_lengths_and_tokens_draw_in_finance_titles() {
+    use crate::ui::peer_text_test as peer;
+    let tab = ui::synthetic_text_font(5, 8);
+    let mut record = [0; 440];
+    record[0xc] = 1;
+    let mut state = crate::player_info::State::new(&[record]).unwrap();
+    for alphabet in [peer::alphabet(), (0..95).collect()] {
+        for name in peer::cases() {
+            let _ = peer::received_snapshot(&name, 2);
+            let field = &mut state.records[0][0x154..];
+            field.fill(0);
+            let count = name.len().min(field.len());
+            field[..count].copy_from_slice(&name[..count]);
+            let name = finance_player_name(&state, &tab, &alphabet).unwrap();
+            ui::text_widget_style4(
+                &mut [Surface::solid(), Surface::solid()],
+                &tab,
+                &name,
+                [0., 0., 200., 40.],
+                u32::MAX,
+            )
+            .unwrap();
+        }
+    }
+}

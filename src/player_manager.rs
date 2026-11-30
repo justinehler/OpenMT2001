@@ -278,6 +278,7 @@ pub struct Creation<'a> {
 pub(crate) fn word(bytes: &[u8], at: usize) -> u32 {
     u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap())
 }
+#[track_caller]
 pub(crate) fn put(bytes: &mut [u8], at: usize, value: u32) {
     if at == 0x224
         && bytes.len() > 0x1bc
@@ -295,10 +296,12 @@ pub(crate) fn put(bytes: &mut [u8], at: usize, value: u32) {
             .map(|line| line.split_once(": ").map_or(line, |(_, frame)| frame))
             .take(16)
             .collect();
+        let site = std::panic::Location::caller();
         eprintln!(
-            "LCG t={tick} v={value} r={} slot={} | {}",
+            "LCG t={tick} v={value} r={} slot={} | {site}{}{}",
             (value >> 16) & 0x7fff,
             bytes[0x1bc],
+            if frames.is_empty() { "" } else { " < " },
             frames.join(" < ")
         );
     }

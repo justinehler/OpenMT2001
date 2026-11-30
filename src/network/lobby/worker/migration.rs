@@ -394,7 +394,7 @@ impl Coordinator<'_> {
             binding: self.binding,
             tick: self.history.deadline,
         })?;
-        // Publish absences behind Promoted in the caller, including candidates
+        // Include absences in Promoted in the caller, including candidates
         // skipped because their bounded connect or standby exchange failed.
         for &(slot, _, _) in entries {
             if slot != self.local_peer && self.peers[usize::from(slot)].is_none() {

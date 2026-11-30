@@ -10,6 +10,8 @@ pub enum Operation {
     /// Native 4af140 calls the backend's +24 method before releasing retained
     /// city handles. Auction closure releases its murmur handle afterward.
     Reset,
+    /// 454e30 releases only the result manager's ten retained voices.
+    StopResultFireworks,
     Targeted {
         actor_is_current: bool,
     },

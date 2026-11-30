@@ -133,16 +133,6 @@ pub fn catalog(installer: &Path) -> Result<Vec<Entry>, String> {
     Ok(entries)
 }
 
-pub fn overlay(strings: &mut [Vec<u8>], board: &PackedLanguage) -> Result<(), String> {
-    let rows = board.rows();
-    let destination = strings
-        .get_mut(2242..)
-        .ok_or("board language destination missing")?;
-    if destination.len() != rows.len().saturating_sub(1) {
-        return Err("board language suffix length differs".into());
-    }
-    for (slot, row) in destination.iter_mut().zip(rows.into_iter().skip(1)) {
-        *slot = row.to_vec();
-    }
-    Ok(())
+pub fn overlay(strings: &mut Vec<Vec<u8>>, board: &PackedLanguage) -> Result<(), String> {
+    openmt2001::packed_language::overlay_rows(strings, 2242, board)
 }

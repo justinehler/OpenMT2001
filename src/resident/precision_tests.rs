@@ -120,6 +120,63 @@ fn bits(resident: &Resident, at: usize) -> u32 {
 }
 
 #[test]
+fn local_movement_retains_coordinate_additions_until_the_target_store() {
+    let tiny = 2f32.powi(-50);
+    let mut resident = Resident::from_bytes([0; 0x14a]);
+    put_float(&mut resident, 0x9c, tiny);
+    put_float(&mut resident, 0xa4, -tiny);
+    let mut centers = [[0.; 2]; 52];
+    centers[0] = [-470., -450.];
+    assert!(resident.schedule_local_movement(&centers).unwrap());
+    assert_eq!(bits(&resident, 0x100), tiny.to_bits());
+    assert_eq!(bits(&resident, 0x108), (-tiny).to_bits());
+    assert_eq!(resident.bytes[0x7e] & 4, 4);
+    assert_eq!(bits(&resident, 0xb8), 1);
+    assert_eq!(((f64::from(tiny) - 470.) + 470.) as f32, 0.);
+    assert_eq!(((f64::from(-tiny) - 450.) + 450.) as f32, 0.);
+}
+
+#[test]
+fn fallback_travel_retains_coordinates_through_both_motion_setters() {
+    let tiny = 2f32.powi(-50);
+    let mut resident = Resident::from_bytes([0; 0x14a]);
+    resident.bytes[0x7d] = 1;
+    resident.bytes[0xd4..0xd8].copy_from_slice(&8_u32.to_le_bytes());
+    put_float(&mut resident, 0xac, tiny);
+    put_float(&mut resident, 0xb4, -tiny);
+    let mut centers = [[0.; 2]; 52];
+    centers[1] = [-470., -450.];
+    let mut counts = [0; 52];
+    counts[0] = 1;
+    resident
+        .advance_fallback_travel(&mut [0; 284], 35, &centers, &mut counts)
+        .unwrap();
+    for (at, expected) in [(0xf4, tiny), (0x100, tiny), (0xfc, -tiny), (0x108, -tiny)] {
+        assert_eq!(bits(&resident, at), expected.to_bits());
+    }
+    assert_eq!(&counts[..2], &[0, 1]);
+    assert_eq!(resident.bytes[0x7c], 1);
+    assert_eq!(bits(&resident, 0xd4), 9);
+}
+
+#[test]
+fn crossing_retains_the_center_difference_until_the_endpoint_store() {
+    let tiny = 2f32.powi(-50);
+    for (heading, source, at) in [(1_u32, [35., 0.], 0x9c), (2, [0., -35.], 0xa4)] {
+        let mut resident = Resident::from_bytes([0; 0x14a]);
+        resident.bytes[0x8d] = 1;
+        resident.bytes[0xa8..0xac].copy_from_slice(&1_u32.to_le_bytes());
+        resident.bytes[0x80..0x84].copy_from_slice(&heading.to_le_bytes());
+        let mut centers = [[0.; 2]; 52];
+        centers[0] = source;
+        centers[1] = [tiny; 2];
+        resident.prepare_crossing(&centers).unwrap();
+        assert_eq!(bits(&resident, at), tiny.to_bits());
+        assert_eq!(((f64::from(tiny) - 35.) + 35.) as f32, 0.);
+    }
+}
+
+#[test]
 fn resident_movement_keeps_each_product_until_the_position_store() {
     let mut resident = Resident::from_bytes([0; 0x14a]);
     let speed = 1. + 2f32.powi(-12);

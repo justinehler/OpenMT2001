@@ -189,13 +189,33 @@ fn modern_overdue_terms_resume_real_tenants() {
         let bytes = source.save_v2(&image, source.saved_cameras.unwrap(), 1).unwrap();
         let saved = SaveFile::parse(&bytes).unwrap();
         assert_eq!(verified_modern_presentation_queue(&saved).unwrap(), [true]);
-        // Removing only the V4 extension restores the original synchronous
-        // admission boundary; this does not broaden tenant18 native loading.
+        // Without the modern extension, 0x450a30/0x463f70 applies the rent
+        // increase and tenant callbacks synchronously. Modern continuation
+        // instead keeps all 68 tenants until its first runtime drain.
         let extension_at = saved.sections.iter().find(|section| section.tag == extension::TAG).unwrap().offset;
         let mut native_only = bytes[..extension_at].to_vec();
         native_only.extend_from_slice(&bytes[bytes.len() - 8..]);
-        assert!(Session::load_original(inputs(), policy(), &native_only)
-            .err().unwrap().contains("synchronous tenant callbacks"));
+        let native = Session::load_original(inputs(), policy(), &native_only).unwrap();
+        assert_eq!(native.world.clock, source.world.clock);
+        assert_eq!(native.world.ledgers.residents.active_count, source.world.ledgers.residents.active_count);
+        assert_eq!(occupied(&native, business), 0, "native load must finish tenant callbacks");
+        assert!(native.world.available.contains(&business));
+        assert!(native.live_commands.snapshot().unwrap().is_empty(), "native terms must not replay");
+        assert_eq!(word(&native.world.ledgers.businesses[business], 0x1dc),
+            word(&source.world.ledgers.businesses[business], 0x204));
+        assert_eq!(word(&native.world.ledgers.businesses[business], 0x204),
+            word(&source.world.ledgers.businesses[business], 0x204));
+        let spending = |session: &Session<'_>| session.world.ledgers.residents.accounts.iter()
+            .map(|account| *account.as_bytes()).collect::<Vec<_>>();
+        assert_eq!(spending(&native), spending(&source), "tenant callbacks preserve spending accounts");
+        let old_tenants = source.world.ledgers.residents.nodes.iter().enumerate()
+            .filter_map(|(index, resident)| (resident.is_active()
+                && resident.housing_building() == target.building as i16).then_some(index))
+            .collect::<Vec<_>>();
+        assert_eq!(old_tenants.len(), 68);
+        for index in old_tenants {
+            assert_ne!(native.world.ledgers.residents.nodes[index].housing_building(), target.building as i16);
+        }
         let slot = crate::save_menu::write_new(root, &bytes).unwrap();
         let bytes = std::fs::read(slot).unwrap();
         let saved = SaveFile::parse(&bytes).unwrap();
