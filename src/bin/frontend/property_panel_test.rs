@@ -203,7 +203,12 @@ fn property_reports_and_offer_input() {
     // Production picker returns a compact geometry-vector index. Native report
     // identities remain52-wide with holes40/45. Suppress building hit targets
     // only for this pavement geometry/ID-boundary check; rendered scene unchanged.
-    let selection = crate::selection::Assets::load(&exe, &index, &archive).unwrap();
+    let selection = crate::selection::Assets::load(
+        &openmt2001::pe::PeImage::parse(&exe).unwrap(),
+        &index,
+        &archive,
+    )
+    .unwrap();
     let camera = crate::navigation::Navigation::load(&index, &archive, &exe)
         .unwrap()
         .camera;

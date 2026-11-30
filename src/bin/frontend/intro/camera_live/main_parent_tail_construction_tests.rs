@@ -5,6 +5,7 @@ use crate::intro::camera_live::{
     primitive_factory::{Phase, Step},
     process_image::Cells,
 };
+use openmt2001::pe::PeImage;
 use std::{fs, path::PathBuf};
 fn path(key: &str) -> PathBuf {
     openmt2001::fixtures::path(key)
@@ -59,7 +60,6 @@ impl Supplied {
     ) -> AwaitingParentTail {
         let mut prefix = Some(
             Prefix::load(
-                &self.exe,
                 &self.index,
                 &self.archive,
                 [640, 480],
@@ -70,21 +70,12 @@ impl Supplied {
             .unwrap(),
         );
         let mut one = Some(
-            AwaitingChild5::continue_child1(
-                &mut prefix,
-                &self.exe,
-                t,
-                n.process_primitives_mut(),
-                i,
-            )
-            .unwrap(),
+            AwaitingChild5::continue_child1(&mut prefix, t, n.process_primitives_mut(), i).unwrap(),
         );
         let mut five = Some(
-            AwaitingChild2::continue_child5(&mut one, &self.exe, t, n.process_primitives_mut(), i)
-                .unwrap(),
+            AwaitingChild2::continue_child5(&mut one, t, n.process_primitives_mut(), i).unwrap(),
         );
-        AwaitingParentTail::continue_child2(&mut five, &self.exe, t, n.process_primitives_mut(), i)
-            .unwrap()
+        AwaitingParentTail::continue_child2(&mut five, t, n.process_primitives_mut(), i).unwrap()
     }
 }
 fn product(v: &AwaitingParentTail) -> &Product {
@@ -164,7 +155,6 @@ fn parent_tail_returns_with_two_real_texts_and_same_product_tree_resources_and_m
     let mut slot = Some(before);
     let done = CompletedMainLayout::continue_parent_tail(
         &mut slot,
-        &s.exe,
         &mut t,
         n.process_primitives_mut(),
         &mut i,
@@ -286,7 +276,6 @@ fn parent_tail_executes_child0_exit_six_reset_child1_entry_activation_then_actua
     let mut slot = Some(before);
     let done = CompletedMainLayout::continue_parent_tail(
         &mut slot,
-        &s.exe,
         &mut t,
         n.process_primitives_mut(),
         &mut i,
@@ -426,7 +415,6 @@ fn additional_texts_use_first_temporary_extent_and_preserved_st0_for_second_bott
     let bottom_word = top.to_f32();
     let done = CompletedMainLayout::continue_parent_tail(
         &mut slot,
-        &s.exe,
         &mut t,
         n.process_primitives_mut(),
         &mut i,
@@ -474,7 +462,6 @@ fn tail_rejects_foreign_or_selected_inputs_before_claim_or_resource_mutation() {
     assert!(
         CompletedMainLayout::continue_parent_tail(
             &mut slot,
-            &s.exe,
             &mut other_t,
             n.process_primitives_mut(),
             &mut i
@@ -484,7 +471,6 @@ fn tail_rejects_foreign_or_selected_inputs_before_claim_or_resource_mutation() {
     assert!(
         CompletedMainLayout::continue_parent_tail(
             &mut slot,
-            &s.exe,
             &mut t,
             n.process_primitives_mut(),
             &mut other_i
@@ -494,38 +480,11 @@ fn tail_rejects_foreign_or_selected_inputs_before_claim_or_resource_mutation() {
     assert!(
         CompletedMainLayout::continue_parent_tail(
             &mut slot,
-            &s.exe,
             &mut t,
             other_n.process_primitives_mut(),
             &mut i
         )
         .is_err()
-    );
-    assert!(
-        CompletedMainLayout::continue_parent_tail(
-            &mut slot,
-            b"bad PE",
-            &mut t,
-            n.process_primitives_mut(),
-            &mut i
-        )
-        .is_err()
-    );
-    let pe = PeImage::parse(&s.exe).unwrap();
-    let slice = pe.at(0x41e759, 1).unwrap();
-    let offset = slice.as_ptr() as usize - s.exe.as_ptr() as usize;
-    let mut changed = s.exe.clone();
-    changed[offset] ^= 1;
-    assert!(
-        CompletedMainLayout::continue_parent_tail(
-            &mut slot,
-            &changed,
-            &mut t,
-            n.process_primitives_mut(),
-            &mut i
-        )
-        .unwrap_err_text()
-        .contains("source41dcf0")
     );
     n.process_primitives_mut()
         .test_tail_word(0x590f60, 1)
@@ -533,7 +492,6 @@ fn tail_rejects_foreign_or_selected_inputs_before_claim_or_resource_mutation() {
     assert!(
         CompletedMainLayout::continue_parent_tail(
             &mut slot,
-            &s.exe,
             &mut t,
             n.process_primitives_mut(),
             &mut i
@@ -568,7 +526,6 @@ fn tail_rejects_foreign_or_selected_inputs_before_claim_or_resource_mutation() {
     assert!(
         CompletedMainLayout::continue_parent_tail(
             &mut slot,
-            &s.exe,
             &mut t,
             n.process_primitives_mut(),
             &mut i
@@ -600,7 +557,6 @@ fn failed_notice_after_additional_texts_retains_partial_owners_and_fault_without
     let mut slot = Some(before);
     let error = CompletedMainLayout::continue_parent_tail(
         &mut slot,
-        &s.exe,
         &mut t,
         n.process_primitives_mut(),
         &mut i,
@@ -636,7 +592,6 @@ fn failed_notice_after_additional_texts_retains_partial_owners_and_fault_without
     assert!(
         CompletedMainLayout::continue_parent_tail(
             &mut slot,
-            &s.exe,
             &mut t,
             n.process_primitives_mut(),
             &mut i
@@ -660,7 +615,6 @@ fn nonbirth_hide_keeps_animation_and_specialized_ret_effects_then_faults_at_grou
     let mut slot = Some(before);
     let error = CompletedMainLayout::continue_parent_tail(
         &mut slot,
-        &s.exe,
         &mut t,
         n.process_primitives_mut(),
         &mut i,
@@ -795,7 +749,6 @@ fn old_mode_five_exit_and_conditional_mode_store_read_actual_fields() {
     let mut slot = Some(before);
     let done = CompletedMainLayout::continue_parent_tail(
         &mut slot,
-        &s.exe,
         &mut t,
         n.process_primitives_mut(),
         &mut i,

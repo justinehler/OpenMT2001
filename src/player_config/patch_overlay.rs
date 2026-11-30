@@ -1,6 +1,7 @@
 //! Build a complete private view of the selected inputs with patch files overlaid.
 //! Sources are read-only; only a validated, fully copied view can be saved.
 use super::{Config, GamePaths, disc};
+use crate::content_path::ContentPath as _;
 use crate::patch::{Patch, Selection};
 use sha2::{Digest, Sha256};
 use std::{
@@ -47,7 +48,7 @@ impl OverlayPlan {
             .to_owned();
         let mut files = BTreeMap::new();
         let mut remaining_entries = MAX_FILES;
-        let standard = if source.assets.join("gamedata").is_dir() {
+        let standard = if source.assets.content_join("gamedata").is_dir() {
             "gamedata"
         } else {
             "Standard"
@@ -58,9 +59,12 @@ impl OverlayPlan {
             .and_then(Path::parent)
             .ok_or_else(|| invalid("Missing scripts root"))?;
         for (input, output) in [
-            (source.assets.join(standard), PathBuf::from("Standard")),
             (
-                source.assets.join("parameters"),
+                source.assets.content_join(standard),
+                PathBuf::from("Standard"),
+            ),
+            (
+                source.assets.content_join("parameters"),
                 PathBuf::from("parameters"),
             ),
             (scripts.to_owned(), PathBuf::from("scripts")),
@@ -245,10 +249,10 @@ impl OverlayPlan {
             let root = directory.path();
             let paths = GamePaths {
                 assets: root.into(),
-                scene_root: root.join("max"),
-                executable: root.join("mc.exe"),
-                intro_map: root.join("scripts/MAPS/intromap.lua"),
-                language: root.join("language").join(&self.locale),
+                scene_root: root.content_join("max"),
+                executable: root.content_join("mc.exe"),
+                intro_map: root.content_join("scripts/MAPS/intromap.lua"),
+                language: root.content_join("language").content_join(&self.locale),
             };
             paths.validate().map_err(io::Error::other)?;
             report(&mut progress, total_bytes, total_bytes, Path::new(""))?;

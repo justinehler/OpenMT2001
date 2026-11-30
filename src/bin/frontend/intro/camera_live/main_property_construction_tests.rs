@@ -5,6 +5,7 @@ use super::super::super::{
     process_image::Cells,
 };
 use super::*;
+use openmt2001::pe::PeImage;
 use std::{fs, path::PathBuf};
 fn path(key: &str) -> PathBuf {
     openmt2001::fixtures::path(key)
@@ -58,7 +59,6 @@ impl Supplied {
         i: &mut Images,
     ) -> AwaitingOtherMainChildren {
         Prefix::load(
-            &self.exe,
             &self.index,
             &self.archive,
             [640, 480],
@@ -105,7 +105,6 @@ fn child1_every_allocation_number_append_native_order_and_real_report_pairs() {
     let mut slot = Some(prefix);
     let done = AwaitingChild5::continue_child1(
         &mut slot,
-        &s.exe,
         &mut text,
         n.process_primitives_mut(),
         &mut images,
@@ -281,7 +280,6 @@ fn rights442960_and_shared_title_are_real_text_owners_and_palette16() {
     let pointer = prefix.as_ref().unwrap().node(shared).unwrap() as *const Node;
     let done = AwaitingChild5::continue_child1(
         &mut prefix,
-        &s.exe,
         &mut text,
         n.process_primitives_mut(),
         &mut images,
@@ -375,7 +373,6 @@ fn amount_and_special_list_use_native_subtypes_source_images_and_true_setters() 
     let mut prefix = Some(s.prefix(&mut text, &mut n, &mut images));
     let mut done = AwaitingChild5::continue_child1(
         &mut prefix,
-        &s.exe,
         &mut text,
         n.process_primitives_mut(),
         &mut images,
@@ -532,7 +529,6 @@ fn failed_duplicate_and_foreign_continuations_keep_same_owners_and_do_not_replay
     assert!(
         AwaitingChild5::continue_child1(
             &mut slot,
-            &s.exe,
             &mut text,
             n.process_primitives_mut(),
             &mut other_images
@@ -544,7 +540,6 @@ fn failed_duplicate_and_foreign_continuations_keep_same_owners_and_do_not_replay
     assert!(
         AwaitingChild5::continue_child1(
             &mut slot,
-            &s.exe,
             &mut other_text,
             n.process_primitives_mut(),
             &mut images
@@ -556,7 +551,6 @@ fn failed_duplicate_and_foreign_continuations_keep_same_owners_and_do_not_replay
     assert!(
         AwaitingChild5::continue_child1(
             &mut slot,
-            &s.exe,
             &mut text,
             other_nav.process_primitives_mut(),
             &mut images
@@ -566,23 +560,12 @@ fn failed_duplicate_and_foreign_continuations_keep_same_owners_and_do_not_replay
     assert_eq!(slot.as_ref().unwrap().root(), root);
     assert_eq!(slot.as_ref().unwrap().counter(), counter);
     assert_eq!(text.fonts().scratch, scratch);
-    assert!(
-        AwaitingChild5::continue_child1(
-            &mut slot,
-            b"missing PE",
-            &mut text,
-            n.process_primitives_mut(),
-            &mut images
-        )
-        .is_err()
-    );
     assert_eq!(
         n.process_primitives_mut().main_phase(),
         MainPhase::AwaitingOtherMainChildren
     );
     let done = AwaitingChild5::continue_child1(
         &mut slot,
-        &s.exe,
         &mut text,
         n.process_primitives_mut(),
         &mut images,
@@ -593,7 +576,6 @@ fn failed_duplicate_and_foreign_continuations_keep_same_owners_and_do_not_replay
     assert!(
         AwaitingChild5::continue_child1(
             &mut slot,
-            &s.exe,
             &mut text,
             n.process_primitives_mut(),
             &mut images
@@ -611,14 +593,8 @@ fn failed_duplicate_and_foreign_continuations_keep_same_owners_and_do_not_replay
     let ordinal = i.record(i.id(0x68afac).unwrap()).unwrap().ordinal;
     i.records.truncate(ordinal);
     assert!(
-        AwaitingChild5::continue_child1(
-            &mut failed,
-            &s.exe,
-            &mut t,
-            nav.process_primitives_mut(),
-            &mut i
-        )
-        .is_err()
+        AwaitingChild5::continue_child1(&mut failed, &mut t, nav.process_primitives_mut(), &mut i)
+            .is_err()
     );
     assert_eq!(nav.process_primitives_mut().main_phase(), MainPhase::Failed);
     assert_eq!(failed.as_ref().unwrap().phase(), MainPhase::Failed);
@@ -626,14 +602,8 @@ fn failed_duplicate_and_foreign_continuations_keep_same_owners_and_do_not_replay
     let journal = failed.as_ref().unwrap().journal().len();
     let scratch = t.fonts().scratch.clone();
     assert!(
-        AwaitingChild5::continue_child1(
-            &mut failed,
-            &s.exe,
-            &mut t,
-            nav.process_primitives_mut(),
-            &mut i
-        )
-        .is_err()
+        AwaitingChild5::continue_child1(&mut failed, &mut t, nav.process_primitives_mut(), &mut i)
+            .is_err()
     );
     assert_eq!(failed.as_ref().unwrap().journal().len(), journal);
     assert_eq!(t.fonts().scratch, scratch);
@@ -643,14 +613,8 @@ fn failed_duplicate_and_foreign_continuations_keep_same_owners_and_do_not_replay
     let mut no_font = Some(s.prefix(&mut t, &mut nav, &mut i));
     t.fonts_mut().fonts.remove(&0); //negative resource failure, never a successful fixture
     assert!(
-        AwaitingChild5::continue_child1(
-            &mut no_font,
-            &s.exe,
-            &mut t,
-            nav.process_primitives_mut(),
-            &mut i
-        )
-        .is_err()
+        AwaitingChild5::continue_child1(&mut no_font, &mut t, nav.process_primitives_mut(), &mut i)
+            .is_err()
     );
     assert_eq!(nav.process_primitives_mut().main_phase(), MainPhase::Failed);
     assert_eq!(
@@ -680,7 +644,6 @@ fn actual_process_birth_and_source_guards_control_no_selection_domain() {
     assert!(
         AwaitingChild5::continue_child1(
             &mut slot,
-            &s.exe,
             &mut text,
             n.process_primitives_mut(),
             &mut images
@@ -701,7 +664,6 @@ fn actual_process_birth_and_source_guards_control_no_selection_domain() {
     assert_eq!(saved, 0);
     let done = AwaitingChild5::continue_child1(
         &mut slot,
-        &s.exe,
         &mut text,
         n.process_primitives_mut(),
         &mut images,

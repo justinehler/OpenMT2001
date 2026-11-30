@@ -406,7 +406,9 @@ fn run(boundary_hour: u32) {
         assert_eq!(image.f32_at(0x534200).unwrap(), 1., "original currency scale");
         assert_eq!(card_row[16], 0, "original card1 notice gate is disabled; financial posting proves its effect");
         let notice_body = word(card_row, 4).wrapping_add(1);
-        let notice_actor: [u8;96] = source.roster.manager.players[human_slot].bytes[0x158..0x1b8].try_into().unwrap();
+        // A notice carries the name only: the rest of its buffer is zero.
+        let mut notice_actor = [0u8; 96];
+        for (out, byte) in notice_actor.iter_mut().zip(source.roster.manager.players[human_slot].bytes[0x158..0x1b8].iter().take_while(|b| **b != 0)) { *out = *byte; }
         let notices = |prompts: &[crate::prompt::Request]| prompts.iter().filter(|p|
             p.title == 1488 && p.body == notice_body && p.card.is_some_and(|c| c.actor == notice_actor)).count();
         let pending = |s: &Session<'_>| s.live_commands.snapshot().unwrap().iter().filter(|(_,_,_,_,c)|

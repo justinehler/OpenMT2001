@@ -1030,21 +1030,14 @@ pub struct Literals {
 }
 impl Literals {
     pub fn from_pe(pe: &PeImage<'_>) -> Result<Self, String> {
-        fn string(pe: &PeImage<'_>, at: u32, max: usize) -> Result<Vec<u8>, String> {
-            let b = pe.at(at, max)?;
-            let end = b
-                .iter()
-                .position(|&b| b == 0)
-                .ok_or("case0 PE string unterminated")?;
-            Ok(b[..end].to_vec())
-        }
-        let b = pe.at(0x534ce8, 16)?;
+        let literals = pe
+            .game_data()?
+            .get(openmt2001::game_data::interface::TEXT_LITERALS)
+            .map_err(|error| error.to_string())?;
         Ok(Self {
-            version: string(pe, 0x5333ac, 64)?,
-            space: string(pe, 0x533278, 8)?,
-            colors: std::array::from_fn(|i| {
-                u32::from_le_bytes(b[i * 4..i * 4 + 4].try_into().unwrap())
-            }),
+            version: literals.version.clone(),
+            space: literals.space.clone(),
+            colors: literals.colors,
         })
     }
 }

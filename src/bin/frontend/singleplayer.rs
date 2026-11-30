@@ -3,6 +3,7 @@ use crate::{
     load::{ascii, level_labels, wrap_lines},
     ui::{self, Surface},
 };
+use openmt2001::content_path::ContentPath as _;
 use openmt2001::{
     archive::ArchiveIndex,
     pe::PeImage,
@@ -1830,7 +1831,7 @@ impl SinglePlayer {
                 .iter()
                 .map(Surface::from_cached_texture)
                 .collect(),
-            tab: fs::read(installer.join("Standard/fonts/tahoma12bldnoantip.tab"))
+            tab: fs::read(installer.content_join("Standard/fonts/tahoma12bldnoantip.tab"))
                 .map_err(|e| e.to_string())?,
             // 4997d3/4997e5, 499904/499916 and 49c65a/49c72d select Font2
             // for the Scenario and Tutorial descriptions and list columns.
@@ -1838,20 +1839,22 @@ impl SinglePlayer {
                 .iter()
                 .map(Surface::from_cached_texture)
                 .collect(),
-            scenario_list_tab: fs::read(installer.join("Standard/fonts/tahoma11noantip.tab"))
-                .map_err(|e| e.to_string())?,
+            scenario_list_tab: fs::read(
+                installer.content_join("Standard/fonts/tahoma11noantip.tab"),
+            )
+            .map_err(|e| e.to_string())?,
             // 4a82ed..4a8388 select font3 for all six name/Locked widgets.
             slot_fonts: texture.textures[6..8]
                 .iter()
                 .map(Surface::from_cached_texture)
                 .collect(),
-            slot_tab: fs::read(installer.join("Standard/fonts/tahoma10bldnoantip.tab"))
+            slot_tab: fs::read(installer.content_join("Standard/fonts/tahoma10bldnoantip.tab"))
                 .map_err(|e| e.to_string())?,
             title_fonts: texture.textures[8..10]
                 .iter()
                 .map(Surface::from_cached_texture)
                 .collect(),
-            title_tab: fs::read(installer.join("Standard/fonts/coppgoth23p.tab"))
+            title_tab: fs::read(installer.content_join("Standard/fonts/coppgoth23p.tab"))
                 .map_err(|e| e.to_string())?,
             strings: strings
                 .iter()

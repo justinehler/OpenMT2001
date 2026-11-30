@@ -1,6 +1,7 @@
 //! In-game Options overlay. The supplied original recording places its four
 //! rows in `main_menu.tm` MAIN_BUTT02..05, beneath the retained logo.
 use crate::ui::Surface;
+use openmt2001::content_path::ContentPath as _;
 use openmt2001::{
     archive::ArchiveIndex,
     mesh::CachedMesh,
@@ -163,10 +164,10 @@ impl Assets {
             .iter()
             .map(Surface::from_cached_texture)
             .collect();
-        let tab = fs::read(installer.join("Standard/fonts/coppgoth23p.tab"))
+        let tab = fs::read(installer.content_join("Standard/fonts/coppgoth23p.tab"))
             .map_err(|e| e.to_string())?;
-        let off = fs::read(language.join("tycoon.off")).map_err(|e| e.to_string())?;
-        let bin = fs::read(language.join("tycoon.bin")).map_err(|e| e.to_string())?;
+        let off = fs::read(language.content_join("tycoon.off")).map_err(|e| e.to_string())?;
+        let bin = fs::read(language.content_join("tycoon.bin")).map_err(|e| e.to_string())?;
         let mut cursor = 0usize;
         let mut rows = Vec::new();
         for length in off.chunks_exact(2) {

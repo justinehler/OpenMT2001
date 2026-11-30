@@ -1,5 +1,6 @@
 use super::*;
 use network::commands::Gameplay;
+use std::io::{Read, Write};
 
 fn until(mut accept: impl FnMut() -> bool) {
     let end = Instant::now() + Duration::from_secs(15);
@@ -217,4 +218,98 @@ fn queue_allowance_retains_ten_minutes_of_six_player_bursts_at_four_times_speed(
     eprintln!(
         "stall allowance: {per_frame} bytes/item, 120 items/s, ten minutes within {GAMEPLAY_CAPACITY} bytes"
     );
+}
+
+/// A hand-driven client, to put exact frames on the host's socket.
+struct RawPeer {
+    stream: std::net::TcpStream,
+    session: [u8; 16],
+    next: u64,
+}
+impl RawPeer {
+    fn join(address: std::net::SocketAddr, token: i8) -> Self {
+        let stream = std::net::TcpStream::connect(address).unwrap();
+        let mut peer = Self {
+            stream,
+            session: [0; 16],
+            next: 0,
+        };
+        let hello = peer.frame(Message::Hello);
+        peer.write(&hello);
+        let mut welcome = [0; network::codec::HEADER + 1];
+        peer.stream.read_exact(&mut welcome).unwrap();
+        peer.session = network::codec::decode(&welcome).unwrap().session;
+        peer.next = 0;
+        let join = peer.join_request(token);
+        peer.write(&join);
+        peer
+    }
+    fn frame(&mut self, message: Message) -> Vec<u8> {
+        let frame = network::Frame {
+            session: self.session,
+            sequence: self.next,
+            message,
+        };
+        self.next += 1;
+        network::codec::encode(&frame).unwrap()
+    }
+    fn join_request(&mut self, token: i8) -> Vec<u8> {
+        self.frame(Message::LobbyRequest(network::lobby::Request::Join {
+            name: format!("Raw {token}").into_bytes(),
+            token,
+        }))
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        self.stream.write_all(bytes).unwrap();
+    }
+}
+
+fn wait_for_humans(host: &Handle, count: usize) {
+    super::tests::wait(host, |update| {
+        matches!(update, Update::Lobby(view) if view
+            .snapshot
+            .rows
+            .iter()
+            .filter(|row| row.player.kind == network::RowKind::Human)
+            .count() == count)
+    });
+}
+
+/// The refusal of a request has nowhere to go once the same receive pass
+/// has dropped its link; the lobby carries on without that peer.
+#[test]
+fn wire_robustness_a_refused_request_before_a_bad_frame_does_not_end_the_host() {
+    let (host, address) = super::tests::open_lobby();
+    let mut peer = RawPeer::join(address, 1);
+    wait_for_humans(&host, 2);
+    // Joining twice is refused. Both frames arrive together.
+    let mut bytes = peer.join_request(2);
+    bytes.extend_from_slice(&[0; network::codec::HEADER]);
+    let owner = super::tests::captured_owner(&host);
+    let held = owner.lock().unwrap();
+    peer.write(&bytes);
+    drop(held);
+    wait_for_humans(&host, 1);
+}
+
+/// A chat line relayed to a player who left in the same receive pass is
+/// simply not delivered there.
+#[test]
+fn wire_robustness_chat_beside_a_departure_does_not_end_the_host() {
+    let (host, address) = super::tests::open_lobby();
+    let mut talker = RawPeer::join(address, 1);
+    wait_for_humans(&host, 2);
+    let mut leaver = RawPeer::join(address, 2);
+    wait_for_humans(&host, 3);
+    let line = talker.frame(Message::Chat(network::chat::Packet {
+        sender: 0,
+        recipients: 0,
+        text: b"hello".to_vec(),
+    }));
+    let owner = super::tests::captured_owner(&host);
+    let held = owner.lock().unwrap();
+    talker.write(&line);
+    leaver.write(&[0; network::codec::HEADER]);
+    drop(held);
+    wait_for_humans(&host, 2);
 }
