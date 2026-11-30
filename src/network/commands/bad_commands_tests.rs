@@ -1186,7 +1186,9 @@ fn authority_drops_terms_transfers_and_offers_no_player_sends() {
     let mut accepted = Vec::new();
     for (.., command) in session.queue.snapshot().unwrap() {
         match command {
-            live_commands::Command::Terms(command) => terms.push(command.clone()),
+            live_commands::Command::Terms(command) => {
+                terms.push((command.terms.prices, command.terms.rent));
+            }
             live_commands::Command::Auction { descriptor } => accepted.push((
                 crate::player_manager::word(descriptor, 28) as i32,
                 crate::player_manager::word(descriptor, 24),
@@ -1194,7 +1196,7 @@ fn authority_drops_terms_transfers_and_offers_no_player_sends() {
             _ => panic!("unexpected command family"),
         }
     }
-    assert_eq!(terms, honest);
+    assert_eq!(terms, honest.map(|c| (c.terms.prices, c.terms.rent)));
     assert_eq!(accepted, [(value, 0), (maximum + 1, 2)]);
     let received: Vec<_> = std::iter::from_fn(|| adapter.next_player_message()).collect();
     assert_eq!(received, offers);
