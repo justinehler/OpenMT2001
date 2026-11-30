@@ -312,7 +312,7 @@ impl Intro {
                         snapshot_tick: 0,
                         card_input: crate::card_panel::Input::default(),
                         card_selection: None,
-                        prompts: crate::prompt::State::default(),
+                        prompts: crate::prompt::SharedState::default(),
                         event_list: crate::event_list::View::default(),
                         stats_panel: crate::stats_panel::View::default(),
                         market_share_panel: crate::market_share_panel::View::default(),

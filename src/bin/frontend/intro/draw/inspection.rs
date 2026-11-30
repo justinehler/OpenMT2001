@@ -1069,7 +1069,7 @@ impl Intro {
                     );
                     let panel = menu.prompt_assets().prepare_positioned(
                         &self.renderer,
-                        &view.prompts,
+                        &view.prompts.lock(),
                         view.live_status.as_ref().map_or([0.; 2], |status| {
                             status.tutorial_interaction.prompt_offset()
                         }),

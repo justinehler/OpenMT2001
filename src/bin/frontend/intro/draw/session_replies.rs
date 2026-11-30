@@ -115,14 +115,18 @@ impl Intro {
             if let Some(receiver) = &view.status_pending {
                 match receiver.try_recv() {
                     Ok(mut status) => {
-                        // Advance existing slots before admitting requests from
-                        // this snapshot: they did not exist in earlier updates.
-                        apply_prompt_updates(
-                            &mut view.prompts,
-                            view._fresh_session.as_ref(),
-                            &mut view.prompt_reply,
-                            status.prompt_updates,
-                        )?;
+                        view.prompts = status.prompt_state.clone();
+                        // Live queues are advanced on the worker inside the
+                        // panel walk. Standalone presenters retain their clock
+                        // driver and admit snapshot requests afterward.
+                        if !view.prompts.worker_owned() {
+                            apply_prompt_updates(
+                                &mut view.prompts.lock(),
+                                view._fresh_session.as_ref(),
+                                &mut view.prompt_reply,
+                                status.prompt_updates,
+                            )?;
+                        }
                         view.observe_secondary_fade(status.interface_ticks);
                         if let Some(image) = &status.window_texture {
                             self.renderer.publish_window_texture(image.pixels.clone())?;
@@ -283,12 +287,14 @@ impl Intro {
                 match reply.try_recv() {
                     Ok(clock) => {
                         view.environment_pending = None;
-                        apply_prompt_updates(
-                            &mut view.prompts,
-                            view._fresh_session.as_ref(),
-                            &mut view.prompt_reply,
-                            clock.prompt_updates,
-                        )?;
+                        if !view.prompts.worker_owned() {
+                            apply_prompt_updates(
+                                &mut view.prompts.lock(),
+                                view._fresh_session.as_ref(),
+                                &mut view.prompt_reply,
+                                clock.prompt_updates,
+                            )?;
+                        }
                         view.observe_secondary_fade(clock.interface_ticks);
                         view.time_panel.update_clock(
                             &self.assets.time_panel,
