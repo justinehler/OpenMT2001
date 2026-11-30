@@ -2,6 +2,9 @@ use super::*;
 use crate::present::Blit;
 use openmt2001::render::{SurfaceMode, TexturedDraw};
 
+#[path = "auction_projection_tests.rs"]
+mod auction_projection_tests;
+
 struct OffscreenPresenter<'a> {
     renderer: &'a Renderer,
     blit: Blit,
@@ -1332,4 +1335,78 @@ fn frame_layout_legacy_targets_match_the_reference_frame_bytes() {
             );
         }
     }
+}
+
+#[test]
+fn aspect_ui_pixel_centres_follow_the_ui_viewport() {
+    let mut renderer = renderer();
+    renderer.set_aspect_ui(true);
+    let presenter = OffscreenPresenter {
+        renderer: &renderer,
+        blit: Blit::new(&renderer.device, COLOR_FORMAT),
+        format: COLOR_FORMAT,
+    };
+    // A 12x6 target has an 8x6 UI viewport starting at x = 2: two target
+    // pixels per logical unit, as in the frontend's fixed-scale frame.
+    let frame = FrameTarget::new(&presenter, &renderer, [12, 6]);
+    // A white face inside an opaque one-texel black outline, placed half a
+    // logical unit before the origin like the original's glyph quads.
+    let mut rgba = [0, 0, 0, 255].repeat(9);
+    rgba[4 * 4..5 * 4].copy_from_slice(&[255; 4]);
+    let corners = [
+        [-0.5, 2.5, 0., 1.],
+        [2.5, 2.5, 1., 1.],
+        [2.5, -0.5, 1., 0.],
+        [-0.5, -0.5, 0., 0.],
+    ];
+    let vertices = [0, 1, 2, 0, 2, 3].map(|i: usize| {
+        let [x, y, u, v] = corners[i];
+        [x, y, 0.5, 58. / 255., 253. / 255., 135. / 255., u, v]
+    });
+    let camera = [
+        2. / 4.,
+        0.,
+        0.,
+        0.,
+        0.,
+        -2. / 3.,
+        0.,
+        0.,
+        0.,
+        0.,
+        1.,
+        0.,
+        -1.,
+        1.,
+        0.,
+        1.,
+    ];
+    let world = renderer.prepare(&[], camera, None).unwrap();
+    let scene = renderer
+        .prepare(
+            &[TexturedDraw {
+                view_projection: None,
+                vertices: &vertices,
+                specular: None,
+                diffuse_alpha: None,
+                mode: SurfaceMode::Overlay,
+                width: 3,
+                height: 3,
+                rgba: &rgba,
+                mipmaps: false,
+                secondary: None,
+            }],
+            camera,
+            None,
+        )
+        .unwrap();
+    renderer.draw_prepared(&frame.world_color_view, &frame.world_depth_view, &world);
+    frame.finish_world(&renderer);
+    renderer.draw_overlay(&frame.color_view, &frame.depth_view, &scene);
+    let pixels = readback(&renderer, &frame.color);
+    let pixel = |x: usize, y: usize| &pixels[(y * 12 + x) * 4..(y * 12 + x) * 4 + 3];
+    // With the offset taken from the 12-pixel target, these samples would sit
+    // a sixth of a pixel off the texel centres and blend outline with face.
+    assert_eq!(pixel(2, 2), [0, 0, 0], "outline texel");
+    assert_eq!(pixel(4, 2), [58, 253, 135], "face texel");
 }

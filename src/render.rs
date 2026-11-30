@@ -1725,10 +1725,15 @@ impl Renderer {
         // viewport, whose pixel centers are integers. wgpu centers are at
         // n + 0.5, so translate UI by half a target pixel after projection.
         // Applying this in target pixels also covers resized/enhanced frames.
-        let pixel_center = [
-            1. / target.texture().width() as f32,
-            -1. / target.texture().height() as f32,
-        ];
+        // The opt-in aspect layout draws UI through a narrower viewport, and
+        // clip space spans that viewport, not the whole target.
+        let (ui_viewport, pixel_center) = ui_render_geometry(
+            self.aspect_ui,
+            overlay,
+            preserve_depth,
+            target.texture().width(),
+            target.texture().height(),
+        );
         for draw in draws.clone() {
             if target.texture().sample_count() == 1
                 && matches!(draw.mode, SurfaceMode::Overlay | SurfaceMode::UiDepth)
@@ -1781,21 +1786,9 @@ impl Renderer {
                 }),
                 ..Default::default()
             });
-            if self.aspect_ui && overlay && !preserve_depth {
-                let width = target.texture().width() as f32;
-                let height = target.texture().height() as f32;
-                let scale = (width / 4.).min(height / 3.);
-                let w = scale * 4.;
-                let h = scale * 3.;
-                let x = (width - w) / 2.;
-                let y = (height - h) / 2.;
-                pass.set_viewport(x, y, w, h, 0., 1.);
-                pass.set_scissor_rect(
-                    x.floor() as u32,
-                    y.floor() as u32,
-                    ((x + w).ceil() - x.floor()) as u32,
-                    ((y + h).ceil() - y.floor()) as u32,
-                );
+            if let Some([x, y, w, h]) = ui_viewport {
+                pass.set_viewport(x as f32, y as f32, w as f32, h as f32, 0., 1.);
+                pass.set_scissor_rect(x, y, w, h);
             }
             for draw in draws {
                 if draw.count == 0 {
@@ -1849,6 +1842,90 @@ mod pavement_tests;
 
 #[cfg(test)]
 mod anisotropy_tests;
+
+/// No viewport/scissor override outside the opt-in UI pass; its shift retains
+/// the original target-sized calculation exactly.
+fn ui_render_geometry(
+    aspect_ui: bool,
+    overlay: bool,
+    preserve_depth: bool,
+    width: u32,
+    height: u32,
+) -> (Option<[u32; 4]>, [f32; 2]) {
+    let viewport =
+        (aspect_ui && overlay && !preserve_depth).then(|| aspect_ui_viewport(width, height));
+    let [_, _, ui_width, ui_height] = viewport.unwrap_or([0, 0, width, height]);
+    (viewport, [1. / ui_width as f32, -1. / ui_height as f32])
+}
+
+/// Centred 4:3 UI viewport `[x, y, width, height]` in whole target pixels.
+/// A fractional origin or size would put every UI edge between pixels (a
+/// 1707x960 fixed-scale target at 16:9 has an odd margin), so the size is
+/// rounded and the origin floored; the canvas is then at most one pixel off
+/// centre.
+pub fn aspect_ui_viewport(width: u32, height: u32) -> [u32; 4] {
+    let scale = (width as f32 / 4.).min(height as f32 / 3.);
+    let w = ((scale * 4.).round() as u32).clamp(1, width.max(1));
+    let h = ((scale * 3.).round() as u32).clamp(1, height.max(1));
+    [
+        (width - w.min(width)) / 2,
+        (height - h.min(height)) / 2,
+        w,
+        h,
+    ]
+}
+
+#[cfg(test)]
+mod aspect_ui_viewport_tests {
+    use super::{aspect_ui_viewport, ui_render_geometry};
+
+    #[test]
+    fn legacy_ui_geometry_matches_main_exactly() {
+        // Main uses the full target's default viewport/scissor and these two
+        // reciprocals for every non-aspect layout. Original is fixed 1280x960;
+        // stretch/pillarbox also cover half scale and native 16:9 targets.
+        for (layout, sizes) in [
+            ("Original", &[[1280, 960]][..]),
+            ("stretch", &[[1280, 960], [640, 480], [1920, 1080]][..]),
+            ("pillarbox", &[[1280, 960], [640, 480], [1440, 1080]][..]),
+        ] {
+            for &[width, height] in sizes {
+                let full_target = [0, 0, width, height];
+                let main_shift = [1. / width as f32, -1. / height as f32];
+                for overlay in [false, true] {
+                    for preserve_depth in [false, true] {
+                        let (viewport, shift) =
+                            ui_render_geometry(false, overlay, preserve_depth, width, height);
+                        assert_eq!(viewport, None, "{layout}");
+                        assert_eq!(viewport.unwrap_or(full_target), full_target, "viewport");
+                        assert_eq!(viewport.unwrap_or(full_target), full_target, "scissor");
+                        assert_eq!(shift.map(f32::to_bits), main_shift.map(f32::to_bits));
+                    }
+                }
+            }
+        }
+        // Even aspect mode must leave world and depth-preserving passes alone.
+        for (overlay, preserve_depth) in [(false, false), (false, true), (true, true)] {
+            let (viewport, shift) = ui_render_geometry(true, overlay, preserve_depth, 1707, 960);
+            assert_eq!(viewport, None);
+            assert_eq!(
+                shift.map(f32::to_bits),
+                [1. / 1707., -1. / 960.].map(f32::to_bits)
+            );
+        }
+    }
+
+    #[test]
+    fn aspect_ui_viewport_is_centred_four_by_three_on_whole_pixels() {
+        assert_eq!(aspect_ui_viewport(1280, 960), [0, 0, 1280, 960]);
+        assert_eq!(aspect_ui_viewport(1920, 1080), [240, 0, 1440, 1080]);
+        // Fixed scale at 16:9: the 427-pixel margin splits 213/214.
+        assert_eq!(aspect_ui_viewport(1707, 960), [213, 0, 1280, 960]);
+        assert_eq!(aspect_ui_viewport(800, 800), [0, 100, 800, 600]);
+        assert_eq!(aspect_ui_viewport(1, 1), [0, 0, 1, 1]);
+    }
+}
+
 #[cfg(all(test, feature = "capture"))]
 mod ui_pixel_center_tests;
 
@@ -1872,6 +1949,26 @@ fn camera_uniform(camera: [f32; 16], fog: Option<EyeFog>) -> Result<[f32; 24], S
         values[21] = fog.end;
     }
     Ok(values)
+}
+
+#[test]
+fn fog_uniform_switch_preserves_enabled_bytes_and_disables_blending() {
+    let camera = [1.; 16];
+    let fog = EyeFog {
+        color: 0xff4080c0,
+        start: 100.,
+        end: 3000.,
+    };
+    let mut expected = [0.; 24];
+    expected[..16].copy_from_slice(&camera);
+    expected[16..22].copy_from_slice(&[64. / 255., 128. / 255., 192. / 255., 1., 100., 3000.]);
+    assert_eq!(
+        camera_uniform(camera, Some(fog)).unwrap().map(f32::to_bits),
+        expected.map(f32::to_bits)
+    );
+    let off = camera_uniform(camera, None).unwrap();
+    assert_eq!(off[..16], camera);
+    assert_eq!(off[16..], [0.; 8]);
 }
 
 fn expand_vertices(draw: &TexturedDraw<'_>) -> Result<Vec<[f32; 14]>, String> {

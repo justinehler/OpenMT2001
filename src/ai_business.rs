@@ -72,46 +72,46 @@ fn price_change(value: f64) -> f64 {
     f64::from(tenths) * f64::from(0.1_f32) + whole
 }
 
-fn price_change_extended(mut value: crate::x87::Sum) -> crate::x87::Sum {
+fn price_change_extended(mut value: crate::x87::Sum) -> Result<crate::x87::Sum, &'static str> {
     use crate::x87::Sum;
     // 468138..468170 (and 468310..46834a): only the absolute whole
     // part is stored to f32. The original change survives that store.
     let whole = value.ftol_low_word().wrapping_abs() as f32;
-    value.add_f32(-whole).expect("finite whole price");
-    value.mul_f32(10.).expect("finite price scale");
+    value.add_f32(-whole)?;
+    value.mul_f32(10.)?;
     let mut change = Sum::from_i32(value.ftol_low_word().wrapping_abs());
-    change.mul_f32(0.1_f32).expect("finite price tenth");
-    change.add_f32(whole).expect("finite whole price");
-    change
+    change.mul_f32(0.1_f32)?;
+    change.add_f32(whole)?;
+    Ok(change)
 }
 
-fn reduced_price(price: f32, ratio: i32) -> f32 {
+fn reduced_price(price: f32, ratio: i32) -> Result<f32, &'static str> {
     use crate::x87::Sum;
     if let Ok(mut next) = Sum::from_f32(price) {
         let mut discount = Sum::from_i32(ratio);
-        discount.mul_f32(0.625).expect("finite discount scale");
+        discount.mul_f32(0.625)?;
         let maximum = Sum::from_i32(50);
         if discount.compare(maximum).is_gt() {
             discount = maximum;
         }
-        discount.mul_f32(0.01_f32).expect("finite discount percent");
+        discount.mul_f32(0.01_f32)?;
         discount.mul(next);
-        next.add(price_change_extended(discount).negated());
-        let minimum = Sum::from_f32(0.1_f32).expect("finite minimum price");
-        if next.compare(minimum).is_lt() {
+        next.add(price_change_extended(discount)?.negated());
+        let minimum = Sum::from_f32(0.1_f32)?;
+        Ok(if next.compare(minimum).is_lt() {
             0.1
         } else {
             next.to_f32()
-        }
+        })
     } else {
         let ratio = (f64::from(ratio) * 0.625).min(50.);
         let old = f64::from(price);
         let next = old - price_change(ratio * f64::from(0.01_f32) * old);
-        if below_or_unordered(next, f64::from(0.1_f32)) {
+        Ok(if below_or_unordered(next, f64::from(0.1_f32)) {
             0.1
         } else {
             next as f32
-        }
+        })
     }
 }
 
@@ -232,7 +232,7 @@ pub fn adjust(record: &mut [u8; 544], inputs: &BusinessDayInputs<'_>) -> Result<
             let ratio = (i32::from(quantity) * 100)
                 .checked_div(target)
                 .ok_or("original AI stock ratio divides by zero")?;
-            let next = reduced_price(float(record, 0x1c4 + slot * 4), ratio);
+            let next = reduced_price(float(record, 0x1c4 + slot * 4), ratio)?;
             record[price_at..price_at + 4].copy_from_slice(&next.to_le_bytes());
             record[0x208] = 1;
             let wholesale = *inputs

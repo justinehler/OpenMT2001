@@ -33,6 +33,7 @@
 //! | 27..2a auction notifications | Addressed 48-byte inbox descriptor padded to an auction envelope, immediate, no additional delay | Authority only, request owner 0 | 0x451720 / 0x450a30 |
 //! | Player messages (signed kind >= 21) | `player_messages::Packet` (48 bytes), sender/recipient/kind/args | Any admitted peer, but a client's sender must be its bound human row; clients send to authority, which routes locally, broadcasts, or forwards only to the recipient's peer | 0x48cab0 / 0x451720 / 0x4e2590 / 0x450a30 |
 //! | Category-ready | Internal runtime event, no remote request decoder | Allowed in the connected queue; generated locally by the property/auction lifecycle | 0x450a30 |
+//! | Qualified command request kinds (complete) | Ordinary: 09, 0a, 0f..13, 15, 16, 18, 1a; auction envelope: 16, 19, 1d..20, 27..2a | Schema and acting-row checks below apply before admission | 0x451720 / 0x450a30 |
 //! | Other command kinds / schemas | No qualified decoder | Unsupported as command requests; other live command variants are refused by the connected queue drain | 0x450a30 |
 //!
 //! The kind-08 tick ceiling is separate authority-only connection control
@@ -49,6 +50,9 @@
 //! coverage for every inbox kind. The submitting gameplay caller still owns its
 //! original quote/offer policy; a wire owner is never authority.
 mod auction;
+
+/// Literal passed to the returning native warning dialog (0x450a30).
+pub const LATE_MESSAGE: u32 = 0x539efc;
 
 use super::{Connection, Error, Message, Owner, Result, SLOTS, SessionBinding, Transfer};
 
@@ -440,15 +444,12 @@ pub enum Gameplay {
         binding: SessionBinding,
         tick: u32,
     },
-    Absent {
-        binding: SessionBinding,
-        slot: u8,
-    },
     Frame(Box<Ingress>),
-    /// Every old-authority frame precedes this role transition; departure
-    /// follows it so only the new authority schedules status and removal.
+    /// Every old-authority frame precedes this role transition. Include all
+    /// known departures so the new authority cannot grant past their removal.
     Promoted {
         binding: SessionBinding,
+        departed: [bool; SLOTS],
     },
     /// The connection ended. Every complete frame it delivered precedes this,
     /// as 0x4e2740 drains the receive FIFO before its disconnect table.
@@ -632,6 +633,10 @@ impl<'a> Targets<'a> {
 /// Simulation-thread command adapter. All simulation storage is borrowed from
 /// the actual Session; this object owns neither a shadow queue nor a clock.
 pub struct Adapter {
+    #[cfg(feature = "lua4")]
+    late: Option<crate::live_commands::Command>,
+    /// The native dispatcher blocks receipt until this warning is acknowledged.
+    pub late_notice: super::synchronization::sample::Dialogs,
     binding: SessionBinding,
     host: bool,
     promotion: bool,
@@ -643,6 +648,7 @@ pub struct Adapter {
     next_commit: u64,
     next_enqueued: u64,
     deadline: u32,
+    inherited_deadline: Option<u32>,
     pending_local: std::collections::VecDeque<(Request, bool)>,
     received_messages: std::collections::VecDeque<crate::player_messages::Packet>,
     /// Peers whose connection ended; each is removed once.
@@ -681,6 +687,9 @@ impl Adapter {
             return Err(Error::Peer);
         }
         Ok(Self {
+            #[cfg(feature = "lua4")]
+            late: None,
+            late_notice: Default::default(),
             binding,
             host,
             promotion: false,
@@ -692,6 +701,7 @@ impl Adapter {
             next_commit: 0,
             next_enqueued: 0,
             deadline: 25,
+            inherited_deadline: None,
             pending_local: Default::default(),
             received_messages: Default::default(),
             departed: [false; SLOTS],
@@ -712,17 +722,46 @@ impl Adapter {
     pub fn take_promotion(&mut self) -> bool {
         std::mem::take(&mut self.promotion)
     }
+    #[cfg(feature = "lua4")]
+    fn receive_promotion(
+        &mut self,
+        binding: SessionBinding,
+        departed: [bool; SLOTS],
+    ) -> Result<()> {
+        if binding != self.binding {
+            return Err(Error::World);
+        }
+        if self.host
+            || departed[usize::from(self.local_peer)]
+            || !departed[usize::from(self.authority)]
+        {
+            return Err(Error::Peer);
+        }
+        // Retain the disconnect table with the handoff. Status/removal still
+        // waits for promote(), after old-host synchronization is drained.
+        for (slot, absent) in departed.into_iter().enumerate() {
+            if absent && slot != usize::from(self.authority) {
+                self.retain_departure(slot);
+            }
+        }
+        // Preserve removal order: skipped candidates precede the old host.
+        self.retain_departure(usize::from(self.authority));
+        self.promotion = true;
+        Ok(())
+    }
     /// Become the authority without changing peer numbers, commit order or the
     /// already-granted ceiling. Connection migration is handled separately.
     pub fn promote(&mut self) {
+        self.inherited_deadline = Some(self.deadline);
         self.authority = self.local_peer;
         self.host = true;
     }
-    /// After a normal grant at g, deadline = g + 25. For ticks at or after g,
-    /// tick + 25 <= deadline is true exactly at g, like the old same-tick gate.
-    /// It also protects a promoted client's inherited, farther-ahead ceiling.
+    /// Only a promoted client behind an inherited ceiling must wait. A normal
+    /// grant at g leaves deadline = g + 25 and does not delay decisions at g
+    /// (0x451720, 0x481680).
     fn commit_deferred(&self, tick: u32) -> bool {
-        u64::from(tick) + 25 <= u64::from(self.deadline)
+        self.inherited_deadline
+            .is_some_and(|deadline| u64::from(tick) + 25 <= u64::from(deadline))
     }
     /// The authority has seen the connection of this player's peer end.
     pub fn connection_ended(&self, player: usize) -> bool {
@@ -957,22 +996,24 @@ impl Adapter {
         if !self.host || peer == self.authority {
             return Err(Error::Peer);
         }
-        let seen = self
-            .departed
-            .get_mut(usize::from(peer))
-            .ok_or(Error::Peer)?;
-        if !*seen {
-            *seen = true;
-            self.departures.push_back(peer);
+        if usize::from(peer) >= SLOTS {
+            return Err(Error::Peer);
         }
+        self.retain_departure(usize::from(peer));
         Ok(())
+    }
+    fn retain_departure(&mut self, slot: usize) {
+        if !self.departed[slot] {
+            self.departed[slot] = true;
+            self.departures.push_back(slot as u8);
+        }
     }
     /// 0x4e2740 -> 0x450670 during play: for each departed peer's active
     /// player, the authority schedules kind 9 status `(player, 3)` and then
     /// kind 10 removal through the ordinary Total+25 schedule, applying them
     /// locally and on every remaining peer at the same tick. Removal releases
     /// ownership and deactivates the player; no computer takes it over.
-    /// A tick whose deadline was already granted waits for the next one.
+    /// A promoted authority first clears the inherited client ceiling.
     #[cfg(feature = "lua4")]
     pub fn remove_departed(
         &mut self,
@@ -1261,8 +1302,10 @@ impl Adapter {
         }
         worker.send_gameplay(self.binding, None, message)
     }
-    /// Ordered ingress and kind8 grants at the authority's tick ceiling. Borrow the
-    /// actual Session queue/pause/tasks; no replacement timer records are made.
+    /// Receive maintenance (0x450430 -> 0x450410 -> 0x4e2740): the 5 Hz
+    /// wall-clock task has mask 0, so it runs while logic is paused. Its phase
+    /// comes from the activity accumulator, never Total % 5 (0x4eb8b0).
+    /// Borrow the actual Session queue/pause/tasks; no replacement timers.
     #[cfg(feature = "lua4")]
     #[allow(clippy::too_many_arguments)]
     pub fn pump(
@@ -1275,16 +1318,35 @@ impl Adapter {
         pause: &mut crate::pause::State,
         tasks: &mut [[u8; 20]],
     ) -> std::result::Result<(), String> {
+        self.poll(worker, tick, queue, categories, targets, pause, tasks, true)
+    }
+    /// Keep client ingress and transport failures live between maintenance
+    /// callbacks; the authority only stamps received decisions in maintenance.
+    #[cfg(feature = "lua4")]
+    #[allow(clippy::too_many_arguments)]
+    pub fn poll(
+        &mut self,
+        worker: &super::lobby::worker::Handle,
+        tick: u32,
+        queue: &mut crate::live_commands::Queue,
+        categories: &mut [[u8; 0x17c]; 52],
+        targets: Targets<'_>,
+        pause: &mut crate::pause::State,
+        tasks: &mut [[u8; 20]],
+        maintenance: bool,
+    ) -> std::result::Result<(), String> {
         while let Some(update) = worker.poll() {
             if let crate::network::lobby::worker::Update::Failed(error) = update {
                 return Err(error);
             }
         }
         worker.validate_binding(self.binding)?;
-        // The previous kind8 already authorized clients through tick+25.
-        // Requests wait until their original +25 due is strictly beyond that
-        // ceiling, including a promoted client's inherited grant.
-        if self.host && self.commit_deferred(tick) {
+        if self.late.is_some() {
+            return Ok(());
+        }
+        // A promoted client may inherit a ceiling farther ahead than its own
+        // +25. Normal grants permit stamping on the grant tick itself.
+        if self.host && (!maintenance || self.commit_deferred(tick)) {
             return Ok(());
         }
         while let Some((request, completion)) = self.pending_local.pop_front() {
@@ -1313,6 +1375,9 @@ impl Adapter {
                         return Err(Error::World.to_string());
                     }
                     self.enqueue_received(&commit, queue, categories, tick)?;
+                    if self.late.is_some() {
+                        return Ok(());
+                    }
                     continue;
                 }
                 Gameplay::Authority { binding, slot } => {
@@ -1334,19 +1399,10 @@ impl Adapter {
                     }
                     continue;
                 }
-                Gameplay::Absent { binding, slot } => {
-                    if binding != self.binding {
-                        return Err(Error::World.to_string());
-                    }
-                    self.lose_peer(slot).map_err(|e| e.to_string())?;
-                    continue;
-                }
                 Gameplay::Frame(ingress) => *ingress,
-                Gameplay::Promoted { binding } => {
-                    if binding != self.binding {
-                        return Err(Error::World.to_string());
-                    }
-                    self.promotion = true;
+                Gameplay::Promoted { binding, departed } => {
+                    self.receive_promotion(binding, departed)
+                        .map_err(|e| e.to_string())?;
                     return Ok(());
                 }
                 Gameplay::Lost {
@@ -1404,6 +1460,9 @@ impl Adapter {
                     if self.is_host() {
                         worker.send_gameplay(self.binding, None, Message::CommandCommit(commit))?;
                     }
+                    if self.late.is_some() {
+                        return Ok(());
+                    }
                 }
                 Message::CommandDeadline {
                     after,
@@ -1441,7 +1500,7 @@ impl Adapter {
         // A live Session grants at the scheduler's ceiling test (`reach_ceiling`).
         // This covers an authority that reaches its ceiling outside that test.
         // The Session must schedule any departure first, before a grant closes
-        // this tick's +25 commit window (notably at promotion's ceiling).
+        // the next window (notably at promotion's ceiling).
         if self.is_host() && self.departures.is_empty() && tick >= self.deadline() {
             self.grant(worker, tick)?;
         }
@@ -1534,6 +1593,20 @@ impl Adapter {
         self.enqueue(commit, queue, categories, tick)
             .map_err(|e| e.to_string())
     }
+    /// Resume the suspended receive-time dispatch after the native warning.
+    /// This command bypasses the timed queue and keeps the current Total.
+    #[cfg(feature = "lua4")]
+    pub fn take_late_ready(&mut self) -> Option<crate::live_commands::Command> {
+        if self.late_notice.is_waiting() {
+            None
+        } else {
+            self.late.take()
+        }
+    }
+    #[cfg(feature = "lua4")]
+    pub fn late_ready(&self) -> bool {
+        self.late.is_some() && !self.late_notice.is_waiting()
+    }
     #[cfg(feature = "lua4")]
     pub fn enqueue(
         &mut self,
@@ -1546,10 +1619,13 @@ impl Adapter {
         // advance only after admitting it into the actual live queue.
         let expected = self.next_enqueued;
         if commit.order != expected
-            || (commit.due != 0 && commit.due <= tick)
+            || (commit.due != 0 && commit.due == tick)
             || commit.due == u32::MAX
         {
             return Err(Error::Sequence);
+        }
+        if self.late.is_some() {
+            return Err(Error::Phase);
         }
         let request = &commit.request;
         request.validate()?;
@@ -1617,13 +1693,24 @@ impl Adapter {
                 _ => return Err(Error::Unsupported),
             }
         };
-        queue.restore_queued(
-            command,
-            crate::scheduler::ClockDomain::Total,
-            commit.due,
-            commit.due,
-            false,
-        );
+        if commit.due != 0 && commit.due < tick {
+            // 450a30 warns, then applies on return from the dialog, ahead of
+            // the next 480ec0 drain. Never restamp or hide a sync difference.
+            eprintln!(
+                "[multiplayer] received a message after its due tick (due {}, Total {tick})",
+                commit.due
+            );
+            self.late_notice.push(LATE_MESSAGE);
+            self.late = Some(command);
+        } else {
+            queue.restore_queued(
+                command,
+                crate::scheduler::ClockDomain::Total,
+                commit.due,
+                commit.due,
+                false,
+            );
+        }
         self.next_enqueued = next;
         if !self.host {
             self.next_commit = self.next_enqueued;

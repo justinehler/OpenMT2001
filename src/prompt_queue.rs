@@ -1,4 +1,6 @@
 //! Original prompt text wrapping (4e7a90), retained separately from host input.
+mod shared;
+pub use shared::{SharedState, Snapshot};
 pub fn wrap(tab: &[u8], text: &[u8], width: i32) -> Result<(Vec<usize>, Vec<u8>), String> {
     wrap_with_gap(tab, text, width, 0)
 }
@@ -95,9 +97,19 @@ pub fn scenario_reminder(
             dialog.title = title;
             dialog.body = description;
             if (network || !level.single_player()) && (1..=6).contains(&objective) {
-                dialog.title = 1820 + objective as u32;
+                // 428bba's switch orders objective kinds independently of the
+                // language IDs; only daily profit and empire value use money.
+                dialog.title = match objective {
+                    1 => 1825,
+                    2 => 1826,
+                    3 => 1821,
+                    4 => 1823,
+                    5 => 1824,
+                    6 => 1822,
+                    _ => unreachable!(),
+                };
                 let target = level.objective_target() as i32;
-                dialog.title_argument = Some(if matches!(objective, 1 | 4) {
+                dialog.title_argument = Some(if matches!(objective, 3 | 5) {
                     Argument::Currency(target)
                 } else {
                     Argument::Integer(target)
@@ -240,6 +252,12 @@ pub fn card_request(
         }),
     })
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TimeoutEvent {
+    Dialog(crate::human_dialog::Reply),
+    Dismiss(u32),
+}
+
 #[derive(Clone, Default)]
 pub struct Slot {
     pub request: Option<Request>,
@@ -265,8 +283,35 @@ pub struct State {
     /// Backspace still owed to a notice that Return's deferred callback
     /// exposed; applied on the next UI event1.
     carried_backspace: bool,
+    promotion_pending: bool,
+    head_generation: u64,
 }
 impl State {
+    /// Session teardown discards the queue without reusing an input identity.
+    pub fn clear(&mut self) {
+        *self = Self {
+            head_generation: self.head_generation.wrapping_add(1),
+            ..Default::default()
+        };
+    }
+    fn invalidate_head_input(&mut self) {
+        self.head_generation = self.head_generation.wrapping_add(1);
+        self.cancel_press();
+        if let Some(at) = self.head {
+            self.slots[at].keys_armed = false;
+        }
+    }
+    /// Admission requests promotion even when another queued head is visible.
+    pub fn take_promotion(&mut self) -> bool {
+        let promoted = std::mem::take(&mut self.promotion_pending);
+        if promoted {
+            self.invalidate_head_input();
+        }
+        promoted
+    }
+    pub fn promotion_pending(&self) -> bool {
+        self.promotion_pending
+    }
     /// Retained same-target left-button capture, released by the actual prompt
     /// input producer. A visible prompt alone does not capture the pointer.
     pub fn input_captured(&self) -> bool {
@@ -305,6 +350,7 @@ impl State {
     /// Original429b50 reuses the first free slot. A full queue overwrites the
     /// last-created request; return that replaced payload for host diagnostics.
     pub fn submit(&mut self, mut request: Request) -> Option<Request> {
+        self.promotion_pending = true;
         let free = self.slots.iter().position(|s| !s.active);
         let at = free.or(self.last).expect("full prompt queue has last slot");
         let replaced = if free.is_none() {
@@ -350,6 +396,9 @@ impl State {
         }
         self.slots[at].request = Some(request);
         self.slots[at].keys_armed = false;
+        if self.head == Some(at) {
+            self.invalidate_head_input();
+        }
         replaced
     }
     pub fn cursor(&mut self, point: [f32; 2]) {
@@ -357,6 +406,21 @@ impl State {
     }
     /// Normal scenarios retain429b50's1000-tick timeout.42a1f0 checks zero
     /// before decrementing; queued slots only age while they are at the head.
+    /// A worker-delivered event1. Take a timeout reply under the same queue
+    /// lock as the tick, so the input producer cannot dispatch it a second time.
+    pub fn timeout_event(&mut self) -> Option<TimeoutEvent> {
+        if self.deferred {
+            return None;
+        }
+        if let Some(id) = self.tick() {
+            return Some(TimeoutEvent::Dismiss(id));
+        }
+        if self.timeout_pending {
+            self.dialog_replies.pop().map(TimeoutEvent::Dialog)
+        } else {
+            None
+        }
+    }
     pub fn tick(&mut self) -> Option<u32> {
         if self.deferred {
             return None;
@@ -367,6 +431,7 @@ impl State {
                 if self.slots[at].remaining <= 0 {
                     self.dialog_reply(0);
                     self.timeout_pending = true;
+                    self.invalidate_head_input();
                 } else {
                     self.slots[at].remaining -= 1;
                 }
@@ -385,6 +450,9 @@ impl State {
         if self.slots[at].remaining <= 0 {
             let callback = self.begin_dismiss();
             self.timeout_pending = self.deferred;
+            if self.timeout_pending {
+                self.invalidate_head_input();
+            }
             callback
         } else {
             self.slots[at].remaining -= 1;
@@ -576,6 +644,7 @@ impl State {
                 .next
                 .take()
                 .filter(|&next| self.slots[next].active);
+            self.invalidate_head_input();
         }
         self.pressed = false;
         self.timeout_pending = false;

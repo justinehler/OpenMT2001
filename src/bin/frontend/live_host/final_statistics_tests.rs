@@ -148,6 +148,66 @@ fn final_statistics_result_close_menu_commits_progression_once() {
 }
 
 #[test]
+fn skirmish_profile_results_preserve_campaign_and_return_to_main() {
+    let scratch = openmt2001::fixtures::ScratchDirectory::new("SKIRMISH_RESULTS");
+    let fresh_catalog = || {
+        let mut catalog = catalog(200015);
+        for id in [300001, 300002] {
+            catalog
+                .register(
+                    Registration {
+                        id,
+                        directory: b"net".to_vec(),
+                        labels: Labels::Literal {
+                            title: vec![],
+                            description: vec![],
+                        },
+                        checksum: 0,
+                    },
+                    false,
+                    true,
+                )
+                .unwrap();
+        }
+        // A loss is written only when the played registration was unlocked.
+        catalog.unlock(300001);
+        assert!(catalog.select(300001, true));
+        catalog.difficulty = 1;
+        catalog
+    };
+    for (sequence, end, won) in [(Sequence::Win, 1, true), (Sequence::Lose, 2, false)] {
+        let mut catalog = fresh_catalog();
+        let campaign_before = catalog.levels[..2].to_vec();
+        let path =
+            crate::campaign_store::profile_path(&scratch.0, format!("{sequence:?}").as_bytes());
+        let mut host = pending(sequence);
+        let stats = crate::stats_panel::State::show(6, false, 2).unwrap();
+        assert_eq!(
+            host.commit_result_review(&mut catalog, Some(&path), stats, Some(end))
+                .unwrap(),
+            sequence
+        );
+        let mut reopened = fresh_catalog();
+        crate::campaign_store::load_progress(&mut reopened, &path).unwrap();
+        for result in [&catalog, &reopened] {
+            assert_eq!(&result.levels[..2], campaign_before);
+            let played = &result.levels[result.find(300001).unwrap()];
+            assert_eq!(played.attempts(), 1);
+            assert_eq!(played.completed(), [false, won, false]);
+            assert!(played.unlocked());
+            assert_eq!(result.levels[result.find(300002).unwrap()].unlocked(), won);
+        }
+        assert_eq!(host.result_review(&catalog), Some(ResultReview::Statistics));
+        host.close_statistics(&mut openmt2001::pause::State::default(), &mut [])
+            .unwrap();
+        assert_eq!(
+            host.result_review(&catalog),
+            Some(ResultReview::Menu(ResultMenu::Main))
+        );
+    }
+}
+
+#[test]
 fn final_statistics_persistence_retry_does_not_repeat_progression() {
     let scratch = Scratch::new();
     let parent = scratch.0.join("blocked");

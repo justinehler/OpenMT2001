@@ -7,19 +7,7 @@ use std::{thread::JoinHandle, time::Duration};
 struct Scratch(PathBuf);
 impl Scratch {
     fn new() -> Self {
-        let parent = openmt2001::fixtures::scratch("TEST_SCRATCH");
-        assert!(parent.is_absolute());
-        fs::create_dir_all(&parent).unwrap();
-        let path = parent.join(format!(
-            "camera-producer-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        fs::create_dir(&path).unwrap();
-        Self(path)
+        Self(openmt2001::fixtures::unique_scratch("TEST_SCRATCH"))
     }
 }
 impl Drop for Scratch {
@@ -2304,6 +2292,7 @@ fn original_tutorial_one_and_four_start_in_pacific_block_view() {
     std::thread::Builder::new()
         .stack_size(32 * 1024 * 1024)
         .spawn(|| {
+            let _warnings = openmt2001::lua4::deny_warnings();
             let scratch = Scratch::new();
             let inputs = inputs(scratch.0.join("profiles"));
             let image = openmt2001::pe::PeImage::parse(&inputs.executable).unwrap();
@@ -2402,6 +2391,7 @@ fn original_tutorial_one_holds_pacific_block_view_through_second_prompt() {
     std::thread::Builder::new()
         .stack_size(32 * 1024 * 1024)
         .spawn(|| {
+            let _warnings = openmt2001::lua4::deny_warnings();
             let scratch = Scratch::new();
             let inputs = inputs(scratch.0.join("profiles"));
             let image = openmt2001::pe::PeImage::parse(&inputs.executable).unwrap();

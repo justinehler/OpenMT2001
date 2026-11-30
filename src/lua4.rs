@@ -1,5 +1,10 @@
 //! Buffer-only Lua 4.0 embedding. Game callbacks return before C raises errors.
 mod recovery;
+pub use recovery::Warnings;
+#[cfg(any(test, feature = "test-support"))]
+mod warning_checks;
+#[cfg(any(test, feature = "test-support"))]
+pub use warning_checks::deny_warnings;
 
 use std::{
     ffi::{CStr, CString, c_char, c_int, c_void},
@@ -65,7 +70,11 @@ unsafe extern "C" {
     fn mt4_iterate_binding(runtime: *mut c_void, name: *const c_char) -> c_int;
     fn mt4_new() -> *mut c_void;
     fn mt4_free(runtime: *mut c_void);
+    fn mt4_retire_on_end(runtime: *mut c_void, enabled: c_int);
+    fn mt4_session_ended(runtime: *mut c_void) -> c_int;
     fn mt4_error(runtime: *mut c_void) -> *const c_char;
+    fn mt4_warning_count(runtime: *mut c_void) -> u64;
+    fn mt4_warning_message(runtime: *mut c_void, index: usize) -> *const c_char;
     fn mt4_set_number(runtime: *mut c_void, name: *const c_char, value: f64) -> c_int;
     fn mt4_function_alias(
         runtime: *mut c_void,
@@ -210,9 +219,20 @@ unsafe extern "C" fn dispatch(
 /// and return an optional number; unsupported value types produce Lua errors.
 pub struct Runtime {
     raw: NonNull<c_void>,
+    #[cfg(any(test, feature = "test-support"))]
+    deny_warnings: bool,
     _single_thread: PhantomData<Rc<()>>,
 }
 impl Runtime {
+    /// Live offline sessions retire event admission inside Game.End's C adapter.
+    /// A shared borrow is sufficient: Runtime is confined to its owning thread.
+    pub fn retire_on_end(&self, enabled: bool) {
+        unsafe { mt4_retire_on_end(self.raw.as_ptr(), c_int::from(enabled)) }
+    }
+    pub fn session_ended(&self) -> bool {
+        unsafe { mt4_session_ended(self.raw.as_ptr()) != 0 }
+    }
+
     /// Advance the original countdown list once. Nested script admissions use
     /// the same list, preserving traversal order rather than buffering events.
     pub fn tick_events(
@@ -284,7 +304,15 @@ impl Runtime {
                 event: crate::script_events::Event,
                 events: &mut crate::script_events::Events,
             ) -> Result<Option<f64>, String> {
-                (self.invoke)(self.vm, event, events)
+                if self.vm.session_ended() {
+                    return Ok(None);
+                }
+                let result = (self.invoke)(self.vm, event, events);
+                if self.vm.session_ended() {
+                    Ok(None)
+                } else {
+                    result
+                }
             }
             fn release(&mut self, reference: u32) -> Result<(), String> {
                 self.vm.release_reference(reference)
@@ -294,11 +322,17 @@ impl Runtime {
                 event: crate::script_events::Event,
                 events: &mut crate::script_events::Events,
             ) -> Result<Option<f64>, String> {
+                if self.vm.session_ended() {
+                    return Ok(None);
+                }
                 self.ai.invoke(event, events)
             }
             fn release_ai(&mut self, reference: u32) -> Result<(), String> {
                 self.ai.release(reference)
             }
+        }
+        if self.session_ended() {
+            return Ok(());
         }
         events.tick(&mut Host {
             vm: self,
@@ -334,18 +368,30 @@ impl Runtime {
     /// The admission handler must append to its live script_events::Events.
     pub fn register_event_triggers(&mut self, id: u32) -> Result<(), String> {
         id.checked_add(1).ok_or("event callback ID overflow")?;
-        for (name, absolute) in [("C_TriggerEvent", 0), ("C_TriggerEventAbsolute", 1)] {
-            let name = CString::new(name).unwrap();
-            self.check(unsafe {
-                mt4_event_binding(self.raw.as_ptr(), name.as_ptr(), id, absolute)
-            })?;
-        }
-        Ok(())
+        self.register_relative_event_trigger(id)?;
+        self.register_event_trigger("C_TriggerEventAbsolute", id, 1)
+    }
+    /// Common registrar 0x4d5770, using the same protected trigger adapter as
+    /// the level VM. Relative triggers need only the admission callback id+1.
+    pub fn register_relative_event_trigger(&mut self, id: u32) -> Result<(), String> {
+        self.register_event_trigger("C_TriggerEvent", id, 0)
+    }
+    fn register_event_trigger(
+        &mut self,
+        name: &str,
+        id: u32,
+        absolute: c_int,
+    ) -> Result<(), String> {
+        id.checked_add(1).ok_or("event callback ID overflow")?;
+        let name = CString::new(name).map_err(|_| "NUL in event binding name")?;
+        self.check(unsafe { mt4_event_binding(self.raw.as_ptr(), name.as_ptr(), id, absolute) })
     }
     pub fn new() -> Result<Self, String> {
         let raw = NonNull::new(unsafe { mt4_new() }).ok_or("cannot allocate Lua 4.0 state")?;
         Ok(Self {
             raw,
+            #[cfg(any(test, feature = "test-support"))]
+            deny_warnings: warning_checks::enabled(),
             _single_thread: PhantomData,
         })
     }
@@ -603,6 +649,9 @@ impl Runtime {
         arguments: &[f64],
         handler: &mut Handler<'_>,
     ) -> Result<f64, String> {
+        if self.session_ended() {
+            return Ok(0.);
+        }
         let name = CString::new(name).map_err(|_| "Lua function name contains NUL")?;
         let mut bridge = Bridge { handler };
         let mut number = 0.;
@@ -617,7 +666,11 @@ impl Runtime {
                 &mut number,
             )
         })?;
-        Ok(number)
+        if self.session_ended() {
+            Err("Game.End retired the current script invocation".into())
+        } else {
+            Ok(number)
+        }
     }
     /// Capture a weak function reference, as original004d5d00 does. The handle
     /// belongs to this VM and must be released after its scheduled event ends.
@@ -638,9 +691,16 @@ impl Runtime {
         argument: i32,
         handler: &mut Handler<'_>,
     ) -> Result<Option<f64>, String> {
+        if self.session_ended() {
+            return Ok(None);
+        }
         let (_, number, present) =
             self.reference_operation(14, None, reference, f64::from(argument), handler)?;
-        Ok(present.then_some(number))
+        if self.session_ended() {
+            Err("Game.End retired the current script invocation".into())
+        } else {
+            Ok(present.then_some(number))
+        }
     }
     pub fn release_reference(&mut self, reference: u32) -> Result<(), String> {
         self.reference_operation(15, None, reference, 0., &mut |_, _| {
@@ -723,9 +783,12 @@ impl Runtime {
         arguments: &[f64],
         handler: &mut Handler<'_>,
     ) -> Result<(), String> {
+        if self.session_ended() {
+            return Ok(());
+        }
         let name = CString::new(name).map_err(|_| "Lua chunk/function name contains NUL")?;
         let mut bridge = Bridge { handler };
-        self.check(unsafe {
+        let result = self.check(unsafe {
             mt4_run(
                 self.raw.as_ptr(),
                 name.as_ptr(),
@@ -736,13 +799,28 @@ impl Runtime {
                 dispatch,
                 (&mut bridge as *mut Bridge<'_>).cast(),
             )
-        })
+        });
+        // Unwind the already-entered Rust calendar/command continuation too.
+        // The Session/Host recognizes retirement separately from script errors
+        // and settles the retained End before reporting a later failure.
+        if result.is_ok() && self.session_ended() {
+            Err("Game.End retired the current script invocation".into())
+        } else {
+            result
+        }
     }
 }
 impl Drop for Runtime {
     fn drop(&mut self) {
+        // Read before freeing, assert afterwards so a failed test releases its VM.
+        #[cfg(any(test, feature = "test-support"))]
+        let warnings = (self.deny_warnings && !std::thread::panicking()).then(|| self.warnings());
         unsafe {
             mt4_free(self.raw.as_ptr());
+        }
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(warnings) = warnings {
+            warning_checks::assert_empty(&warnings);
         }
     }
 }
@@ -1391,6 +1469,7 @@ mod tests {
     #[test]
     #[ignore = "requires supplied DEFAULT/ai.lua"]
     fn executes_supplied_housekeeping_function_through_native_checked_bindings() {
+        let _warnings = crate::lua4::deny_warnings();
         let source = std::fs::read_to_string(crate::fixtures::path("AI_SCRIPT")).unwrap();
         // Isolate this complete supplied function for the VM/binding boundary
         // check. This is not a production script loader or scenario bootstrap.

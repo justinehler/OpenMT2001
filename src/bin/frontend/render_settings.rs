@@ -5,7 +5,7 @@
 //! `render_scale = fixed|native|0.5..=2.0`, `msaa = 1|2|4|8`,
 //! `post_aa = off|fxaa`, `anisotropy = 1|2|4|8|16`,
 //! `present_filter = linear|nearest|sharp-bilinear`, `ui_filter = original|mmpx2x`,
-//! `draw_distance_scale = 1.0..=2.0`, `texture_overrides = true|false`.
+//! `draw_distance_scale = 1.0..=2.0`, `texture_overrides = true|false`, `fog = true|false`.
 //! The last preset in a file selects its base; other keys override that base.
 use std::{fmt, fs, io::Write, path::Path};
 
@@ -66,6 +66,8 @@ pub struct RenderSettings {
     pub draw_distance_scale: f32,
     /// Load player-local PNG replacements during GPU texture upload.
     pub texture_overrides: bool,
+    /// Distance fog in city scenes, including menu and result flybys.
+    pub fog: bool,
 }
 impl Default for RenderSettings {
     fn default() -> Self {
@@ -85,6 +87,7 @@ impl RenderSettings {
             ui_filter: UiFilter::Original,
             draw_distance_scale: 1.,
             texture_overrides: false,
+            fog: true,
         }
     }
     pub fn enhanced() -> Self {
@@ -273,12 +276,13 @@ impl RenderSettings {
             "ui_filter" => assign!(ui_filter, UiFilter::parse(value)),
             "draw_distance_scale" => assign!(draw_distance_scale, finite_range(value, 1., 2.)),
             "texture_overrides" => assign!(texture_overrides, value.parse::<bool>().ok()),
+            "fog" => assign!(fog, value.parse::<bool>().ok()),
             _ => return Err(format!("unknown key {key:?}; ignored")),
         }
         self.preset = Preset::Custom;
         Ok(())
     }
-    fn values(&self) -> [(&'static str, String); 9] {
+    fn values(&self) -> [(&'static str, String); 10] {
         [
             ("render_scale", self.render_scale.to_string()),
             ("msaa", self.msaa.to_string()),
@@ -289,6 +293,7 @@ impl RenderSettings {
             ("draw_distance_scale", self.draw_distance_scale.to_string()),
             ("texture_overrides", self.texture_overrides.to_string()),
             ("frame_layout", self.frame_layout.to_string()),
+            ("fog", self.fog.to_string()),
         ]
     }
     pub fn startup_line(&self) -> String {
@@ -314,7 +319,7 @@ pub struct EnginePage {
     pressed: Option<usize>,
 }
 impl EnginePage {
-    pub const LABELS: [&'static str; 10] = [
+    pub const LABELS: [&'static str; 11] = [
         "Preset",
         "Render scale",
         "MSAA",
@@ -325,6 +330,7 @@ impl EnginePage {
         "Draw distance scale",
         "Texture overrides",
         "Frame layout",
+        "Fog",
     ];
     pub fn new(settings: RenderSettings) -> Self {
         Self {
@@ -364,7 +370,7 @@ impl EnginePage {
             .collect()
     }
     pub fn row_bounds(row: usize) -> [f32; 4] {
-        [72., 96. + row as f32 * 27., 568., 121. + row as f32 * 27.]
+        [72., 96. + row as f32 * 24., 568., 118. + row as f32 * 24.]
     }
     pub fn pointer(&mut self, pointer: Option<[f32; 2]>) {
         self.pointer = pointer;
@@ -469,6 +475,7 @@ impl EnginePage {
                     direction,
                 )
             }
+            10 => s.fog = !s.fog,
             _ => return,
         }
         s.preset = Preset::Custom;
@@ -485,16 +492,6 @@ fn finite_range(value: &str, min: f32, max: f32) -> Option<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn scratch(name: &str) -> std::path::PathBuf {
-        openmt2001::fixtures::scratch(name).join(format!(
-            "{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ))
-    }
     #[test]
     fn engine_ini_round_trip_and_only_overrides() {
         let custom = RenderSettings::parse("preset=enhanced\npost_aa=fxaa\nmsaa=2");
@@ -512,7 +509,8 @@ mod tests {
     }
     #[test]
     fn engine_page_saves_only_changed_visits_and_preserves_original_files() {
-        let root = scratch("engine-page-save");
+        let scratch = openmt2001::fixtures::ScratchDirectory::new("engine-page-save");
+        let root = scratch.0.join("settings");
         let mut page = EnginePage::new(RenderSettings::original());
         page.open();
         page.close(&root).unwrap();
@@ -558,11 +556,49 @@ mod tests {
         assert_eq!(page.settings, RenderSettings::original());
         page.close(&root).unwrap();
         assert!(!path.exists());
-        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn fog_defaults_on_and_page_choice_persists() {
+        assert!(RenderSettings::default().fog);
+        assert!(RenderSettings::enhanced().fog);
+        assert!(RenderSettings::parse("").fog);
+        let scratch = openmt2001::fixtures::ScratchDirectory::new("fog-settings");
+        let mut page = EnginePage::new(RenderSettings::load(&scratch.0));
+        page.open();
+        page.selected = EnginePage::LABELS.iter().position(|s| *s == "Fog").unwrap();
+        page.cycle(1);
+        assert!(!page.settings.fog);
+        page.close(&scratch.0).unwrap();
+        assert_eq!(
+            fs::read_to_string(scratch.0.join("engine.ini")).unwrap(),
+            "preset = custom\nfog = false\n"
+        );
+        assert_eq!(RenderSettings::load(&scratch.0), page.settings);
+        page.open();
+        page.selected = EnginePage::LABELS.len() - 1;
+        page.cycle(-1);
+        page.close(&scratch.0).unwrap();
+        assert!(RenderSettings::load(&scratch.0).fog);
+    }
+    #[test]
+    fn fog_cli_override_does_not_change_the_saved_page() {
+        let scratch = openmt2001::fixtures::ScratchDirectory::new("fog-cli");
+        let saved = RenderSettings::original();
+        let mut effective = saved.clone();
+        effective.apply_cli(None, &["fog=false".into()]);
+        assert!(!effective.fog);
+        let mut page = EnginePage::new(RenderSettings::load(&scratch.0));
+        page.open();
+        page.close(&scratch.0).unwrap();
+        assert!(page.settings.fog);
+        assert!(!scratch.0.join("engine.ini").exists());
+        effective.apply_cli(Some("enhanced"), &[]);
+        assert!(effective.fog);
     }
     #[test]
     fn engine_page_keeps_edits_when_save_fails_and_can_retry() {
-        let root = scratch("engine-page-error");
+        let scratch = openmt2001::fixtures::ScratchDirectory::new("engine-page-error");
+        let root = scratch.0.join("settings");
         fs::create_dir_all(&root).unwrap();
         fs::create_dir(root.join("engine.ini")).unwrap();
         let mut page = EnginePage::new(RenderSettings::original());
@@ -575,7 +611,6 @@ mod tests {
         page.close(&root).unwrap();
         assert!(!page.visible());
         assert_eq!(RenderSettings::load(&root), RenderSettings::enhanced());
-        fs::remove_dir_all(root).unwrap();
     }
     #[test]
     fn engine_page_frame_layout_cycles_legal_values_and_clicks_on_release() {
@@ -591,6 +626,7 @@ mod tests {
             (7, 5),
             (8, 2),
             (9, 3),
+            (10, 2),
         ] {
             page.settings = RenderSettings::original();
             page.selected = row;
@@ -612,7 +648,8 @@ mod tests {
         page.cycle(1);
         assert_eq!(page.settings.frame_layout, FrameLayout::Stretch);
         page.settings = RenderSettings::original();
-        page.pointer(Some([400., 170.]));
+        let [_, top, _, bottom] = EnginePage::row_bounds(2);
+        page.pointer(Some([400., (top + bottom) / 2.]));
         page.mouse(true);
         assert_eq!(page.settings.msaa, 1);
         page.mouse(false);
@@ -653,16 +690,9 @@ mod tests {
             RenderSettings::parse("  # empty\n"),
             RenderSettings::original()
         );
-        let root = openmt2001::fixtures::scratch("render-settings-missing");
-        // A unique, nonexistent child avoids modifying any existing settings.
-        let root = root.join(format!(
-            "{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let scratch = openmt2001::fixtures::ScratchDirectory::new("render-settings-missing");
+        // The parent is reserved; this child must remain absent until saved.
+        let root = scratch.0.join("settings");
         assert_eq!(RenderSettings::load(&root), RenderSettings::original());
         assert!(!root.exists());
         fs::create_dir(&root).unwrap();
@@ -676,7 +706,6 @@ mod tests {
             PresentFilter::Nearest
         );
         assert_eq!(fs::read_to_string(&path).unwrap(), text);
-        fs::remove_dir_all(&root).unwrap();
     }
     #[test]
     fn every_key_round_trips() {
@@ -693,6 +722,7 @@ mod tests {
             ("ui_filter", vec!["original", "mmpx2x"]),
             ("draw_distance_scale", vec!["1", "1.5", "2"]),
             ("texture_overrides", vec!["true", "false"]),
+            ("fog", vec!["true", "false"]),
         ] {
             for value in values {
                 let settings = RenderSettings::parse(&format!("{key} = {value} # comment"));
@@ -739,6 +769,7 @@ mod tests {
             ("draw_distance_scale", "0.9"),
             ("draw_distance_scale", "2.1"),
             ("texture_overrides", "yes"),
+            ("fog", "yes"),
         ] {
             let mut warnings = Vec::new();
             let settings = RenderSettings::parse_with_warning(

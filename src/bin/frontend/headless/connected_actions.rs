@@ -5,57 +5,12 @@
 //! writes city state itself; in a connected game each submission travels to
 //! the authority and back as a click's does.
 use super::actions::{Action, Outcome};
+use super::business_actions::{APARTMENT, RETAIL, edit, edit_terms, local_owner, owned_business};
 use crate::fresh_city::{CommandAssets, Session};
 use crate::live_host::Host;
 
 fn word(bytes: &[u8], at: usize) -> u32 {
     u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap())
-}
-
-/// The local human's owner byte (roster slot + 1), as category +5 and
-/// business +0a store it.
-fn local_owner(session: &Session<'_>) -> Result<u8, String> {
-    session
-        .roster
-        .manager
-        .players
-        .iter()
-        .find(|p| p.reference == session.roster.status.current_player)
-        .map(|p| p.bytes[0x1bc].wrapping_add(1))
-        .ok_or_else(|| "the local player is not in the roster".into())
-}
-
-/// Business record class word (+00): retail stores and apartments.
-const RETAIL: u32 = 0;
-const APARTMENT: u32 = 1;
-
-/// The first active building on `category` whose live business the local
-/// human owns, optionally of one class: (building index, business index).
-fn owned_business(
-    session: &Session<'_>,
-    category: u32,
-    class: Option<u32>,
-) -> Result<Option<(usize, usize)>, String> {
-    let owner = local_owner(session)?;
-    let category_pointer = 0x617628 + category * 380;
-    Ok(session
-        .world
-        .buildings
-        .iter()
-        .enumerate()
-        .filter(|(_, b)| b[0x3f] != 0 && word(&b[..], 0x40) == category_pointer)
-        .find_map(|(index, b)| {
-            let business = word(&b[..], 0x1c) as usize;
-            session
-                .world
-                .ledgers
-                .businesses
-                .get(business)
-                .filter(|r| {
-                    r[0x21c] != 0 && r[0xa] == owner && class.is_none_or(|c| word(&r[..], 0) == c)
-                })
-                .map(|_| (index, business))
-        }))
 }
 
 pub fn apply(
@@ -68,6 +23,7 @@ pub fn apply(
         return Err(format!("the session has stopped: {error}"));
     }
     match action {
+        Action::AuctionLeave => super::auction_actions::leave(host, session, assets),
         Action::Buy { category, amount } => {
             property_offer(host, session, assets, *category, *amount, false)
         }
@@ -88,7 +44,7 @@ pub fn apply(
             slot,
             steps,
         } => edit_terms(session, assets, *category, RETAIL, *steps, |increase| {
-            crate::business_edit::Action::Price {
+            edit::Action::Price {
                 slot: *slot,
                 increase,
             }
@@ -98,14 +54,14 @@ pub fn apply(
             slot,
             steps,
         } => edit_terms(session, assets, *category, RETAIL, *steps, |increase| {
-            crate::business_edit::Action::Stock {
+            edit::Action::Stock {
                 slot: *slot,
                 increase,
             }
         }),
         Action::Rent { category, steps } => {
             edit_terms(session, assets, *category, APARTMENT, *steps, |increase| {
-                crate::business_edit::Action::Rent { increase }
+                edit::Action::Rent { increase }
             })
         }
         Action::Sell { category } => operation(
@@ -370,43 +326,6 @@ fn build(
             result.total, result.category_locked, result.placement_allowed, result.affordable
         ))),
         Ok(None) => Ok(Outcome::Refused("the planner closed".into())),
-        Err(error) => Ok(Outcome::Refused(error)),
-    }
-}
-
-/// The adjustment arrows and Apply (business_edit.rs, EditBusiness).
-fn edit_terms(
-    session: &mut Session<'_>,
-    assets: &CommandAssets<'_, '_>,
-    category: u32,
-    class: u32,
-    steps: i32,
-    arrow: impl Fn(bool) -> crate::business_edit::Action,
-) -> Result<Outcome, String> {
-    let Some((building, business)) = owned_business(session, category, Some(class))? else {
-        return Ok(Outcome::Refused(format!(
-            "no {} of ours on block {category}",
-            if class == APARTMENT {
-                "apartment"
-            } else {
-                "store"
-            }
-        )));
-    };
-    let target = crate::business_edit::Target { building, business };
-    let mut edit = |action| crate::business_edit::edit(session, assets, target, action);
-    if let Err(error) = edit(crate::business_edit::Action::Refresh) {
-        return Ok(Outcome::Refused(error));
-    }
-    for _ in 0..steps.unsigned_abs() {
-        if let Err(error) = edit(arrow(steps > 0)) {
-            return Ok(Outcome::Refused(error));
-        }
-    }
-    match edit(crate::business_edit::Action::Apply) {
-        Ok(_) => Ok(Outcome::Applied(format!(
-            "{steps:+} clicks on business {business} (building {building}), applied"
-        ))),
         Err(error) => Ok(Outcome::Refused(error)),
     }
 }

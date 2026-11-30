@@ -53,3 +53,25 @@ pub(crate) fn tick() -> Option<u32> {
         .contains(&tick)
         .then_some(tick)
 }
+
+/// Snapshot the controller gates at an AI step or strategy call.
+pub(crate) fn player(event: &str, player: &crate::player_manager::Player) {
+    let Some(tick) = tick() else {
+        return;
+    };
+    let b = &player.bytes;
+    let word = crate::player_manager::word;
+    eprintln!(
+        "AI t={tick} slot={} event={event} strategy={} deadline={} attempts={} attempts2={} disabled={} stopped={} paused={} target={} lcg={}",
+        b[0x1bc],
+        word(b, 0x240),
+        u16::from_le_bytes(b[0xb4c..0xb4e].try_into().unwrap()),
+        b[0x1e44],
+        b[0x1e45],
+        b[0x1400],
+        b[0x1403],
+        b[0x1df8],
+        word(b, 0xc) as i32,
+        word(b, 0x224)
+    );
+}

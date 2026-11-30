@@ -16,9 +16,7 @@ fn strategic_auction_countdown_and_bidding_resume() {
 pub(crate) fn auction_continuation_saves(prior_mode: u32) -> Vec<std::path::PathBuf> {
     std::thread::Builder::new().stack_size(32 * 1024 * 1024).spawn(move || {
         use crate::fresh_city::{CommandAssets, Inputs, Policy};
-        let root = openmt2001::fixtures::scratch("AUCTION_SAVES").join(format!(
-            "auction-{}-{}-{prior_mode}", std::process::id(),
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let root = openmt2001::fixtures::unique_scratch("AUCTION_SAVES");
         let mut paths = Vec::new();
         let read = |key| std::fs::read(openmt2001::fixtures::path(key)).unwrap();
         let exe = std::sync::Arc::new(read("OPENMT2001_EXE"));
@@ -61,6 +59,13 @@ pub(crate) fn auction_continuation_saves(prior_mode: u32) -> Vec<std::path::Path
             }
         }
         let mut host = crate::live_host::Host::new(camera.eye);
+        // Room activation captures the primary camera (0x464b22). Give the
+        // fresh control the same explicit camera bank that load restores;
+        // otherwise a camera-less fresh Host correctly captures zeroes.
+        let (mut camera_owner, camera_source) = openmt2001::save_menu::camera_source::channel(
+            session.world.topology.epoch());
+        camera_owner.publish(openmt2001::camera::bank::Capture::from_records(cameras), 0).unwrap();
+        host.install_ui_camera_source(&session, camera_source).unwrap();
         host.begin_presentation(&session).unwrap();
         let (source_renderer, source_thread) = bridge(exe.clone(), directory.clone(), archive.clone(), "source", prior_mode);
         host.auction_renderer = Some(source_renderer); host.running = true;
@@ -139,6 +144,10 @@ pub(crate) fn auction_continuation_saves(prior_mode: u32) -> Vec<std::path::Path
             compare(&session, &mut host, &resumed, &mut resumed_host);
             let state = host.auction_save_state();
             if state.as_ref().is_some_and(|s| s.visible && s.controls.timer_visible && s.controls.timer.remaining < 790 && s.controls.buttons_enabled & 1 != 0) {
+                for continued in [&session, &resumed] {
+                    assert_eq!(&continued.world.auction.controller.record[0x8c..0x150], &cameras[0],
+                        "room activation must capture the complete supplied primary camera");
+                }
                 #[cfg(feature = "capture")]
                 if std::env::var_os("OPENMT2001_TIME_AUCTION_CAPTURE").is_some() {
                     crate::time_panel::capture_auction_status(&host.status(&session),"fresh");

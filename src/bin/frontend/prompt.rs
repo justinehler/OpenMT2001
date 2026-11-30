@@ -422,6 +422,24 @@ impl Assets {
     ) -> Result<PreparedScene, String> {
         self.prepare_with_button(renderer, state, true, offset)
     }
+    /// Live queue snapshots own their head, so expiry during preparation can
+    /// neither remove the request nor retain a worker queue lock here.
+    pub fn prepare_snapshot(
+        &self,
+        renderer: &Renderer,
+        snapshot: &Snapshot,
+        offset: [f32; 2],
+    ) -> Result<PreparedScene, String> {
+        let surfaces = self.snapshot_surfaces(snapshot, offset)?;
+        self.prepare_surfaces(renderer, &surfaces)
+    }
+    fn snapshot_surfaces(
+        &self,
+        snapshot: &Snapshot,
+        offset: [f32; 2],
+    ) -> Result<Vec<Surface>, String> {
+        self.message_surfaces(snapshot.state(), true, offset, None)
+    }
     /// Interface.CreateMessage shares the prompt body but does not create the
     /// OK control that CreatePrompt appends.
     pub fn prepare_message(
@@ -784,9 +802,9 @@ fn load_warning_strings(
     Field::ALL
         .into_iter()
         .map(Field::message_id)
-        .chain([WARNING_TITLE])
+        .chain([WARNING_TITLE, openmt2001::network::commands::LATE_MESSAGE])
         .map(|id| {
-            let raw = crate::ui_text::resources::ntbs(image, id, 64)?;
+            let raw = crate::ui_text::resources::ntbs(image, id, 256)?;
             Ok((id, literal_glyphs(&raw, alphabet)?))
         })
         .collect()
@@ -799,8 +817,8 @@ mod synchronization_warning_tests {
 
     #[test]
     fn warning_text_is_loaded_by_executable_id_and_mapped_through_language_row_zero() {
-        const START: u32 = 0x541900;
-        const SIZE: usize = 0x18800;
+        const START: u32 = 0x539e00;
+        const SIZE: usize = 0x20400;
         let mut bytes = vec![0; 0x200 + SIZE];
         bytes[..2].copy_from_slice(b"MZ");
         bytes[0x3c..0x40].copy_from_slice(&0x80u32.to_le_bytes());
@@ -816,7 +834,7 @@ mod synchronization_warning_tests {
         let ids: Vec<_> = Field::ALL
             .into_iter()
             .map(Field::message_id)
-            .chain([WARNING_TITLE])
+            .chain([WARNING_TITLE, openmt2001::network::commands::LATE_MESSAGE])
             .collect();
         let alphabet: Vec<_> = (0..224u8).map(|c| c.wrapping_add(7)).collect();
         for (index, id) in ids.iter().enumerate() {
@@ -826,7 +844,7 @@ mod synchronization_warning_tests {
         }
         let image = openmt2001::pe::PeImage::parse(&bytes).unwrap();
         let strings = load_warning_strings(&image, &[&alphabet]).unwrap();
-        assert_eq!(strings.len(), 8);
+        assert_eq!(strings.len(), 9);
         for (index, id) in ids.iter().enumerate() {
             assert_eq!(
                 strings[id],
@@ -993,6 +1011,7 @@ mod tests {
         );
         assert_eq!((dialog.buttons, dialog.button_count), ([1437, 0], 1));
         assert_eq!((dialog.callback, dialog.context), (0, 0));
+        assert_eq!(dialog.title_argument, None);
         let custom = reminder_level(
             Labels::Literal {
                 title: b"Custom title".to_vec(),
@@ -1000,28 +1019,56 @@ mod tests {
             },
             500000,
         );
-        let custom = super::scenario_reminder(&custom, false, 6);
-        let script = custom.script.unwrap();
-        assert_eq!(script.title.as_deref(), Some(b"Custom title".as_slice()));
-        assert_eq!(script.body.as_deref(), Some(b"Custom objective".as_slice()));
+        for network in [false, true] {
+            for objective in 1..=6 {
+                let request = super::scenario_reminder(&custom, network, objective);
+                assert_eq!(request.dialog.unwrap().title_argument, None);
+                let script = request.script.unwrap();
+                assert_eq!(script.title.as_deref(), Some(b"Custom title".as_slice()));
+                assert_eq!(script.body.as_deref(), Some(b"Custom objective".as_slice()));
+            }
+        }
     }
     #[test]
-    fn scenario_reminder_skirmish_uses_selected_target() {
+    fn scenario_reminder_skirmish_and_network_use_objective_title_and_selected_target() {
+        use crate::human_dialog::Argument::{Currency, Integer};
         use openmt2001::level_catalog::Labels;
-        let mut level = reminder_level(
-            Labels::Localized {
-                title: 100,
-                description: 101,
-            },
-            300001,
-        );
-        level.set_objective_target(3500.);
-        let dialog = super::scenario_reminder(&level, false, 6).dialog.unwrap();
-        assert_eq!((dialog.title, dialog.body), (1826, 101));
-        assert_eq!(
-            dialog.title_argument,
-            Some(crate::human_dialog::Argument::Integer(3500))
-        );
+        for (network, id) in [(false, 300001), (true, 200003)] {
+            let mut level = reminder_level(
+                Labels::Localized {
+                    title: 100,
+                    description: 101,
+                },
+                id,
+            );
+            level.set_objective_target(3500.);
+            for (objective, title, argument) in [
+                (1, 1825, Integer(3500)),
+                (2, 1826, Integer(3500)),
+                (3, 1821, Currency(3500)),
+                (4, 1823, Integer(3500)),
+                (5, 1824, Currency(3500)),
+                (6, 1822, Integer(3500)),
+            ] {
+                let request = super::scenario_reminder(&level, network, objective);
+                let dialog = request.dialog.unwrap();
+                assert_eq!((request.title, request.body), (title, 101));
+                assert_eq!(
+                    (dialog.title, dialog.body, dialog.portrait),
+                    (title, 101, 302)
+                );
+                assert_eq!(dialog.title_argument, Some(argument));
+                assert_eq!((dialog.buttons, dialog.button_count), ([1437, 0], 1));
+                assert!(request.script.is_none());
+            }
+            for objective in [0, 7] {
+                let dialog = super::scenario_reminder(&level, network, objective)
+                    .dialog
+                    .unwrap();
+                assert_eq!((dialog.title, dialog.body), (100, 101));
+                assert_eq!(dialog.title_argument, None);
+            }
+        }
     }
 
     #[test]

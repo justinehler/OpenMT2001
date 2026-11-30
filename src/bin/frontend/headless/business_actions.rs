@@ -1,0 +1,248 @@
+//! Business actions shared by local and connected headless runs.
+use super::actions::{Action, Outcome};
+#[cfg(feature = "native")]
+pub(super) use crate::business_edit as edit;
+use crate::fresh_city::{CommandAssets, Session};
+#[cfg(not(feature = "native"))]
+#[path = "../business_edit.rs"]
+mod edit;
+
+fn word(bytes: &[u8], at: usize) -> u32 {
+    u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap())
+}
+
+/// The local human's owner byte (roster slot + 1), as category +5 and
+/// business +0a store it.
+pub(super) fn local_owner(session: &Session<'_>) -> Result<u8, String> {
+    session
+        .roster
+        .manager
+        .players
+        .iter()
+        .find(|p| p.reference == session.roster.status.current_player)
+        .map(|p| p.bytes[0x1bc].wrapping_add(1))
+        .ok_or_else(|| "the local player is not in the roster".into())
+}
+
+/// Business record class word (+00): retail stores and apartments.
+pub(super) const RETAIL: u32 = 0;
+pub(super) const APARTMENT: u32 = 1;
+
+/// The first active building on `category` whose live business the local
+/// human owns, optionally of one class: (building index, business index).
+pub(super) fn owned_business(
+    session: &Session<'_>,
+    category: u32,
+    class: Option<u32>,
+) -> Result<Option<(usize, usize)>, String> {
+    let owner = local_owner(session)?;
+    let category_pointer = 0x617628 + category * 380;
+    Ok(session
+        .world
+        .buildings
+        .iter()
+        .enumerate()
+        .filter(|(_, b)| b[0x3f] != 0 && word(&b[..], 0x40) == category_pointer)
+        .find_map(|(index, b)| {
+            let business = word(&b[..], 0x1c) as usize;
+            session
+                .world
+                .ledgers
+                .businesses
+                .get(business)
+                .filter(|r| {
+                    r[0x21c] != 0 && r[0xa] == owner && class.is_none_or(|c| word(&r[..], 0) == c)
+                })
+                .map(|_| (index, business))
+        }))
+}
+
+/// The adjustment arrows and Apply (business_edit.rs, EditBusiness).
+pub(super) fn edit_terms(
+    session: &mut Session<'_>,
+    assets: &CommandAssets<'_, '_>,
+    category: u32,
+    class: u32,
+    steps: i32,
+    arrow: impl Fn(bool) -> edit::Action,
+) -> Result<Outcome, String> {
+    let Some((building, business)) = owned_business(session, category, Some(class))? else {
+        return Ok(Outcome::Refused(format!(
+            "no {} of ours on block {category}",
+            if class == APARTMENT {
+                "apartment"
+            } else {
+                "store"
+            }
+        )));
+    };
+    let target = edit::Target { building, business };
+    let product = match arrow(steps > 0) {
+        edit::Action::Price { slot, .. } => Some((slot, false)),
+        edit::Action::Stock { slot, .. } => Some((slot, true)),
+        _ => None,
+    };
+    let before = session.world.ledgers.businesses[business];
+    let mut edit = |action| edit::edit(session, assets, target, action);
+    if let Err(error) = edit(edit::Action::Refresh) {
+        return Ok(Outcome::Refused(error));
+    }
+    for _ in 0..steps.unsigned_abs() {
+        if let Err(error) = edit(arrow(steps > 0)) {
+            return Ok(Outcome::Refused(error));
+        }
+    }
+    match edit(edit::Action::Apply) {
+        Ok(after) => {
+            let mut detail =
+                format!("{steps:+} clicks on business {business} (building {building}), submitted");
+            if let Some((slot, stock)) = product {
+                if stock {
+                    let quantity =
+                        |row: &[u8], at| i16::from_le_bytes(row[at..at + 2].try_into().unwrap());
+                    detail.push_str(&format!(
+                        ", product {slot}, pending_before={}, pending_after={}, applied_before={}, applied_after={}, dirty={}",
+                        quantity(&before, 0x1e0 + slot * 2), quantity(&after, 0x1e0 + slot * 2),
+                        quantity(&before, 0x1b8 + slot * 2), quantity(&after, 0x1b8 + slot * 2), after[0x208]
+                    ));
+                } else {
+                    detail.push_str(&format!(
+                    ", product {slot}, pending_before_bits={:#010x}, pending_after_bits={:#010x}, applied_before_bits={:#010x}, applied_after_bits={:#010x}, dirty={}",
+                    word(&before, 0x1ec + slot * 4), word(&after, 0x1ec + slot * 4),
+                    word(&before, 0x1c4 + slot * 4), word(&after, 0x1c4 + slot * 4), after[0x208]
+                ));
+                }
+            } else if class == APARTMENT {
+                detail.push_str(&format!(
+                    ", pending_before_bits={:#010x}, pending_after_bits={:#010x}, applied_before_bits={:#010x}, applied_after_bits={:#010x}, dirty={}",
+                    word(&before, 0x204), word(&after, 0x204),
+                    word(&before, 0x1dc), word(&after, 0x1dc), after[0x208]
+                ));
+            }
+            if session.connected.is_none() {
+                let identity = word(&after, 0x210);
+                for (_, outer, admission, _, command) in session.live_commands.snapshot()? {
+                    if let openmt2001::live_commands::Command::Terms(terms) = command
+                        && terms.business_index == identity
+                    {
+                        detail.push_str(&format!(
+                            ", queue_due_total={outer}, admission_due_total={admission}"
+                        ));
+                    }
+                }
+            }
+            Ok(Outcome::Applied(detail))
+        }
+        Err(error) => Ok(Outcome::Refused(error)),
+    }
+}
+
+pub(super) fn validate_local(script: &super::actions::Script) -> Result<(), String> {
+    for timed in &script.actions {
+        if !matches!(
+            timed.action,
+            Action::Price { .. }
+                | Action::Stock { .. }
+                | Action::Rent { .. }
+                | Action::AuctionLeave
+        ) {
+            return Err(format!(
+                "--actions line {}: {} is unsupported in a local run; only price, stock, rent and auction-leave are supported",
+                timed.line,
+                timed.action.name()
+            ));
+        }
+    }
+    let auction = script
+        .actions
+        .iter()
+        .any(|t| matches!(t.action, Action::AuctionLeave));
+    let terms = script.actions.iter().any(|t| {
+        matches!(
+            t.action,
+            Action::Price { .. } | Action::Stock { .. } | Action::Rent { .. }
+        )
+    });
+    if auction && terms {
+        return Err(
+            "local auction-leave actions cannot share a script with price, stock or rent actions"
+                .into(),
+        );
+    }
+    Ok(())
+}
+
+pub(super) fn apply_local(
+    session: &mut Session<'_>,
+    assets: &CommandAssets<'_, '_>,
+    action: &Action,
+) -> Result<Outcome, String> {
+    match action {
+        Action::Price {
+            category,
+            slot,
+            steps,
+        } => edit_terms(session, assets, *category, RETAIL, *steps, |increase| {
+            edit::Action::Price {
+                slot: *slot,
+                increase,
+            }
+        }),
+        Action::Stock {
+            category,
+            slot,
+            steps,
+        } => edit_terms(session, assets, *category, RETAIL, *steps, |increase| {
+            edit::Action::Stock {
+                slot: *slot,
+                increase,
+            }
+        }),
+        Action::Rent { category, steps } => {
+            edit_terms(session, assets, *category, APARTMENT, *steps, |increase| {
+                edit::Action::Rent { increase }
+            })
+        }
+        _ => Err(format!("{} is unsupported in a local run", action.name())),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn local_auction_leave_scripts_have_one_frame_boundary() {
+        let parse = super::super::actions::Script::parse;
+        assert!(validate_local(&parse("10000 auction-leave").unwrap()).is_ok());
+        assert!(
+            validate_local(&parse("10000 auction-leave\n10000 rent 30 -1").unwrap())
+                .unwrap_err()
+                .contains("cannot share a script")
+        );
+        assert!(
+            validate_local(&parse("10000 auction-leave\n10000 stock 30 0 -1").unwrap())
+                .unwrap_err()
+                .contains("cannot share a script")
+        );
+    }
+
+    #[test]
+    fn local_actions_reject_unsupported_commands_before_running() {
+        let script =
+            super::super::actions::Script::parse("10000 rent 30 +1\n20000 demolish 30").unwrap();
+        assert_eq!(
+            validate_local(&script).unwrap_err(),
+            "--actions line 2: demolish is unsupported in a local run; only price, stock, rent and auction-leave are supported"
+        );
+        assert!(
+            validate_local(
+                &super::super::actions::Script::parse(
+                    "10000 price 30 0 +1\n20000 stock 30 0 -1\n30000 rent 30 +1"
+                )
+                .unwrap()
+            )
+            .is_ok()
+        );
+    }
+}

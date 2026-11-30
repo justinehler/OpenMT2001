@@ -2366,10 +2366,15 @@ impl Assets {
         message_counter: &mut u32,
     ) -> Result<PreparedScene, String> {
         let mut surfaces = Vec::new();
-        // Original42a710 submits residents after every city-info producer.
-        // Non-People tabs reset global5336bc to zero (white marker mode).
-        if d_body && state.body_open() && state.city_info {
-            let white_people = matches!(report_mode, 2 | 3 | 4);
+        let layers = state.map_layers();
+        // 0x42a752 submits residents on every City View page. Other pages
+        // retain the marker mode selected by City Information (global5336bc).
+        if d_body && layers.citizen_dots {
+            let white_people = state
+                .strategic_state
+                .as_ref()
+                .filter(|_| !state.city_info)
+                .map_or(matches!(report_mode, 2..=4), |s| s.marker_mode == 0);
             let mut dots = self.people_dot.clone();
             if let Some(report) = &state.city_people {
                 let matrix = glam::Mat4::from_cols_array(&scene.camera);
@@ -2549,7 +2554,9 @@ impl Assets {
             badges.append(&mut surfaces);
             surfaces = badges;
         }
-        if d_body && state.body_open() && state.city_info {
+        // 0x42a71a checks the map's show-rows flag, not the active page;
+        // 0x42a6da enables it for the shared City View map.
+        if d_body && layers.labels_and_icons {
             let mut labels = Vec::new();
             if let Some(report) = &state.prestige {
                 for &id in &report.overlay_categories {
@@ -2890,6 +2897,19 @@ impl Assets {
             let (label, heading, selected) = if state.my_business {
                 let row = &state.owned_rows[scroll + i];
                 if row.label == u32::MAX {
+                    continue;
+                }
+                if row.label == 1136 {
+                    // 0x4138b0 appends the empty message to +0xb10's left
+                    // text column. 0x40e830 gives it the full owned-list
+                    // width; font3/style0 wraps it with a two-unit line gap.
+                    report_text::paint_message(
+                        &mut pages,
+                        &self.tab,
+                        &layout.list,
+                        &self.strings[1136],
+                        self.text_palette[0],
+                    )?;
                     continue;
                 }
                 let heading = row.label & 0x8000_0000 != 0;
@@ -3264,10 +3284,11 @@ impl Assets {
         colors: Option<&[u32; 600]>,
     ) -> Result<Surface, String> {
         let mut surface = Surface::solid();
-        if !state.body_open() || state.poll_info {
+        let layers = state.map_layers();
+        if !layers.footprints {
             return Ok(surface);
         }
-        if state.city_info {
+        if !layers.locate_highlight {
             return city_information_footprints(
                 &self.owner_palette,
                 &scene.inspection_buildings,
@@ -3467,6 +3488,13 @@ fn tutorial_control(action: Action) -> Option<u32> {
         _ => None,
     }
 }
+// 0x411860 separates list selection from the tab/button tutorial producers.
+fn tutorial_event(action: Action) -> Option<u32> {
+    match action {
+        Action::Select(_) => None,
+        _ => tutorial_control(action),
+    }
+}
 pub struct Locator {
     strategic_state: Option<strategic::State>,
     saved_panels: bool,
@@ -3531,7 +3559,33 @@ fn remap_scroll<T, K: PartialEq>(
         .min(new.len().saturating_sub(visible))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct MapLayers {
+    labels_and_icons: bool,
+    citizen_dots: bool,
+    footprints: bool,
+    locate_highlight: bool,
+}
+
 impl Locator {
+    fn map_layers(&self) -> MapLayers {
+        let open = self.body_open();
+        // 0x42a71a..0x42a752 shares labels/icons and residents across pages;
+        // 0x411b65 / 0x411c28 / 0x411c48 change report overlays only.
+        // 0x4109f0 enables footprints on all three Locator tabs, 0x41109f
+        // enables them on Poll, and 0x4110e5 enables them on Player Info.
+        MapLayers {
+            labels_and_icons: open,
+            citizen_dots: open,
+            // 0x410260 clears the flag; 0x4105a0 enables it only for
+            // City Information modes 0 (People) and 2 (Building Rights).
+            footprints: open && !(self.city_info && (self.prestige_mode || self.ownership_mode)),
+            // 0x410260 clears business/commodity keys; 0x411960..0x411977
+            // limits the owned-business selection to the first Locator tab.
+            locate_highlight: open && !self.city_info && !self.player_info && !self.poll_info,
+        }
+    }
+
     fn city_icon_background<'a>(
         &self,
         backgrounds: &'a [Surface; 4],
@@ -4059,8 +4113,17 @@ impl Locator {
         p: Option<[i32; 2]>,
         pressed: bool,
     ) -> Option<usize> {
-        self.tutorial_activated = None;
         self.refresh_scene(scene);
+        self.mouse_input(assets, p, pressed)
+    }
+
+    fn mouse_input(
+        &mut self,
+        assets: &Assets,
+        p: Option<[i32; 2]>,
+        pressed: bool,
+    ) -> Option<usize> {
+        self.tutorial_activated = None;
         self.pointer(assets, p);
         let action = p.map(|p| assets.hit(self, p)).unwrap_or(Action::None);
         if pressed {
@@ -4071,7 +4134,7 @@ impl Locator {
         if self.pressed.take() != Some(action) {
             return None;
         }
-        self.tutorial_activated = tutorial_control(action);
+        self.tutorial_activated = tutorial_event(action);
         match action {
             Action::OwnershipBlock(category) => {
                 // 0x430a70 retains the list index before the parent event28.
@@ -4092,6 +4155,10 @@ impl Locator {
                 self.people_mode = crate::people_markers::step(self.people_mode, right);
             }
             Action::CityMode(ownership) => {
+                // 0x410bc0 -> 0x4105c7: even the active People tab resets.
+                if ownership == 0 {
+                    self.people_mode = 0;
+                }
                 self.rights_mode = ownership == 2;
                 self.ownership_mode = ownership == 3;
                 self.prestige_mode = ownership == 1;
@@ -4110,6 +4177,15 @@ impl Locator {
                 self.city_info = false;
             }
             Action::City => {
+                // 0x410ee0 re-applies the retained City page on a tab change.
+                // Showing the existing panel (0x40f550) does not do this.
+                if !self.city_info
+                    && !self.prestige_mode
+                    && !self.rights_mode
+                    && !self.ownership_mode
+                {
+                    self.people_mode = 0;
+                }
                 self.poll_info = false;
                 self.open = !self.open || !self.city_info;
                 self.city_info = true;
@@ -4546,6 +4622,75 @@ fn type_list_layout([l, t, r, b]: [f32; 4], scroll_width: f32) -> ([f32; 4], [f3
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn locator_list_retains_full_size_rows_green_heading_and_full_height_track() {
+        let tab = ui::synthetic_text_font(7, 9);
+        let mut pages = [Surface::solid(), Surface::solid()];
+        let mut solid = Surface::solid();
+        let layout = report_text::Layout {
+            bounds: [30., 70., 174., 290.],
+        };
+        let mut palette = [0xffffffff; 18];
+        palette[16] = 0xffaabbcc;
+        palette[17] = 0xff01762f;
+        for (row, heading) in [(0, true), (1, false)] {
+            paint_locate_row(
+                &mut pages,
+                &tab,
+                &mut solid,
+                &layout,
+                row,
+                &[33],
+                heading,
+                false,
+                &palette,
+            )
+            .unwrap();
+        }
+        let check_rect = |surface: &Surface, [l, t, r, b]: [f32; 4], color: u32| {
+            for (vertex, point) in
+                surface.vertices[..6]
+                    .iter()
+                    .zip([[l, t], [l, b], [r, b], [l, t], [r, b], [r, t]])
+            {
+                assert_eq!(vertex[..2], point);
+                assert_eq!(
+                    vertex[3..6],
+                    [16, 8, 0].map(|shift| ((color >> shift) & 255) as f32 / 255.)
+                );
+            }
+        };
+        check_rect(&solid, [31., 73., 173., 83.], palette[17]);
+        assert_eq!(solid.vertices.len(), 6);
+        let rows = &pages[0].vertices;
+        assert_eq!(rows.len(), 12);
+        assert_eq!(rows[6][1] - rows[0][1], 11.);
+        for (row, color) in [(0, palette[16]), (1, palette[0])] {
+            let glyph = &rows[row * 6..row * 6 + 6];
+            assert_eq!(glyph[0][1] - glyph[2][1], 9.);
+            assert_eq!(glyph[1][0] - glyph[0][0], 7.);
+            assert_eq!(
+                glyph[0][3..6],
+                [16, 8, 0].map(|shift| ((color >> shift) & 255) as f32 / 255.)
+            );
+        }
+
+        let arrows = std::array::from_fn(|_| std::array::from_fn(|_| Surface::solid()));
+        let list = navigator_report::List {
+            pages: &pages,
+            tab: &tab,
+            strings: &[],
+            palette: &palette,
+            arrows: &arrows,
+        };
+        let layout = navigator_report::Layout {
+            list: layout,
+            scrollbar: [178., 72., 194., 295.],
+        };
+        let surfaces = list.paint_scrollbar(Surface::solid(), &layout, 50, 0, None, None);
+        check_rect(&surfaces[0], [180., 83., 193., 284.], 0xcc183088);
+    }
+
     fn map_building(lot: [u8; 4], owner: Option<u32>, slot: usize) -> InspectionBuilding {
         let [x, z, width, depth] = lot.map(f32::from);
         // Synthetic model bounds for 10-unit lot cells on a block at (100, 200).
@@ -5503,13 +5648,12 @@ mod tests {
             for category in [None, Some(8), Some(0)] {
                 state.select_poll_category(category);
                 let prepared = assets.prepare(&renderer, &state, &scene).unwrap();
-                assert!(
-                    assets
-                        .footprints(&state, &scene)
-                        .unwrap()
-                        .vertices
-                        .is_empty()
-                );
+                // 0x41109f enables footprints on Commission Poll; the
+                // category selection at 0x411d00 leaves that flag alone.
+                // Retain the owner-coloured quads checked on People above.
+                let poll_footprints = assets.footprints(&state, &scene).unwrap();
+                assert_eq!(poll_footprints.vertices, footprints.vertices);
+                assert_eq!(poll_footprints.alpha, footprints.alpha);
                 #[cfg(feature = "capture")]
                 if let Ok(prefix) = std::env::var("OPENMT2001_CONSUMER_POLLS_CAPTURE") {
                     capture(
@@ -6082,6 +6226,77 @@ mod tests {
 pub mod refresh_ui_tests {
     use super::*;
     #[test]
+    fn commission_poll_categories_retain_footprints_without_locator_highlights() {
+        let mut state = fresh();
+        state.poll_info = true;
+        // City Information subtab choices survive switching to Poll.
+        state.prestige_mode = true;
+        state.ownership_mode = true;
+        for open in [true, false, true] {
+            state.open = open;
+            for category in [None, Some(8), Some(0)] {
+                state.select_poll_category(category);
+                // 0x41109f enables the flag consumed at 0x4b7876;
+                // 0x411d00 changes the selected category, not this flag.
+                let layers = state.map_layers();
+                assert_eq!(layers.footprints, open);
+                assert!(!layers.locate_highlight);
+            }
+        }
+    }
+
+    #[test]
+    fn city_view_map_layers_follow_each_page_and_locator_tab() {
+        let mut state = fresh();
+        for page in [Action::City, Action::Player, Action::Toggle, Action::Poll] {
+            state.city_info = page == Action::City;
+            state.player_info = page == Action::Player;
+            state.poll_info = page == Action::Poll;
+            for tab in 0..3 {
+                state.my_business = tab == 0;
+                state.commodity = tab == 2;
+                for open in [false, true] {
+                    state.open = open;
+                    assert_eq!(
+                        state.map_layers(),
+                        MapLayers {
+                            labels_and_icons: open,
+                            citizen_dots: open,
+                            footprints: open,
+                            locate_highlight: open && page == Action::Toggle,
+                        },
+                        "page {page:?}, Locator tab {tab}, open {open}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn city_information_footprints_follow_subtab() {
+        let mut state = fresh();
+        state.city_info = true;
+        for mode in 0..4 {
+            state.prestige_mode = mode == 1;
+            state.rights_mode = mode == 2;
+            state.ownership_mode = mode == 3;
+            for open in [false, true] {
+                state.open = open;
+                assert_eq!(
+                    state.map_layers(),
+                    MapLayers {
+                        labels_and_icons: open,
+                        citizen_dots: open,
+                        footprints: open && (mode == 0 || mode == 2),
+                        locate_highlight: false,
+                    },
+                    "City Information mode {mode}, open {open}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn city_view_side_icon_cursor_is_hand_for_all_four_available_controls() {
         let mut state = fresh();
         state.attach_people(report(1));
@@ -6168,6 +6383,20 @@ pub mod refresh_ui_tests {
                 );
             }
             state.open = true;
+        }
+    }
+    #[test]
+    fn locator_type_selection_keeps_admission_without_tutorial_event() {
+        for kind in 0..45 {
+            assert_eq!(tutorial_control(Action::Select(kind)), Some(31));
+            assert_eq!(tutorial_event(Action::Select(kind)), None);
+        }
+        for (action, event) in [
+            (Action::Mode(1), 25),
+            (Action::Mode(2), 26),
+            (Action::Toggle, 22),
+        ] {
+            assert_eq!(tutorial_event(action), Some(event));
         }
     }
     pub fn fresh() -> Locator {
@@ -6625,6 +6854,69 @@ mod main_title_tests {
     use super::*;
 
     #[test]
+    #[ignore = "requires supplied Locator mesh, font3 and string 1136"]
+    fn empty_owned_list_draws_original_two_line_message() {
+        let f = crate::business_view::facing_fixture::Inputs::read();
+        let strings = f.strings.iter().map(Vec::as_slice).collect::<Vec<_>>();
+        let assets = Assets::load(
+            &f.index(),
+            &f.archive,
+            &f.installer,
+            &strings,
+            &f.executable,
+        )
+        .unwrap();
+        let mut state = refresh_ui_tests::fresh();
+        state.my_business = true;
+        state.owned_rows = vec![OwnedRow {
+            label: 1136,
+            building: None,
+        }];
+        let bounds = assets.owned_list();
+        let text = &assets.strings[1136];
+        let (offsets, wrapped) = openmt2001::prompt_queue::wrap_with_gap(
+            &assets.tab,
+            text,
+            (bounds[2] - bounds[0]).trunc() as i32,
+            -1,
+        )
+        .unwrap();
+        let rows = offsets
+            .windows(2)
+            .map(|r| &wrapped[r[0]..r[1] - 1])
+            .collect::<Vec<_>>();
+        let encode = |s: &str| s.bytes().map(|b| b - 32).collect::<Vec<_>>();
+        assert_eq!(
+            rows,
+            [
+                encode("You do not currently own"),
+                encode("any businesses.")
+            ]
+        );
+        let output = assets.locate_list(&state).unwrap();
+        let glyphs = output[3..]
+            .iter()
+            .map(|page| page.vertices.len() / 6)
+            .sum::<usize>();
+        assert_eq!(glyphs, rows.iter().map(|row| row.len()).sum::<usize>());
+        let mut expected = assets.fonts.clone();
+        assert_eq!(
+            report_text::paint_message(
+                &mut expected,
+                &assets.tab,
+                &report_text::Layout { bounds },
+                text,
+                assets.text_palette[0],
+            )
+            .unwrap(),
+            2
+        );
+        for (actual, expected) in output[3..].iter().zip(expected) {
+            assert_eq!(actual.vertices, expected.vertices);
+        }
+    }
+
+    #[test]
     #[ignore = "requires the supplied archive, installer fonts and v1.4 language"]
     fn city_header_uses_original_resolution_bank() {
         let f = crate::business_view::facing_fixture::Inputs::read();
@@ -6770,3 +7062,7 @@ mod main_title_tests {
 #[cfg(test)]
 #[path = "locator/fidelity_tests.rs"]
 mod fidelity_tests;
+
+#[cfg(test)]
+#[path = "locator/people_entry_tests.rs"]
+mod people_entry_tests;

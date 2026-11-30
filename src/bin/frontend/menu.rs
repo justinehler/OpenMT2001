@@ -27,6 +27,9 @@ use winit::keyboard::{Key, NamedKey};
 #[cfg(test)]
 #[path = "menu_attract_tests.rs"]
 mod attract_tests;
+#[cfg(test)]
+#[path = "menu_profile_original_tests.rs"]
+mod profile_original_tests;
 
 pub struct Assets {
     skirmish: Option<skirmish_route::Route>,
@@ -845,6 +848,9 @@ impl Menu {
             self.dirty = true;
         }
         self.select(self.hit(p), self.pressed);
+        if self.profile.visible && self.profile.list_mouse(self.pressed, self.selected) {
+            self.dirty = true;
+        }
     }
     /// 443360 emits its light click on the first held entry and on a held
     /// leave/re-entry. The audio latch is separate from release activation.
@@ -1090,6 +1096,10 @@ impl Menu {
         if pressed && let Some(point) = self.pointer_position {
             self.select(self.hit(point), false);
         }
+        let profile_row = self.profile.visible && self.profile.list_mouse(pressed, self.selected);
+        if profile_row {
+            self.dirty = true;
+        }
         if pressed {
             self.pressed_origin = self.selected;
             if self.load.visible
@@ -1110,14 +1120,16 @@ impl Menu {
             {
                 self.dirty = true;
             }
-        } else if release_activates_without_track(
-            self.pressed,
-            self.pressed_origin,
-            self.selected,
-            self.load.visible && self.load.is_scroll_track(self.pressed_origin)
-                || self.profile.visible && self.profile.is_scroll_track(self.pressed_origin)
-                || self.single.visible && self.single.is_scroll_track(self.pressed_origin),
-        ) {
+        } else if !profile_row
+            && release_activates_without_track(
+                self.pressed,
+                self.pressed_origin,
+                self.selected,
+                self.load.visible && self.load.is_scroll_track(self.pressed_origin)
+                    || self.profile.visible && self.profile.is_scroll_track(self.pressed_origin)
+                    || self.single.visible && self.single.is_scroll_track(self.pressed_origin),
+            )
+        {
             self.activate();
         }
         self.select(self.selected, pressed);
@@ -1872,22 +1884,9 @@ mod settings_route_tests {
             .unwrap()
             .join("US/language/usa");
         let scripts = openmt2001::fixtures::path("SCRIPTS");
-        let root = std::env::current_dir().unwrap().join(format!(
-            "target/settings-route-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let scratch_root = openmt2001::fixtures::ScratchDirectory::new("SETTINGS_ROUTE");
+        let root = scratch_root.0.clone();
         fs::create_dir_all(&root).unwrap();
-        struct Cleanup(std::path::PathBuf);
-        impl Drop for Cleanup {
-            fn drop(&mut self) {
-                let _ = fs::remove_dir_all(&self.0);
-            }
-        }
-        let _cleanup = Cleanup(root.clone());
         let assets = Assets::load(
             &index,
             &archive,
@@ -2069,23 +2068,8 @@ mod desktop_quit_route_tests {
             .unwrap()
             .join("US/language/usa");
         let scripts = openmt2001::fixtures::path("SCRIPTS");
-        let parent = openmt2001::fixtures::scratch("QUIT_TEST_ROOT");
-        let root = parent.join(format!(
-            "desktop-quit-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        fs::create_dir(&root).unwrap();
-        struct Cleanup(std::path::PathBuf);
-        impl Drop for Cleanup {
-            fn drop(&mut self) {
-                let _ = fs::remove_dir_all(&self.0);
-            }
-        }
-        let _cleanup = Cleanup(root.clone());
+        let scratch_root = openmt2001::fixtures::ScratchDirectory::new("QUIT_TEST_ROOT");
+        let root = scratch_root.0.clone();
         let mut menu = Menu::new(
             Assets::load(
                 &index,
@@ -2340,22 +2324,9 @@ mod frontend_key_tests {
         let index = ArchiveIndex::parse(&directory, archive.len() as u64).unwrap();
         let parameter = openmt2001::fixtures::path("PARAMETERS");
         let exe = openmt2001::fixtures::path("EXE");
-        let root = openmt2001::fixtures::scratch("TEST_SCRATCH").join(format!(
-            "frontend-keys-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let scratch_root = openmt2001::fixtures::ScratchDirectory::new("TEST_SCRATCH");
+        let root = scratch_root.0.clone();
         fs::create_dir_all(&root).unwrap();
-        struct Cleanup(std::path::PathBuf);
-        impl Drop for Cleanup {
-            fn drop(&mut self) {
-                let _ = fs::remove_dir_all(&self.0);
-            }
-        }
-        let _cleanup = Cleanup(root.clone());
         let mut menu = Menu::new(
             Assets::load(
                 &index,
