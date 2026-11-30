@@ -200,6 +200,20 @@ pub struct PreparedScene {
     draws: Vec<GpuDraw>,
 }
 
+impl PreparedScene {
+    /// Keep a leading group of world-anchored overlays in the full viewport,
+    /// followed by ordinary HUD surfaces in the centred aspect UI viewport.
+    pub fn set_world_overlay_prefix(&mut self, count: usize) -> Result<(), String> {
+        if count > self.draws.len() {
+            return Err("world overlay prefix exceeds prepared draws".into());
+        }
+        for (index, draw) in self.draws.iter_mut().enumerate() {
+            draw.world_overlay = index < count;
+        }
+        Ok(())
+    }
+}
+
 struct WindowTextureGpu {
     pixels: Arc<[u8]>,
     texture: wgpu::Texture,
@@ -210,6 +224,7 @@ struct GpuDraw {
     camera: wgpu::Buffer,
     camera_offset: u64,
     mode: SurfaceMode,
+    world_overlay: bool,
     vertices: wgpu::Buffer,
     count: u32,
     texture: wgpu::Texture,
@@ -1394,6 +1409,7 @@ impl Renderer {
             camera,
             camera_offset,
             mode: draw.mode,
+            world_overlay: false,
             vertices,
             count: draw.vertices.len() as u32,
             texture,
@@ -1727,14 +1743,17 @@ impl Renderer {
         // Applying this in target pixels also covers resized/enhanced frames.
         // The opt-in aspect layout draws UI through a narrower viewport, and
         // clip space spans that viewport, not the whole target.
-        let (ui_viewport, pixel_center) = ui_render_geometry(
-            self.aspect_ui,
-            overlay,
-            preserve_depth,
-            target.texture().width(),
-            target.texture().height(),
-        );
+        let geometry = |draw: &GpuDraw| {
+            ui_render_geometry(
+                self.aspect_ui && !draw.world_overlay,
+                overlay,
+                preserve_depth,
+                target.texture().width(),
+                target.texture().height(),
+            )
+        };
         for draw in draws.clone() {
+            let (_, pixel_center) = geometry(draw);
             if target.texture().sample_count() == 1
                 && matches!(draw.mode, SurfaceMode::Overlay | SurfaceMode::UiDepth)
             {
@@ -1786,13 +1805,24 @@ impl Renderer {
                 }),
                 ..Default::default()
             });
-            if let Some([x, y, w, h]) = ui_viewport {
-                pass.set_viewport(x as f32, y as f32, w as f32, h as f32, 0., 1.);
-                pass.set_scissor_rect(x, y, w, h);
-            }
+            let mut previous_viewport = None;
             for draw in draws {
                 if draw.count == 0 {
                     continue;
+                }
+                if self.aspect_ui && overlay && !preserve_depth {
+                    let viewport = geometry(draw).0.unwrap_or([
+                        0,
+                        0,
+                        target.texture().width(),
+                        target.texture().height(),
+                    ]);
+                    if previous_viewport != Some(viewport) {
+                        let [x, y, w, h] = viewport;
+                        pass.set_viewport(x as f32, y as f32, w as f32, h as f32, 0., 1.);
+                        pass.set_scissor_rect(x, y, w, h);
+                        previous_viewport = Some(viewport);
+                    }
                 }
                 let pipeline = match (
                     &self.single_sample_ui,

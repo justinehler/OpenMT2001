@@ -1,0 +1,160 @@
+use super::*;
+use crate::render_settings::FrameLayout::{self, Aspect, Pillarbox, Stretch};
+
+// Synthetic equivalents of Locator's leading footprint, projected civic icon
+// and short label draws, followed by a screen-anchored panel. No original data.
+fn strategic_pixels(
+    renderer: &Renderer,
+    layout: FrameLayout,
+    window: [u32; 2],
+    scale: RenderScale,
+    mark_world: bool,
+) -> Vec<u8> {
+    let presenter = OffscreenPresenter {
+        renderer,
+        blit: Blit::new(&renderer.device, COLOR_FORMAT),
+        format: COLOR_FORMAT,
+    };
+    let frame = FrameTarget::for_scale(&presenter, renderer, scale, layout, window);
+    let rectangle = |[l, t, r, b]: [f32; 4]| {
+        let vertex = |x, y| [x, y, 0.5, 1., 1., 1., 0., 0.];
+        [
+            vertex(l, b),
+            vertex(r, b),
+            vertex(l, t),
+            vertex(l, t),
+            vertex(r, b),
+            vertex(r, t),
+        ]
+    };
+    let solid = |vertices, rgba, mode| TexturedDraw {
+        view_projection: None,
+        vertices,
+        specular: None,
+        diffuse_alpha: None,
+        mode,
+        width: 1,
+        height: 1,
+        rgba,
+        mipmaps: false,
+        secondary: None,
+    };
+    let identity = glam::Mat4::IDENTITY.to_cols_array();
+    // Three property squares spanning both sides of the full-window map.
+    let squares = [-0.7, 0., 0.7].map(|x| rectangle([x - 0.06, 0.12, x + 0.06, -0.12]));
+    let square_vertices = squares.concat();
+    let world = renderer
+        .prepare(
+            &[solid(
+                &square_vertices,
+                &[80, 80, 80, 255],
+                SurfaceMode::StaticOpaque,
+            )],
+            identity,
+            None,
+        )
+        .unwrap();
+    renderer.draw_prepared(&frame.world_color_view, &frame.world_depth_view, &world);
+    frame.finish_world(renderer);
+    let footprints = [-0.7, 0., 0.7]
+        .map(|x| rectangle([x - 0.03, 0.09, x + 0.03, 0.04]))
+        .concat();
+    let icons = [-0.7, 0., 0.7]
+        .map(|x| rectangle([x - 0.02, 0.02, x + 0.02, -0.02]))
+        .concat();
+    let labels = [-0.7, 0., 0.7]
+        .map(|x| rectangle([x - 0.04, -0.05, x + 0.04, -0.09]))
+        .concat();
+    let panel = rectangle([-1., 1., -0.9, 0.8]);
+    let mut overlay = renderer
+        .prepare(
+            &[
+                solid(&footprints, &[0, 255, 0, 255], SurfaceMode::Overlay),
+                solid(&icons, &[255, 0, 0, 255], SurfaceMode::Overlay),
+                solid(&labels, &[0, 0, 255, 255], SurfaceMode::Overlay),
+                solid(&panel, &[255, 255, 0, 255], SurfaceMode::Overlay),
+            ],
+            identity,
+            None,
+        )
+        .unwrap();
+    if mark_world {
+        overlay.set_world_overlay_prefix(3).unwrap();
+    }
+    renderer.draw_overlay(&frame.color_view, &frame.depth_view, &overlay);
+    presenter
+        .blit
+        .capture(
+            &renderer.device,
+            &renderer.queue,
+            &frame.binding,
+            window[0],
+            window[1],
+        )
+        .unwrap()
+}
+
+#[test]
+fn strategic_overlay_original_stretch_and_pillarbox_bytes_unchanged() {
+    let renderer = renderer();
+    assert_eq!(
+        crate::render_settings::RenderSettings::default().frame_layout,
+        Stretch
+    );
+    for window in [[1280, 960], [1920, 1080], [3440, 1440]] {
+        for layout in [Stretch, Pillarbox] {
+            for scale in [RenderScale::Fixed, RenderScale::Native] {
+                assert_eq!(
+                    strategic_pixels(&renderer, layout, window, scale, true),
+                    strategic_pixels(&renderer, layout, window, scale, false),
+                    "{layout:?} {window:?} {scale:?}: byte comparison with unchanged overlay path",
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn strategic_overlay_aspect_icons_footprints_labels_align_with_property_squares() {
+    let mut renderer = renderer();
+    renderer.set_aspect_ui(true);
+    for window @ [width, height] in [[1920, 1080], [3440, 1440]] {
+        let pixels = strategic_pixels(&renderer, Aspect, window, RenderScale::Fixed, true);
+        let old = strategic_pixels(&renderer, Aspect, window, RenderScale::Fixed, false);
+        let pixel = |image: &[u8], x: f32, y: f32| {
+            let px = ((x + 1.) * width as f32 * 0.5) as usize;
+            let py = ((1. - y) * height as f32 * 0.5) as usize;
+            let at = (py * width as usize + px) * 4;
+            image[at..at + 3].to_vec()
+        };
+        for x in [-0.7, 0., 0.7] {
+            for (y, color) in [
+                (0.065, [0, 255, 0]),
+                (0., [255, 0, 0]),
+                (-0.07, [0, 0, 255]),
+            ] {
+                assert_eq!(
+                    pixel(&pixels, x, y),
+                    color,
+                    "{window:?} property at {x}, marker {y}"
+                );
+                if x != 0. {
+                    assert_ne!(
+                        pixel(&old, x, y),
+                        color,
+                        "regression must fail on the old path"
+                    );
+                }
+            }
+            assert_eq!(
+                pixel(&pixels, x + 0.05, 0.),
+                [80, 80, 80],
+                "property square remains in place"
+            );
+        }
+        // HUD still starts at the centred 4:3 viewport, leaving the world outside.
+        let ui_left = 1. - (height as f32 * 4. / 3.) / width as f32;
+        assert_eq!(pixel(&pixels, -1. + ui_left + 0.01, 0.9), [255, 255, 0]);
+        assert_ne!(pixel(&pixels, -0.99, 0.9), [255, 255, 0]);
+    }
+}

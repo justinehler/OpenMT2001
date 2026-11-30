@@ -2820,6 +2820,10 @@ impl Assets {
             surfaces.push(solid);
             surfaces.extend(fonts);
         } //C body and child owners
+        // 0x42ad50 projects civic icons/labels from category world centres;
+        // footprints and the other D markers share the map viewport. Only the
+        // following C panel surfaces belong to the centred 4:3 HUD under aspect.
+        let world_overlay_count = 1 + world_surfaces.len();
         world_surfaces.extend(surfaces);
         surfaces = world_surfaces;
         let footprint = if d_body {
@@ -2831,7 +2835,7 @@ impl Assets {
         ground.view_projection = Some(scene.camera);
         let mut draws = vec![ground];
         draws.extend(surfaces.iter().map(Surface::draw));
-        renderer.prepare(
+        let mut prepared = renderer.prepare(
             &draws,
             [
                 2. / 640.,
@@ -2852,7 +2856,9 @@ impl Assets {
                 1.,
             ],
             None,
-        )
+        )?;
+        prepared.set_world_overlay_prefix(world_overlay_count)?;
+        Ok(prepared)
     }
     // 40d080 creates the common font1/style4 page title; 40fe50 selects
     // LOCATOR (1451) or COMMISSION POLL (11) in that same widget.
