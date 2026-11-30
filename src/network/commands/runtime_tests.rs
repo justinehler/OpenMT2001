@@ -30,7 +30,7 @@ fn image_bytes() -> Vec<u8> {
             bytes[0x1366b8 + 0x200 + y * 113 + x] = b'+';
         }
     }
-    crate::executable::world::tests::write_catalogs(&mut bytes, 0x1387a0, 0x139980);
+    crate::executable::world::testing::write_catalogs(&mut bytes, 0x1387a0, 0x139980);
     bytes
 }
 /// A fresh road traffic pool with no vehicles, for the sample's traffic sum.

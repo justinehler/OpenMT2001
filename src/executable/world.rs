@@ -248,5 +248,8 @@ fn decode_districts(bytes: &[u8]) -> Option<DistrictCatalog> {
     Some(DistrictCatalog { rows })
 }
 
+#[cfg(any(test, feature = "test-support"))]
+pub mod testing;
+
 #[cfg(test)]
-pub(crate) mod tests;
+mod tests;

@@ -1,3 +1,4 @@
+use super::testing::write_catalogs;
 use super::*;
 
 fn put(bytes: &mut [u8], at: usize, value: u32) {
@@ -23,23 +24,6 @@ fn fixture() -> Vec<u8> {
         put(&mut bytes, 0x307 + i * 88 + 0x54, (i as f32 / 8.).to_bits());
     }
     bytes
-}
-// Shared by authored city fixtures which previously left these regions empty.
-pub(crate) fn write_catalogs(bytes: &mut [u8], categories: usize, districts: usize) {
-    for i in 0..52 {
-        let row = categories + i * 88;
-        put(bytes, row, 7000 + i as u32);
-        bytes[row + 4] = (i % 12) as u8;
-        let name = format!("Invented block {i}");
-        bytes[row + 5..row + 5 + name.len()].copy_from_slice(name.as_bytes());
-    }
-    for i in 0..12 {
-        let row = districts + i * 60;
-        put(bytes, row, 0xff010000 + i as u32);
-        put(bytes, row + 4, 0xffab0000 + i as u32);
-        let name = format!("Invented_district_{i}");
-        bytes[row + 8..row + 8 + name.len()].copy_from_slice(name.as_bytes());
-    }
 }
 #[test]
 fn moved_layout_uses_named_products_and_preserves_payload() {
