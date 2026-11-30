@@ -5222,6 +5222,10 @@ fn tutorial_nine_auction_flow(lease_only: bool) {
         session.world.pause.has_reason(),
         "admitted announcement61 pauses Tutorial9"
     );
+    assert_eq!(
+        session.world.pause.bytes[0], 1,
+        "announcement continuation pauses exactly once"
+    );
     modal_continue(&mut session, &mut host, &mut modal, 6);
     assert_eq!(modal.request().unwrap().dismissal_id, 7);
     assert!(session.world.pause.has_reason());
