@@ -11,6 +11,7 @@ repository = "https://github.com/justinehler/OpenMT2001"
 path = "src/lib.rs"
 
 [dependencies]
+cab = "0.6.0"
 cap-std = "4.0.3"
 flate2 = { version = "1.1.10", default-features = false, features = ["rust_backend"] }
 md-5 = "0.10.6"
