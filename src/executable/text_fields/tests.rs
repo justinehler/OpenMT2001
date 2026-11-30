@@ -137,6 +137,8 @@ fn inverse_identity_rejects_aliased_roles_and_unknowns_keep_existing_ids() {
 }
 
 fn compare_tables(image: &PeImage<'_>, bank: &PackedLanguage) {
+    let reference_bytes = std::fs::read(crate::fixtures::path("EXE")).unwrap();
+    let reference = PeImage::parse(&reference_bytes).unwrap();
     let catalog = BusinessCatalog::from_pe(image).unwrap();
     for (base, count, stride, fields) in [
         (0x5385a0, 52, 88, &[0][..]),
@@ -163,6 +165,10 @@ fn compare_tables(image: &PeImage<'_>, bank: &PackedLanguage) {
                 };
                 let key = image.text_id(entry).unwrap();
                 assert!(
+                    key == reference.text_id(entry).unwrap(),
+                    "canonical table role {base:x} row {i} field {field}"
+                );
+                assert!(
                     bank.row(key).unwrap() == bank.native_row(NativeTextRow(native)).unwrap(),
                     "table {base:x} row {i} field {field}"
                 );
@@ -182,14 +188,19 @@ fn compare_tables(image: &PeImage<'_>, bank: &PackedLanguage) {
 
 #[cfg(feature = "lua4")]
 fn compare_language(image: &PeImage<'_>, bank: &PackedLanguage) {
+    let reference_bytes = std::fs::read(crate::fixtures::path("EXE")).unwrap();
+    let reference = PeImage::parse(&reference_bytes).unwrap();
     let mut runtime = crate::lua4::Runtime::new().unwrap();
     crate::level_catalog::script::register_language(&mut runtime, image).unwrap();
     let bindings = image.language_bindings().unwrap();
     assert_eq!(bindings.len(), 97);
     for binding in bindings {
-        let key = image
-            .text_id(TextEntry::LanguageConstant(&binding.name))
-            .unwrap();
+        let entry = TextEntry::LanguageConstant(&binding.name);
+        let key = image.text_id(entry).unwrap();
+        assert!(
+            key == reference.text_id(entry).unwrap(),
+            "canonical language role"
+        );
         assert!(
             bank.row(key).unwrap() == bank.native_row(NativeTextRow(binding.native_id)).unwrap()
         );
