@@ -1,5 +1,6 @@
 use super::*;
 use crate::executable::notice::Report;
+use data::presentation::*;
 use data::{OFFER_RETRY, OfferRetry, transport::*};
 use syn::visit::Visit;
 
@@ -155,6 +156,60 @@ fn synthetic() -> GameDataStore {
             .collect();
         add(&mut b, key, data::CatalogLabels { rows });
     }
+    add(
+        &mut b,
+        TREES,
+        Trees {
+            colors: std::array::from_fn(|i| 0x12345600 + i as u32),
+            angles: std::array::from_fn(|i| i as f32 + 0.5),
+            multipliers: std::array::from_fn(|i| i as f32 + 1.5),
+        },
+    );
+    add(
+        &mut b,
+        PULSE_LIGHTS,
+        PulseLights {
+            rows: std::array::from_fn(|i| PulseRow {
+                counter: i as u32 + 100,
+                period: i as u32 + 7,
+                level: 0,
+                rising: i % 2 == 1,
+                color: 0x112233 + i as u32,
+                size: 11 + i as u32,
+            }),
+        },
+    );
+    add(
+        &mut b,
+        LIGHT_HALOS,
+        LightHalos {
+            thresholds: std::array::from_fn(|i| i as u8 + 32),
+        },
+    );
+    add(
+        &mut b,
+        MATERIALS,
+        Materials {
+            available: std::array::from_fn(|i| i < 30),
+        },
+    );
+    add(
+        &mut b,
+        STARS,
+        Stars {
+            records: std::array::from_fn(|i| [3.0, 4.0, 0.0, i as f32 / 19.0]),
+        },
+    );
+    add(
+        &mut b,
+        APPEARANCE_MATERIALS,
+        AppearanceMaterials {
+            sign_back: std::array::from_fn(|i| i as u32 + 200),
+            awning_trim: std::array::from_fn(|i| i as u32 + 300),
+            sign_front: std::array::from_fn(|i| i as u32 + 400),
+            banner_back: std::array::from_fn(|i| i as u32 + 500),
+        },
+    );
     b.finish().unwrap()
 }
 fn equal(a: &GameDataStore, b: &GameDataStore) {
@@ -180,7 +235,13 @@ fn equal(a: &GameDataStore, b: &GameDataStore) {
         ROAD_CONSTRUCTION,
         ROAD_PROJECTION,
         TRAIN_MOTION,
-        AMBIENT_DEFAULTS
+        AMBIENT_DEFAULTS,
+        TREES,
+        PULSE_LIGHTS,
+        LIGHT_HALOS,
+        MATERIALS,
+        STARS,
+        APPEARANCE_MATERIALS
     );
     // Numeric equality alone does not distinguish signed zero.
     for codec in catalogue() {
@@ -365,6 +426,32 @@ fn label_catalogue_bounds_and_text_id_references_are_checked() {
         },
     );
     assert!(Pack::from_store(&b.finish().unwrap(), manifest(), 1).is_err());
+}
+
+#[test]
+fn presentation_wire_fields_booleans_and_external_references_are_checked() {
+    let data = synthetic();
+    let value = data.get(PULSE_LIGHTS).unwrap();
+    let mut bytes = vec![];
+    value.encode(&mut bytes).unwrap();
+    assert_eq!(bytes.len(), 88);
+    assert_eq!(&bytes[..8], &[4, 0, 0, 0, 100, 0, 0, 0]);
+    assert_eq!(&bytes[12..17], &[0, 0, 0, 0, 0]);
+    bytes[16] = 2;
+    assert!(PulseLights::decode(&mut Input(&bytes)).is_err());
+    let mut pulse = value.clone();
+    pulse.rows[0].period = 0;
+    assert!(pulse.validate(PULSE_LIGHTS.id()).is_err());
+    let mut appearance = data.get(APPEARANCE_MATERIALS).unwrap().clone();
+    appearance.sign_back[0] = 65536;
+    assert!(appearance.validate(APPEARANCE_MATERIALS.id()).is_err());
+    let mut stars = data.get(STARS).unwrap().clone();
+    stars.records[0] = [0.0; 4];
+    assert!(stars.validate(STARS.id()).is_err());
+    let materials = Materials {
+        available: [false; 45],
+    };
+    assert!(materials.validate(MATERIALS.id()).is_err());
 }
 
 #[test]

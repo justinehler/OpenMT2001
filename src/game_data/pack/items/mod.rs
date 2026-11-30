@@ -8,6 +8,7 @@ use crate::game_data::{
 };
 use std::any::TypeId;
 use std::collections::BTreeSet;
+mod presentation;
 mod scalars;
 #[cfg(test)]
 mod tests;
@@ -79,7 +80,7 @@ fn schema<T: Value>(key: ItemKey<T>, feature: &'static str) -> SchemaCodec {
     }
 }
 fn catalogue() -> Vec<SchemaCodec> {
-    use data::transport::*;
+    use data::{presentation::*, transport::*};
     vec![
         schema(data::OFFER_RETRY, "AI offer retry"),
         schema(data::BUSINESS_LABELS, "Business labels"),
@@ -91,6 +92,12 @@ fn catalogue() -> Vec<SchemaCodec> {
         schema(ROAD_PROJECTION, "Road traffic"),
         schema(TRAIN_MOTION, "Train motion"),
         schema(AMBIENT_DEFAULTS, "Ambient transport"),
+        schema(TREES, "Trees"),
+        schema(PULSE_LIGHTS, "Pulse lights"),
+        schema(LIGHT_HALOS, "Road light halos"),
+        schema(MATERIALS, "Building materials"),
+        schema(STARS, "Stars"),
+        schema(APPEARANCE_MATERIALS, "Appearance materials"),
     ]
 }
 impl From<ItemId> for Key {
@@ -324,6 +331,12 @@ fn feature_id(feature: &str) -> Result<&'static str> {
         "Commodity labels" => Ok("commodity_labels"),
         "Train motion" => Ok("train_motion"),
         "Ambient transport" => Ok("ambient_transport"),
+        "Trees" => Ok("trees"),
+        "Pulse lights" => Ok("pulse_lights"),
+        "Road light halos" => Ok("road_light_halos"),
+        "Building materials" => Ok("building_materials"),
+        "Stars" => Ok("stars"),
+        "Appearance materials" => Ok("appearance_materials"),
         _ => Err(Error::Invalid("uncatalogued affected feature")),
     }
 }
@@ -336,6 +349,13 @@ impl<'a> Input<'a> {
         let bytes = self.0.get(..n).ok_or(Error::Invalid("truncated item"))?;
         self.0 = &self.0[n..];
         Ok(bytes)
+    }
+    fn boolean(&mut self) -> Result<bool> {
+        match self.take(1)?[0] {
+            0 => Ok(false),
+            1 => Ok(true),
+            _ => Err(Error::Invalid("noncanonical boolean")),
+        }
     }
     fn u32(&mut self) -> Result<u32> {
         Ok(u32::from_le_bytes(
