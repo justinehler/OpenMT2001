@@ -189,7 +189,7 @@ pub struct Route {
     browser_panel: BrowserPanel,
     /// The lobby's Chat Window input (0x4a0ff0).
     chat_input: Vec<u8>,
-    /// Uncommitted local editor text; remote publications cannot overwrite it.
+    /// Local name text, retained across blur and until its publication arrives.
     name_input: Option<Vec<u8>>,
     lobby_focus: LobbyFocus,
     /// The map popup a joining player sees at Start (0x49f1e0): downloading
@@ -610,6 +610,14 @@ impl Route {
                     self.name_input = None;
                     self.lobby_focus = LobbyFocus::Chat;
                 }
+                if self.lobby_focus != LobbyFocus::Name
+                    && let Some(row) = view.snapshot.local_row(view.local_peer)
+                    && self.name_input.as_ref() == Some(&view.snapshot.rows[row].player.name)
+                {
+                    // Keep the submitted text visible until its publication
+                    // arrives, rather than flashing the previous name.
+                    self.name_input = None;
+                }
                 self.clear_join_prompt();
                 self.view = Some(view);
                 self.page = Page::Lobby;
@@ -710,17 +718,24 @@ impl Route {
             description,
         ])
     }
-    fn start_enabled(&self) -> bool {
+    fn start_available(&self) -> bool {
         let Some(view) = &self.view else {
             return false;
         };
-        let mut snapshot = view.snapshot.clone();
-        if let Some(name) = &self.name_input
-            && let Some(row) = snapshot.local_row(view.local_peer)
-        {
-            snapshot.rows[row].player.name = name.clone();
-        }
-        snapshot.start_enabled()
+        let snapshot = &view.snapshot;
+        // Original status() enables Start from occupancy/readiness. The
+        // click handler separately reads the text fields and refuses empties.
+        snapshot.validate().is_ok()
+            && snapshot
+                .rows
+                .iter()
+                .filter(|r| matches!(r.player.kind, RowKind::Human | RowKind::Ai))
+                .count()
+                > 1
+            && snapshot.rows.iter().all(|r| {
+                !matches!(r.player.kind, RowKind::Human | RowKind::Ai)
+                    || (r.player.ready && r.player.token >= 0)
+            })
     }
     fn enabled(&self, id: usize) -> bool {
         let Some(view) = &self.view else {
@@ -736,7 +751,7 @@ impl Route {
             12..=17 => view.host && local != Some(id - 12),
             18..=23 => local == Some(id - 18),
             24 => true,
-            25 => view.host && self.start_enabled(),
+            25 => view.host && self.start_available(),
             _ => false,
         }
     }
@@ -985,12 +1000,12 @@ impl Route {
                     25 => Action::Start,
                     _ => return Ok(()),
                 };
+                let worker = self.worker.as_ref().ok_or("Lobby closed")?;
                 if action == Action::Start {
-                    // 0x4a1b40 re-reads the displayed fields at Start, even
-                    // when focus loss left a name draft unpublished.
-                    self.commit_name();
+                    worker.start_with_name(self.name_input.clone())?;
+                } else {
+                    worker.action(action)?;
                 }
-                self.worker.as_ref().ok_or("Lobby closed")?.action(action)?;
                 if action == Action::Ready
                     && let Some(view) = self.view.as_mut().filter(|view| !view.host)
                     && let Some(row) = view.snapshot.local_row(view.local_peer)
@@ -1021,15 +1036,15 @@ impl Route {
     }
     fn commit_name(&mut self) {
         self.lobby_focus = LobbyFocus::None;
-        if let Some(name) = self.name_input.take()
+        if let Some(name) = self.name_input.clone()
             && let Some(worker) = &self.worker
             && let Err(error) = worker.rename(name)
         {
             fail(error);
         }
     }
-    /// Return on a focused field (443aa0). Lobby chat submits its text
-    /// and stays focused; the setup name field commits and loses focus.
+    /// Return publishes a focused name and releases the keyboard (443aa0).
+    /// Lobby chat submits its text and stays focused.
     pub fn commit_text(&mut self) {
         match self.page {
             Page::Browser if self.is_editing() => {
@@ -1251,9 +1266,10 @@ impl Route {
                     network_host: Some(view.host),
                     visible: true,
                     name_focused: self.lobby_focus == LobbyFocus::Name,
+                    chat_focused: self.lobby_focus == LobbyFocus::Chat,
                     rows: &rows,
                     enabled: std::array::from_fn(|id| self.enabled(id)),
-                    start_enabled: self.start_enabled(),
+                    start_enabled: self.start_available(),
                     local_row: view.snapshot.local_row(view.local_peer).unwrap_or(0),
                     closed: std::array::from_fn(|i| {
                         view.snapshot.rows[i].player.kind == RowKind::Closed
@@ -2339,7 +2355,7 @@ mod tests {
             assert_eq!(route.name_input.as_deref(), Some(expected));
             assert!(route.chat_input.is_empty());
             route.commit_text();
-            assert!(route.name_input.is_none());
+            assert_eq!(route.name_input.as_deref(), Some(expected));
             poll_lobby_until(route, |v| v.snapshot.rows[row].player.name == expected);
             assert!(!route.is_editing());
             route.text("ignored");
@@ -2352,9 +2368,9 @@ mod tests {
                 route.erase();
             }
             route.commit_text();
-            assert!(route.name_input.is_none());
+            assert_eq!(route.name_input.as_deref(), Some(b"".as_slice()));
             poll_lobby_until(route, |v| v.snapshot.rows[row].player.name.is_empty());
-            assert!(!route.start_enabled());
+            assert!(!route.view.as_ref().unwrap().snapshot.start_enabled());
             route.mouse(Some(point), true);
             route.text(std::str::from_utf8(expected).unwrap());
             route.commit_text();
@@ -2432,19 +2448,28 @@ mod tests {
         }
         route.mouse(Some([500., 400.]), true);
         assert!(!route.is_editing());
-        assert!(!route.start_enabled());
-        route.activate_inner(Some(Target::Lobby(25)), None).unwrap();
-        route.poll();
-        assert!(route.request.is_none());
         assert_eq!(route.name_input.as_deref(), Some(b"".as_slice()));
+        assert!(route.start_available());
+        route.activate_inner(Some(Target::Lobby(25)), None).unwrap();
+        // A subsequent row edit exposes the value Start read locally, while
+        // proving the refused Start did not prepare a game.
+        route
+            .worker
+            .as_ref()
+            .unwrap()
+            .action(Action::Ready)
+            .unwrap();
+        poll_lobby_until(&mut route, |v| v.snapshot.rows[0].player.name.is_empty());
+        assert!(route.request.is_none());
+        assert!(route.name_input.is_none());
         assert_eq!(
             route.view.as_ref().unwrap().snapshot.rows[0].player.name,
-            b"Host"
+            b""
         );
         route.mouse(Some(point), true);
         route.text("Draft");
         route.mouse(Some([500., 400.]), true);
-        assert!(route.start_enabled());
+        assert!(route.start_available());
         route.activate_inner(Some(Target::Lobby(25)), None).unwrap();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
         while route.request.is_none() {
