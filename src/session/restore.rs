@@ -1472,9 +1472,13 @@ impl<'data> Session<'data> {
                 self.allocation_next = messages.arena.next;
             }
         }
-        if let Some(allocations) = &player_allocations {
-            // Keep native ownership rebuilding above all retained inbox and
-            // other runtime allocations, including already consumed nodes.
+        if let Some(allocations) = &player_allocations
+            && !allocations.retains_auction
+        {
+            // Normal loads retain rebuilt ownership lists, so reserve all
+            // saved inbox/runtime identities before constructing those lists.
+            // Auction continuation replaces the native lists in record6;
+            // its temporary allocations must not advance the saved cursor.
             self.allocation_next = self.allocation_next.max(allocations.arena_end);
         }
         self.roster.status.current_player = current;

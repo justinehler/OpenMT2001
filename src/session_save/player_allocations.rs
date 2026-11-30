@@ -5,6 +5,7 @@ use crate::save::{SaveFile, SavedPlayer, extension};
 pub(crate) struct PlayerAllocations {
     pub references: Vec<u32>,
     pub arena_end: u32,
+    pub retains_auction: bool,
 }
 
 pub(crate) fn native_player_allocations(
@@ -21,6 +22,7 @@ pub(crate) fn native_player_allocations(
     Ok(Some(PlayerAllocations {
         references,
         arena_end,
+        retains_auction: ext.records.contains_key(&14),
     }))
 }
 

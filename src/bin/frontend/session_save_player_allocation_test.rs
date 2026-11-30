@@ -159,120 +159,189 @@ fn session_save_player_allocations_survive_native_import_and_auction() {
                         .unwrap();
                     host.options(&mut session.world.pause, &mut session.hooks.timers, false)
                         .unwrap();
-                    let bytes = std::fs::read(path).unwrap();
-                    let saved = SaveFile::parse(&bytes).unwrap();
-                    let (mut cold, presentation) =
-                        Session::load_original_with_presentation(load_inputs(), policy(), &bytes)
-                            .unwrap();
-                    let metadata = cold
-                        .restore_v2_extension_with_image(&saved, &image)
-                        .unwrap()
-                        .unwrap();
-                    let mut loaded_host = crate::live_host::Host::new(camera.eye);
-                    loaded_host.begin_presentation(&cold).unwrap();
-                    let (sender, requests) = std::sync::mpsc::channel();
-                    let loaded_presenter = crate::headless::auction_stand_in(requests);
-                    loaded_host.auction_renderer = Some(sender);
-                    loaded_host.set_running(true);
-                    loaded_host
-                        .apply_restored_presentation(presentation)
-                        .unwrap();
-                    loaded_host.activate_saved_auction(&mut cold).unwrap();
-                    let retains_auction = metadata.auction.is_some();
-                    if let Some(auction) = metadata.auction {
-                        let state = auction
-                            .apply_with_mode(&mut cold, AuctionLoadMode::ExactContinuation)
-                            .unwrap();
-                        loaded_host.restore_auction_widgets(state, &cold).unwrap();
-                    }
-                    assert_eq!(
-                        session.roster.manager.players.len(),
-                        cold.roster.manager.players.len()
-                    );
-                    for (live, loaded) in session
+                    let mut bytes = std::fs::read(path).unwrap();
+                    let first_references = session
                         .roster
                         .manager
                         .players
                         .iter()
-                        .zip(&cold.roster.manager.players)
-                    {
-                        assert_eq!(live.reference, loaded.reference);
-                        if retains_auction {
-                            assert_eq!(live.bytes, loaded.bytes);
-                        } else {
-                            // Normal native loads reset AI planning state;
-                            // account and common runtime state still agree.
-                            assert_eq!(&live.bytes[4..0x220], &loaded.bytes[4..0x220]);
+                        .map(|p| p.reference)
+                        .collect::<Vec<_>>();
+                    for generation in 1..=2 {
+                        let saved = SaveFile::parse(&bytes).unwrap();
+                        let (mut cold, presentation) = Session::load_original_with_presentation(
+                            load_inputs(),
+                            policy(),
+                            &bytes,
+                        )
+                        .unwrap();
+                        let metadata = cold
+                            .restore_v2_extension_with_image(&saved, &image)
+                            .unwrap()
+                            .unwrap();
+                        let mut loaded_host = crate::live_host::Host::new(camera.eye);
+                        loaded_host.begin_presentation(&cold).unwrap();
+                        let (sender, requests) = std::sync::mpsc::channel();
+                        let loaded_presenter = crate::headless::auction_stand_in(requests);
+                        loaded_host.auction_renderer = Some(sender);
+                        loaded_host.set_running(true);
+                        loaded_host
+                            .apply_restored_presentation(presentation)
+                            .unwrap();
+                        loaded_host.activate_saved_auction(&mut cold).unwrap();
+                        let retains_auction = metadata.auction.is_some();
+                        if let Some(auction) = metadata.auction {
+                            let state = auction
+                                .apply_with_mode(&mut cold, AuctionLoadMode::ExactContinuation)
+                                .unwrap();
+                            loaded_host.restore_auction_widgets(state, &cold).unwrap();
                         }
                         assert_eq!(
-                            live.auxiliaries
+                            session.roster.manager.players.len(),
+                            cold.roster.manager.players.len()
+                        );
+                        for (live, loaded) in session
+                            .roster
+                            .manager
+                            .players
+                            .iter()
+                            .zip(&cold.roster.manager.players)
+                        {
+                            assert_eq!(live.reference, loaded.reference);
+                            if retains_auction {
+                                assert_eq!(live.bytes, loaded.bytes);
+                            } else {
+                                // Normal native loads reset AI planning state;
+                                // account and common runtime state still agree.
+                                assert_eq!(&live.bytes[4..0x220], &loaded.bytes[4..0x220]);
+                            }
+                            assert_eq!(
+                                live.auxiliaries
+                                    .iter()
+                                    .map(|a| (a.reference, a.bytes))
+                                    .collect::<Vec<_>>(),
+                                loaded
+                                    .auxiliaries
+                                    .iter()
+                                    .map(|a| (a.reference, a.bytes))
+                                    .collect::<Vec<_>>()
+                            );
+                        }
+                        assert_eq!(
+                            session
+                                .world
+                                .ledgers
+                                .players
                                 .iter()
-                                .map(|a| (a.reference, a.bytes))
+                                .map(|p| p.cash.to_bits())
                                 .collect::<Vec<_>>(),
-                            loaded
-                                .auxiliaries
+                            cold.world
+                                .ledgers
+                                .players
                                 .iter()
-                                .map(|a| (a.reference, a.bytes))
+                                .map(|p| p.cash.to_bits())
                                 .collect::<Vec<_>>()
                         );
-                    }
-                    assert_eq!(
-                        session
-                            .world
-                            .ledgers
-                            .players
-                            .iter()
-                            .map(|p| p.cash.to_bits())
-                            .collect::<Vec<_>>(),
-                        cold.world
-                            .ledgers
-                            .players
-                            .iter()
-                            .map(|p| p.cash.to_bits())
-                            .collect::<Vec<_>>()
-                    );
-                    assert_eq!(
-                        session
-                            .world
-                            .categories
-                            .iter()
-                            .map(|c| c[5])
-                            .collect::<Vec<_>>(),
-                        cold.world
-                            .categories
-                            .iter()
-                            .map(|c| c[5])
-                            .collect::<Vec<_>>()
-                    );
-                    assert_eq!(
-                        session.world.auction.controller.reference,
-                        cold.world.auction.controller.reference
-                    );
-                    assert_eq!(
-                        session.world.auction.controller.active_count,
-                        cold.world.auction.controller.active_count
-                    );
-                    assert_eq!(
-                        session.world.auction.controller.record,
-                        cold.world.auction.controller.record
-                    );
-                    assert_eq!(
-                        format!("{:?}", host.auction_save_state()),
-                        format!("{:?}", loaded_host.auction_save_state())
-                    );
-                    let tick = cold.world.clock.timing[0];
-                    for _ in 0..10000 {
-                        step(&mut cold, &mut loaded_host, &assets);
-                        if cold.world.clock.timing[0].wrapping_sub(tick) >= 30 {
-                            break;
+                        assert_eq!(
+                            session
+                                .world
+                                .categories
+                                .iter()
+                                .map(|c| c[5])
+                                .collect::<Vec<_>>(),
+                            cold.world
+                                .categories
+                                .iter()
+                                .map(|c| c[5])
+                                .collect::<Vec<_>>()
+                        );
+                        assert_eq!(
+                            session.world.auction.controller.reference,
+                            cold.world.auction.controller.reference
+                        );
+                        assert_eq!(
+                            session.world.auction.controller.active_count,
+                            cold.world.auction.controller.active_count
+                        );
+                        assert_eq!(
+                            session.world.auction.controller.record,
+                            cold.world.auction.controller.record
+                        );
+                        assert_eq!(
+                            format!("{:?}", host.auction_save_state()),
+                            format!("{:?}", loaded_host.auction_save_state())
+                        );
+                        assert_eq!(
+                            first_references,
+                            cold.roster
+                                .manager
+                                .players
+                                .iter()
+                                .map(|p| p.reference)
+                                .collect::<Vec<_>>(),
+                            "generation {generation} player identities"
+                        );
+                        let ext = extension::Extension::parse(&saved).unwrap().unwrap();
+                        let arena_end = word(ext.required(3).unwrap(), 32);
+                        assert_eq!(
+                            session.allocation_next, arena_end,
+                            "control cursor at generation {generation}"
+                        );
+                        assert_eq!(
+                            cold.allocation_next, arena_end,
+                            "loaded cursor at generation {generation}"
+                        );
+                        if generation == 1 {
+                            let (mut publisher, reader) = crate::save_menu::camera_source::channel(
+                                cold.world.topology.epoch(),
+                            );
+                            loaded_host.install_ui_camera_source(&cold, reader).unwrap();
+                            publisher
+                                .publish(
+                                    openmt2001::camera::bank::Capture::from_records(cameras),
+                                    0,
+                                )
+                                .unwrap();
+                            loaded_host
+                                .options(&mut cold.world.pause, &mut cold.hooks.timers, true)
+                                .unwrap();
+                            let target = crate::save_menu::Target::NewName(format!(
+                                "allocation-{frame}-generation2"
+                            ));
+                            let mode = cold.world.clock.timing[5];
+                            let path = loaded_host
+                                .save_selected_from_ui_snapshot(
+                                    &mut cold, &image, &scratch.0, &target, mode,
+                                )
+                                .unwrap();
+                            loaded_host
+                                .options(&mut cold.world.pause, &mut cold.hooks.timers, false)
+                                .unwrap();
+                            bytes = std::fs::read(path).unwrap();
+                        } else {
+                            // Advance both real message arenas through a new local
+                            // passive inbox message, rather than normalizing cursors.
+                            let live = allocate_passive_message(&mut session);
+                            let resumed = allocate_passive_message(&mut cold);
+                            assert_eq!(live, arena_end);
+                            assert_eq!(live, resumed, "next inbox allocation after reload");
+                            assert_eq!(session.allocation_next, arena_end + 48);
+                            assert_eq!(cold.allocation_next, session.allocation_next);
                         }
+                        let tick = cold.world.clock.timing[0];
+                        for _ in 0..10000 {
+                            step(&mut cold, &mut loaded_host, &assets);
+                            if cold.world.clock.timing[0].wrapping_sub(tick) >= 30 {
+                                break;
+                            }
+                        }
+                        assert!(
+                            cold.world.clock.timing[0].wrapping_sub(tick) >= 30,
+                            "loaded Host did not continue through 30 logic ticks"
+                        );
+                        drop(loaded_host);
+                        loaded_presenter.join().unwrap();
                     }
-                    assert!(
-                        cold.world.clock.timing[0].wrapping_sub(tick) >= 30,
-                        "loaded Host did not continue through 30 logic ticks"
-                    );
-                    drop(loaded_host);
-                    loaded_presenter.join().unwrap();
                     if active_room {
                         in_room = true;
                         categories = Some(
@@ -339,4 +408,37 @@ fn step(
                 .unwrap();
         }
     }
+}
+
+fn allocate_passive_message(session: &mut Session<'_>) -> u32 {
+    let slot = session
+        .roster
+        .manager
+        .players
+        .iter()
+        .position(|p| p.reference == session.roster.status.current_player)
+        .unwrap();
+    let mut messages = openmt2001::player_messages::Context {
+        arena: openmt2001::player_messages::Arena {
+            next: session.allocation_next,
+        },
+        current_player: session.roster.status.current_player,
+        network: [false; 2],
+        prior: [0; 48],
+    };
+    assert!(
+        messages
+            .produce(
+                [slot as i32, -1, 0x25, 0, 0, 0, 0, -999],
+                &mut session.roster.manager,
+                |_, _| panic!("passive message must enter the local inbox")
+            )
+            .unwrap()
+    );
+    session.allocation_next = messages.arena.next;
+    session.roster.manager.players[slot]
+        .auxiliaries
+        .last()
+        .unwrap()
+        .reference
 }
