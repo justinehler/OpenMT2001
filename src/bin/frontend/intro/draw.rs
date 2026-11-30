@@ -633,7 +633,10 @@ impl Intro {
 
     pub fn draw(&mut self, presenter: &Presenter) -> Result<(), String> {
         let saved_city = self.presenting_saved_city();
-        let result = self.draw_inner(presenter);
+        let result = {
+            let _scope = self.assets.inputs.capabilities.enter();
+            self.draw_inner(presenter)
+        };
         if saved_city || self.presenting_saved_city() {
             result.map_err(|error| format!("Load Game: present saved city: {error}"))
         } else {

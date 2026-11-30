@@ -120,6 +120,9 @@ impl Board {
     /// These addresses are specific to the verified 1.4 replacement executable.
     /// The caller must select that version; this is not a version detector.
     pub fn from_v14(image: &PeImage<'_>) -> Result<Self, String> {
+        crate::executable::notice::required("city topology", Self::load_board(image))
+    }
+    fn load_board(image: &PeImage<'_>) -> Result<Self, String> {
         let mut board = Self::topology_prefix(image)?;
         // 00449c67..00449cd9 runs after topology construction. Its shift
         // aligns the procedural board with the original static scenery.

@@ -5,6 +5,7 @@ pub mod derived;
 pub mod identity;
 pub mod known;
 pub mod model_references;
+pub mod notice;
 pub mod process;
 pub mod raw_pe;
 pub mod registrations;
@@ -35,6 +36,7 @@ impl ExecutableData {
         let text_namespace = text::TextNamespace::for_executable(&bytes);
         let raw = RawPe::parse_owned(bytes).map_err(ResolveError::Malformed)?;
         resolution.validate_sources(&raw)?;
+        notice::Report::current().include_resolution(&resolution);
         Ok(Self {
             raw,
             resolution,
