@@ -1167,34 +1167,48 @@ fn hostile_client_auction_actions_do_not_change_or_end_the_host_game() {
                     .unwrap();
             }
         }
-        client
-            .submit_chat(format!("auction probe {serial}").into_bytes(), None)
-            .unwrap();
+        // Chat and gameplay use different worker channels. A chat echo can
+        // overtake these requests, leaving closed-room actions to arrive after
+        // the next iteration opens a live room. Wait for the final gameplay
+        // response before changing the room phase.
         let until = Instant::now() + Duration::from_secs(20);
-        while !host.chat_view().is_some_and(|view| {
-            view.lines.iter().any(|line| {
-                line.text
-                    .ends_with(format!("auction probe {serial}").as_bytes())
-            })
-        }) {
-            assert!(Instant::now() < until);
+        loop {
+            adapter
+                .pump(
+                    &host,
+                    session.world.clock.timing[0],
+                    &mut session.queue,
+                    &mut session.world.city.categories,
+                    Targets::default(),
+                    &mut session.world.city.pause,
+                    &mut session.tasks,
+                )
+                .unwrap();
+            for _ in 0..5 {
+                session.tick(&image, &board);
+            }
+            assert_eq!(session.world.city.auction.controller.record, before);
+            let mut completed = false;
+            while let Some(item) = client.poll_gameplay() {
+                if let Gameplay::Frame(ingress) = item {
+                    let response_serial = match ingress.message {
+                        Message::CommandCommit(commit) => Some(commit.request.serial),
+                        Message::CommandRejected { serial, .. } => Some(serial),
+                        Message::CommandDropped(request) => Some(request.serial),
+                        _ => None,
+                    };
+                    completed |= response_serial == Some(serial);
+                }
+            }
+            if completed {
+                break;
+            }
+            assert!(
+                Instant::now() < until,
+                "auction gameplay responses timed out"
+            );
             thread::sleep(Duration::from_millis(2));
         }
-        adapter
-            .pump(
-                &host,
-                start,
-                &mut session.queue,
-                &mut session.world.city.categories,
-                Targets::default(),
-                &mut session.world.city.pause,
-                &mut session.tasks,
-            )
-            .unwrap();
-        for _ in 0..5 {
-            session.tick(&image, &board);
-        }
-        assert_eq!(session.world.city.auction.controller.record, before);
         assert!(session.world.clock.timing[0] > start);
         assert!(!session.controls.abort);
         host.validate_binding(hb).unwrap();
