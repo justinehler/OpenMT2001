@@ -640,6 +640,7 @@ pub struct Adapter {
     next_commit: u64,
     next_enqueued: u64,
     deadline: u32,
+    inherited_deadline: Option<u32>,
     pending_local: std::collections::VecDeque<(Request, bool)>,
     received_messages: std::collections::VecDeque<crate::player_messages::Packet>,
     /// Peers whose connection ended; each is removed once.
@@ -689,6 +690,7 @@ impl Adapter {
             next_commit: 0,
             next_enqueued: 0,
             deadline: 25,
+            inherited_deadline: None,
             pending_local: Default::default(),
             received_messages: Default::default(),
             departed: [false; SLOTS],
@@ -739,14 +741,16 @@ impl Adapter {
     /// Become the authority without changing peer numbers, commit order or the
     /// already-granted ceiling. Connection migration is handled separately.
     pub fn promote(&mut self) {
+        self.inherited_deadline = Some(self.deadline);
         self.authority = self.local_peer;
         self.host = true;
     }
-    /// After a normal grant at g, deadline = g + 25. For ticks at or after g,
-    /// tick + 25 <= deadline is true exactly at g, like the old same-tick gate.
-    /// It also protects a promoted client's inherited, farther-ahead ceiling.
+    /// Only a promoted client behind an inherited ceiling must wait. A normal
+    /// grant at g leaves deadline = g + 25 and does not delay decisions at g
+    /// (0x451720, 0x481680).
     fn commit_deferred(&self, tick: u32) -> bool {
-        u64::from(tick) + 25 <= u64::from(self.deadline)
+        self.inherited_deadline
+            .is_some_and(|deadline| u64::from(tick) + 25 <= u64::from(deadline))
     }
     /// The authority has seen the connection of this player's peer end.
     pub fn connection_ended(&self, player: usize) -> bool {
@@ -998,7 +1002,7 @@ impl Adapter {
     /// kind 10 removal through the ordinary Total+25 schedule, applying them
     /// locally and on every remaining peer at the same tick. Removal releases
     /// ownership and deactivates the player; no computer takes it over.
-    /// A tick whose deadline was already granted waits for the next one.
+    /// A promoted authority first clears the inherited client ceiling.
     #[cfg(feature = "lua4")]
     pub fn remove_departed(
         &mut self,
@@ -1287,8 +1291,10 @@ impl Adapter {
         }
         worker.send_gameplay(self.binding, None, message)
     }
-    /// Ordered ingress and kind8 grants at the authority's tick ceiling. Borrow the
-    /// actual Session queue/pause/tasks; no replacement timer records are made.
+    /// Receive maintenance (0x450430 -> 0x450410 -> 0x4e2740): the 5 Hz
+    /// wall-clock task has mask 0, so it runs while logic is paused. Its phase
+    /// comes from the activity accumulator, never Total % 5 (0x4eb8b0).
+    /// Borrow the actual Session queue/pause/tasks; no replacement timers.
     #[cfg(feature = "lua4")]
     #[allow(clippy::too_many_arguments)]
     pub fn pump(
@@ -1301,16 +1307,32 @@ impl Adapter {
         pause: &mut crate::pause::State,
         tasks: &mut [[u8; 20]],
     ) -> std::result::Result<(), String> {
+        self.poll(worker, tick, queue, categories, targets, pause, tasks, true)
+    }
+    /// Keep client ingress and transport failures live between maintenance
+    /// callbacks; the authority only stamps received decisions in maintenance.
+    #[cfg(feature = "lua4")]
+    #[allow(clippy::too_many_arguments)]
+    pub fn poll(
+        &mut self,
+        worker: &super::lobby::worker::Handle,
+        tick: u32,
+        queue: &mut crate::live_commands::Queue,
+        categories: &mut [[u8; 0x17c]; 52],
+        targets: Targets<'_>,
+        pause: &mut crate::pause::State,
+        tasks: &mut [[u8; 20]],
+        maintenance: bool,
+    ) -> std::result::Result<(), String> {
         while let Some(update) = worker.poll() {
             if let crate::network::lobby::worker::Update::Failed(error) = update {
                 return Err(error);
             }
         }
         worker.validate_binding(self.binding)?;
-        // The previous kind8 already authorized clients through tick+25.
-        // Requests wait until their original +25 due is strictly beyond that
-        // ceiling, including a promoted client's inherited grant.
-        if self.host && self.commit_deferred(tick) {
+        // A promoted client may inherit a ceiling farther ahead than its own
+        // +25. Normal grants permit stamping on the grant tick itself.
+        if self.host && (!maintenance || self.commit_deferred(tick)) {
             return Ok(());
         }
         while let Some((request, completion)) = self.pending_local.pop_front() {
@@ -1458,7 +1480,7 @@ impl Adapter {
         // A live Session grants at the scheduler's ceiling test (`reach_ceiling`).
         // This covers an authority that reaches its ceiling outside that test.
         // The Session must schedule any departure first, before a grant closes
-        // this tick's +25 commit window (notably at promotion's ceiling).
+        // the next window (notably at promotion's ceiling).
         if self.is_host() && self.departures.is_empty() && tick >= self.deadline() {
             self.grant(worker, tick)?;
         }

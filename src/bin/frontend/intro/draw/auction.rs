@@ -30,7 +30,12 @@ impl Intro {
             view.auction.reframe(&self.renderer, self.world_size)?;
             view.auction
                 .update_participants(&self.renderer, &auction.participants)?;
-            view.auction_panel.set_world_size(self.world_size);
+            view.auction_panel
+                .set_projection(crate::auction_panel::projection::Projection::new(
+                    self.world_size,
+                    self.frame_layout,
+                    self.frame_target.physical_size(),
+                ));
             view.auction
                 .update_spotlights(&self.renderer, &auction.spotlights)?;
             let scene = &view
@@ -125,17 +130,16 @@ impl Intro {
                     );
                 }
             }
-            if view.prompts.visible()
-                && let Some(menu) = &self.menu
-            {
-                view.prompts.cursor(
+            if let Some(menu) = &self.menu
+                && let Some(snapshot) = view.prompts.snapshot(
                     view.pointer
                         .map(|p| p.map(|v| v as f32 * 0.5))
                         .unwrap_or([-1.; 2]),
-                );
-                let panel = menu.prompt_assets().prepare_positioned(
+                )
+            {
+                let panel = menu.prompt_assets().prepare_snapshot(
                     &self.renderer,
-                    &view.prompts,
+                    &snapshot,
                     view.live_status.as_ref().map_or([0.; 2], |status| {
                         status.tutorial_interaction.prompt_offset()
                     }),

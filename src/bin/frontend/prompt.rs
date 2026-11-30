@@ -422,6 +422,24 @@ impl Assets {
     ) -> Result<PreparedScene, String> {
         self.prepare_with_button(renderer, state, true, offset)
     }
+    /// Live queue snapshots own their head, so expiry during preparation can
+    /// neither remove the request nor retain a worker queue lock here.
+    pub fn prepare_snapshot(
+        &self,
+        renderer: &Renderer,
+        snapshot: &Snapshot,
+        offset: [f32; 2],
+    ) -> Result<PreparedScene, String> {
+        let surfaces = self.snapshot_surfaces(snapshot, offset)?;
+        self.prepare_surfaces(renderer, &surfaces)
+    }
+    fn snapshot_surfaces(
+        &self,
+        snapshot: &Snapshot,
+        offset: [f32; 2],
+    ) -> Result<Vec<Surface>, String> {
+        self.message_surfaces(snapshot.state(), true, offset, None)
+    }
     /// Interface.CreateMessage shares the prompt body but does not create the
     /// OK control that CreatePrompt appends.
     pub fn prepare_message(

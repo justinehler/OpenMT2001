@@ -2,6 +2,9 @@ use super::*;
 use crate::present::Blit;
 use openmt2001::render::{SurfaceMode, TexturedDraw};
 
+#[path = "auction_projection_tests.rs"]
+mod auction_projection_tests;
+
 struct OffscreenPresenter<'a> {
     renderer: &'a Renderer,
     blit: Blit,
