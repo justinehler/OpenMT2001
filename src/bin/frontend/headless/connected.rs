@@ -30,6 +30,8 @@ const STALL: Duration = Duration::from_secs(120);
 thread_local! {
     /// In-process soak tests run each peer on a transport owner of its own.
     static ISOLATED_OWNER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Let a client reach the grant before the test authority clicks at 1000.
+    static CEILING_TEST: std::cell::RefCell<Option<std::sync::Arc<std::sync::atomic::AtomicU32>>> = const { std::cell::RefCell::new(None) };
 }
 /// `scripts` is this peer's own scripts folder, which serves or receives the
 /// selected map when a joining peer lacks it.
@@ -638,6 +640,9 @@ pub fn advance(
             break quit(host, session, assets);
         }
         let frame_started = Instant::now();
+        #[cfg(test)]
+        let receive_ready_before = CEILING_TEST.with_borrow(|test| test.is_some())
+            && session.connected.as_ref().unwrap().commands.late_ready();
         host.frame(session, assets, options.frame_ms);
         // A closed barrier asks the session worker to resynchronize its
         // process clock (0x4ebaa0); virtual frame time has nothing to rebase.
@@ -658,6 +663,27 @@ pub fn advance(
             Some(end) => break end,
             None => (),
         }
+        #[cfg(test)]
+        CEILING_TEST.with_borrow(|progress| {
+            if let Some(progress) = progress {
+                use std::sync::atomic::Ordering;
+                let tick = session.world.clock.timing[0];
+                if is_host(session) && tick == 1000 {
+                    let deadline = Instant::now() + Duration::from_secs(30);
+                    while progress.load(Ordering::SeqCst) < 1025 {
+                        assert!(Instant::now() < deadline, "client never reached its granted ceiling");
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                } else if !is_host(session) {
+                    progress.store(tick, Ordering::SeqCst);
+                    if tick < 950 { std::thread::sleep(Duration::from_millis(2)); }
+                    assert!(
+                        !receive_ready_before || !session.connected.as_ref().unwrap().commands.late_ready(),
+                        "Host::frame left a receive-time command behind its disabled logic timer at {tick}"
+                    );
+                }
+            }
+        });
         // The local human's scripted clicks, between frames as the session
         // worker takes the interface's requests.
         if let Some(script) = &mut script {
@@ -1707,5 +1733,87 @@ mod tests {
             "{summary}"
         );
         assert!(host_log.contains("{\"sample\":1200,\"player\":1,\"result\":\"match\"}"));
+    }
+
+    #[test]
+    #[ignore = "requires original assets; two connected cities over loopback TCP"]
+    fn due_now_at_a_paused_ceiling_dispatches_through_the_live_frame() {
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let options = |start| Options {
+            start,
+            paths: super::super::Paths::from_fixtures(None, None).unwrap(),
+            ticks: 2400,
+            every: None,
+            fine_window: None,
+            trace_ai: None,
+            frame_ms: 40,
+            dialogs: super::super::DialogPolicy::Last,
+            incoming_offers: Vec::new(),
+            auctions: super::super::AuctionPolicy::Pass,
+            write_save: None,
+            autosave_dir: None,
+            autosaves: None,
+            rng: false,
+            checkpoint_saves: None,
+            shared_dir: None,
+            pace_ms: 0,
+            quit_at: None,
+            starting_cash: Vec::new(),
+            hold_result: None,
+            actions: None,
+        };
+        let host = options(Start::Host {
+            port,
+            level: "net0".into(),
+            map: "empty.lua".into(),
+            target: None,
+            difficulty: 1,
+            character: 4,
+            players: 2,
+            ai: 0,
+        });
+        let client = options(Start::Join {
+            address: SocketAddr::from(([127, 0, 0, 1], port)),
+            character: 3,
+        });
+        let progress = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let peer = |mut options: Options| {
+            let authority = matches!(options.start, Start::Host { .. });
+            options.actions = Some(
+                super::super::actions::Script::parse(if authority {
+                    "200 build 1 0\n1000 price 1 0 +1"
+                } else {
+                    "200 build 11 0"
+                })
+                .unwrap(),
+            );
+            let progress = progress.clone();
+            std::thread::Builder::new()
+                .stack_size(64 * 1024 * 1024)
+                .spawn(move || {
+                    ISOLATED_OWNER.set(true);
+                    CEILING_TEST.set(Some(progress));
+                    let mut out = Vec::new();
+                    let end = super::super::run(&options, &mut out);
+                    (end, String::from_utf8(out).unwrap())
+                })
+                .unwrap()
+        };
+        let (host, client) = (peer(host), peer(client));
+        let (host_end, host_log) = host.join().unwrap();
+        let (client_end, client_log) = client.join().unwrap();
+        assert!(progress.load(std::sync::atomic::Ordering::SeqCst) >= 2400);
+        assert_eq!(host_end, Ok(End::Ticks), "{host_log}");
+        assert_eq!(client_end, Ok(End::Ticks), "{client_log}");
+        let summary = compare_logs(&host_log, &[&client_log]).unwrap();
+        assert!(
+            summary.contains("host tick 2400, client 1 tick 2400"),
+            "{summary}"
+        );
+        assert!(host_log.contains("{\"sample\":2400,\"player\":1,\"result\":\"match\"}"));
     }
 }

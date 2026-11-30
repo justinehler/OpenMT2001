@@ -794,8 +794,22 @@ impl Host {
         let result = worker.request_with_handler(operation, |call| {
             camera_session_service::handle(session, call)
         });
+        let script_result = if result.is_ok() {
+            session.hooks.install_script_camera(worker.script_handler())
+        } else {
+            Ok(())
+        };
         self.camera_bridge = Some(worker);
         match result.and_then(|mut observation| {
+            if let Err(error) = script_result {
+                if self.camera_retired() {
+                    // Install committed; retirement during the subsequent Adopt
+                    // is the same benign stop as retirement after any request.
+                    self.stop_retired_camera();
+                    return Ok(());
+                }
+                return Err(camera_bridge::RequestError::Failed(error));
+            }
             Self::check_camera_finalization(&observation)?;
             if let Some(writeback) = observation.strategic_writeback.take() {
                 writeback.commit(session)?;
@@ -2223,6 +2237,27 @@ impl Host {
                         Err(error) => self.fail(error),
                     }
                 }
+                level_script::Command::ResultCameraMode
+                    if session.result_presentation().is_none() =>
+                {
+                    if let [Value::Number(mode)] = arguments.as_slice() {
+                        let mode = openmt2001::lua4::openmt_lua4_ftol(*mode) as u32;
+                        if matches!(mode, 3 | 6) {
+                            if self.camera_bridge.is_some() {
+                                let result = self.request_camera(camera_bridge::Operation::Apply {
+                                    operation: camera_bridge::NativeOperation::SetKind(mode),
+                                    admission: self.camera_admission(session),
+                                });
+                                if let Err(error) = result {
+                                    self.camera_error(error);
+                                }
+                            } else {
+                                self.tutorial_camera_events
+                                    .push(TutorialCameraAction::Mode { mode, target: 0 });
+                            }
+                        }
+                    }
+                }
                 level_script::Command::TutorialCameraMode => {
                     if let [Value::Number(mode), Value::Number(target)] = arguments.as_slice() {
                         self.tutorial_camera_action(
@@ -2329,7 +2364,12 @@ impl Host {
             self.fail(error);
             return;
         }
-        if self.end_lost_connected_city(session) {
+        if self.end_lost_connected_city(session)
+            || session
+                .connected
+                .as_ref()
+                .is_some_and(|c| c.commands.publication_blocked())
+        {
             return;
         }
         if self.stop_retired_camera() {
@@ -3822,8 +3862,30 @@ impl Host {
         if synchronization_dialog_active(session) {
             return;
         }
-        if self.end_lost_connected_city(session) {
+        if self.end_lost_connected_city(session)
+            || session
+                .connected
+                .as_ref()
+                .is_some_and(|c| c.commands.publication_blocked())
+        {
             return;
+        }
+        // Receive-time commands run at the retained Total even when the
+        // ceiling or a script pause disabled the normal logic timer.
+        if session.world.pause.has_reason()
+            && session
+                .connected
+                .as_ref()
+                .is_some_and(|c| c.commands.late_ready())
+        {
+            self.tick(session, assets);
+            if self.stop_retired_camera() || self.failure.is_some() || self.result_completed {
+                return;
+            }
+            self.collect_synchronization_dialog(session);
+            if synchronization_dialog_active(session) {
+                return;
+            }
         }
         if session.tutorial_state == 1 {
             self.collect_script_prompts(session);

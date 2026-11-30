@@ -427,7 +427,7 @@ impl<'a> SaveFile<'a> {
             .sections
             .first()
             .ok_or("save has no compatibility record")?;
-        if header.tag != 1 || header.payload != executable.at(0x545d1c, 40)? {
+        if header.tag != 1 || header.payload != executable.session_save_compatibility()? {
             return Err("save compatibility record differs from the supplied executable".into());
         }
         Ok(())

@@ -2,7 +2,7 @@ use super::*;
 
 // Mint real World epochs from synthetic geometry; no saved files or window.
 fn epoch() -> openmt2001::level_startup::SourceEpoch {
-    use openmt2001::{board::Board, level_startup::World, pe::PeImage, resident};
+    use openmt2001::{board::Board, level_startup::World, resident};
     let mut bytes = vec![0; 0x200200];
     let put = |bytes: &mut [u8], at, value: u32| {
         bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
@@ -26,7 +26,7 @@ fn epoch() -> openmt2001::level_startup::SourceEpoch {
     openmt2001::executable::world::testing::write_catalogs(&mut bytes, 0x1387a0, 0x139980);
     openmt2001::executable::world::testing::write_city_inputs(&mut bytes, 0x1368b8);
     openmt2001::executable::resident_testing::add_inputs(&mut bytes);
-    let image = PeImage::parse(&bytes).unwrap();
+    let image = openmt2001::game_data::test_support::session_image(&bytes).unwrap();
     let board = Board::from_v14(&image).unwrap();
     let timetable = [
         "ADULT",

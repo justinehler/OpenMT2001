@@ -74,3 +74,8 @@ syn = { version = "2", features = ["full", "visit"] }
 [workspace]
 members = [".", "crates/frontend", "crates/game", "crates/headless"]
 default-members = [".", "crates/frontend", "crates/game", "crates/headless"]
+
+# Structural discovery hashes many windows; unoptimised SHA-256 dominates debug
+# test time (CI jobs have a hard time limit).
+[profile.dev.package.sha2]
+opt-level = 3
