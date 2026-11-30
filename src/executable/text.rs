@@ -135,6 +135,16 @@ impl TextNamespace {
     }
 }
 
+// Private runtime identity, never persisted or printed as a content signature.
+fn bank_identity(off: &[u8], bin: &[u8]) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    hash.update((off.len() as u64).to_le_bytes());
+    hash.update(off);
+    hash.update(bin);
+    hash.finalize().into()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -185,14 +195,4 @@ mod tests {
                 .is_err()
         );
     }
-}
-
-// Private runtime identity, never persisted or printed as a content signature.
-fn bank_identity(off: &[u8], bin: &[u8]) -> [u8; 32] {
-    use sha2::{Digest, Sha256};
-    let mut hash = Sha256::new();
-    hash.update((off.len() as u64).to_le_bytes());
-    hash.update(off);
-    hash.update(bin);
-    hash.finalize().into()
 }
