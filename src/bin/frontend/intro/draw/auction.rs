@@ -9,17 +9,31 @@ fn map_caption(focus: &mut camera_live::focus::Focus, hovered: Option<(usize, u3
     }
 }
 
+fn map_graph_admitted(graph: Option<&camera_live::ui_graph::UiGraphState>) -> bool {
+    graph.is_none_or(|graph| {
+        graph
+            .panel(camera_live::ui_graph::PanelId::Auction(3))
+            .ok()
+            .is_some_and(|panel| {
+                graph.group(panel.group).enabled != 0
+                    && panel.draw_enabled != 0
+                    && panel.block34c == 0
+                    && panel.requested != 0
+            })
+    })
+}
+
 impl Intro {
     pub(super) fn draw_auction(&mut self, presenter: &Presenter) -> Result<bool, String> {
         if let Some(view) = &self.inspection {
             // Unresolved startup media is the untaken branch, just as in
             // the worker's activity consumer; only a known nonzero byte gates.
-            let media_blocked = self
-                .assets
-                .process_runtime
-                .byte(crate::live_host::process_runtime::Byte::Media8fca98)
-                .is_ok_and(|byte| byte != 0);
-            let admitted = !media_blocked
+            use crate::live_host::process_runtime::{Byte, Error};
+            let media_admitted = matches!(
+                self.assets.process_runtime.byte(Byte::Media8fca98),
+                Ok(0) | Err(Error::Absent | Error::MediaProbeUnavailable)
+            );
+            let admitted = media_admitted
                 && view
                     .auction
                     .scene
@@ -30,23 +44,8 @@ impl Intro {
                     .as_ref()
                     .and_then(|s| s.auction.as_ref())
                     .is_some_and(|a| a.visible)
-                && if let Some(graph) = &view.ui_graph {
-                    // 0x433c4b binds PropertyAuctionWindow at 0x566578,
-                    // tertiary registration ordinal 3. Message 11 bypasses
-                    // disabled/animation, but still requires 43c090 admission.
-                    let panel = graph.panel(camera_live::ui_graph::PanelId::Auction(3))?;
-                    graph.group(panel.group).enabled != 0
-                        && panel.draw_enabled != 0
-                        && panel.block34c == 0
-                        && panel.requested != 0
-                } else {
-                    true
-                };
-            view.auction_panel
-                .map_activity
-                .lock()
-                .map_err(|_| "Auction map activity poisoned")?
-                .admitted = admitted;
+                && map_graph_admitted(view.ui_graph.as_ref());
+            view.auction_panel.set_map_admitted(admitted);
         }
         if let Some(view) = &mut self.inspection
             && view
@@ -133,12 +132,7 @@ impl Intro {
                         )
                         .map_err(|_| "Auction map activity session disconnected")?;
                 }
-                let admitted = view
-                    .auction_panel
-                    .map_activity
-                    .lock()
-                    .map_err(|_| "Auction map activity poisoned")?
-                    .admitted;
+                let admitted = view.auction_panel.map_admitted();
                 let picking = self.assets.process_runtime.picking_projection().ok();
                 let request = openmt2001::auction_panel::map_hover::Request {
                     bounds: menu.auction_panel_assets().map_bounds()?,
@@ -304,5 +298,14 @@ mod tests {
         );
         map_caption(&mut focus, None, true);
         assert_eq!(focus.caption(), None);
+    }
+    #[test]
+    fn auction_map_draw_guard_skips_missing_optional_graph_panel() {
+        let mut graph = camera_live::ui_graph::refresh_fixture([0; 600]);
+        graph
+            .panels
+            .remove(&camera_live::ui_graph::PanelId::Auction(3));
+        assert!(!map_graph_admitted(Some(&graph)));
+        assert!(map_graph_admitted(None));
     }
 }

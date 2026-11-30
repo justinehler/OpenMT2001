@@ -311,6 +311,17 @@ impl View {
         Some(std::sync::Arc::downgrade(&self.map_activity))
     }
 
+    pub fn set_map_admitted(&self, admitted: bool) {
+        if let Ok(mut activity) = self.map_activity.lock() {
+            activity.admitted = admitted;
+        }
+    }
+    pub fn map_admitted(&self) -> bool {
+        self.map_activity
+            .lock()
+            .is_ok_and(|activity| activity.admitted)
+    }
+
     pub fn map_hover(&self) -> openmt2001::auction_panel::map_hover::Hover {
         self.map_hover
     }
@@ -321,10 +332,9 @@ impl View {
         admitted: bool,
         maps: Option<&openmt2001::auction_panel::Maps>,
     ) -> Result<(), String> {
-        let mut activity = self
-            .map_activity
-            .lock()
-            .map_err(|_| "Auction map activity poisoned")?;
+        let Ok(mut activity) = self.map_activity.lock() else {
+            return Ok(());
+        };
         activity.admitted = admitted;
         activity.request = Some(request);
         if !admitted {
@@ -1538,4 +1548,32 @@ fn toggle_indicator_tracks_live_state_and_network_suppression() {
     assert_eq!(toggle_indicator(true, true), Some(276));
     assert_eq!(toggle_indicator(false, false), None);
     assert_eq!(toggle_indicator(false, true), None);
+}
+
+#[test]
+fn auction_map_renderer_skips_poisoned_observation_without_changing_hover() {
+    let mut view = View::default();
+    let other = view.map_activity.clone();
+    let _ = std::thread::spawn(move || {
+        let _guard = other.lock().unwrap();
+        panic!("intentional renderer observation poison");
+    })
+    .join();
+    view.set_map_admitted(true);
+    assert!(!view.map_admitted());
+    let before = view.map_hover();
+    view.update_map_hover(
+        openmt2001::auction_panel::map_hover::Request {
+            bounds: [0., 0., 100., 100.],
+            pointer: Some([50, 50]),
+            blocked: false,
+            modal: false,
+            restricted: None,
+        },
+        true,
+        None,
+    )
+    .unwrap();
+    assert_eq!(view.map_hover(), before);
+    assert!(view.map_request.is_none());
 }

@@ -25,11 +25,11 @@ impl Host {
                 process_runtime::Error::MediaProbeUnavailable | process_runtime::Error::Absent,
             )) => false,
             Some(Ok(byte)) => byte != 0,
-            Some(Err(error)) => return Err(error.to_string()),
+            Some(Err(_)) => return Ok(()),
         };
-        let mut activity = activity
-            .lock()
-            .map_err(|_| "Auction map activity poisoned")?;
+        let Ok(mut activity) = activity.lock() else {
+            return Ok(());
+        };
         if activity.admitted && !blocked {
             sample(&mut activity);
         }
@@ -133,5 +133,28 @@ mod tests {
         host.tick_auction_map(|_| panic!("closed view sampled"))
             .unwrap();
         assert!(host.auction_map_activity.is_none());
+    }
+    #[test]
+    fn auction_map_activity_skips_failed_optional_observations() {
+        let mut host = Host::new([0.; 3]);
+        let activity = Arc::new(Mutex::new(Activity {
+            admitted: true,
+            ..Default::default()
+        }));
+        host.watch_auction_map(Arc::downgrade(&activity));
+        let process = process_runtime::test_fixture();
+        process.test_poison();
+        host.process_runtime = Some(process);
+        host.tick_auction_map(|_| panic!("poisoned process must not sample hover"))
+            .unwrap();
+        host.process_runtime = None;
+        let other = activity.clone();
+        let _ = std::thread::spawn(move || {
+            let _guard = other.lock().unwrap();
+            panic!("intentional hover observation poison");
+        })
+        .join();
+        host.tick_auction_map(|_| panic!("poisoned hover must not sample"))
+            .unwrap();
     }
 }
