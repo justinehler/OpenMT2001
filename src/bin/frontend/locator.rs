@@ -3781,7 +3781,9 @@ impl Locator {
         if let Some(Action::OwnedBusiness(index)) = old.pressed {
             self.pressed = old_scene.get(index).and_then(|building| {
                 let slot = building.runtime_slot?;
-                let index = scene.iter().position(|b| b.runtime_slot == Some(slot))?;
+                let index = scene.iter().position(|b| {
+                    b.runtime_slot == Some(slot) && b.category == building.category
+                })?;
                 self.valid_press(Action::OwnedBusiness(index), extents[0], extents[1])
             });
         }
@@ -6887,6 +6889,17 @@ pub mod refresh_ui_tests {
             .retain_refresh_ui_from(&old, [19; 2], &[building(8)], &[building(9)])
             .unwrap();
         assert_eq!(removed.latch_action(Action::OwnedBusiness(0), false), None);
+        let mut reused = building(8);
+        reused.category = 4;
+        let mut replacement = fresh();
+        replacement.owned_rows = old.owned_rows.clone();
+        replacement
+            .retain_refresh_ui_from(&old, [19; 2], &[building(8)], &[reused])
+            .unwrap();
+        assert_eq!(
+            replacement.latch_action(Action::OwnedBusiness(0), false),
+            None
+        );
     }
 
     #[test]
