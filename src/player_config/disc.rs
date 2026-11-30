@@ -404,7 +404,10 @@ impl<F: FnMut(Progress) -> bool> Write for ProgressWriter<'_, F> {
     }
 }
 fn language_path(items: &[Item]) -> Option<PathBuf> {
-    super::languages()
+    let mut languages = super::languages().collect::<Vec<_>>();
+    languages.sort_by_key(|locale| (*locale != "usa", *locale));
+    languages
+        .into_iter()
         .flat_map(|locale| {
             ["US", "EURO1", "EURO2"]
                 .map(move |group| PathBuf::from(group).join("language").join(locale))

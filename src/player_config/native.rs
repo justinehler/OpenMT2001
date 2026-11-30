@@ -123,6 +123,15 @@ impl Dialogs for NativeDialogs<'_> {
             _ => None,
         }
     }
+    fn confirm_disc(&mut self, message: &str) -> bool {
+        MessageDialog::new()
+            .set_title("OpenMT2001 disc setup")
+            .set_level(MessageLevel::Info)
+            .set_description(message)
+            .set_buttons(MessageButtons::OkCancel)
+            .show()
+            == MessageDialogResult::Ok
+    }
     fn extract_disc(
         &mut self,
         plan: &super::disc::DiscPlan,
