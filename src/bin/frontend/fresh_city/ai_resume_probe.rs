@@ -252,8 +252,13 @@ fn submit_controlled_ai_bakery(session: &mut Session<'_>, assets: &CommandAssets
                     session.world.clock.hour(),
                 )
                 .unwrap();
-                let allowance =
-                    i32::from_le_bytes(assets.image.at(0x541c7c, 4).unwrap().try_into().unwrap());
+                let allowance = assets
+                    .image
+                    .game_data()
+                    .unwrap()
+                    .get(openmt2001::game_data::economy::CONSTRUCTION_ALLOWANCE)
+                    .unwrap()
+                    .amount;
                 if !openmt2001::construction::affordable(
                     session.world.ledgers.players[1].cash,
                     allowance,

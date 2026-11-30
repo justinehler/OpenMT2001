@@ -136,7 +136,12 @@ fn quote(
         assets.image,
         hour,
     )? as f32;
-    let allowance = i32::from_le_bytes(assets.image.at(0x541c7c, 4)?.try_into().unwrap());
+    let allowance = assets
+        .image
+        .game_data()?
+        .get(openmt2001::game_data::economy::CONSTRUCTION_ALLOWANCE)
+        .map_err(|error| error.to_string())?
+        .amount;
     Ok(ActivityQuote {
         total,
         affordable: openmt2001::construction::affordable(

@@ -152,8 +152,7 @@ impl Intro {
                         .draws(&self.assets.selection.blocks, &state.medallion_characters)?;
                     let fireworks = match (state.fireworks, state.fireworks_seed) {
                         (Some(setting), Some(seed)) => {
-                            let image =
-                                openmt2001::pe::PeImage::parse(&self.assets.inputs.executable)?;
+                            let image = self.assets.inputs.image()?;
                             Some(crate::result_presentation::fireworks::Fireworks::new(
                                 &image, setting, seed,
                             )?)
