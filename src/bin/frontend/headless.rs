@@ -64,11 +64,11 @@ connected options (--host only):
   --quit-at TICK        (any connected peer) quit through Options > Quit > Yes
                         once Total reaches TICK; it ends with quit
   --actions FILE        timed actions for the local human (local runs support
-                        price, stock and rent, or standalone auction-leave scripts;
+                        price, stock, rent and rights, or standalone auction-leave scripts;
                         connected peers support all listed actions).
                         One `TICK ACTION ARGS...` per line: buy,
                         offer, build, price, stock, rent, sell, convert,
-                        demolish, card, chat, auction-leave (see headless/actions.rs). Each
+                        demolish, card, rights, chat, auction-leave (see headless/actions.rs). Each
                         goes through the windowed game's entry point for the
                         same clicks; a refused action prints a refusal line
 `game headless --compare [--lost N]... HOST_LOG CLIENT_LOG...` checks connected outputs
