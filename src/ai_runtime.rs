@@ -1349,12 +1349,7 @@ fn script_event(
     hour: i32,
     world: &mut World<'_>,
 ) -> Result<u32, String> {
-    let raw = image.at(address, 128)?;
-    let len = raw
-        .iter()
-        .position(|&b| b == 0)
-        .ok_or("AI script name unterminated")?;
-    let name = std::str::from_utf8(&raw[..len]).map_err(|error| error.to_string())?;
+    let name = image.script_callback_name(address)?;
     let mut planner = crate::ai_script::planning::World {
         image,
         parameters: world.building_parameters,

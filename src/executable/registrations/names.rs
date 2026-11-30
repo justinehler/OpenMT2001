@@ -15,6 +15,7 @@ pub struct LanguageBinding {
 /// commodity client (or the block/business decoder) from loading.
 #[derive(Default)]
 pub struct Names {
+    pub(crate) callbacks: OnceLock<Result<crate::executable::script_names::Bindings, String>>,
     languages: OnceLock<Result<Vec<LanguageBinding>, String>>,
     demand: OnceLock<Result<Vec<Vec<u8>>, String>>,
 }

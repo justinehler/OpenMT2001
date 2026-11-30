@@ -974,10 +974,7 @@ impl MovementSettings {
     /// Original PeopleSpeed callback00438350, with untouched image defaults.
     /// This reads literal parameters without executing the parameter file.
     pub fn from_parameters(source: &str, image: &crate::pe::PeImage<'_>) -> Result<Self, String> {
-        let mut values = [0.; 6];
-        for (i, value) in values.iter_mut().enumerate() {
-            *value = image.f32_at(0x53a5c0 + i as u32 * 4)?;
-        }
+        let mut values = [None; 6];
         for line in source.lines() {
             let fields: Vec<_> = line
                 .split("//")
@@ -1012,8 +1009,23 @@ impl MovementSettings {
             if !value.is_finite() {
                 return Err("non-finite PeopleSpeed value".into());
             }
-            values[index] = value;
+            values[index] = Some(value);
         }
+        // 0x438350 writes only the supplied slot. Resolve an untouched default
+        // only when that slot was omitted; complete files need no image defaults.
+        let mut resolved = [0.; 6];
+        for (index, value) in resolved.iter_mut().enumerate() {
+            *value = match values[index] {
+                Some(value) => value,
+                None => {
+                    let address = 0x53a5c0 + index as u32 * 4;
+                    image.f32_at(address).map_err(|error| {
+                        format!("PeopleSpeed slot {index} requires executable default {address:08x}: {error}")
+                    })?
+                }
+            };
+        }
+        let values = resolved;
         Ok(Self {
             speed_by_age: values[..5].try_into().unwrap(),
             variation: values[5],

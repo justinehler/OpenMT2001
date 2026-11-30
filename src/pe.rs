@@ -115,6 +115,20 @@ impl<'a> PeImage<'a> {
         }
     }
 
+    /// Typed callback roles resolved from the supplied timetable call graph.
+    pub fn script_callback_name(&self, canonical: u32) -> Result<&str, String> {
+        let names = match &self.view {
+            View::Identity { .. } => &self.names,
+            View::Resolved(data) => &data.names,
+        };
+        names
+            .callbacks
+            .get_or_init(|| crate::executable::script_names::discover(self.raw()))
+            .as_ref()
+            .map_err(Clone::clone)?
+            .name(canonical)
+    }
+
     pub fn f32_at(&self, address: u32) -> Result<f32, String> {
         let bytes = self.at(address, 4)?;
         Ok(f32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
