@@ -22,6 +22,8 @@ pub mod compatibility;
 pub mod decimal_text;
 pub mod economy;
 pub mod era;
+pub mod executable;
+pub mod ffmpeg_path;
 /// Test support: locates private original files for original-backed tests.
 #[doc(hidden)]
 pub mod fixtures;
@@ -29,6 +31,8 @@ pub mod geometry;
 pub mod hourly;
 pub mod housing;
 pub mod human_dialog;
+pub mod installshield;
+pub mod iso9660;
 pub mod light_halos;
 pub mod light_pools;
 pub mod lighting;
@@ -45,6 +49,7 @@ pub mod pavement_resource;
 pub mod pe;
 pub mod people;
 pub mod picking;
+pub mod player_config;
 pub mod player_startup;
 pub mod polygon;
 pub mod profile;

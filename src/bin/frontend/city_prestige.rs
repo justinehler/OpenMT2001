@@ -44,15 +44,37 @@ impl Prestige {
     }
 
     fn from_fields(active: [u8; 52], values: [f32; 52], board: &Board) -> Result<Self, String> {
-        if values.iter().any(|value| value.is_nan()) {
-            return Err("NaN prestige cannot be safely sorted by original swap loop".into());
-        }
         // Original topology leaves unused slots40/45 flagged bit0.
         let mut flags = [1; 52];
         let mut names = [0; 52];
         for b in &board.blocks {
             flags[b.id] = b.flags;
             names[b.id] = b.id;
+        }
+        Self::from_values(active, values, flags, names)
+    }
+
+    pub fn from_categories(categories: &[[u8; 380]; 52]) -> Result<Self, String> {
+        Self::from_values(
+            std::array::from_fn(|i| categories[i][4]),
+            std::array::from_fn(|i| {
+                f32::from_le_bytes(categories[i][0x84..0x88].try_into().unwrap())
+            }),
+            std::array::from_fn(|i| categories[i][0x90]),
+            std::array::from_fn(|i| {
+                u32::from_le_bytes(categories[i][0x8c..0x90].try_into().unwrap()) as usize
+            }),
+        )
+    }
+
+    fn from_values(
+        active: [u8; 52],
+        values: [f32; 52],
+        flags: [u8; 52],
+        names: [usize; 52],
+    ) -> Result<Self, String> {
+        if values.iter().any(|value| value.is_nan()) {
+            return Err("NaN prestige cannot be safely sorted by original swap loop".into());
         }
         let mut order: Vec<_> = (0..52).collect();
         loop {

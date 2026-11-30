@@ -512,3 +512,207 @@ fn synthetic_light() -> openmt2001::lighting::SceneLight {
         },
     }
 }
+
+// Regression coverage uses synthetic fonts and real loopback chat delivery.
+fn accented_chat_assets() -> Assets {
+    let mut assets = synthetic_assets();
+    for (byte, glyph) in [(0xe9usize, 7), (0xfc, 8), (0xdf, 9), (0xf1, 10)] {
+        assets.strings[0][byte - 32] = glyph;
+    }
+    assets
+}
+
+fn received_city_chat(sender: &[u8], text: &[u8]) -> openmt2001::network::chat::View {
+    use openmt2001::network::{
+        self,
+        lobby::{
+            self,
+            worker::{Handle, Open, Update},
+        },
+    };
+    use std::time::{Duration, Instant};
+    let wait = |handle: &Handle, accept: fn(&Update) -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            if let Some(update) = handle.poll() {
+                assert!(!matches!(update, Update::Failed(_)), "{update:?}");
+                if accept(&update) {
+                    break update;
+                }
+            }
+            assert!(Instant::now() < deadline, "worker update timeout");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    let settings = lobby::Settings {
+        name: b"Session".to_vec(),
+        level: 300001,
+        parameter_bits: 10000f32.to_bits(),
+        difficulty: 0,
+        map: b"Map".to_vec(),
+        map_checksum: 0,
+    };
+    let host = Handle::open_isolated(
+        Open::Host {
+            address: "127.0.0.1:0".parse().unwrap(),
+            snapshot: lobby::Snapshot::host(settings.clone(), sender.to_vec(), 0).unwrap(),
+            token_names: std::array::from_fn(|i| format!("Token {i}").into_bytes()),
+        },
+        None,
+    )
+    .unwrap();
+    let Update::Lobby(initial) = wait(&host, |u| matches!(u, Update::Lobby(_))) else {
+        unreachable!()
+    };
+    let probe = Handle::open_isolated(Open::Probe(initial.address), None).unwrap();
+    let Update::Probed(selection) = wait(&probe, |u| matches!(u, Update::Probed(_))) else {
+        unreachable!()
+    };
+    drop(probe);
+    let client = Handle::open_isolated(
+        Open::Join {
+            selection,
+            name: b"Client".to_vec(),
+            token: 3,
+        },
+        None,
+    )
+    .unwrap();
+    wait(&client, |u| matches!(u, Update::Lobby(_)));
+    client.action(lobby::Action::Ready).unwrap();
+    wait(
+        &host,
+        |u| matches!(u, Update::Lobby(v) if v.snapshot.start_enabled()),
+    );
+    host.action(lobby::Action::Start).unwrap();
+    let content = network::Content {
+        level: settings.level,
+        parameter_bits: settings.parameter_bits,
+        difficulty: settings.difficulty,
+        map_checksum: 0,
+        fingerprint: [7; 32],
+    };
+    for handle in [&host, &client] {
+        wait(handle, |u| matches!(u, Update::Prepare(_)));
+        handle.prepared(Ok(content)).unwrap();
+    }
+    for handle in [&host, &client] {
+        wait(handle, |u| matches!(u, Update::Validated));
+        handle.bind_world(42).unwrap();
+    }
+    assert!(host.submit_chat(text.to_vec(), None).unwrap());
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        if let Some(view) = client.chat_view()
+            && view.lines.len() == 1
+        {
+            let mut expected = sender.to_vec();
+            expected.extend_from_slice(b": ");
+            expected.extend_from_slice(text);
+            assert_eq!(view.lines[0].text, expected);
+            return view;
+        }
+        assert!(Instant::now() < deadline, "received city chat timeout");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn city_chat_received_accented_line_renders_in_clients_city() {
+    let assets = accented_chat_assets();
+    let chat = received_city_chat(b"Host", b"\xe9\xfc\xdf\xf1");
+    let surfaces = assets
+        .chat_surfaces(&chat, &crate::chat_panel::Panel::default(), 0)
+        .unwrap();
+    assert_eq!(
+        surfaces.iter().map(|s| s.vertices.len()).sum::<usize>(),
+        chat.lines[0].text.len() * 6
+    );
+}
+
+#[test]
+fn city_chat_received_accented_sender_renders_in_clients_city() {
+    let assets = accented_chat_assets();
+    let chat = received_city_chat(b"\xe9\xfc\xdf\xf1", b"hello");
+    let surfaces = assets
+        .chat_surfaces(&chat, &crate::chat_panel::Panel::default(), 0)
+        .unwrap();
+    assert_eq!(
+        surfaces.iter().map(|s| s.vertices.len()).sum::<usize>(),
+        chat.lines[0].text.len() * 6
+    );
+}
+
+#[test]
+fn city_chat_typed_accents_are_retained_with_language_map() {
+    let assets = accented_chat_assets();
+    let mut panel = crate::chat_panel::Panel::default();
+    panel.text("éüßñ", |text| assets.chat_text_width(text));
+    assert_eq!(panel.input, [0xe9, 0xfc, 0xdf, 0xf1]);
+    assert_eq!(assets.chat_glyphs(&panel.input).unwrap(), [7, 8, 9, 10]);
+    assert_eq!(assets.chat_text_width(&panel.input).unwrap(), 12);
+}
+
+#[test]
+fn peer_text_bytes_and_protocol_boundaries_do_not_fail_city_chat_or_comparison() {
+    use crate::ui::peer_text_test as peer;
+    use openmt2001::network::chat;
+    let mut assets = accented_chat_assets();
+    let panel = crate::chat_panel::Panel::default();
+    for alphabet in [peer::alphabet(), (0..95).collect()] {
+        assets.strings[0] = alphabet;
+        for text in peer::cases() {
+            // Probe both raw receiving boundaries; rejected bytes never reach UI.
+            let received_line = peer::received_chat(&text);
+            let received_name = peer::received_snapshot(&text, 2);
+            let mut chat = chat::View {
+                local_peer: 1,
+                snapshot: peer::snapshot(),
+                lines: vec![],
+            };
+            for raw in received_line.iter().chain(std::iter::once(&text)) {
+                chat.lines = vec![chat::Line {
+                    row: 0,
+                    token: 0,
+                    text: [b"Host: ".as_slice(), raw].concat(),
+                }];
+                assets.chat_surfaces(&chat, &panel, 0).unwrap();
+            }
+            if let Some(snapshot) = received_name {
+                let name = &snapshot.rows[0].player.name;
+                chat.lines[0].text = [name.as_slice(), b": hi"].concat();
+                assets.chat_surfaces(&chat, &panel, 0).unwrap();
+                let mut player = [0; 440];
+                player[0x154..0x154 + name.len()].copy_from_slice(name);
+                assets
+                    .surfaces(
+                        &State::new(0),
+                        &[player],
+                        &[(0, 100.)],
+                        &[true; 6],
+                        None,
+                        None,
+                        true,
+                    )
+                    .unwrap();
+            }
+            // Defense in depth for retained names without a terminator.
+            let mut player = [0; 440];
+            let name = &mut player[0x154..];
+            for (at, byte) in name.iter_mut().enumerate() {
+                *byte = text.get(at % text.len().max(1)).copied().unwrap_or(0);
+            }
+            assets
+                .surfaces(
+                    &State::new(0),
+                    &[player],
+                    &[(0, 100.)],
+                    &[true; 6],
+                    None,
+                    None,
+                    true,
+                )
+                .unwrap();
+        }
+    }
+}

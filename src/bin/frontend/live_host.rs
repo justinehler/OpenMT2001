@@ -10,6 +10,8 @@ pub mod camera_session_service;
 mod direct_end;
 #[path = "live_host/planner_activity.rs"]
 mod planner_activity;
+#[path = "live_host/strategic_activity.rs"]
+mod strategic_activity;
 use auction_camera::AuctionCamera;
 #[path = "live_host/process_runtime.rs"]
 pub mod process_runtime;
@@ -34,6 +36,13 @@ fn synchronization_dialog_active(session: &Session<'_>) -> bool {
     session.connected.as_ref().is_some_and(|c| {
         c.synchronization.samples.dialogs.is_active() || c.commands.late_notice.is_waiting()
     })
+}
+
+/// A native callback boundary at which headless input can be submitted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InputPhase {
+    Logic,
+    Interface,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -334,6 +343,8 @@ pub struct Host {
     game_active: bool,
     stats: Option<openmt2001::stats_panel::State>,
     comparison: Option<openmt2001::comparison::Runtime>,
+    strategic_activity:
+        Option<std::sync::Weak<std::sync::Mutex<openmt2001::strategic_inputs::activity::Activity>>>,
     planner_activity: Option<std::sync::Weak<std::sync::Mutex<openmt2001::build_panel::Activity>>>,
     pub report_activity: Option<openmt2001::business_report::activity::Subscription>,
     market_share: openmt2001::market_share_panel::State,
@@ -608,6 +619,7 @@ impl Host {
             game_active: false,
             stats: None,
             comparison: None,
+            strategic_activity: None,
             planner_activity: None,
             report_activity: None,
             market_share: Default::default(),
@@ -3653,6 +3665,13 @@ impl Host {
         }
         Ok(())
     }
+    pub fn auction_button_enabled(&self, button: u32) -> bool {
+        button <= 4
+            && self.auction.as_ref().is_some_and(|auction| {
+                auction.visible && auction.controls.buttons_enabled & (1 << button) != 0
+            })
+    }
+
     pub fn auction_button(
         &mut self,
         session: &mut Session<'_>,
@@ -3683,9 +3702,7 @@ impl Host {
             self.auction.as_mut().unwrap().bid_voice_gate = next;
             return Ok(());
         }
-        if self.auction.as_ref().is_none_or(|auction| {
-            button > 4 || auction.controls.buttons_enabled & (1 << button) == 0
-        }) {
+        if !self.auction_button_enabled(button) {
             return Ok(());
         }
         let player = local_player(session)?;
@@ -3739,6 +3756,24 @@ impl Host {
         assets: &CommandAssets<'_, '_>,
         elapsed: i32,
         mut boundary: impl FnMut(&mut Self, &mut Session<'_>) -> Result<(), String>,
+    ) {
+        self.frame_with_input_boundary(session, assets, elapsed, |host, session, phase| {
+            if phase == InputPhase::Logic {
+                boundary(host, session)
+            } else {
+                Ok(())
+            }
+        });
+    }
+
+    /// Interface input follows the control refresh (414730 message1), before
+    /// the remaining central tail or a later scheduler callback in this frame.
+    pub fn frame_with_input_boundary(
+        &mut self,
+        session: &mut Session<'_>,
+        assets: &CommandAssets<'_, '_>,
+        elapsed: i32,
+        mut boundary: impl FnMut(&mut Self, &mut Session<'_>, InputPhase) -> Result<(), String>,
     ) {
         if self.stop_retired_camera() || self.failure.is_some() || self.result_completed {
             return;
@@ -3886,11 +3921,13 @@ impl Host {
                         .refresh_reports(session, assets)
                         .and_then(|()| self.refresh_comparison(session, assets))
                         .and_then(|()| self.refresh_planner(session, assets))
+                        .and_then(|()| self.refresh_strategic(session, assets))
                         .map_err(camera_bridge::RequestError::Failed),
                     // All successful UI early returns converge here. One tail
                     // per actual central callback, never scheduler.iterations.
                     0x4ba580 => self
                         .interface_tick(session, assets)
+                        .and_then(|()| boundary(self, session, InputPhase::Interface))
                         .map_err(camera_bridge::RequestError::Failed)
                         .and_then(|()| self.camera_central_tail(session)),
                     0x450410 => session
@@ -3907,7 +3944,7 @@ impl Host {
                         self.tick(session, assets);
                         if self.failure.is_none()
                             && session.world.clock.timing[0] != before
-                            && let Err(error) = boundary(self, session)
+                            && let Err(error) = boundary(self, session, InputPhase::Logic)
                         {
                             self.fail(error);
                         }
