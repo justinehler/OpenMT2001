@@ -308,11 +308,27 @@ impl Inspection {
             || self
                 .live_status
                 .as_ref()
-                .is_some_and(|s| s.market_share.is_some() || s.tutorial_controls.all_disabled)
+                .is_some_and(|s| s.market_share.is_some())
         {
             return None;
         }
         let point = self.pointer?;
+        // 48dd40 re-enables a single control after 48dca0 disables the tree.
+        // 43e800 tests that child's byte, including the packed toggle (4276b2).
+        if !self.city_view() && self.comparison_cursor_hover(menu) {
+            return self
+                .comparison
+                .as_ref()?
+                .toggle_tooltip_at(menu.comparison_assets(), point)
+                .map(|id| (ChildKey::ComparisonToggle, id));
+        }
+        if self
+            .live_status
+            .as_ref()
+            .is_some_and(|s| s.tutorial_controls.all_disabled)
+        {
+            return None;
+        }
         if self.main_panel_visible() && (self.ui_graph.is_none() || self.graph_input(PanelId::A)) {
             if self.over_details() {
                 return Some((
@@ -338,15 +354,6 @@ impl Inspection {
                     return Some((ChildKey::MainTab(index), id));
                 }
             }
-        }
-        if !self.city_view()
-            && self.statistics_visible()
-            && (self.ui_graph.is_none() || self.graph_input(PanelId::Comparison))
-        {
-            let comparison = self.comparison.as_ref()?;
-            return comparison
-                .toggle_tooltip_at(menu.comparison_assets(), point)
-                .map(|id| (ChildKey::ComparisonToggle, id));
         }
         None
     }
@@ -1042,6 +1049,19 @@ impl Inspection {
         let policy = self.toolbar_policy(menu, blocks, true)?;
         policy.target(self.toolbar_bounds, self.pointer?.map(|v| v as f32 * 0.5))
     }
+    /// 43e800 admits individually enabled children even after DisableAllControls.
+    fn comparison_cursor_hover(&self, menu: &crate::menu::Menu) -> bool {
+        self.statistics_visible()
+            && (self.ui_graph.is_none()
+                || self.graph_input(camera_live::ui_graph::PanelId::Comparison))
+            && self.comparison.as_ref().is_some_and(|view| {
+                let enabled = self.live_status.as_ref().and_then(|s| {
+                    (s.tutorial_session || s.tutorial_controls.all_disabled)
+                        .then_some(s.tutorial_enabled_controls.as_slice())
+                });
+                view.enabled_cursor_hover(menu.comparison_assets(), self.pointer, enabled)
+            })
+    }
     /// All in-city panel children share the widget hover cursor. Keep this
     /// query common to the native arbiter and the retained city's fallback.
     pub(super) fn control_cursor_hover(
@@ -1070,6 +1090,9 @@ impl Inspection {
         // applies its hover cursor. The toolbar policy already checks prompt
         // occupancy and the tutorial's per-control whitelist.
         if self.toolbar_target(menu, blocks).is_some() {
+            return true;
+        }
+        if self.prompts.request().is_none() && self.comparison_cursor_hover(menu) {
             return true;
         }
         if self.prompts.request().is_some()
@@ -1139,11 +1162,7 @@ impl Inspection {
                 return true;
             }
         }
-        self.statistics_visible()
-            && (self.ui_graph.is_none() || self.graph_input(PanelId::Comparison))
-            && self.comparison.as_ref().is_some_and(|view| {
-                view.enabled_cursor_hover(menu.comparison_assets(), self.pointer)
-            })
+        false
     }
     pub(super) fn begin_toolbar_planning(&mut self, category: usize) {
         if let Some(sender) = &self._fresh_session {
