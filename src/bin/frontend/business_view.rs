@@ -768,9 +768,11 @@ impl Assets {
                 )?;
                 if state.mode == 3 {
                     let list = self.conversion_list()?;
-                    let first = state
-                        .scroll
-                        .min(data.conversions.len().saturating_sub(list.visible_rows()));
+                    // 4326d0 includes one final blank slot; 432600 admits
+                    // that inclusive extent as the last scroll offset.
+                    let maximum =
+                        ui::list_slider_extent(data.conversions.len(), list.visible_rows());
+                    let first = state.scroll.min(maximum as usize);
                     for (i, row) in data
                         .conversions
                         .iter()
@@ -779,15 +781,18 @@ impl Assets {
                         .take(list.visible_rows())
                     {
                         let rect = list.text_bounds(i - first);
-                        if state.selected == Some(i) {
-                            let mut tint = Surface::solid();
-                            // The shared list painter 0x430b50 (called at 0x406b42) and its selection colour.
-                            tint.rect(
-                                list.highlight(i - first),
-                                [openmt2001::frontend_list::SELECTED_COLOR; 4],
-                            );
-                            surfaces.push(tint);
-                        }
+                        let mut tint = Surface::solid();
+                        // 406b42 calls 430b50: enabled hover pulses with
+                        // 822d38, and the selected band is painted over it.
+                        ui::list_highlight(
+                            &mut tint,
+                            list,
+                            i - first,
+                            state.selected == Some(i),
+                            state.hovered == Some(9 + i),
+                            state.ui_tick,
+                        );
+                        surfaces.push(tint);
                         let price = self.money(row.price)?;
                         let width = ui::text_width(&self.tabs[0], &price, 1.)? as f32;
                         text(
@@ -805,7 +810,6 @@ impl Assets {
                             self.palette[9],
                         )?;
                     }
-                    let maximum = data.conversions.len().saturating_sub(list.visible_rows());
                     let mut slider = Surface::solid();
                     let mut controls = Vec::new();
                     ui::Slider {
@@ -820,11 +824,7 @@ impl Assets {
                         &mut slider,
                         &mut controls,
                         &self.textures,
-                        if data.conversions.is_empty() {
-                            0
-                        } else {
-                            maximum as i32 + 1
-                        },
+                        maximum,
                     );
                     surfaces.push(slider);
                     surfaces.extend(controls);
@@ -858,6 +858,8 @@ pub struct View {
     pub info: usize,
     pub detail: usize,
     pub logic_tick: u32,
+    /// Original 822d38 UI clock, which continues while the world is paused.
+    pub ui_tick: u32,
     pub selected: Option<usize>,
     pub scroll: usize,
     pub action: Option<openmt2001::business_controls::Action>,
@@ -867,6 +869,7 @@ pub struct View {
     hovered: Option<usize>,
     pointer: Option<[f32; 2]>,
     scroll_capture: Option<[f32; 2]>,
+    scroll_repeat: ui::ButtonRepeat,
     tutorial_control: Option<u32>,
     tutorial_producer: Option<(u32, u32)>,
     pub refresh: bool,
@@ -948,7 +951,8 @@ impl View {
     }
     fn scroll_to_pointer(&mut self, assets: &Assets, point: [f32; 2]) {
         if let (Some(data), Ok(list)) = (&self.inspection, assets.conversion_list()) {
-            let maximum = data.conversions.len().saturating_sub(list.visible_rows());
+            let maximum =
+                ui::list_slider_extent(data.conversions.len(), list.visible_rows()) as usize;
             self.scroll = (ui::slider_selection(
                 ui::slider_track(assets.conversion_scrollbar(), true),
                 point[1],
@@ -960,6 +964,35 @@ impl View {
     }
     pub fn captured(&self) -> bool {
         self.pressed.is_some()
+    }
+    pub fn cancel_press(&mut self) {
+        self.pressed = None;
+        self.scroll_capture = None;
+        self.scroll_repeat.cancel();
+    }
+    fn scroll_arrow(&mut self, assets: &Assets, arrow: usize) {
+        let maximum = self.inspection.as_ref().map_or(0, |data| {
+            assets.conversion_list().map_or(0, |list| {
+                ui::list_slider_extent(data.conversions.len(), list.visible_rows()) as usize
+            })
+        });
+        self.scroll = if arrow == 200 {
+            self.scroll.saturating_sub(1)
+        } else {
+            self.scroll.saturating_add(1)
+        }
+        .min(maximum);
+    }
+    /// 41f510/431f50 register vertical arrows in 443360 mode 4.
+    pub fn held_update(&mut self, assets: &Assets) {
+        if self.mode != 3 || self.inspection.is_none() {
+            self.scroll_repeat.cancel();
+        } else if let Some(arrow @ 200..=201) = self.pressed
+            && self.hovered == Some(arrow)
+            && self.scroll_repeat.held()
+        {
+            self.scroll_arrow(assets, arrow);
+        }
     }
     pub fn tutorial_control_pressed(&self) -> bool {
         self.captured()
@@ -998,7 +1031,7 @@ impl View {
         {
             self.scroll = self
                 .scroll
-                .min(data.conversions.len().saturating_sub(list.visible_rows()));
+                .min(ui::list_slider_extent(data.conversions.len(), list.visible_rows()) as usize);
         }
         if self.mode == 3
             && self.pressed == Some(202)
@@ -1056,18 +1089,21 @@ impl View {
             })
         })
         .flatten();
-        let scrollbar = (self.mode == 3)
-            .then(|| {
-                point.and_then(|p| {
-                    let bounds = assets.conversion_scrollbar();
-                    ui::slider_arrows(bounds, true)
-                        .into_iter()
-                        .position(|r| hit(r, p))
-                        .map(|i| 200 + i)
-                        .or_else(|| hit(ui::slider_track(bounds, true), p).then_some(202))
-                })
+        let scrollbar = (self.mode == 3
+            && assets.conversion_list().is_ok_and(|list| {
+                ui::list_slider_extent(data.conversions.len(), list.visible_rows()) > 0
+            }))
+        .then(|| {
+            point.and_then(|p| {
+                let bounds = assets.conversion_scrollbar();
+                ui::slider_arrows(bounds, true)
+                    .into_iter()
+                    .position(|r| hit(r, p))
+                    .map(|i| 200 + i)
+                    .or_else(|| hit(ui::slider_track(bounds, true), p).then_some(202))
             })
-            .flatten();
+        })
+        .flatten();
         mode.or(information.map(|i| 100 + i))
             .or(action.then_some(6))
             .or(detail.map(|i| 7 + i))
@@ -1080,14 +1116,9 @@ impl View {
             self.pressed = self.hovered;
             self.scroll_capture = point;
             match self.hovered {
-                Some(200) => self.scroll = self.scroll.saturating_sub(1),
-                Some(201) => {
-                    let maximum = self.inspection.as_ref().map_or(0, |data| {
-                        data.conversions.len().saturating_sub(
-                            assets.conversion_list().map_or(0, |l| l.visible_rows()),
-                        )
-                    });
-                    self.scroll = self.scroll.saturating_add(1).min(maximum);
+                Some(arrow @ 200..=201) => {
+                    self.scroll_repeat.press();
+                    self.scroll_arrow(assets, arrow);
                 }
                 Some(202) => {
                     if let Some(p) = point {
@@ -1100,6 +1131,7 @@ impl View {
         }
         if !down {
             self.scroll_capture = None;
+            self.scroll_repeat.cancel();
         }
         let Some(data) = &self.inspection else {
             if !down {
@@ -1109,6 +1141,11 @@ impl View {
         };
         if down {
             self.pressed = self.hovered;
+            // 408da0 sets LEFT to mode 3; RIGHT retains default mode 2.
+            if self.hovered == Some(8) {
+                self.detail = (self.detail + 1) % 3;
+                self.tutorial_control = Some(37);
+            }
             if self.mode == 3
                 && data.permissions.convert
                 && data.owned
@@ -1145,10 +1182,6 @@ impl View {
             7 => {
                 self.detail = (self.detail + 2) % 3;
                 self.tutorial_control = Some(36);
-            }
-            8 => {
-                self.detail = (self.detail + 1) % 3;
-                self.tutorial_control = Some(37);
             }
             6 => {
                 self.action = match self.mode {
@@ -1424,6 +1457,180 @@ mod tests {
     }
 
     use super::*;
+    fn input_fixture() -> (Assets, View) {
+        let bounds = [0., 0., 196., 320.];
+        let mut tab = vec![0; 4 + 96 * 44];
+        let at = 4 + usize::from(b'W' - 32) * 44 + 36;
+        tab[at..at + 4].copy_from_slice(&8i32.to_le_bytes());
+        let assets = Assets {
+            base: vec![],
+            title_backgrounds: vec![],
+            textures: vec![],
+            fonts: Default::default(),
+            tabs: [tab, vec![], vec![]],
+            title_fonts: vec![],
+            title_tab: vec![],
+            strings: vec![],
+            modes: [[-10.; 4]; 6],
+            bounds,
+            title_text_bounds: bounds,
+            layout: Layout::new(bounds, [20, 10]),
+            detail_buttons: [[20., 140., 30., 150.], [160., 140., 170., 150.]],
+            information: ui::MppModes {
+                buttons: [[-10.; 4]; 6],
+                icons: [[-10.; 4]; 4],
+                header: bounds,
+            },
+            color: 0,
+            palette: vec![],
+            report_line_height: 10,
+        };
+        let view = View {
+            building: Some(0),
+            inspection: Some(Inspection {
+                building: 0,
+                business_label: 0,
+                demolition_label: 0,
+                owned: true,
+                owner_name: [0; 96],
+                owner_character: Some(0),
+                report: openmt2001::business_report::Report {
+                    summary: vec![],
+                    income: vec![],
+                    expenses: vec![openmt2001::business_report::Row {
+                        label: 0,
+                        value: openmt2001::business_report::Value::Empty,
+                    }],
+                    highlight: [0; 3],
+                },
+                graph: openmt2001::business_report::Graph {
+                    points: [[0.; 2]; 4],
+                    rect: bounds,
+                    plot: bounds,
+                    domain: [0., 0., 1., 1.],
+                },
+                base_value: 0.,
+                rent_age: 0,
+                permissions: openmt2001::business_permissions::Permissions {
+                    modes: [true; 6],
+                    trade: None,
+                    convert: true,
+                    demolish: true,
+                },
+                trade_price: None,
+                demolition_price: None,
+                conversions: (0..50)
+                    .map(|kind| crate::business_operations::Conversion {
+                        kind,
+                        label: kind,
+                        price: 0.,
+                    })
+                    .collect(),
+            }),
+            ..Default::default()
+        };
+        (assets, view)
+    }
+    fn center([l, t, r, b]: [f32; 4]) -> Option<[f32; 2]> {
+        Some([(l + r) * 0.5, (t + b) * 0.5])
+    }
+    #[test]
+    fn detail_right_acts_on_press_and_left_on_release() {
+        let (assets, mut view) = input_fixture();
+        let right = center(assets.detail_buttons[1]);
+        let left = center(assets.detail_buttons[0]);
+        for outside in [false, true] {
+            view.detail = 2;
+            view.mouse(&assets, right, true);
+            assert_eq!(view.detail, 0, "RIGHT wraps on press");
+            assert_eq!(view.take_tutorial_control(), Some(37));
+            view.pointer(&assets, if outside { None } else { right });
+            for _ in 0..12 {
+                view.held_update(&assets);
+            }
+            view.mouse(&assets, if outside { None } else { right }, false);
+            assert_eq!(view.detail, 0, "hold and release add nothing");
+            assert_eq!(view.take_tutorial_control(), None);
+            view.mouse(&assets, left, true);
+            view.held_update(&assets);
+            assert_eq!(view.detail, 0, "LEFT waits for release");
+            assert_eq!(view.take_tutorial_control(), None);
+            view.mouse(&assets, if outside { None } else { left }, false);
+            assert_eq!(view.detail, if outside { 0 } else { 2 });
+            assert_eq!(view.take_tutorial_control(), (!outside).then_some(36));
+        }
+    }
+    #[test]
+    fn refurbish_arrows_press_delay_repeat_pause_and_clamp() {
+        let (assets, _) = input_fixture();
+        let arrows = ui::slider_arrows(assets.conversion_scrollbar(), true);
+        for (index, delta) in [(0, -1isize), (1, 1)] {
+            let (_, mut view) = input_fixture();
+            view.mode = 3;
+            view.scroll = 10;
+            view.selected = Some(12);
+            let point = center(arrows[index]);
+            view.mouse(&assets, point, true);
+            assert_eq!(view.scroll, (10 + delta) as usize);
+            for _ in 1..=10 {
+                view.held_update(&assets);
+            }
+            assert_eq!(view.scroll, (10 + delta) as usize);
+            view.pointer(&assets, None);
+            for _ in 0..20 {
+                view.held_update(&assets);
+            }
+            assert_eq!(view.scroll, (10 + delta) as usize);
+            view.pointer(&assets, point);
+            view.held_update(&assets);
+            view.held_update(&assets);
+            assert_eq!(view.scroll, (10 + 3 * delta) as usize);
+            assert_eq!(view.selected, Some(12));
+            view.mouse(&assets, point, false);
+            view.held_update(&assets);
+            assert_eq!(view.scroll, (10 + 3 * delta) as usize);
+            view.mouse(&assets, point, true);
+            for _ in 0..300 {
+                view.held_update(&assets);
+            }
+            // 4326d0: the final step leaves one empty slot below the last choice.
+            let maximum = 50 - assets.conversion_list().unwrap().visible_rows() + 1;
+            assert_eq!(view.scroll, if index == 0 { 0 } else { maximum });
+            view.mouse(&assets, point, false);
+            view.scroll = 10;
+            view.mouse(&assets, point, true);
+            view.cancel_press();
+            for _ in 0..20 {
+                view.held_update(&assets);
+            }
+            assert_eq!(view.scroll, (10 + delta) as usize);
+            assert!(!view.captured());
+        }
+    }
+    #[test]
+    fn refurbish_track_drag_and_candidate_selection_keep_their_input_paths() {
+        let (assets, mut view) = input_fixture();
+        view.mode = 3;
+        let track = ui::slider_track(assets.conversion_scrollbar(), true);
+        let point = center(track);
+        view.mouse(&assets, point, true);
+        assert!(view.scroll > 0);
+        view.pointer(&assets, Some([track[0], track[3] + 50.]));
+        // 4326d0: the final step leaves one empty slot below the last choice.
+        let maximum = 50 - assets.conversion_list().unwrap().visible_rows() + 1;
+        assert_eq!(view.scroll, maximum);
+        view.mouse(&assets, None, false);
+        for _ in 0..20 {
+            view.held_update(&assets);
+        }
+        assert_eq!(view.scroll, maximum);
+        view.scroll = 0;
+        view.mouse(&assets, Some([20., assets.layout.list_top + 5.]), true);
+        assert_eq!(view.selected, Some(0));
+        assert_eq!(view.take_tutorial_producer(), Some((40, 7)));
+        view.mouse(&assets, None, false);
+        assert_eq!(view.selected, Some(0));
+    }
     #[test]
     fn landscape_report_numbers_have_two_decimals() {
         // 407010's size row is volume * 0.1f32; prestige is a promoted f32.

@@ -16,6 +16,52 @@ fn submitted_poses(state: &mut Scene, models: &Models<'_>, tick: u32) -> Vec<(u3
     poses
 }
 
+fn fresh_scene(image: &crate::pe::PeImage<'_>, random: [u32; 3]) -> Result<Scene, String> {
+    use crate::game_data::{Requirement, SourceId, StoreBuilder, transport::*};
+    let mut builder = StoreBuilder::new(Default::default());
+    builder.declare(
+        AMBIENT_DEFAULTS,
+        SourceId(0),
+        0,
+        vec![Requirement::Optional("Ambient transport")],
+        vec![],
+    )?;
+    builder.insert(
+        AMBIENT_DEFAULTS,
+        AmbientDefaults {
+            ships: [
+                ShipModel::Liner,
+                ShipModel::Cargo,
+                ShipModel::Cruise,
+                ShipModel::Tanker,
+            ],
+            sequence_tick: 1,
+            rope_length: 0.,
+        },
+        false,
+    )?;
+    builder.declare(
+        TRAIN_MOTION,
+        SourceId(0),
+        0,
+        vec![Requirement::Optional("Train motion")],
+        vec![],
+    )?;
+    builder.insert(
+        TRAIN_MOTION,
+        TrainMotion {
+            speed_scale: 7.5,
+            step: 0.125,
+            zero: -0.0,
+            max_distance: 13.0,
+        },
+        false,
+    )?;
+    let data = builder.finish()?;
+    let image = crate::pe::PeImage::with_game_data(image.raw().file_bytes(), &data)?;
+    Scene::fresh(&image, random)
+}
+
 /// Minimal synthetic PE supplying the startup crane tick and ship table.
 fn synthetic_executable() -> Vec<u8> {
     let mut executable = vec![0; 0x500];
@@ -60,7 +106,21 @@ fn synthetic_models<'a>(header: &'a [u8; 164], vertices: &'a [u8], frames: usize
     let references = (0..4)
         .flat_map(|i| [0x688db0 + i * 16, 0x687790 + i * 16])
         .chain(SHIPS)
-        .chain([SHIP_LOCATOR, SINKING_SHIP_LOCATOR, CRANE]);
+        .chain([SHIP_LOCATOR, SINKING_SHIP_LOCATOR])
+        // A present crane now requires its complete resource dependency set.
+        .chain([
+            CRANE,
+            super::models::CRANE_ARM,
+            super::models::CRANE_HOOK,
+            super::models::CRANE_CARGO,
+            super::models::CRANE_CARGO + 16,
+            super::models::CRANE_CARGO + 32,
+            super::models::CRANE_ROPE,
+            super::models::CRANE_ARM_LOCATOR,
+            super::models::CRANE_CARGO_LOCATOR,
+            super::models::CRANE_HOOK_LOCATOR,
+            super::models::CRANE_ROPE_LOCATOR,
+        ]);
     Models::from_fixture_entries(
         references
             .map(|reference| {
@@ -119,7 +179,7 @@ fn fresh_transport_submits_water_poses_instead_of_locator_reference_frame() {
     let vertices = locator_vertices(2, |frame| [[0.; 3], [1200., -10., 700.]][frame]);
     let models = synthetic_models(&header, &vertices, 2);
     for (choice, ship) in SHIPS.into_iter().enumerate() {
-        let mut state = Scene::fresh(&image, [(choice as u32) << 16, 1, 0]).unwrap();
+        let mut state = fresh_scene(&image, [(choice as u32) << 16, 1, 0]).unwrap();
         // A started game has an empty basin: the frontend consumed 0539d4c.
         assert!(submitted_poses(&mut state, &models, 1).is_empty());
         noon(&mut state, 8, 100);
@@ -137,7 +197,7 @@ fn frontend_city_render_creates_the_four_marina_boats_once() {
     let header = [0; 164];
     let vertices = locator_vertices(2, |frame| [[0.; 3], [1200., -10., 700.]][frame]);
     let models = synthetic_models(&header, &vertices, 2);
-    let mut state = Scene::fresh(&image, [1 << 16, 1, 0]).unwrap();
+    let mut state = fresh_scene(&image, [1 << 16, 1, 0]).unwrap();
     state.first_frame = true;
     for tick in [1, 2] {
         let boats = submitted_poses(&mut state, &models, tick);
@@ -170,7 +230,7 @@ fn noon_ship_takes_row_zero_and_the_cargo_ship_stops_for_the_crane() {
     let models = synthetic_models(&header, &vertices, 6000);
     // Kind 1 is the cargo ship; kind 3 the tanker, which never stops.
     for (kind, stops) in [(1, true), (3, false)] {
-        let mut state = Scene::fresh(&image, [kind << 16, 1, 0]).unwrap();
+        let mut state = fresh_scene(&image, [kind << 16, 1, 0]).unwrap();
         noon(&mut state, 0, 100);
         let row = &state.hourly.effects[0];
         assert_eq!(
@@ -217,7 +277,7 @@ fn load_clears_the_effect_bank_and_restarts_the_ship_frame() {
     let vertices = locator_vertices(6000, |frame| [frame as f32, 0., -500.]);
     let models = synthetic_models(&header, &vertices, 6000);
     // A ship mid-route in a game.
-    let mut state = Scene::fresh(&image, [3 << 16, 1, 0]).unwrap();
+    let mut state = fresh_scene(&image, [3 << 16, 1, 0]).unwrap();
     noon(&mut state, 0, 100);
     environment_ticks(&mut state, &models, 100..900);
     assert_eq!(state.environment.frame, 801);
@@ -227,7 +287,7 @@ fn load_clears_the_effect_bank_and_restarts_the_ship_frame() {
     assert!(submitted_poses(&mut state, &models, 901).is_empty());
     // A V2 save written before the flag was consumed still loads with an
     // empty basin.
-    let mut state = Scene::fresh(&image, [3 << 16, 1, 0]).unwrap();
+    let mut state = fresh_scene(&image, [3 << 16, 1, 0]).unwrap();
     state.first_frame = true;
     state.clear_effects_for_load();
     assert!(!state.first_frame);
@@ -244,11 +304,11 @@ fn original_fresh_transport_keeps_harbour_boats_and_tanker_off_plaza() {
     let image = crate::pe::PeImage::parse(&executable).unwrap();
     let index = crate::archive::ArchiveIndex::parse(&directory, archive.len() as u64).unwrap();
     let models = Models::from_original(&image, &index, &archive).unwrap();
-    let mut state = Scene::fresh(&image, [3 << 16, 1, 0]).unwrap();
+    let mut state = fresh_scene(&image, [3 << 16, 1, 0]).unwrap();
     // A started game has an empty basin; only the frontend city's first
     // render creates the boats.
     assert!(submitted_poses(&mut state, &models, 1).is_empty());
-    let mut frontend = Scene::fresh(&image, [3 << 16, 1, 0]).unwrap();
+    let mut frontend = fresh_scene(&image, [3 << 16, 1, 0]).unwrap();
     frontend.first_frame = true;
     let boats = submitted_poses(&mut frontend, &models, 1);
     assert_eq!(boats.len(), 4);
@@ -345,7 +405,7 @@ fn matches_native_transport_frame() {
             })
             .collect();
         let models = Models::from_fixture_entries(meshes).unwrap();
-        let mut state = Scene::fresh(&image, [0; 3]).unwrap();
+        let mut state = fresh_scene(&image, [0; 3]).unwrap();
         state.first_frame = first;
         state.environment.frame = frame;
         for (row, bytes) in state.aircraft.iter_mut().zip(before[0].chunks_exact(304)) {

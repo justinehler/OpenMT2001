@@ -181,7 +181,19 @@ fn merge_sessions(entries: &mut Vec<Entry>) -> bool {
         while next < entries.len() {
             if entries[next].selection.as_ref().map(|s| s.session) == Some(session) {
                 let duplicate = entries.remove(next);
-                entries[first].addresses.extend(duplicate.addresses);
+                for address in duplicate.addresses {
+                    if entries[first].addresses.contains(&address) {
+                        continue;
+                    }
+                    // Keep the chosen endpoint plus recent aliases. A host can
+                    // advertise arbitrarily many ports for the same session;
+                    // deduplication must not turn the bounded browser into an
+                    // ever-growing list. Forgotten aliases can be probed again.
+                    if entries[first].addresses.len() == MAX_SESSIONS {
+                        entries[first].addresses.remove(1);
+                    }
+                    entries[first].addresses.push(address);
+                }
                 entries[first].seen = entries[first].seen.max(duplicate.seen);
                 changed = true;
             } else {

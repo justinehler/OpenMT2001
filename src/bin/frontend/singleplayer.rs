@@ -3730,7 +3730,7 @@ mod campaign_description_tests {
         assert_eq!(fractional.origin, [5., 3.]);
         assert!(CampaignDescription::new(&tab, &[1], [0., 0., 22., 24.]).is_err());
         assert!(CampaignDescription::new(&tab, &[1], [0., f32::NAN, 31., 24.]).is_err());
-        let forced = CampaignDescription::new(&tab, &[1, 28, 46, 2], [0., 0., 100., 24.]).unwrap();
+        let forced = CampaignDescription::new(&tab, &[1, 60, 78, 2], [0., 0., 100., 24.]).unwrap();
         assert_eq!(forced.offsets, [0, 3, 5]);
         let empty = CampaignDescription::new(&tab, &[], [0., 0., 31., 24.]).unwrap();
         assert_eq!(empty.offsets, [0]);
@@ -4091,11 +4091,11 @@ mod campaign_description_tests {
 
     #[test]
     #[cfg(feature = "capture")]
-    #[ignore = "requires SHA-pinned supplied assets, offscreen GPU and output directory"]
+    #[ignore = "requires SHA-pinned supplied assets and offscreen GPU"]
     fn capture_starting_out_description_component() {
         let supplied = Supplied::read();
         let mut panel = supplied.panel();
-        let output = PathBuf::from(std::env::var("OPENMT2001_DESCRIPTION_CAPTURE_DIR").unwrap());
+        let output = openmt2001::fixtures::scratch("DESCRIPTION_CAPTURE_DIR");
         assert!(output.is_dir());
         let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
         if cfg!(windows) {

@@ -179,16 +179,15 @@ impl Layer {
                 .ok_or("halo asset outside archive".to_string())
         };
         let image = PeImage::parse(original.executable)?;
-        let thresholds = image
-            .at(0x545568, 16)?
-            .try_into()
-            .map_err(|_| "halo threshold table")?;
+        let data = image.game_data()?;
         let mut roads = Vec::new();
-        for path in [WATERFRONT_LIGHTS, ROAD_LIGHTS] {
-            roads.extend(road_lights(
-                &CachedMesh::parse(payload(path)?)?,
-                thresholds,
-            )?);
+        if let Ok(halos) = data.get(crate::game_data::presentation::LIGHT_HALOS) {
+            for path in [WATERFRONT_LIGHTS, ROAD_LIGHTS] {
+                roads.extend(road_lights(
+                    &CachedMesh::parse(payload(path)?)?,
+                    &halos.thresholds,
+                )?);
+            }
         }
         let textures = TextureSet::parse(payload(TEXTURES)?).map_err(|e| e.to_string())?;
         let pools = Some(crate::light_pools::Layer::load(

@@ -58,15 +58,12 @@ pub fn celestial_quads(
 /// Original004c3de0 compacts the embedded catalog in input order, retaining
 /// positive Y. Coordinates are already in the original sky coordinate system.
 pub fn stars(image: &crate::pe::PeImage<'_>) -> Result<Vec<Star>, String> {
-    let data = image.at(0x54cda8, 584 * 16)?;
+    let data = image.game_data()?;
+    let Ok(catalogue) = data.get(crate::game_data::presentation::STARS) else {
+        return Ok(Vec::new());
+    };
     let mut stars = Vec::new();
-    for record in data.chunks_exact(16) {
-        let values: [f32; 4] = std::array::from_fn(|i| {
-            f32::from_le_bytes(record[i * 4..i * 4 + 4].try_into().unwrap())
-        });
-        if !values.into_iter().all(f32::is_finite) {
-            return Err("non-finite original star record".into());
-        }
+    for values in &catalogue.records {
         if values[1] > 0. {
             let converted = (f64::from(values[3]) * -32.).trunc() as i32;
             let alpha = 128i32.wrapping_sub(converted).min(255);
@@ -129,11 +126,17 @@ impl CloudMotion {
     }
 }
 
-/// Original004f1260 upper view angle with default Y-up, in degrees.
-pub fn upper_view_angle(eye: [f32; 3], target: [f32; 3], fov: f32) -> Result<f32, String> {
+/// Original004f1260 upper view angle, in degrees.
+pub fn upper_view_angle(
+    eye: [f32; 3],
+    target: [f32; 3],
+    up: [f32; 3],
+    fov: f32,
+) -> Result<f32, String> {
     if !eye
         .into_iter()
         .chain(target)
+        .chain(up)
         .chain([fov])
         .all(f32::is_finite)
         || !(0.0..180.0).contains(&fov)
@@ -142,7 +145,13 @@ pub fn upper_view_angle(eye: [f32; 3], target: [f32; 3], fov: f32) -> Result<f32
         return Err("invalid sky camera".into());
     }
     let [x, y, z] = std::array::from_fn(|i| f64::from(eye[i]) - f64::from(target[i]));
-    let pitch = -y.atan2((z * z + x * x).sqrt()) * f64::from(f32::from_bits(0x42652ee1));
+    // 0x4f1260 preserves a full dome for every authored nondefault up vector.
+    // X/Z use numeric zero comparisons (including -0); Y uses its exact word.
+    let pitch = if up[0] != 0. || up[1].to_bits() != 1.0f32.to_bits() || up[2] != 0. {
+        90.
+    } else {
+        -y.atan2((z * z + x * x).sqrt()) * f64::from(f32::from_bits(0x42652ee1))
+    };
     Ok((pitch + f64::from(fov) * 0.5) as f32)
 }
 
@@ -259,6 +268,94 @@ impl Sky {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn default_up_preserves_pinned_upper_angle_bits() {
+        // Pin the pitch-only results so the override cannot change ordinary cameras.
+        for (eye, target, fov, bits) in [
+            ([0., 0., 0.], [0., 0., 1.], 45., 0x41b40000),
+            ([10., 10., 10.], [0.; 3], 53., 0xc10c3af1),
+            ([0., 1., 0.], [0.; 3], 45., 0xc2870000),
+            ([0., -1., 0.], [0.; 3], 45., 0x42e10000),
+            ([13.25, 75.5, -91.75], [-4.5, 2.75, 17.125], 53., 0xc0dcf179),
+            ([0., 1., 1.], [0.; 3], 45., 0xc1b40000),
+        ] {
+            for up in [[0., 1., 0.], [-0., 1., -0.]] {
+                assert_eq!(
+                    upper_view_angle(eye, target, up, fov).unwrap().to_bits(),
+                    bits
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn nondefault_up_overrides_pitch_before_adding_half_fov() {
+        for up in [
+            [f32::from_bits(1), 1., 0.],
+            [0., f32::from_bits(1.0f32.to_bits() - 1), 0.],
+            [0., f32::from_bits(1.0f32.to_bits() + 1), 0.],
+            [0., 1., -f32::from_bits(1)],
+            [0., 0., 0.],
+            [0., -1., 0.],
+        ] {
+            for fov in [1., 45., 53., 179.] {
+                let upper = upper_view_angle([0., 100., 0.], [0.; 3], up, fov).unwrap();
+                assert_eq!(upper.to_bits(), (90. + fov * 0.5).to_bits(), "{up:?}");
+                assert_eq!(visible_strips(upper).unwrap(), 16);
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires original cut-scene camera tracks"]
+    fn original_flyby_frames_retain_sky_for_nondefault_up() {
+        let installer = crate::fixtures::path("INSTALLER");
+        let mut entries: Vec<_> = std::fs::read_dir(installer.join("Standard/Cut_scenes"))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        entries.sort_by_key(|entry| entry.file_name());
+        let mut mismatches = 0;
+        let mut affected_tracks = 0;
+        for entry in entries {
+            if !entry
+                .path()
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("tm"))
+            {
+                continue;
+            }
+            let bytes = std::fs::read(entry.path()).unwrap();
+            let track = crate::flyby::Flyby::parse(&bytes).unwrap();
+            let mut tilted = 0;
+            for frame in 1..track.frame_count() {
+                let camera = track.sample(frame).unwrap();
+                if camera.up[0] != 0.
+                    || camera.up[1].to_bits() != 1.0f32.to_bits()
+                    || camera.up[2] != 0.
+                {
+                    tilted += 1;
+                    let upper =
+                        upper_view_angle(camera.eye, camera.target, camera.up, camera.vertical_fov)
+                            .unwrap();
+                    mismatches += usize::from(upper.to_bits() != 112.5f32.to_bits());
+                    mismatches += usize::from(visible_strips(upper).unwrap() != 16);
+                }
+            }
+            eprintln!(
+                "{}: {tilted}/{} nondefault-up frames",
+                entry.file_name().display(),
+                track.frame_count() - 1
+            );
+            affected_tracks += usize::from(tilted != 0);
+        }
+        assert!(affected_tracks > 0);
+        assert_eq!(
+            mismatches, 0,
+            "authored tilted cameras must retain all sky/cloud strips"
+        );
+    }
+
     #[test]
     #[ignore = "requires original celestial quad observations"]
     fn matches_native_celestial_quads() {
@@ -391,7 +488,8 @@ mod tests {
         for case in 0..word(8) {
             let eye = std::array::from_fn(|i| f32::from_bits(word(at + i * 4)));
             let target = std::array::from_fn(|i| f32::from_bits(word(at + 12 + i * 4)));
-            let upper = upper_view_angle(eye, target, f32::from_bits(word(at + 24))).unwrap();
+            let upper =
+                upper_view_angle(eye, target, [0., 1., 0.], f32::from_bits(word(at + 24))).unwrap();
             assert_eq!(upper.to_bits(), word(at + 28), "case{case} upper angle");
             assert_eq!(
                 visible_strips(upper).unwrap(),

@@ -162,6 +162,19 @@ fn load(bytes: &[u8], mode: AuctionLoadMode) -> (Auction, Vec<Player>, Option<Au
 }
 
 #[test]
+fn native_validation_requires_matching_room_logic_mode() {
+    let source = mid_bidding(true);
+    let continuation =
+        AuctionContinuation::capture_state(&source, 0, 2, Some(host(true)), 0).unwrap();
+    for room in [false, true] {
+        let bytes = save_bytes(&source, room, false);
+        let save = SaveFile::parse(&bytes).unwrap();
+        assert_eq!(save.auction().unwrap(), Some(&source.controller.record));
+        assert_eq!(continuation.validate_native(&save).is_ok(), room);
+    }
+}
+
+#[test]
 fn room_load_restarts_original_and_engine_saves_and_exact_mode_is_explicit() {
     let source = mid_bidding(true);
     for engine in [false, true] {
@@ -350,10 +363,14 @@ fn session_load_keeps_native_room_reset_and_checkpoint_can_continue() {
             };
             let mut source = Session::initialize(inputs(), policy()).unwrap();
             source.world.city.auction = mid_bidding(true);
+            // This synthetic room bypasses the room-start command, which also
+            // sets the logic mode saved in native timing section 0x400.
+            source.world.clock.timing[5] = 2;
             let bytes = source
                 .save_v2_with_auction_view(&image, [[0; 196]; 2], 2, Some(host(true)), 0)
                 .unwrap();
             let save = SaveFile::parse(&bytes).unwrap();
+            assert_eq!(save.clock().unwrap().timing[5], 2);
             for mode in [
                 AuctionLoadMode::default(),
                 AuctionLoadMode::ExactContinuation,

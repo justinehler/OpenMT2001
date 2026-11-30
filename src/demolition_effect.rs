@@ -50,6 +50,21 @@ impl Manager {
     pub fn allocated(&self) -> bool {
         self.slots.iter().any(|slot| slot.state != 1)
     }
+    /// Missing optional source data disables emitters before reserving a slot.
+    pub fn create_with_data(
+        &mut self,
+        arguments: [u32; 6],
+        image: &PeImage<'_>,
+    ) -> Result<u32, String> {
+        if image
+            .game_data()?
+            .get(crate::game_data::economy::DEMOLITION_PARAMETERS)
+            .is_err()
+        {
+            return Ok(u32::MAX);
+        }
+        self.create(arguments)
+    }
     pub fn create(&mut self, arguments: [u32; 6]) -> Result<u32, String> {
         if self.count > 16 {
             return Ok(u32::MAX);
@@ -93,10 +108,16 @@ impl Manager {
         Ok(())
     }
     pub fn advance(&mut self, image: &PeImage<'_>) -> Result<(), String> {
-        let multiplier = image.f32_at(0x52aef0)?;
-        let half = image.f32_at(0x52502c)?;
-        let drift = image.f32_at(0x52508c)?;
-        let rise = image.f32_at(0x525b60)?;
+        let Ok(parameters) = image
+            .game_data()?
+            .get(crate::game_data::economy::DEMOLITION_PARAMETERS)
+        else {
+            return Ok(());
+        };
+        let multiplier = parameters.random_scale;
+        let half = parameters.velocity_center;
+        let drift = parameters.drift;
+        let rise = parameters.rise;
         let random = &mut self.random;
         let mut sample = || -> Result<Sum, String> {
             *random = random.wrapping_mul(0x343fd).wrapping_add(0x269ec3);
@@ -167,7 +188,13 @@ impl Manager {
     }
     /// Logical native positions.4eb450 negates Z at the renderer boundary.
     pub fn points(&self, image: &PeImage<'_>) -> Result<Vec<Point>, String> {
-        let size = image.f32_at(0x525210)?;
+        let Ok(parameters) = image
+            .game_data()?
+            .get(crate::game_data::economy::DEMOLITION_PARAMETERS)
+        else {
+            return Ok(Vec::new());
+        };
+        let size = parameters.point_size;
         let mut points = vec![];
         for (slot, effect) in self.slots.iter().enumerate() {
             if effect.state == 1 {

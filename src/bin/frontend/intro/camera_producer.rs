@@ -1317,28 +1317,50 @@ pub(super) fn cancel_pending(queue: &mut std::collections::VecDeque<Pending>) {
 /// All game/shared drops finish on the worker; a tiny joiner observes the
 /// actual OS-thread join off the UI thread before reporting terminal state.
 /// No new World/reset may start while this receipt is pending or failed.
-pub(super) type ExitFailures = std::sync::Arc<std::sync::Mutex<Vec<String>>>;
+pub(super) enum ExitFailure {
+    Fatal(String),
+    EndPresentation(String),
+}
+pub(super) type ExitFailures = std::sync::Arc<std::sync::Mutex<Vec<ExitFailure>>>;
 pub(super) fn record_exit(failures: &ExitFailures, error: String) {
     if let Ok(mut errors) = failures.lock() {
-        errors.push(error);
+        errors.push(ExitFailure::Fatal(error));
     }
 }
-pub(super) struct WorkerExit {
-    receiver: Option<
-        std::sync::mpsc::Receiver<Result<Option<crate::process_dispatch::DispatchCustody>, String>>,
-    >,
+pub(super) fn record_host_exit(failures: &ExitFailures, host: &crate::live_host::Host) {
+    if let Some(error) = &host.failure
+        && let Ok(mut errors) = failures.lock()
+    {
+        errors.push(if host.direct_end_presentation_failed() {
+            ExitFailure::EndPresentation(error.clone())
+        } else {
+            ExitFailure::Fatal(error.clone())
+        });
+    }
+}
+struct Completion {
     custody: Option<crate::process_dispatch::DispatchCustody>,
+    end_failure: Option<String>,
+}
+pub(super) struct WorkerExit {
+    receiver: Option<std::sync::mpsc::Receiver<Result<Completion, String>>>,
+    custody: Option<crate::process_dispatch::DispatchCustody>,
+    end_failure: Option<String>,
 }
 impl WorkerExit {
     pub(super) fn take_custody(&mut self) -> Option<crate::process_dispatch::DispatchCustody> {
         self.custody.take()
     }
+    pub(super) fn take_end_failure(&mut self) -> Option<String> {
+        self.end_failure.take()
+    }
 
     pub(super) fn poll(&mut self) -> Option<Result<(), String>> {
         let receiver = self.receiver.as_ref()?;
         let result = match receiver.try_recv() {
-            Ok(Ok(custody)) => {
-                self.custody = custody;
+            Ok(Ok(completion)) => {
+                self.custody = completion.custody;
+                self.end_failure = completion.end_failure;
                 Some(Ok(()))
             }
             Ok(Err(error)) => Some(Err(error)),
@@ -1355,6 +1377,13 @@ impl WorkerExit {
 }
 pub(super) fn startup_ready(worker: &Option<WorkerExit>, failure: &Option<String>) -> bool {
     worker.is_none() && failure.is_none()
+}
+fn joined_custody(
+    custody: Option<crate::process_dispatch::DispatchCustody>,
+) -> Result<Option<crate::process_dispatch::DispatchCustody>, String> {
+    custody
+        .map(Some)
+        .ok_or_else(|| "Worker failed to return actual dispatch custody".into())
 }
 /// This join runs off the UI thread and includes all TLS/shared destructors.
 /// A failed joiner spawn leaves a disconnected receipt: it never reports clean.
@@ -1391,8 +1420,29 @@ fn supervise_worker<T: Send + 'static>(
                     Err("City worker panicked; terminal success is not established".to_owned())
                 }
                 Ok(value) => match failures.lock() {
-                    Ok(errors) if errors.is_empty() => finish(value),
-                    Ok(errors) => Err(errors.join("; ")),
+                    Ok(errors) => {
+                        let fatal: Vec<_> = errors
+                            .iter()
+                            .filter_map(|error| match error {
+                                ExitFailure::Fatal(error) => Some(error.as_str()),
+                                ExitFailure::EndPresentation(_) => None,
+                            })
+                            .collect();
+                        if fatal.is_empty() {
+                            // A presentation failure retires the city, not the
+                            // process. Still require real custody and a joined
+                            // worker; any teardown failure above remains fatal.
+                            finish(value).map(|custody| Completion {
+                                custody,
+                                end_failure: errors.iter().find_map(|error| match error {
+                                    ExitFailure::EndPresentation(error) => Some(error.clone()),
+                                    ExitFailure::Fatal(_) => None,
+                                }),
+                            })
+                        } else {
+                            Err(fatal.join("; "))
+                        }
+                    }
                     Err(_) => Err("Worker completion status poisoned".into()),
                 },
             };
@@ -1401,6 +1451,7 @@ fn supervise_worker<T: Send + 'static>(
     WorkerExit {
         receiver: Some(receiver),
         custody: None,
+        end_failure: None,
     }
 }
 #[allow(clippy::too_many_arguments)]
@@ -1457,11 +1508,7 @@ pub(super) fn spawn_session_joined(
             // inputs and every Session/OfflineLease drop before the joiner replies.
         })
         .map_err(|e| e.to_string())?;
-    Ok(supervise_worker(worker, failures, name, |custody| {
-        custody
-            .map(Some)
-            .ok_or_else(|| "Worker failed to return actual dispatch custody".into())
-    }))
+    Ok(supervise_worker(worker, failures, name, joined_custody))
 }
 
 pub(super) struct OfflineLease {

@@ -182,7 +182,7 @@ fn both_load_scrollbars_follow_the_held_pointer_outside_the_track() {
     load.bounds[21] = [338., 287., 604., 379.];
     load.description_tab = ui::synthetic_text_font(6, 10);
     load.strings = vec![Vec::new(); 2002];
-    load.strings[2001] = [33, 28, 46].repeat(24);
+    load.strings[2001] = [33, 60, 78].repeat(24);
     load.entries = (0..40)
         .map(|i| Entry {
             path: PathBuf::new(),
