@@ -414,6 +414,18 @@ impl Assets {
         point: [i32; 2],
         previous: Option<Hit>,
     ) -> Option<Hit> {
+        self.pick_restricted(camera, scene, point, previous, None)
+    }
+
+    /// Both hover brackets and click selection use the original 4c3020 gate.
+    pub fn pick_restricted(
+        &self,
+        camera: openmt2001::flyby::CameraSample,
+        scene: &openmt2001::render_scene::Scene,
+        point: [i32; 2],
+        previous: Option<Hit>,
+        only_building: Option<u32>,
+    ) -> Option<Hit> {
         use openmt2001::{camera as cpu, picking};
         let frustum = CategoryFrustum::with_distance_scale(
             camera,
@@ -449,7 +461,7 @@ impl Assets {
             {
                 let transform = cpu::translated_scene_view(view, b.translation);
                 buildings.push(picking::QueryBox {
-                    id: b.saved_slot.unwrap_or(i) as u32,
+                    id: b.runtime_slot.or(b.saved_slot).unwrap_or(i) as u32,
                     bounds: b.bounds.map(|p| cpu::transform_scene_point(transform, p)),
                     center: cpu::transform_scene_point(transform, b.center),
                     radius: b.radius,
@@ -468,7 +480,9 @@ impl Assets {
             previous.and_then(|hit| category_indices.iter().position(|i| *i == hit.category));
         // Pointer remains in the fixed 1280x960 UI until this world boundary.
         let point = world_pointer(point, scene.world_size);
-        let hit = picking::hover(projection, &categories, previous, point).ok()??;
+        let hit =
+            picking::hover_restricted(projection, &categories, previous, point, only_building)
+                .ok()??;
         Some(Hit {
             category: category_indices[hit.category],
             building: hit.building.map(|i| building_indices[hit.category][i]),
@@ -719,6 +733,53 @@ mod tests {
             building,
             "kind {kind}"
         );
+        // The nearer forbidden building must not win and then be rejected:
+        // the permitted building behind it still participates in the query.
+        let mut farther = scene.inspection_buildings[0].clone();
+        farther.runtime_slot = Some(8);
+        farther.saved_slot = Some(77);
+        farther.translation[2] += 20.;
+        scene.inspection_buildings.push(farther);
+        let mut gate = openmt2001::tutorial_two_interaction::State::default();
+        gate.enable_building_picking(Some(8));
+        assert_eq!(
+            assets.pick_restricted(
+                sample,
+                &scene,
+                [640, 480],
+                None,
+                gate.building_restriction()
+            ),
+            Some(Hit {
+                category: 0,
+                building: Some(1)
+            }),
+        );
+        gate.enable_building_picking(Some(99));
+        assert_eq!(
+            assets
+                .pick_restricted(
+                    sample,
+                    &scene,
+                    [640, 480],
+                    None,
+                    gate.building_restriction()
+                )
+                .and_then(|hit| hit.building),
+            None,
+        );
+        gate.enable_building_picking(None);
+        assert_eq!(
+            assets.pick_restricted(
+                sample,
+                &scene,
+                [640, 480],
+                None,
+                gate.building_restriction()
+            ),
+            building,
+        );
+        scene.inspection_buildings.pop();
         let language = openmt2001::packed_language::PackedLanguage::test_rows(vec![
             (0..224).map(|i| i as u8).collect(),
             b"Block".iter().map(|b| b - 32).collect(),
@@ -758,6 +819,11 @@ mod tests {
             Some(b"Block".iter().map(|b| b - 32).collect())
         );
         assert_eq!(assets.pick(sample, &scene, [0, 0], None), None);
+    }
+
+    #[test]
+    fn tutorial_building_hover_filters_before_depth_competition() {
+        non_property_draw_does_not_capture_hover(4);
     }
 
     #[test]
