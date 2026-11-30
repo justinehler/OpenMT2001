@@ -252,7 +252,7 @@ mod tests {
     #[test]
     fn a_table_without_the_unmodified_kind_row_shows_no_stale_label() {
         let mut rows = options().rules;
-        rows.pop();
+        rows.retain(|rule| rule.kind != 0);
         let options = Options::from_rules(rows).unwrap();
         let mut m = Modifier::default();
         m.select(&options, 3);
