@@ -1825,6 +1825,22 @@ mod tests {
         }
     }
     #[test]
+    fn map_notices_show_the_copys_own_line_and_nothing_when_it_has_none() {
+        let mut route = test_route();
+        route.map_notice(MapStatus::AuthorityMissing);
+        assert!(route.notice.is_none());
+        route.map_notices = Ok(MapTransferNotices {
+            downloading: b"fetching".to_vec(),
+            overwrite: b"replace?".to_vec(),
+            missing: b"no such\nmap".to_vec(),
+            write_failed: b"not written".to_vec(),
+        });
+        route.map_notice(MapStatus::AuthorityMissing);
+        assert_eq!(route.notice.as_deref(), Some("no such map"));
+        route.map_notice(MapStatus::WriteFailed);
+        assert_eq!(route.notice.as_deref(), Some("not written"));
+    }
+    #[test]
     fn engine_failures_return_to_browser_without_drawing_an_english_notice() {
         let mut route = test_route();
         route.visible = false;
