@@ -11,6 +11,12 @@ impl Intro {
         size: [u32; 2],
     ) -> bool {
         let _scope = self.assets.inputs.capabilities.enter();
+        if self.end_failure.is_some() {
+            if end_failure::dismisses(event) {
+                self.end_failure = None;
+            }
+            return end_failure::consumes(event);
+        }
         use winit::{
             event::{ElementState, MouseButton, WindowEvent},
             keyboard::{KeyCode, PhysicalKey},

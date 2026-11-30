@@ -21,6 +21,8 @@ mod city_keys;
 pub(crate) mod city_ui;
 #[path = "intro/dialog_keys.rs"]
 mod dialog_keys;
+#[path = "intro/end_failure.rs"]
+mod end_failure;
 #[path = "intro/focus.rs"]
 pub(crate) mod focus;
 #[path = "intro/frontend_draw.rs"]
@@ -1601,6 +1603,7 @@ pub struct Intro {
     software_cursor: Option<crate::cursor::Software>,
     camera_worker: Option<camera_producer::WorkerExit>,
     camera_worker_failure: Option<String>,
+    end_failure: Option<PreparedScene>,
     focus: focus::Route,
     pub(crate) process_frontend: Option<process_frontend::Owner>,
     camera_physical: camera_live::PhysicalInput,
@@ -2099,6 +2102,7 @@ impl Intro {
             software_cursor,
             camera_worker: None,
             camera_worker_failure: None,
+            end_failure: None,
             focus: focus::Route::default(),
             process_frontend: None,
             assets,
@@ -3003,6 +3007,13 @@ impl Intro {
             }
         }
         self.draw_engine_page()?;
+        if let Some(error) = &self.end_failure {
+            self.renderer.draw_overlay(
+                &self.frame_target.color_view,
+                &self.frame_target.depth_view,
+                error,
+            );
+        }
         presenter.profile_menu_submit(submit_started);
         self.present_frame(presenter)
     }
