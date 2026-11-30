@@ -76,7 +76,7 @@ pub fn restricted_hover(
         Restriction::Building(id) if strategic => {
             // Strategic mode still scans properties (4c2dfc); 4c3020 keeps
             // its optional building-ID filter in that mode too.
-            hover_with_building_id(projection, categories, selected, mouse, id)
+            hover_restricted(projection, categories, selected, mouse, id)
         }
         Restriction::Building(id) => {
             // 4c2ce0 / 4c3020: only buildings in the committed property,
@@ -107,10 +107,10 @@ pub fn hover(
     selected: Option<usize>,
     mouse: [i32; 2],
 ) -> Result<Option<QueryHit>, String> {
-    hover_with_building_id(projection, categories, selected, mouse, None)
+    hover_restricted(projection, categories, selected, mouse, None)
 }
 
-fn hover_with_building_id(
+pub fn hover_restricted(
     projection: &QueryProjection,
     categories: &[QueryCategory],
     selected: Option<usize>,

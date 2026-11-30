@@ -23,10 +23,11 @@ fn filename(image: &PeImage<'_>, address: u32) -> Result<&'static str, String> {
 }
 
 fn decode(ffmpeg: &Path, path: &Path) -> Result<Vec<f32>, String> {
+    let path = crate::transport_audio::original_case_path(path)?;
     let mut command = Command::new(ffmpeg);
     command
         .args(["-v", "error", "-nostdin", "-i"])
-        .arg(path)
+        .arg(&path)
         .args(["-vn", "-ac", "2", "-ar", "44100", "-f", "f32le", "pipe:1"]);
     #[cfg(windows)]
     {

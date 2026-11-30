@@ -117,3 +117,6 @@ pub(crate) mod visual_construction;
 #[cfg(test)]
 #[path = "camera_live/host_primary_containing_tests.rs"]
 pub(crate) mod host_primary_containing_tests;
+
+#[path = "camera_live/direct_end.rs"]
+pub(super) mod direct_end;

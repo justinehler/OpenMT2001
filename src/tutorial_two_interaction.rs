@@ -5,7 +5,7 @@
 //! committed navigation pick from the existing scene selection path.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pick {
-    /// A single block selection in Strategic View or on block pavement.
+    /// A single block selection in Strategic View.
     Block {
         category_id: u32,
     },
@@ -13,9 +13,48 @@ pub enum Pick {
     BlockEntry {
         category_id: u32,
     },
+    /// Ordinary city view picks a property descriptor without a building.
+    BlockPavement {
+        category_id: u32,
+    },
+    /// An ordinary double-click opens the selected property's toolbar.
+    BlockAction {
+        category_id: u32,
+    },
     Building {
         slot: usize,
     },
+    /// Left double-click on a selected building in ordinary city view.
+    BuildingAction {
+        slot: usize,
+    },
+}
+
+impl Pick {
+    pub fn action(self) -> Self {
+        match self {
+            Self::Block { category_id } => Self::BlockEntry { category_id },
+            Self::BlockPavement { category_id } => Self::BlockAction { category_id },
+            Self::Building { slot } => Self::BuildingAction { slot },
+            action => action,
+        }
+    }
+    pub fn is_action(self) -> bool {
+        matches!(
+            self,
+            Self::BlockEntry { .. } | Self::BlockAction { .. } | Self::BuildingAction { .. }
+        )
+    }
+    pub fn inputs(self, changed: bool, double: bool) -> Vec<Self> {
+        let mut picks = Vec::with_capacity(2);
+        if changed {
+            picks.push(self);
+        }
+        if double {
+            picks.push(self.action());
+        }
+        picks
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -26,7 +65,9 @@ pub struct State {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Gate {
+    // 4c2b30/4c2b80 enable common picking and clear both filter flags.
     #[default]
+    Unrestricted,
     Disabled,
     Block(Option<u32>),
     Building(Option<usize>),
@@ -49,12 +90,28 @@ impl State {
     }
 
     pub fn has_pick_gate(&self) -> bool {
-        !matches!(self.gate, Gate::Disabled)
+        !matches!(self.gate, Gate::Unrestricted | Gate::Disabled)
+    }
+
+    /// 4c3074 excludes other runtime building IDs before the depth query.
+    pub fn building_restriction(&self) -> Option<u32> {
+        match self.gate {
+            Gate::Building(Some(slot)) => Some(slot as u32),
+            _ => None,
+        }
+    }
+
+    /// 43dee0: an enabled block gate without a target admits no category.
+    pub fn permits_navigator_hover(&self, category_id: u32) -> bool {
+        match self.gate {
+            Gate::Block(expected) => expected == Some(category_id),
+            _ => true,
+        }
     }
 
     pub fn restriction(&self) -> crate::picking::Restriction {
         match self.gate {
-            Gate::Disabled => crate::picking::Restriction::None,
+            Gate::Disabled | Gate::Unrestricted => crate::picking::Restriction::None,
             Gate::Block(id) => crate::picking::Restriction::Block(id),
             Gate::Building(id) => crate::picking::Restriction::Building(id.map(|id| id as u32)),
         }
@@ -80,32 +137,66 @@ impl State {
         self.gate = Gate::Building(slot);
     }
 
-    /// Native 4c3929/4c3979 dispatch Picked3D(0) for a single block
-    /// selection, 4c3beb/4c3cf6 dispatch 1 for block entry, and 4c3958
-    /// dispatches 2 for a single building selection. Those calls target
-    /// 4d5fb0; the nearby 41f290 values instead select the main-panel mode.
+    /// Normalize an existing scene hit according to 4c2ba0/4c3020. Block
+    /// picking tests the property descriptor, not a building on that property.
+    /// Building-only picking in ordinary view walks the selected property's
+    /// building chain; overview still selects property descriptors.
+    pub fn scene_pick(
+        &self,
+        category_id: u32,
+        building_slot: Option<usize>,
+        strategic: bool,
+        selected_category: Option<u32>,
+    ) -> Option<Pick> {
+        let block = if strategic {
+            Pick::Block { category_id }
+        } else {
+            Pick::BlockPavement { category_id }
+        };
+        let pick = match self.gate {
+            Gate::Disabled => return None,
+            Gate::Block(_) => block,
+            Gate::Building(_) if strategic => block,
+            Gate::Building(_) if selected_category != Some(category_id) => return None,
+            Gate::Building(_) => Pick::Building {
+                slot: building_slot?,
+            },
+            Gate::Unrestricted => match (strategic, building_slot) {
+                (false, Some(slot)) => Pick::Building { slot },
+                _ => block,
+            },
+        };
+        self.callback(pick).map(|_| pick)
+    }
+
+    /// Native 4c3929/4c3979 send 0 before the block UI/camera, 4c3beb/
+    /// 4c3cf6 send 1 before a block action, 4c3958 sends 2 before camera13,
+    /// and 4c3c82 sends 3 before the building-action UI. Neither producer
+    /// branches on the catch's presence or Lua result (4d5fb0).
     pub fn callback(&self, pick: Pick) -> Option<i32> {
-        match (&self.gate, pick) {
-            // Normal city -1 picks come from the main-pool walk at 4c2c59.
-            // The separate 43deeb strategic navigator admits no -1 category.
-            (Gate::Block(None), Pick::Block { .. }) => Some(0),
-            (Gate::Block(None), Pick::BlockEntry { .. }) => Some(1),
-            (Gate::Block(Some(expected)), Pick::Block { category_id })
-                if *expected == category_id =>
-            {
-                Some(0)
-            }
-            (Gate::Block(Some(expected)), Pick::BlockEntry { category_id })
-                if *expected == category_id =>
-            {
-                Some(1)
-            }
-            (Gate::Building(None), Pick::Building { .. }) => Some(2),
-            (Gate::Building(Some(expected)), Pick::Building { slot }) if *expected == slot => {
-                Some(2)
-            }
-            _ => None,
-        }
+        let (value, category, building, strategic) = match pick {
+            Pick::Block { category_id } => (0, Some(category_id), None, true),
+            Pick::BlockEntry { category_id } => (1, Some(category_id), None, true),
+            Pick::BlockPavement { category_id } => (0, Some(category_id), None, false),
+            Pick::BlockAction { category_id } => (1, Some(category_id), None, false),
+            Pick::Building { slot } => (2, None, Some(slot), false),
+            Pick::BuildingAction { slot } => (3, None, Some(slot), false),
+        };
+        let admitted = match self.gate {
+            Gate::Disabled => false,
+            Gate::Unrestricted => true,
+            // 4c2c51 admits all property descriptors for -1 in ordinary
+            // view. Overview does not use -1 as a wildcard: 4c2dcd passes
+            // it to 4dfba0, whose signed lookup has no lower-bound check.
+            // Keep invalid overview IDs rejected instead of reading before
+            // the descriptor pool (the navigator also compares IDs directly).
+            Gate::Block(None) => category.is_some() && !strategic,
+            Gate::Block(Some(expected)) => category == Some(expected),
+            Gate::Building(_) if strategic => true,
+            Gate::Building(None) => building.is_some(),
+            Gate::Building(Some(expected)) => building == Some(expected),
+        };
+        admitted.then_some(value)
     }
 }
 
@@ -114,9 +205,64 @@ mod tests {
     use super::*;
 
     #[test]
+    fn picked3d_left_press_and_double_click_sequences() {
+        for (selection, action) in [
+            (
+                Pick::Block { category_id: 8 },
+                Pick::BlockEntry { category_id: 8 },
+            ),
+            (Pick::Building { slot: 7 }, Pick::BuildingAction { slot: 7 }),
+            (
+                Pick::BlockPavement { category_id: 8 },
+                Pick::BlockAction { category_id: 8 },
+            ),
+        ] {
+            assert_eq!(selection.inputs(true, false), vec![selection]);
+            assert_eq!(selection.inputs(true, true), vec![selection, action]);
+            assert_eq!(selection.inputs(false, true), vec![action]);
+            assert!(selection.inputs(false, false).is_empty());
+        }
+    }
+    #[test]
+    fn picked3d_native_scene_filters_keep_overview_and_pavement_distinct() {
+        let mut state = State::default();
+        state.enable_block_picking(None);
+        assert_eq!(
+            state.scene_pick(8, Some(7), false, None),
+            Some(Pick::BlockPavement { category_id: 8 })
+        );
+        assert_eq!(state.scene_pick(8, Some(7), true, None), None);
+        state.enable_block_picking(Some(8));
+        assert_eq!(
+            state.scene_pick(8, Some(7), false, None),
+            Some(Pick::BlockPavement { category_id: 8 })
+        );
+        assert_eq!(state.scene_pick(9, Some(7), false, None), None);
+        state.enable_building_picking(Some(7));
+        assert_eq!(
+            state.scene_pick(8, Some(7), false, Some(8)),
+            Some(Pick::Building { slot: 7 })
+        );
+        assert_eq!(state.scene_pick(9, Some(7), false, Some(8)), None);
+        assert_eq!(state.scene_pick(8, Some(6), false, Some(8)), None);
+        assert_eq!(state.scene_pick(8, None, false, Some(8)), None);
+        assert_eq!(
+            state.scene_pick(8, Some(7), true, Some(9)),
+            Some(Pick::Block { category_id: 8 })
+        );
+        state.enable_building_picking(None);
+        assert_eq!(
+            state.scene_pick(8, Some(6), false, Some(8)),
+            Some(Pick::Building { slot: 6 })
+        );
+        state.disable_all_picking();
+        assert_eq!(state.scene_pick(8, Some(6), false, Some(8)), None);
+    }
+    #[test]
     fn tutorial_two_position_and_pick_sequence() {
         let mut state = State::default();
         assert_eq!(state.prompt_offset(), [0., 0.]);
+        state.disable_all_picking();
         assert_eq!(state.callback(Pick::Block { category_id: 8 }), None);
         state.position_prompt_parts(Some(0.), Some(150.));
         state.enable_block_picking(Some(8)); // Indiana Avenue in the original board.
@@ -132,7 +278,7 @@ mod tests {
         assert_eq!(state.positioned_point([320., 240.]), [320., 140.]);
         assert_eq!(state.callback(Pick::Building { slot: 0 }), Some(2));
         assert_eq!(state.callback(Pick::Building { slot: 8 }), Some(2));
-        assert_eq!(state.callback(Pick::Block { category_id: 8 }), None);
+        assert_eq!(state.callback(Pick::Block { category_id: 8 }), Some(0));
         state.disable_all_picking();
         state.enable_block_picking(Some(8));
         assert_eq!(state.callback(Pick::Block { category_id: 8 }), Some(0));
@@ -143,7 +289,7 @@ mod tests {
         assert_eq!(state.callback(Pick::Building { slot: 8 }), Some(2));
         assert_eq!(state.callback(Pick::Building { slot: 7 }), None);
         state.enable_block_picking(None);
-        assert_eq!(state.callback(Pick::Block { category_id: 8 }), Some(0));
+        assert_eq!(state.callback(Pick::Block { category_id: 8 }), None);
     }
 
     #[test]

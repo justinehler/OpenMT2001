@@ -180,6 +180,61 @@ fn synthetic_assets() -> Assets {
     }
 }
 
+fn settled_presentation(rows: &[(usize, f32)]) -> Presentation {
+    let mut presentation = Presentation::new(rows);
+    let values: Vec<_> = rows.iter().map(|row| row.1).collect();
+    let ranked = order(&values);
+    let greatest = ranked.first().map_or(0., |&row| values[row]);
+    for (slot, &row) in ranked.iter().enumerate() {
+        presentation.bars[slot] = if greatest > 0. {
+            values[row].max(0.) / greatest
+        } else {
+            0.
+        };
+    }
+    presentation
+}
+
+#[test]
+fn live_rows_draw_retained_amounts_and_bar_fractions() {
+    let assets = synthetic_assets();
+    let mut player = [0u8; 440];
+    player[0x154] = b'A';
+    let data = |value| Data {
+        objective: 0,
+        rows: vec![(0, [value; 9])],
+    };
+    let mut runtime = Runtime::new(data(100.));
+    runtime.refresh(data(50.));
+    runtime.interface_tick();
+    let presentation = &runtime.snapshot.presentation;
+    assert_eq!(presentation.amounts[0].displayed, 98.);
+    let draw = |rows: &[(usize, f32)], presentation: &Presentation| {
+        assets
+            .surfaces(
+                &State::new(0),
+                &[player],
+                rows,
+                &[true; 6],
+                presentation,
+                None,
+                None,
+                true,
+            )
+            .unwrap()
+    };
+    let actual = draw(&[(0, 50.)], presentation);
+    let mut expected = Presentation::new(&[(0, 98.)]);
+    expected.bars[0] = 0.125;
+    let expected = draw(&[(0, 98.)], &expected);
+    for (actual, expected) in actual.iter().zip(&expected) {
+        assert_eq!(actual.vertices, expected.vertices);
+        assert_eq!(actual.alpha, expected.alpha);
+    }
+    let solid = &actual[25];
+    assert_eq!(solid.vertices[2][0], 41.25 + 137.5 / 8.);
+}
+
 #[test]
 fn issue_297_draw_retains_opaque_lit_title_and_six_authored_bar_outlines() {
     let assets = synthetic_assets();
@@ -194,7 +249,16 @@ fn issue_297_draw_retains_opaque_lit_title_and_six_authored_bar_outlines() {
             }
             let rows: Vec<_> = (0..count).map(|i| (i, 100. - i as f32 * 75.)).collect();
             let mut surfaces = assets
-                .surfaces(&state, &players, &rows, &[true; 6], None, None, true)
+                .surfaces(
+                    &state,
+                    &players,
+                    &rows,
+                    &[true; 6],
+                    &settled_presentation(&rows),
+                    None,
+                    None,
+                    true,
+                )
                 .unwrap();
             // #297: the selector is an opaque textured mesh modulated by
             // CPU lighting, while runtime fills retain their own colours.
@@ -257,7 +321,16 @@ fn issue_297_draw_retains_opaque_lit_title_and_six_authored_bar_outlines() {
     let mut closed = State::new(0);
     closed.open = false;
     let surfaces = assets
-        .surfaces(&closed, &[], &[], &[true; 6], None, None, true)
+        .surfaces(
+            &closed,
+            &[],
+            &[],
+            &[true; 6],
+            &Presentation::default(),
+            None,
+            None,
+            true,
+        )
         .unwrap();
     assert!(surfaces.last().unwrap().vertices.is_empty());
     assert_eq!(surfaces[0].alpha, [255; 6]); // No translucent body when closed.
@@ -372,6 +445,7 @@ fn city_view_holds_the_panel_open_without_its_toggle() {
                 &[],
                 &[],
                 &[true; 6],
+                &settled_presentation(&[(0, 100.)]),
                 None,
                 None,
                 view.toggle_visible(),
@@ -418,6 +492,7 @@ fn issue_297_rows_add_gradient_alpha_to_every_player_palette_entry() {
                 &[player],
                 &[(0, 100.)],
                 &[true; 6],
+                &settled_presentation(&[(0, 100.)]),
                 None,
                 None,
                 true,
@@ -458,7 +533,16 @@ fn issue_297_long_title_wraps_at_label_width_with_normal_font_pitch() {
     let glyphs = |text: &[u8]| text.iter().map(|b| b - 32).collect::<Vec<_>>();
     let render = |assets: &Assets| {
         let surfaces = assets
-            .surfaces(&state, &[], &[], &[true; 6], None, None, true)
+            .surfaces(
+                &state,
+                &[],
+                &[],
+                &[true; 6],
+                &Presentation::default(),
+                None,
+                None,
+                true,
+            )
             .unwrap();
         surfaces[surfaces.len() - 2..]
             .iter()
@@ -510,5 +594,209 @@ fn synthetic_light() -> openmt2001::lighting::SceneLight {
             start_fraction: 0.,
             range_fraction: 1.,
         },
+    }
+}
+
+// Regression coverage uses synthetic fonts and real loopback chat delivery.
+fn accented_chat_assets() -> Assets {
+    let mut assets = synthetic_assets();
+    for (byte, glyph) in [(0xe9usize, 7), (0xfc, 8), (0xdf, 9), (0xf1, 10)] {
+        assets.strings[0][byte - 32] = glyph;
+    }
+    assets
+}
+
+fn received_city_chat(sender: &[u8], text: &[u8]) -> openmt2001::network::chat::View {
+    use openmt2001::network::{
+        self,
+        lobby::{
+            self,
+            worker::{Handle, Open, Update},
+        },
+    };
+    use std::time::{Duration, Instant};
+    let wait = |handle: &Handle, accept: fn(&Update) -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            if let Some(update) = handle.poll() {
+                assert!(!matches!(update, Update::Failed(_)), "{update:?}");
+                if accept(&update) {
+                    break update;
+                }
+            }
+            assert!(Instant::now() < deadline, "worker update timeout");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    let settings = lobby::Settings {
+        name: b"Session".to_vec(),
+        level: 300001,
+        parameter_bits: 10000f32.to_bits(),
+        difficulty: 0,
+        map: b"Map".to_vec(),
+        map_checksum: 0,
+    };
+    let host = Handle::open_isolated(
+        Open::Host {
+            address: "127.0.0.1:0".parse().unwrap(),
+            snapshot: lobby::Snapshot::host(settings.clone(), sender.to_vec(), 0).unwrap(),
+            token_names: std::array::from_fn(|i| format!("Token {i}").into_bytes()),
+        },
+        None,
+    )
+    .unwrap();
+    let Update::Lobby(initial) = wait(&host, |u| matches!(u, Update::Lobby(_))) else {
+        unreachable!()
+    };
+    let probe = Handle::open_isolated(Open::Probe(initial.address), None).unwrap();
+    let Update::Probed(selection) = wait(&probe, |u| matches!(u, Update::Probed(_))) else {
+        unreachable!()
+    };
+    drop(probe);
+    let client = Handle::open_isolated(
+        Open::Join {
+            selection,
+            name: b"Client".to_vec(),
+            token: 3,
+        },
+        None,
+    )
+    .unwrap();
+    wait(&client, |u| matches!(u, Update::Lobby(_)));
+    client.action(lobby::Action::Ready).unwrap();
+    wait(
+        &host,
+        |u| matches!(u, Update::Lobby(v) if v.snapshot.start_enabled()),
+    );
+    host.action(lobby::Action::Start).unwrap();
+    let content = network::Content {
+        level: settings.level,
+        parameter_bits: settings.parameter_bits,
+        difficulty: settings.difficulty,
+        map_checksum: 0,
+        fingerprint: [7; 32],
+    };
+    for handle in [&host, &client] {
+        wait(handle, |u| matches!(u, Update::Prepare(_)));
+        handle.prepared(Ok(content)).unwrap();
+    }
+    for handle in [&host, &client] {
+        wait(handle, |u| matches!(u, Update::Validated));
+        handle.bind_world(42).unwrap();
+    }
+    assert!(host.submit_chat(text.to_vec(), None).unwrap());
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        if let Some(view) = client.chat_view()
+            && view.lines.len() == 1
+        {
+            let mut expected = sender.to_vec();
+            expected.extend_from_slice(b": ");
+            expected.extend_from_slice(text);
+            assert_eq!(view.lines[0].text, expected);
+            return view;
+        }
+        assert!(Instant::now() < deadline, "received city chat timeout");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn city_chat_received_accented_line_renders_in_clients_city() {
+    let assets = accented_chat_assets();
+    let chat = received_city_chat(b"Host", b"\xe9\xfc\xdf\xf1");
+    let surfaces = assets
+        .chat_surfaces(&chat, &crate::chat_panel::Panel::default(), 0)
+        .unwrap();
+    assert_eq!(
+        surfaces.iter().map(|s| s.vertices.len()).sum::<usize>(),
+        chat.lines[0].text.len() * 6
+    );
+}
+
+#[test]
+fn city_chat_received_accented_sender_renders_in_clients_city() {
+    let assets = accented_chat_assets();
+    let chat = received_city_chat(b"\xe9\xfc\xdf\xf1", b"hello");
+    let surfaces = assets
+        .chat_surfaces(&chat, &crate::chat_panel::Panel::default(), 0)
+        .unwrap();
+    assert_eq!(
+        surfaces.iter().map(|s| s.vertices.len()).sum::<usize>(),
+        chat.lines[0].text.len() * 6
+    );
+}
+
+#[test]
+fn city_chat_typed_accents_are_retained_with_language_map() {
+    let assets = accented_chat_assets();
+    let mut panel = crate::chat_panel::Panel::default();
+    panel.text("éüßñ", |text| assets.chat_text_width(text));
+    assert_eq!(panel.input, [0xe9, 0xfc, 0xdf, 0xf1]);
+    assert_eq!(assets.chat_glyphs(&panel.input).unwrap(), [7, 8, 9, 10]);
+    assert_eq!(assets.chat_text_width(&panel.input).unwrap(), 12);
+}
+
+#[test]
+fn peer_text_bytes_and_protocol_boundaries_do_not_fail_city_chat_or_comparison() {
+    use crate::ui::peer_text_test as peer;
+    use openmt2001::network::chat;
+    let mut assets = accented_chat_assets();
+    let panel = crate::chat_panel::Panel::default();
+    for alphabet in [peer::alphabet(), (0..95).collect()] {
+        assets.strings[0] = alphabet;
+        for text in peer::cases() {
+            // Probe both raw receiving boundaries; rejected bytes never reach UI.
+            let received_line = peer::received_chat(&text);
+            let received_name = peer::received_snapshot(&text, 2);
+            let mut chat = chat::View {
+                local_peer: 1,
+                snapshot: peer::snapshot(),
+                lines: vec![],
+            };
+            for raw in received_line.iter().chain(std::iter::once(&text)) {
+                chat.lines = vec![chat::Line {
+                    row: 0,
+                    token: 0,
+                    text: [b"Host: ".as_slice(), raw].concat(),
+                }];
+                assets.chat_surfaces(&chat, &panel, 0).unwrap();
+            }
+            if let Some(snapshot) = received_name {
+                let name = &snapshot.rows[0].player.name;
+                chat.lines[0].text = [name.as_slice(), b": hi"].concat();
+                assets.chat_surfaces(&chat, &panel, 0).unwrap();
+                let mut player = [0; 440];
+                player[0x154..0x154 + name.len()].copy_from_slice(name);
+                assets
+                    .surfaces(
+                        &State::new(0),
+                        &[player],
+                        &[(0, 100.)],
+                        &[true; 6],
+                        None,
+                        None,
+                        true,
+                    )
+                    .unwrap();
+            }
+            // Defense in depth for retained names without a terminator.
+            let mut player = [0; 440];
+            let name = &mut player[0x154..];
+            for (at, byte) in name.iter_mut().enumerate() {
+                *byte = text.get(at % text.len().max(1)).copied().unwrap_or(0);
+            }
+            assets
+                .surfaces(
+                    &State::new(0),
+                    &[player],
+                    &[(0, 100.)],
+                    &[true; 6],
+                    None,
+                    None,
+                    true,
+                )
+                .unwrap();
+        }
     }
 }
