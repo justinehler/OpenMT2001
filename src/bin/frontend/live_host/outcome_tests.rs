@@ -33,6 +33,7 @@ fn image_bytes() -> Vec<u8> {
     synthetic_economy::complete_defaults(&mut bytes);
     openmt2001::executable::world::testing::write_catalogs(&mut bytes, 0x1387a0, 0x139980);
     openmt2001::executable::world::testing::write_city_inputs(&mut bytes, 0x1368b8);
+    openmt2001::executable::resident_testing::add_inputs(&mut bytes);
     bytes
 }
 
