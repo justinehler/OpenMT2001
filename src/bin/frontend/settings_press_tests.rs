@@ -224,6 +224,7 @@ fn settings_press_board_rows_are_silent_and_only_ok_applies() {
         "OK still cues after leaving a silent row"
     );
     view.mouse(&assets, ok, false, &mut audio);
+    assert!(!view.pointer_click_cue(&assets, ok));
     assert_eq!(
         view.board, original,
         "dragging a row onto OK does not accept"
