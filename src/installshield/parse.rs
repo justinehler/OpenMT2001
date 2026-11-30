@@ -154,20 +154,22 @@ pub(super) fn open<S: Source>(source: S, limits: Limits) -> io::Result<Cabinet<S
         let flags = table.u16(at)?;
         let name_at = table.u32(at + 58)? as usize;
         let offset = table.u64(at + 18)?;
-        let valid = flags & 8 == 0 && name_at != 0 && offset != 0;
+        let named = flags & 8 == 0 && name_at != 0;
+        let valid = named && offset != 0;
+        let external = named && offset == 0;
         let name = if name_at == 0 {
             String::new()
         } else {
             table.string(name_at, unicode, &mut budget)?
         };
-        if valid {
+        if named {
             safe_leaf(&name)?;
         }
         let dir = table.u16(at + 62)? as usize;
         let stored_directory = directories
             .get(dir)
             .ok_or_else(|| invalid("directory index out of bounds"))?;
-        let directory = if valid {
+        let directory = if named {
             directory(stored_directory)?
         } else {
             String::new()
@@ -215,6 +217,7 @@ pub(super) fn open<S: Source>(source: S, limits: Limits) -> io::Result<Cabinet<S
             compressed: flags & 4 != 0,
             obfuscated: flags & 2 != 0,
             valid,
+            external,
             flags,
             offset,
             volume,

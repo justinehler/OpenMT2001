@@ -542,3 +542,16 @@ fn unicode_header_and_incomplete_or_oversized_deflate() {
         );
     }
 }
+
+#[test]
+fn loose_source_descriptors_are_listed_but_never_extracted() {
+    let mut source = fixture("loose.bin", "nested", b"external", false, false, None);
+    put64(source.0.get_mut("data1.hdr").unwrap(), 1536 + 4 + 18, 0);
+    let cab = Cabinet::open(source).unwrap();
+    assert!(cab.files()[0].external);
+    assert!(!cab.files()[0].valid);
+    assert_eq!(cab.files()[0].directory, "nested");
+    assert_eq!(cab.files()[0].expanded_bytes, 8);
+    assert!(cab.plan(Selection::All).unwrap().files.is_empty());
+    assert!(cab.extract_file(0, io::sink()).is_err());
+}

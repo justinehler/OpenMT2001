@@ -133,7 +133,11 @@ pub struct File {
     pub md5: [u8; 16],
     pub compressed: bool,
     pub obfuscated: bool,
+    /// True when this descriptor has an extractable cabinet payload.
     pub valid: bool,
+    /// A loose source file (zero data offset), listed but not in the cabinets.
+    /// Setup must copy these separately; extraction never synthesizes them.
+    pub external: bool,
     flags: u16,
     offset: u64,
     volume: u16,
