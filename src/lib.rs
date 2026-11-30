@@ -15,6 +15,7 @@ pub mod business_report;
 pub mod campaign_store;
 pub mod category_reset;
 pub mod chimney_smoke;
+pub mod citizen;
 pub mod city_structures;
 pub mod clock;
 pub mod code_page;
