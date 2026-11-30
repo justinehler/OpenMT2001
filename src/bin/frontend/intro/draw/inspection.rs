@@ -432,7 +432,7 @@ impl Intro {
                     view.utility_report.dirty = false;
                 }
             }
-            let picking = view.world_picking();
+            let picking = view.pick_policy();
             let mode = picking.hover_mode();
             let picking_disabled = mode == openmt2001::picking::HoverMode::Disabled;
             let person_pool = mode.person_pool(view.strategic, self.camera_physical.left_shift());
@@ -440,7 +440,7 @@ impl Intro {
                 view.scene_pointer()
                     .filter(|_| !person_pool)
                     .and_then(|point| {
-                        self.assets.selection.pick_tutorial(
+                        self.assets.selection.pick_with_policy(
                             view.camera,
                             &view.scene,
                             point,
