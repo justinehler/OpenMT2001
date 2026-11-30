@@ -102,6 +102,16 @@ fn lease_pill_uses_active_bank_art_and_integer_logical_dimensions() {
 }
 
 #[test]
+fn offer_pill_preserves_integer_size_at_a_fractional_origin() {
+    // Authored coordinates exercise the f32 rounding that an integral-origin
+    // fixture cannot expose. The expected vertices retain exact endpoints.
+    assert_eq!(
+        report_text::offer_button_bounds([21.6, 17.7, 199.5, 289.4], 117., [93, 24]),
+        [63.6, 117., 156.6, 141.],
+    );
+}
+
+#[test]
 fn city_list_reserves_the_original_resolution_scrollbar_width() {
     let mut assets = people_entry_tests::synthetic_assets();
     for (display, width) in [

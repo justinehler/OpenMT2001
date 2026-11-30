@@ -7,9 +7,11 @@ pub enum Feature {
     BoardLanguage,
     Era,
     ProcessStartup,
+    CharacterNames,
     PeopleModels,
     RoadModels,
     TransportModels,
+    CameraPaths,
 }
 pub fn once(feature: Feature, message: &str) {
     use crate::executable::notice::{Report, State};
@@ -20,9 +22,11 @@ pub fn once(feature: Feature, message: &str) {
         Feature::BoardLanguage => "Board labels",
         Feature::Era => "Era restoration prompts and sounds",
         Feature::ProcessStartup => "Process startup",
+        Feature::CharacterNames => "Character names",
         Feature::PeopleModels => "People models",
         Feature::RoadModels => "Road models",
         Feature::TransportModels => "Transport models",
+        Feature::CameraPaths => "Camera paths",
     };
     let dependency = match feature {
         Feature::ProcessStartup => {

@@ -68,6 +68,13 @@ impl Synchronization {
     }
     /// 0x450430 registers once or enables the same group-0 record.
     pub fn enable(&mut self, tasks: &mut Vec<crate::timers::Task>) -> Result<usize> {
+        // The activity manager outlives each city's Synchronization owner.
+        // Native 450430 reuses the process timer retained by 450470.
+        if self.task.is_none() {
+            self.task = tasks
+                .iter()
+                .position(|task| task[16..20] == 0x450410_u32.to_le_bytes());
+        }
         if let Some(index) = self.task {
             let task = tasks.get_mut(index).ok_or(Error::World)?;
             if u32::from_le_bytes(task[16..20].try_into().map_err(|_| Error::World)?) != 0x450410 {

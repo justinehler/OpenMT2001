@@ -13,6 +13,8 @@ pub enum TextEntry<'a> {
     CommodityName(u32),
     CommodityShortName(u32),
     EventBody(u32),
+    EventNotice(u32),
+    EventAffected(u32),
     LanguageConstant(&'a [u8]),
 }
 
@@ -66,7 +68,23 @@ pub(crate) fn read(image: &PeImage<'_>, entry: TextEntry<'_>) -> Result<u32, Str
         | TextEntry::CommodityName(_)
         | TextEntry::CommodityShortName(_) => unreachable!(),
         // Original 41b800/41bdf0: body and the following notice variants.
-        TextEntry::EventBody(i) => field(i, 83, 0x53420c, 20)?,
+        TextEntry::EventBody(i) | TextEntry::EventNotice(i) | TextEntry::EventAffected(i) => {
+            let labels = image
+                .game_data()?
+                .get(crate::game_data::cards::TEXT)
+                .map_err(|e| e.to_string())?
+                .rows
+                .get(i as usize)
+                .ok_or("named card text index outside table")?;
+            // These keys were normalized once at extraction. A later source
+            // view must neither remap them again nor add to a canonical key.
+            return Ok(match entry {
+                TextEntry::EventNotice(_) => labels.notice,
+                TextEntry::EventAffected(_) => labels.affected,
+                _ => labels.body,
+            }
+            .map_or(i32::MAX as u32, |key| key.0));
+        }
         TextEntry::LanguageConstant(name) => {
             image
                 .language_bindings()?
