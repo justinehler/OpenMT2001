@@ -286,7 +286,25 @@ pub fn tab_strip_surfaces(
     selected: Option<usize>,
     band: bool,
 ) -> Vec<Surface> {
-    let strip = tab_strip(window, [images[0].width, images[0].height], count);
+    tab_strip_surfaces_sized(
+        images,
+        window,
+        [images[0].width, images[0].height],
+        count,
+        selected,
+        band,
+    )
+}
+
+pub fn tab_strip_surfaces_sized(
+    images: &[Surface; 2],
+    window: [f32; 4],
+    dimensions: [u32; 2],
+    count: usize,
+    selected: Option<usize>,
+    band: bool,
+) -> Vec<Surface> {
+    let strip = tab_strip(window, dimensions, count);
     let mut surfaces = Vec::with_capacity(count + 1);
     if band {
         let mut fill = Surface::solid();
@@ -316,15 +334,22 @@ pub struct MppModes {
 /// rather than the 640 bank's 25. Bank selection is 0x4c0e70; 0x4c71c0
 /// makes 1280/1600 use the 640/800 divisors respectively.
 pub fn city_header(bounds: [f32; 4], tab_heights: [u32; 3], display: [u32; 2]) -> [f32; 4] {
-    let (bank, divisor) = match display[0] {
-        1280 => (0, 480),
-        1600 => (1, 600),
-        640 => (0, display[1].max(1)),
-        800 => (1, display[1].max(1)),
-        _ => (2, display[1].max(1)),
-    };
-    let top = bounds[1] + (tab_heights[bank] * 480 / divisor + 2) as f32;
+    let height = city_tab_dimensions(tab_heights.map(|height| [0, height]), display)[1];
+    let top = bounds[1] + (height + 2) as f32;
     [bounds[0], top, bounds[2], top + 14.]
+}
+/// 0x4c0e70 chooses the image bank; 0x4c71c0 sets the conversion
+/// divisors. Both tab sprites (0x4330b0) and buttons (0x40d90c) use
+/// integer pixel conversions before placing them on the 640x480 canvas.
+pub fn city_tab_dimensions(banks: [[u32; 2]; 3], display: [u32; 2]) -> [u32; 2] {
+    let (bank, divisor) = match display[0] {
+        1280 => (0, [640, 480]),
+        1600 => (1, [800, 600]),
+        640 => (0, display),
+        800 => (1, display),
+        _ => (2, display),
+    };
+    std::array::from_fn(|axis| banks[bank][axis] * [640, 480][axis] / divisor[axis].max(1))
 }
 pub fn mpp_icon(button: [f32; 4]) -> Result<[f32; 4], String> {
     use openmt2001::x87::Sum;
@@ -344,9 +369,22 @@ pub fn mpp_icon(button: [f32; 4]) -> Result<[f32; 4], String> {
 /// horizontal spacing, texture13 the button dimensions. The supplied set
 /// uses25x25 for both. Original icon inset scales absolute coordinates.
 pub fn mpp_modes(bounds: [f32; 4], dimensions: [u32; 2]) -> Result<MppModes, String> {
+    if dimensions.contains(&0) {
+        return Err("unsupported MPP screen dimensions".into());
+    }
+    mpp_modes_with_spacing(bounds, dimensions, dimensions)
+}
+
+/// 0x40d90c uses image 195 for spacing and image 13 for button extents.
+/// Their dimensions need not match in the higher-resolution banks.
+pub fn mpp_modes_with_spacing(
+    bounds: [f32; 4],
+    spacing: [u32; 2],
+    dimensions: [u32; 2],
+) -> Result<MppModes, String> {
     use openmt2001::x87::Sum;
     if bounds.iter().any(|v| !v.is_finite() || v.abs() > 16384.)
-        || dimensions.iter().any(|&v| v == 0 || v > 1024)
+        || dimensions.iter().chain(&spacing).any(|&v| v > 1024)
     {
         return Err("unsupported MPP screen dimensions".into());
     }
@@ -360,7 +398,7 @@ pub fn mpp_modes(bounds: [f32; 4], dimensions: [u32; 2]) -> Result<MppModes, Str
     };
     let mut buttons = [[0.; 4]; 6];
     for (i, button) in buttons.iter_mut().enumerate() {
-        let left = (x + i as i32 * dimensions[0] as i32) as f32;
+        let left = (x + i as i32 * spacing[0] as i32) as f32;
         *button = [
             left,
             y as f32,
@@ -377,9 +415,9 @@ pub fn mpp_modes(bounds: [f32; 4], dimensions: [u32; 2]) -> Result<MppModes, Str
         icons,
         header: [
             bounds[0],
-            bounds[1] + dimensions[1] as f32 + 2.,
+            bounds[1] + spacing[1] as f32 + 2.,
             bounds[2],
-            bounds[1] + dimensions[1] as f32 + 16.,
+            bounds[1] + spacing[1] as f32 + 16.,
         ],
     })
 }
@@ -1331,6 +1369,55 @@ mod tests {
                 assert_eq!((31_f32 * 1.6).round(), 50.);
             }
         }
+    }
+
+    #[test]
+    fn city_tabs_and_heading_share_resolution_conversion() {
+        let window = [30., 29.6, 190., 300.];
+        let banks = [[25, 25], [31, 31], [39, 39]];
+        for (display, expected) in [
+            ([640, 480], [25, 25]),
+            ([800, 600], [24, 24]),
+            ([1024, 768], [24, 24]),
+            ([1280, 960], [25, 25]),
+            ([1600, 1200], [24, 24]),
+            ([1920, 1080], [13, 17]),
+            ([3840, 2160], [6, 8]),
+        ] {
+            let size = super::city_tab_dimensions(banks, display);
+            assert_eq!(size, expected);
+            let heading = super::city_header(window, banks.map(|size| size[1]), display);
+            let modes = super::mpp_modes(window, size).unwrap();
+            assert_eq!(modes.header, heading);
+            let tabs = super::tab_strip(window, size, 4);
+            let images = std::array::from_fn(|_| super::Surface::solid());
+            let surfaces =
+                super::tab_strip_surfaces_sized(&images, window, size, 4, Some(0), false);
+            for (index, tab) in tabs.tabs.iter().enumerate() {
+                let button = modes.buttons[index];
+                let icon = modes.icons[index];
+                assert_eq!(tab[0], 31. + index as f32 * size[0] as f32);
+                assert_eq!(surfaces[index].vertices[2][1], tab[3]);
+                assert!(tab[3] <= heading[1], "{display:?}: tab overlaps heading");
+                assert!(
+                    button[3] <= heading[1],
+                    "{display:?}: button overlaps heading"
+                );
+                assert!(icon[3] <= heading[1], "{display:?}: icon overlaps heading");
+            }
+        }
+    }
+
+    #[test]
+    fn city_button_size_is_independent_of_tab_spacing() {
+        let bounds = [30., 29.6, 190., 300.];
+        let layout = super::mpp_modes_with_spacing(bounds, [24, 24], [22, 22]).unwrap();
+        assert_eq!(layout.buttons[1][0] - layout.buttons[0][0], 24.);
+        assert_eq!(layout.buttons[0][2], 32. + 0.9 * 22.);
+        assert_eq!(
+            layout.header,
+            super::city_header(bounds, [25, 31, 39], [1024, 768])
+        );
     }
 
     #[test]
