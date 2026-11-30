@@ -1338,7 +1338,7 @@ mod tests {
         // trunc(203.2561) + trunc((17.9795 - 14) / 2) = 204;
         // then the glyph's +3 offset and the D3D8 -0.5 pixel correction.
         assert_eq!(pages[0].vertices.len(), 24);
-        for glyph in pages[0].vertices.chunks_exact(6) {
+        for glyph in pages[0].vertices.as_chunks::<6>().0 {
             let top = glyph.iter().map(|v| v[1]).fold(f32::INFINITY, f32::min);
             assert_eq!(top, 206.5);
         }
