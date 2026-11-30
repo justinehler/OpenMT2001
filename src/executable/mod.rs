@@ -22,6 +22,7 @@ pub struct ExecutableData {
     raw: RawPe<'static>,
     resolution: Resolution,
     text_namespace: Option<text::TextNamespace>,
+    pub(crate) names: registrations::names::Names,
     registrations: std::sync::OnceLock<Result<registrations::Registrations, String>>,
 }
 
@@ -34,6 +35,7 @@ impl ExecutableData {
             raw,
             resolution,
             text_namespace,
+            names: Default::default(),
             registrations: std::sync::OnceLock::new(),
         })
     }

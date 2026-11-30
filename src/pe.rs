@@ -10,6 +10,7 @@ use crate::executable::{
 pub struct PeImage<'a> {
     view: View<'a>,
     text_namespace: std::sync::OnceLock<Option<crate::executable::text::TextNamespace>>,
+    names: crate::executable::registrations::names::Names,
     registrations:
         std::sync::OnceLock<Result<crate::executable::registrations::Registrations, String>>,
 }
@@ -30,6 +31,7 @@ impl<'a> PeImage<'a> {
         Ok(Self {
             registrations: std::sync::OnceLock::new(),
             text_namespace: std::sync::OnceLock::new(),
+            names: Default::default(),
             view: View::Identity {
                 raw: RawPe::parse(bytes)?,
                 bytes,
@@ -43,6 +45,7 @@ impl<'a> PeImage<'a> {
             view: View::Resolved(data),
             registrations: std::sync::OnceLock::new(),
             text_namespace: std::sync::OnceLock::new(),
+            names: Default::default(),
         }
     }
 
@@ -130,6 +133,23 @@ impl<'a> PeImage<'a> {
     ) -> Self {
         self.text_namespace = std::sync::OnceLock::from(Some(namespace));
         self
+    }
+
+    /// Semantic script symbols paired with native language-bank rows.
+    pub fn language_bindings(
+        &self,
+    ) -> Result<&[crate::executable::registrations::names::LanguageBinding], String> {
+        match &self.view {
+            View::Identity { raw, .. } => self.names.languages(raw),
+            View::Resolved(data) => data.names.languages(data.raw()),
+        }
+    }
+
+    pub fn demand_names(&self) -> Result<&[Vec<u8>], String> {
+        match &self.view {
+            View::Identity { raw, .. } => self.names.demand(raw),
+            View::Resolved(data) => data.names.demand(data.raw()),
+        }
     }
 
     pub fn f32_at(&self, address: u32) -> Result<f32, String> {
