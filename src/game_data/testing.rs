@@ -9,7 +9,9 @@ pub fn authored_ai(bytes: &[u8]) -> Result<GameDataStore, String> {
     use ai::*;
     use world::*;
     let image = crate::pe::PeImage::parse(bytes)?;
-    let mut builder = StoreBuilder::new(Report::default());
+    let report = Report::default();
+    let mut builder = StoreBuilder::new(report.clone());
+    crate::executable::text_fields::extract(&image, &mut builder, &report)?;
     fn insert<T: GameItem>(
         builder: &mut StoreBuilder,
         key: ItemKey<T>,
