@@ -240,7 +240,7 @@ fn finish(
                     .iter()
                     .any(|v| v.as_str() == Some(&notice.fingerprint))
             });
-        if !acknowledged {
+        if !acknowledged || summary.is_some() {
             let message = summary.map_or(notice.message.clone(), |summary| {
                 format!("{summary}\n\n{}", notice.message)
             });
@@ -248,19 +248,21 @@ fn finish(
                 return Ok(None);
             }
             reported = true;
-            let items = config
-                .extensions
-                .entry("acknowledged_inputs".to_owned())
-                .or_insert_with(|| serde_json::json!([]));
-            if !items.is_array() {
-                return Err(
-                    "Invalid acknowledged_inputs in configuration (expected an array)".into(),
-                );
+            if !acknowledged {
+                let items = config
+                    .extensions
+                    .entry("acknowledged_inputs".to_owned())
+                    .or_insert_with(|| serde_json::json!([]));
+                if !items.is_array() {
+                    return Err(
+                        "Invalid acknowledged_inputs in configuration (expected an array)".into(),
+                    );
+                }
+                if let Some(items) = items.as_array_mut() {
+                    items.push(notice.fingerprint.into());
+                }
+                changed = true;
             }
-            if let Some(items) = items.as_array_mut() {
-                items.push(notice.fingerprint.into());
-            }
-            changed = true;
         }
     }
     if !reported
@@ -648,6 +650,39 @@ mod tests {
             paths.executable.exists(),
             "previously completed overlay is preserved"
         );
+    }
+    #[test]
+    fn repeated_patch_setup_reports_degraded_inputs_once_without_duplicate_acknowledgments() {
+        let scratch = crate::fixtures::ScratchDirectory::new("PATCH_SETUP_REPORT");
+        let root = &scratch.0;
+        let source = install(&root.join("source"));
+        for path in ["parameters/example.prm", "scripts/DEFAULT/example.lua"] {
+            std::fs::write(source.assets.join(path), b"synthetic").unwrap();
+        }
+        let patch = root.join("patch.exe");
+        crate::patch::tests::synthetic_patch(&patch);
+        let file = root.join("config/config.json");
+        let mut ui = Ui::new(vec![source.assets.clone(), source.assets]);
+        for count in 1..=2 {
+            ui.patch = Some(patch.clone());
+            assert!(
+                resolve_setup_with_data(true, &file, missing(root), &mut ui, || Ok(
+                    root.join("data")
+                ))
+                .unwrap()
+                .is_some()
+            );
+            assert_eq!(ui.reports.len(), count);
+            assert!(ui.reports[count - 1].contains("Verified overlay"));
+            assert!(ui.reports[count - 1].contains("older versions are not yet fully supported"));
+            assert_eq!(
+                Config::load(&file).unwrap().extensions["acknowledged_inputs"]
+                    .as_array()
+                    .unwrap()
+                    .len(),
+                1
+            );
+        }
     }
     #[test]
     fn patch_setup_failure_keeps_existing_config_and_cleans_staging() {
