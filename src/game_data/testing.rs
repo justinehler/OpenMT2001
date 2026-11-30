@@ -172,6 +172,25 @@ pub fn original_with_category_kinds(
     builder.finish()
 }
 
+/// Only category districts and district membership, for readers of those two
+/// whose fixtures must not carry them at any executable address.
+pub fn authored_membership(
+    districts: [u8; 52],
+    categories: [[i32; 4]; 12],
+) -> Result<GameDataStore, String> {
+    use world::*;
+    let mut builder = StoreBuilder::new(Report::default());
+    builder.declare(CATEGORY_CATALOG, SourceId(0), 0, vec![], vec![])?;
+    builder.insert(
+        CATEGORY_CATALOG,
+        crate::executable::world::testing::category_kinds(districts, false),
+        false,
+    )?;
+    builder.declare(GROUP_MEMBERSHIP, SourceId(0), 0, vec![], vec![])?;
+    builder.insert(GROUP_MEMBERSHIP, GroupMembership { categories }, false)?;
+    builder.finish()
+}
+
 /// Constructor/identity tests supply preimages through an explicit resolved
 /// mapping rather than a discoverable executable. Keep that fixture seam here.
 pub fn authored_ai_reset(image: &crate::pe::PeImage<'_>) -> Result<GameDataStore, String> {

@@ -3,6 +3,7 @@ use super::*;
 use crate::intro::camera_live::{
     case_zero_text::ResetTarget, primitive_factory::Step, process_image::Cells,
 };
+use openmt2001::pe::PeImage;
 use std::{fs, path::PathBuf};
 fn path(key: &str) -> PathBuf {
     openmt2001::fixtures::path(key)
@@ -57,7 +58,6 @@ impl Supplied {
     ) -> AwaitingChild5 {
         let mut slot = Some(
             Prefix::load(
-                &self.exe,
                 &self.index,
                 &self.archive,
                 [640, 480],
@@ -67,8 +67,7 @@ impl Supplied {
             )
             .unwrap(),
         );
-        AwaitingChild5::continue_child1(&mut slot, &self.exe, t, n.process_primitives_mut(), i)
-            .unwrap()
+        AwaitingChild5::continue_child1(&mut slot, t, n.process_primitives_mut(), i).unwrap()
     }
 }
 fn paths() -> crate::intro::Paths {
@@ -122,7 +121,6 @@ fn child5_consumes_same_owner_and_only_one_ordinary_list_with_three_texts() {
     let mut slot = Some(before);
     let done = AwaitingChild2::continue_child5(
         &mut slot,
-        &s.exe,
         &mut text,
         nav.process_primitives_mut(),
         &mut images,
@@ -284,14 +282,9 @@ fn child5_direct_layout_uses_same_current_font_and_preserves_cached_selector() {
     assert_eq!(t.fonts().selector.cached, 3);
     t.fonts_mut().direct_index(0).unwrap(); //real4e7470 leaves455420 cache unchanged
     let mut slot = Some(prefix);
-    let done = AwaitingChild2::continue_child5(
-        &mut slot,
-        &s.exe,
-        &mut t,
-        n.process_primitives_mut(),
-        &mut i,
-    )
-    .unwrap();
+    let done =
+        AwaitingChild2::continue_child5(&mut slot, &mut t, n.process_primitives_mut(), &mut i)
+            .unwrap();
     let Subtype::List3Texts(l) = &done.node(done.child5().list().unwrap()).unwrap().subtype else {
         panic!()
     };
@@ -332,14 +325,9 @@ fn child5_reset_clears_only_state_and_retains_owned_list_rows() {
     let mut n = s.navigator();
     let mut i = s.images();
     let mut slot = Some(s.child1(&mut t, &mut n, &mut i));
-    let mut done = AwaitingChild2::continue_child5(
-        &mut slot,
-        &s.exe,
-        &mut t,
-        n.process_primitives_mut(),
-        &mut i,
-    )
-    .unwrap();
+    let mut done =
+        AwaitingChild2::continue_child5(&mut slot, &mut t, n.process_primitives_mut(), &mut i)
+            .unwrap();
     let id = done.child5().list().unwrap();
     let p = &mut done.prefix.prefix.inner;
     let Subtype::List3Texts(l) = &mut p.node_mut(id).unwrap().subtype else {
@@ -411,7 +399,6 @@ fn child5_rejects_before_moves_and_reached_failure_is_retained_without_replay() 
     assert!(
         AwaitingChild2::continue_child5(
             &mut slot,
-            &s.exe,
             &mut foreign_t,
             n.process_primitives_mut(),
             &mut i
@@ -421,7 +408,6 @@ fn child5_rejects_before_moves_and_reached_failure_is_retained_without_replay() 
     assert!(
         AwaitingChild2::continue_child5(
             &mut slot,
-            &s.exe,
             &mut t,
             n.process_primitives_mut(),
             &mut foreign_i
@@ -431,39 +417,11 @@ fn child5_rejects_before_moves_and_reached_failure_is_retained_without_replay() 
     assert!(
         AwaitingChild2::continue_child5(
             &mut slot,
-            &s.exe,
             &mut t,
             foreign_n.process_primitives_mut(),
             &mut i
         )
         .is_err()
-    );
-    assert!(
-        AwaitingChild2::continue_child5(
-            &mut slot,
-            b"invalid PE",
-            &mut t,
-            n.process_primitives_mut(),
-            &mut i
-        )
-        .is_err()
-    );
-    let mut wrong = s.exe.clone();
-    let original = PeImage::parse(&s.exe).unwrap();
-    let code = original.at(0x409ec0, 24).unwrap();
-    let at = wrong.windows(code.len()).position(|b| b == code).unwrap();
-    wrong[at] ^= 1;
-    assert!(
-        AwaitingChild2::continue_child5(
-            &mut slot,
-            &wrong,
-            &mut t,
-            n.process_primitives_mut(),
-            &mut i
-        )
-        .err()
-        .unwrap()
-        .contains("source409ec0")
     );
     assert_eq!(
         (
@@ -478,23 +436,12 @@ fn child5_rejects_before_moves_and_reached_failure_is_retained_without_replay() 
         n.process_primitives_mut().main_phase(),
         MainPhase::AwaitingChild5
     );
-    let retained = AwaitingChild2::continue_child5(
-        &mut slot,
-        &s.exe,
-        &mut t,
-        n.process_primitives_mut(),
-        &mut i,
-    )
-    .unwrap();
+    let retained =
+        AwaitingChild2::continue_child5(&mut slot, &mut t, n.process_primitives_mut(), &mut i)
+            .unwrap();
     assert!(
-        AwaitingChild2::continue_child5(
-            &mut slot,
-            &s.exe,
-            &mut t,
-            n.process_primitives_mut(),
-            &mut i
-        )
-        .is_err()
+        AwaitingChild2::continue_child5(&mut slot, &mut t, n.process_primitives_mut(), &mut i)
+            .is_err()
     );
     assert_eq!(retained.root(), root);
     //Same resource owner, but the reached current metric table is missing.
@@ -506,14 +453,8 @@ fn child5_rejects_before_moves_and_reached_failure_is_retained_without_replay() 
     let current = t.fonts().current;
     let removed = t.fonts_mut().fonts.remove(&current).unwrap();
     assert!(
-        AwaitingChild2::continue_child5(
-            &mut failed,
-            &s.exe,
-            &mut t,
-            n.process_primitives_mut(),
-            &mut i
-        )
-        .is_err()
+        AwaitingChild2::continue_child5(&mut failed, &mut t, n.process_primitives_mut(), &mut i)
+            .is_err()
     );
     let candidate = failed.as_ref().unwrap();
     assert_eq!(candidate.phase(), MainPhase::Failed);
@@ -534,14 +475,8 @@ fn child5_rejects_before_moves_and_reached_failure_is_retained_without_replay() 
     let scratch = t.fonts().scratch.clone();
     t.fonts_mut().fonts.insert(current, removed);
     assert!(
-        AwaitingChild2::continue_child5(
-            &mut failed,
-            &s.exe,
-            &mut t,
-            n.process_primitives_mut(),
-            &mut i
-        )
-        .is_err()
+        AwaitingChild2::continue_child5(&mut failed, &mut t, n.process_primitives_mut(), &mut i)
+            .is_err()
     );
     assert_eq!(
         (

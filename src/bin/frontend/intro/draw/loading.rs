@@ -404,6 +404,7 @@ impl Intro {
                         selected: None,
                         title_state: None,
                         marker_state: None,
+                        hover_colour: Default::default(),
                         started: Instant::now(),
                         tick: 0,
                     };

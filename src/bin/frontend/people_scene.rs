@@ -350,7 +350,7 @@ struct Model {
 pub struct Resources {
     surfaces: Vec<openmt2001::render_scene::OwnedDraw>,
     models: Vec<Model>,
-    owner_colors: [u32; 10],
+    owner_colors: Option<[u32; 10]>,
 }
 impl Resources {
     pub fn new(
@@ -446,15 +446,11 @@ impl Resources {
                 models.push(Model { parts, uvs });
             }
         }
-        let mut owner_colors = [0; 10];
-        for (character, color) in owner_colors.iter_mut().enumerate() {
-            *color = u32::from_le_bytes(
-                image
-                    .at(0x541af0 + character as u32 * 40, 4)?
-                    .try_into()
-                    .unwrap(),
-            );
-        }
+        let owner_colors = image
+            .game_data()?
+            .get(openmt2001::game_data::presentation::OWNER_COLORS)
+            .ok()
+            .map(|colors| colors.primary);
         Ok(Self {
             surfaces,
             models,
@@ -553,7 +549,7 @@ impl Layer {
                         [4, 8].map(|at| u32::from_le_bytes(node[at..at + 4].try_into().unwrap()))
                     },
                     row,
-                    bag: if auxiliary[0xb8] & 1 == 0 {
+                    bag: if auxiliary[0xb8] & 1 == 0 || resources.owner_colors.is_none() {
                         None
                     } else {
                         // The secondary pass uses +38, not the pool ordinal.
@@ -571,7 +567,16 @@ impl Layer {
                             &session.world.buildings,
                             &session.world.ledgers.businesses,
                             &session.roster.manager,
-                            |character| Ok(resources.owner_colors[character as usize]),
+                            |character| {
+                                resources
+                                    .owner_colors
+                                    .as_ref()
+                                    .and_then(|p| p.get(character as usize))
+                                    .copied()
+                                    .ok_or_else(|| {
+                                        "shopping bag character colour unavailable".into()
+                                    })
+                            },
                         )?
                     },
                 })
@@ -671,7 +676,8 @@ impl Layer {
         draws: &mut [openmt2001::render_scene::OwnedDraw],
         requests: &[DrawRequest],
         time: (u32, u32),
-    ) -> Result<(), String> {
+    ) -> Result<Vec<openmt2001::render_scene::DescriptorSpan>, String> {
+        let mut spans = Vec::new();
         let light = self.suncolors.sample(time.0, time.1)?;
         let palette = openmt2001::lighting::Palette::new(
             light.diffuse,
@@ -697,6 +703,7 @@ impl Layer {
                 .ok_or("resident frame absent from snapshot geometry")?
             {
                 let draw = &mut draws[part.page];
+                let start = draw.vertices.len();
                 for (vertex, &normal) in part.vertices.iter().zip(&part.normals) {
                     let mut vertex = *vertex;
                     let position = request
@@ -708,6 +715,20 @@ impl Layer {
                     draw.vertices.push(vertex);
                     draw.specular.as_mut().unwrap().push(color(shades[1]));
                 }
+                spans.push(openmt2001::render_scene::DescriptorSpan {
+                    descriptor: openmt2001::render_scene::DescriptorId {
+                        kind: u16::from_le_bytes(
+                            resident.auxiliary[0x30..0x32].try_into().unwrap(),
+                        ),
+                        id: u32::from_le_bytes(resident.auxiliary[0x38..0x3c].try_into().unwrap())
+                            as usize,
+                    },
+                    draw: part.page,
+                    vertices: start..draw.vertices.len(),
+                    base_colour: u32::from_le_bytes(
+                        resident.auxiliary[0x40..0x44].try_into().unwrap(),
+                    ),
+                });
             }
         }
         // Original 004b5a60 second pass reuses only bodies accepted by the
@@ -735,7 +756,7 @@ impl Layer {
                 }
             }
         }
-        Ok(())
+        Ok(spans)
     }
 
     /// Reserve maximum geometry before the first GPU upload. Reframe must run
@@ -862,6 +883,9 @@ impl Layer {
         let [near, _] = camera::city_clip(sample.eye[1])?;
         if near >= policy.far_distance {
             self.fill(&mut scene.draws[self.range.clone()], &[], time)?;
+            scene
+                .descriptor_spans
+                .retain(|s| !matches!(s.descriptor.kind, 1 | 2));
             return Ok(self.range.clone());
         }
         let projection = QueryProjection::new(
@@ -895,7 +919,16 @@ impl Layer {
             .draws
             .get_mut(self.range.clone())
             .ok_or("resident layer is not attached")?;
-        self.fill(draws, &requests, time)?;
+        let spans = self.fill(draws, &requests, time)?;
+        scene
+            .descriptor_spans
+            .retain(|s| !matches!(s.descriptor.kind, 1 | 2));
+        scene
+            .descriptor_spans
+            .extend(spans.into_iter().map(|mut s| {
+                s.draw += self.range.start;
+                s
+            }));
         Ok(self.range.clone())
     }
 }
@@ -1269,7 +1302,10 @@ mod tests {
                 translation_only: true,
             },
         };
-        layer.fill(&mut draws, &[request], (0, 0)).unwrap();
+        let spans = layer.fill(&mut draws, &[request], (0, 0)).unwrap();
+        assert_eq!(spans.len(), 1, "shopping bag is a separate descriptor");
+        assert_eq!(spans[0].draw, 0);
+        assert_eq!(spans[0].vertices, 0..3);
         assert_eq!(draws[0].vertices.len(), 3);
         assert_eq!(draws[1].vertices.len(), 3);
         // 004b39d2 submits residents through 004b5a60 before 004b3a37

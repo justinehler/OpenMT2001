@@ -42,14 +42,14 @@ const KNOWN: &[(&str, [u32; 11])] = &[
         "3547d55e1cd6fe608b7d155b9a3283534204a134668c73013215abf2e35b1a95",
         [
             0x53706c, 0x53708c, 0x5370ac, 0x53c75c, 0x53c744, 0x53c720, 0x53c700, 0x53c6dc,
-            0x53c6c0, 0x53c69c, 0,
+            0x53c6c0, 0x53c69c, 0x5322a0,
         ],
     ),
     (
         "c92fb2c76bd5318540a58b748b574f97db99e1361b9889be326b1c7dd8f7d55d",
         [
             0x537f48, 0x537f68, 0x537f88, 0x53d638, 0x53d620, 0x53d5fc, 0x53d5dc, 0x53d5b8,
-            0x53d59c, 0x53d578, 0,
+            0x53d59c, 0x53d578, 0x53319c,
         ],
     ),
 ];
@@ -173,6 +173,30 @@ const ANCHORS: &[Anchor] = &[
         operand: 0x49262c,
         adjust: 0,
         digest: digest("20ce004c8557a93d2e34de9f7cdc9e0c289047798087a6d18119807d860c45b5"),
+    },
+    Anchor {
+        root: 10,
+        operand: 0x48ff74,
+        adjust: 0,
+        digest: digest("27b1f826fa5616789cf2d7a88e49692c03cf701006ad2873079875443ff3bb04"),
+    },
+    Anchor {
+        root: 10,
+        operand: 0x4902a5,
+        adjust: 0,
+        digest: digest("ac9c32d0ff8817b775b8361f29dc4014436c8263a1084650f1bb351650a78a08"),
+    },
+    Anchor {
+        root: 10,
+        operand: 0x490964,
+        adjust: 0,
+        digest: digest("d21adfa9964e9802d0c825686964f56cc12b47a9ba7a737fae2b8702dd1ef285"),
+    },
+    Anchor {
+        root: 10,
+        operand: 0x490c95,
+        adjust: 0,
+        digest: digest("7bcfb5fe0acfe56857189b28a173d3ecd3c0a0caffae3c0f4b4246ebf249072a"),
     },
     Anchor {
         root: 5,

@@ -129,6 +129,24 @@ fn shifted_catalog_labels_leave_every_mechanical_byte_unchanged() {
 }
 
 #[test]
+fn category_labels_follow_the_located_table_not_a_fixed_address() {
+    let mut bytes = fixture();
+    let (old, new, len) = (0x87a0, 0xd000, 52 * 88);
+    bytes.copy_within(old..old + len, new);
+    bytes[old..old + len].fill(0);
+    for i in 0..52 {
+        // The 1.4 position still holds plausible rows with another meaning.
+        put(&mut bytes, old + i * 88, 1);
+        put(&mut bytes, new + i * 88, 100 + i as u32);
+    }
+    let image = PeImage::parse(&bytes).unwrap();
+    for i in 0..52 {
+        assert_eq!(image.text_id(TextEntry::CategoryLabel(i)).unwrap(), 100 + i);
+    }
+    assert!(image.text_id(TextEntry::CategoryLabel(52)).is_err());
+}
+
+#[test]
 fn inverse_identity_rejects_aliased_roles_and_unknowns_keep_existing_ids() {
     let (mut ns, _, _) = namespace();
     ns.bind(TextKey(2), NativeTextRow(3)).unwrap(); // Conflict retires key 2.
@@ -509,4 +527,71 @@ fn supplied_disc_named_labels_use_shifted_native_rows() {
     compare_tables(&owner.view(), &bank);
     // Disc language-family discovery is outside the 1.3/1.4 decoder's scope;
     // this oracle validates the typed table roles independently of that family.
+}
+
+/// `VERSION_SETS` is a private directory of genuine releases: `v10`, `v12`,
+/// `v13` and `v14`, each holding `mc.exe` and its own `language/tycoon` bank.
+#[test]
+#[ignore = "requires VERSION_SETS"]
+fn supplied_releases_resolve_category_labels_and_districts_like_1_4() {
+    let Some(root) = crate::fixtures::optional("VERSION_SETS") else {
+        eprintln!("skipped: private release sets not configured");
+        return;
+    };
+    let mut reference = None;
+    // 1.4 first: it is the reference the older releases must agree with.
+    for version in ["v14", "v10", "v12", "v13"] {
+        let directory = root.join(version);
+        let bytes = std::fs::read(directory.join("mc.exe")).unwrap();
+        let bank = PackedLanguage::load(&directory.join("language/tycoon")).unwrap();
+        let source = PeImage::parse(&bytes).unwrap().with_source_language(&bank);
+        let data = source.game_data().unwrap();
+        // The running city retains the store; panel loaders parse afresh.
+        let retained = PeImage::with_game_data(&bytes, data)
+            .unwrap()
+            .with_source_language(&bank);
+        let parsed = PeImage::parse(&bytes).unwrap();
+        let labels = |image: &PeImage<'_>| -> Vec<(u32, Vec<u8>)> {
+            (0..52)
+                .map(|i| {
+                    let key = image.text_id(TextEntry::CategoryLabel(i)).unwrap();
+                    (key, bank.row(key).unwrap().to_vec())
+                })
+                .collect()
+        };
+        let found = labels(&retained);
+        assert!(labels(&parsed) == found, "{version}: panel view");
+        let districts: Vec<_> = (0..52)
+            .map(|i| crate::ai_strategy_queries::category_district(&retained, i).unwrap())
+            .collect();
+        let groups: Vec<_> = (0..12)
+            .map(|i| crate::ai_strategy_queries::group(&retained, i).unwrap())
+            .collect();
+        match &reference {
+            None => {
+                // On 1.4 the named products are the very rows read before.
+                let word = |at| u32::from_le_bytes(parsed.at(at, 4).unwrap().try_into().unwrap());
+                for i in 0..52 {
+                    let row = 0x5385a0 + i as u32 * 88;
+                    assert_eq!(found[i].0, parsed.canonical_text_id(word(row)), "label {i}");
+                    assert_eq!(districts[i], parsed.at(row + 4, 1).unwrap()[0], "row {i}");
+                }
+                for (district, group) in groups.iter().enumerate() {
+                    for (slot, &id) in group.iter().enumerate() {
+                        let at = 0x5397ac + district as u32 * 60 + slot as u32 * 4;
+                        assert_eq!(id as u32, word(at), "district {district} slot {slot}");
+                    }
+                }
+                reference = Some((found, districts, groups));
+            }
+            Some((labels, kinds, members)) => {
+                for i in 0..52 {
+                    assert!(found[i] == labels[i], "{version}: category label {i}");
+                }
+                assert!(&districts == kinds, "{version}: category districts");
+                assert!(&groups == members, "{version}: district membership");
+            }
+        }
+        println!("{version}: 52 labels and 12 districts agree");
+    }
 }

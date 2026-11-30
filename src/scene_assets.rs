@@ -1,28 +1,30 @@
 //! Original startup registration needed to resolve literal fallback handle240.
 //! This does not infer a texture from its appearance or substitute a placeholder.
 use crate::{
-    archive::ArchiveIndex, mesh::CachedMesh, panels::FontPanels, pe::PeImage, texture::TextureSet,
+    archive::ArchiveIndex,
+    game_data::presentation::{FACADE_FALLBACK, STARTUP_SCENE},
+    mesh::CachedMesh,
+    panels::FontPanels,
+    pe::PeImage,
+    texture::TextureSet,
 };
 
 /// Index in BuildTextures for the missing-slot handle used by488050.
 /// Its five fallback facade entries all use this same index, without offsets.
+/// A copy without the startup names or the handle uses the first facade.
 pub fn initial_facade_fallback(
     image: &PeImage<'_>,
     index: &ArchiveIndex,
     archive: &[u8],
     display_width: u32,
 ) -> Result<usize, String> {
+    let data = image.game_data()?;
+    let (Ok(scene), Ok(fallback)) = (data.get(STARTUP_SCENE), data.get(FACADE_FALLBACK)) else {
+        return Ok(0);
+    };
     let panels = FontPanels::from_v14(image, index, archive, display_width)?;
     let mut count = panels.textures.len();
     let mut keys = panels.cache_keys;
-    let path_at = |address| -> Result<&str, String> {
-        let bytes = image.at(address, 260)?;
-        let end = bytes
-            .iter()
-            .position(|&b| b == 0)
-            .ok_or("unterminated startup resource")?;
-        std::str::from_utf8(&bytes[..end]).map_err(|_| "invalid startup resource".into())
-    };
     let payload = |path: &str| -> Result<&[u8], String> {
         let e = index
             .find(path)
@@ -33,14 +35,8 @@ pub fn initial_facade_fallback(
     };
     // Four auction sources at4bce24..4bce63 followed by thirty player models
     // at4bd333..4bd53b.4bcdef loads FontPanels before these calls.
-    let paths = [
-        0x546724, 0x5466f0, 0x5466c8, 0x5466ac, 0x546c8c, 0x546c60, 0x546c38, 0x546c10, 0x546be8,
-        0x546bc0, 0x546b9c, 0x546b74, 0x546b48, 0x546b18, 0x546aec, 0x546abc, 0x546a90, 0x546a64,
-        0x546a38, 0x546a08, 0x5469d8, 0x5469a8, 0x546978, 0x546948, 0x54691c, 0x5468ec, 0x5468c0,
-        0x546894, 0x546868, 0x546838, 0x54680c, 0x5467e0, 0x5467b4, 0x546784,
-    ];
-    for address in paths {
-        let mesh = CachedMesh::parse(payload(path_at(address)?)?)?;
+    for path in scene.furniture.iter().chain(&scene.players) {
+        let mesh = CachedMesh::parse(payload(path)?)?;
         for name in mesh.texture_names {
             let key = name.rsplit('\\').next().unwrap();
             if keys.iter().any(|seen| {
@@ -64,17 +60,17 @@ pub fn initial_facade_fallback(
         }
     }
     //4c10f0 registers BuildingTextures, then WaterTextures, then BuildTextures.
-    for address in [0x54ca14, 0x54c9ec] {
-        count += TextureSet::parse(payload(path_at(address)?)?)
+    let [building, water, facades] = &scene.collections;
+    for path in [building, water] {
+        count += TextureSet::parse(payload(path)?)
             .map_err(|e| e.to_string())?
             .textures
             .len();
     }
-    let fallback = u32::from_le_bytes(image.at(0x4880d3, 4)?.try_into().unwrap()) as usize;
-    let selected = fallback
+    let selected = (fallback.handle as usize)
         .checked_sub(count)
         .ok_or("fallback predates facade registry")?;
-    let facades = TextureSet::parse(payload(path_at(0x54c9c4)?)?).map_err(|e| e.to_string())?;
+    let facades = TextureSet::parse(payload(facades)?).map_err(|e| e.to_string())?;
     if selected >= facades.textures.len() {
         return Err("fallback exceeds facade registry".into());
     }
@@ -438,14 +434,23 @@ fn startup_textures<'a>(
     Ok(result)
 }
 
-// Ordered004fff00 path operands after FontPanels in004bcda0's startup caller.
+// Ordered004fff00 registrations after FontPanels in004bcda0's startup caller.
 // Entries retain original group and registration byte32 (padding). Repeated
 // model calls are intentional; cache hits are resolved from original names.
 // GTD-only registrations do not add TT cache keys. All TT registrations in
 // groups1/6/12 are retained, including dedicated pages affecting packing order.
 #[derive(Clone, Copy)]
 enum StartupPaths {
-    Fixed(&'static [u32]),
+    Furniture,
+    Players,
+    /// Rows of the street detail registration.
+    Details(usize, usize),
+    Map,
+    Landscape,
+    Tutor,
+    Industrial,
+    Buildings,
+    TreeTrunk,
     Roofs,
     People,
     Road,
@@ -454,6 +459,25 @@ enum StartupPaths {
     AmbientAlias(usize),
 }
 impl StartupPaths {
+    /// Names from the startup scene item; empty when a copy does not supply it.
+    fn scene_names(self, image: &PeImage<'_>) -> Result<Option<Vec<String>>, String> {
+        let data = image.game_data()?;
+        let Ok(scene) = data.get(STARTUP_SCENE) else {
+            return Ok(Some(Vec::new()));
+        };
+        Ok(Some(match self {
+            Self::Furniture => scene.furniture.to_vec(),
+            Self::Players => scene.players.to_vec(),
+            Self::Details(from, to) => scene.details[from..to].to_vec(),
+            Self::Map => vec![scene.map.clone()],
+            Self::Landscape => scene.landscape.to_vec(),
+            Self::Tutor => scene.tutor.to_vec(),
+            Self::Industrial => scene.industrial.to_vec(),
+            Self::Buildings => scene.buildings.clone(),
+            Self::TreeTrunk => vec![scene.tree_trunk.clone()],
+            _ => return Ok(None),
+        }))
+    }
     fn names(self, image: &PeImage<'_>) -> Result<Vec<String>, String> {
         use crate::executable::model_references::{
             PeopleModelReferences, RoadModelReferences, TransportModelReferences,
@@ -494,100 +518,28 @@ impl StartupPaths {
             StartupPaths::AmbientAlias(row) => Some(vec![
                 TransportModelReferences::extract(image.raw())?.ambient[row].clone(),
             ]),
-            StartupPaths::Fixed(_) => None,
+            _ => return Ok(self.scene_names(image)?.unwrap_or_default()),
         };
-        if let Some(names) = named {
-            Ok(names)
-        } else {
-            let StartupPaths::Fixed(paths) = self else {
-                return Err("invalid model-reference family".into());
-            };
-            paths
-                .iter()
-                .map(|&address| {
-                    let path = image.at(address, 260)?;
-                    let end = path
-                        .iter()
-                        .position(|&b| b == 0)
-                        .ok_or("unterminated scenery path")?;
-                    std::str::from_utf8(&path[..end])
-                        .map(str::to_owned)
-                        .map_err(|_| "invalid scenery path".to_string())
-                })
-                .collect::<Result<Vec<_>, String>>()
-        }
+        named.ok_or_else(|| "invalid model-reference family".into())
     }
 }
 const SCENERY_STARTUP_MESHES: &[(i32, u8, StartupPaths)] = &[
-    (
-        1,
-        2,
-        StartupPaths::Fixed(&[0x546724, 0x5466f0, 0x5466c8, 0x5466ac]),
-    ),
-    (
-        2,
-        2,
-        StartupPaths::Fixed(&[
-            0x546c8c, 0x546c60, 0x546c38, 0x546c10, 0x546be8, 0x546bc0, 0x546b9c, 0x546b74,
-            0x546b48, 0x546b18, 0x546aec, 0x546abc, 0x546a90, 0x546a64, 0x546a38, 0x546a08,
-            0x5469d8, 0x5469a8, 0x546978, 0x546948, 0x54691c, 0x5468ec, 0x5468c0, 0x546894,
-            0x546868, 0x546838, 0x54680c, 0x5467e0, 0x5467b4, 0x546784,
-        ]),
-    ),
+    (1, 2, StartupPaths::Furniture),
+    (2, 2, StartupPaths::Players),
     (3, 2, StartupPaths::People),
     (4, 2, StartupPaths::Road),
     (6, 2, StartupPaths::Roofs),
-    (
-        6,
-        1,
-        StartupPaths::Fixed(&[
-            0x547be8, 0x547ba4, 0x547b60, 0x547b28, 0x547af0, 0x547aac, 0x547be8, 0x547a68,
-            0x547a2c, 0x5479f0, 0x547af0, 0x5479b4, 0x54797c, 0x547954, 0x547928, 0x5478f8,
-            0x5478c8, 0x547898,
-        ]),
-    ),
+    (6, 1, StartupPaths::Details(0, 18)),
     (6, 1, StartupPaths::AmbientAlias(3)),
-    (
-        6,
-        1,
-        StartupPaths::Fixed(&[0x547870, 0x547844, 0x547814, 0x5477e0, 0x5477c4]),
-    ),
-    (6, 2, StartupPaths::Fixed(&[0x546678])),
-    (
-        6,
-        1,
-        StartupPaths::Fixed(&[
-            0x546640, 0x546608, 0x5465d0, 0x546594, 0x546558, 0x54651c, 0x5464e0, 0x5464ac,
-        ]),
-    ),
-    (8, 2, StartupPaths::Fixed(&[0x546448, 0x546424, 0x546404])),
+    (6, 1, StartupPaths::Details(19, 24)),
+    (6, 2, StartupPaths::Map),
+    (6, 1, StartupPaths::Landscape),
+    (8, 2, StartupPaths::Tutor),
     (9, 2, StartupPaths::Ambient),
     (10, 2, StartupPaths::Transport),
-    (
-        11,
-        2,
-        StartupPaths::Fixed(&[
-            0x546384, 0x54634c, 0x546318, 0x5462e4, 0x5462ac, 0x546274, 0x54623c, 0x546204,
-        ]),
-    ),
-    (
-        12,
-        2,
-        StartupPaths::Fixed(&[
-            0x54c834, 0x54c7f8, 0x54c7b8, 0x54c77c, 0x54c748, 0x54c704, 0x54c6c0, 0x54c67c,
-            0x54c638, 0x54c5f4, 0x54c5b0, 0x54c570, 0x54c52c, 0x54c4e8, 0x54c4a4, 0x54c45c,
-            0x54c414, 0x54c3cc, 0x54c388, 0x54c344, 0x54c300, 0x54c2c0, 0x54c27c, 0x54c234,
-            0x54c1f8, 0x54c1bc, 0x54c190, 0x54c164, 0x54c138, 0x54c110, 0x54c0e8, 0x54c0c4,
-            0x54c098, 0x54c05c, 0x54c020, 0x54bfd8, 0x54bf94, 0x54bf54, 0x54bf10, 0x54becc,
-            0x54be84, 0x54be54, 0x54be10, 0x54bdcc, 0x54bd88, 0x54bd48, 0x54bd08, 0x54bcc8,
-            0x54bc88, 0x54bc48, 0x54bc0c, 0x54bbcc, 0x54bb90, 0x54bb64, 0x54bb28, 0x54baf8,
-            0x54bab8, 0x54ba78, 0x54ba38, 0x54b9f8, 0x54b9b8, 0x54b978, 0x54b93c, 0x54b900,
-            0x54b8c4, 0x54b888, 0x54b84c, 0x54b810, 0x54b7e4, 0x54b7a0, 0x54b75c, 0x54b71c,
-            0x54b6dc, 0x54b694, 0x54b668, 0x54b640, 0x54b614, 0x54b5e0, 0x54b5b4, 0x54b588,
-            0x54b548, 0x54b50c, 0x54b4d4, 0x54b50c, 0x54b4d4,
-        ]),
-    ),
-    (12, 1, StartupPaths::Fixed(&[0x5461e4])),
+    (11, 2, StartupPaths::Industrial),
+    (12, 2, StartupPaths::Buildings),
+    (12, 1, StartupPaths::TreeTrunk),
 ];
 
 #[cfg(test)]
