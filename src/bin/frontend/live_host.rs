@@ -8,6 +8,8 @@ pub mod camera_bridge;
 pub mod camera_session_service;
 #[path = "live_host/direct_end.rs"]
 mod direct_end;
+#[path = "live_host/planner_activity.rs"]
+mod planner_activity;
 use auction_camera::AuctionCamera;
 #[path = "live_host/process_runtime.rs"]
 pub mod process_runtime;
@@ -331,6 +333,7 @@ pub struct Host {
     game_active: bool,
     stats: Option<openmt2001::stats_panel::State>,
     comparison: Option<openmt2001::comparison::Runtime>,
+    planner_activity: Option<std::sync::Weak<std::sync::Mutex<openmt2001::build_panel::Activity>>>,
     pub report_activity: Option<openmt2001::business_report::activity::Subscription>,
     market_share: openmt2001::market_share_panel::State,
     pub cash_arrow: openmt2001::cash_arrow::State,
@@ -602,6 +605,7 @@ impl Host {
             game_active: false,
             stats: None,
             comparison: None,
+            planner_activity: None,
             report_activity: None,
             market_share: Default::default(),
             cash_arrow: openmt2001::cash_arrow::State::default(),
@@ -3590,6 +3594,19 @@ impl Host {
         assets: &CommandAssets<'_, '_>,
         elapsed: i32,
     ) {
+        self.frame_with_logic_boundary(session, assets, elapsed, |_, _| Ok(()));
+    }
+
+    /// Invoke input after a completed scheduler callback (0x481892), before
+    /// any later central/interface timer callback in this frame. Local headless
+    /// play uses one scheduler iteration per callback, as the original at 1x.
+    pub fn frame_with_logic_boundary(
+        &mut self,
+        session: &mut Session<'_>,
+        assets: &CommandAssets<'_, '_>,
+        elapsed: i32,
+        mut boundary: impl FnMut(&mut Self, &mut Session<'_>) -> Result<(), String>,
+    ) {
         if self.stop_retired_camera() || self.failure.is_some() || self.result_completed {
             return;
         }
@@ -3634,13 +3651,10 @@ impl Host {
         }
         if session.tutorial_state == 1 && !self.tutorial_started {
             self.tutorial_started = true;
-            let entered = session.enter_tutorial_level(assets);
+            // Level already ran at 4ba07d / 4bcd2f. The presenter only
+            // consumes its retained commands; it must not restart the script.
             self.collect_script_prompts(session);
             if self.settle_direct_end(session, assets) {
-                return;
-            }
-            if let Err(error) = entered {
-                self.fail(error);
                 return;
             }
         }
@@ -3733,6 +3747,7 @@ impl Host {
                     0x4baa10 => self
                         .refresh_reports(session, assets)
                         .and_then(|()| self.refresh_comparison(session, assets))
+                        .and_then(|()| self.refresh_planner(session, assets))
                         .map_err(camera_bridge::RequestError::Failed),
                     // All successful UI early returns converge here. One tail
                     // per actual central callback, never scheduler.iterations.
@@ -3750,7 +3765,14 @@ impl Host {
                         })
                         .map_err(camera_bridge::RequestError::Failed),
                     0x481680 => {
+                        let before = session.world.clock.timing[0];
                         self.tick(session, assets);
+                        if self.failure.is_none()
+                            && session.world.clock.timing[0] != before
+                            && let Err(error) = boundary(self, session)
+                        {
+                            self.fail(error);
+                        }
                         if let Some(error) = &self.failure {
                             Err(camera_bridge::RequestError::Failed(error.clone()))
                         } else if self.stop_retired_camera() {

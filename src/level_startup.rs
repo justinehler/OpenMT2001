@@ -2,6 +2,7 @@
 //! Filesystem/GPU work, process RNG reseeding and roster allocation are host
 //! boundaries. This is not the complete post-roster world initialization.
 use crate::{level_script, lua4::Runtime};
+mod entry;
 
 /// Host-owned identity/registration inputs and the live801dec event gate.
 /// Auxiliary prior bytes are explicit because the original stack template
@@ -439,7 +440,7 @@ impl Scripts {
         geometry: &mut impl crate::building_pool::GeometryBinding,
         hooks: &mut impl level_script::Hooks,
     ) -> Result<(), String> {
-        self.initialize_entry(sources, state, context, geometry, hooks, false)
+        self.initialize_entry(sources, state, context, geometry, hooks, None)
     }
 
     /// Original4ba07d triggers Level synchronously before48cca0 creates players.
@@ -452,7 +453,21 @@ impl Scripts {
         geometry: &mut impl crate::building_pool::GeometryBinding,
         hooks: &mut impl level_script::Hooks,
     ) -> Result<(), String> {
-        self.initialize_entry(sources, state, context, geometry, hooks, true)
+        self.initialize_entry(sources, state, context, geometry, hooks, Some(false))
+    }
+
+    /// Shared city entry at 4ba07d (fresh) and 4bcd2f (restore).
+    /// Tutorial camera callbacks must be installed before the immediate body.
+    pub(crate) fn initialize_session(
+        &mut self,
+        sources: Sources<'_>,
+        tutorial: bool,
+        state: &mut level_script::State<'_>,
+        context: &level_script::Context<'_, '_>,
+        geometry: &mut impl crate::building_pool::GeometryBinding,
+        hooks: &mut impl level_script::Hooks,
+    ) -> Result<(), String> {
+        self.initialize_entry(sources, state, context, geometry, hooks, Some(tutorial))
     }
 
     fn initialize_entry(
@@ -462,7 +477,7 @@ impl Scripts {
         context: &level_script::Context<'_, '_>,
         geometry: &mut impl crate::building_pool::GeometryBinding,
         hooks: &mut impl level_script::Hooks,
-        active: bool,
+        active: Option<bool>,
     ) -> Result<(), String> {
         self.runtime
             .execute("DEFAULT/hub.lua", sources.default_hub, &mut |id, args| {
@@ -478,35 +493,12 @@ impl Scripts {
         };
         self.runtime
             .execute(sources.scenario_name, sources.scenario_hub, &mut handler)?;
-        if active {
-            self.runtime
-                .execute("Level entry", b"C_TriggerEvent('Level',0,0)", &mut handler)
+        if let Some(tutorial) = active {
+            entry::trigger(&mut self.runtime, tutorial, &mut handler)
         } else {
             self.runtime
                 .call("EVENTINITIALISE_Level", &[0.], &mut handler)
         }
-    }
-
-    /// Tutorial 2 uses the original Camera table's view callbacks. Keep this
-    /// replacement within its retained VM, leaving result Camera.SetMode as-is.
-    pub fn bind_tutorial_camera(&mut self) -> Result<(), String> {
-        self.runtime.execute("Tutorial camera bindings",
-            b"Camera.SetMode=TutorialSetCameraMode; Camera.SetCityView=TutorialSetCityView; Camera.SetPlanView=TutorialSetPlanView",
-            &mut |_, _| Err("unexpected tutorial camera binding callback".into()))
-    }
-    /// Execute the original active-level entry after the roster exists.
-    /// Tutorial 1 uses this to establish its first modal and control locks.
-    pub fn enter_level(
-        &mut self,
-        state: &mut level_script::State<'_>,
-        context: &level_script::Context<'_, '_>,
-        geometry: &mut impl crate::building_pool::GeometryBinding,
-        hooks: &mut impl level_script::Hooks,
-    ) -> Result<(), String> {
-        self.runtime.call("EVENT_Level", &[0.], &mut |id, args| {
-            self.bindings
-                .handle(id, args, state, &mut self.events, context, geometry, hooks)
-        })
     }
 }
 
