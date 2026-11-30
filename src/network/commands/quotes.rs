@@ -109,7 +109,12 @@ impl<'a> Quotes<'a> {
         } else {
             Vec::new()
         };
-        let discount = self.image.f32_at(0x53be78)?;
+        let discount = self
+            .image
+            .game_data()?
+            .get(crate::game_data::economy::CONSTRUCTION_ALLOWANCE)
+            .map_err(|e| e.to_string())?
+            .discount;
         let quote = |category_value, hour, utilities: u32| -> Result<ConstructionCost, String> {
             crate::building_binding::construction_cost_with_parameters(
                 &ConstructionInputs {
