@@ -304,10 +304,17 @@ fn located_absence_is_authoritative_even_when_native_tables_look_valid() {
 #[test]
 #[ignore = "requires LABEL_EXE, LABEL_LANGUAGE and LABEL_TABLES"]
 fn supplied_catalogue_labels_match_own_bank() {
-    let bytes = std::fs::read(crate::fixtures::path("LABEL_EXE")).unwrap();
-    let bank =
-        PackedLanguage::load(&crate::fixtures::path("LABEL_LANGUAGE").join("tycoon")).unwrap();
-    let offsets = std::fs::read_to_string(crate::fixtures::path("LABEL_TABLES")).unwrap();
+    let (Some(executable), Some(language), Some(tables)) = (
+        crate::fixtures::optional("LABEL_EXE"),
+        crate::fixtures::optional("LABEL_LANGUAGE"),
+        crate::fixtures::optional("LABEL_TABLES"),
+    ) else {
+        eprintln!("skipped: private label inputs not configured");
+        return;
+    };
+    let bytes = std::fs::read(executable).unwrap();
+    let bank = PackedLanguage::load(&language.join("tycoon")).unwrap();
+    let offsets = std::fs::read_to_string(tables).unwrap();
     let offsets: Vec<usize> = offsets
         .split_whitespace()
         .map(|v| usize::from_str_radix(v, 16).unwrap())
