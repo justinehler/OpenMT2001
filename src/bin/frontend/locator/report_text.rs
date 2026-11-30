@@ -43,6 +43,12 @@ impl Layout {
         let y = t + 3. + row as f32 * ROW_PITCH;
         [l + 1., y, r - 1., y + 10.]
     }
+    /// 430b50/430ff2 places the subtotal rule two units below this row's
+    /// text origin, including the list's vertical inset and scroll offset.
+    pub fn paint_subtotal_rule(&self, surface: &mut Surface, row: usize) {
+        let [l, t, r, _] = self.line(row, false);
+        surface.line([l, t + 2.], [r, t + 2.], 0xffe55f49);
+    }
     pub fn visible_rows(&self) -> usize {
         ((self.bounds[3] - self.bounds[1] - 5.) / ROW_PITCH).max(0.) as usize
     }
@@ -351,6 +357,25 @@ fn paint_wrapped(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn subtotal_rules_follow_text_row_origin_including_scrolled_rows() {
+        let layout = Layout {
+            bounds: [30., 97., 174., 290.],
+        };
+        // Both Land Rent and Profit pass their visible (scrolled) index.
+        for row in [0, 1, 7] {
+            let mut surface = Surface::solid();
+            layout.paint_subtotal_rule(&mut surface, row);
+            let expected_y = 102. + row as f32 * 11.;
+            assert_eq!(surface.vertices.len(), 6);
+            for vertex in &surface.vertices {
+                assert!(vertex[0] == 32. || vertex[0] == 171.);
+                assert!((vertex[1] - expected_y).abs() == 0.5);
+                assert_eq!(&vertex[3..6], &[229. / 255., 95. / 255., 73. / 255.]);
+            }
+        }
+    }
 
     fn synthetic_font() -> Vec<u8> {
         let mut bytes = vec![0; 4 + 128 * 44];

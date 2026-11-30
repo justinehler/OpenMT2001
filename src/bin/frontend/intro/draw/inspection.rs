@@ -368,6 +368,8 @@ impl Intro {
                         view.planning_pending = Some(response);
                     }
                 }
+                view.utility_report
+                    .observe_report_tick(view.environment_tick);
                 if view.utility_report.dirty {
                     view.title_state = None;
                     view.utility_report.dirty = false;
