@@ -358,8 +358,8 @@ fn overlaps(start: u32, len: u32, other: u32, other_len: u32) -> bool {
 /// Hash a long context and its mask together. These masks are deliberately
 /// conservative byte-pattern masks, not an instruction decoder: they may hide
 /// extra bytes but cannot manufacture a match without the remaining context.
-/// Both the mask and at least 64 unmasked bytes must agree. The referent is
-/// subsequently checked as a typed writable field; no integer sweep rewrites it.
+/// Both the mask and at least 64 unmasked, non-padding bytes must agree. The
+/// referent is checked as a typed writable field; no integer sweep rewrites it.
 fn context(raw: &RawPe<'_>, references: &[u32], operand: u32) -> Option<[u8; 32]> {
     let start = operand.checked_sub(PREFIX)?;
     let end = start.checked_add(WINDOW as u32)?;
@@ -403,7 +403,16 @@ fn context(raw: &RawPe<'_>, references: &[u32], operand: u32) -> Option<[u8; 32]
         }
         i += 1;
     }
-    if mask.iter().filter(|&&byte| byte == 0).count() < 64 {
+    // Conservatively exclude common alignment-fill values even when one could
+    // also be an instruction or operand. Padding cannot extend the effective
+    // context used to satisfy the minimum length.
+    if bytes
+        .iter()
+        .zip(&mask)
+        .filter(|&(byte, masked)| *masked == 0 && !matches!(*byte, 0x00 | 0x90 | 0xcc))
+        .count()
+        < 64
+    {
         return None;
     }
     let mut hash = Sha256::new();

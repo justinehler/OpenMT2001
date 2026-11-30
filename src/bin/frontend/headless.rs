@@ -44,6 +44,8 @@ mod construction_actions;
 #[cfg(test)]
 #[path = "headless/full_day_tests.rs"]
 mod full_day_tests;
+#[path = "headless/incoming_offers.rs"]
+mod incoming_offers;
 #[path = "headless/property_actions.rs"]
 mod property_actions;
 
@@ -81,7 +83,7 @@ connected options (--host only):
   --actions FILE        timed actions for the local human (local runs support
                         buy, offer, property-sell, price, stock, rent, sell, takeover, demolish, convert, build,
                         card, card-target and rights;
-                        auction-leave, auction-bid and auction-pass scripts run separately;
+                        auction-leave, auction-bid and auction-pass can be mixed with city actions;
                         connected peers support all listed actions).
                         One `TICK ACTION ARGS...` per line: buy,
                         offer, build, price, stock, rent, sell, convert,
@@ -122,7 +124,10 @@ run:
   --seed N              host RNG seed, decimal or 0x hex (default 0). A save
                         start uses it for the startup reseed the load runs on.
   --frame-ms N          host milliseconds per frame (default 40)
-  --dialogs first|last|stop   reply to modal dialogs (default last)
+  --incoming-offer T,P,C,A  local fixture input: at Total T send rival P's
+                        native property offer for category C and amount A
+                        (repeatable; property must belong to the local human)
+  --dialogs first|last|wait|stop   reply to modal dialogs (default last)
   --auctions pass|wait|stop   human auction turn (default pass)
   --write-save FILE     write a V2 save when the run ends
   --autosave-dir DIR    copy each midnight autosave to DIR/autosave-N.sav;
@@ -140,6 +145,7 @@ pub const TICKS_PER_DAY: u32 = 15_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DialogPolicy {
+    Wait,
     First,
     Last,
     Stop,
@@ -201,6 +207,7 @@ pub struct Options {
     pub trace_ai: Option<(u32, u32)>,
     pub frame_ms: i32,
     pub dialogs: DialogPolicy,
+    incoming_offers: Vec<incoming_offers::Offer>,
     pub auctions: AuctionPolicy,
     pub write_save: Option<PathBuf>,
     pub autosave_dir: Option<PathBuf>,
@@ -374,6 +381,7 @@ impl Options {
             trace_ai: None,
             frame_ms: 40,
             dialogs: DialogPolicy::Last,
+            incoming_offers: Vec::new(),
             auctions: AuctionPolicy::Pass,
             write_save: None,
             autosave_dir: None,
@@ -477,13 +485,19 @@ impl Options {
                         .filter(|&ms| ms > 0)
                         .ok_or("--frame-ms must be a positive number")?
                 }
+                "--incoming-offer" => options
+                    .incoming_offers
+                    .push(incoming_offers::Offer::parse(&value()?)?),
                 "--dialogs" => {
                     options.dialogs = match value()?.as_str() {
                         "first" => DialogPolicy::First,
                         "last" => DialogPolicy::Last,
                         "stop" => DialogPolicy::Stop,
+                        "wait" => DialogPolicy::Wait,
                         other => {
-                            return Err(format!("--dialogs must be first, last or stop: {other}"));
+                            return Err(format!(
+                                "--dialogs must be first, last, wait or stop: {other}"
+                            ));
                         }
                     }
                 }
@@ -577,6 +591,9 @@ impl Options {
             && !connected
         {
             return Err("--shared-dir, --pace-ms, --quit-at, --starting-cash and --hold-result need --host or --join".into());
+        }
+        if connected && !options.incoming_offers.is_empty() {
+            return Err("--incoming-offer needs a local start".into());
         }
         if !connected && let Some(script) = &options.actions {
             business_actions::validate_local(script)?;
@@ -839,7 +856,7 @@ impl<'a, 'data> Tables<'a, 'data> {
     ) -> Result<crate::fresh_city::Inputs<'a, 'data>, String> {
         let (image, index, archive) = (self.image, self.index, &self.files.archive[..]);
         Ok(crate::fresh_city::Inputs {
-            tree_locators: Some(openmt2001::trees::Assets::load(image, index, archive)?.locators),
+            tree_locators: Some(openmt2001::trees::ambient_locators(image, index, archive)?),
             image,
             board: self.board,
             file: self.file,
@@ -905,7 +922,9 @@ fn run_city(options: &Options, out: &mut dyn Write) -> Result<End, String> {
     let files = Files::load(&options.paths)?;
     let paths = &options.paths;
     let game_data = std::sync::Arc::new(openmt2001::executable::game_data::extract(
-        &openmt2001::pe::PeImage::parse(&files.executable)?,
+        &openmt2001::pe::PeImage::parse(&files.executable)?.with_source_language(
+            &openmt2001::packed_language::PackedLanguage::load(&paths.language.join("tycoon"))?,
+        ),
         openmt2001::executable::notice::Report::current(),
     )?);
     let image = openmt2001::pe::PeImage::with_game_data(&files.executable, &game_data)?;
@@ -1221,11 +1240,10 @@ fn advance(
     let mut still = 0;
     let mut autosaves = 0;
     let mut responder = Responder::default();
-    let auction_script = options
-        .actions
-        .as_ref()
-        .is_some_and(|script| script.actions.iter().any(|timed| timed.action.is_auction()));
     let mut actions = options.actions.clone().map(actions::Runner::new);
+    let mut incoming = options.incoming_offers.clone();
+    incoming.sort_by_key(|offer| offer.tick);
+    let mut next_incoming = 0;
     let end = loop {
         let tick = session.world.clock.timing[0];
         if tick >= target {
@@ -1236,18 +1254,32 @@ fn advance(
             assets,
             options.frame_ms,
             |host, session, phase| {
-                let wanted = if auction_script {
-                    crate::live_host::InputPhase::Interface
-                } else {
-                    crate::live_host::InputPhase::Logic
-                };
-                if phase == wanted
-                    && let Some(runner) = &mut actions
-                {
-                    runner.run_due(
+                if phase == crate::live_host::InputPhase::Logic {
+                    while let Some(offer) = incoming.get(next_incoming) {
+                        let tick = session.world.clock.timing[0];
+                        if tick < offer.tick {
+                            break;
+                        }
+                        if tick != offer.tick {
+                            return Err("incoming offer missed its exact Total tick".into());
+                        }
+                        offer.submit(session)?;
+                        line(out, &format!("{{\"tick\":{tick},\"incoming_offer\":{},\"category\":{},\"amount\":{}}}", offer.sender, offer.category, offer.amount))?;
+                        next_incoming += 1;
+                    }
+                }
+                if let Some(runner) = &mut actions {
+                    runner.run_due_where(
                         session.world.clock.timing[0],
                         |action| {
-                            if auction_script {
+                            phase == if action.is_auction() {
+                                crate::live_host::InputPhase::Interface
+                            } else {
+                                crate::live_host::InputPhase::Logic
+                            }
+                        },
+                        |action| {
+                            if action.is_auction() {
                                 auction_actions::apply(host, session, assets, action)
                             } else {
                                 business_actions::apply_local(session, assets, action)
@@ -1434,6 +1466,7 @@ fn respond(
                 }));
             }
             let button = match options.dialogs {
+                DialogPolicy::Wait => continue,
                 DialogPolicy::Stop => {
                     return Ok(Some(End::Dialog {
                         callback: dialog.callback,
@@ -1649,6 +1682,44 @@ mod tests {
         assert!(with(&["--save", "y", "--autosave-dir", "d", "--autosaves", "0"]).is_err());
         assert!(with(&["--scenario", "x", "--checkpoint-saves", "d"]).is_err());
         assert!(with(&["--save", "y", "--checkpoint-saves", "d", "--rng"]).is_ok());
+    }
+
+    #[test]
+    fn parses_local_external_offers_and_wait_policy() {
+        let options = parse(&[
+            "--save",
+            "input.sav",
+            "--assets",
+            "assets",
+            "--scene-root",
+            "scene",
+            "--executable",
+            "game/mc.exe",
+            "--incoming-offer",
+            "10000,1,30,2000",
+            "--dialogs",
+            "wait",
+        ])
+        .unwrap();
+        assert_eq!(options.incoming_offers.len(), 1);
+        assert_eq!(options.dialogs, DialogPolicy::Wait);
+        assert!(
+            parse(&[
+                "--host",
+                "12700",
+                "--scenario",
+                "net0",
+                "--assets",
+                "assets",
+                "--scene-root",
+                "scene",
+                "--executable",
+                "game/mc.exe",
+                "--incoming-offer",
+                "10000,1,30,2000"
+            ])
+            .is_err()
+        );
     }
 
     #[test]
@@ -2167,6 +2238,7 @@ mod tests {
             trace_ai: None,
             frame_ms: 40,
             dialogs: DialogPolicy::Last,
+            incoming_offers: Vec::new(),
             auctions: AuctionPolicy::Pass,
             write_save: None,
             autosave_dir: None,

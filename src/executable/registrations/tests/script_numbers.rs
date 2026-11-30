@@ -1,5 +1,5 @@
 use super::*;
-use crate::game_data::scripts::*;
+use crate::game_data::{residents::COMMODITY_DEFAULTS, scripts::*};
 
 fn bindings(f: &mut Fixture, symbols: &[&str], seed: u32) -> Vec<f32> {
     let mut values = vec![0.; symbols.len()];
@@ -193,8 +193,8 @@ fn commodity_rows(f: &mut Fixture, at: usize) -> [[u8; 28]; 32] {
         let mut row = [0x5a; 28];
         for (offset, value) in [
             (0, index as u32),
-            (4, 5000 + index as u32),
-            (8, 6000 + index as u32),
+            (4, 120 + index as u32),
+            (8, 220 + index as u32),
             (12, 7100 + index as u32),
             (20, (index as f32 + 1.25).to_bits()),
             (24, (index as f32 + 0.75).to_bits()),
@@ -209,6 +209,20 @@ fn commodity_rows(f: &mut Fixture, at: usize) -> [[u8; 28]; 32] {
     rows
 }
 
+fn assert_commodity_fields(
+    definitions: &crate::game_data::residents::CommodityDefaults,
+    rows: &[[u8; 28]; 32],
+) {
+    for (row, bytes) in definitions.rows.iter().zip(rows) {
+        let word = |at| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+        assert_eq!(row.ordinal, word(0));
+        assert_eq!(row.reserved, bytes[12..16]);
+        assert_eq!(row.active, bytes[16..20]);
+        assert_eq!(row.value.to_bits(), word(20));
+        assert_eq!(row.markup.to_bits(), word(24));
+    }
+}
+
 #[test]
 fn moved_commodity_defaults_retain_fields_padding_and_memberships() {
     for at in [0x4700, 0x4804] {
@@ -216,7 +230,7 @@ fn moved_commodity_defaults_retain_fields_padding_and_memberships() {
         let rows = commodity_rows(&mut f, at);
         let image = PeImage::parse(&f.bytes).unwrap();
         let definitions = image.game_data().unwrap().get(COMMODITY_DEFAULTS).unwrap();
-        assert_eq!(definitions.rows.map(|row| row.encode()), rows);
+        assert_commodity_fields(definitions, &rows);
         #[cfg(feature = "lua4")]
         {
             let state = crate::commodity_script::State::from_v14(&image, [7; 5]).unwrap();
@@ -274,17 +288,24 @@ fn source_commodity_defaults_equal_own_rows_with_forced_discovery() {
     for supplied in [&bytes, &moved_identity] {
         let image = PeImage::parse(supplied).unwrap();
         let definitions = image.game_data().unwrap().get(COMMODITY_DEFAULTS).unwrap();
-        assert_eq!(
-            definitions.rows.map(|row| row.encode()).concat(),
-            bytes[offset..offset + 32 * 28]
-        );
+        let mut expected = std::array::from_fn(|i| {
+            bytes[offset + i * 28..offset + (i + 1) * 28]
+                .try_into()
+                .unwrap()
+        });
+        assert_commodity_fields(definitions, &expected);
+        for row in &mut expected {
+            for at in [4, 8] {
+                let native = u32::from_le_bytes(row[at..at + 4].try_into().unwrap());
+                row[at..at + 4].copy_from_slice(&image.canonical_text_id(native).to_le_bytes());
+            }
+        }
         #[cfg(feature = "lua4")]
         assert_eq!(
             crate::commodity_script::State::from_v14(&image, [0; 5])
                 .unwrap()
-                .rows
-                .concat(),
-            bytes[offset..offset + 32 * 28]
+                .rows,
+            expected
         );
     }
 }

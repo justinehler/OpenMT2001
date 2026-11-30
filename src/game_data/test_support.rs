@@ -1,5 +1,5 @@
 //! Invented zero-valued inputs for tests whose subject is session behavior,
-//! rather than executable discovery. No source file or native offset is used.
+//! rather than executable discovery. Preserve other authored source families.
 use super::*;
 use super::{players::*, scripts::*};
 pub fn session_defaults() -> GameDataStore {
@@ -10,12 +10,19 @@ pub fn session_defaults_for_image(image: &crate::pe::PeImage<'_>) -> GameDataSto
 }
 fn defaults(image: Option<&crate::pe::PeImage<'_>>) -> GameDataStore {
     fn insert<T: GameItem>(builder: &mut StoreBuilder, key: ItemKey<T>, value: T) {
+        builder.store.entries.remove(&key.id());
         builder
             .declare(key, SourceId(0), 0, vec![], vec![])
             .unwrap();
         builder.insert(key, value, false).unwrap();
     }
-    let mut builder = StoreBuilder::new(crate::executable::notice::Report::current());
+    let mut builder = match image {
+        Some(image) => StoreBuilder {
+            store: super::testing::authored_ai(image.raw().file_bytes()).unwrap(),
+        },
+        None => StoreBuilder::new(crate::executable::notice::Report::default()),
+    };
+    builder.store.capabilities = crate::executable::notice::Report::default();
     insert(&mut builder, INITIAL_CASH, InitialCash { amount: 0. });
     insert(&mut builder, DEFAULT_NAME, DefaultName { bytes: vec![] });
     insert(&mut builder, NOTIFICATION, Notification { threshold: 0. });
@@ -45,34 +52,13 @@ fn defaults(image: Option<&crate::pe::PeImage<'_>>) -> GameDataStore {
             },
         );
     }
-    insert(
-        &mut builder,
-        COMMODITY_DEFAULTS,
-        CommodityDefaults {
-            rows: std::array::from_fn(|i| CommodityDefinition {
-                ordinal: i as u32,
-                label: crate::executable::text::NativeTextRow(0),
-                short_label: crate::executable::text::NativeTextRow(0),
-                metadata: 0,
-                activity: [0; 4],
-                value: 0.,
-                markup: 0.,
-            }),
-        },
-    );
-    builder
-        .declare(world::CATEGORY_CATALOG, SourceId(0), 0, vec![], vec![])
-        .unwrap();
-    match image
-        .map(|image| image.world_category_catalog())
-        .transpose()
-    {
-        Ok(Some(catalog)) => builder
-            .insert(world::CATEGORY_CATALOG, catalog, false)
-            .unwrap(),
-        _ => builder
+    if image.is_none() {
+        builder
+            .declare(world::CATEGORY_CATALOG, SourceId(0), 0, vec![], vec![])
+            .unwrap();
+        builder
             .unavailable(world::CATEGORY_CATALOG, Absence::Missing)
-            .unwrap(),
+            .unwrap();
     }
     builder.finish().unwrap()
 }

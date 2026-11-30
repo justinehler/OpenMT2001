@@ -35,8 +35,7 @@ pub fn windows(
     profiles: &[[u8; 0x650]],
     hour: i32,
 ) -> Result<(bool, bool), String> {
-    let profile = profiles
-        .get(word(&player.bytes, 0x150) as usize)
+    let profile = crate::ai_profiles::from_character(profiles, word(&player.bytes, 0x150) as usize)
         .ok_or("AI time profile missing")?;
     let offset = (word(&player.bytes, 0x13f4) as usize)
         .checked_mul(20)

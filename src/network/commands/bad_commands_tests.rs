@@ -369,6 +369,8 @@ fn bad_auction_phases_participants_and_amounts_are_identical_noops() {
     for phase in [0, 2, 3] {
         for (action, participant, amount) in [
             (0, 5, 1000),
+            (1, 5, 0),
+            (2, 5, 0),
             (0, 0, 1000),
             (0, 1, 0),
             (0, 1, u32::MAX),
@@ -376,6 +378,10 @@ fn bad_auction_phases_participants_and_amounts_are_identical_noops() {
             (1, 0, 0),
             (2, 0, 0),
         ] {
+            // Out-of-turn pass/withdraw is a native command, not bad input.
+            if phase == 2 && participant == 0 && matches!(action, 1 | 2) {
+                continue;
+            }
             probes.push((
                 phase,
                 auction(
@@ -839,5 +845,67 @@ fn targeted_cards_keep_native_stale_target_effects_and_deck_release() {
             peers[1].world.city.ledgers.businesses
         );
         assert_eq!(peers[0].world.city.buildings, peers[1].world.city.buildings);
+    }
+}
+
+#[test]
+fn authority_status_and_removal_need_a_retained_roster_row() {
+    let bytes = image_bytes();
+    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let board = crate::board::Board::from_v14(&image).unwrap();
+    let (_, binding, _) = owner();
+    let mut requests = (0..=4)
+        .map(|reason| Request::player_status(0, 5, reason))
+        .collect::<Vec<_>>();
+    requests.push(Request::player_removal(0, 5));
+    for request in requests {
+        for host in [true, false] {
+            let mut session = TestSession::new(&image, &board);
+            // Transport slots are not evidence that the city has that many
+            // players. A host can name a transport-valid absent city row.
+            let mut adapter = Adapter::new(
+                binding,
+                host,
+                if host { 0 } else { 4 },
+                vec![Some(0), Some(4), None, None, None, None],
+            )
+            .unwrap();
+            let before = session
+                .roster
+                .manager
+                .players
+                .iter()
+                .map(|p| p.bytes.clone())
+                .collect::<Vec<_>>();
+            adapter
+                .enqueue(
+                    &Commit {
+                        order: 0,
+                        due: 125,
+                        request: request.clone(),
+                    },
+                    &mut session.queue,
+                    &mut session.world.city.categories,
+                    100,
+                )
+                .unwrap();
+            while session.world.clock.timing[0] < 125 {
+                session.try_tick(&image, &board).unwrap();
+            }
+            assert_eq!(
+                session
+                    .roster
+                    .manager
+                    .players
+                    .iter()
+                    .map(|p| p.bytes.clone())
+                    .collect::<Vec<_>>(),
+                before
+            );
+            assert!(session.queue.snapshot().unwrap().is_empty());
+            assert_eq!(session.network_ended, 0);
+            assert!(!session.controls.abort);
+            assert!(!session.world.city.result_notice);
+        }
     }
 }

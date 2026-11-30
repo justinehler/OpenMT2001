@@ -18,15 +18,14 @@ pub(super) struct Anchor {
 const LENGTHS: [usize; 5] = [4, 32, 4, 24, 40];
 // Whole-file identities and source offsets only. Existing raw-family metadata
 // supplies 1.3; the additional known copies use the same validated projection.
-// Zero marks an older appearance family without a proved source location.
 const KNOWN: [(&str, [usize; 5]); 4] = [
     (
         "3547d55e1cd6fe608b7d155b9a3283534204a134668c73013215abf2e35b1a95",
-        [0x131d10, 0x131d18, 0x11a040, 0, 0x135aa8],
+        [0x131d10, 0x131d18, 0x11a040, 0x12ca6c, 0x135aa8],
     ),
     (
         "c92fb2c76bd5318540a58b748b574f97db99e1361b9889be326b1c7dd8f7d55d",
-        [0x132ba0, 0x132ba8, 0x11b040, 0, 0x136984],
+        [0x132ba0, 0x132ba8, 0x11b040, 0x12d904, 0x136984],
     ),
     (
         "91bb79b697c9c8b4a06145c655ffc54a300952f600674886252215128d6c2928",

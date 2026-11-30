@@ -6,7 +6,10 @@
 //! data.at(0x123456, 4);
 //! # }
 //! ```
+pub mod economy;
+
 use crate::executable::notice::{Report, State};
+pub mod transport;
 use std::{
     any::{Any, TypeId},
     collections::BTreeMap,
@@ -18,7 +21,9 @@ pub mod scripts;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
 
-pub const CATALOGUE_REVISION: u16 = 1;
+pub mod residents;
+
+pub const CATALOGUE_REVISION: u16 = 2;
 
 /// Engine-authored catalogue identity. A major change defines a new schema.
 /// Names are static catalogue declarations; a future pack reader must match
@@ -449,7 +454,23 @@ pub struct OfferRetry {
 impl GameItem for OfferRetry {}
 pub const OFFER_RETRY: ItemKey<OfferRetry> = ItemKey::new("ai", "offer_retry", 1);
 
+/// Full and alternate labels, in the owning catalogue's semantic row order.
+/// Only canonical keys survive extraction; native bank rows stay source-side.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CatalogLabels {
+    pub rows: Vec<[crate::executable::text::TextKey; 2]>,
+}
+impl GameItem for CatalogLabels {}
+pub const BUSINESS_LABELS: ItemKey<CatalogLabels> = ItemKey::new("economy", "business_labels", 1);
+pub const COMMODITY_LABELS: ItemKey<CatalogLabels> =
+    ItemKey::new("resident", "commodity_labels", 1);
+
 #[cfg(test)]
 mod tests;
 
+pub mod ai;
 pub mod world;
+
+pub mod presentation;
+#[cfg(any(test, feature = "test-support"))]
+pub mod testing;

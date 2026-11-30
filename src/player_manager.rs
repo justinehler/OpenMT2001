@@ -174,8 +174,7 @@ impl Player {
             return Err("truncated AI player".into());
         }
         let character = word(&self.bytes, 0x150) as usize;
-        let profile = profiles
-            .get(character)
+        let profile = crate::ai_profiles::from_character(profiles, character)
             .filter(|_| character < 10)
             .ok_or("AI character leaves profile table")?;
         let offset = 0x614_i64 + i64::from(word(&self.bytes, 0x13f4) as i32) * 20;

@@ -1193,6 +1193,187 @@ fn hostile_client_auction_actions_do_not_change_or_end_the_host_game() {
     }
 }
 
+#[test]
+fn repeated_client_passes_and_withdrawals_rotate_on_every_peer() {
+    let bytes = image_bytes();
+    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let board = crate::board::Board::from_v14(&image).unwrap();
+    for action in [1, 2] {
+        let mut sessions = [
+            TestSession::new(&image, &board),
+            TestSession::new(&image, &board),
+        ];
+        for session in &mut sessions {
+            add_ai_participant(session);
+            bidding_room(session);
+        }
+        let mut expected: [u8; 128] = sessions[0].world.city.auction.controller.record[..128]
+            .try_into()
+            .unwrap();
+        for _ in 0..2 {
+            crate::ai_messages::offers::auction::apply(
+                crate::ai_messages::offers::auction::Command {
+                    action,
+                    participant: 1,
+                    amount: 0,
+                },
+                &mut expected,
+                3,
+                true,
+                |_, _| Ok(()),
+            )
+            .unwrap();
+        }
+        assert_eq!(crate::player_manager::word(&expected, 0x58), 0);
+        assert_eq!(
+            crate::player_manager::word(&expected, 0x64),
+            if action == 1 { 2 } else { 0 }
+        );
+        let (host, client, peer) = worker::tests::playing_pair(false);
+        let hb = host
+            .bind_world(sessions[0].world.topology.epoch().serial())
+            .unwrap();
+        let cb = client
+            .bind_world(sessions[1].world.topology.epoch().serial())
+            .unwrap();
+        let peers = vec![Some(0), Some(peer), None];
+        let mut adapters = [
+            Adapter::new(hb, true, 0, peers.clone()).unwrap(),
+            Adapter::new(cb, false, peer, peers).unwrap(),
+        ];
+        // Both ordinary clicks leave the client's controller untouched until
+        // the host reply arrives. The second command is a new request serial.
+        let before = sessions[1].world.city.auction.controller.record;
+        for _ in 0..2 {
+            let session = &mut sessions[1];
+            adapters[1]
+                .submit_auction(
+                    &client,
+                    descriptor(0x1f, false, &[(20, action), (24, 1)]),
+                    0,
+                    &mut session.queue,
+                    &mut session.world.city.categories,
+                    100,
+                )
+                .unwrap();
+        }
+        assert_eq!(sessions[1].world.city.auction.controller.record, before);
+        let until = Instant::now() + Duration::from_secs(30);
+        while sessions
+            .iter()
+            .any(|s| s.world.city.auction.controller.record[..128] != expected)
+        {
+            for ((session, adapter), worker) in
+                sessions.iter_mut().zip(&mut adapters).zip([&host, &client])
+            {
+                adapter
+                    .pump(
+                        worker,
+                        session.world.clock.timing[0],
+                        &mut session.queue,
+                        &mut session.world.city.categories,
+                        Targets::default(),
+                        &mut session.world.city.pause,
+                        &mut session.tasks,
+                    )
+                    .unwrap();
+                session.tick(&image, &board);
+            }
+            assert!(
+                Instant::now() < until,
+                "repeated auction commands did not arrive"
+            );
+            thread::sleep(Duration::from_millis(2));
+        }
+        for session in &sessions {
+            assert_eq!(
+                session.world.city.auction.controller.record[..128],
+                expected
+            );
+            assert_eq!(session.network_ended, 0);
+            assert!(!session.controls.abort);
+        }
+    }
+}
+
+#[test]
+fn pass_and_withdraw_floods_cannot_reopen_results_or_underflow_passes() {
+    let bytes = image_bytes();
+    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let board = crate::board::Board::from_v14(&image).unwrap();
+    for host in [true, false] {
+        for action in [1, 2] {
+            let mut session = TestSession::new(&image, &board);
+            bidding_room(&mut session);
+            put(
+                &mut session.world.city.auction.controller.record,
+                0x5c,
+                u32::MAX,
+            );
+            if action == 2 {
+                // A withdrawn row can still submit passes in the original.
+                // Withdrawing the remaining row must settle rather than wrap.
+                session.world.city.auction.controller.record[8] = 0;
+                put(&mut session.world.city.auction.controller.record, 0x64, 2);
+            }
+            let mut messages = crate::player_messages::Context {
+                arena: crate::player_messages::Arena { next: 0x10000 },
+                current_player: session.roster.status.current_player,
+                network: [true, host],
+                prior: [0; 48],
+            };
+            let mut utilities = economy::Utilities::new([0; 4]);
+            let mut runtime = live_commands::Runtime {
+                city: &mut session.world.city,
+                roster: &mut session.roster,
+                population: &mut session.population,
+                utilities: &mut utilities,
+                board: &board,
+                event_cards: &mut session.deck,
+                message_context: &mut messages,
+            };
+            for _ in 0..64 {
+                runtime
+                    .auction_phase(
+                        &descriptor(0x1f, false, &[(20, action), (24, 1)]),
+                        &mut session.world.clock,
+                        [true, host],
+                        |_, _| Ok(0),
+                    )
+                    .unwrap();
+            }
+            assert_eq!(runtime.city.auction.controller.record[0x70], 1);
+            assert_eq!(
+                crate::player_manager::word(&runtime.city.auction.controller.record, 0x64),
+                if action == 1 { 2 } else { 0 }
+            );
+            let result = runtime.city.auction.controller.record;
+            // Neither more passes nor withdrawals can mutate a pending result
+            // or reset its timeout while the authority publishes phase 4/5.
+            for phase in [2, 4, 5] {
+                put(&mut runtime.city.auction.controller.record, 0x74, phase);
+                put(&mut runtime.city.auction.controller.record, 0x78, 100);
+                let before = runtime.city.auction.controller.record;
+                for action in [0, 1, 2] {
+                    runtime
+                        .auction_phase(
+                            &descriptor(0x1f, false, &[(20, action), (24, 1), (28, 1000)]),
+                            &mut session.world.clock,
+                            [true, host],
+                            |_, _| Ok(0),
+                        )
+                        .unwrap();
+                }
+                assert_eq!(runtime.city.auction.controller.record, before);
+            }
+            assert_eq!(
+                runtime.city.auction.controller.record[..0x74],
+                result[..0x74]
+            );
+        }
+    }
+}
+
 fn add_ai_participant(session: &mut TestSession) {
     let mut ai = player_manager::Player {
         reference: 0x3000,

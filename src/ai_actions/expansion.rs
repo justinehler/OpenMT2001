@@ -184,6 +184,7 @@ mod tests {
         for (i, id) in members.iter().enumerate() {
             exe[row + i * 4..row + i * 4 + 4].copy_from_slice(&id.to_le_bytes());
         }
+        synthetic_economy::complete_defaults(&mut exe);
         exe
     }
 
@@ -194,7 +195,8 @@ mod tests {
     fn clear_space_gates_on_largest_vacant_area() {
         const CATEGORY: usize = 29;
         let exe = synthetic_image(3, CATEGORY, [CATEGORY as i32, -1, -1, -1]);
-        let image = crate::pe::PeImage::parse(&exe).unwrap();
+        let data = crate::game_data::testing::authored_ai(&exe).unwrap();
+        let image = crate::pe::PeImage::with_game_data(&exe, &data).unwrap();
         let mut categories = [[0u8; 380]; 52];
         categories[CATEGORY][5] = 1;
         let catalog = crate::business_pool::BusinessCatalog::from_rows([[0; 0x74]; 45]);
@@ -704,4 +706,16 @@ mod build_tests {
         }
         assert!(r.0.is_empty());
     }
+}
+
+#[cfg(test)]
+mod synthetic_economy {
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/support/economy_code.rs"
+    ));
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/support/economy_defaults.rs"
+    ));
 }

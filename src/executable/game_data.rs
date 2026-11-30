@@ -1,11 +1,12 @@
 //! Source-only projection into named products. Consumers never receive this
 //! module's PE view, canonical schemas, native locations or provenance spans.
+mod economy;
+
 use crate::game_data::{
     Absence, GameDataStore, OFFER_RETRY, OfferRetry, Requirement, SourceId, StoreBuilder,
 };
 
 mod category;
-mod commodities;
 mod player_anchors;
 mod players;
 
@@ -13,7 +14,7 @@ pub fn extract(
     image: &crate::pe::PeImage<'_>,
     report: super::notice::Report,
 ) -> Result<GameDataStore, String> {
-    let mut builder = StoreBuilder::new(report);
+    let mut builder = StoreBuilder::new(report.clone());
     // The retry gate is evaluated only when requested by AI; it is not an
     // executable-admission or whole-city startup requirement.
     builder.declare(
@@ -44,21 +45,13 @@ pub fn extract(
     }
     script_numbers(image.raw(), &mut builder)?;
     players::extract(image.raw(), &mut builder)?;
-    {
-        use crate::game_data::scripts::COMMODITY_DEFAULTS;
-        builder.declare(
-            COMMODITY_DEFAULTS,
-            SourceId(0),
-            0,
-            vec![Requirement::Optional("Commodity definitions")],
-            vec![],
-        )?;
-        match commodities::extract(image.raw()) {
-            Ok(value) => builder.insert(COMMODITY_DEFAULTS, value, false)?,
-            Err(reason) => builder.unavailable(COMMODITY_DEFAULTS, reason)?,
-        }
-    }
     category::register(image, &mut builder)?;
+    super::text_fields::extract(image, &mut builder, &report)?;
+    economy::extract(image, &mut builder)?;
+    super::transport::extract(image.raw(), &mut builder)?;
+    super::ai::register(image, &mut builder)?;
+    super::presentation::extract(image.raw(), &mut builder)?;
+    super::residents::extract(image.raw(), &mut builder)?;
     builder.finish()
 }
 

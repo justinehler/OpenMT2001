@@ -193,13 +193,20 @@ impl World {
         let mut ai_neighbors = crate::ai_neighbors::Cache::default();
         ai_neighbors.refresh(&categories, image)?;
         let (roads, road_segment_count) = board.traffic_roads()?;
-        let road_network = crate::traffic::road::construction::RoadNetwork::build(
-            &roads,
-            road_segment_count,
-            &mut categories,
-            52,
-            &crate::traffic::road::construction::ConstructionSettings::from_v14(image)?,
-        )?;
+        let road_network =
+            match crate::traffic::road::construction::ConstructionSettings::from_v14(image) {
+                Ok(settings) => crate::traffic::road::construction::RoadNetwork::build(
+                    &roads,
+                    road_segment_count,
+                    &mut categories,
+                    52,
+                    &settings,
+                )?,
+                Err(_) => crate::traffic::road::construction::RoadNetwork::unavailable(
+                    roads,
+                    road_segment_count,
+                ),
+            };
         Ok(Self {
             clock,
             city: City {
@@ -256,7 +263,11 @@ impl World {
             models,
             difficulty: host.difficulty,
             hour: self.clock.hour() as i32,
-            discount: image.f32_at(0x53be78)?,
+            discount: image
+                .game_data()?
+                .get(crate::game_data::economy::CONSTRUCTION_ALLOWANCE)
+                .map_err(|e| e.to_string())?
+                .discount,
             // Original822958 then822954; conversion preserves low bytes.
             date: [self.clock.calendar[2] as u8, self.clock.calendar[1] as u8],
             timestamp: self.clock.timing[0],
@@ -565,8 +576,16 @@ impl Roster {
             ai_demand_rows: &city.ai_demand.rows,
             active_player_count: crate::player_manager::word(&self.manager.bytes, 12),
             construction_components: &mut city.construction_components,
-            construction_allowance: i32::from_le_bytes(image.at(0x541c7c, 4)?.try_into().unwrap()),
-            construction_discount: image.f32_at(0x53be78)?,
+            construction_allowance: image
+                .game_data()?
+                .get(crate::game_data::economy::CONSTRUCTION_ALLOWANCE)
+                .map_err(|e| e.to_string())?
+                .amount,
+            construction_discount: image
+                .game_data()?
+                .get(crate::game_data::economy::CONSTRUCTION_ALLOWANCE)
+                .map_err(|e| e.to_string())?
+                .discount,
             affordability_override: false,
             acquisition_checks: false, //4b91b1 startup default.
             proposal_identity: &mut self.proposal_identity,
@@ -924,7 +943,11 @@ impl Roster {
                 .try_into()
                 .map_err(|_| "AI allowance truncated")?,
         );
-        let discount = image.f32_at(0x53be78)?;
+        let discount = image
+            .game_data()?
+            .get(crate::game_data::economy::CONSTRUCTION_ALLOWANCE)
+            .map_err(|e| e.to_string())?
+            .discount;
         let ownership = std::cell::RefCell::new(std::mem::take(&mut self.ai_ownership));
         let clock = &world.clock;
         let city = &mut world.city;

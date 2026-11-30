@@ -90,39 +90,3 @@ pub const OBJECTIVE_SYMBOLS: &[&str] = &[
     "OBJECTIVE_PAPERWEALTH_BY_AMOUNT",
     "OBJECTIVE_SALES",
 ];
-/// Source-owned definition fields. Activity includes the native padding bytes
-/// because the existing runtime/save row retains them across script overrides.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct CommodityDefinition {
-    pub ordinal: u32,
-    pub label: crate::executable::text::NativeTextRow,
-    pub short_label: crate::executable::text::NativeTextRow,
-    pub metadata: u32,
-    pub activity: [u8; 4],
-    pub value: f32,
-    pub markup: f32,
-}
-impl CommodityDefinition {
-    pub fn encode(self) -> [u8; 28] {
-        let mut row = [0; 28];
-        for (offset, value) in [
-            (0, self.ordinal),
-            (4, self.label.0),
-            (8, self.short_label.0),
-            (12, self.metadata),
-            (20, self.value.to_bits()),
-            (24, self.markup.to_bits()),
-        ] {
-            row[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
-        }
-        row[16..20].copy_from_slice(&self.activity);
-        row
-    }
-}
-#[derive(Clone, Debug, PartialEq)]
-pub struct CommodityDefaults {
-    pub rows: [CommodityDefinition; 32],
-}
-impl GameItem for CommodityDefaults {}
-pub const COMMODITY_DEFAULTS: ItemKey<CommodityDefaults> =
-    ItemKey::new("scripts", "commodity_defaults", 1);
