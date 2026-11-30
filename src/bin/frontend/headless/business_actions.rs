@@ -160,7 +160,10 @@ pub(super) fn validate_local(script: &super::actions::Script) -> Result<(), Stri
     let terms = script.actions.iter().any(|t| {
         matches!(
             t.action,
-            Action::Price { .. } | Action::Stock { .. } | Action::Rent { .. }
+            Action::Price { .. }
+                | Action::Stock { .. }
+                | Action::Rent { .. }
+                | Action::Rights { .. }
         )
     });
     if auction && terms {
@@ -203,8 +206,35 @@ pub(super) fn apply_local(
                 edit::Action::Rent { increase }
             })
         }
+        Action::Rights { category } => rights(session, *category),
         _ => Err(format!("{} is unsupported in a local run", action.name())),
     }
+}
+
+/// The property-rights button's current owner/rights/pending checks and producer.
+pub(super) fn rights(session: &mut Session<'_>, category: u32) -> Result<Outcome, String> {
+    let before = session.inspect_property_rights(category, 0)?;
+    if !before.activate_visible {
+        return Ok(Outcome::Refused(format!(
+            "rights activation is disabled on block {category}"
+        )));
+    }
+    session.activate_property_rights(category, 0)?;
+    let mut detail = format!(
+        "rights on block {category}, pending={}",
+        session.world.categories[category as usize][0x6d]
+    );
+    for (_, due, admission, _, command) in session.live_commands.snapshot()? {
+        if let openmt2001::live_commands::Command::Auction { descriptor } = command
+            && word(descriptor, 4) == 25
+            && word(descriptor, 20) == category
+        {
+            detail.push_str(&format!(
+                ", queue_due_total={due}, admission_due_total={admission}"
+            ));
+        }
+    }
+    Ok(Outcome::Applied(detail))
 }
 
 #[cfg(test)]

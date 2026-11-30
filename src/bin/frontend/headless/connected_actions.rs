@@ -98,6 +98,7 @@ pub fn apply(
             )
         }
         Action::Card { button } => card(host, session, assets, *button),
+        Action::Rights { category } => super::business_actions::rights(session, *category),
         Action::Chat { text } => chat(session, text),
     }
 }

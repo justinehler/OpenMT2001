@@ -94,6 +94,9 @@ pub enum Action {
     Card {
         button: Option<u32>,
     },
+    Rights {
+        category: u32,
+    },
     Chat {
         text: String,
     },
@@ -113,6 +116,7 @@ impl Action {
             Self::Demolish { .. } => "demolish",
             Self::Convert { .. } => "convert",
             Self::Card { .. } => "card",
+            Self::Rights { .. } => "rights",
             Self::Chat { .. } => "chat",
             Self::AuctionLeave => "auction-leave",
         }
@@ -273,6 +277,12 @@ fn parse_action(name: &str, args: &[&str], rest: &str) -> Result<Action, String>
                 return Err("card button must be 0 to 3".into());
             }
             Action::Card { button }
+        }
+        "rights" => {
+            arity(1, 1)?;
+            Action::Rights {
+                category: category(args[0])?,
+            }
         }
         "chat" => {
             if rest.is_empty() {
