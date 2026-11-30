@@ -150,7 +150,7 @@ fn final_statistics_result_close_menu_commits_progression_once() {
 #[test]
 fn skirmish_profile_results_preserve_campaign_and_return_to_main() {
     let scratch = openmt2001::fixtures::ScratchDirectory::new("SKIRMISH_RESULTS");
-    for (sequence, end, won) in [(Sequence::Win, 1, true), (Sequence::Lose, 2, false)] {
+    let fresh_catalog = || {
         let mut catalog = catalog(200015);
         for id in [300001, 300002] {
             catalog
@@ -169,9 +169,15 @@ fn skirmish_profile_results_preserve_campaign_and_return_to_main() {
                 )
                 .unwrap();
         }
-        let campaign_before = catalog.levels[..2].to_vec();
+        // A loss is written only when the played registration was unlocked.
+        catalog.unlock(300001);
         assert!(catalog.select(300001, true));
         catalog.difficulty = 1;
+        catalog
+    };
+    for (sequence, end, won) in [(Sequence::Win, 1, true), (Sequence::Lose, 2, false)] {
+        let mut catalog = fresh_catalog();
+        let campaign_before = catalog.levels[..2].to_vec();
         let path =
             crate::campaign_store::profile_path(&scratch.0, format!("{sequence:?}").as_bytes());
         let mut host = pending(sequence);
@@ -181,19 +187,16 @@ fn skirmish_profile_results_preserve_campaign_and_return_to_main() {
                 .unwrap(),
             sequence
         );
-        assert_eq!(&catalog.levels[..2], campaign_before);
-        let mut reopened = catalog.clone();
+        let mut reopened = fresh_catalog();
         crate::campaign_store::load_progress(&mut reopened, &path).unwrap();
-        assert_eq!(&reopened.levels[..2], campaign_before);
-        assert_eq!(catalog.selected_level().unwrap().attempts(), 1);
-        assert_eq!(
-            catalog.selected_level().unwrap().completed(),
-            [false, won, false]
-        );
-        assert_eq!(
-            catalog.levels[catalog.find(300002).unwrap()].unlocked(),
-            won
-        );
+        for result in [&catalog, &reopened] {
+            assert_eq!(&result.levels[..2], campaign_before);
+            let played = &result.levels[result.find(300001).unwrap()];
+            assert_eq!(played.attempts(), 1);
+            assert_eq!(played.completed(), [false, won, false]);
+            assert!(played.unlocked());
+            assert_eq!(result.levels[result.find(300002).unwrap()].unlocked(), won);
+        }
         assert_eq!(host.result_review(&catalog), Some(ResultReview::Statistics));
         host.close_statistics(&mut openmt2001::pause::State::default(), &mut [])
             .unwrap();

@@ -469,6 +469,7 @@ fn original_25_skirmish_maps_net1_startup_matrix() {
                     assert_eq!(word(player,0x150), token);
                     assert_eq!(word(player,0x154), kind);
                 }
+                // The startup matrix explicitly passes no named profile.
                 assert!(session.campaign_profile.is_none());
                 assert!(session.network_command_timer.is_none());
                 let buildings = session.world.buildings.iter().filter(|row| row[0x3f] != 0).count();
@@ -731,6 +732,7 @@ fn skirmish_map_cold_reload_continuation(map: &'static str) {
                 }
                 assert_eq!(session.world.ledgers.players[slot].cash, 6500.);
             }
+            // This reload fixture was initialized with profile_path=None.
             assert!(session.campaign_profile.is_none());
             assert!(session.network_command_timer.is_none());
             // A deliberately distinct active objective must not replace selected+870.
@@ -783,6 +785,7 @@ fn skirmish_map_cold_reload_continuation(map: &'static str) {
                 &resumed.saved_player_metadata[..2],
                 &session.saved_player_metadata[..2]
             );
+            // Its save has no profile owner, so cold restore cannot attach one.
             assert!(resumed.campaign_profile.is_none());
             assert!(resumed.network_command_timer.is_none());
             assert_eq!(resumed.skirmish_map, session.skirmish_map);
