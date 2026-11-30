@@ -190,7 +190,13 @@ impl View {
         assets
             .button_at(&self.state, point)
             .filter(|&button| button != 0 || self.toggle_visible())
-            .or_else(|| assets.player_at(self, point).map(|player| player + 3))
+            .or_else(|| {
+                self.state
+                    .open
+                    .then(|| assets.player_at(self, point))
+                    .flatten()
+                    .map(|player| player + 3)
+            })
     }
     /// 427210 uses the same open/close caption IDs as Main (41fae0).
     pub fn toggle_tooltip_at(&self, assets: &Assets, point: [i32; 2]) -> Option<u32> {
@@ -927,9 +933,15 @@ mod tests {
             objective: 0,
             rows: (0..6).map(|i| (i, [i as f32; 9])).collect(),
         });
+        view.state.open = false;
         let point = |i: usize| Some([i as i32 * 40 + 10, 630]);
         assert_eq!(view.click_target(&assets, point(0)), Some(0));
         assert_eq!(view.click_target(&assets, point(1)), None, "closed arrow");
+        assert_eq!(
+            view.click_target(&assets, point(3)),
+            None,
+            "closed portrait"
+        );
         view.state.open = true;
         assert_eq!(view.click_target(&assets, point(1)), Some(1));
         assert_eq!(view.click_target(&assets, point(2)), Some(2));
