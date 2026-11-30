@@ -1223,7 +1223,16 @@ impl Route {
                 }
             });
             let title = self.title(view.snapshot.settings.level)?;
-            let difficulty = self.lobby_difficulty(&view.snapshot.settings)?;
+            // A caption must never take the lobby down (a peer may not have the
+            // script yet): fall back to the standalone difficulty row.
+            let difficulty = self
+                .lobby_difficulty(&view.snapshot.settings)
+                .or_else(|_| {
+                    [1654, 1655, 1658]
+                        .get(view.snapshot.settings.difficulty as usize)
+                        .and_then(|&id: &usize| self.strings.get(id).cloned())
+                        .ok_or_else(|| "lobby difficulty label missing".to_string())
+                })?;
             let selected = match p.and_then(|p| self.target(p)) {
                 Some(Target::Lobby(id)) => Some(id),
                 _ => None,
