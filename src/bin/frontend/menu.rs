@@ -27,6 +27,9 @@ use winit::keyboard::{Key, NamedKey};
 #[cfg(test)]
 #[path = "menu_attract_tests.rs"]
 mod attract_tests;
+#[cfg(test)]
+#[path = "menu_profile_original_tests.rs"]
+mod profile_original_tests;
 
 pub struct Assets {
     skirmish: Option<skirmish_route::Route>,
@@ -845,6 +848,9 @@ impl Menu {
             self.dirty = true;
         }
         self.select(self.hit(p), self.pressed);
+        if self.profile.visible && self.profile.list_mouse(self.pressed, self.selected) {
+            self.dirty = true;
+        }
     }
     /// 443360 emits its light click on the first held entry and on a held
     /// leave/re-entry. The audio latch is separate from release activation.
@@ -1090,6 +1096,10 @@ impl Menu {
         if pressed && let Some(point) = self.pointer_position {
             self.select(self.hit(point), false);
         }
+        let profile_row = self.profile.visible && self.profile.list_mouse(pressed, self.selected);
+        if profile_row {
+            self.dirty = true;
+        }
         if pressed {
             self.pressed_origin = self.selected;
             if self.load.visible
@@ -1110,14 +1120,16 @@ impl Menu {
             {
                 self.dirty = true;
             }
-        } else if release_activates_without_track(
-            self.pressed,
-            self.pressed_origin,
-            self.selected,
-            self.load.visible && self.load.is_scroll_track(self.pressed_origin)
-                || self.profile.visible && self.profile.is_scroll_track(self.pressed_origin)
-                || self.single.visible && self.single.is_scroll_track(self.pressed_origin),
-        ) {
+        } else if !profile_row
+            && release_activates_without_track(
+                self.pressed,
+                self.pressed_origin,
+                self.selected,
+                self.load.visible && self.load.is_scroll_track(self.pressed_origin)
+                    || self.profile.visible && self.profile.is_scroll_track(self.pressed_origin)
+                    || self.single.visible && self.single.is_scroll_track(self.pressed_origin),
+            )
+        {
             self.activate();
         }
         self.select(self.selected, pressed);

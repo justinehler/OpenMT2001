@@ -1331,14 +1331,11 @@ impl State {
         if self.step > 2 && hit(STEP_BACK[2], p) {
             return Some(89);
         }
+        if let Some(step) = self.completed_choice_at(p) {
+            return Some(100 + step as u32);
+        }
         if self.step > 2 && hit(STEP_CHOICES[2], p) {
             return Some(90);
-        }
-        // Completed choices retain their caption bounds, short of the back icons.
-        for (step, bounds) in STEP_CHOICES.iter().enumerate() {
-            if step < self.step && p[0] <= 166.8038 && hit(*bounds, p) {
-                return Some(100 + step as u32);
-            }
         }
         match self.step {
             0 => self
@@ -1365,6 +1362,15 @@ impl State {
             }
             _ => None,
         }
+    }
+    fn completed_choice_at(&self, p: [f32; 2]) -> Option<usize> {
+        // 0x420f20 overlays the captions with transparent mode-3 children,
+        // ending 22 units short of the text's right edge (before the arrows).
+        // 0x423900 exposes the footprint child (tutorial102) only at stage3.
+        STEP_CHOICES
+            .iter()
+            .take(self.step)
+            .position(|&[l, t, r, b]| hit([l, t, r - 22., b], p))
     }
     fn release_reservation(&self) {
         if let Some(release) = &self.release_preview {
@@ -1558,8 +1564,12 @@ impl State {
             x0 * 8 + y1 + 1,
         ];
         // Original 4b48ee..4b4940 submits just the selected two-triangle
-        // base plate, not 8x8 grid lines. 4c3761 selects pulsating white for
-        // an eligible footprint or red for an invalid one.
+        // base plate, not 8x8 grid lines. 4c369a resets alpha on every held
+        // update before 4c3761 selects white (eligible) or red (invalid).
+        // Keep the subsequent pulse advance; the button-up path skips the reset.
+        if self.button_down {
+            self.plate_alpha = 0x80;
+        }
         let rgb = if self.footprint_allowed(rectangle) {
             0x00ff_ffff
         } else {
@@ -1650,6 +1660,9 @@ impl State {
         }
         if let Some(i) = STEP_BACK.iter().take(self.step).position(|r| hit(*r, p)) {
             return Some(6 + i as u8);
+        }
+        if let Some(i) = self.completed_choice_at(p) {
+            return Some(21 + i as u8);
         }
         match self.step {
             0 => self
@@ -1855,7 +1868,11 @@ impl State {
         let previous_step = STEPS
             .iter()
             .position(|r| hit(*r, p) && hit(*r, origin))
-            .or_else(|| STEP_BACK.iter().position(|r| hit(*r, p) && hit(*r, origin)));
+            .or_else(|| STEP_BACK.iter().position(|r| hit(*r, p) && hit(*r, origin)))
+            .or_else(|| {
+                self.completed_choice_at(p)
+                    .filter(|&step| self.completed_choice_at(origin) == Some(step))
+            });
         if let Some(step) = previous_step
             && step < self.step
         {
@@ -1867,9 +1884,10 @@ impl State {
             }
             self.quote = None;
             self.reset_preview();
-            // Both native drag-back children return to footprint selection;
-            // native type/use back regions emit no tutorial callback.
-            if step == 2 && hit(STEP_BACK[2], p) {
+            // 0x4249f6..0x424a14 routes the circle, region and arrow to
+            // 0x424f23: reset, enter footprint selection, then tutorial89.
+            // Type/use back controls emit no tutorial callback.
+            if step == 2 {
                 self.tutorial_activated = Some(89);
             }
             return true;
@@ -2776,11 +2794,23 @@ pub fn verify_live_context(
     // Controlled design0 keeps this input/quote fixture independent of RNG.
     state.apply_placement_choices([0; 3]);
     assert_eq!(state.step, 3);
-    // The caption is a native 43e9a0 text child, not one of the planner's
-    // event12 back controls. Tutorial90's separate gate remains addressable.
-    state.pointer(Some([200, 210]));
+    // Text90 remains separate from the transparent mode-3 region102.
+    state.pointer(Some([370, 210]));
     assert_eq!(state.tutorial_control_at(), Some(90));
-    assert!(!click(&mut state, [200, 210]));
+    assert!(!click(&mut state, [370, 210]));
+    assert_eq!(state.step, 3);
+    state.pointer(Some([200, 210]));
+    assert_eq!(state.tutorial_control_at(), Some(102));
+    assert!(click(&mut state, [200, 210]));
+    assert_eq!(state.step, 2);
+    assert_eq!(state.take_tutorial_control(), Some(89));
+    assert_eq!(state.plate_cells, PlateCells::default());
+    state.pointer(Some(a.map(|v| v as i32)));
+    state.mouse(true);
+    state.pointer(Some(b.map(|v| v as i32)));
+    state.mouse(false);
+    assert!(state.take_placement_request());
+    state.apply_placement_choices([0; 3]);
     assert_eq!(state.step, 3);
     assert!(state.needs_quote);
     assert!(!state.can_submit());
@@ -4117,6 +4147,89 @@ mod plate_readout_tests {
         assert_eq!(idle.plate_cells.label(), "1 x 1");
     }
 
+    #[cfg(feature = "capture")]
+    #[test]
+    fn held_plate_opacity_is_independent_of_rendered_frame_count() {
+        verify_held_plate_opacity(None);
+    }
+
+    #[cfg(feature = "capture")]
+    #[test]
+    #[ignore = "requires original executable and business settings"]
+    fn held_plate_opacity_with_original_business_limits() {
+        let executable = fs::read(openmt2001::fixtures::path("EXE")).unwrap();
+        let image = openmt2001::pe::PeImage::parse(&executable).unwrap();
+        let mut state = openmt2001::business_script::State::from_v14(&image).unwrap();
+        let commodities = openmt2001::commodity_script::State::from_v14(&image, [0; 5]).unwrap();
+        let mut runtime = openmt2001::lua4::Runtime::new().unwrap();
+        let bindings =
+            openmt2001::business_script::Bindings::register(&mut runtime, &image, 100).unwrap();
+        let source = fs::read(openmt2001::fixtures::path("BUSINESS_SETTINGS")).unwrap();
+        runtime
+            .execute("business settings", &source, &mut |id, args| {
+                bindings.handle(id, args, &mut state, &commodities)
+            })
+            .unwrap();
+        verify_held_plate_opacity(Some(state.info));
+    }
+
+    #[cfg(feature = "capture")]
+    fn verify_held_plate_opacity(catalog: Option<openmt2001::business_pool::BusinessCatalog>) {
+        let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+        if cfg!(windows) {
+            descriptor.backends = wgpu::Backends::DX12;
+        }
+        let renderer = pollster::block_on(Renderer::new(descriptor)).unwrap();
+        let scratch = openmt2001::fixtures::ScratchDirectory::new("HELD_PLATE");
+        let path = scratch.0.join("plate.png");
+        for (allowed, expected_pixel) in [(true, [131u8, 132, 134, 255]), (false, [131, 4, 6, 255])]
+        {
+            let mut state = planner();
+            if let Some(catalog) = &catalog {
+                state.context.catalog = catalog.clone();
+            }
+            let last = (0..6)
+                .flat_map(|x| (0..6).map(move |y| [x, y]))
+                .find(|&[x, y]| state.footprint_allowed([0, 0, x, y]) == allowed)
+                .expect("business has valid and invalid footprint sizes");
+            over(&mut state, 0, 0);
+            state.mouse(true);
+            over(&mut state, last[0], last[1]);
+            let rectangle = [0, 0, last[0], last[1]];
+            assert_eq!(state.footprint_allowed(rectangle), allowed);
+            let mut first_frame = None;
+            for frame in 1..=17 {
+                let plate = state.grid_overlay(&renderer).unwrap().unwrap();
+                crate::capture_test::capture_standalone(&renderer, &plate, path.to_str().unwrap());
+                let png = fs::read(&path).unwrap();
+                if let Some(first) = &first_frame {
+                    assert_eq!(&png, first, "held frame {frame}, allowed={allowed}");
+                } else {
+                    let mut reader = png::Decoder::new(std::io::Cursor::new(&png))
+                        .read_info()
+                        .unwrap();
+                    let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
+                    let info = reader.next_frame(&mut pixels).unwrap();
+                    // Cell (0,0), away from edges: alpha 128 over the renderer's
+                    // clear colour, with white or red according to eligibility.
+                    let x = 60 * info.width / 640;
+                    let y = 60 * info.height / 480;
+                    let offset = ((y * info.width + x) * 4) as usize;
+                    for (&actual, expected) in pixels[offset..offset + 4].iter().zip(expected_pixel)
+                    {
+                        assert!(actual.abs_diff(expected) <= 1, "{actual} != {expected}");
+                    }
+                    first_frame = Some(png);
+                }
+                assert_eq!(state.plate_cells.rectangle(), rectangle);
+            }
+            state.mouse(false);
+            assert!(state.grid_overlay(&renderer).unwrap().is_none());
+            assert_eq!(state.placement_choices_pending, allowed);
+            assert_eq!(state.rectangle, allowed.then_some(rectangle));
+        }
+    }
+
     #[test]
     fn illegal_release_keeps_the_last_size_and_stays_at_step_three() {
         let mut state = planner();
@@ -4158,6 +4271,93 @@ mod plate_readout_tests {
         state.mouse(false);
         assert_eq!(state.step, 2);
         assert_eq!(state.plate_cells.label(), "1 x 1");
+    }
+
+    #[test]
+    fn completed_choice_region_arrow_and_circle_return_on_release() {
+        for step in 0..3 {
+            for (control, bounds) in [
+                (Some(100 + step as u32), STEP_CHOICES[step]),
+                ((step == 2).then_some(89), STEP_BACK[step]),
+                (None, STEPS[step]),
+            ] {
+                let mut state = planner();
+                state.step = 3;
+                state.plate_cells = PlateCells { first: 8, last: 24 };
+                state.preview_phase = Some(9);
+                state.preview_draws = 1;
+                let point = [
+                    (bounds[0] + bounds[2]) as i32,
+                    (bounds[1] + bounds[3]) as i32,
+                ];
+                state.pointer(Some(point));
+                if let Some(control) = control {
+                    assert_eq!(state.tutorial_control_at(), Some(control));
+                }
+                assert!(!state.mouse(true), "mode3 waits for release");
+                assert!(
+                    state.pointer_click_cue(),
+                    "transparent children cue on press"
+                );
+                assert!(!state.pointer_click_cue());
+                assert_eq!(state.step, 3);
+                assert_eq!(state.take_tutorial_control(), None);
+                assert!(state.mouse(false));
+                assert_eq!(state.step, step);
+                assert_eq!(state.preview_phase, None);
+                assert_eq!(state.preview_draws, 0);
+                assert_eq!(state.take_tutorial_control(), (step == 2).then_some(89));
+                assert_eq!(state.take_tutorial_control(), None);
+                if step == 2 {
+                    assert_eq!(state.plate_cells, PlateCells::default());
+                }
+                assert!(!state.mouse(false), "release does not repeat the callback");
+            }
+        }
+    }
+
+    #[test]
+    fn completed_footprint_region_is_separate_from_text_and_other_back_controls() {
+        let region = [200, 210];
+        let arrow = [350, 210];
+        let text = [370, 210];
+        for (press, release) in [
+            (region, text),
+            (text, region),
+            (region, arrow),
+            (arrow, region),
+            (region, [200, 155]),
+        ] {
+            let mut state = planner();
+            state.step = 3;
+            state.pointer(Some(press));
+            state.mouse(true);
+            state.pointer(Some(release));
+            assert!(
+                !state.mouse(false),
+                "cross-control release must not navigate"
+            );
+            assert_eq!(state.step, 3);
+            assert_eq!(state.take_tutorial_control(), None);
+        }
+        let mut state = planner();
+        state.step = 3;
+        state.pointer(Some(text));
+        assert_eq!(state.tutorial_control_at(), Some(90));
+        state.mouse(true);
+        assert!(!state.pointer_click_cue(), "text child is silent");
+        assert!(!state.mouse(false));
+        state.pointer(Some(region));
+        assert_eq!(state.tutorial_control_at(), Some(102));
+        for step in 0..3 {
+            state.step = step;
+            assert_eq!(state.tutorial_control_at(), None);
+            state.mouse(true);
+            assert!(!state.pointer_click_cue());
+            state.mouse(false);
+            assert_eq!(state.step, step, "footprint region is hidden before stage3");
+            assert_eq!(state.take_tutorial_control(), None);
+        }
     }
 }
 

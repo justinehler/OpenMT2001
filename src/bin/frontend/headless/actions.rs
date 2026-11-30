@@ -1,5 +1,5 @@
 //! `--actions FILE`: timed actions for the local human.
-//! Local cities currently support `price`; connected peers support every action.
+//! Local cities support `price`, `stock`, `rent`, and standalone `auction-leave` scripts.
 //!
 //! One action per line, `TICK ACTION ARGS...`, where TICK is the Total tick
 //! (clock timing word 0) at or after which the action runs. Blank lines and
@@ -12,6 +12,7 @@
 //! 900   build 12 0 2x2 h1 q0  #   2x2 footprint, height 1, quality tab 0
 //! 1400  price 12 0 +3       # three price arrow clicks on product 0, then Apply
 //! 1400  stock 12 0 -2       # two stock arrow clicks on product 0, then Apply
+//! 1800  auction-leave       # press the enabled no-bid button once
 //! 1400  rent 12 +1          # apartment rent arrow, then Apply
 //! 2000  sell 12             # sell the first business this player owns on 12
 //! 2000  convert 12 3        # convert it to business type 3
@@ -96,6 +97,8 @@ pub enum Action {
     Chat {
         text: String,
     },
+    /// Press the auction room's no-bid button once, if enabled.
+    AuctionLeave,
 }
 impl Action {
     pub fn name(&self) -> &'static str {
@@ -111,6 +114,7 @@ impl Action {
             Self::Convert { .. } => "convert",
             Self::Card { .. } => "card",
             Self::Chat { .. } => "chat",
+            Self::AuctionLeave => "auction-leave",
         }
     }
 }
@@ -170,6 +174,10 @@ fn parse_action(name: &str, args: &[&str], rest: &str) -> Result<Action, String>
         }
     };
     Ok(match name {
+        "auction-leave" => {
+            arity(0, 0)?;
+            Action::AuctionLeave
+        }
         "buy" | "offer" => {
             arity(1, 2)?;
             let category = category(args[0])?;
@@ -421,6 +429,34 @@ impl Runner {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn auction_leave_runs_once_at_its_total_tick() {
+        let mut runner = Runner::new(Script::parse("10000 auction-leave").unwrap());
+        let mut calls = 0;
+        let mut lines = Vec::new();
+        for tick in [9999, 10000, 10000, 10001] {
+            runner
+                .run_due(
+                    tick,
+                    |action| {
+                        assert_eq!(*action, Action::AuctionLeave);
+                        calls += 1;
+                        Ok(Outcome::Applied("no-bid".into()))
+                    },
+                    |line| {
+                        lines.push(line.to_owned());
+                        Ok(())
+                    },
+                )
+                .unwrap();
+        }
+        assert_eq!(calls, 1);
+        assert_eq!(lines.len(), 1);
+        assert!(lines[0].contains("\"due\":10000,\"at\":10000"));
+        assert_eq!(runner.pending(), 0);
+        assert!(Script::parse("10000 auction-leave 3").is_err());
+    }
 
     #[test]
     fn parses_every_action_with_comments_and_sorts_by_tick() {

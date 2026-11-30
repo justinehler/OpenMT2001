@@ -1,0 +1,154 @@
+name: Package game
+on:
+  workflow_call:
+    secrets:
+      MACOS_CERTIFICATE_P12_BASE64:
+        required: false
+      MACOS_CERTIFICATE_PASSWORD:
+        required: false
+      MACOS_SIGNING_IDENTITY:
+        required: false
+      MACOS_NOTARY_APPLE_ID:
+        required: false
+      MACOS_NOTARY_PASSWORD:
+        required: false
+      MACOS_NOTARY_TEAM_ID:
+        required: false
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_TERM_COLOR: always
+  RUST_VERSION: 1.99.0
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            target: macos-arm64
+          - os: windows-2025
+            target: windows-x86_64
+          - os: ubuntu-24.04
+            target: linux-x86_64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build identity
+        shell: bash
+        run: python packaging/package.py identity >> "$GITHUB_ENV"
+      - name: Check packaging scripts
+        shell: bash
+        run: python -m unittest discover -s packaging -p 'test_*.py'
+      - name: Install Rust
+        run: rustup toolchain install ${{ env.RUST_VERSION }} --profile minimal
+      - name: Install Linux native dependencies
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libxkbcommon-dev
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: alpha-${{ matrix.target }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Build release game
+        run: cargo +${{ env.RUST_VERSION }} build --locked --release --features native --bin game
+      - name: Restore bundled FFmpeg
+        id: ffmpeg-cache
+        uses: actions/cache@v4
+        with:
+          path: _ffmpeg
+          key: ffmpeg-${{ matrix.os }}-${{ matrix.target }}-${{ hashFiles('packaging/build-ffmpeg.sh') }}
+      - name: Install FFmpeg assembler
+        if: runner.os != 'macOS' && steps.ffmpeg-cache.outputs.cache-hit != 'true'
+        uses: ilammy/setup-nasm@v1
+      - name: Install Windows FFmpeg toolchain
+        if: runner.os == 'Windows' && steps.ffmpeg-cache.outputs.cache-hit != 'true'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          path-type: inherit
+          install: mingw-w64-x86_64-gcc make diffutils tar curl python
+      - name: Build bundled FFmpeg (macOS/Linux)
+        if: runner.os != 'Windows' && steps.ffmpeg-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: bash packaging/build-ffmpeg.sh '${{ matrix.target }}' "$PWD/_ffmpeg"
+      - name: Build bundled FFmpeg (Windows)
+        if: runner.os == 'Windows' && steps.ffmpeg-cache.outputs.cache-hit != 'true'
+        shell: msys2 {0}
+        run: bash packaging/build-ffmpeg.sh windows-x86_64 "$PWD/_ffmpeg"
+      - name: Check bundled decoder with synthetic media
+        shell: bash
+        run: python packaging/check-ffmpeg.py _ffmpeg/ffmpeg${{ runner.os == 'Windows' && '.exe' || '' }}
+      - name: Stage package
+        shell: bash
+        env:
+          PACKAGE_TARGET: ${{ matrix.target }}
+        run: python packaging/package.py stage --target "$PACKAGE_TARGET"
+      # D3 hook: fills Info.plist/icons/launcher metadata in this staged .app.
+      # All executables, including ffmpeg, are in place before signing.
+      - name: Complete macOS app when available
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -f packaging/macos-app.sh ]]; then
+            bash packaging/macos-app.sh "$PWD/_package/OpenMT2001.app" "$OPENMT_VERSION" "$OPENMT_COMMIT"
+          else
+            echo 'macOS app metadata hook pending; executable is in Contents/MacOS.'
+          fi
+      - name: Sign and notarize macOS app when configured
+        if: runner.os == 'macOS' && github.event_name != 'pull_request'
+        shell: bash
+        env:
+          MACOS_CERTIFICATE_P12_BASE64: ${{ secrets.MACOS_CERTIFICATE_P12_BASE64 }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          MACOS_SIGNING_IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
+          MACOS_NOTARY_APPLE_ID: ${{ secrets.MACOS_NOTARY_APPLE_ID }}
+          MACOS_NOTARY_PASSWORD: ${{ secrets.MACOS_NOTARY_PASSWORD }}
+          MACOS_NOTARY_TEAM_ID: ${{ secrets.MACOS_NOTARY_TEAM_ID }}
+        run: bash packaging/sign-macos.sh _package/OpenMT2001.app
+      - name: Windows signing hook (disabled)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: echo 'Windows Authenticode signing is not configured; shipping unsigned.'
+      - name: Archive and inspect package
+        shell: bash
+        env:
+          PACKAGE_TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          python packaging/package.py archive --target "$PACKAGE_TARGET"
+          python packaging/package.py inspect dist/*
+      - uses: actions/upload-artifact@v4
+        with:
+          name: openmt2001-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 14
+
+  checksums:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: openmt2001-*
+          path: dist
+          merge-multiple: true
+      - name: Generate SHA256SUMS
+        run: python packaging/package.py checksums dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SHA256SUMS
+          path: dist/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 14

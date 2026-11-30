@@ -18,6 +18,7 @@ pub struct Tooltip {
     compass_labels: [Vec<u8>; 2],
     speed_labels: [Vec<u8>; 2],
     panel_labels: [Vec<u8>; 7],
+    hud_labels: [Vec<u8>; 2],
 }
 impl Tooltip {
     pub fn apply_board(&mut self, board: &openmt2001::packed_language::PackedLanguage) {
@@ -131,6 +132,12 @@ impl Tooltip {
             .map_err(|_| "speed tooltip count")?;
         // 41fae0: open/close; 4028ce reads the five IDs at 533254+8*i.
         let panel_labels = panel_labels(packed)?;
+        let hud_labels = [1489, 1681]
+            .map(|id| packed.row(id).map(<[u8]>::to_vec))
+            .into_iter()
+            .collect::<Result<Vec<_>, _>>()?
+            .try_into()
+            .map_err(|_| "HUD tooltip count")?;
         Ok(Self {
             pages,
             tab,
@@ -140,6 +147,7 @@ impl Tooltip {
             compass_labels,
             speed_labels,
             panel_labels,
+            hud_labels,
         })
     }
     fn focus_identifier(&self, text_id: u32) -> Result<&[u8], String> {
@@ -147,6 +155,8 @@ impl Tooltip {
             1..=2 => &self.panel_labels[(text_id - 1) as usize],
             1157..=1161 => &self.panel_labels[(text_id - 1157) as usize + 2],
             1150..=1153 => &self.city_labels[(text_id - 1150) as usize],
+            1489 => &self.hud_labels[0],
+            1681 => &self.hud_labels[1],
             1142 => &self.compass_labels[0],
             1143 => &self.compass_labels[1],
             1144 => &self.speed_labels[0],
@@ -256,6 +266,13 @@ impl Tooltip {
     }
 }
 
+/// 4281e0's Card child uses the clock panel's supplied bounds in 640-space.
+/// Caption admission is independent of whether the card can be opened.
+pub fn hud_card_at([l, t, r, b]: [f32; 4], point: [i32; 2]) -> bool {
+    let [x, y] = point.map(|v| v as f32 * 0.5);
+    x >= l && x <= r && y >= t && y <= b
+}
+
 /// 4024b0's ordinary block tabs, in the same 1280-space pointer domain
 /// as their existing click/hover handler. Hidden tabs never acquire focus.
 pub fn block_tab_at(buttons: &[[f32; 4]], count: usize, point: [i32; 2]) -> Option<(usize, u32)> {
@@ -284,6 +301,7 @@ fn panel_labels(
 pub struct IconDwell {
     target: Option<(u32, u32)>,
     ticks: u32,
+    clock: Option<u64>,
 }
 impl IconDwell {
     pub fn advance(&mut self, target: Option<u32>) -> Option<u32> {
@@ -291,12 +309,28 @@ impl IconDwell {
     }
     /// Keep distinct widgets distinct even when they share one caption row.
     pub fn advance_widget(&mut self, target: Option<(u32, u32)>) -> Option<u32> {
+        self.clock = None;
         if self.target != target {
             self.target = target;
             self.ticks = 0;
         }
         let (_, id) = target?;
         self.ticks = self.ticks.saturating_add(1);
+        (self.ticks > 25).then_some(id)
+    }
+    /// Saved-city HUDs publish interface samples even between rendered frames.
+    /// Repeated renders of one sample must not consume the 26-update dwell.
+    pub fn advance_widget_at(&mut self, target: Option<(u32, u32)>, tick: u64) -> Option<u32> {
+        if self.target != target || self.clock.is_none() {
+            self.target = target;
+            self.ticks = 0;
+            self.clock = Some(tick);
+        }
+        let previous = self.clock.replace(tick).unwrap();
+        self.ticks = self
+            .ticks
+            .saturating_add(tick.wrapping_sub(previous) as u32);
+        let (_, id) = target?;
         (self.ticks > 25).then_some(id)
     }
 }
@@ -373,6 +407,45 @@ pub fn localized_strings(installer: &Path, base: &[&[u8]]) -> Result<Vec<Vec<u8>
 #[cfg(test)]
 mod tests {
     #[test]
+    fn hud_captions_resolve_and_wait_for_interface_updates() {
+        let assets = super::Tooltip {
+            pages: vec![],
+            tab: vec![],
+            names: vec![],
+            icon_labels: Default::default(),
+            city_labels: Default::default(),
+            compass_labels: [b"City View".to_vec(), b"Block View".to_vec()],
+            speed_labels: Default::default(),
+            panel_labels: Default::default(),
+            hud_labels: [b"Card".to_vec(), b"Graph Information".to_vec()],
+        };
+        let mut dwell = super::IconDwell::default();
+        for (id, text) in [
+            (1489, "Card"),
+            (1681, "Graph Information"),
+            (1142, "City View"),
+            (1143, "Block View"),
+        ] {
+            assert_eq!(assets.focus_identifier(id).unwrap(), text.as_bytes());
+            let target = Some((id, id));
+            assert_eq!(dwell.advance_widget_at(target, 100), None);
+            for _ in 0..50 {
+                assert_eq!(dwell.advance_widget_at(target, 100), None);
+            }
+            assert_eq!(dwell.advance_widget_at(target, 125), None);
+            assert_eq!(dwell.advance_widget_at(target, 126), Some(id));
+            assert_eq!(dwell.advance_widget_at(None, 127), None);
+        }
+        let bounds = [610., 40., 635., 65.];
+        for point in [[1220, 80], [1270, 130], [1251, 110]] {
+            assert!(super::hud_card_at(bounds, point));
+        }
+        for point in [[1219, 100], [1271, 100], [1250, 79], [1250, 131]] {
+            assert!(!super::hud_card_at(bounds, point));
+        }
+    }
+
+    #[test]
     fn city_side_icon_tooltips_use_the_same_normalized_pointer_anchor() {
         // 1024x768: Close Panel at y=8..46, the next side icon at y=124..162.
         // Their pointer positions in Inspection's doubled UI coordinate space.
@@ -419,6 +492,7 @@ mod tests {
             compass_labels: Default::default(),
             speed_labels: Default::default(),
             panel_labels: super::panel_labels(&language).unwrap(),
+            hud_labels: Default::default(),
         };
         for (id, text) in expected {
             assert_eq!(assets.focus_identifier(id).unwrap(), text);
@@ -513,8 +587,8 @@ mod tests {
         let renderer = pollster::block_on(openmt2001::render::Renderer::new(descriptor)).unwrap();
         let assets = super::Tooltip::load(&index, &archive, &installer, &language).unwrap();
         for id in ids.into_iter().chain([
-            1, 2, 1157, 1158, 1159, 1160, 1161, 1144, 1145, 1146, 1147, 1148, 1150, 1151, 1152,
-            1153, 12, 2242,
+            1, 2, 1157, 1158, 1159, 1160, 1161, 1489, 1681, 1142, 1143, 1144, 1145, 1146, 1147,
+            1148, 1150, 1151, 1152, 1153, 12, 2242,
         ]) {
             let panel = assets.prepare(&renderer, id, [40, 100]).unwrap();
             #[cfg(feature = "capture")]

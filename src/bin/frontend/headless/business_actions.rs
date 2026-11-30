@@ -77,8 +77,9 @@ pub(super) fn edit_terms(
         )));
     };
     let target = edit::Target { building, business };
-    let price_slot = match arrow(steps > 0) {
-        edit::Action::Price { slot, .. } => Some(slot),
+    let product = match arrow(steps > 0) {
+        edit::Action::Price { slot, .. } => Some((slot, false)),
+        edit::Action::Stock { slot, .. } => Some((slot, true)),
         _ => None,
     };
     let before = session.world.ledgers.businesses[business];
@@ -95,11 +96,27 @@ pub(super) fn edit_terms(
         Ok(after) => {
             let mut detail =
                 format!("{steps:+} clicks on business {business} (building {building}), submitted");
-            if let Some(slot) = price_slot {
-                detail.push_str(&format!(
+            if let Some((slot, stock)) = product {
+                if stock {
+                    let quantity =
+                        |row: &[u8], at| i16::from_le_bytes(row[at..at + 2].try_into().unwrap());
+                    detail.push_str(&format!(
+                        ", product {slot}, pending_before={}, pending_after={}, applied_before={}, applied_after={}, dirty={}",
+                        quantity(&before, 0x1e0 + slot * 2), quantity(&after, 0x1e0 + slot * 2),
+                        quantity(&before, 0x1b8 + slot * 2), quantity(&after, 0x1b8 + slot * 2), after[0x208]
+                    ));
+                } else {
+                    detail.push_str(&format!(
                     ", product {slot}, pending_before_bits={:#010x}, pending_after_bits={:#010x}, applied_before_bits={:#010x}, applied_after_bits={:#010x}, dirty={}",
                     word(&before, 0x1ec + slot * 4), word(&after, 0x1ec + slot * 4),
                     word(&before, 0x1c4 + slot * 4), word(&after, 0x1c4 + slot * 4), after[0x208]
+                ));
+                }
+            } else if class == APARTMENT {
+                detail.push_str(&format!(
+                    ", pending_before_bits={:#010x}, pending_after_bits={:#010x}, applied_before_bits={:#010x}, applied_after_bits={:#010x}, dirty={}",
+                    word(&before, 0x204), word(&after, 0x204),
+                    word(&before, 0x1dc), word(&after, 0x1dc), after[0x208]
                 ));
             }
             if session.connected.is_none() {
@@ -122,13 +139,35 @@ pub(super) fn edit_terms(
 
 pub(super) fn validate_local(script: &super::actions::Script) -> Result<(), String> {
     for timed in &script.actions {
-        if !matches!(timed.action, Action::Price { .. }) {
+        if !matches!(
+            timed.action,
+            Action::Price { .. }
+                | Action::Stock { .. }
+                | Action::Rent { .. }
+                | Action::AuctionLeave
+        ) {
             return Err(format!(
-                "--actions line {}: {} is unsupported in a local run; only price is supported",
+                "--actions line {}: {} is unsupported in a local run; only price, stock, rent and auction-leave are supported",
                 timed.line,
                 timed.action.name()
             ));
         }
+    }
+    let auction = script
+        .actions
+        .iter()
+        .any(|t| matches!(t.action, Action::AuctionLeave));
+    let terms = script.actions.iter().any(|t| {
+        matches!(
+            t.action,
+            Action::Price { .. } | Action::Stock { .. } | Action::Rent { .. }
+        )
+    });
+    if auction && terms {
+        return Err(
+            "local auction-leave actions cannot share a script with price, stock or rent actions"
+                .into(),
+        );
     }
     Ok(())
 }
@@ -149,6 +188,21 @@ pub(super) fn apply_local(
                 increase,
             }
         }),
+        Action::Stock {
+            category,
+            slot,
+            steps,
+        } => edit_terms(session, assets, *category, RETAIL, *steps, |increase| {
+            edit::Action::Stock {
+                slot: *slot,
+                increase,
+            }
+        }),
+        Action::Rent { category, steps } => {
+            edit_terms(session, assets, *category, APARTMENT, *steps, |increase| {
+                edit::Action::Rent { increase }
+            })
+        }
         _ => Err(format!("{} is unsupported in a local run", action.name())),
     }
 }
@@ -158,17 +212,37 @@ mod tests {
     use super::*;
 
     #[test]
-    fn local_actions_reject_unsupported_commands_before_running() {
-        let script =
-            super::super::actions::Script::parse("10000 price 30 0 +1\n20000 stock 30 0 -1")
-                .unwrap();
-        assert_eq!(
-            validate_local(&script).unwrap_err(),
-            "--actions line 2: stock is unsupported in a local run; only price is supported"
+    fn local_auction_leave_scripts_have_one_frame_boundary() {
+        let parse = super::super::actions::Script::parse;
+        assert!(validate_local(&parse("10000 auction-leave").unwrap()).is_ok());
+        assert!(
+            validate_local(&parse("10000 auction-leave\n10000 rent 30 -1").unwrap())
+                .unwrap_err()
+                .contains("cannot share a script")
         );
         assert!(
-            validate_local(&super::super::actions::Script::parse("10000 price 30 0 +1").unwrap())
-                .is_ok()
+            validate_local(&parse("10000 auction-leave\n10000 stock 30 0 -1").unwrap())
+                .unwrap_err()
+                .contains("cannot share a script")
+        );
+    }
+
+    #[test]
+    fn local_actions_reject_unsupported_commands_before_running() {
+        let script =
+            super::super::actions::Script::parse("10000 rent 30 +1\n20000 demolish 30").unwrap();
+        assert_eq!(
+            validate_local(&script).unwrap_err(),
+            "--actions line 2: demolish is unsupported in a local run; only price, stock, rent and auction-leave are supported"
+        );
+        assert!(
+            validate_local(
+                &super::super::actions::Script::parse(
+                    "10000 price 30 0 +1\n20000 stock 30 0 -1\n30000 rent 30 +1"
+                )
+                .unwrap()
+            )
+            .is_ok()
         );
     }
 }

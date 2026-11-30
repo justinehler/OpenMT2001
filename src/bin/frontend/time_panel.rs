@@ -7,6 +7,10 @@ use openmt2001::{
 };
 use std::{fs, path::Path};
 
+#[cfg(test)]
+#[path = "time_panel/timestamp_tests.rs"]
+mod timestamp_tests;
+
 // The Time panel state is library code (#99).
 pub use openmt2001::time_panel::{DisplayState, Runtime, Widget, instance_passes};
 
@@ -222,6 +226,8 @@ impl Button {
     pub(crate) fn tooltip(self, speed: u32) -> Option<u32> {
         match self {
             Self::ScenarioReminder => Some(1141),
+            // 425120 stores 0x691 in the graph control's caption identifier.
+            Self::Manager => Some(1681),
             // 425490/481940: the caption describes the next action, with
             // 1144 at normal speed and 1145 after switching to four passes.
             // 43e310/43e0a0 retain it even when button events are disabled.
@@ -780,7 +786,7 @@ type ViewKey = (u32, u32, u32, u32, String, Option<u32>, Option<usize>, i32);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ClockSample {
     pub interface_ticks: u64,
-    /// Delivered normal modal-group updates, after pause and suppression gates.
+    /// Delivered normal-modal panel visits, after pause and suppression gates.
     pub prompt_updates: u64,
     pub ticks: u32,
     pub year: u32,
