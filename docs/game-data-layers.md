@@ -293,6 +293,14 @@ modifier. `audio.auction_effects@1`, `audio.era_music@1`,
 their spelling, since several are referred to only from code that differs
 between versions.
 
+Interface wording that only the executable holds is optional: the
+multiplayer warnings, map transfer lines, two Load Game refusals, scene hover
+captions, auction timer labels, version label and default player name come from
+the player's copy when it can be read, and otherwise from
+`src/engine_wording.rs`. Absent credit names are replaced by a short note. An
+item the engine words in full raises no player notice; it stays in the
+capability report.
+
 N10 migration status: `process.startup@1` retains the #1157 loader-root
 projection; frontend and headless process birth use the installation's shared
 store. `process.font_selector@1` retains the cached font and two pending batch
