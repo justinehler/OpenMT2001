@@ -1497,6 +1497,20 @@ impl SceneInputs {
         selected_root: Option<Option<&std::path::Path>>,
         dispatch: Option<crate::process_dispatch::Seed>,
     ) -> Result<(LoadedInspection, crate::fresh_city::Session<'_>), crate::load::Failure> {
+        self.prepare_saved_preview(path, camera, cache, selected_root, dispatch)
+            .map_err(|error| {
+                error.context(&format!("Load Game {}: prepare saved city", path.display()))
+            })
+    }
+
+    fn prepare_saved_preview(
+        &self,
+        path: &std::path::Path,
+        camera: CameraSample,
+        cache: &mut SnapshotCache,
+        selected_root: Option<Option<&std::path::Path>>,
+        dispatch: Option<crate::process_dispatch::Seed>,
+    ) -> Result<(LoadedInspection, crate::fresh_city::Session<'_>), crate::load::Failure> {
         let bytes =
             openmt2001::stall::read(path, openmt2001::stall_site!("scenario/audio file read"))
                 .map_err(|e| format!("{}: {e}", path.display()))?;
@@ -1591,6 +1605,14 @@ impl SceneInputs {
         // prefix; no reset or synthesized acquisition occurs on this worker.
         crate::process_dispatch::native_load_completed(&mut session)?;
         let metadata = session.restore_v2_extension_with_image(&save, &image)?;
+        if let Some(cameras) = &mut session.saved_cameras
+            && crate::save_menu::camera_records::prepare_engine(cameras, metadata.is_some())?
+        {
+            eprintln!(
+                "Load Game {}: restored missing flight camera divisors from constructor defaults",
+                path.display()
+            );
+        }
         session.repair_imported_resident_models(self.compatibility, metadata.is_some())?;
         let saved_auction = metadata
             .as_ref()
