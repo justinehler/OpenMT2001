@@ -17,7 +17,11 @@ impl Settings {
     pub fn from_parameters(source: &str, image: &crate::pe::PeImage<'_>) -> Result<Self, String> {
         let weights = crate::resident::ClassWeights::from_parameters(source, image)?;
         Ok(Self {
-            affordability_factor: image.f32_at(0x53a54c)?,
+            affordability_factor: image
+                .game_data()?
+                .get(crate::game_data::residents::HOUSING_AFFORDABILITY)
+                .map_err(|e| e.to_string())?
+                .factor,
             weights: weights.rows.map(|row| [row[0], row[1], row[2]]),
         })
     }

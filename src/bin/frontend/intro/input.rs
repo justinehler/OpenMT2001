@@ -2445,6 +2445,7 @@ impl Intro {
             view.toolbar_right_held = false;
             view.settings_menu.cancel_input();
             view.game_options.quit_prompt.cancel_press();
+            view.utility_report.cancel_press();
             view.operations.cancel_press();
             if let Some(comparison) = &mut view.comparison {
                 comparison.cancel_press();

@@ -28,6 +28,7 @@ pub(in crate::session::restore) fn image_bytes() -> Vec<u8> {
     synthetic_economy::complete_defaults(&mut bytes);
     crate::executable::world::testing::write_catalogs(&mut bytes, 0x1387a0, 0x139980);
     crate::executable::world::testing::write_city_inputs(&mut bytes, 0x1368b8);
+    crate::executable::resident_testing::add_inputs(&mut bytes);
     bytes
 }
 
