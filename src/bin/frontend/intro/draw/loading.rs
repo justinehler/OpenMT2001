@@ -107,13 +107,26 @@ impl Intro {
                     let profile_prepare = std::env::var_os("OPENMT2001_PROFILE_SNAPSHOTS")
                         .map(|_| Instant::now());
                     stages.next("loading_gpu_prepare");
-                    let mut prepared = self.renderer.prepare(&draws, scene.camera, scene.fog)?;
+                    // A reused CPU city still has fresh actor/environment data. Retain
+                    // the GPU allocations and bindings, and refresh their contents;
+                    // refresh_prepared replaces changed materials/layouts exactly.
+                    let mut prepared = if refreshing && loaded.reuse_city {
+                        let previous = self.inspection.as_mut()
+                            .ok_or("refresh has no retained inspection")?;
+                        let mut prepared = std::mem::take(&mut previous.prepared);
+                        self.renderer.refresh_prepared(
+                            &mut prepared, &draws, scene.camera, scene.fog,
+                        )?;
+                        prepared
+                    } else {
+                        self.renderer.prepare(&draws, scene.camera, scene.fog)?
+                    };
                     stages.next("loading_vertex_updates");
                     if let Some(started) = profile_prepare {
                         eprintln!(
                             "Snapshot frontend tick{:?} refreshing{refreshing} reuse_city{} full_prepare{} draws{} detached_prepare host elapsed {:?}; includes waits, excludes subsequent updates and GPU execution",
                             loaded.logic_tick, loaded.reuse_city,
-                            true, draws.len(), started.elapsed(),
+                            !(refreshing && loaded.reuse_city), draws.len(), started.elapsed(),
                         );
                     }
                     if refreshing && loaded.reuse_city {

@@ -194,6 +194,13 @@ pub struct SecondaryTexture<'a> {
     pub mipmaps: bool,
 }
 
+// Test-only readback verifies the actual retained GPU bytes, including growth.
+const PREPARED_READBACK: wgpu::BufferUsages = if cfg!(test) {
+    wgpu::BufferUsages::COPY_SRC
+} else {
+    wgpu::BufferUsages::empty()
+};
+
 /// GPU surfaces whose textures and bindings persist between frames.
 #[derive(Default)]
 pub struct PreparedScene {
@@ -747,7 +754,9 @@ impl Renderer {
                     contents: bytemuck::cast_slice(
                         &size.map(|v| (1. / f64::from(v.max(1))) as f32),
                     ),
-                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                    usage: wgpu::BufferUsages::UNIFORM
+                        | wgpu::BufferUsages::COPY_DST
+                        | PREPARED_READBACK,
                 })
             }),
             result_particle_pipeline,
@@ -906,7 +915,9 @@ impl Renderer {
             .create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("retained camera and fog slots"),
                 contents: &uniforms,
-                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                usage: wgpu::BufferUsages::UNIFORM
+                    | wgpu::BufferUsages::COPY_DST
+                    | PREPARED_READBACK,
             });
         let mut prepared = Vec::with_capacity(draws.len());
         for (index, draw) in draws.iter().enumerate() {
@@ -979,7 +990,9 @@ impl Renderer {
                     .create_buffer_init(&wgpu::util::BufferInitDescriptor {
                         label: Some("retained camera and fog"),
                         contents: bytemuck::cast_slice(&values),
-                        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                        usage: wgpu::BufferUsages::UNIFORM
+                            | wgpu::BufferUsages::COPY_DST
+                            | PREPARED_READBACK,
                     });
                 scene.draws[index] = self.upload_draw(draw, uniform, 0)?;
             }
@@ -1088,7 +1101,9 @@ impl Renderer {
             surface.vertices = self.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("live population vertices"),
                 size: bytes,
-                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                usage: wgpu::BufferUsages::VERTEX
+                    | wgpu::BufferUsages::COPY_DST
+                    | PREPARED_READBACK,
                 mapped_at_creation: false,
             });
         }
@@ -1119,7 +1134,9 @@ impl Renderer {
             surface.vertices = self.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("live population vertices"),
                 size: bytes,
-                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                usage: wgpu::BufferUsages::VERTEX
+                    | wgpu::BufferUsages::COPY_DST
+                    | PREPARED_READBACK,
                 mapped_at_creation: false,
             });
         }
@@ -1195,7 +1212,9 @@ impl Renderer {
                 surface.vertices = self.device.create_buffer(&wgpu::BufferDescriptor {
                     label: Some("live population vertices"),
                     size: bytes,
-                    usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                    usage: wgpu::BufferUsages::VERTEX
+                        | wgpu::BufferUsages::COPY_DST
+                        | PREPARED_READBACK,
                     mapped_at_creation: false,
                 });
             }
@@ -1372,7 +1391,9 @@ impl Renderer {
             .create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("textured scene vertices"),
                 contents: bytemuck::cast_slice(&expanded),
-                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                usage: wgpu::BufferUsages::VERTEX
+                    | wgpu::BufferUsages::COPY_DST
+                    | PREPARED_READBACK,
             });
         let (texture, texture_view) = self.upload_primary(draw)?;
         let secondary = draw
@@ -3052,3 +3073,6 @@ mod retained_facade_upload_regressions {
         }
     }
 }
+
+#[cfg(all(test, feature = "capture"))]
+mod snapshot_refresh_tests;
