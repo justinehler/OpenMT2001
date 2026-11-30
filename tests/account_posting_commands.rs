@@ -21,8 +21,12 @@ fn account() -> PlayerAccount {
 }
 fn image_bytes() -> Vec<u8> {
     let mut bytes = building_image::fixture();
+    // Move the authored code section after the enlarged data section.
+    let code = bytes.split_off(0x200 + 0x11800);
     bytes.resize(0x200 + 0x15000, 0);
     put(&mut bytes, 0xc8, 0x15000);
+    put(&mut bytes, 0xf4, 0x200 + 0x15000);
+    bytes.extend(code);
     for address in [0x525c50, 0x525af4] {
         put(&mut bytes, 0x200 + (address - 0x525000), 1f32.to_bits());
     }

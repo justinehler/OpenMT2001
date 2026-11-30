@@ -184,6 +184,7 @@ mod tests {
         for (i, id) in members.iter().enumerate() {
             exe[row + i * 4..row + i * 4 + 4].copy_from_slice(&id.to_le_bytes());
         }
+        synthetic_economy::complete_defaults(&mut exe);
         exe
     }
 
@@ -705,4 +706,16 @@ mod build_tests {
         }
         assert!(r.0.is_empty());
     }
+}
+
+#[cfg(test)]
+mod synthetic_economy {
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/support/economy_code.rs"
+    ));
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/support/economy_defaults.rs"
+    ));
 }
