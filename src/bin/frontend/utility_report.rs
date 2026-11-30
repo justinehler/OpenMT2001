@@ -446,6 +446,10 @@ impl View {
         self.row_pressed = None;
         self.pressed = None;
     }
+    /// Stop a held amount arrow at release, wherever that release is routed.
+    pub fn end_amount_repeat(&mut self) {
+        self.property_amount_repeat.cancel();
+    }
     pub fn cancel_amount_press(&mut self) {
         self.property_amount_repeat.cancel();
         if matches!(self.property_control_pressed, Some(100 | 101)) {
@@ -453,16 +457,16 @@ impl View {
             self.dirty = true;
         }
     }
-    /// The property spinner's children use mode 4 (42ec20/443360).
-    /// Leaving the arrow pauses its count; release or losing the panel cancels it.
+    /// The property spinner's children use mode 4 (42ec20/443360). While one
+    /// is held, 0x43c8e0 keeps it as the target (0x443350), so dragging off
+    /// does not stop it; release or losing the panel cancels it.
     pub fn held_update(&mut self) {
         if !self.property_offer_open
             || self.property_panel.visible == 0
             || self.property_panel.amount_visible == 0
         {
             self.property_amount_repeat.cancel();
-        } else if self.property_control_pressed == self.property_control_hover
-            && let Some(control @ (100 | 101)) = self.property_control_pressed
+        } else if let Some(control @ (100 | 101)) = self.property_control_pressed
             && self.property_amount_repeat.held()
         {
             self.adjust_property_amount(control == 101);
@@ -777,28 +781,35 @@ mod tests {
         }
     }
     #[test]
-    fn property_amount_hold_pauses_off_arrow_and_cancels_with_panel() {
+    fn property_amount_hold_keeps_stepping_off_arrow_and_cancels_with_panel() {
         let mut view = offer_view();
         view.property_control_pointer(Some(101));
         view.mouse(true);
         for _ in 0..10 {
             view.held_update();
         }
-        for hover in [None, Some(100), Some(35)] {
+        assert_eq!(view.property_panel.amount, 2100.);
+        // The pressed arrow stays captured over nothing, the other arrow and
+        // the submit button, and keeps its own direction.
+        for (step, hover) in [None, Some(100), Some(35)].into_iter().enumerate() {
             view.property_control_pointer(hover);
-            for _ in 0..20 {
-                view.held_update();
-            }
-            assert_eq!(view.property_panel.amount, 2100.);
+            view.held_update();
+            assert_eq!(view.property_panel.amount, 2200. + 100. * step as f32);
         }
-        view.property_control_pointer(Some(101));
-        view.held_update();
-        assert_eq!(view.property_panel.amount, 2200.);
         view.property_control_pointer(None);
         view.mouse(false);
         view.property_control_pointer(Some(101));
         view.held_update();
-        assert_eq!(view.property_panel.amount, 2200.);
+        assert_eq!(view.property_panel.amount, 2400.);
+        // A release another panel consumes still ends the repeat.
+        let mut view = offer_view();
+        view.property_control_pointer(Some(101));
+        view.mouse(true);
+        view.end_amount_repeat();
+        for _ in 0..20 {
+            view.held_update();
+        }
+        assert_eq!(view.property_panel.amount, 2100.);
         for cancel in 0..4 {
             let mut view = offer_view();
             view.property_control_pointer(Some(101));

@@ -848,6 +848,12 @@ impl Intro {
     ) {
         if let Some(view) = &mut self.inspection {
             if button == winit::event::MouseButton::Left && !pressed {
+                // A held amount arrow repeats wherever the pointer goes, so
+                // end it here even if another panel takes this release.
+                view.utility_report.end_amount_repeat();
+                if let Some(adjustment) = &mut view.adjustment {
+                    adjustment.end_edit_repeat();
+                }
                 let captured = navigator_input::button(&mut view.navigator_pressed, false, false);
                 if captured {
                     view.mouse_buttons[0] = false;
