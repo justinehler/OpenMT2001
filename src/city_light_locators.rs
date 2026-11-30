@@ -46,6 +46,12 @@ pub fn optional(index: &ArchiveIndex, archive: &[u8]) -> Option<[[f32; 3]; 2]> {
         value,
     )
 }
+/// The locator-only model adds no texture handles. Its absence must not
+/// abort the shared startup texture-registration walk before the optional
+/// light renderer has a chance to disable itself.
+pub fn skip_unavailable_startup_mesh(path: &str, index: &ArchiveIndex, archive: &[u8]) -> bool {
+    path.replace('\\', "/").eq_ignore_ascii_case(PATH) && optional(index, archive).is_none()
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -62,6 +68,17 @@ mod tests {
         for _ in 0..3 {
             assert!(optional(&index, &[]).is_none());
         }
+        assert!(skip_unavailable_startup_mesh(PATH, &index, &[]));
+        assert!(skip_unavailable_startup_mesh(
+            &PATH.replace('/', "\\"),
+            &index,
+            &[]
+        ));
+        assert!(!skip_unavailable_startup_mesh(
+            "required-city-model.tm",
+            &index,
+            &[]
+        ));
         let rows = report.snapshot();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].state, State::Missing);

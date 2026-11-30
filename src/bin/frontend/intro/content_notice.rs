@@ -54,12 +54,20 @@ mod tests {
     #[test]
     #[ignore = "requires supplied complete 1.4 asset set and ffmpeg; no window"]
     fn complete_v14_asset_load_has_no_notices() {
+        asset_load(false);
+    }
+    #[test]
+    #[ignore = "requires supplied 1.4 asset set; hides optional art in a scratch index; no window"]
+    fn missing_ambient_art_frontend_asset_load_has_one_notice() {
+        asset_load(true);
+    }
+    fn asset_load(missing_art: bool) {
         std::thread::Builder::new()
             .stack_size(32 * 1024 * 1024)
-            .spawn(|| {
+            .spawn(move || {
                 use openmt2001::fixtures::{ScratchDirectory, path};
                 let scratch = ScratchDirectory::new("CAPABILITY_V14");
-                let assets = super::super::Assets::load(super::super::Paths {
+                let mut paths = super::super::Paths {
                     compatibility: crate::compatibility::Mode::StrictV14,
                     installer: path("INSTALLER"),
                     ffmpeg: openmt2001::fixtures::ffmpeg(),
@@ -70,18 +78,39 @@ mod tests {
                     language: path("LANGUAGE"),
                     profile_root: scratch.0.join("profiles"),
                     save_root: scratch.0.join("saves"),
-                })
-                .unwrap();
-                assert!(
-                    assets
-                        .inputs
-                        .capabilities
-                        .snapshot()
-                        .iter()
-                        .all(|row| !row.degraded()),
-                    "{:?}",
-                    assets.inputs.capabilities.snapshot()
-                );
+                };
+                if missing_art {
+                    let scene = scratch.0.join("scene");
+                    std::fs::create_dir_all(scene.join("BuildEditorModels")).unwrap();
+                    for relative in ["archive.bin", "BuildEditorModels/BuildFile.dat"] {
+                        std::fs::hard_link(paths.scene.join(relative), scene.join(relative))
+                            .unwrap();
+                    }
+                    let mut directory = std::fs::read(paths.scene.join("archive.DIR")).unwrap();
+                    let length = std::fs::metadata(paths.scene.join("archive.bin"))
+                        .unwrap()
+                        .len();
+                    let index =
+                        openmt2001::archive::ArchiveIndex::parse(&directory, length).unwrap();
+                    let name = index
+                        .find(openmt2001::city_light_locators::PATH)
+                        .unwrap()
+                        .path
+                        .as_bytes();
+                    let at = directory
+                        .windows(name.len())
+                        .position(|bytes| bytes == name)
+                        .unwrap();
+                    directory[at] = b'x';
+                    std::fs::write(scene.join("archive.DIR"), directory).unwrap();
+                    paths.scene = scene;
+                }
+                let assets = super::super::Assets::load(paths).unwrap();
+                let notices = assets.inputs.capabilities.notices();
+                assert_eq!(notices.len(), usize::from(missing_art), "{notices:?}");
+                if missing_art {
+                    assert_eq!(notices[0].feature, "Ambient lights");
+                }
             })
             .unwrap()
             .join()
