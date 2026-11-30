@@ -763,7 +763,9 @@ mod tests {
             assert_eq!(expected.len(), if podium.is_some() { 7 } else { 6 });
             assert_eq!(draw.vertices.len(), expected.len() * 6);
             assert_eq!(draw.borrowed().vertices.len(), draw.vertices.len());
-            for (quad, &(x, z, extent, shade)) in draw.vertices.chunks_exact(6).zip(&expected) {
+            for (quad, &(x, z, extent, shade)) in
+                draw.vertices.as_chunks::<6>().0.iter().zip(&expected)
+            {
                 let positions = [
                     [x - extent, 0., z - extent],
                     [x + extent, 0., z - extent],
