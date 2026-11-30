@@ -2329,7 +2329,12 @@ impl Host {
             self.fail(error);
             return;
         }
-        if self.end_lost_connected_city(session) {
+        if self.end_lost_connected_city(session)
+            || session
+                .connected
+                .as_ref()
+                .is_some_and(|c| c.commands.publication_blocked())
+        {
             return;
         }
         if self.stop_retired_camera() {
@@ -3822,7 +3827,12 @@ impl Host {
         if synchronization_dialog_active(session) {
             return;
         }
-        if self.end_lost_connected_city(session) {
+        if self.end_lost_connected_city(session)
+            || session
+                .connected
+                .as_ref()
+                .is_some_and(|c| c.commands.publication_blocked())
+        {
             return;
         }
         if session.tutorial_state == 1 {
