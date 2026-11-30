@@ -1161,3 +1161,43 @@ fn city_chat_bad_recipient_roster_and_hostile_peer_line_remain_drawable() {
     assert!(panel.open);
     assert!(panel.recipient_rows(&chat).is_empty());
 }
+
+#[test]
+fn comparison_token_click_selects_the_ranked_player_on_matching_release() {
+    let mut assets = synthetic_assets();
+    for regions in &mut assets.regions {
+        for slot in 0..6 {
+            let top = 328. + slot as f32 * 24.;
+            regions[59 + slot] = [6., top, 29., top + 24.];
+        }
+    }
+    let mut view = View::new(Data {
+        objective: 0,
+        rows: vec![(2, [200.; 9]), (0, [100.; 9]), (1, [300.; 9])],
+    });
+    let chat = recipient_chat(4);
+    let mut panel = crate::chat_panel::Panel::default();
+    for open in [false, true] {
+        view.state.open = open;
+        for (slot, expected) in [1, 2, 0].into_iter().enumerate() {
+            let point = Some([36, 680 + slot as i32 * 48]);
+            assert_eq!(view.chat_mouse(&assets, point, true), None);
+            let player = view.chat_mouse(&assets, point, false).unwrap();
+            assert_eq!(player, expected);
+            panel.select_player(player, &chat);
+            assert!(panel.open);
+            if player == 0 {
+                assert_eq!(panel.recipient_rows(&chat), [3, 2, 1]);
+            } else {
+                assert_eq!(panel.recipient_rows(&chat), [player]);
+            }
+            panel.close();
+        }
+        view.chat_mouse(&assets, Some([36, 680]), true);
+        assert_eq!(view.chat_mouse(&assets, Some([36, 728]), false), None);
+        view.chat_mouse(&assets, Some([36, 680]), true);
+        assert_eq!(view.chat_mouse(&assets, None, false), None);
+        assert_eq!(view.chat_mouse(&assets, Some([36, 824]), true), None);
+        assert_eq!(view.chat_mouse(&assets, Some([36, 824]), false), None);
+    }
+}
