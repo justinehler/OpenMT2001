@@ -259,7 +259,13 @@ fn concurrent_frame_fixtures_create_render_and_drop_independent_devices() {
                 let pixels = readback(&renderer, &frame.color);
                 assert_eq!(pixels.len(), width as usize * 13 * 4);
                 assert_eq!(pixels[3], 255);
-                assert!(pixels.chunks_exact(4).all(|pixel| pixel == &pixels[..4]));
+                assert!(
+                    pixels
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .all(|pixel| pixel == &pixels[..4])
+                );
             });
         }
     });
