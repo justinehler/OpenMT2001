@@ -1,8 +1,9 @@
 //! Original 472890/472b90 candidate production, including native sorting.
 use crate::{
     ai_selection::{Time, windows},
-    ai_strategy_queries::occupied_area,
+    ai_strategy_queries::{category_district, occupied_area},
     ai_targets::{Candidate, sort_candidates},
+    game_data::ai::CANDIDATE_PARAMETERS,
     pe::PeImage,
     player_manager::{Player, put, word},
     x87::Sum,
@@ -82,15 +83,14 @@ pub fn fill(
         )
     } else {
         *count = 0;
-        let constant =
-            |at| -> Result<f32, String> { Ok(f32::from_bits(word(world.image.at(at, 4)?, 0))) };
-        let mut sum = Sum::from_f32(constant(0x525040)?)?;
+        let parameters = world.image.item(CANDIDATE_PARAMETERS)?;
+        let mut sum = Sum::from_f32(parameters.fill_start)?;
         for &kind in world.resident_kinds.iter().rev() {
             if kind == 2 {
-                sum.add_f32(constant(0x525034)?)?;
+                sum.add_f32(parameters.fill_resident_weight)?;
             }
         }
-        sum.mul_f32(constant(0x525058)?)?;
+        sum.mul_f32(parameters.fill_ratio_scale)?;
         // The original masked x87 divide by zero reaches FTOL's indefinite
         // integer. Preserve its low word, which is zero, without nonfinite Sum.
         let percent = if world.resident_kinds.is_empty() {
@@ -100,7 +100,7 @@ pub fn fill(
                 i32::try_from(world.resident_kinds.len())
                     .map_err(|_| "AI resident count overflow")?,
             ))?;
-            sum.mul_f32(constant(0x525048)?)?;
+            sum.mul_f32(parameters.fill_percent_scale)?;
             sum.ftol_low_word()
         };
         (world.time.first_day() && random(player) > percent, -1)
@@ -111,7 +111,7 @@ pub fn fill(
         if mode != 2 && (mode != 1 || player.bytes[0x178 + category as usize] == 0) {
             continue;
         }
-        let kind = world.image.at(0x5385a4 + category * 88, 1)?[0];
+        let kind = category_district(world.image, category)?;
         if matches!(kind, 0 | 10 | 11) {
             continue;
         }
@@ -135,7 +135,7 @@ pub fn fill(
         } else {
             if restrict
                 && f32::from_bits(word(data, 0x84))
-                    > f32::from_bits(word(world.image.at(0x525cb0, 4)?, 0))
+                    > world.image.item(CANDIDATE_PARAMETERS)?.fill_prestige_limit
             {
                 continue;
             }

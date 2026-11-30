@@ -2,6 +2,8 @@
 //! Production extraction must always validate and discover complete families.
 use super::*;
 
+mod scoring;
+
 /// These tests deliberately supply selected fields rather than admissible
 /// executable catalogs/code. Transfer those supplied fields to the named seam;
 /// never turn this into an implicit production fallback.
@@ -108,6 +110,16 @@ pub fn authored_ai(bytes: &[u8]) -> Result<GameDataStore, String> {
         GROUP_MEMBERSHIP,
         Ok(GroupMembership { categories }),
     )?;
+    insert(&mut builder, VALUATION_CLASSES, scoring::classes(&image))?;
+    insert(&mut builder, VALUATION_LIMITS, scoring::limits(&image))?;
+    insert(&mut builder, VALUATION_SCORES, scoring::scores(&image))?;
+    insert(&mut builder, TARGET_PARAMETERS, scoring::targets(&image))?;
+    insert(
+        &mut builder,
+        CANDIDATE_PARAMETERS,
+        scoring::candidates(&image),
+    )?;
+    insert(&mut builder, STRATEGY_TEMPLATES, scoring::templates(&image))?;
     use economy::*;
     insert(
         &mut builder,

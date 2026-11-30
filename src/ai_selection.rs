@@ -78,8 +78,12 @@ pub fn select(
     }
     let stage = invoke(0x467820, [0, 0], 0, player, profiles)?.value;
     let copy = |player: &mut Player, table: u32| -> Result<(), String> {
-        let at = 0x53db40u32.wrapping_add(table.wrapping_mul(788));
-        player.bytes[0xe3c..0x1150].copy_from_slice(image.at(at, 788)?);
+        let row = image
+            .item(crate::game_data::ai::STRATEGY_TEMPLATES)?
+            .rows
+            .get(table as usize)
+            .ok_or("AI strategy stage leaves template table")?;
+        player.bytes[0xe3c..0x1150].copy_from_slice(row);
         Ok(())
     };
     if player.bytes[0x1402] != 0 {

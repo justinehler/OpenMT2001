@@ -43,3 +43,6 @@ impl ScriptCallbacks {
 }
 impl GameItem for ScriptCallbacks {}
 pub const SCRIPT_CALLBACKS: ItemKey<ScriptCallbacks> = ItemKey::new("ai", "script_callbacks", 1);
+
+mod scoring;
+pub use scoring::*;
