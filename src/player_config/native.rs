@@ -294,16 +294,11 @@ fn finish(
             })
     });
     if let Some(report) = &mut report {
-        if let Some(notice) = &notice {
-            report.findings.push(
-                notice
-                    .message
-                    .split("\n\nOpenMT2001 will try")
-                    .next()
-                    .unwrap_or(&notice.message)
-                    .into(),
-            );
-        }
+        report.findings.extend(
+            notice
+                .as_ref()
+                .and_then(|notice| notice.content_differences.clone()),
+        );
         if !dialogs.final_report(&report.description(), notice.is_some()) {
             return Ok(None);
         }
@@ -771,8 +766,8 @@ mod tests {
             "patch result and version notice share one report"
         );
         assert_eq!(ui.warnings, 1, "no separate patch confirmation");
-        assert!(ui.reports[0].contains("Verified overlay"));
-        assert!(ui.reports[0].contains("Executable version: unrecognized"));
+        assert!(ui.reports[0].contains("verified in a private copy"));
+        assert!(ui.reports[0].contains("version: unrecognized"));
         let config = Config::load(&file).unwrap();
         assert_eq!(config.game, Some(paths.clone()));
         assert_eq!(
@@ -846,7 +841,7 @@ mod tests {
                 .is_some()
             );
             assert_eq!(ui.reports.len(), count);
-            assert!(ui.reports[count - 1].contains("Verified overlay"));
+            assert!(ui.reports[count - 1].contains("verified in a private copy"));
             assert!(ui.reports[count - 1].contains("Rules target version 1.4 for every copy"));
             assert_eq!(
                 Config::load(&file).unwrap().extensions["acknowledged_inputs"]

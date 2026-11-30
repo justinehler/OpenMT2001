@@ -108,6 +108,9 @@ pub(super) fn digest(path: &Path) -> Result<String, String> {
 pub struct VersionNotice {
     pub fingerprint: String,
     pub message: String,
+    /// The changed-content sentence alone, for the setup report, which already
+    /// names the version.
+    pub content_differences: Option<String>,
 }
 
 /// Version identification is advisory. Unknown/older files are never rewritten
@@ -116,11 +119,7 @@ pub fn version_notice(paths: &GamePaths) -> Result<Option<VersionNotice>, String
     let exe = digest(&paths.executable)?;
     let mut fingerprint = Sha256::new();
     fingerprint.update(&exe);
-    let mut differences = Vec::new();
     let version = executable_version(&exe);
-    if version != "1.4" {
-        differences.push(format!("Executable version: {version}. Data is located from your own files; an unrecognized build is not a reason to refuse setup."));
-    }
     let scripts = paths
         .intro_map
         .parent()
@@ -138,9 +137,6 @@ pub fn version_notice(paths: &GamePaths) -> Result<Option<VersionNotice>, String
         if actual != *expected {
             changed_scripts += 1;
         }
-    }
-    if changed_scripts > 0 {
-        differences.push(format!("{changed_scripts} script files differ from the 1.4 patch or are missing; its script fixes may be absent."));
     }
     let mut changed_resources = 0;
     for (path, expected) in [
@@ -160,9 +156,17 @@ pub fn version_notice(paths: &GamePaths) -> Result<Option<VersionNotice>, String
             changed_resources += 1;
         }
     }
-    if changed_resources > 0 {
-        differences.push(format!("{changed_resources} map/language files differ from the 1.4 data; text or map changes may be absent."));
-    }
+    // Kept short: setup shows this inside a dialog that cannot scroll.
+    let content_differences = (changed_scripts + changed_resources > 0).then(|| {
+        format!(
+            "Unlike 1.4 or missing: {changed_scripts} script files, {changed_resources} map/language files. Some fixes, text or map changes may be absent."
+        )
+    });
+    let differences: Vec<_> = (version != "1.4")
+        .then(|| format!("Executable version: {version}."))
+        .into_iter()
+        .chain(content_differences.clone())
+        .collect();
     if differences.is_empty() {
         return Ok(None);
     }
@@ -172,6 +176,7 @@ pub fn version_notice(paths: &GamePaths) -> Result<Option<VersionNotice>, String
             "{}\n\nOpenMT2001 will try these files as supplied. Some features may be unavailable. Rules target version 1.4 for every copy. Run --setup to select another source or supply your own patch file.\n\nContinue with this copy?",
             differences.join("\n\n")
         ),
+        content_differences,
     }))
 }
 /// Whole-file identities label provenance only; they never select game rules.

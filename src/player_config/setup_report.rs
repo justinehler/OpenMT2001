@@ -74,16 +74,18 @@ impl SetupReport {
             findings: Vec::new(),
         })
     }
+    /// The final question. The system dialog that shows it cannot scroll, so
+    /// it must stay short enough for its buttons to remain on screen.
     pub fn description(&self) -> String {
-        let mut lines = vec![
-            self.source.description(),
-            format!(
-                "Effective executable version: {}. Selected runtime files passed setup validation.",
-                self.effective_version
-            ),
-        ];
+        let mut lines = vec![self.source.description()];
+        if self.effective_version != self.source.version {
+            lines.push(format!("Version to be used: {}.", self.effective_version));
+        }
         lines.extend(self.findings.iter().cloned());
-        lines.push("Rules target version 1.4 for every copy. City and feature availability depends on the data found in your files.".into());
+        lines.push(
+            "Rules target version 1.4 for every copy; some cities or features may be unavailable."
+                .into(),
+        );
         lines.push("Save setup and start? Cancel keeps your previous setup.".into());
         lines.join("\n\n")
     }
@@ -118,4 +120,40 @@ fn mounted_disc(source: &Path) -> bool {
 #[cfg(not(target_os = "linux"))]
 fn mounted_disc(_: &Path) -> bool {
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_longest_report_still_fits_a_768_line_screen() {
+        // A patched disc image with every kind of finding and long paths.
+        let folder = "C:\\Users\\A Player Name\\Downloads\\Old Games";
+        let report = SetupReport {
+            revision: 1,
+            source: SourceSpec {
+                path: format!("{folder}\\GAME_DISC.iso").into(),
+                kind: "ISO disc image".into(),
+                version: "unrecognized".into(),
+                executable_sha256: String::new(),
+                locale: "usa".into(),
+            },
+            effective_version: "1.2".into(),
+            effective_executable_sha256: String::new(),
+            paths: GamePaths::default(),
+            findings: vec![
+                format!("Patch: '{folder}\\patch.exe', verified in a private copy."),
+                "Unlike 1.4 or missing: 99 script files, 3 map/language files. Some fixes, text or map changes may be absent.".into(),
+            ],
+        };
+        // The Linux dialog wraps near 40 columns at about 18 pixels a line and
+        // adds about 200 pixels of title, margins and buttons.
+        let lines: usize = report
+            .description()
+            .lines()
+            .map(|line| line.len().div_ceil(40).max(1))
+            .sum();
+        assert!(lines * 18 + 200 <= 740, "{lines} wrapped lines");
+    }
 }
