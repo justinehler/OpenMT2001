@@ -10,7 +10,7 @@ fn unique(values: BTreeSet<u32>) -> Result<u32, Absence> {
 pub(super) fn owners(raw: &RawPe<'_>) -> Result<OwnerColors, Absence> {
     decode_owners(raw, owner_table(raw)?)
 }
-/// The badge, portrait and dialog portrait indices follow each record's colour.
+/// The badge, portrait and outcome portrait indices follow each record's colour.
 pub(super) fn art(raw: &RawPe<'_>) -> Result<CharacterArt, Absence> {
     let primary = owner_table(raw)?;
     let base = primary.checked_sub(8).ok_or(Absence::Malformed)?;
@@ -18,12 +18,16 @@ pub(super) fn art(raw: &RawPe<'_>) -> Result<CharacterArt, Absence> {
     let mut art = CharacterArt {
         badges: [0; 10],
         portraits: [0; 10],
-        dialog_portraits: [0; 10],
+        outcome_portraits: [0; 14],
     };
     for row in 0..10 {
         art.badges[row] = word(bytes, row * 40 + 12).ok_or(Absence::Malformed)?;
         art.portraits[row] = word(bytes, row * 40 + 16).ok_or(Absence::Malformed)?;
-        art.dialog_portraits[row] = word(bytes, row * 40 + 20).ok_or(Absence::Malformed)?;
+    }
+    for (row, portrait) in art.outcome_portraits.iter_mut().enumerate() {
+        let at = base + row as u32 * 40 + 20;
+        let bytes = raw.at(UserVa(at), 4).map_err(|_| Absence::Malformed)?;
+        *portrait = word(bytes, 0).ok_or(Absence::Malformed)?;
     }
     Ok(art)
 }

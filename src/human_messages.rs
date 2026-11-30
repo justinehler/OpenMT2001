@@ -53,7 +53,12 @@ fn title(player: &Player, world: &World<'_, '_>, city: bool) -> Result<u32, Stri
     if city && packet(player)?[0x14] == 0xff {
         return Ok(0x12e);
     }
-    crate::human_dialog::character_portrait(world.image, sender(player, world)?.character)
+    Ok(word(
+        world
+            .image
+            .at(0x541afc + sender(player, world)?.character * 40, 4)?,
+        0,
+    ))
 }
 fn category_name(category: u32, world: &World<'_, '_>) -> Result<u32, String> {
     world.image.text_id(TextEntry::CategoryLabel(category))
