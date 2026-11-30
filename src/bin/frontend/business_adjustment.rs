@@ -600,7 +600,6 @@ impl State {
             None
         };
         if self.edit_hover != edit {
-            self.edit_repeat.cancel();
             self.edit_hover = edit;
             self.dirty = true;
         }
@@ -2482,6 +2481,32 @@ mod tests {
             state.mouse(false);
             assert_eq!(state.take_edit_request(), None);
         }
+    }
+
+    #[test]
+    fn numeric_repeat_pauses_off_control_and_resumes_while_still_held() {
+        let mut state = retail_state_fixture();
+        let action = crate::business_edit::Action::Stock {
+            slot: 0,
+            increase: true,
+        };
+        state.edit_hover = Some(action);
+        state.mouse(true);
+        for _ in 0..10 {
+            state.held_update();
+        }
+        assert_eq!(state.take_edit_request(), Some(action));
+        state.edit_hover = None;
+        for _ in 0..20 {
+            state.held_update();
+        }
+        assert_eq!(state.take_edit_request(), None);
+        state.edit_hover = Some(action);
+        state.held_update();
+        assert_eq!(state.take_edit_request(), Some(action));
+        state.cancel_press();
+        state.held_update();
+        assert_eq!(state.take_edit_request(), None);
     }
 
     #[test]
