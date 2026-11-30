@@ -128,7 +128,7 @@ struct Entry {
     supplied: bool,
 }
 /// One immutable store per supplied input/catalogue revision. Capabilities are
-/// A8's shared report, so optional loose resources and named inputs reach the
+/// The shared capability report lets optional loose resources and named inputs reach the
 /// same presentation/JSON owner. Repeated get() calls never emit notices.
 pub struct GameDataStore {
     entries: BTreeMap<ItemId, Entry>,
@@ -397,7 +397,7 @@ impl StoreBuilder {
             }
         }
         // Aggregate all item names/reasons for a feature before recording into
-        // A8's once-per-feature report. No payload or native location is reported.
+        // the once-per-feature report. No payload or native location is reported.
         let mut features: BTreeMap<&str, (Vec<String>, State)> = BTreeMap::new();
         for (id, entry) in &self.store.entries {
             for requirement in &entry.requirements {
