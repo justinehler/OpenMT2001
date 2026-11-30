@@ -250,7 +250,10 @@ mod tests {
         let paths = resolve_at(&[], false, &config, missing(root), &mut ui)
             .unwrap()
             .unwrap();
-        assert_eq!(paths.executable, root.join("second/mc.exe"));
+        assert_eq!(
+            paths.executable,
+            std::fs::canonicalize(root.join("second/mc.exe")).unwrap()
+        );
         assert_eq!(ui.errors.len(), 1);
         let mut ui = Ui::new(vec![root.join("second")]);
         assert!(

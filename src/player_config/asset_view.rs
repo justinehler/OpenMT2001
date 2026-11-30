@@ -12,7 +12,10 @@ pub(super) fn prepare(paths: &mut GamePaths, config_directory: &Path) -> Result<
         return Ok(());
     }
     let source = fs::canonicalize(&paths.assets).map_err(|e| e.to_string())?;
-    let key = format!("{:x}", Sha256::digest(source.to_string_lossy().as_bytes()));
+    let key = format!(
+        "{:x}",
+        Sha256::digest(source.as_os_str().as_encoded_bytes())
+    );
     let view = config_directory.join("installations").join(key);
     fs::create_dir_all(&view).map_err(|e| format!("Cannot create '{}': {e}", view.display()))?;
     for (alias, name) in [

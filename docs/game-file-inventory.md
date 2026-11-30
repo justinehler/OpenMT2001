@@ -18,7 +18,7 @@ trying to collect a minimum subset for one menu.
 | `--assets` | `Standard/infogrames.mpg`; `Standard/Screens/DeepRed.tga`; `US/language/usa/Warning.tga`, `loading.tga` | `frontend/app.rs` splash and loading presentation |
 | `--assets` | `Standard/Cut_scenes/*.tm`, including intro quality tracks and script-selected result/cutscene tracks | `frontend/intro.rs`, `intro/draw.rs`, result presentation |
 | `--assets` | `Standard/fonts/*.tab` (font names selected from executable and panel loaders); `Standard/fonts/board/<board>/board.prm`, `tycoon.off`, `tycoon.bin` | `board_style.rs`, `frontend/ui_text/resources.rs`, board/tooltip/panel loaders |
-| `--assets` | `Standard/cursors/*` hardware cursor files named by the cursor loader | `frontend/cursor.rs` |
+| `--assets` | `Standard/cursors/mono_cursor_{pointer,rotate,track,hand,block,building,people,city}.cur` | `frontend/cursor.rs` |
 | `--assets` | `Standard/SUNCOLS.tga`, `Standard/route_smalltable.bin`; `Standard/roadtextures/*.tga` selected by era/road kind | `frontend/intro.rs`, `intro/connected_start.rs`, `road_textures.rs` |
 | `--assets` | `parameters/parameter.prm`, `timetable.prm`, `<year>.prm` (1930 through 2000 in decades) | host startup, session era parameters |
 | `--assets` | `Standard/sound/high/*.wav`, `Standard/sound/high/auction/*.wav`, `Standard/sound/music/*` (including `music_intro.wma`); dynamic ambient/transport/script/effect voice names | `frontend/gameplay_sound.rs`, `transport_audio.rs`, `era_audio.rs`, `auction_audio.rs`, `result_audio.rs` |
@@ -162,3 +162,52 @@ A single global offset or version string cannot solve all these classes. The
 pre-1.4 smoke failure confirms that simply accepting its PE silently is not a
 compatibility implementation. Copy-protected or inaccessible layouts remain
 unknown: none of these follow-ups includes defeating protection.
+
+## mc.exe data classification (source access sites)
+
+Counted on the PR base `5863dbe4`, using a Rust syntax-tree walk starting at
+`src/lib.rs`, `src/bin/game.rs`, and the frontend/headless library roots. The
+walk follows module paths, excludes `cfg(test)`/test-support-only items, and
+records each production `PeImage::at`/`f32_at` call site once. It found 508 direct
+access sites, plus two structural/bulk import sites: **510 sites total**.
+Repeated references count separately, and a table loop counts as one site; these
+are **not counts of unique constants, strings, rows, or copyrighted works**.
+The f32 convenience wrapper is explicitly unclassified to expose indirection.
+
+### A. Mechanical parameters: 304 sites
+
+- Economy/building/lease/rent/stock/ownership arithmetic and rounding parameters.
+- AI scoring, thresholds, finance, acquisition, auction, scheduling and strategy tables.
+- Player initial money and numeric state, resident simulation parameters, event rules.
+- Traffic speed/spacing/acceleration tuning and script callback/interface numeric IDs.
+
+These are classified by their consuming code, not a judgment that any particular
+value may be redistributed. Nothing has been moved into the engine.
+
+### B. Text or creative content: 140 sites
+
+- **Text: 26 sites.** Resource filenames, script identifiers, commodity/character
+  names or text selectors, message/refusal/route text, credits, font and sound names.
+- **Art-like: 114 sites.** Scene/board geometry, UVs, presentation/layout scales,
+  palettes/colors, panel/marker/material/resource indices, visual-effect parameters.
+
+Numeric representation does not make layout, palette or geometry data mechanical.
+
+### Unclassified/mixed: 66 sites
+
+Mixed row descriptors (board/category/building/player/event data), instruction
+bytes used to locate strings or registrations, process-cell snapshots/comparisons,
+generic numeric/resource lookup helpers, save compatibility records, structural PE
+headers, and the **complete initialized PE-section import** remain unclassified.
+That last operation imports mixed original contents before many process-runtime
+cell consumers read them; it cannot honestly be called a mechanical-only table.
+
+The separate private TSV records all 510 source access/import sites with kind,
+function and source location, without original values or strings. Only 303
+sites have both a literal address and literal length; 207 retain source
+expressions, pointer/loop-dependent addresses or header-dependent extents. The TSV
+is **not a complete expanded byte-range inventory**: indirect helper callers, loop
+domains and all fields consumed through the bulk process image still need
+expansion/classification before per-version remapping or content migration.
+It is complete for the two enumerated direct access methods in the reachable
+production module graph, plus the two explicitly recorded import mechanisms.
