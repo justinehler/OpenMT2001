@@ -388,3 +388,51 @@ fn ai_final_dispatch_rereads_the_role_after_callbacks() {
         [0x466fa0, ControllerHandler::HumanCommands.callback()]
     );
 }
+
+#[test]
+fn base_player_dispatch_preserves_abstract_callback_and_live_ui_mutations() {
+    let data = synthetic();
+    let mut manager = Manager::initialize([0; 40]);
+    let mut bytes = vec![0; 0x224];
+    put(&mut bytes, 0, 0x525dc8);
+    put(&mut bytes, 0x1c0, 20f32.to_bits());
+    bytes[0x10] = 1;
+    manager.players.push(Player {
+        reference: 1,
+        bytes,
+        auxiliaries: vec![],
+    });
+    let mut trace = vec![];
+    crate::player_tick::advance(
+        &mut manager,
+        &mut crate::player_tick::Controls {
+            network_enabled: false,
+            network_override: false,
+            current_player: 1,
+        },
+        &data.view(),
+        |event, manager, _| {
+            match event {
+                crate::player_tick::Event::Controller { controller, .. } => {
+                    assert_eq!(controller, Controller::Base);
+                    trace.push(controller.periodic().callback());
+                    put(&mut manager.players[0].bytes, 4, (-3f32).to_bits());
+                }
+                crate::player_tick::Event::Ui { address, .. } => {
+                    trace.push(address);
+                    // The final cash snapshot must reflect UI callback effects.
+                    put(&mut manager.players[0].bytes, 4, 7f32.to_bits());
+                }
+            }
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        trace,
+        [
+            0x50ea4f, 0x43be20, 0x429af0, 0x429820, 0x429820, 0x429a60, 0x4298b0
+        ]
+    );
+    assert_eq!(word(&manager.players[0].bytes, 0x1c0), 7f32.to_bits());
+}

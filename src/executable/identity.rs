@@ -8,6 +8,8 @@ use super::{
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Controller {
+    /// Common player before the Human/AI constructor installs its final role.
+    Base,
     Human,
     Ai,
 }
@@ -16,6 +18,7 @@ impl Controller {
     /// Preserve the existing 1.4 record bytes, including V2 save continuations.
     pub const fn vtable(self) -> u32 {
         match self {
+            Self::Base => 0x525dc8,
             Self::Human => 0x525e04,
             Self::Ai => 0x525c88,
         }
@@ -25,6 +28,7 @@ impl Controller {
         let marker = bytes.get(..4).ok_or("truncated controller identity")?;
         let marker = u32::from_le_bytes(marker.try_into().map_err(|_| "controller marker size")?);
         match marker {
+            0x525dc8 => Ok(Self::Base),
             0x525e04 => Ok(Self::Human),
             0x525c88 => Ok(Self::Ai),
             _ => Err(format!(
@@ -38,6 +42,7 @@ impl Controller {
     pub fn from_native(resolver: &impl Resolver, native: UserVa) -> Result<Self, ResolveError> {
         let mut found = None;
         for (controller, role) in [
+            (Self::Base, PointerRole::Object),
             (Self::Human, PointerRole::HumanController),
             (Self::Ai, PointerRole::AiController),
         ] {
@@ -72,6 +77,7 @@ impl Controller {
 
     pub const fn periodic(self) -> ControllerHandler {
         match self {
+            Self::Base => ControllerHandler::Abstract,
             Self::Human => ControllerHandler::HumanTick,
             Self::Ai => ControllerHandler::AiTick,
         }
@@ -79,6 +85,7 @@ impl Controller {
 
     pub const fn commands(self) -> ControllerHandler {
         match self {
+            Self::Base => ControllerHandler::Abstract,
             Self::Human => ControllerHandler::HumanCommands,
             Self::Ai => ControllerHandler::AiCommands,
         }
@@ -87,6 +94,7 @@ impl Controller {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ControllerHandler {
+    Abstract,
     HumanTick,
     AiTick,
     HumanCommands,
@@ -97,6 +105,7 @@ impl ControllerHandler {
     /// Existing synchronous callback IDs, independent of supplied code addresses.
     pub const fn callback(self) -> u32 {
         match self {
+            Self::Abstract => 0x50ea4f,
             Self::HumanTick => 0x48c140,
             Self::AiTick => 0x466ca0,
             Self::HumanCommands => 0x48bc70,
@@ -107,6 +116,7 @@ impl ControllerHandler {
     pub fn from_native(resolver: &impl Resolver, native: UserVa) -> Result<Self, ResolveError> {
         let identity = resolver.identity(native, PointerRole::Function)?;
         for handler in [
+            Self::Abstract,
             Self::HumanTick,
             Self::AiTick,
             Self::HumanCommands,
