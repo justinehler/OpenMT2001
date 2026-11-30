@@ -36,7 +36,8 @@ fn wire_robustness_long_stalled_gameplay_consumer_resumes_without_loss() {
     // than the worker's 10 ms pass. Keep the real worker and TCP connection
     // alive throughout the pause, then require every accepted frame in order.
     thread::sleep(Duration::from_secs(30));
-    assert!(client.gameplay.len() <= GAMEPLAY_CAPACITY);
+    assert!(client.gameplay.len() <= GAMEPLAY_CAPACITY - GAMEPLAY_RESERVE + READ_RESERVE);
+    assert!(client.poll_synchronization().is_none());
     assert!(client.failure.lock().unwrap().is_none());
     let mut received = Vec::new();
     until(|| {
