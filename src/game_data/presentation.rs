@@ -37,6 +37,27 @@ pub struct StartupScene {
 impl GameItem for StartupScene {}
 pub const STARTUP_SCENE: ItemKey<StartupScene> = ItemKey::new("render", "startup_scene", 1);
 
+/// A presentation building the game places itself, outside the scripted pool.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FixedStructure {
+    /// Board block the structure stands on.
+    pub block: u8,
+    /// Model category searched for its mesh.
+    pub category: u8,
+    /// Added to the block's world Z.
+    pub z_offset: i32,
+    /// Seed for its facade materials and window lights.
+    pub variation: u32,
+}
+/// The fixed city structures, in placement order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FixedStructures {
+    pub rows: Vec<FixedStructure>,
+}
+impl GameItem for FixedStructures {}
+pub const FIXED_STRUCTURES: ItemKey<FixedStructures> =
+    ItemKey::new("render", "fixed_structures", 1);
+
 /// Texture handle the original substitutes for a missing facade slot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FacadeFallback {

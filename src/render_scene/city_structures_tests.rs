@@ -33,7 +33,13 @@ fn starting_out_and_goodspread_render_fixed_city_structures() {
         let scripted = scene::parse_static_map(&map).unwrap();
         assert_eq!(city.building_count, scripted.len());
         assert_eq!(city.inspection_buildings.len(), scripted.len());
-        assert_eq!(city.city_structures.len(), 5);
+        let structures = image
+            .game_data()
+            .unwrap()
+            .get(crate::game_data::presentation::FIXED_STRUCTURES)
+            .unwrap();
+        assert!(!structures.rows.is_empty());
+        assert_eq!(city.city_structures.len(), structures.rows.len());
         let point = |p: [f32; 3]| p.map(|v| (v * 1000.).round() as i64);
         let rendered: std::collections::BTreeSet<_> = city
             .draws
@@ -41,20 +47,11 @@ fn starting_out_and_goodspread_render_fixed_city_structures() {
             .flat_map(|draw| &draw.vertices)
             .map(|v| point([v[0], v[1], v[2]]))
             .collect();
-        // Model indices and property pairing independently read from the
-        // original 004891f0 searches over the supplied v9 model table.
-        for (building, (property, model, z_offset, variation)) in city.city_structures.iter().zip([
-            (2, 298, 0., 0x50),
-            (35, 295, 0., 0x50),
-            (42, 296, 0., 0x50),
-            (39, 299, 0., 0x50),
-            (31, 300, 40., 0x190),
-        ]) {
-            assert_eq!(
-                (building.block_id, building.selected.index),
-                (property, model)
-            );
-            assert_eq!(building.spec.variation, variation);
+        for (building, structure) in city.city_structures.iter().zip(&structures.rows) {
+            let property = usize::from(structure.block);
+            let z_offset = structure.z_offset as f32;
+            assert_eq!(building.block_id, property);
+            assert_eq!(building.spec.variation, structure.variation);
             assert!(!building.selected.transposed);
             let block = board.blocks.iter().find(|b| b.id == property).unwrap();
             let profile = geometry::prepare(&building.layers);

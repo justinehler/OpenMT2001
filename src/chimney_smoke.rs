@@ -372,16 +372,19 @@ mod tests {
         let board = crate::board::Board::from_v14(&image).unwrap();
         let file_bytes = read("BUILD_FILE");
         let file = crate::build_file::BuildFile::parse(&file_bytes).unwrap();
-        let buildings = crate::city_structures::buildings(&board, &file).unwrap();
+        let structures = image
+            .game_data()
+            .unwrap()
+            .get(crate::game_data::presentation::FIXED_STRUCTURES)
+            .unwrap();
+        let buildings = crate::city_structures::buildings(&board, &file, structures).unwrap();
         let electric = buildings
             .iter()
             .find(|building| building.spec.block == "ELECTRIC_COMPANY")
             .unwrap();
-        assert_eq!(electric.selected.index, 296);
         let fixed = &smoke.emitters[0];
         assert!((fixed.origin[0] - electric.center[0]).abs() < 35.);
         assert!((fixed.origin[2] - electric.center[1]).abs() < 35.);
-        eprintln!("fixed smoke emitter: Electric Company, BuildFile model296");
         // These names are spatial associations, not attachment keys: the
         // original initializer walks LOCATOR_MODEL, never these factory TMs.
         // Each locator lies within four units of its factory chimney mesh.

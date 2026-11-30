@@ -4,14 +4,27 @@ use crate::game_data::{Absence, Requirement, SourceId, StoreBuilder};
 use std::collections::{BTreeMap, BTreeSet};
 mod camera;
 mod colors;
+mod fixed_structures;
 mod selectors;
 mod strategic;
 
 pub(super) fn extract(raw: &RawPe<'_>, builder: &mut StoreBuilder) -> Result<(), String> {
+    use crate::game_data::presentation::FIXED_STRUCTURES;
     use crate::game_data::presentation::STRATEGIC_GEOMETRY;
     use crate::game_data::presentation::STRATEGIC_SELECTORS;
     use crate::game_data::presentation::{CAMERA_PATHS, CHARACTER_ART};
     use crate::game_data::presentation::{MARKER_COLORS, OWNER_COLORS};
+    builder.declare(
+        FIXED_STRUCTURES,
+        SourceId(0),
+        0,
+        vec![Requirement::Optional("Fixed city structures")],
+        vec![],
+    )?;
+    match fixed_structures::locate(raw) {
+        Ok(value) => builder.insert(FIXED_STRUCTURES, value, false)?,
+        Err(reason) => builder.unavailable(FIXED_STRUCTURES, reason)?,
+    }
     builder.declare(
         STRATEGIC_SELECTORS,
         SourceId(0),

@@ -709,7 +709,12 @@ mod tests {
         let file_bytes = read("BUILD_FILE");
         let file = BuildFile::parse(&file_bytes).unwrap();
         let board = openmt2001::board::Board::from_v14(&image).unwrap();
-        let buildings = openmt2001::city_structures::buildings(&board, &file).unwrap();
+        let structures = image
+            .game_data()
+            .unwrap()
+            .get(openmt2001::game_data::presentation::FIXED_STRUCTURES)
+            .unwrap();
+        let buildings = openmt2001::city_structures::buildings(&board, &file, structures).unwrap();
         let templates = buildings
             .iter()
             .map(|building| {

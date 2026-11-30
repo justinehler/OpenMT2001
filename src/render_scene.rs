@@ -726,11 +726,23 @@ fn assemble_with_style_internal(
         .and_then(|l| FacadeMaterial::select(l.diffuse, true, true));
     let mut facade_inputs = BTreeMap::<(usize, usize), Vec<([f32; 3], [f32; 2])>>::new();
     let building_count = inputs.len();
-    let city_structures = if scene_mode {
-        let board = Board::from_v14(&PeImage::parse(executable.unwrap())?)?;
-        crate::city_structures::buildings(&board, &file)?
+    let city_image = if scene_mode {
+        Some(PeImage::parse(executable.unwrap())?)
     } else {
-        Vec::new()
+        None
+    };
+    // Without the table these structures are not placed.
+    let city_structures = match &city_image {
+        Some(image) => match image
+            .game_data()?
+            .get(crate::game_data::presentation::FIXED_STRUCTURES)
+        {
+            Ok(structures) => {
+                crate::city_structures::buildings(&Board::from_v14(image)?, &file, structures)?
+            }
+            Err(_) => Vec::new(),
+        },
+        None => Vec::new(),
     };
     inputs.extend(city_structures.iter().cloned().map(|building| {
         (
@@ -989,9 +1001,8 @@ fn assemble_with_style_internal(
         }
     }
 
-    if scene_mode {
-        let image = PeImage::parse(executable.unwrap())?;
-        let mut board = Board::from_v14(&image)?;
+    if let Some(image) = &city_image {
+        let mut board = Board::from_v14(image)?;
         if let Some(style) = style {
             style.apply_board(&mut board)?;
         }
