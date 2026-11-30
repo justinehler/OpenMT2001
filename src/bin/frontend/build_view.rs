@@ -450,6 +450,7 @@ impl Assets {
             slider_capture: None,
             drag: None,
             plate_cells: PlateCells::default(),
+            held_plate: None,
             plate_alpha: 0x80,
             plate_delta: 0x20,
             grid: None,
@@ -1123,6 +1124,7 @@ pub struct State {
     slider_capture: Option<usize>,
     drag: Option<u8>,
     plate_cells: PlateCells,
+    held_plate: Option<([i32; 4], u32)>,
     plate_alpha: i32,
     plate_delta: i32,
     pub grid: Option<[[f32; 2]; 64]>,
@@ -1535,19 +1537,20 @@ impl State {
             && w.max(h) <= word(row, 0x40) as i32
             && openmt2001::building_pool::can_place(occupancy, [x0, y0, x1, y1])
     }
-    pub fn grid_overlay(&mut self, renderer: &Renderer) -> Result<Option<PreparedScene>, String> {
-        let Some(grid) = &self.grid else {
-            return Ok(None);
-        };
-        // Stage 2 shows the dragged base plate. The later adjustment screen
-        // shows the chosen building instead.
-        if self.step != 2 {
+    /// UI occupancy skips the update at 0x4c2bed, but 0x4b48ee still draws
+    /// the last active rectangle and colour. Keep draw state separate from input.
+    fn plate_rectangle_color(&mut self) -> Result<Option<([i32; 4], u32)>, String> {
+        if self.step != 2 || self.drag.is_none() || !self.button_down {
+            self.held_plate = None;
             return Ok(None);
         }
-        let Some(first) = self.drag else {
-            return Ok(None);
+        let Some(pointer) = self.pointer else {
+            return Ok(self.held_plate);
         };
-        let Some(pointer) = self.pointer.filter(|p| !self.parent_hit(*p)) else {
+        if self.parent_hit(pointer) {
+            return Ok(self.held_plate);
+        }
+        let Some(grid) = &self.grid else {
             return Ok(None);
         };
         let Some(last) = build_panel::nearest_cell(
@@ -1557,33 +1560,19 @@ impl State {
         else {
             return Ok(None);
         };
+        let Some(first) = self.drag else {
+            return Ok(None);
+        };
         let rectangle = build_panel::rectangle_from_cells(first, last)?;
-        let [x0, y0, x1, y1] = rectangle;
-        let ids = [
-            x0 * 8 + y0,
-            (x1 + 1) * 8 + y0,
-            (x1 + 1) * 8 + y1 + 1,
-            x0 * 8 + y1 + 1,
-        ];
-        // Original 4b48ee..4b4940 submits just the selected two-triangle
-        // base plate, not 8x8 grid lines. 4c369a resets alpha on every held
-        // update before 4c3761 selects white (eligible) or red (invalid).
-        // Keep the subsequent pulse advance; the button-up path skips the reset.
-        if self.button_down {
-            self.plate_alpha = 0x80;
-        }
+        // 0x4c369a resets alpha on each held update, before white/red selection.
+        self.plate_alpha = 0x80;
         let rgb = if self.footprint_allowed(rectangle) {
             0x00ff_ffff
         } else {
             0x00ff_0000
         };
         let color = ((self.plate_alpha as u32) << 24) | rgb;
-        let mut surface = Surface::solid();
-        surface.quad(
-            ids.map(|i| grid[i as usize].map(|v| v * 0.5)),
-            [[0.; 2]; 4],
-            [color; 4],
-        );
+        self.held_plate = Some((rectangle, color));
         let next = self.plate_alpha + self.plate_delta;
         if !(0..=255).contains(&next) {
             self.plate_alpha = next.clamp(0, 255);
@@ -1591,6 +1580,28 @@ impl State {
         } else {
             self.plate_alpha = next;
         }
+        Ok(self.held_plate)
+    }
+
+    pub fn grid_overlay(&mut self, renderer: &Renderer) -> Result<Option<PreparedScene>, String> {
+        let Some(([x0, y0, x1, y1], color)) = self.plate_rectangle_color()? else {
+            return Ok(None);
+        };
+        let Some(grid) = &self.grid else {
+            return Ok(None);
+        };
+        let ids = [
+            x0 * 8 + y0,
+            (x1 + 1) * 8 + y0,
+            (x1 + 1) * 8 + y1 + 1,
+            x0 * 8 + y1 + 1,
+        ];
+        let mut surface = Surface::solid();
+        surface.quad(
+            ids.map(|i| grid[i as usize].map(|v| v * 0.5)),
+            [[0.; 2]; 4],
+            [color; 4],
+        );
         Ok(Some(renderer.prepare(
             &[surface.draw()],
             PROJECTION,
@@ -1886,6 +1897,7 @@ impl State {
                 if let Some(cell) = self.drag {
                     self.plate_cells.press(cell);
                 }
+                self.held_plate = None;
                 self.plate_alpha = 0x80;
                 self.plate_delta = 0x20;
             }
@@ -3881,6 +3893,7 @@ mod plate_readout_tests {
             slider_capture: None,
             drag: None,
             plate_cells: PlateCells::default(),
+            held_plate: None,
             plate_alpha: 0x80,
             plate_delta: 0x20,
             grid: Some(std::array::from_fn(|i| {
@@ -4401,6 +4414,34 @@ mod plate_readout_tests {
             assert!(state.grid_overlay(&renderer).unwrap().is_none());
             assert_eq!(state.placement_choices_pending, allowed);
             assert_eq!(state.rectangle, allowed.then_some(rectangle));
+        }
+    }
+
+    #[test]
+    fn held_plate_retains_rectangle_colour_and_pulse_over_construction_panel() {
+        for allowed in [true, false] {
+            let mut state = planner();
+            let last = (0..6)
+                .flat_map(|x| (0..6).map(move |y| [x, y]))
+                .find(|&[x, y]| state.footprint_allowed([0, 0, x, y]) == allowed)
+                .unwrap();
+            over(&mut state, 0, 0);
+            state.mouse(true);
+            over(&mut state, last[0], last[1]);
+            let plate = state.plate_rectangle_color().unwrap().unwrap();
+            assert_eq!(plate.0, [0, 0, last[0], last[1]]);
+            assert_eq!(plate.1, if allowed { 0x80ff_ffff } else { 0x80ff_0000 });
+            let pulse = (state.plate_alpha, state.plate_delta);
+            // This synthetic planner has its panel away from the synthetic lot.
+            state.input_bounds = [400., 300., 600., 450.];
+            state.pointer(Some([900, 700]));
+            assert!(state.parent_hit(state.pointer.unwrap()));
+            for _ in 0..4 {
+                assert_eq!(state.plate_rectangle_color().unwrap(), Some(plate));
+                assert_eq!((state.plate_alpha, state.plate_delta), pulse);
+            }
+            state.mouse(false);
+            assert_eq!(state.plate_rectangle_color().unwrap(), None);
         }
     }
 
