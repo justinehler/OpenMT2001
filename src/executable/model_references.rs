@@ -138,7 +138,7 @@ struct Routine {
 fn select(raw: &RawPe<'_>, family: Family) -> Result<Vec<Record>, String> {
     // A reviewed whole-file identity makes the recorded routine an exact
     // fast path. Every other copy must prove a unique structural candidate.
-    let hash = raw.source_sha256();
+    let hash = source_sha256(raw);
     for (build, digest) in KNOWN_BUILDS.iter().enumerate() {
         if hash == *digest {
             if let Some(routine) = routine(raw, family.locations()[build])
@@ -420,6 +420,11 @@ fn word(b: &[u8], at: usize) -> Option<u32> {
 
 #[cfg(test)]
 mod tests;
+
+fn source_sha256(raw: &RawPe<'_>) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(raw.file_bytes()).into()
+}
 
 // Whole executable identities only (all inputs exceed one MiB).
 const KNOWN_BUILDS: [[u8; 32]; 4] = [

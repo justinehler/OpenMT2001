@@ -4,14 +4,26 @@ use crate::executable::{
 };
 
 fn languages(f: &mut Fixture, reverse: bool) -> Vec<usize> {
+    language_count(f, reverse, 97)
+}
+
+fn language_count(f: &mut Fixture, reverse: bool, count: u32) -> Vec<usize> {
+    let callback = f.call("invented_callback", 1, RECEIVER, CODE + 0x3800);
+    put32(&mut f.bytes, callback + 6, CODE + 0x3700);
     let ids: Vec<_> = if reverse {
-        (0..97).rev().collect()
+        (0..count).rev().collect()
     } else {
-        (0..97).collect()
+        (0..count).collect()
     };
     let rows = ids
         .into_iter()
-        .map(|id| f.call(&format!("label_{id}"), 700 + id * 3, RECEIVER, BINDER))
+        .map(|id| {
+            let row = f.call(&format!("label_{id}"), 700 + id * 3, RECEIVER, BINDER);
+            if count != 97 {
+                f.byte(0x90);
+            }
+            row
+        })
         .collect();
     f.byte(0xc3);
     rows
@@ -68,9 +80,6 @@ fn moved_name_families_reach_raw_and_resolved_clients() {
     for reverse in [false, true] {
         let mut f = Fixture::new();
         f.family("noise_", 8, true);
-        // A function registration immediately precedes the numeric family,
-        // as at the reference site. Its different binder ends that run.
-        f.call("invented_callback", 0, RECEIVER, CODE + 0x3800);
         languages(&mut f, reverse);
         commodities(&mut f, 0x3300, 33);
         let image = PeImage::parse(&f.bytes).unwrap();
@@ -89,6 +98,59 @@ fn moved_name_families_reach_raw_and_resolved_clients() {
             ExecutableData::resolve(f.bytes.clone(), Resolution::new(vec![], vec![]).unwrap())
                 .unwrap();
         check_clients(&owner.view());
+    }
+}
+
+#[test]
+fn language_family_length_and_layout_are_supplied_not_version_gated() {
+    for count in [7, 91, 95, 97, 113] {
+        for reverse in [false, true] {
+            let mut f = Fixture::new();
+            // A terminal constant family with the same binders is a decoy:
+            // repeated numbers do not describe distinct language rows.
+            let callback = f.call("decoy_callback", 1, RECEIVER, CODE + 0x3800);
+            put32(&mut f.bytes, callback + 6, CODE + 0x3700);
+            for id in 0..14 {
+                f.call(&format!("flag_{id}"), id % 3, RECEIVER, BINDER);
+            }
+            f.byte(0xc3);
+            let rows = language_count(&mut f, reverse, count);
+            assert_eq!(rows.len(), count as usize);
+            let image = PeImage::parse(&f.bytes).unwrap();
+            let bindings = image.language_bindings().unwrap();
+            assert_eq!(bindings.len(), count as usize);
+            for id in 0..count {
+                assert!(
+                    bindings
+                        .iter()
+                        .any(|entry| entry.name == format!("label_{id}").as_bytes()
+                            && entry.native_id == 700 + id * 3)
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn language_requires_the_function_to_numeric_terminal_relationship() {
+    for mutation in 0..5 {
+        let mut f = Fixture::new();
+        let rows = language_count(&mut f, false, 19);
+        match mutation {
+            0 => f.bytes[0x300] = 0xc3,                // No function predecessor.
+            1 => put32(&mut f.bytes, 0x300 + 6, DATA), // Not a callback.
+            2 => put32(&mut f.bytes, 0x300 + 11, RECEIVER + 4),
+            3 => f.bytes[f.code - 1] = 0x90, // Unterminated run.
+            4 => put32(&mut f.bytes, rows[3] + 6, (700f32).to_bits()),
+            _ => unreachable!(),
+        }
+        assert!(
+            PeImage::parse(&f.bytes)
+                .unwrap()
+                .language_bindings()
+                .is_err(),
+            "mutation {mutation}"
+        );
     }
 }
 
@@ -187,6 +249,76 @@ fn demand_names_fit_the_copy_buffer_and_retain_opaque_tails() {
             assert!(image.demand_names().is_err());
         }
     }
+}
+
+#[test]
+#[ignore = "requires supplied executables for all four builds"]
+fn original_language_families_match_independent_oracles_on_all_four_builds() {
+    for (fixture, start, count) in [
+        ("EXE_10", 0x4d6935, 91),
+        ("EXE_12", 0x4d84d5, 95),
+        ("EXE_13", 0x4db555, 97),
+        ("EXE", 0x4dc6f5, 97),
+    ] {
+        let bytes = std::fs::read(crate::fixtures::path(fixture)).unwrap();
+        let image = PeImage::parse(&bytes).unwrap();
+        let raw = RawPe::parse(&bytes).unwrap();
+        let expected = legacy_language(&image, start, count);
+        let structural =
+            crate::executable::registrations::names::discover_languages_structural(&raw).unwrap();
+        // Do not print original names, row values or short-region digests.
+        assert!(
+            structural == expected,
+            "{fixture}: structural oracle mismatch"
+        );
+        assert!(
+            image.language_bindings().unwrap() == expected,
+            "{fixture}: known-path oracle mismatch"
+        );
+        let owner =
+            ExecutableData::resolve(bytes.clone(), Resolution::new(vec![], vec![]).unwrap())
+                .unwrap();
+        assert!(
+            owner.view().language_bindings().unwrap() == expected,
+            "{fixture}: owned oracle mismatch"
+        );
+        let mut unknown = bytes.clone();
+        unknown.extend_from_slice(b"invented unknown-build overlay");
+        assert!(
+            PeImage::parse(&unknown)
+                .unwrap()
+                .language_bindings()
+                .unwrap()
+                == expected,
+            "{fixture}: unknown identity mismatch"
+        );
+        assert_eq!(expected.len(), count as usize);
+        println!("{fixture}: known, structural, owned and unknown-identity discovery agree");
+    }
+}
+
+fn legacy_language(image: &PeImage<'_>, start: u32, count: u32) -> Vec<LanguageBinding> {
+    (0..count)
+        .map(|index| {
+            let code = image.at(start + index * 20, 20).unwrap();
+            let word = |bytes: &[u8]| u32::from_le_bytes(bytes.try_into().unwrap());
+            let value = f32::from_bits(word(&code[6..10]));
+            assert!(value.is_finite() && value.fract() == 0. && value >= 0.);
+            let pointer = word(&code[1..5]);
+            let mut name = Vec::new();
+            for offset in 0..256 {
+                let byte = image.at(pointer + offset, 1).unwrap()[0];
+                if byte == 0 {
+                    return LanguageBinding {
+                        name,
+                        native_id: value as u32,
+                    };
+                }
+                name.push(byte);
+            }
+            panic!("unterminated oracle name");
+        })
+        .collect()
 }
 
 // Independent pre-adapter oracle: original names/values are read privately,
