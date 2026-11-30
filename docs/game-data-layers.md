@@ -319,6 +319,15 @@ bulk-allocation compatibility branch is compiled only for authored tests. These
 partial migrations do not establish older-version menu/setup/city rendering or
 N10/N12 closure.
 
+Three more front-end inputs are named. `render.scaffold_models` is found by the
+shape of the twelve scaffold model loads, the same way on every copy.
+`render.firework_fades` holds each result-firework opacity curve with the 256
+bytes the game reaches before it, from the copy's own positions.
+`interface.map_transfer_notices` is carried by 1.4 only; on the other supplied
+versions it is reported missing, the map popup shows its title and buttons
+without a line, and the two failure notices are not shown. Planning, auction and
+AI-probe affordability use `economy.construction_allowance`.
+
 **Common gate for every Layer 1 subsystem PR:** behavior-neutral on actual 1.4
 files; existing original-backed tests still pass on the final head, including
 `executable::`, `initial_conditions` and `shopping`, plus the touched subsystem.
