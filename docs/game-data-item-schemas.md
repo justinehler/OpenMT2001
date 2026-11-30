@@ -9,7 +9,8 @@ code or runtime paths. The completeness test inventories production key
 constructors and reports every key without an explicit encoding.
 
 All integers below are little-endian exact-width values (unsigned unless marked
-`i32`). f64 values use their exact IEEE-754 u64 bits and must be finite. Booleans are exactly one u8 byte: 0 or 1; other bytes are invalid. Every f32 is
+`i32`). f64 values use their exact IEEE-754 u64 bits and must be finite.
+Booleans are exactly one u8 byte: 0 or 1; other bytes are invalid. Every f32 is
 its exact IEEE-754 u32 bit pattern, including signed zero; nonfinite values are
 rejected. Every table starts with a u32 row count, which must match the listed
 fixed bound before any rows are read. Fields appear in the listed order, with
@@ -33,7 +34,6 @@ no padding, native addresses, executable instructions or trailing bytes.
 | `render.materials` | u32 count = 45; forty-five boolean availability cells |
 | `render.stars` | u32 count = 584; 584 rows of four f32 cells |
 | `render.appearance_materials` | four tables (sign_back, awning_trim, sign_front, banner_back), each with u32 count = 11 and eleven u32 archive texture-row IDs |
-
 | `economy.construction_parameters` | f64 volume_scale, volume_bias; f32 category_scale, category_bias; u32 count = 3 and three f32 quality cells; f64 rent_unit |
 | `economy.building_defaults` | u32 count = 3; three rows of tagged ASCII name followed by three u16 cells |
 | `economy.placement_parameters` | f32 origin_shift, grid_scale, midpoint_scale |
@@ -46,11 +46,14 @@ no padding, native addresses, executable instructions or trailing bytes.
 Ship-role IDs are engine-owned: 0 liner, 1 cruise, 2 cargo, 3 tanker. Other
 IDs are invalid. Item cross-references use manifest `(namespace, name, major)`
 schema keys and must match the codec's declared dependency set. They are never
-native pointer values. Building-default names use tag 1 for original ASCII bytes, a u32 byte length
+native pointer values. Building-default names use tag 1 for original ASCII
+bytes, a u32 byte length
 (1..=31), and graphic ASCII bytes without a terminator or path separators.
-Unknown encoding tags, control bytes and path syntax reject the item. Label IDs reference the external canonical
+Unknown encoding tags, control bytes and path syntax reject the item. Label
+IDs reference the external canonical
 text namespace and must be below its declared `UI_TEXT_KEYS` bound; setup still
-validates the selected language resources through provenance. Other text schemas must likewise specify an encoding tag and a bounded byte
+validates the selected language resources through provenance. Other text
+schemas must likewise specify an encoding tag and a bounded byte
 length rather than serializing a Rust string.
 
 Presentation schemas retain the source product's validation: nonzero pulse
