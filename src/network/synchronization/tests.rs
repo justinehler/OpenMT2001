@@ -49,7 +49,7 @@ fn new_session_reuses_the_process_command_timer() {
     let mut tasks = crate::timers::startup_tasks([0x5a; 20]);
     let mut previous = Synchronization::new(binding, true, 0, vec![Some(0), Some(4)]).unwrap();
     let id = previous.enable(&mut tasks).unwrap();
-    tasks[id][0] = 0;
+    crate::player_elimination::finish_local(Some(id), &mut tasks).unwrap();
     tasks[id][12..16].copy_from_slice(&123f32.to_le_bytes());
     let retained = tasks.clone();
     drop(previous);
@@ -624,20 +624,4 @@ fn comparisons_record_every_received_sample_in_order() {
     assert_eq!(samples.comparisons.count, 103);
     assert_eq!(samples.comparisons.since(0).count(), 64);
     assert_eq!(samples.comparisons.since(100).count(), 3);
-}
-
-#[test]
-fn later_connected_city_reuses_the_process_network_timer() {
-    let (_, binding, _) = owner();
-    let mut tasks = crate::timers::startup_tasks([0; 20]);
-    let mut first = Synchronization::new(binding, true, 0, vec![Some(0), Some(4)]).unwrap();
-    let id = first.enable(&mut tasks).unwrap();
-    crate::player_elimination::finish_local(Some(id), &mut tasks).unwrap();
-    tasks[id][12..16].copy_from_slice(&123f32.to_le_bytes());
-    let before = tasks[id];
-    let mut next = Synchronization::new(binding, true, 0, vec![Some(0), Some(4)]).unwrap();
-    assert_eq!(next.enable(&mut tasks).unwrap(), id);
-    assert_eq!(tasks.len(), 5);
-    assert_eq!(tasks[id][0], 1);
-    assert_eq!(&tasks[id][1..], &before[1..]);
 }

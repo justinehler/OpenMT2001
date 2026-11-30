@@ -1771,14 +1771,21 @@ fn consecutive_network_games_after_results() {
     restart_test(|| restart_connected_pair(false, false, true));
 }
 
+struct RestartScratch(std::path::PathBuf);
+impl Drop for RestartScratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 #[test]
 #[ignore = "requires original assets; offline-network-offline cities retain the same process controllers"]
 fn consecutive_offline_network_offline_games() {
     restart_test(|| {
         let mut inputs = [inputs(), inputs()];
-        let scratch = openmt2001::fixtures::unique_scratch("TEST_SCRATCH");
+        let scratch = RestartScratch(openmt2001::fixtures::unique_scratch("TEST_SCRATCH"));
         for (peer, input) in inputs.iter_mut().enumerate() {
-            Arc::get_mut(input).unwrap().profile_root = scratch.join(peer.to_string());
+            Arc::get_mut(input).unwrap().profile_root = scratch.0.join(peer.to_string());
         }
         let mut custody: [crate::process_dispatch::DispatchCustody; 2] =
             std::array::from_fn(|_| {
@@ -1861,6 +1868,5 @@ fn consecutive_offline_network_offline_games() {
                 .map(|s| return_dispatch(s, timing.next().unwrap()));
             drop(sessions);
         }
-        std::fs::remove_dir_all(scratch).unwrap();
     });
 }
