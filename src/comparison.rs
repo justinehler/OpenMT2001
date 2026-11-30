@@ -153,12 +153,89 @@ fn trend_up(previous: f32, current: f32, was_up: bool) -> bool {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Amount {
+    pub displayed: f32,
+    pub target: f32,
+    pub remaining: u32,
+}
+impl Amount {
+    fn collect(&mut self, target: f32) {
+        // 4256a0 restarts the period only when the sampled target changes.
+        if self.target != target {
+            self.target = target;
+            self.remaining = 50;
+        }
+    }
+    fn advance(&mut self) {
+        if self.remaining != 0 {
+            // 425810 retains x87 precision until the displayed float is stored.
+            self.displayed = (f64::from(self.displayed)
+                + (f64::from(self.target) - f64::from(self.displayed)) / f64::from(self.remaining))
+                as f32;
+            self.remaining -= 1;
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Presentation {
+    /// Reverse-manager pairs, like the collected values, independent of rank.
+    pub amounts: [Amount; 6],
+    /// 427210/426d30 retain fractions by ranked screen slot, not player.
+    pub bars: [f32; 6],
+}
+impl Presentation {
+    pub fn new(rows: &[(usize, f32)]) -> Self {
+        let mut result = Self::default();
+        result.select(rows);
+        result
+    }
+    pub fn select(&mut self, rows: &[(usize, f32)]) {
+        self.collect(rows);
+        self.force_amounts();
+    }
+    fn collect(&mut self, rows: &[(usize, f32)]) {
+        for (amount, &(_, target)) in self.amounts.iter_mut().zip(rows) {
+            amount.collect(target);
+        }
+    }
+    fn force_amounts(&mut self) {
+        // 426ba0 and the metric buttons in 427210 force the text to its target.
+        for amount in &mut self.amounts {
+            amount.displayed = amount.target;
+            amount.remaining = 0;
+        }
+    }
+    fn advance_amounts(&mut self, count: usize) {
+        for amount in self.amounts.iter_mut().take(count) {
+            amount.advance();
+        }
+    }
+    pub fn interface_tick(&mut self, rows: &[(usize, f32)]) {
+        let values: Vec<_> = rows.iter().map(|row| row.1).collect();
+        let ranked = order(&values);
+        let greatest = ranked.first().map_or(0., |&row| values[row]);
+        for (&row, fraction) in ranked.iter().zip(&mut self.bars) {
+            // 427210/event1 clamps negative values before forming the ratio.
+            let ratio = if greatest > 0. {
+                f64::from(values[row].max(0.)) / f64::from(greatest)
+            } else {
+                0.
+            };
+            *fraction = ((f64::from(*fraction) * 7. + ratio) * 0.125) as f32;
+        }
+        self.advance_amounts(rows.len());
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Snapshot {
     pub data: Data,
     pub mode: usize,
     /// Indexed by metric and reverse-manager pair, before rank sorting.
     pub up: [[bool; 6]; 9],
+    pub presentation: Presentation,
 }
 
 /// Retained worker state; rendering and status polling never advance history.
@@ -174,6 +251,7 @@ impl Runtime {
                 data: data.clone(),
                 mode,
                 up: [[true; 6]; 9],
+                presentation: Presentation::new(&data.values(mode)),
             },
             previous: [[0.; 6]; 9],
         };
@@ -183,6 +261,10 @@ impl Runtime {
     }
     pub fn refresh(&mut self, data: Data) {
         let mode = self.snapshot.mode;
+        // 425c70/event11 collects and advances the text once; bars wait for
+        // event1. Status polling and drawing do neither.
+        self.snapshot.presentation.collect(&data.values(mode));
+        self.snapshot.presentation.advance_amounts(data.rows.len());
         for (pair, (_, values)) in data.rows.iter().enumerate() {
             self.snapshot.up[mode][pair] = trend_up(
                 self.previous[mode][pair],
@@ -200,14 +282,101 @@ impl Runtime {
         // Mode controls collect labels without event11: retain this metric's
         // baseline and direction until the next activity refresh.
         self.snapshot.mode = mode;
+        self.snapshot.presentation.select(&data.values(mode));
         self.snapshot.data = data;
         Ok(())
+    }
+    pub fn interface_tick(&mut self) {
+        self.snapshot
+            .presentation
+            .interface_tick(&self.snapshot.data.values(self.snapshot.mode));
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn cash_data(cash: f32) -> Data {
+        Data {
+            objective: 0,
+            rows: vec![(2, [cash; 9]), (0, [100.; 9])],
+        }
+    }
+
+    #[test]
+    fn changed_amount_settles_after_fifty_updates_without_restarting_equal_targets() {
+        let mut live = Runtime::new(cash_data(200.));
+        assert_eq!(live.snapshot.presentation.amounts[0].displayed, 200.);
+        assert_eq!(live.snapshot.presentation.bars, [0.; 6]);
+        live.refresh(cash_data(100.));
+        assert_eq!(live.snapshot.presentation.amounts[0].displayed, 198.);
+        assert_eq!(live.snapshot.presentation.amounts[0].remaining, 49);
+        // Reading/cloning the worker snapshot does not advance the animation.
+        let polled = live.snapshot.clone();
+        assert_eq!(polled, live.snapshot);
+        for update in 2..=50 {
+            if update == 25 {
+                live.refresh(cash_data(100.));
+            } else {
+                live.interface_tick();
+            }
+            let amount = live.snapshot.presentation.amounts[0];
+            assert_eq!(amount.displayed, 200. - update as f32 * 2.);
+            assert_eq!(amount.remaining, 50 - update);
+        }
+        live.interface_tick();
+        assert_eq!(live.snapshot.presentation.amounts[0].displayed, 100.);
+        live.refresh(cash_data(0.));
+        assert_eq!(live.snapshot.presentation.amounts[0].displayed, 98.);
+        assert_eq!(live.snapshot.presentation.amounts[0].remaining, 49);
+        live.refresh(cash_data(200.));
+        assert_eq!(live.snapshot.presentation.amounts[0].remaining, 49);
+        assert_eq!(live.snapshot.presentation.amounts[0].displayed, 100.04);
+    }
+
+    #[test]
+    fn bars_ease_by_one_eighth_per_ui_event_and_follow_rank_slots() {
+        let mut live = Runtime::new(cash_data(200.));
+        live.interface_tick();
+        assert_eq!(live.snapshot.presentation.bars[..2], [0.125, 0.0625]);
+        live.interface_tick();
+        assert_eq!(live.snapshot.presentation.bars[..2], [0.234375, 0.1171875]);
+        let bars = live.snapshot.presentation.bars;
+        live.refresh(cash_data(-100.));
+        assert_eq!(
+            live.snapshot.presentation.bars, bars,
+            "event11 changes no bars"
+        );
+        assert_eq!(order(&[-100., 100.]), vec![1, 0]);
+        live.interface_tick();
+        assert_eq!(live.snapshot.presentation.bars[0], (bars[0] * 7. + 1.) / 8.);
+        assert_eq!(live.snapshot.presentation.bars[1], bars[1] * 7. / 8.);
+        let data = Data {
+            objective: 0,
+            rows: vec![(2, [-5.; 9]), (0, [0.; 9])],
+        };
+        live.refresh(data);
+        let bars = live.snapshot.presentation.bars;
+        live.interface_tick();
+        assert_eq!(
+            live.snapshot.presentation.bars[..2],
+            [bars[0] * 0.875, bars[1] * 0.875]
+        );
+    }
+
+    #[test]
+    fn metric_selection_forces_amounts_but_retains_bar_animation() {
+        let mut live = Runtime::new(cash_data(200.));
+        live.interface_tick();
+        live.refresh(cash_data(100.));
+        let bars = live.snapshot.presentation.bars;
+        live.select(1, cash_data(400.)).unwrap();
+        assert_eq!(live.snapshot.presentation.amounts[0].displayed, 400.);
+        assert_eq!(live.snapshot.presentation.bars, bars);
+        live.refresh(cash_data(300.));
+        assert_eq!(live.snapshot.presentation.amounts[0].displayed, 398.);
+    }
+
     #[test]
     fn direction_retains_equal_and_unordered_samples() {
         for was_up in [false, true] {

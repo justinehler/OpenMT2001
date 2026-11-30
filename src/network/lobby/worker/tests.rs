@@ -770,6 +770,13 @@ fn playing_client_that_loses_the_host_resumes_without_failure() {
     host.bind_world(1).unwrap();
     let binding = client.bind_world(2).unwrap();
     let successor_binding = successor.bind_world(3).unwrap();
+    assert!(
+        client
+            .submit_chat(b"keep through migration".to_vec(), None)
+            .unwrap()
+    );
+    let retained = chat_lines(&client, 1).lines;
+    assert_eq!(chat_lines(&successor, 1).lines, retained);
     drop(host);
     let deadline = Instant::now() + WAIT;
     let mut promoted = false;
@@ -790,6 +797,8 @@ fn playing_client_that_loses_the_host_resumes_without_failure() {
     assert!(!client.host_lost());
     assert_eq!(client.validate_binding(binding), Ok(()));
     assert_eq!(successor.validate_binding(successor_binding), Ok(()));
+    assert_eq!(client.chat_view().unwrap().lines, retained);
+    assert_eq!(successor.chat_view().unwrap().lines, retained);
     for handle in [&client, &successor] {
         while let Some(update) = handle.poll() {
             assert!(!matches!(update, Update::Failed(_)), "{update:?}");
@@ -1270,6 +1279,46 @@ fn chat_join(host: &Handle, name: &[u8], token: i8) -> Handle {
     join
 }
 #[test]
+fn new_city_reset_ignores_invalid_received_sender_queued_during_start() {
+    let (host, client, peer) = playing_pair(false);
+    // Start is validated, but neither peer has bound its city yet. A broken
+    // authority sender waits in the transport until world binding, then is
+    // ignored before the next valid line on the same ordered stream.
+    let connection = {
+        let state = host.owner.lock().unwrap();
+        Connection {
+            attempt: host.attempt,
+            slot: peer,
+            identity: state.peers[usize::from(peer)].as_ref().unwrap().identity,
+        }
+    };
+    host.owner
+        .send(
+            connection,
+            Message::Chat(network::chat::Packet {
+                sender: u32::MAX,
+                recipients: 0,
+                text: b"invalid sender".to_vec(),
+            }),
+        )
+        .unwrap();
+    for handle in [&host, &client] {
+        handle.bind_world(42).unwrap();
+        assert!(handle.chat_view().unwrap().lines.is_empty());
+    }
+    assert!(client.submit_chat(b"city".to_vec(), None).unwrap());
+    for handle in [&host, &client] {
+        assert_eq!(chat_lines(handle, 1).lines[0].text, b"Client: city");
+        for _ in 0..999 {
+            handle.tick_chat();
+        }
+        assert_eq!(handle.chat_view().unwrap().lines.len(), 1);
+        handle.tick_chat();
+        assert!(handle.chat_view().unwrap().lines.is_empty());
+        handle.validate().unwrap();
+    }
+}
+#[test]
 fn chat_submit_transport_receive_ring_group_selected_and_admitted_identity() {
     let host = spawn_worker(owner(), host_open(settings())).unwrap();
     // Keep the initial update for chat_join, which also waits for admission.
@@ -1370,7 +1419,7 @@ fn chat_submit_transport_receive_ring_group_selected_and_admitted_identity() {
             thread::sleep(Duration::from_millis(10));
         }
     }
-    // The same worker and ring survive lobby -> validated city binding.
+    // The same worker and identity survive; new-city binding empties the ring.
     first.action(Action::Ready).unwrap();
     second.action(Action::Ready).unwrap();
     wait(
@@ -1393,17 +1442,26 @@ fn chat_submit_transport_receive_ring_group_selected_and_admitted_identity() {
     }
     for peer in [&host, &first, &second] {
         wait(peer, |u| matches!(u, Update::Validated));
+        let retained = peer.chat_view().unwrap();
+        assert!(!retained.lines.is_empty());
+        assert!(peer.bind_world(0).is_err());
+        assert_eq!(peer.chat_view().unwrap(), retained);
         peer.bind_world(42).unwrap();
+        let city = peer.chat_view().unwrap();
+        assert!(city.lines.is_empty());
+        assert_eq!(city.snapshot, retained.snapshot);
+        assert_eq!(city.local_peer, retained.local_peer);
     }
-    assert_eq!(host.chat_view().unwrap().lines[0].text, b"Host: lobby");
     // Selected submission after actual binding uses the same production route.
     assert!(
         first
             .submit_chat(b"city".to_vec(), Some(recipients))
             .unwrap()
     );
-    chat_lines(&first, 4);
-    chat_lines(&second, 4);
+    chat_lines(&first, 1);
+    chat_lines(&second, 1);
+    assert!(first.bind_world(42).is_err());
+    assert_eq!(first.chat_view().unwrap().lines[0].text, b"Blue: city");
     // A client cannot choose who a line is from: the host attributes it to the admitted
     // connection it arrived on, whatever sender the payload names, and never relays it
     // back to that connection.
@@ -1428,17 +1486,17 @@ fn chat_submit_transport_receive_ring_group_selected_and_admitted_identity() {
             )
             .unwrap();
     }
-    for (peer, count) in [(&host, 4), (&second, 6)] {
+    for (peer, count) in [(&host, 2), (&second, 3)] {
         let view = chat_lines(peer, count);
         for line in &view.lines[count - 2..] {
             assert_eq!(line.text, b"Blue: forged");
             assert_eq!((line.row, line.token), (local, token));
         }
     }
-    // No relay returns to first: its four submits each echoed exactly once;
+    // No relay returns to first: its city submit echoed exactly once;
     // no-recipient, self-only and empty submits never occupied the ring.
     thread::sleep(Duration::from_millis(200));
-    assert_eq!(first.chat_view().unwrap().lines.len(), 4);
+    assert_eq!(first.chat_view().unwrap().lines.len(), 1);
 }
 #[path = "map_download_tests.rs"]
 mod map_download;
