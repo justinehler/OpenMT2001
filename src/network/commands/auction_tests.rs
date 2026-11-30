@@ -1196,7 +1196,7 @@ fn hostile_client_auction_actions_do_not_change_or_end_the_host_game() {
 #[test]
 fn repeated_client_passes_and_withdrawals_rotate_on_every_peer() {
     let bytes = image_bytes();
-    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let image = crate::game_data::test_support::session_image(&bytes).unwrap();
     let board = crate::board::Board::from_v14(&image).unwrap();
     for action in [1, 2] {
         let mut sessions = [
@@ -1299,7 +1299,7 @@ fn repeated_client_passes_and_withdrawals_rotate_on_every_peer() {
 #[test]
 fn pass_and_withdraw_floods_cannot_reopen_results_or_underflow_passes() {
     let bytes = image_bytes();
-    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let image = crate::game_data::test_support::session_image(&bytes).unwrap();
     let board = crate::board::Board::from_v14(&image).unwrap();
     for host in [true, false] {
         for action in [1, 2] {
