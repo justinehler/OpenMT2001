@@ -283,6 +283,7 @@ fn ai_offer_action(
         offer_auction: city.auction.offer_view(),
         auction_state: Some(&mut city.auction.controller),
         cash_statuses: &city.objective.cash_statuses,
+        computer_players: session.roster.status.ai_count,
     };
     let mut adapter = adapter;
     let mut commands = 0;

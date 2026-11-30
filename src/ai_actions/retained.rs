@@ -276,6 +276,7 @@ pub fn choose(
                         .get_mut(index)
                         .ok_or("AI construction category count leaves table")?;
                     *count = count.wrapping_add(1);
+                    crate::ai_profiles::set_counts(profiles, world.category_counts);
                     0
                 }
                 0x50e94f | 0x4e6960 => {

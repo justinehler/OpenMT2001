@@ -1442,6 +1442,7 @@ impl Session<'_> {
                                             auction:city.auction.message_view(),auction_blocked:Some(city.auction.controller.reference!=0 && city.auction.controller.record[0x7d]!=0),auction_guard:city.auction.guard_view(),offer_auction:city.auction.offer_view(),
                                             auction_state:Some(&mut city.auction.controller),
                                             cash_statuses:&city.objective.cash_statuses,
+                                            computer_players:self.roster.status.ai_count,
                                         };
                                         crate::ai_runtime::advance(slot,manager,&mut self.roster.profiles,
                                             &mut crate::ai_tick::Controls{normal_tick:clock.timing[0],day_tick:clock.timing[3],event_gate:policy.ai_event_gate},

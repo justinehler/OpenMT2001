@@ -150,6 +150,7 @@ fn with_world(run: impl FnOnce(&mut World<'_>, &PeImage<'_>)) {
         offer_auction: None,
         auction_state: None,
         cash_statuses: &[0; 6],
+        computer_players: 0,
     };
     run(&mut world, &image);
 }

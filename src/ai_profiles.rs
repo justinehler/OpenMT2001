@@ -1,13 +1,124 @@
 //! Original character-specific switches used by valuation and candidate choice.
 use crate::pe::PeImage;
 
-/// The native profiles form one contiguous array at 0x7f92f8. Auction history
-/// for category 43 with bidder -1 can overwrite player+13f4 (the difficulty), so
-/// subsequent row reads can reach the following character's live data.
-/// Retain that backing memory, bounded by the complete character table.
-pub(crate) fn from_character(profiles: &[[u8; 0x650]], character: usize) -> Option<&[u8]> {
-    profiles.get(character)?;
-    Some(&profiles.as_flattened()[character * 0x650..])
+const PROFILE: usize = 0x650;
+const PROFILES: usize = 10;
+/// Bytes the original keeps directly after the ten profiles, from 0x7fd218 up
+/// to 0x7ff858: the two script block thresholds, the computer-player flag and
+/// count, the 52 vacant-footprint ranges and the 52 by 45 business counts.
+const FOLLOWING: usize = 0x10 + 52 * 8 + 52 * 45 * 4;
+const FOOTPRINTS: usize = 0x10;
+const COUNTS: usize = FOOTPRINTS + 52 * 8;
+/// Length of a table that is followed by a copy of those bytes.
+const EXTENDED: usize = PROFILES + FOLLOWING.div_ceil(PROFILE);
+
+/// Current values of the data that follows the profiles.
+pub(crate) struct Following<'a> {
+    pub max_block_potential: i32,
+    pub block_profit_threshold: i32,
+    pub computer_players: u32,
+    pub footprints: &'a [[i32; 2]; 52],
+    pub counts: &'a [u32; 52 * 45],
+}
+
+/// Copies the ten profiles and places the following data directly after them,
+/// for the length of one computer-player turn. Every write made to that data
+/// during the turn must be repeated here with one of the `set_*` functions.
+/// Returns `None` for anything but the complete table.
+pub(crate) fn extend(
+    profiles: &[[u8; PROFILE]],
+    following: &Following<'_>,
+) -> Option<Vec<[u8; PROFILE]>> {
+    if profiles.len() != PROFILES {
+        return None;
+    }
+    let mut extended = profiles.to_vec();
+    extended.resize(EXTENDED, [0; PROFILE]);
+    set_script_thresholds(
+        &mut extended,
+        following.max_block_potential,
+        following.block_profit_threshold,
+    );
+    set_computer_players(&mut extended, following.computer_players);
+    set_footprints(&mut extended, following.footprints);
+    set_counts(&mut extended, following.counts);
+    Some(extended)
+}
+
+/// The copy after the profiles, or `None` when the table has none.
+fn following_mut(profiles: &mut [[u8; PROFILE]]) -> Option<&mut [u8]> {
+    (profiles.len() == EXTENDED)
+        .then(|| &mut profiles.as_flattened_mut()[PROFILES * PROFILE..][..FOLLOWING])
+}
+
+fn put_words(bytes: &mut [u8], words: impl IntoIterator<Item = u32>) {
+    for (target, word) in bytes.chunks_exact_mut(4).zip(words) {
+        target.copy_from_slice(&word.to_le_bytes());
+    }
+}
+
+///4d8170/4d8190 script writes.
+pub(crate) fn set_script_thresholds(
+    profiles: &mut [[u8; PROFILE]],
+    max_block_potential: i32,
+    block_profit_threshold: i32,
+) {
+    if let Some(bytes) = following_mut(profiles) {
+        put_words(
+            &mut bytes[..8],
+            [max_block_potential as u32, block_profit_threshold as u32],
+        );
+    }
+}
+
+/// The flag byte (with its zero padding) and count written by 48cca0/4bbd20.
+fn set_computer_players(profiles: &mut [[u8; PROFILE]], count: u32) {
+    if let Some(bytes) = following_mut(profiles) {
+        put_words(&mut bytes[8..FOOTPRINTS], [u32::from(count != 0), count]);
+    }
+}
+
+pub(crate) fn set_footprints(profiles: &mut [[u8; PROFILE]], footprints: &[[i32; 2]; 52]) {
+    if let Some(bytes) = following_mut(profiles) {
+        put_words(
+            &mut bytes[FOOTPRINTS..COUNTS],
+            footprints.as_flattened().iter().map(|&value| value as u32),
+        );
+    }
+}
+
+pub(crate) fn set_counts(profiles: &mut [[u8; PROFILE]], counts: &[u32; 52 * 45]) {
+    if let Some(bytes) = following_mut(profiles) {
+        put_words(&mut bytes[COUNTS..], counts.iter().copied());
+    }
+}
+
+/// A read view with `counts` current, for a caller that holds only a shared
+/// table while it changes the counts.
+pub(crate) fn with_counts<'a>(
+    profiles: &'a [[u8; PROFILE]],
+    counts: &[u32; 52 * 45],
+) -> std::borrow::Cow<'a, [[u8; PROFILE]]> {
+    let mut view = std::borrow::Cow::Borrowed(profiles);
+    if profiles.len() == EXTENDED {
+        set_counts(view.to_mut(), counts);
+    }
+    view
+}
+
+/// The native profiles form one contiguous array at 0x7f92f8. The offer-history
+/// store 469850 for category 43 with no partner (-1) overwrites player+13f4 (the
+/// difficulty row), so subsequent row reads reach past the character's own
+/// profile: into the following characters and, from the last slots, into the
+/// live data after the table. Return that backing memory from the character's
+/// profile to the end of what is held.
+pub(crate) fn from_character(profiles: &[[u8; PROFILE]], character: usize) -> Option<&[u8]> {
+    let (slots, end) = if profiles.len() == EXTENDED {
+        (PROFILES, PROFILES * PROFILE + FOLLOWING)
+    } else {
+        (profiles.len(), profiles.len() * PROFILE)
+    };
+    (character < slots).then(|| &profiles.as_flattened()[character * PROFILE..end])
 }
 
 ///47ce10. Signed additive amount, including the original zero default.
