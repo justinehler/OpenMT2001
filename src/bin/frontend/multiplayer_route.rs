@@ -551,13 +551,20 @@ impl Route {
             .iter()
             .filter(|r| matches!(r.player.kind, RowKind::Human | RowKind::Ai))
             .count();
+        // Advertised places include computers, unlike human join admission.
+        let capacity = result
+            .snapshot
+            .rows
+            .iter()
+            .filter(|r| r.player.kind != RowKind::Closed)
+            .count();
         let difficulty = [Text::Easy, Text::Medium, Text::Hard]
             .get(settings.difficulty as usize)
             .map(|text| text.get(&self.strings).to_vec())
             .unwrap_or_default();
         Ok([
             openmt2001::prompt_format::map_text_lossy(&settings.map, &self.map),
-            encode(&self.map, format!("{players}/6").as_bytes())?,
+            encode(&self.map, format!("{players}/{capacity}").as_bytes())?,
             title,
             difficulty,
             description,
@@ -1387,6 +1394,80 @@ mod tests {
         let info = route.browser_info().unwrap();
         assert_eq!(info[2], encode(&route.map, b"Custom scenario").unwrap());
         assert_eq!(info[4], encode(&route.map, b"Custom description").unwrap());
+    }
+    #[test]
+    fn browser_counts_occupied_and_nonclosed_rows_separately_from_join_admission() {
+        use RowKind::{Ai, Closed, Human, Open};
+        use openmt2001::network::{Frame, Message, Row, codec, lobby::Slot};
+
+        for (kinds, displayed, admission, joinable) in [
+            (
+                [Human, Ai, Open, Open, Closed, Closed],
+                b"2/4",
+                (1, 3),
+                true,
+            ),
+            (
+                [Human, Ai, Human, Ai, Closed, Closed],
+                b"4/4",
+                (2, 2),
+                false,
+            ),
+            (
+                [Human, Closed, Closed, Closed, Closed, Closed],
+                b"1/1",
+                (1, 1),
+                false,
+            ),
+            ([Human; 6], b"6/6", (6, 6), false),
+        ] {
+            let mut selection = probe_selection(b"default", 2310);
+            selection.snapshot.rows = std::array::from_fn(|i| {
+                let kind = kinds[i];
+                let occupied = matches!(kind, Human | Ai);
+                Slot {
+                    player: Row {
+                        kind,
+                        token: if occupied { i as i8 } else { -1 },
+                        ready: occupied,
+                        name: if occupied {
+                            format!("Player {i}").into_bytes()
+                        } else {
+                            vec![]
+                        },
+                    },
+                    peer: (kind == Human).then_some(i as u8),
+                    difficulty: 0,
+                }
+            });
+            // Both discovery and explicit-address probes receive this codec's snapshot.
+            let bytes = codec::encode(&Frame {
+                session: selection.session,
+                sequence: 0,
+                message: Message::Lobby(selection.snapshot),
+            })
+            .unwrap();
+            let Message::Lobby(snapshot) = codec::decode(&bytes).unwrap().message else {
+                panic!("expected lobby advertisement")
+            };
+            selection.snapshot = snapshot;
+            assert_eq!(selection.snapshot.capacity(), admission);
+            for direct in [false, true] {
+                let mut route = test_route();
+                route.browser.address = selection.address.to_string();
+                if direct {
+                    route.probed(selection.clone());
+                } else {
+                    route.browser.discovered(vec![selection.clone()]);
+                }
+                route.browser.selected = Some(0);
+                assert_eq!(
+                    route.browser_info().unwrap()[1],
+                    encode(&route.map, displayed).unwrap()
+                );
+                assert_eq!(route.browser.selection().is_some(), joinable);
+            }
+        }
     }
     #[test]
     fn engine_failures_return_to_browser_without_drawing_an_english_notice() {
