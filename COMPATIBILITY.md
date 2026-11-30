@@ -65,6 +65,48 @@ lookup and reports an error for this unsupported out-of-table case. It does
 not emulate arbitrary adjacent original memory. Cached original normals and
 textures, foliage lighting, placement and simulation remain unchanged.
 
+## Scaled static-detail lighting
+
+The original transforms sunlight through the scaled object basis at 0x4f2390
+without renormalizing it. At 0x4f2580 it rounds the normal/light dot product
+to a signed integer and reads through the biased pointer at 0x944150 without
+checking the index. Normalization of the optional specular half vector does
+not change this diffuse lookup.
+
+The palette producer at 0x4ebbc0 writes 256 diffuse entries at
+0x944154..0x944553 and 512 secondary entries at 0x941950..0x94214f.
+The neighbouring storage at 0x942150..0x94414f and 0x944554..0x945553 starts
+zeroed and is not written by the palette producer or another recovered
+direct reference. These spans are zero-fill in the image's writable data
+section; their object boundaries and whether they are reserved array space
+or padding have not been recovered. Immediately before the diffuse entries,
+0x944150 holds the biased pointer to 0x944350. The secondary pointer follows
+the neighbouring diffuse storage at 0x945554.
+
+Original-code emulation with the affected rooftop's normals, scaled basis,
+and scene lighting confirmed signed indices -238 and 150 reading zero at
+0x943f98 and 0x9445a8, respectively, and producing black diffuse and secondary
+shades. A boundary probe at signed index -128 reads the pointer at 0x944150
+as a color word. Saturating these indices would produce different shades.
+
+A subsequent memory read from an unmodified v1.4 executable running the
+affected saved city confirmed that both neighbouring spans remain entirely
+zero in five samples after city entry. At that point the diffuse and
+secondary tables were populated, and the two biased pointers held their
+expected addresses. A startup sample preceded palette initialization.
+This checks the zero-read policy against a running city, independently of
+the isolated emulation; it does not establish the spans' original C++ types
+or assert their contents for every possible game state.
+
+Both compatibility modes preserve these reads for building static details.
+The policy is bounded to signed indices -635..635, the maximum implied by
+the supplied static-detail dimensions (width at most 3, height at most 5)
+and unit normals/light. It supplies zero for the neighbouring storage and the
+computed biased pointer for index -128. It does not embed an original
+memory dump, inspect arbitrary host memory, or change mesh normals.
+Larger or nonfinite indices remain errors, and other lighting callers keep
+their existing bounds checks and compatibility policies.
+
 ## Offline Skirmish maps
 
 The map picker follows the supplied v1.4 executable's separate conditions and

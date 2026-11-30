@@ -78,19 +78,24 @@ fn published_digests_identify_whole_files_only() {
     let mut published = Digests::default();
     published.visit_file(&file);
     const {
+        assert!(V10.source_length >= 64);
         assert!(
             V13.source_length >= 64,
             "published digest input is too short"
         );
     }
-    let expected: String = V13
-        .sha256
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
+    let expected: Vec<String> = [&V13, &V10]
+        .into_iter()
+        .map(|build| {
+            build
+                .sha256
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect()
+        })
         .collect();
     assert_eq!(
-        published.0,
-        [expected],
+        published.0, expected,
         "only whole-file digests may be published"
     );
 }

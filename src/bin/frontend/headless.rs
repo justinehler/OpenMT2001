@@ -77,7 +77,7 @@ connected options (--host only):
   --hold-result FILE    keep the process alive after its result until FILE
                         exists (transport still closes at normal elimination)
   --actions FILE        timed actions for the local human (local runs support
-                        price, stock, rent, demolish, convert, build, card, card-target and rights;
+                        price, stock, rent, sell, demolish, convert, build, card, card-target and rights;
                         auction-leave scripts run separately;
                         connected peers support all listed actions).
                         One `TICK ACTION ARGS...` per line: buy,
@@ -769,7 +769,7 @@ pub fn rng_report(session: &crate::fresh_city::Session<'_>, tick: u32) -> String
 /// Stand-in for the auction renderer thread (the game's `auction_bridge::View`). It keeps
 /// the scene/transition state machine so the session sees the values the live
 /// renderer returns, and drains actor events without drawing them.
-fn auction_stand_in(
+pub(crate) fn auction_stand_in(
     requests: std::sync::mpsc::Receiver<openmt2001::render_requests::auction::Request>,
 ) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
@@ -2010,6 +2010,7 @@ mod tests {
             "10000 card 2",
             "10000 card-target 30 31",
             "10000 rights 30",
+            "10000 sell 30",
         ] {
             std::fs::write(&file, action).unwrap();
             assert!(parse_file().is_ok());

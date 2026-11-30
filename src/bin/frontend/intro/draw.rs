@@ -567,7 +567,7 @@ impl Intro {
             result.letterbox = Some((height, opening::prepare_overlay(&self.renderer, &[bars])?));
         }
         if let Some((_, bars)) = &result.letterbox {
-            self.renderer.draw_overlay(
+            self.renderer.draw_full_window_overlay(
                 &self.frame_target.color_view,
                 &self.frame_target.depth_view,
                 bars,

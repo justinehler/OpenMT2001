@@ -2330,7 +2330,11 @@ impl Intro {
             }
             // Otherwise the pass shows what the cached world pick holds; a
             // pointer over a panel leaves that pick empty.
-            let pick = if self.camera_physical.left_shift() && !view.strategic {
+            let pick = if view
+                .world_picking()
+                .hover_mode()
+                .person_pool(view.strategic, self.camera_physical.left_shift())
+            {
                 view.world_caption_pointer(&self.assets.time_panel, self.menu.as_ref())
                     .and_then(|point| {
                         crate::selection::person_pick(
@@ -2990,6 +2994,9 @@ mod draw;
 #[path = "intro/input.rs"]
 mod input;
 
+#[cfg(test)]
+#[path = "intro/static_detail_tests.rs"]
+mod static_detail_tests;
 #[cfg(test)]
 #[path = "intro/tests.rs"]
 mod tests;

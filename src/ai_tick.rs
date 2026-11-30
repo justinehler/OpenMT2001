@@ -174,10 +174,8 @@ pub fn advance(
     } else {
         call(0x4675f0, [0; 2], 0, player, profiles, controls)?;
     }
-    let vtable = word(&player.bytes, 0)
-        .checked_add(4)
-        .ok_or("AI vtable overflow")?;
-    let target = u32::from_le_bytes(image.at(vtable, 4)?.try_into().unwrap());
+    let controller = crate::executable::identity::Controller::from_record(&player.bytes)?;
+    let target = controller.commands().callback();
     call(target, [0; 2], 0, player, profiles, controls)?;
     Ok(())
 }

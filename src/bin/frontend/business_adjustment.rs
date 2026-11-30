@@ -2455,6 +2455,40 @@ mod tests {
     }
 
     #[test]
+    fn opening_refresh_preserves_the_numeric_tutorial_producer_until_its_reply() {
+        use crate::business_edit::Action;
+        let (_, mut record) = retail_fixture();
+        let mut state = retail_state_fixture();
+        // open_view starts with Refresh; input can arrive before its reply.
+        state.edit_request = Some(Action::Refresh);
+        let price = Action::Price {
+            slot: 0,
+            increase: true,
+        };
+        state.edit_hover = Some(price);
+        state.mouse(true);
+        state.mouse(false);
+        assert_eq!(state.take_tutorial_producer(), None);
+        let refresh = state.take_edit_request().unwrap();
+        assert_eq!(refresh, Action::Refresh);
+        state.edit_inflight = Some(refresh);
+        assert!(!state.receive_edit(Ok(record)));
+        assert_eq!(state.take_tutorial_producer(), None);
+        assert_eq!(state.take_tutorial_control(), None);
+        let action = state.take_edit_request().unwrap();
+        assert_eq!(action, price);
+        assert_eq!(state.take_edit_request(), None);
+        state.edit_inflight = Some(action);
+        record[0x1ec..0x1f0].copy_from_slice(&1.6f32.to_le_bytes());
+        // Original 0x419d3c..0x419da7 mutates the price before tutorial7.
+        assert!(!state.receive_edit(Ok(record)));
+        assert_eq!(state.rows[0].price, 1.6);
+        assert_eq!(state.take_tutorial_producer(), Some((41, 7)));
+        assert_eq!(state.take_tutorial_producer(), None);
+        assert_eq!(state.take_tutorial_control(), None);
+    }
+
+    #[test]
     fn numeric_repeat_cancels_on_pointer_exit_focus_loss_and_loss_of_ownership() {
         use crate::business_edit::Action;
         let mut assets = refresh_assets_fixture();
