@@ -2793,6 +2793,7 @@ mod tests {
             state.held_update();
         }
         state.mouse(false);
+        state.active_row = 1;
         state.edit_hover = Some(minus);
         state.mouse(true);
         state.mouse(false);
