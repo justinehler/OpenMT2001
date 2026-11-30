@@ -1583,7 +1583,15 @@ fn restart_connected_pair(host_quits_first: bool, swap_roles: bool, result: bool
             (Some(seed), timing)
         });
         let (seeds, timing): (Vec<_>, Vec<_>) = prepared.into_iter().unzip();
-        let mut sessions = linked_sessions(&inputs, seeds.try_into().ok().unwrap(), |_| {});
+        let mut sessions = linked_sessions(&inputs, seeds.try_into().ok().unwrap(), |workers| {
+            if host_quits_first {
+                // Keep a competitor after the host leaves, so takeover can
+                // continue playing rather than immediately win by survival.
+                workers[0]
+                    .action(openmt2001::network::lobby::Action::Kind(2))
+                    .unwrap();
+            }
+        });
         let image = openmt2001::pe::PeImage::parse(&inputs[0].executable).unwrap();
         let board = inputs[0].styled_board(&image).unwrap();
         let file = openmt2001::build_file::BuildFile::parse(&inputs[0].build_file).unwrap();
@@ -1731,4 +1739,93 @@ fn consecutive_network_games_after_takeover_with_swapped_roles() {
 #[ignore = "requires original assets; result sequence then another network game in the same processes"]
 fn consecutive_network_games_after_results() {
     restart_test(|| restart_connected_pair(false, false, true));
+}
+
+#[test]
+#[ignore = "requires original assets; offline-network-offline cities retain the same process controllers"]
+fn consecutive_offline_network_offline_games() {
+    restart_test(|| {
+        let mut inputs = [inputs(), inputs()];
+        let scratch = openmt2001::fixtures::unique_scratch("TEST_SCRATCH");
+        for (peer, input) in inputs.iter_mut().enumerate() {
+            Arc::get_mut(input).unwrap().profile_root = scratch.join(peer.to_string());
+        }
+        let mut custody: [crate::process_dispatch::DispatchCustody; 2] =
+            std::array::from_fn(|_| {
+                crate::process_dispatch::DispatchCustody::startup(Default::default()).unwrap()
+            });
+        let image = openmt2001::pe::PeImage::parse(&inputs[0].executable).unwrap();
+        let board = inputs[0].styled_board(&image).unwrap();
+        let file = openmt2001::build_file::BuildFile::parse(&inputs[0].build_file).unwrap();
+        let assets = crate::fresh_city::CommandAssets {
+            image: &image,
+            board: &board,
+            file: &file,
+        };
+        for network in [false, true, false] {
+            let prepared = custody.map(|c| c.prepare_start(true).unwrap());
+            let (seeds, timing): (Vec<_>, Vec<_>) = prepared.into_iter().unzip();
+            let mut seeds = seeds.into_iter();
+            let mut sessions = if network {
+                linked_sessions(&inputs, std::array::from_fn(|_| seeds.next()), |_| {})
+            } else {
+                std::array::from_fn(|peer| {
+                    let mut setup = super::super::camera_producer_live_tests::setup(&inputs[peer]);
+                    setup.preview = crate::singleplayer::Preview::Sandbox;
+                    inputs[peer]
+                        .fresh_preview_joined(
+                            setup,
+                            fresh_city_camera().0,
+                            &mut SnapshotCache::default(),
+                            seeds.next(),
+                        )
+                        .unwrap()
+                        .1
+                })
+            };
+            let mut frames = restart_frames();
+            for _ in 0..2000 {
+                for peer in 0..2 {
+                    let frame = &mut frames[peer];
+                    let session = &mut sessions[peer];
+                    frame.frame(session, &assets, 40);
+                    assert!(frame.failure.is_none(), "{:?}", frame.failure);
+                    for prompt in frame.take_prompts(session) {
+                        if let Some(dialog) = prompt.dialog {
+                            frame
+                                .human_dialog_reply(
+                                    session,
+                                    &assets,
+                                    openmt2001::human_dialog::Reply {
+                                        callback: dialog.callback,
+                                        context: dialog.context,
+                                        button: dialog.button_count.saturating_sub(1) as u32,
+                                    },
+                                )
+                                .unwrap();
+                        }
+                    }
+                }
+                if sessions.iter().all(|s| s.world.clock.timing[0] >= 100) {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            assert!(sessions.iter().all(|s| s.world.clock.timing[0] >= 100));
+            println!(
+                "network={network} reached {:?}",
+                sessions.each_ref().map(|s| s.world.clock.timing[0])
+            );
+            // Sandbox and multiplayer both return to Main through Options.
+            for peer in [1, 0] {
+                options_quit(&mut frames[peer], &mut sessions[peer], &assets);
+            }
+            let mut timing = timing.into_iter();
+            custody = sessions
+                .each_mut()
+                .map(|s| return_dispatch(s, timing.next().unwrap()));
+            drop(sessions);
+        }
+        std::fs::remove_dir_all(scratch).unwrap();
+    });
 }
