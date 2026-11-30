@@ -220,3 +220,26 @@ domains and all fields consumed through the bulk process image still need
 expansion/classification before per-version remapping or content migration.
 It is complete for the two enumerated direct access methods in the reachable
 production module graph, plus the two explicitly recorded import mechanisms.
+
+## Console startup verification
+
+On Linux build-host binary commit
+`6a168d771ec51f198e98df0e97eea79771a80847`, the native `game` was launched
+with all five explicit paths from the campaign fixture manifest: extracted
+installer assets, disc scene directory, patch executable, patch intro map and
+patch language directory. A deliberately missing `--ffmpeg` stops startup after
+path resolution and the legacy path checks, before media/audio/window creation.
+
+Two runs supplied a corrupt JSON config and a future `version: 999` config in
+an isolated user config directory. Both reached the expected decoder error and
+exit code 1. A `strace -f` file/process trace found no access to the config file,
+no dialog helper or desktop-library path, and no version notices were emitted.
+The config bytes stayed identical; no config aliases or profile files were
+created. The probe ran on the Linux machine that built the binary; no Mac
+window or dialog was opened.
+
+The subsequent main merge retains build version/title and macOS log redirection.
+Launch context is captured before that redirection. Finder fatal errors are
+written to stderr (and therefore its log) before showing an eligible dialog;
+terminal and argument-driven launches remain non-modal. Interactive macOS
+acceptance remains separate from this no-UI Linux verification.

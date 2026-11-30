@@ -87,8 +87,7 @@ Folder** and paste `~/Library/Logs/OpenMT2001` to find it. Logs append across
 launches; on a launch after 8 MiB, the old log becomes `openmt2001.previous.log`.
 Fatal startup errors from Finder also show a dialog; the same error is written
 to the log first. Terminal and explicit-path launches use their output stream
-without dialogs. Profiles, saves and engine
-settings use `~/Library/Application Support/OpenMT2001`; Alt+F5 screenshots
+without dialogs. Profiles, saves and engine settings use `~/Library/Application Support/OpenMT2001`; Alt+F5 screenshots
 are saved in its `screenshots` folder. The app never needs to write inside
 its bundle. Allow local-network access when using multiplayer; it is used
 to discover and connect to other players.

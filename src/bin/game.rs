@@ -62,12 +62,11 @@ mod skirmish_setup;
 pub mod time_panel;
 fn main() -> std::process::ExitCode {
     use std::io::IsTerminal;
+    // Capture launch context before Finder redirects stderr to its log.
     let mut launch = openmt2001::player_config::native::Launch::new(
         std::env::args_os().nth(1).is_some(),
         std::io::stderr().is_terminal(),
     );
-    // Capture launch context before Finder redirects stderr to its log.
-
     #[cfg(target_os = "macos")]
     if std::env::args().nth(1).as_deref() != Some("headless")
         && let Err(error) = macos_log::initialize()
