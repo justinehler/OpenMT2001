@@ -12,6 +12,7 @@ fn retired_camera_host_keeps_world_clock_and_committed_timers() {
             let executable = read("OPENMT2001_EXE");
             let exe_path = openmt2001::fixtures::path("EXE");
             let inputs = SceneInputs {
+                game_data: test_game_data(&executable),
                 capabilities: openmt2001::executable::notice::Report::current(),
                 process_runtime: None,
                 compatibility: crate::compatibility::Mode::StrictV14,
@@ -2322,6 +2323,7 @@ fn sandbox_and_bonus_launch_use_retained_hubs() {
             let exe_path = openmt2001::fixtures::path("EXE");
             let image = openmt2001::pe::PeImage::parse(&executable).unwrap();
             let inputs = SceneInputs {
+                game_data: test_game_data(&executable),
                 capabilities: openmt2001::executable::notice::Report::current(),
                 process_runtime: None,
                 compatibility: crate::compatibility::Mode::StrictV14,
@@ -2481,6 +2483,7 @@ fn building_tree_saved_snapshot_retention() {
             let executable = read("OPENMT2001_EXE");
             let exe_path = openmt2001::fixtures::path("EXE");
             let inputs = SceneInputs {
+        game_data: test_game_data(&executable),
         capabilities: openmt2001::executable::notice::Report::current(),
                 process_runtime:None,
                 compatibility: crate::compatibility::Mode::Modern,
@@ -2617,6 +2620,7 @@ fn load_menu_uses_retained_original_session() {
         let executable = read("OPENMT2001_EXE");
         let exe_path = openmt2001::fixtures::path("EXE");
         let inputs = SceneInputs {
+        game_data: test_game_data(&executable),
         capabilities: openmt2001::executable::notice::Report::current(),
                 process_runtime:None,
             compatibility: crate::compatibility::Mode::StrictV14,
@@ -2887,6 +2891,7 @@ fn capture_saved_appearance_against_plain_city() {
             let language = installer.join("US/language/usa");
             let executable = read("OPENMT2001_EXE");
             let inputs = SceneInputs {
+                game_data: test_game_data(&executable),
                 capabilities: openmt2001::executable::notice::Report::current(),
                 process_runtime: None,
                 compatibility: crate::compatibility::Mode::StrictV14,
@@ -2966,6 +2971,7 @@ fn capture_static_details_against_fresh_city() {
             let executable = read("OPENMT2001_EXE");
             let image = openmt2001::pe::PeImage::parse(&executable).unwrap();
             let inputs = SceneInputs {
+        game_data: test_game_data(&executable),
         capabilities: openmt2001::executable::notice::Report::current(),
                 process_runtime:None,
             compatibility: crate::compatibility::Mode::StrictV14,
@@ -3055,6 +3061,7 @@ fn custom_fresh_save_and_cold_selected_profile_ownership() {
                 .unwrap()
                 .join("US/language/usa");
             let inputs = SceneInputs {
+                game_data: test_game_data(&executable),
                 capabilities: openmt2001::executable::notice::Report::current(),
                 process_runtime: None,
                 compatibility: crate::compatibility::Mode::Modern,
@@ -3185,6 +3192,7 @@ fn fresh_preview_worker_retains_session_until_inspection_closes_body() {
     let executable = read("OPENMT2001_EXE");
     let exe_path = openmt2001::fixtures::path("EXE");
     let inputs = SceneInputs {
+        game_data: test_game_data(&executable),
         capabilities: openmt2001::executable::notice::Report::current(),
         process_runtime: None,
         compatibility: crate::compatibility::Mode::StrictV14,
@@ -4562,6 +4570,7 @@ fn starting_out_early_controls_and_options_remain_live() {
     let executable = read("OPENMT2001_EXE");
     let exe_path = openmt2001::fixtures::path("EXE");
     let inputs = SceneInputs {
+        game_data: test_game_data(&executable),
         capabilities: openmt2001::executable::notice::Report::current(),
         process_runtime: None,
         compatibility: crate::compatibility::Mode::StrictV14,
@@ -4970,6 +4979,7 @@ fn normal_city_draws_landlord_corner_medallions() {
                 .unwrap()
                 .join("US/language/usa");
             let inputs = SceneInputs {
+                game_data: test_game_data(&executable),
                 capabilities: openmt2001::executable::notice::Report::current(),
                 process_runtime: None,
                 compatibility: crate::compatibility::Mode::Modern,
@@ -5098,6 +5108,7 @@ fn capture_landlord_medallions_at_saved_camera() {
                 .unwrap()
                 .join("US/language/usa");
             let inputs = SceneInputs {
+                game_data: test_game_data(&executable),
                 capabilities: openmt2001::executable::notice::Report::current(),
                 process_runtime: None,
                 compatibility: crate::compatibility::Mode::Modern,

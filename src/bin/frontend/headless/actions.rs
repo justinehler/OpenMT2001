@@ -116,8 +116,20 @@ pub enum Action {
     },
     /// Press the auction room's no-bid button once, if enabled.
     AuctionLeave,
+    /// Click one of the authored bid increments: 50, 100 or 500.
+    AuctionBid {
+        increment: u32,
+    },
+    /// Pass this turn while remaining in the auction.
+    AuctionPass,
 }
 impl Action {
+    pub fn is_auction(&self) -> bool {
+        matches!(
+            self,
+            Self::AuctionLeave | Self::AuctionBid { .. } | Self::AuctionPass
+        )
+    }
     pub fn name(&self) -> &'static str {
         match self {
             Self::Buy { .. } => "buy",
@@ -136,6 +148,8 @@ impl Action {
             Self::Rights { .. } => "rights",
             Self::Chat { .. } => "chat",
             Self::AuctionLeave => "auction-leave",
+            Self::AuctionBid { .. } => "auction-bid",
+            Self::AuctionPass => "auction-pass",
         }
     }
 }
@@ -195,6 +209,18 @@ fn parse_action(name: &str, args: &[&str], rest: &str) -> Result<Action, String>
         }
     };
     Ok(match name {
+        "auction-bid" => {
+            arity(1, 1)?;
+            let increment = number(args[0], "bid increment")?;
+            if !matches!(increment, 50 | 100 | 500) {
+                return Err("bid increment must be 50, 100 or 500".into());
+            }
+            Action::AuctionBid { increment }
+        }
+        "auction-pass" => {
+            arity(0, 0)?;
+            Action::AuctionPass
+        }
         "auction-leave" => {
             arity(0, 0)?;
             Action::AuctionLeave

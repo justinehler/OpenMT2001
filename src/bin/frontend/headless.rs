@@ -79,9 +79,9 @@ connected options (--host only):
   --hold-result FILE    keep the process alive after its result until FILE
                         exists (transport still closes at normal elimination)
   --actions FILE        timed actions for the local human (local runs support
-                        buy, offer, property-sell, price, stock, rent, sell, demolish, convert, build,
+                        buy, offer, property-sell, price, stock, rent, sell, takeover, demolish, convert, build,
                         card, card-target and rights;
-                        auction-leave scripts run separately;
+                        auction-leave, auction-bid and auction-pass scripts run separately;
                         connected peers support all listed actions).
                         One `TICK ACTION ARGS...` per line: buy,
                         offer, build, price, stock, rent, sell, convert,
@@ -904,7 +904,11 @@ pub fn run(options: &Options, out: &mut dyn Write) -> Result<End, String> {
 fn run_city(options: &Options, out: &mut dyn Write) -> Result<End, String> {
     let files = Files::load(&options.paths)?;
     let paths = &options.paths;
-    let image = openmt2001::pe::PeImage::parse(&files.executable)?;
+    let game_data = std::sync::Arc::new(openmt2001::executable::game_data::extract(
+        &openmt2001::pe::PeImage::parse(&files.executable)?,
+        openmt2001::executable::notice::Report::current(),
+    )?);
+    let image = openmt2001::pe::PeImage::with_game_data(&files.executable, &game_data)?;
     // The default board, as the game's block_sidewalk_labels::load_style.
     let style = openmt2001::board_style::Style::load(
         &image,
@@ -929,7 +933,11 @@ fn run_city(options: &Options, out: &mut dyn Write) -> Result<End, String> {
     // A connected start first runs the lobby and validates the staged content
     // with every peer, as the windowed game does before its session worker.
     let connected_inputs = match options.start.connected() {
-        true => Some(connected::inputs(paths, process.clone())?),
+        true => Some(connected::inputs(
+            paths,
+            process.clone(),
+            game_data.clone(),
+        )?),
         false => None,
     };
     let (mut connected_start, mut peer) = (None, None);
@@ -1213,12 +1221,10 @@ fn advance(
     let mut still = 0;
     let mut autosaves = 0;
     let mut responder = Responder::default();
-    let auction_script = options.actions.as_ref().is_some_and(|script| {
-        script
-            .actions
-            .iter()
-            .any(|timed| matches!(timed.action, actions::Action::AuctionLeave))
-    });
+    let auction_script = options
+        .actions
+        .as_ref()
+        .is_some_and(|script| script.actions.iter().any(|timed| timed.action.is_auction()));
     let mut actions = options.actions.clone().map(actions::Runner::new);
     let end = loop {
         let tick = session.world.clock.timing[0];
@@ -1242,7 +1248,7 @@ fn advance(
                         session.world.clock.timing[0],
                         |action| {
                             if auction_script {
-                                auction_actions::leave(host, session, assets)
+                                auction_actions::apply(host, session, assets, action)
                             } else {
                                 business_actions::apply_local(session, assets, action)
                             }

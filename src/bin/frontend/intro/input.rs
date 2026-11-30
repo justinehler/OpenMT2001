@@ -10,6 +10,7 @@ impl Intro {
         event: &winit::event::WindowEvent,
         size: [u32; 2],
     ) -> bool {
+        let _scope = self.assets.inputs.capabilities.enter();
         if self.end_failure.is_some() {
             if end_failure::dismisses(event) {
                 self.end_failure = None;
@@ -2475,6 +2476,7 @@ impl Intro {
             view.toolbar_right_held = false;
             view.settings_menu.cancel_input();
             view.game_options.quit_prompt.cancel_press();
+            view.operations.cancel_press();
             if let Some(comparison) = &mut view.comparison {
                 comparison.cancel_press();
             }

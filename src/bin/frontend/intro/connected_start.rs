@@ -96,7 +96,7 @@ impl SceneInputs {
         if !snapshot.start_enabled() {
             return Err("Invalid admitted connected roster".into());
         }
-        let image = openmt2001::pe::PeImage::parse(&self.executable)?;
+        let image = self.image()?;
         let scripts_root = self
             .maps
             .parent()
@@ -357,7 +357,7 @@ impl SceneInputs {
         stage: &Staged,
         dispatch: Option<crate::process_dispatch::Seed>,
     ) -> Result<crate::fresh_city::Session<'s>, String> {
-        let image = openmt2001::pe::PeImage::parse(&self.executable)?;
+        let image = self.image()?;
         let board = self.styled_board(&image)?;
         let file = openmt2001::build_file::BuildFile::parse(&self.build_file)?;
         let index =
@@ -611,6 +611,7 @@ pub(crate) fn headless_inputs(
     scripts: &std::path::Path,
     language: &std::path::Path,
     process: crate::live_host::process_runtime::Handle,
+    game_data: Arc<openmt2001::game_data::GameDataStore>,
 ) -> Result<Arc<SceneInputs>, String> {
     let read = |path: PathBuf| fs::read(&path).map_err(|e| format!("{}: {e}", path.display()));
     let executable = read(executable.to_path_buf())?;
@@ -618,6 +619,7 @@ pub(crate) fn headless_inputs(
     let style = crate::block_sidewalk_labels::load_style(&image, installer)?;
     let character_names = crate::fresh_city::character_names(&image, language)?;
     Ok(Arc::new(SceneInputs {
+        game_data,
         capabilities: openmt2001::executable::notice::Report::current(),
         process_runtime: Some(process),
         compatibility: crate::compatibility::Mode::default(),

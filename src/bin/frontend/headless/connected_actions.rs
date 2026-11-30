@@ -23,7 +23,9 @@ pub fn apply(
         return Err(format!("the session has stopped: {error}"));
     }
     match action {
-        Action::AuctionLeave => super::auction_actions::leave(host, session, assets),
+        Action::AuctionLeave | Action::AuctionBid { .. } | Action::AuctionPass => {
+            super::auction_actions::apply(host, session, assets, action)
+        }
         Action::Buy { category, amount } => property_offer(
             host,
             session,
