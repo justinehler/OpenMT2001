@@ -114,7 +114,7 @@ const COUNTER: [Form; 18] = [
     pair(6, 0x81, 0xf8, 0xf8), // list tail
     exact(2, 0x75),
 ];
-/// Card notice portrait: character index times the record stride.
+/// Dialog portrait: character index times the record stride.
 const PORTRAIT: [Form; 11] = [
     pair(6, 0x8b, 0xc0, 0x80),
     pair(3, 0x8d, 0xc7, 0x04),
@@ -300,7 +300,7 @@ pub(crate) fn register(image: &PeImage<'_>, builder: &mut StoreBuilder) -> Resul
         NOTICE_PORTRAITS,
         SourceId(0),
         0,
-        vec![Requirement::Optional("Event card portraits")],
+        vec![Requirement::Optional("Message portraits")],
         vec![],
     )?;
     match portraits(image.raw()) {

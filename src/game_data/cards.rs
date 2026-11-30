@@ -101,7 +101,7 @@ impl GameItem for EffectParameters {}
 pub const EFFECT_PARAMETERS: ItemKey<EffectParameters> =
     ItemKey::new("cards", "effect_parameters", 1);
 
-/// Portrait texture of each character on a card notice.
+/// Portrait texture of each character on card, outcome and message dialogs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NoticePortraits {
     pub textures: [u32; 10],

@@ -38,6 +38,25 @@ fn moved_effect_sites_read_their_own_referents() {
 }
 
 #[test]
+fn dialog_portraits_come_from_the_copy_or_are_left_off() {
+    let (bytes, _) = fixture(4, 3);
+    let image = PeImage::parse(&bytes).unwrap();
+    let (_, portraits) = authored(4);
+    for (character, texture) in portraits.textures.into_iter().enumerate() {
+        let shown = crate::human_dialog::character_portrait(&image, character as u32);
+        assert_eq!(shown, Ok(texture));
+    }
+    assert!(crate::human_dialog::character_portrait(&image, 10).is_err());
+    let (mut bytes, sites) = fixture(4, 3);
+    bytes[sites.portrait] = 0x90;
+    let image = PeImage::parse(&bytes).unwrap();
+    assert_eq!(
+        crate::human_dialog::character_portrait(&image, 2),
+        Ok(crate::human_dialog::NO_PORTRAIT)
+    );
+}
+
+#[test]
 fn conflicting_referents_are_ambiguous() {
     let (mut bytes, sites) = fixture(1, 0);
     let walk = bytes[sites.lowest..sites.lowest + 0x40].to_vec();
@@ -77,7 +96,7 @@ fn a_missing_site_is_unavailable_with_one_notice_and_the_city_still_loads() {
         assert!(data.get(NOTICE_PORTRAITS).is_err());
     }
     assert!(data.require_city("invented_city").is_ok());
-    for feature in ["Event card effects", "Event card portraits"] {
+    for feature in ["Event card effects", "Message portraits"] {
         let notices = data.capabilities().notices();
         assert_eq!(notices.iter().filter(|n| n.feature == feature).count(), 1);
     }

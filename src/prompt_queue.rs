@@ -268,12 +268,7 @@ pub fn card_request(
     if character >= 10 {
         return Err("card notice character outside original portrait registry".into());
     }
-    let portrait = image
-        .game_data()?
-        .get(crate::game_data::cards::NOTICE_PORTRAITS)
-        .map_or(crate::human_dialog::NO_PORTRAIT, |portraits| {
-            portraits.textures[character as usize]
-        });
+    let portrait = crate::human_dialog::character_portrait(image, character)?;
     let text = image.text_id(TextEntry::EventNotice(notice.card))?;
     Ok(Request {
         script: None,

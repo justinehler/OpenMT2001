@@ -79,10 +79,8 @@
 5 src/business_conversion.rs
 1 src/business_report/text.rs
 3 src/demolition.rs
-1 src/human_messages.rs
 3 src/live_commands.rs
 1 src/navigator_inputs.rs
-1 src/outcome_notice.rs
 4 src/panels.rs
 1 src/player_manager.rs
 5 src/player_metrics.rs
