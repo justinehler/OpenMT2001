@@ -78,8 +78,19 @@ impl Cache {
         }
         self.owned_properties[..players.len()].fill(0);
         self.completed_groups[..players.len()].fill(0);
+        let data = image.game_data()?;
+        let Ok(catalog) = data.get(crate::game_data::world::CATEGORY_CATALOG) else {
+            return Ok(());
+        };
+        // Metrics and neighbor decisions are optional when their source tuning
+        // is absent. The retained capability report already names the feature.
+        if data.get(crate::game_data::ai::OFFER_VALUATION).is_err()
+            || data.get(crate::game_data::world::GROUP_MEMBERSHIP).is_err()
+        {
+            return Ok(());
+        }
         for id in 0..52 {
-            if image.at(0x5385a4 + id as u32 * 88, 1)?[0] == 0 {
+            if catalog.rows[id].district == 0 {
                 continue;
             }
             //47f2d0 uses the retained row ID, not its position in the array.
@@ -154,20 +165,28 @@ impl Cache {
             Ok(!bound.compare(distance).is_lt())
         }
         let value = |row: &[u8; 380], at| f32::from_bits(word(row, at));
-        let padding = image.f32_at(0x5251c0)?;
+        let data = image.game_data()?;
+        let (Ok(parameters), Ok(catalog)) = (
+            data.get(crate::game_data::ai::NEIGHBOR_PARAMETERS),
+            data.get(crate::game_data::world::CATEGORY_CATALOG),
+        ) else {
+            return Ok(());
+        };
+        let padding = parameters.padding;
         for (i, row) in categories.iter().enumerate() {
             self.rows[i][0] = i as u8;
             if row[4] == 0 {
                 continue;
             }
-            self.rows[i][12] = image.at(
-                0x5385a4u32.wrapping_add(word(row, 0x8c).wrapping_mul(88)),
-                1,
-            )?[0];
+            self.rows[i][12] = catalog
+                .rows
+                .get(word(row, 0x8c) as usize)
+                .ok_or("AI neighbor district identity leaves catalog")?
+                .district;
             self.rows[i][20..52].fill(255);
             self.rows[i][52] = 0;
             let mut append = |id: u32| -> Result<(), String> {
-                if id > image.f32_at(0x525d70)? as u32 {
+                if id > parameters.maximum_category as u32 {
                     return Err("AI neighbor category outside original bounds".into());
                 }
                 let n = usize::from(self.rows[i][52]);
@@ -293,7 +312,7 @@ pub fn score(player: &mut Player, id: u32, w: &World<'_>) -> Result<i32, String>
         }
     }
     if player.bytes[0x178 + id as usize] != 0 {
-        let group = w.image.at(0x5385a4 + id * 88, 1)?[0];
+        let group = crate::ai_strategy_queries::category_district(w.image, id)?;
         let owned = crate::ai_strategy_queries::owned_in_group(
             player,
             &crate::ai_strategy_queries::group(w.image, u32::from(group))?,
@@ -339,7 +358,7 @@ pub fn candidate(build: bool, player: &mut Player, w: &World<'_>) -> Result<i32,
         {
             continue;
         }
-        let group = w.image.at(0x5385a4 + id as u32 * 88, 1)?[0];
+        let group = crate::ai_strategy_queries::category_district(w.image, id as u32)?;
         for slot in 0..8 {
             let next = word(&w.cache.rows[id], 20 + slot * 4);
             if next == u32::MAX {
@@ -360,7 +379,7 @@ pub fn candidate(build: bool, player: &mut Player, w: &World<'_>) -> Result<i32,
                 )?
                 || !(word(c, 0x78) == 2
                     || (word(c, 0x78) == 1 && player.bytes[0x178 + next as usize] != 0))
-                || group != w.image.at(0x5385a4 + next * 88, 1)?[0]
+                || group != crate::ai_strategy_queries::category_district(w.image, next)?
                 || w.footprints[next as usize][1] < 6
             {
                 continue;
