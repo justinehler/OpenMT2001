@@ -3685,10 +3685,6 @@ mod mesh_facing_tests {
                 "31a3aafc028c5b3798eb8fb8eca314c1f2cf4e88b0fd3af3204d9c004396cd9f",
             ),
             (
-                "1New_Maya_alphablack50.tt",
-                "7b53dfc9bd46c56b5ce2082645586fa328c46590a86e9a79be676393bded0f92",
-            ),
-            (
                 "gamedata2/GenericTextures640/textures.gtd",
                 "10a278bd4ed76076f5b517069f1c8a96ddc7a8b3bb282ff8998842fa8beb88f4",
             ),

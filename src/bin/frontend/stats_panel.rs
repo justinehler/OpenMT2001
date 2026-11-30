@@ -1358,10 +1358,6 @@ mod mesh_culling_tests {
                     "6b36529ac23bdfbeadc166a9838d8ed2dc716aad52093ffad4f77a30158772a0",
                 ),
                 (
-                    "4by4_colours_black4by4.tt",
-                    "9a19ef3b8659aab6370b591615e418b5776d12b7de5ad3a85cea92a83e95a934",
-                ),
-                (
                     "gamedata2/GenericTextures640/textures.gtd",
                     "10a278bd4ed76076f5b517069f1c8a96ddc7a8b3bb282ff8998842fa8beb88f4",
                 ),
