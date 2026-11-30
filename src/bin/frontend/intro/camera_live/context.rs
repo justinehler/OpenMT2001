@@ -530,6 +530,21 @@ impl super::endpoint::Context for UiContext<'_> {
         self.navigation_ui(owner, NavigationUi::RefreshThenShowGroup73)
     }
 
+    fn script_paths(&self) -> Result<openmt2001::camera::script_api::Paths, String> {
+        let image = openmt2001::pe::PeImage::parse(&self.assets.inputs.executable)?;
+        openmt2001::camera::script_api::Paths::from_image(&image)
+    }
+    fn script_view(&mut self, mode: u32, owner: &mut Owner) -> Result<(), String> {
+        super::navigation::install_mode_command(
+            self.view,
+            &mut self.assets.ui_text,
+            owner,
+            mode as i32,
+        )
+    }
+    fn script_actor_position(&self, actor: i32, component: usize) -> Result<Option<f64>, String> {
+        self.view.auction.script_actor_position(actor, component)
+    }
     fn tutorial(&mut self, operation: NativeOperation, owner: &mut Owner) -> Result<(), String> {
         match operation {
             NativeOperation::EndPresentation(step) => {

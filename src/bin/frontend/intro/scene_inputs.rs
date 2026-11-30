@@ -318,6 +318,21 @@ impl SceneInputs {
                 } else {
                     None
                 };
+                if produce_camera && !review_camera {
+                    let state = match session.hooks.take_script_camera_state() {
+                        Ok(state) => state,
+                        Err(error) => {
+                            let _ = tx.send(Err(error.into()));
+                            return None;
+                        }
+                    };
+                    let (handler, inbox) = crate::live_host::camera_bridge::script_channel(
+                        session.world.topology.epoch().serial(),
+                        state,
+                    );
+                    session.hooks.script_camera = Some(handler);
+                    loaded.camera_script_inbox = Some(inbox);
+                }
                 if fresh_completion {
                     for task in &mut session.hooks.timers {
                         task[12..16].copy_from_slice(&0f32.to_le_bytes());
@@ -1533,7 +1548,7 @@ impl SceneInputs {
         let scripts = self.maps.parent().ok_or("script directory missing")?;
         let catalog = crate::campaign_store::load_catalog(&image, scripts)?;
         let (save, index, [id, _, _, difficulty]) =
-            crate::load::refusal::validate(&bytes, image.at(0x545d1c, 40)?, &catalog)?;
+            crate::load::refusal::validate(&bytes, &image.session_save_compatibility()?, &catalog)?;
         if let Some(process) = &self.process_runtime {
             process.source_load_unjoined().map_err(|e| e.to_string())?;
         }
@@ -2530,6 +2545,7 @@ impl SceneInputs {
             camera_epoch: None,
             camera_publisher: None,
             camera_inbox: None,
+            camera_script_inbox: None,
             save_profile_root: None,
             logic_tick: Some(session.world.clock.timing[0]),
             construction_active: session
@@ -2635,6 +2651,7 @@ impl SceneInputs {
             camera_epoch: None,
             camera_publisher: None,
             camera_inbox: None,
+            camera_script_inbox: None,
             save_profile_root: None,
             logic_tick: None,
             construction_active: false,

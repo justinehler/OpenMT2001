@@ -2,18 +2,7 @@
 use super::owner::Owner;
 use openmt2001::camera::{bank::SelectedActorInput, primary::BlockInitialization};
 
-/// A live building identity and exactly the fields read by 481cb0. Produce
-/// on Host's thread BEFORE its synchronous camera request. These words are
-/// not obtained from Inspection.scene, a saved snapshot or Status.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct SelectedBuilding {
-    pub business_slot: u32,
-    pub building_slot: u32,
-    pub category_id: u32,
-    pub selected_xz_words: [u32; 2],
-    pub building_kind: u32,
-    pub entrance_words: [u32; 3],
-}
+pub use openmt2001::camera::script_api::SelectedBuilding;
 
 /// Ordinary selection does not reset yaw. Only the strategic double-click
 /// 4c3c24 caller adds ResetYaw before the SAME block initializer.

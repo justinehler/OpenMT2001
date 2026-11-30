@@ -5,6 +5,7 @@ use openmt2001::stall::SenderExt;
 impl Intro {
     pub(super) fn service_camera_requests(&mut self) -> Result<(), String> {
         if let Some(view) = &mut self.inspection {
+            camera_producer::script::service(view, &self.assets)?;
             if let Some(receiver) = &view.camera_ready {
                 match receiver.try_recv() {
                     Ok(Ok(())) => {
@@ -115,12 +116,28 @@ impl Intro {
                             .apply(crate::gameplay_sound::Operation::AuctionActor(cue))?;
                     }
                     let inputs = &self.assets.inputs;
-                    view.auction.present(
+                    let activate = matches!(
+                        &request.operation,
+                        crate::auction_bridge::Operation::Activate
+                    );
+                    let restore = matches!(
+                        &request.operation,
+                        crate::auction_bridge::Operation::Restore
+                    );
+                    let mut result = view.auction.present(
                         request.operation,
                         &self.renderer,
                         (&inputs.executable, &inputs.directory, &inputs.archive),
                         if view.strategic { 3 } else { 0 },
-                    )
+                    )?;
+                    if let Some(producer) = &mut view.camera_producer {
+                        if activate {
+                            result = producer.activate_auction(&mut view.camera)?;
+                        } else if restore {
+                            producer.restore_auction(&mut view.camera)?;
+                        }
+                    }
+                    Ok(result)
                 })();
                 view.keys = [false; 4];
                 view.taps = [false; 4];
