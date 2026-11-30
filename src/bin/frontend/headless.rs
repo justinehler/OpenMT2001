@@ -44,6 +44,8 @@ mod construction_actions;
 #[cfg(test)]
 #[path = "headless/full_day_tests.rs"]
 mod full_day_tests;
+#[path = "headless/incoming_offers.rs"]
+mod incoming_offers;
 #[path = "headless/property_actions.rs"]
 mod property_actions;
 
@@ -81,7 +83,7 @@ connected options (--host only):
   --actions FILE        timed actions for the local human (local runs support
                         buy, offer, property-sell, price, stock, rent, sell, takeover, demolish, convert, build,
                         card, card-target and rights;
-                        auction-leave, auction-bid and auction-pass scripts run separately;
+                        auction-leave, auction-bid and auction-pass can be mixed with city actions;
                         connected peers support all listed actions).
                         One `TICK ACTION ARGS...` per line: buy,
                         offer, build, price, stock, rent, sell, convert,
@@ -122,7 +124,10 @@ run:
   --seed N              host RNG seed, decimal or 0x hex (default 0). A save
                         start uses it for the startup reseed the load runs on.
   --frame-ms N          host milliseconds per frame (default 40)
-  --dialogs first|last|stop   reply to modal dialogs (default last)
+  --incoming-offer T,P,C,A  local fixture input: at Total T send rival P's
+                        native property offer for category C and amount A
+                        (repeatable; property must belong to the local human)
+  --dialogs first|last|wait|stop   reply to modal dialogs (default last)
   --auctions pass|wait|stop   human auction turn (default pass)
   --write-save FILE     write a V2 save when the run ends
   --autosave-dir DIR    copy each midnight autosave to DIR/autosave-N.sav;
@@ -140,6 +145,7 @@ pub const TICKS_PER_DAY: u32 = 15_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DialogPolicy {
+    Wait,
     First,
     Last,
     Stop,
@@ -201,6 +207,7 @@ pub struct Options {
     pub trace_ai: Option<(u32, u32)>,
     pub frame_ms: i32,
     pub dialogs: DialogPolicy,
+    incoming_offers: Vec<incoming_offers::Offer>,
     pub auctions: AuctionPolicy,
     pub write_save: Option<PathBuf>,
     pub autosave_dir: Option<PathBuf>,
@@ -374,6 +381,7 @@ impl Options {
             trace_ai: None,
             frame_ms: 40,
             dialogs: DialogPolicy::Last,
+            incoming_offers: Vec::new(),
             auctions: AuctionPolicy::Pass,
             write_save: None,
             autosave_dir: None,
@@ -477,13 +485,19 @@ impl Options {
                         .filter(|&ms| ms > 0)
                         .ok_or("--frame-ms must be a positive number")?
                 }
+                "--incoming-offer" => options
+                    .incoming_offers
+                    .push(incoming_offers::Offer::parse(&value()?)?),
                 "--dialogs" => {
                     options.dialogs = match value()?.as_str() {
                         "first" => DialogPolicy::First,
                         "last" => DialogPolicy::Last,
                         "stop" => DialogPolicy::Stop,
+                        "wait" => DialogPolicy::Wait,
                         other => {
-                            return Err(format!("--dialogs must be first, last or stop: {other}"));
+                            return Err(format!(
+                                "--dialogs must be first, last, wait or stop: {other}"
+                            ));
                         }
                     }
                 }
@@ -577,6 +591,9 @@ impl Options {
             && !connected
         {
             return Err("--shared-dir, --pace-ms, --quit-at, --starting-cash and --hold-result need --host or --join".into());
+        }
+        if connected && !options.incoming_offers.is_empty() {
+            return Err("--incoming-offer needs a local start".into());
         }
         if !connected && let Some(script) = &options.actions {
             business_actions::validate_local(script)?;
@@ -895,13 +912,33 @@ impl Files {
 
 /// Run one headless city and write JSON lines to `out`.
 pub fn run(options: &Options, out: &mut dyn Write) -> Result<End, String> {
+    run_with_report(out, |out, elapsed_ticks| {
+        run_city(options, out, elapsed_ticks)
+    })
+}
+
+fn run_with_report(
+    out: &mut dyn Write,
+    runner: impl FnOnce(&mut dyn Write, &mut u32) -> Result<End, String>,
+) -> Result<End, String> {
     let capabilities = openmt2001::executable::notice::Report::default();
     let _scope = capabilities.enter();
-    let result = run_city(options, out);
+    let mut elapsed_ticks = 0;
+    let result = runner(out, &mut elapsed_ticks);
+    // Probes can add notices during frames, saving and teardown. Finalize
+    // only after all of those, keeping the end record last even on failure.
     capabilities.write_json(out)?;
+    match &result {
+        Ok(end) => end_line(out, end, elapsed_ticks)?,
+        Err(error) => end_line(out, &End::Failure(error.clone()), elapsed_ticks)?,
+    }
     result
 }
-fn run_city(options: &Options, out: &mut dyn Write) -> Result<End, String> {
+fn run_city(
+    options: &Options,
+    out: &mut dyn Write,
+    elapsed_ticks: &mut u32,
+) -> Result<End, String> {
     let files = Files::load(&options.paths)?;
     let paths = &options.paths;
     let game_data = std::sync::Arc::new(openmt2001::executable::game_data::extract(
@@ -929,7 +966,7 @@ fn run_city(options: &Options, out: &mut dyn Write) -> Result<End, String> {
     let names = crate::fresh_city::character_names(&image, &paths.language)?;
     let compatibility = crate::compatibility::Mode::default();
     let (process, mut activity) =
-        crate::live_host::process_runtime::startup(&files.executable, "")?;
+        crate::live_host::process_runtime::startup_from_data(&game_data, "")?;
     let custody =
         crate::process_dispatch::DispatchCustody::startup(activity.take_frontend_startup()?.pause)?;
     // A connected start first runs the lobby and validates the staged content
@@ -1119,6 +1156,7 @@ fn run_city(options: &Options, out: &mut dyn Write) -> Result<End, String> {
         }
         Ok::<_, String>(())
     })();
+    let start = session.world.clock.timing[0];
     let end = match (setup, &peer) {
         (Ok(()), None) => advance(&mut host, &mut session, &assets, options, out),
         (Ok(()), Some(peer)) => {
@@ -1126,6 +1164,7 @@ fn run_city(options: &Options, out: &mut dyn Write) -> Result<End, String> {
         }
         (Err(error), _) => Ok(End::Failure(error)),
     };
+    *elapsed_ticks = session.world.clock.timing[0] - start;
     let saved = match (&end, &options.write_save) {
         (Ok(End::Result { .. }), _)
             if options.write_save.is_some()
@@ -1223,11 +1262,10 @@ fn advance(
     let mut still = 0;
     let mut autosaves = 0;
     let mut responder = Responder::default();
-    let auction_script = options
-        .actions
-        .as_ref()
-        .is_some_and(|script| script.actions.iter().any(|timed| timed.action.is_auction()));
     let mut actions = options.actions.clone().map(actions::Runner::new);
+    let mut incoming = options.incoming_offers.clone();
+    incoming.sort_by_key(|offer| offer.tick);
+    let mut next_incoming = 0;
     let end = loop {
         let tick = session.world.clock.timing[0];
         if tick >= target {
@@ -1238,18 +1276,32 @@ fn advance(
             assets,
             options.frame_ms,
             |host, session, phase| {
-                let wanted = if auction_script {
-                    crate::live_host::InputPhase::Interface
-                } else {
-                    crate::live_host::InputPhase::Logic
-                };
-                if phase == wanted
-                    && let Some(runner) = &mut actions
-                {
-                    runner.run_due(
+                if phase == crate::live_host::InputPhase::Logic {
+                    while let Some(offer) = incoming.get(next_incoming) {
+                        let tick = session.world.clock.timing[0];
+                        if tick < offer.tick {
+                            break;
+                        }
+                        if tick != offer.tick {
+                            return Err("incoming offer missed its exact Total tick".into());
+                        }
+                        offer.submit(session)?;
+                        line(out, &format!("{{\"tick\":{tick},\"incoming_offer\":{},\"category\":{},\"amount\":{}}}", offer.sender, offer.category, offer.amount))?;
+                        next_incoming += 1;
+                    }
+                }
+                if let Some(runner) = &mut actions {
+                    runner.run_due_where(
                         session.world.clock.timing[0],
                         |action| {
-                            if auction_script {
+                            phase == if action.is_auction() {
+                                crate::live_host::InputPhase::Interface
+                            } else {
+                                crate::live_host::InputPhase::Logic
+                            }
+                        },
+                        |action| {
+                            if action.is_auction() {
                                 auction_actions::apply(host, session, assets, action)
                             } else {
                                 business_actions::apply_local(session, assets, action)
@@ -1313,7 +1365,6 @@ fn advance(
     if let Some(runner) = &actions {
         line(out, &runner.summary_line())?;
     }
-    end_line(out, &end, session.world.clock.timing[0] - start)?;
     Ok(end)
 }
 
@@ -1436,6 +1487,7 @@ fn respond(
                 }));
             }
             let button = match options.dialogs {
+                DialogPolicy::Wait => continue,
                 DialogPolicy::Stop => {
                     return Ok(Some(End::Dialog {
                         callback: dialog.callback,
@@ -1506,9 +1558,103 @@ pub fn main(args: impl IntoIterator<Item = String>) -> i32 {
     }
 }
 
+/// Takes the capability report out of a run's output, requiring it to sit just
+/// before the end record. Its entries have their own "state" key, so tests
+/// that pick digest lines by key must not see it.
+#[cfg(test)]
+fn split_capability_report(output: &str) -> (Vec<&str>, &str) {
+    let mut lines: Vec<&str> = output.lines().collect();
+    assert!(
+        lines
+            .last()
+            .is_some_and(|line| line.starts_with("{\"end\":")),
+        "{output}"
+    );
+    let report = lines.remove(lines.len() - 2);
+    assert!(report.starts_with("{\"capabilities\":["), "{output}");
+    (lines, report)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn run_report_keeps_late_notices_before_the_end_on_success_and_failure() {
+        use openmt2001::executable::notice::{Report, State};
+        for result in [
+            Ok(End::Ticks),
+            Ok(End::Failure("synthetic frame failure".into())),
+            Err("synthetic save failure".to_owned()),
+        ] {
+            let mut out = Vec::new();
+            let actual = run_with_report(&mut out, |out, elapsed_ticks| {
+                let report = Report::current();
+                report.record(
+                    "Synthetic feature",
+                    "Synthetic dependency",
+                    State::Resolved,
+                    "",
+                );
+                line(out, "{\"tick\":7}")?;
+                *elapsed_ticks = 7;
+                report.record(
+                    "Synthetic feature",
+                    "Synthetic dependency",
+                    State::Missing,
+                    "Supply synthetic files",
+                );
+                line(out, "{\"save\":\"skipped\",\"reason\":\"game ended\"}")?;
+                result.clone()
+            });
+            assert_eq!(actual, result);
+            let text = String::from_utf8(out).unwrap();
+            let lines: Vec<_> = text.lines().collect();
+            assert_eq!(lines.len(), 4, "{text}");
+            assert_eq!(lines[0], "{\"tick\":7}");
+            assert!(lines[1].starts_with("{\"save\":"), "{text}");
+            assert!(lines[2].starts_with("{\"capabilities\":["), "{text}");
+            assert!(lines[2].contains("Synthetic feature"), "{text}");
+            assert!(lines[2].contains("\"state\":\"Missing\""), "{text}");
+            let (rest, report) = split_capability_report(&text);
+            assert_eq!(report, lines[2]);
+            assert_eq!(rest, [lines[0], lines[1], lines[3]]);
+            let end = match &result {
+                Ok(end) => end.clone(),
+                Err(error) => End::Failure(error.clone()),
+            };
+            let mut expected = Vec::new();
+            end_line(&mut expected, &end, 7).unwrap();
+            assert!(
+                text.ends_with(std::str::from_utf8(&expected).unwrap()),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn run_startup_error_still_finishes_with_capabilities_and_end() {
+        let options = parse(&[
+            "--scenario",
+            "synthetic",
+            "--assets",
+            "a",
+            "--scene-root",
+            "b",
+            "--executable",
+            "c/d",
+        ])
+        .unwrap();
+        let mut out = Vec::new();
+        let error = run(&options, &mut out).unwrap_err();
+        let text = String::from_utf8(out).unwrap();
+        assert!(error.contains("c/d"), "{error}");
+        let lines: Vec<_> = text.lines().collect();
+        assert_eq!(lines.len(), 2, "{text}");
+        assert_eq!(lines[0], "{\"capabilities\":[]}");
+        assert!(lines[1].starts_with("{\"end\":\"failure: "), "{text}");
+        assert!(lines[1].ends_with("\",\"ticks\":0}"), "{text}");
+    }
 
     fn parse(args: &[&str]) -> Result<Options, String> {
         Options::parse(args.iter().map(|s| s.to_string()))
@@ -1651,6 +1797,44 @@ mod tests {
         assert!(with(&["--save", "y", "--autosave-dir", "d", "--autosaves", "0"]).is_err());
         assert!(with(&["--scenario", "x", "--checkpoint-saves", "d"]).is_err());
         assert!(with(&["--save", "y", "--checkpoint-saves", "d", "--rng"]).is_ok());
+    }
+
+    #[test]
+    fn parses_local_external_offers_and_wait_policy() {
+        let options = parse(&[
+            "--save",
+            "input.sav",
+            "--assets",
+            "assets",
+            "--scene-root",
+            "scene",
+            "--executable",
+            "game/mc.exe",
+            "--incoming-offer",
+            "10000,1,30,2000",
+            "--dialogs",
+            "wait",
+        ])
+        .unwrap();
+        assert_eq!(options.incoming_offers.len(), 1);
+        assert_eq!(options.dialogs, DialogPolicy::Wait);
+        assert!(
+            parse(&[
+                "--host",
+                "12700",
+                "--scenario",
+                "net0",
+                "--assets",
+                "assets",
+                "--scene-root",
+                "scene",
+                "--executable",
+                "game/mc.exe",
+                "--incoming-offer",
+                "10000,1,30,2000"
+            ])
+            .is_err()
+        );
     }
 
     #[test]
@@ -2169,6 +2353,7 @@ mod tests {
             trace_ai: None,
             frame_ms: 40,
             dialogs: DialogPolicy::Last,
+            incoming_offers: Vec::new(),
             auctions: AuctionPolicy::Pass,
             write_save: None,
             autosave_dir: None,
@@ -2312,7 +2497,7 @@ mod tests {
         assert_eq!(end, End::Ticks, "{fine_report}");
         let mut digests = BTreeMap::new();
         let mut rngs = BTreeMap::new();
-        for line in fine_report.lines() {
+        for line in split_capability_report(&fine_report).0 {
             let reports = if line.contains("\"state\":") {
                 &mut digests
             } else if line.contains("\"rng\":") {
@@ -2325,7 +2510,7 @@ mod tests {
                 "duplicate: {line}"
             );
         }
-        for line in plain_report.lines() {
+        for line in split_capability_report(&plain_report).0 {
             let reports = if line.contains("\"state\":") {
                 &digests
             } else if line.contains("\"rng\":") {

@@ -38,6 +38,22 @@ pub trait Context {
     /// Resolve current actor/model data and perform only the recovered ordered
     /// setter/initializer/UI operations; no legacy pose reconstruction.
     fn tutorial(&mut self, operation: NativeOperation, owner: &mut Owner) -> Result<(), String>;
+    fn script_paths(&self) -> Result<openmt2001::camera::script_api::Paths, String> {
+        Err("script camera initial paths source absent".into())
+    }
+    fn script_view(&mut self, mode: u32, owner: &mut Owner) -> Result<(), String> {
+        self.tutorial(
+            if mode == 3 {
+                NativeOperation::TutorialPlanView
+            } else {
+                NativeOperation::TutorialCityView
+            },
+            owner,
+        )
+    }
+    fn script_actor_position(&self, _actor: i32, _component: usize) -> Result<Option<f64>, String> {
+        Ok(None)
+    }
     /// Actual pending sound/listener work from current vectors, before Sample.
     /// This must not wait on FreshRequest while the worker waits on this ack.
     fn pending_sound(&mut self, current: Pose) -> Result<(), String>;
@@ -222,6 +238,43 @@ impl Endpoint {
         ) -> Result<(), String>,
     ) -> Result<Service, String> {
         let owner = &mut self.owner;
+        if self.inbox.try_script(|request| {
+            use openmt2001::camera::script_api::Request;
+            match request {
+                request @ Request::Adopt(_) => owner.adopt_script(request),
+                Request::ActorPosition { actor, component } => {
+                    context.script_actor_position(actor, component)
+                }
+                Request::Mode {
+                    mode: mode @ (3 | 6),
+                    ..
+                } => {
+                    owner.set_kind(mode);
+                    Ok(None)
+                }
+                Request::Mode {
+                    mode: mode @ (11 | 12 | 13 | 15),
+                    target,
+                } => {
+                    context.tutorial(NativeOperation::TutorialMode { mode, target }, owner)?;
+                    Ok(None)
+                }
+                Request::Mode { .. } => Ok(None),
+                Request::View(mode) => {
+                    context.script_view(mode, owner)?;
+                    Ok(None)
+                }
+                request => {
+                    if !owner.script_paths_loaded() {
+                        owner.load_script_paths(context.script_paths()?);
+                    }
+                    owner.script(request)
+                }
+            }
+        })? == Service::Completed
+        {
+            return Ok(Service::Completed);
+        }
         let admission = &mut self.admission;
         let property_install = &self.property_install;
         let generation = self.inbox.generation();

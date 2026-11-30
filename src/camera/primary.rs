@@ -58,7 +58,8 @@ mod resident_follow;
 pub use resident_follow::ResidentFollow;
 
 impl Primary {
-    /// Supported finite mode0/4/6/9/10/12/13/17 subset. Opaque bytes are never decoded as floats.
+    /// Supported finite flight, fixed, selection, menu and flyby records.
+    /// Opaque bytes are never decoded as floats.
     /// Positive divisors are required whenever a dirty flag can cause sampling.
     pub fn decode(raw: [u8; 196]) -> Result<Self> {
         let state = Self { raw };
@@ -130,8 +131,11 @@ impl Primary {
         }
     }
     fn validate(&self) -> Result<()> {
-        if !matches!(self.word(0) as i32, 0 | 4 | 6 | 9 | 10 | 12 | 13 | 17) {
-            return Err("primary core supports only mode0/4/6/9/10/12/13/17");
+        if !matches!(
+            self.word(0) as i32,
+            0 | 3 | 4 | 6 | 9 | 10 | 11 | 12 | 13 | 15 | 16 | 17
+        ) {
+            return Err("primary core supports only mode0/3/4/6/9/10/11/12/13/15/16/17");
         }
         for at in (4..0x1c)
             .step_by(4)
@@ -355,6 +359,80 @@ impl Primary {
         *self = next;
         Ok(effects)
     }
+    /// 483170 shares the pan/yaw/zoom arithmetic with 481fe0, but
+    /// emits a literal 100-unit radius even when zoom changes the raw radius.
+    pub fn mode11(
+        &mut self,
+        input: Mode13Input,
+        trig: &mut impl AngularTrig,
+    ) -> Result<Vec<CursorRequest>> {
+        if self.view().mode != 11 {
+            return Err("mode11 callback requires mode11");
+        }
+        let mut next = self.clone();
+        let effects = next.mode13_inner(input, trig)?;
+        next.validate()?;
+        *self = next;
+        Ok(effects)
+    }
+    /// 483610 followed by the parameter exchange at 464b46. The owner selects
+    /// kind 16 separately, through the ordinary set-kind boundary.
+    pub fn initialize_auction(&mut self) {
+        for (at, word) in [
+            (0x7c, std::f32::consts::FRAC_PI_2.to_bits()),
+            (0x38, 10f32.to_bits()),
+            (0x74, 1),
+            (0xb0, 0.0005f32.to_bits()),
+            (0xa8, 1),
+        ] {
+            self.raw[at..at + 4].copy_from_slice(&word.to_le_bytes());
+        }
+        self.raw[0x70..0x73].copy_from_slice(&[1, 1, 0]);
+    }
+    /// 483680 consumes the room globals initialized by 483610. Unlike kind 15,
+    /// this callback does not advance yaw. Common processing/sampling follows.
+    pub fn auction_orbit(&mut self, trig: &mut impl AngularTrig) -> Result<()> {
+        if self.word(0) != 16 {
+            return Err("auction callback requires kind16");
+        }
+        let center = [0f32, 5., 30.];
+        for (axis, value) in center.into_iter().enumerate() {
+            self.raw[0x40 + axis * 4..0x44 + axis * 4].copy_from_slice(&value.to_le_bytes());
+        }
+        for (at, axis, sine) in [(0x34, 0, false), (0x3c, 2, true)] {
+            let mut value = if sine {
+                trig.sine(self.ext(0x7c)?)?
+            } else {
+                trig.cosine(self.ext(0x7c)?)?
+            };
+            value.mul_f32(10.)?;
+            value.add(Sum::from_f32(center[axis])?);
+            self.store(at, value)?;
+        }
+        Ok(())
+    }
+
+    /// Automatic branch of 483750. Script 4d9df6 always enables auto-rotate.
+    /// Centre/radius belong to the process menu globals, outside the saved bank.
+    pub fn script_orbit(&mut self, center: [u32; 3], trig: &mut impl AngularTrig) -> Result<()> {
+        for (axis, word) in center.into_iter().enumerate() {
+            self.raw[0x40 + axis * 4..0x44 + axis * 4].copy_from_slice(&word.to_le_bytes());
+        }
+        for (at, axis, sine) in [(0x34, 0, false), (0x3c, 2, true)] {
+            let mut value = if sine {
+                trig.sine(self.ext(0x7c)?)?
+            } else {
+                trig.cosine(self.ext(0x7c)?)?
+            };
+            value.mul_f32(50.)?;
+            value.add(Sum::from_f32(f32::from_bits(center[axis]))?);
+            self.store(at, value)?;
+        }
+        let mut yaw = self.ext(0xb0)?;
+        yaw.add(self.ext(0x7c)?);
+        self.store(0x7c, yaw)
+    }
+
     fn mode13_inner(
         &mut self,
         i: Mode13Input,
@@ -364,13 +442,21 @@ impl Primary {
         let center_x = self.ext(0xb4)?;
         let center_z = self.ext(0xbc)?;
         self.raw.copy_within(0xb4..0xbc, 0x40);
-        if self.word(0xa8) != 2 {
+        if self.word(0) == 11 || self.word(0xa8) != 2 {
             let mut eye = trig.cosine(self.ext(0x7c)?)?;
-            eye.mul(self.ext(0xb0)?);
+            eye.mul(if self.word(0) == 11 {
+                Sum::from_i32(100)
+            } else {
+                self.ext(0xb0)?
+            });
             eye.add(center_x);
             self.store(0x34, eye)?;
             let mut eye = trig.sine(self.ext(0x7c)?)?;
-            eye.mul(self.ext(0xb0)?);
+            eye.mul(if self.word(0) == 11 {
+                Sum::from_i32(100)
+            } else {
+                self.ext(0xb0)?
+            });
             eye.add(center_z);
             self.store(0x3c, eye)?;
         }

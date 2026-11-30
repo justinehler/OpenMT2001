@@ -9,6 +9,11 @@ use openmt2001::camera::{
 };
 use openmt2001::stall::{ReceiverExt, SenderExt};
 
+#[path = "camera_producer/auction.rs"]
+mod auction;
+#[path = "camera_producer/script.rs"]
+pub(super) mod script;
+
 /// Saved raw camera records do not store the retained gameplay renderer FOV.
 pub(super) const STRATEGIC_FOV: f32 = crate::navigation::STRATEGIC_VERTICAL_FOV;
 
@@ -80,7 +85,9 @@ impl Controls {
         let kind = u32::from_le_bytes(raw[..4].try_into().unwrap());
         // 0x483da0 saves both raw records unchanged, including follow kinds
         // 9/10; 0x483dd0 restores the primary without a kind restriction.
-        if (strategic && kind != 4) || (!strategic && !matches!(kind, 0 | 6 | 9 | 10 | 12 | 13)) {
+        if (strategic && kind != 4)
+            || (!strategic && !matches!(kind, 0 | 3 | 6 | 9 | 10 | 11 | 12 | 13))
+        {
             return Err(format!(
                 "Raw camera kind{kind} has no supported legacy return/control projection"
             ));
@@ -213,16 +220,22 @@ pub(super) struct Navigation {
 /// Only this value owns the process Owner while the legacy UI is active.
 pub(super) struct Core {
     owner: camera_live::owner::Owner,
+    script_driven: bool,
+    auction_return: Option<(RawRecord, bool)>,
 }
 impl Core {
     fn legacy_callback_enabled(&self, ui_strategic: bool) -> bool {
         // 004e02d0 skips callbacks for kind 6, selected by 004b9e57.
         // Running mode12 here clamps the start center Z=-595 to -500,
         // moving the otherwise passive overview on its second idle tick.
-        !ui_strategic && !matches!(self.kind(), 4 | 6)
+        !ui_strategic && !matches!(self.kind(), 3 | 4 | 6)
     }
     pub(super) fn new(owner: camera_live::owner::Owner) -> Self {
-        Self { owner }
+        Self {
+            owner,
+            script_driven: false,
+            auction_return: None,
+        }
     }
     pub(super) fn capture(&self) -> Capture {
         self.owner.capture()
@@ -334,6 +347,24 @@ impl Producer {
     pub(super) fn capture(&self) -> Capture {
         self.core.capture()
     }
+    pub(super) fn script(
+        &mut self,
+        request: openmt2001::camera::script_api::Request,
+    ) -> Result<Option<f64>, String> {
+        use openmt2001::camera::script_api::Request;
+        let writes = match &request {
+            Request::Adopt(state) => state.has_writes(),
+            Request::Set(..) | Request::CalculatePosition(_) | Request::CalculateLookat(_) => true,
+            _ => false,
+        };
+        let result = if matches!(request, Request::Adopt(_)) {
+            self.core.owner.adopt_script(request)?
+        } else {
+            self.core.owner.script(request)?
+        };
+        self.core.script_driven |= writes;
+        Ok(result)
+    }
     pub(super) fn attachment(&self) -> Attachment {
         self.attachment
     }
@@ -346,14 +377,28 @@ impl Producer {
     pub(super) fn kind(&self) -> u32 {
         self.core.kind()
     }
+    pub(super) fn raw_camera_enabled(&self, strategic: bool) -> bool {
+        !strategic && (matches!(self.kind(), 0 | 3 | 11) || self.core.script_driven)
+    }
+    pub(super) fn raw_central(&mut self, input: camera_live::owner::Input) -> Result<(), String> {
+        self.core.owner.central(input).map(|_| ())
+    }
     pub(super) fn flight_central(
         &mut self,
         input: openmt2001::camera::primary::FlightInput,
     ) -> Result<(), String> {
         self.core.owner.flight_central(input)
     }
-    pub(super) fn flight_sample(&mut self, ratio: f32) -> Result<camera_live::owner::Pose, String> {
-        self.core.owner.sample(ratio)
+    pub(super) fn sample_camera(
+        &mut self,
+        camera: &mut CameraSample,
+        ratio: f32,
+    ) -> Result<(), String> {
+        let pose = self.core.owner.sample(ratio)?;
+        camera.eye = pose.eye.map(f32::from_bits);
+        camera.target = pose.target.map(f32::from_bits);
+        camera.up = pose.up.map(f32::from_bits);
+        Ok(())
     }
     pub(super) fn error(&self) -> Option<&str> {
         self.failure.as_deref()
@@ -578,6 +623,9 @@ pub(super) fn transfer(
 }
 
 #[cfg(test)]
+#[path = "camera_producer/script_tests.rs"]
+mod script_tests;
+#[cfg(test)]
 #[path = "camera_producer_tests.rs"]
 mod tests;
 
@@ -720,6 +768,7 @@ pub(super) fn deliver(
 pub(super) struct TutorialStart {
     waiting: bool,
     held_frames: u32,
+    script_applied: bool,
 }
 impl TutorialStart {
     /// A tutorial whose script never moves the camera (or a restored save that
@@ -730,7 +779,11 @@ impl TutorialStart {
         Self {
             waiting: tutorial,
             held_frames: 0,
+            script_applied: false,
         }
+    }
+    pub(super) fn script_applied(&mut self) {
+        self.script_applied = true;
     }
     pub(super) fn holds_loading(
         &mut self,
@@ -739,7 +792,7 @@ impl TutorialStart {
         failed: bool,
     ) -> bool {
         self.waiting &= !failed
-            && (events_seen == 0 || turns_pending)
+            && ((events_seen == 0 && !self.script_applied) || turns_pending)
             && self.held_frames < Self::MAX_HELD_FRAMES;
         if self.waiting {
             self.held_frames += 1;
@@ -769,6 +822,14 @@ pub(super) enum ActorOrigin {
 /// The real event callers and CPU witnesses use this same transaction enum.
 #[derive(Clone, Copy)]
 pub(super) enum Event {
+    ScriptKind(u32),
+    ScriptDistrict {
+        center: [u32; 3],
+        district: u32,
+    },
+    ScriptOrbit {
+        center: [u32; 3],
+    },
     FreeCamera,
     Deselect,
     Block {
@@ -1071,6 +1132,47 @@ impl Core {
                     view.strategic = true;
                 }
             }
+            Event::ScriptDistrict { center, .. } | Event::ScriptOrbit { center } => {
+                let orbit = matches!(event, Event::ScriptOrbit { .. });
+                let district = if let Event::ScriptDistrict { district, .. } = event {
+                    district
+                } else {
+                    0
+                };
+                bank.try_update_primary(|row| {
+                    let mut put = |at: usize, value: u32| {
+                        row[at..at + 4].copy_from_slice(&value.to_le_bytes())
+                    };
+                    if orbit || self.kind() != 11 {
+                        put(0x7c, if orbit { 0x3fc90fdb } else { 0xbfc90fdb });
+                    }
+                    put(
+                        0x38,
+                        if orbit {
+                            100f32.to_bits()
+                        } else {
+                            200f32.to_bits()
+                        },
+                    );
+                    put(0x74, if orbit { 10 } else { 20 });
+                    if orbit {
+                        put(0xb0, 0.005f32.to_bits());
+                    } else {
+                        for (axis, word) in center.into_iter().enumerate() {
+                            put(0xb4 + axis * 4, word);
+                        }
+                        put(0xc0, district);
+                    }
+                    row[0x70..0x73].copy_from_slice(&[1, 1, 0]);
+                    Ok::<_, String>(())
+                })?;
+                kind = Some(if orbit { 15 } else { 11 });
+            }
+            Event::ScriptKind(mode @ (3 | 6)) => {
+                raw = RawCommit::None;
+                kind = Some(mode);
+            }
+            Event::ScriptKind(_) => return Err("script kind requires fixed/free camera".into()),
             Event::ChooseView { mode: 3, strategic } => {
                 valid_pose(strategic)?;
                 //4da030->4b5370(3): no primary->secondary copy.
@@ -1121,6 +1223,15 @@ impl Core {
         assets: &crate::selection::Assets,
     ) -> Result<(), String> {
         let prepared = self.prepare_event(*view, event, input, assets)?;
+        if matches!(
+            event,
+            Event::ScriptKind(_) | Event::ScriptDistrict { .. } | Event::ScriptOrbit { .. }
+        ) {
+            self.script_driven = true;
+        }
+        if let Event::ScriptOrbit { center } = event {
+            self.owner.set_script_orbit_center(center);
+        }
         match prepared.raw {
             RawCommit::None => {}
             RawCommit::ReturnSecondary => self.owner.copy_secondary_to_primary(),
@@ -1138,10 +1249,10 @@ impl Core {
             }
             RawCommit::Prefix => {
                 self.owner.restore(prepared.prefix);
-                if let Some(kind) = prepared.kind {
-                    self.owner.set_kind(kind);
-                }
             }
+        }
+        if let Some(kind) = prepared.kind {
+            self.owner.set_kind(kind);
         }
         if !prepared.view.active.same_pose(&self.capture().records()[0]) {
             self.project(prepared.view.active.camera)
@@ -1591,6 +1702,7 @@ pub(super) fn commit_refresh(previous: &mut Inspection, next: &mut Inspection) {
         .expect("preflighted empty refresh producer destination");
     next.citizen = std::mem::take(&mut previous.citizen);
     next.camera_ready = previous.camera_ready.take();
+    next.camera_script_inbox = previous.camera_script_inbox.take();
     next.camera_epoch = previous.camera_epoch;
     next.camera_turns = std::mem::take(&mut previous.camera_turns);
     next.tutorial_camera_seen = previous.tutorial_camera_seen;

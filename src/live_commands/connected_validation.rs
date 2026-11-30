@@ -20,6 +20,11 @@ impl Runtime<'_> {
         // native consumers use the current rows, including changed owners and
         // same-kind conversions. Only check storage they will actually access.
         match command {
+            Command::OutcomeNotice { player, reason } => {
+                (*player == -1 && *reason == 2)
+                    || (*player >= 0 && (*player as usize) < self.roster.manager.players.len())
+            }
+            Command::Eliminate { slot } => *slot < self.roster.manager.players.len(),
             Command::Demolish(c) => {
                 (0..52).contains(&c.category)
                     && c.amount.is_finite()
@@ -92,13 +97,13 @@ impl Runtime<'_> {
                 {
                     return false;
                 }
-                let Ok(row) = crate::event_cards::lifecycle::card_row(image, c.card) else {
+                let Ok(row) = crate::event_cards::lifecycle::card(image, c.card) else {
                     return false;
                 };
-                if word(row, 12) != 6 {
+                if row.effect() != 6 {
                     return true;
                 }
-                match word(row, 8) {
+                match row.operand() as u32 {
                     0 => self
                         .city
                         .ledgers
@@ -128,7 +133,7 @@ impl Runtime<'_> {
                     _ => false,
                 }
             }
-            // Status/removal and construction keep their existing admission.
+            // Construction keeps its existing admission.
             _ => true,
         }
     }

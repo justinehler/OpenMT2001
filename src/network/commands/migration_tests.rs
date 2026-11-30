@@ -102,7 +102,7 @@ fn advance(
 #[test]
 fn sole_survivor_admits_old_commits_then_promotes_and_commits_departure() {
     let bytes = image_bytes();
-    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let image = crate::game_data::test_support::session_image(&bytes).unwrap();
     let board = crate::board::Board::from_v14(&image).unwrap();
     let mut session = TestSession::new(&image, &board);
     session.roster.status.current_player = session.roster.manager.players[1].reference;
@@ -193,7 +193,7 @@ fn sole_survivor_admits_old_commits_then_promotes_and_commits_departure() {
 #[test]
 fn promotion_with_a_departed_auction_bidder_resolves_once_and_keeps_ticking() {
     let bytes = image_bytes();
-    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let image = crate::game_data::test_support::session_image(&bytes).unwrap();
     let board = crate::board::Board::from_v14(&image).unwrap();
     let mut session = TestSession::new(&image, &board);
     session.roster.status.current_player = session.roster.manager.players[1].reference;
@@ -259,7 +259,7 @@ fn promotion_with_a_departed_auction_bidder_resolves_once_and_keeps_ticking() {
 #[test]
 fn promotion_releases_reason_one_at_the_inherited_ceiling() {
     let bytes = image_bytes();
-    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let image = crate::game_data::test_support::session_image(&bytes).unwrap();
     let board = crate::board::Board::from_v14(&image).unwrap();
     let mut session = TestSession::new(&image, &board);
     session.roster.status.current_player = session.roster.manager.players[1].reference;
@@ -289,7 +289,7 @@ fn promotion_releases_reason_one_at_the_inherited_ceiling() {
 #[test]
 fn promotion_retains_departure_before_the_worker_publishes_lost() {
     let bytes = image_bytes();
-    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let image = crate::game_data::test_support::session_image(&bytes).unwrap();
     let board = crate::board::Board::from_v14(&image).unwrap();
     let mut session = TestSession::new(&image, &board);
     session.world.clock.timing[0] = 25;
@@ -331,7 +331,7 @@ fn promotion_retains_departure_before_the_worker_publishes_lost() {
 #[test]
 fn promotion_drains_old_host_barrier_as_a_client_then_closes_reason_two() {
     let bytes = image_bytes();
-    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let image = crate::game_data::test_support::session_image(&bytes).unwrap();
     let board = crate::board::Board::from_v14(&image).unwrap();
     let mut session = TestSession::new(&image, &board);
     session.roster.status.current_player = session.roster.manager.players[1].reference;
@@ -387,7 +387,7 @@ fn promotion_drains_old_host_barrier_as_a_client_then_closes_reason_two() {
 #[test]
 fn requests_sent_to_the_dead_host_keep_their_pending_flags() {
     let bytes = image_bytes();
-    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let image = crate::game_data::test_support::session_image(&bytes).unwrap();
     let board = crate::board::Board::from_v14(&image).unwrap();
     let mut session = TestSession::new(&image, &board);
     session.roster.status.current_player = session.roster.manager.players[1].reference;
@@ -467,7 +467,7 @@ enum Prefix {
 }
 fn three_migration(reuse: bool, prefix: Prefix, farther_deadline: bool) {
     let bytes = image_bytes();
-    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let image = crate::game_data::test_support::session_image(&bytes).unwrap();
     let board = crate::board::Board::from_v14(&image).unwrap();
     let (host, mut clients) = if reuse {
         worker::tests::playing_reused_slot()
@@ -680,7 +680,7 @@ fn three_humans_choose_admission_rank_after_slot_reuse() {
 #[test]
 fn migration_removes_a_no_show_after_the_resume_window() {
     let bytes = image_bytes();
-    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let image = crate::game_data::test_support::session_image(&bytes).unwrap();
     let board = crate::board::Board::from_v14(&image).unwrap();
     let (host, mut clients) = worker::tests::playing_peers(2);
     let (no_show, absent_peer) = clients.pop().unwrap();
@@ -723,7 +723,7 @@ fn successor_inherits_the_farthest_grant_reported_during_resume() {
 #[test]
 fn failed_successor_connect_falls_back_to_the_next_admission_rank() {
     let bytes = image_bytes();
-    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let image = crate::game_data::test_support::session_image(&bytes).unwrap();
     let board = crate::board::Board::from_v14(&image).unwrap();
     let (host, mut clients) = worker::tests::playing_peers(2);
     let (late, late_peer) = clients.pop().unwrap();
@@ -853,7 +853,7 @@ fn finish_failed_peer_migration(
 fn a_survivor_closing_after_resume_does_not_abort_the_other_survivors() {
     use std::io::Write;
     let bytes = image_bytes();
-    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let image = crate::game_data::test_support::session_image(&bytes).unwrap();
     let board = crate::board::Board::from_v14(&image).unwrap();
     let (host, mut clients) = worker::tests::playing_peers(3);
     let (closer, closer_peer) = clients.pop().unwrap();
@@ -906,7 +906,7 @@ fn a_survivor_closing_after_resume_does_not_abort_the_other_survivors() {
 #[test]
 fn candidate_closing_after_accept_elects_the_next_survivor_and_removes_the_candidate() {
     let bytes = image_bytes();
-    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let image = crate::game_data::test_support::session_image(&bytes).unwrap();
     let board = crate::board::Board::from_v14(&image).unwrap();
     let (host, mut clients) = worker::tests::playing_peers(3);
     let (late, late_peer) = clients.pop().unwrap();
@@ -935,7 +935,7 @@ fn candidate_closing_after_accept_elects_the_next_survivor_and_removes_the_candi
 #[test]
 fn ahead_survivor_is_rejected_when_no_retained_window_can_bridge_the_gap() {
     let bytes = image_bytes();
-    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let image = crate::game_data::test_support::session_image(&bytes).unwrap();
     let board = crate::board::Board::from_v14(&image).unwrap();
     let (host, mut clients) = worker::tests::playing_peers(2);
     let (late, late_peer) = clients.pop().unwrap();
@@ -1010,7 +1010,7 @@ fn ahead_survivor_is_rejected_when_no_retained_window_can_bridge_the_gap() {
 fn promoted_departure_retries_the_retained_pair_at_its_original_tick() {
     for failed_kind in [0x09, 0x0a] {
         let bytes = image_bytes();
-        let image = crate::pe::PeImage::parse(&bytes).unwrap();
+        let image = crate::game_data::test_support::session_image(&bytes).unwrap();
         let board = crate::board::Board::from_v14(&image).unwrap();
         let mut session = TestSession::new(&image, &board);
         let (host, client, peer) = worker::tests::playing_pair(false);
