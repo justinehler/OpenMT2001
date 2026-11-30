@@ -984,7 +984,7 @@ mod tests {
                 auxiliary: &mut auxiliary,
                 animations: &mut crate::resident::ResidentAnimationPool::default(),
                 animation_settings: &crate::resident::ResidentAnimationSettings {
-                    ranges: [[[0; 2]; 14]; 5],
+                    ranges: vec![[[0; 2]; 14]; 5],
                 },
                 bindings: &[ResidentBinding {
                     resident_reference: 0,

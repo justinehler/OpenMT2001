@@ -101,10 +101,18 @@ impl Framing {
         batch
     }
     fn flush(&mut self, writer: &mut impl Write) -> Result<(), Error> {
-        for _ in 0..MAX_IO_CALLS {
+        self.flush_with_budget(writer, &mut 0)
+    }
+    fn flush_with_budget(
+        &mut self,
+        writer: &mut impl Write,
+        calls: &mut usize,
+    ) -> Result<(), Error> {
+        while *calls < MAX_IO_CALLS {
             let Some(front) = self.output.front_mut() else {
                 break;
             };
+            *calls += 1;
             match writer.write(&front.bytes[front.offset..]) {
                 Ok(0) => return Err(Error::Io(io::ErrorKind::WriteZero)),
                 Ok(count) => {
@@ -155,6 +163,9 @@ impl Stream {
     pub fn flush(&mut self) -> Result<(), Error> {
         self.framing.flush(&mut self.socket)
     }
+    pub fn flush_with_budget(&mut self, calls: &mut usize) -> Result<(), Error> {
+        self.framing.flush_with_budget(&mut self.socket, calls)
+    }
     pub fn drained(&self) -> bool {
         self.framing.output.is_empty()
     }
@@ -166,3 +177,12 @@ impl Stream {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+impl Stream {
+    pub(crate) fn small_socket_buffers(&self) {
+        let socket = socket2::SockRef::from(&self.socket);
+        socket.set_send_buffer_size(8192).unwrap();
+        socket.set_recv_buffer_size(8192).unwrap();
+    }
+}

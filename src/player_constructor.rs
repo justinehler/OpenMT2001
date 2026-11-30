@@ -86,8 +86,8 @@ impl Construction<'_> {
             return Err("player constructor requires fresh valid storage".into());
         }
         let allocator = std::cell::RefCell::new(&mut self.allocate);
-        player.initialize_common(
-            self.image.at(0x541c80, 32)?,
+        player.initialize_common_optional_name(
+            self.image.default_player_name()?,
             &mut || {
                 let mut account = (allocator.borrow_mut())()?.ok_or("account allocation failed")?;
                 self.registry
@@ -201,15 +201,13 @@ impl Player {
         put(b, 0x1e40, character);
         reset_business_state(b);
         //47a540 copies a terminated string and two immutable264-byte records.
-        let name = image.at(0x53edb8, 0x104)?;
-        let length = name
-            .iter()
-            .position(|v| *v == 0)
-            .ok_or("unterminated AI default string")?
-            + 1;
-        b[0xe3c..0xe3c + length].copy_from_slice(&name[..length]);
-        b[0xf40..0x1048].copy_from_slice(image.at(0x53fa18, 0x108)?);
-        b[0x1048..0x1150].copy_from_slice(image.at(0x540570, 0x108)?);
+        let data = image.game_data()?;
+        let templates = data
+            .get(crate::game_data::player::AI_RESET_TEMPLATES)
+            .map_err(|e| e.to_string())?;
+        b[0xe3c..0xe3c + templates.name.len()].copy_from_slice(&templates.name);
+        b[0xf40..0x1048].copy_from_slice(&templates.strategy);
+        b[0x1048..0x1150].copy_from_slice(&templates.finance);
         for at in [
             0x1e00, 0x1e20, 0x1e18, 0x1e1c, 0x13f4, 0x13e8, 0x13ec, 0x13f0, 0x220, 0x1e08, 0x23c,
             0x1430, 0x1dfc, 0x244, 0x1e0c, 0x13e0, 0x13e4, 0xa6c, 0xa70, 0xa74, 0x1e28, 0x1e2c,

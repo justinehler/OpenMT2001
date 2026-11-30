@@ -3730,7 +3730,7 @@ mod campaign_description_tests {
         assert_eq!(fractional.origin, [5., 3.]);
         assert!(CampaignDescription::new(&tab, &[1], [0., 0., 22., 24.]).is_err());
         assert!(CampaignDescription::new(&tab, &[1], [0., f32::NAN, 31., 24.]).is_err());
-        let forced = CampaignDescription::new(&tab, &[1, 28, 46, 2], [0., 0., 100., 24.]).unwrap();
+        let forced = CampaignDescription::new(&tab, &[1, 60, 78, 2], [0., 0., 100., 24.]).unwrap();
         assert_eq!(forced.offsets, [0, 3, 5]);
         let empty = CampaignDescription::new(&tab, &[], [0., 0., 31., 24.]).unwrap();
         assert_eq!(empty.offsets, [0]);

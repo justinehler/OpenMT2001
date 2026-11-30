@@ -132,7 +132,7 @@ fn queued(session: &TestSession) -> Vec<(String, u32)> {
 #[test]
 fn host_win_commits_status_and_removal_applied_on_both_peers_at_the_same_tick() {
     let bytes = image_bytes();
-    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let image = crate::game_data::test_support::session_image(&bytes).unwrap();
     let board = crate::board::Board::from_v14(&image).unwrap();
     // Each peer's current player is its own row.
     let mut left = sales_race(&image, &board, 0);
@@ -275,7 +275,7 @@ fn every_status_the_authority_sends_has_a_network_form() {
 #[test]
 fn a_tie_reaches_every_peer_and_stops_each_at_the_result_dialog() {
     let bytes = image_bytes();
-    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let image = crate::game_data::test_support::session_image(&bytes).unwrap();
     let board = crate::board::Board::from_v14(&image).unwrap();
     let mut left = sales(&image, &board, 0, [600, 600]);
     let mut right = sales(&image, &board, 1, [600, 600]);

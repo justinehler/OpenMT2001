@@ -44,16 +44,34 @@ fn portrait_layout_width_anchor_and_wrap_use_shared_geometry() {
         glyph[36..40].copy_from_slice(&12i32.to_le_bytes());
     }
     let text = vec![b'A' - 32; 33]; // 33 advances of 7 fit the 232-pixel wrap.
-    let rows = text_rows(&tab, std::slice::from_ref(&text), layout.body, 4).unwrap();
+    let rows = text_rows(
+        &tab,
+        &test_language_map(),
+        std::slice::from_ref(&text),
+        layout.body,
+        4,
+    )
+    .unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0], text);
     let mut longer = vec![b'A' - 32; 32];
     longer.extend_from_slice(&[0, b'A' - 32]);
     assert_eq!(
-        text_rows(&tab, &[longer], layout.body, 4).unwrap(),
+        text_rows(&tab, &test_language_map(), &[longer], layout.body, 4).unwrap(),
         [vec![b'A' - 32; 32], vec![b'A' - 32]]
     );
-    let quads = text_quads(&tab, &[text], layout.body, false, 4, 4, 0, [0., -100.]).unwrap();
+    let quads = text_quads(
+        &tab,
+        &test_language_map(),
+        &[text],
+        layout.body,
+        false,
+        4,
+        4,
+        0,
+        [0., -100.],
+    )
+    .unwrap();
     assert_eq!(quads.len(), 33);
     assert_eq!(quads[0].positions[0][0], 309.5);
     assert_eq!(quads[32].positions[0][0], 533.5);
@@ -123,6 +141,7 @@ fn original_portrait_layout_and_tutorial_one_three_lines() {
     let body_id = assets.strings.iter().position(|row| row == &text).unwrap();
     let rows = text_rows(
         &assets.tabs[0],
+        &assets.strings[0],
         std::slice::from_ref(&assets.strings[body_id]),
         assets.body,
         4,
@@ -135,6 +154,7 @@ fn original_portrait_layout_and_tutorial_one_three_lines() {
     assert_eq!(decoded, expected);
     let quads = text_quads(
         &assets.tabs[0],
+        &assets.strings[0],
         &[text],
         assets.body,
         false,
@@ -213,6 +233,7 @@ fn synthetic_assets() -> Assets {
         })
         .collect();
     let mut strings = vec![vec![b'A' - 32; 4]; 1800];
+    strings[0] = test_language_map();
     strings[1763] = vec![b'Q' - 32; 9];
     strings[1764] = vec![b'D' - 32; 30];
     Assets {
@@ -239,13 +260,13 @@ fn expired_prompt_snapshot_prepares_while_the_worker_holds_the_queue_lock() {
     worker.lock().submit(Request {
         script: None,
         dialog: Some(crate::human_dialog::Dialog {
-            title: 0,
+            title: 1763,
             body: 1,
             portrait: crate::human_dialog::NO_PORTRAIT,
             timeout_ticks: Some(0),
             ..Default::default()
         }),
-        title: 0,
+        title: 1763,
         body: 1,
         dismissal_id: 0,
         card: None,
@@ -505,12 +526,45 @@ fn portrait_free_title_and_message_rows_centre_without_a_vertical_margin() {
         ((3. * f64::from(main[3]) + f64::from(main[1])) * 0.25 + 2.) as f32,
     ];
     let row = std::slice::from_ref(&assets.strings[0x65f]);
-    let centred = text_quads(tab, row, body_bounds, true, 4, 0, BODY_LINE_GAP, offset).unwrap();
-    let dropped = text_quads(tab, row, body_bounds, true, 4, 4, BODY_LINE_GAP, offset).unwrap();
+    let centred = text_quads(
+        tab,
+        &test_language_map(),
+        row,
+        body_bounds,
+        true,
+        4,
+        0,
+        BODY_LINE_GAP,
+        offset,
+    )
+    .unwrap();
+    let dropped = text_quads(
+        tab,
+        &test_language_map(),
+        row,
+        body_bounds,
+        true,
+        4,
+        4,
+        BODY_LINE_GAP,
+        offset,
+    )
+    .unwrap();
     assert_eq!(body_page.vertices[0][1], centred[0].positions[0][1]);
     assert_eq!(dropped[0].positions[0][1] - centred[0].positions[0][1], 4.);
     let row = std::slice::from_ref(&assets.strings[0x661]);
-    let centred = text_quads(&assets.tabs[1], row, assets.title, true, 4, 0, 0, offset).unwrap();
+    let centred = text_quads(
+        &assets.tabs[1],
+        &assets.strings[0],
+        row,
+        assets.title,
+        true,
+        4,
+        0,
+        0,
+        offset,
+    )
+    .unwrap();
     assert_eq!(title_page.vertices[0][1], centred[0].positions[0][1]);
 }
 
@@ -547,6 +601,7 @@ fn portrait_prompt_title_and_message_rows_have_no_vertical_margin() {
     let row = std::slice::from_ref(&assets.strings[1764]);
     let dropped = text_quads(
         &assets.tabs[0],
+        &assets.strings[0],
         row,
         assets.body,
         false,
@@ -639,6 +694,7 @@ fn prompt_title_and_button_labels_keep_no_line_gap() {
     let tops = |gap| {
         let quads = text_quads(
             &tab,
+            &test_language_map(),
             std::slice::from_ref(&text),
             bounds,
             false,
