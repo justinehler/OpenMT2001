@@ -15,6 +15,9 @@ use winit::{
 };
 type Error = Box<dyn std::error::Error>;
 const FRAME_INTERVAL: Duration = Duration::from_nanos(1_000_000_000 / 60);
+#[cfg(test)]
+#[path = "app/ffmpeg_decode_tests.rs"]
+mod ffmpeg_decode_tests;
 #[path = "app/physical_input.rs"]
 pub(crate) mod physical_input;
 
@@ -1182,9 +1185,7 @@ pub fn run(launch: &mut openmt2001::player_config::native::Launch) -> Result<(),
     let _stage = openmt2001::stall_stage!("winit event loop");
     let mut path_overrides = Vec::new();
     let mut setup = false;
-    let mut ffmpeg = std::env::var_os("OPENMT2001_FFMPEG")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("ffmpeg"));
+    let mut ffmpeg = None;
     let mut quality = None;
     let mut save_root = None;
     let mut profile_root = crate::profile::default_directory();
@@ -1253,10 +1254,9 @@ pub fn run(launch: &mut openmt2001::player_config::native::Launch) -> Result<(),
             }
 
             "--ffmpeg" => {
-                ffmpeg = args
-                    .next()
-                    .ok_or("--ffmpeg requires executable path")?
-                    .into()
+                ffmpeg = Some(PathBuf::from(
+                    args.next().ok_or("--ffmpeg requires executable path")?,
+                ))
             }
             "--exit-after" => {
                 exit_after = Some(Duration::try_from_secs_f64(
@@ -1338,6 +1338,7 @@ pub fn run(launch: &mut openmt2001::player_config::native::Launch) -> Result<(),
         &intro_map,
         &language,
     )?;
+    let ffmpeg = openmt2001::ffmpeg_path::resolve(ffmpeg);
     openmt2001::player_startup::check_ffmpeg(&ffmpeg)?;
     let assets = Assets::load(&root, &language, &ffmpeg, skip_splash)?;
     let music_path = root.join("Standard/sound/music/music_intro.wma");

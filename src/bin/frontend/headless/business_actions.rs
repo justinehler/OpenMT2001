@@ -141,14 +141,33 @@ pub(super) fn validate_local(script: &super::actions::Script) -> Result<(), Stri
     for timed in &script.actions {
         if !matches!(
             timed.action,
-            Action::Price { .. } | Action::Stock { .. } | Action::Rent { .. }
+            Action::Price { .. }
+                | Action::Stock { .. }
+                | Action::Rent { .. }
+                | Action::AuctionLeave
         ) {
             return Err(format!(
-                "--actions line {}: {} is unsupported in a local run; only price, stock and rent are supported",
+                "--actions line {}: {} is unsupported in a local run; only price, stock, rent and auction-leave are supported",
                 timed.line,
                 timed.action.name()
             ));
         }
+    }
+    let auction = script
+        .actions
+        .iter()
+        .any(|t| matches!(t.action, Action::AuctionLeave));
+    let terms = script.actions.iter().any(|t| {
+        matches!(
+            t.action,
+            Action::Price { .. } | Action::Stock { .. } | Action::Rent { .. }
+        )
+    });
+    if auction && terms {
+        return Err(
+            "local auction-leave actions cannot share a script with price, stock or rent actions"
+                .into(),
+        );
     }
     Ok(())
 }
@@ -193,12 +212,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn local_auction_leave_scripts_have_one_frame_boundary() {
+        let parse = super::super::actions::Script::parse;
+        assert!(validate_local(&parse("10000 auction-leave").unwrap()).is_ok());
+        assert!(
+            validate_local(&parse("10000 auction-leave\n10000 rent 30 -1").unwrap())
+                .unwrap_err()
+                .contains("cannot share a script")
+        );
+        assert!(
+            validate_local(&parse("10000 auction-leave\n10000 stock 30 0 -1").unwrap())
+                .unwrap_err()
+                .contains("cannot share a script")
+        );
+    }
+
+    #[test]
     fn local_actions_reject_unsupported_commands_before_running() {
         let script =
             super::super::actions::Script::parse("10000 rent 30 +1\n20000 demolish 30").unwrap();
         assert_eq!(
             validate_local(&script).unwrap_err(),
-            "--actions line 2: demolish is unsupported in a local run; only price, stock and rent are supported"
+            "--actions line 2: demolish is unsupported in a local run; only price, stock, rent and auction-leave are supported"
         );
         assert!(
             validate_local(

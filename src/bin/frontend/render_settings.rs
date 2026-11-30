@@ -5,9 +5,9 @@
 //! `render_scale = fixed|native|0.5..=2.0`, `msaa = 1|2|4|8`,
 //! `post_aa = off|fxaa`, `anisotropy = 1|2|4|8|16`,
 //! `present_filter = linear|nearest|sharp-bilinear`, `ui_filter = original|mmpx2x`,
-//! `draw_distance_scale = 1.0..=2.0`, `texture_overrides = true|false`.
+//! `draw_distance_scale = 1.0..=2.0`, `texture_overrides = true|false`, `fog = true|false`.
 //! The last preset in a file selects its base; other keys override that base.
-use std::{fmt, fs, path::Path};
+use std::{fmt, fs, io::Write, path::Path};
 
 #[path = "render_settings/storage.rs"]
 pub mod storage;
@@ -73,6 +73,8 @@ pub struct RenderSettings {
     pub draw_distance_scale: f32,
     /// Load player-local PNG replacements during GPU texture upload.
     pub texture_overrides: bool,
+    /// Distance fog in city scenes, including menu and result flybys.
+    pub fog: bool,
 }
 impl Default for RenderSettings {
     fn default() -> Self {
@@ -94,6 +96,7 @@ impl RenderSettings {
             ui_filter: UiFilter::Original,
             draw_distance_scale: 1.,
             texture_overrides: false,
+            fog: true,
         }
     }
     pub fn enhanced() -> Self {
@@ -147,6 +150,44 @@ impl RenderSettings {
             }
         }
         text
+    }
+    /// Only touches engine.ini in the supplied engine profile root. A failed
+    /// write leaves the previous file intact and is reported to the caller.
+    pub fn save(&self, profile_root: &Path) -> std::io::Result<()> {
+        let path = profile_root.join("engine.ini");
+        let text = self.to_ini();
+        if text.is_empty() {
+            return match fs::remove_file(path) {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                result => result,
+            };
+        }
+        fs::create_dir_all(profile_root)?;
+        // create_new keeps concurrent writers from sharing a temporary file.
+        let mut serial = 0u64;
+        let (temporary, mut file) = loop {
+            let temporary =
+                profile_root.join(format!(".engine.ini.{}.{}.tmp", std::process::id(), serial));
+            match fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&temporary)
+            {
+                Ok(file) => break (temporary, file),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => serial += 1,
+                Err(error) => return Err(error),
+            }
+        };
+        let result = (|| {
+            file.write_all(text.as_bytes())?;
+            file.sync_all()?;
+            drop(file);
+            fs::rename(&temporary, path)
+        })();
+        if result.is_err() {
+            let _ = fs::remove_file(temporary);
+        }
+        result
     }
     pub fn parse(text: &str) -> Self {
         Self::parse_with_warning(text, |message| eprintln!("Render settings: {message}"))
@@ -255,12 +296,13 @@ impl RenderSettings {
             "ui_filter" => assign!(ui_filter, UiFilter::parse(value)),
             "draw_distance_scale" => assign!(draw_distance_scale, finite_range(value, 1., 2.)),
             "texture_overrides" => assign!(texture_overrides, value.parse::<bool>().ok()),
+            "fog" => assign!(fog, value.parse::<bool>().ok()),
             _ => return Err(format!("unknown key {key:?}; ignored")),
         }
         self.preset = Preset::Custom;
         Ok(())
     }
-    fn values(&self) -> [(&'static str, String); 11] {
+    fn values(&self) -> [(&'static str, String); 12] {
         [
             ("render_scale", self.render_scale.to_string()),
             ("msaa", self.msaa.to_string()),
@@ -271,6 +313,7 @@ impl RenderSettings {
             ("draw_distance_scale", self.draw_distance_scale.to_string()),
             ("texture_overrides", self.texture_overrides.to_string()),
             ("frame_layout", self.frame_layout.to_string()),
+            ("fog", self.fog.to_string()),
             ("window_size", storage::window_size_text(self.window_size)),
             ("window_mode", self.window_mode.to_string()),
         ]
@@ -298,7 +341,7 @@ pub struct EnginePage {
     pressed: Option<usize>,
 }
 impl EnginePage {
-    pub const LABELS: [&'static str; 12] = [
+    pub const LABELS: [&'static str; 13] = [
         "Preset",
         "Render scale",
         "MSAA",
@@ -309,6 +352,7 @@ impl EnginePage {
         "Draw distance scale",
         "Texture overrides",
         "Frame layout",
+        "Fog",
         "Window size",
         "Window mode",
     ];
@@ -350,7 +394,7 @@ impl EnginePage {
             .collect()
     }
     pub fn row_bounds(row: usize) -> [f32; 4] {
-        [72., 96. + row as f32 * 22., 568., 117. + row as f32 * 22.]
+        [72., 96. + row as f32 * 20., 568., 115. + row as f32 * 20.]
     }
     pub fn pointer(&mut self, pointer: Option<[f32; 2]>) {
         self.pointer = pointer;
@@ -457,7 +501,8 @@ impl EnginePage {
                     direction,
                 )
             }
-            10 => {
+            10 => s.fog = !s.fog,
+            11 => {
                 s.window_size = next(
                     s.window_size,
                     &[
@@ -474,7 +519,7 @@ impl EnginePage {
                 );
                 return;
             }
-            11 => {
+            12 => {
                 s.window_mode = next(
                     s.window_mode,
                     &[WindowMode::Windowed, WindowMode::Borderless],
@@ -527,8 +572,9 @@ mod tests {
             (7, 5),
             (8, 2),
             (9, 3),
-            (10, 8),
-            (11, 2),
+            (10, 2),
+            (11, 8),
+            (12, 2),
         ] {
             page.settings = RenderSettings::original();
             page.selected = row;
@@ -624,6 +670,7 @@ mod tests {
             ("ui_filter", vec!["original", "mmpx2x"]),
             ("draw_distance_scale", vec!["1", "1.5", "2"]),
             ("texture_overrides", vec!["true", "false"]),
+            ("fog", vec!["true", "false"]),
         ] {
             for value in values {
                 let settings = RenderSettings::parse(&format!("{key} = {value} # comment"));
@@ -670,6 +717,7 @@ mod tests {
             ("draw_distance_scale", "0.9"),
             ("draw_distance_scale", "2.1"),
             ("texture_overrides", "yes"),
+            ("fog", "yes"),
         ] {
             let mut warnings = Vec::new();
             let settings = RenderSettings::parse_with_warning(

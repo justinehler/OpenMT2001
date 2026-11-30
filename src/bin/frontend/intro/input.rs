@@ -67,7 +67,9 @@ impl Intro {
         if !self.engine_page.visible() {
             return false;
         }
-        match event {
+        let previous_fog = self.engine_page.settings.fog;
+        let previous_preset = self.engine_page.settings.preset;
+        let consumed = match event {
             WindowEvent::KeyboardInput {
                 event,
                 is_synthetic,
@@ -111,7 +113,16 @@ impl Intro {
                 false
             }
             _ => false,
+        };
+        // The page starts from the saved file, while the active renderer may
+        // have CLI overrides. Only an actual page edit replaces that choice.
+        if self.engine_page.settings.fog != previous_fog
+            || (self.engine_page.selected == 0
+                && self.engine_page.settings.preset != previous_preset)
+        {
+            self.fog_enabled = self.engine_page.settings.fog;
         }
+        consumed
     }
     /// Record a window key event in the city's physical key history and say
     /// whether a city shortcut may act on it; see `city_keys`. Called for
@@ -2117,11 +2128,14 @@ impl Intro {
                         && view.scene_pointer().is_some()
                     {
                         let mut picked = view.scene_pointer().and_then(|point| {
-                            self.assets.selection.pick(
+                            self.assets.selection.pick_restricted(
                                 view.camera,
                                 &view.scene,
                                 point,
                                 view.selected,
+                                view.live_status.as_ref().and_then(|status| {
+                                    status.tutorial_interaction.building_restriction()
+                                }),
                             )
                         });
                         let tutorial_pick = picked.and_then(|hit| {

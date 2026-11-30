@@ -122,8 +122,12 @@ Continue attempts the existing engine. Path-flag runs emit advisory notices to
 stderr without dialogs, asset aliases or config writes. Complete five-path flags
 skip config lookup entirely; partial flags may read saved paths. Console launches
 never open setup automatically. `--setup` opens a picker when no path flags are
-present. Fatal dialogs are restricted to a no-argument, non-terminal launch or a
-setup flow that actually opened its picker. Unsupported data can still fail later. This is explicitly
+present. Fatal dialogs are restricted to a no-argument desktop launch or a setup flow
+that actually opened its picker. On Windows, desktop detection uses
+GetConsoleProcessList: only this process attached, or no attached console. Other
+platforms retain the no-terminal-on-stderr rule. CI and test harnesses suppress
+automatic interactive detection. Missing terminal defaults/config now explain
+how to run `--setup`; an explicit `--setup` works from a shared terminal. Unsupported data can still fail later. This is explicitly
 not a claim that v1.0 runs correctly today.
 
 All four sources are the end-state design: installed game, copied disc folder,
@@ -220,3 +224,26 @@ domains and all fields consumed through the bulk process image still need
 expansion/classification before per-version remapping or content migration.
 It is complete for the two enumerated direct access methods in the reachable
 production module graph, plus the two explicitly recorded import mechanisms.
+
+## Console startup verification
+
+On Linux build-host binary commit
+`6a168d771ec51f198e98df0e97eea79771a80847`, the native `game` was launched
+with all five explicit paths from the campaign fixture manifest: extracted
+installer assets, disc scene directory, patch executable, patch intro map and
+patch language directory. A deliberately missing `--ffmpeg` stops startup after
+path resolution and the legacy path checks, before media/audio/window creation.
+
+Two runs supplied a corrupt JSON config and a future `version: 999` config in
+an isolated user config directory. Both reached the expected decoder error and
+exit code 1. A `strace -f` file/process trace found no access to the config file,
+no dialog helper or desktop-library path, and no version notices were emitted.
+The config bytes stayed identical; no config aliases or profile files were
+created. The probe ran on the Linux machine that built the binary; no Mac
+window or dialog was opened.
+
+The subsequent main merge retains build version/title and macOS log redirection.
+Launch context is captured before that redirection. Finder fatal errors are
+written to stderr (and therefore its log) before showing an eligible dialog;
+terminal and argument-driven launches remain non-modal. Interactive macOS
+acceptance remains separate from this no-UI Linux verification.
