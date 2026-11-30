@@ -1,5 +1,6 @@
 //! Event card button and panel state (original 41b800 presentation). The
 //! binary's `card_panel` module draws it and turns clicks into card actions.
+use crate::executable::text_fields::TextEntry;
 use crate::{pe::PeImage, player_manager::Player};
 
 fn word(bytes: &[u8], at: usize) -> u32 {
@@ -92,7 +93,7 @@ impl Panel {
         };
         Ok(Self {
             card,
-            body: word(row, 4),
+            body: image.text_id(TextEntry::EventBody(card))?,
             amount,
             buttons: [
                 !targeted,

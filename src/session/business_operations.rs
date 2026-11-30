@@ -527,6 +527,7 @@ mod tests {
         }
         bytes[0x5365f4 - 0x520000 + 0x100..0x5365f6 - 0x520000 + 0x100]
             .copy_from_slice(&4u16.to_le_bytes());
+        synthetic_economy::complete_defaults(&mut bytes);
         bytes
     }
     fn gates() -> business_permissions::Inputs {
@@ -892,4 +893,16 @@ mod tests {
             168.
         );
     }
+}
+
+#[cfg(test)]
+mod synthetic_economy {
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/support/economy_code.rs"
+    ));
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/support/economy_defaults.rs"
+    ));
 }

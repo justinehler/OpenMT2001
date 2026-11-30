@@ -1,5 +1,6 @@
 //! Original auction announcement41d3d0/41d700/41d870, using its two mesh frames.
 use crate::ui::{self, Surface};
+use openmt2001::executable::text_fields::TextEntry;
 use openmt2001::{
     archive::ArchiveIndex,
     mesh::CachedMesh,
@@ -190,7 +191,8 @@ impl Assets {
             .map_err(|e| e.to_string())?;
         let mut category_titles = [0; 52];
         for (i, title) in category_titles.iter_mut().enumerate() {
-            *title = u32::from_le_bytes(image.at(0x5385a0 + i as u32 * 88, 4)?.try_into().unwrap())
+            *title = image
+                .text_id(TextEntry::CategoryLabel(i as u32))?
                 .wrapping_add(1);
         }
         Ok(Self {

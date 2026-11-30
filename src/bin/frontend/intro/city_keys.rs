@@ -191,6 +191,19 @@ mod tests {
     }
 
     #[test]
+    fn session_save_result_pause_blocks_escape_before_the_ending() {
+        let mut pause = openmt2001::pause::State::default();
+        // 48b560 takes reason0 before its 48b490 ending callback can run.
+        pause.pause(0, |_, _| Ok(())).unwrap();
+        assert_eq!(pause.bytes[8], 1);
+        assert_eq!(
+            modal_key(NamedKey::Escape, false, true, pause.bytes[8] != 0),
+            ModalKey::Consumed
+        );
+        assert!(!city_escape(EscapePanel::None, pause.bytes[8] != 0));
+    }
+
+    #[test]
     fn escape_over_chat_planning_and_adjustment_opens_options() {
         for panel in [
             EscapePanel::None,

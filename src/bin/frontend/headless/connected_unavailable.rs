@@ -15,6 +15,7 @@ pub struct Peer;
 pub fn inputs(
     _paths: &super::Paths,
     _process: crate::live_host::process_runtime::Handle,
+    _game_data: std::sync::Arc<openmt2001::game_data::GameDataStore>,
 ) -> Result<Inputs, String> {
     Err(UNAVAILABLE.into())
 }

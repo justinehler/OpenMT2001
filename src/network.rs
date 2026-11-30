@@ -489,7 +489,9 @@ impl Row {
         }
         match self.kind {
             RowKind::Human | RowKind::Ai => {
-                if !(0..10).contains(&self.token) || self.name.is_empty() {
+                // Lobby edits may erase a name; Start checks populated names
+                // separately after re-reading the displayed fields.
+                if !(0..10).contains(&self.token) {
                     return Err(Error::Row);
                 }
             }

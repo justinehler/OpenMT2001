@@ -81,7 +81,7 @@ pub(crate) fn auction_continuation_saves(prior_mode: u32) -> Vec<std::path::Path
             let mut restored = Session::load_original(inputs(), policy(), &bytes).unwrap();
             let native_allocation_next = restored.allocation_next;
             let metadata = restored.restore_v2_extension(&save).unwrap().unwrap();
-            continuation_test::allocation_cursor(&mut session, &restored, native_allocation_next);
+            continuation_test::allocation_cursor(&mut session, &restored, native_allocation_next, false);
             assert_eq!(metadata.interface_mode, Some(3)); assert!(metadata.auction.is_none());
             assert_eq!(restored.saved_cameras, Some(cameras));
             // This save has no auction continuation. Native load keeps the
