@@ -23,8 +23,7 @@ equivalence.
 # 2. Playing the game
 
 OpenMT2001 requires player-supplied Monopoly Tycoon files, preferably v1.4.
-No original executable, assets, scenarios, saves, compiler or decoder is
-distributed here. The engine reads the supplied executable as data; it does
+No original executable, assets, scenarios or saves are distributed here. The engine reads the supplied executable as data; it does
 not launch it.
 
 ## Nightly alpha builds
@@ -77,12 +76,6 @@ Extract `OpenMT2001.app`, move it to a location of your choice (such
 as `~/Applications`), and double-click it in Finder. No Terminal window is
 needed. The app runs natively on Apple Silicon; its metadata records the
 minimum macOS version required by the packaged engine and decoder.
-
-On first launch, select your installed game folder, disc root, copied disc
-folder or ISO in the native picker. Setup saves the paths for later launches; moving or removing those
-files brings setup back automatically. To choose another folder manually, run
-`open "/path/to/OpenMT2001.app" --args --setup`. The same setup and path-override
-rules above apply on every platform.
 
 Finder starts the app without a shell and with a minimal PATH. Startup errors,
 native messages and panic output are saved to

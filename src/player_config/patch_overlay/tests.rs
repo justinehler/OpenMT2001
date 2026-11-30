@@ -12,7 +12,7 @@ fn patch(root: &Path) -> PathBuf {
     path
 }
 #[test]
-fn overlay_repairs_missing_files_matches_case_and_keeps_sources_unchanged() {
+fn overlay_repairs_missing_files_and_keeps_sources_unchanged() {
     let scratch = crate::fixtures::ScratchDirectory::new("PATCH_OVERLAY");
     let source = inputs(&scratch.0.join("source"));
     fs::rename(&source.executable, source.assets.join("MC.EXE")).unwrap();
