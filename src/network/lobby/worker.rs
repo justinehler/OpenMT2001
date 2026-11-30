@@ -98,7 +98,7 @@ pub struct Cancellation {
 impl Cancellation {
     pub fn cancel(self) {
         self.cancel.store(true, Ordering::Relaxed);
-        let _ = self.owner.retire(self.attempt);
+        retire(self.owner, self.attempt);
     }
 }
 pub struct Handle {
@@ -213,7 +213,7 @@ impl Handle {
                 }
             })
         {
-            let _ = owner.retire(attempt);
+            retire(owner, attempt);
             return Err(error.to_string());
         }
         Ok(Self {
@@ -325,9 +325,15 @@ impl Handle {
             .map_err(|_| "Startup worker is busy".into())
     }
     pub fn bind_world(&self, world: u64) -> Result<network::SessionBinding, String> {
-        self.owner
+        let mut chat = self.chat.lock().map_err(|_| "Chat lock poisoned")?;
+        let binding = self
+            .owner
             .bind_world(self.attempt, world)
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string())?;
+        // The new-city reset (0x4b9d40 -> 0x452060) empties the retained
+        // lobby display on every peer. Repaints and authority handoffs keep it.
+        chat.ring.reset452060();
+        Ok(binding)
     }
     pub fn validate(&self) -> Result<(), String> {
         self.owner
@@ -465,7 +471,7 @@ impl Handle {
 impl Drop for Handle {
     fn drop(&mut self) {
         self.cancel.store(true, Ordering::Relaxed);
-        let _ = self.owner.retire(self.attempt);
+        retire(self.owner, self.attempt);
     }
 }
 struct Retirement {
@@ -474,7 +480,16 @@ struct Retirement {
 }
 impl Drop for Retirement {
     fn drop(&mut self) {
-        let _ = self.owner.retire(self.attempt);
+        retire(self.owner, self.attempt);
+    }
+}
+// The handle, cancellation and worker guard can all retire the same attempt.
+// Already stopped/replaced attempts need no action; other failures must remain
+// visible even when Drop has no caller to receive a Result.
+fn retire(owner: &Owner, attempt: Attempt) {
+    match owner.retire(attempt) {
+        Ok(()) | Err(network::Error::Phase | network::Error::StaleAttempt) => (),
+        Err(error) => eprintln!("Cannot retire multiplayer attempt: {error}"),
     }
 }
 fn session(owner: &Owner, attempt: Attempt) -> Result<[u8; 16], String> {
@@ -1012,7 +1027,13 @@ fn run(
                     }
                     _ => return Err("Unexpected message in lobby.".into()),
                 },
-                Event::Failed { connection, .. } if committed || host && starting.is_some() => {
+                Event::Failed { connection, error } if committed || host && starting.is_some() => {
+                    // Migration/removal can recover this loss, but retain the
+                    // transport's reason for diagnosis instead of discarding it.
+                    eprintln!(
+                        "Multiplayer peer {:?} disconnected: {error}",
+                        connection.map(|peer| peer.slot())
+                    );
                     // During play, 0x451ba0 precedes 0x450670: the sole remaining
                     // human becomes authority before handling the old host's loss.
                     // Before commit, only the host can enter this loss path.

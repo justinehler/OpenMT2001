@@ -486,6 +486,7 @@ impl Scripts {
             })?;
         // Difficulty is applied before level Lua runs. Native loads also
         // reapply the saved selector; the selected income globals are not saved.
+        state.settings.fill_omitted_income()?;
         state.settings.apply_difficulty(context.difficulty as usize);
         let mut handler = |id, args: &[crate::lua4::Value]| {
             self.bindings

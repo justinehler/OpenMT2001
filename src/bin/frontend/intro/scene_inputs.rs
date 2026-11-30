@@ -1122,6 +1122,9 @@ impl SceneInputs {
                                     openmt2001::stall_site!("channel send"),
                                 );
                             }
+                            FreshRequest::WatchStrategic(activity) => {
+                                host.watch_strategic(activity);
+                            }
                             FreshRequest::WatchPlanning(activity) => {
                                 host.watch_planner(activity);
                             }
