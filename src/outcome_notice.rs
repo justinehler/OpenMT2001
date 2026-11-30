@@ -133,10 +133,10 @@ pub fn present(
         );
     }
     let character = word(&actor(world, player)?.bytes, 0x150);
-    call(Call::Portrait(word(
-        world.image.at(0x541afc + character * 40, 4)?,
-        0,
-    )))?;
+    call(Call::Portrait(crate::human_dialog::character_portrait(
+        world.image,
+        character,
+    )?))?;
     call(Call::Buttons(1))?;
     call(Call::Button {
         index: 0,

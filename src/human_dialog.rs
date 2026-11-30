@@ -27,6 +27,21 @@ impl Argument {
 /// resets the portrait to 0xffffffff, and producers such as the in-city
 /// (49e970) and desktop (495860) Quit prompts never call the 429af0 setter.
 pub const NO_PORTRAIT: u32 = u32::MAX;
+/// The portrait word a character's modal passes to 429af0, from the
+/// descriptor art in named data. A copy without that art shows no portrait.
+pub fn character_portrait(image: &crate::pe::PeImage<'_>, character: u32) -> Result<u32, String> {
+    let art = image
+        .game_data()?
+        .get(crate::game_data::presentation::CHARACTER_ART);
+    match art {
+        Ok(art) => art
+            .badges
+            .get(character as usize)
+            .copied()
+            .ok_or("portrait character outside the descriptor table".into()),
+        Err(_) => Ok(NO_PORTRAIT),
+    }
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Dialog {
     pub portrait: u32,
@@ -385,6 +400,68 @@ pub mod quit {
             context_written: true,
             timeout_written: true,
             ..Dialog::default()
+        }
+    }
+}
+
+#[cfg(test)]
+mod portrait_tests {
+    use super::*;
+    use crate::{game_data::presentation::CHARACTER_ART, pe::PeImage};
+
+    #[test]
+    fn portrait_comes_from_the_character_art_and_is_absent_without_it() {
+        use crate::game_data::{Absence, SourceId, StoreBuilder, presentation::CharacterArt};
+        // A bare header: the portraits may only come from named data.
+        let mut bytes = vec![0; 0x200];
+        bytes[..2].copy_from_slice(b"MZ");
+        bytes[0x3c..0x40].copy_from_slice(&0x80u32.to_le_bytes());
+        bytes[0x80..0x84].copy_from_slice(b"PE\0\0");
+        bytes[0x84..0x86].copy_from_slice(&0x14cu16.to_le_bytes());
+        bytes[0x94..0x96].copy_from_slice(&32u16.to_le_bytes());
+        bytes[0x98..0x9a].copy_from_slice(&0x10bu16.to_le_bytes());
+        bytes[0xb4..0xb8].copy_from_slice(&0x400000u32.to_le_bytes());
+        let store = |art: Option<CharacterArt>| {
+            let mut builder = StoreBuilder::new(Default::default());
+            builder
+                .declare(CHARACTER_ART, SourceId(0), 0, vec![], vec![])
+                .unwrap();
+            match art {
+                Some(art) => builder.insert(CHARACTER_ART, art, false).unwrap(),
+                None => builder
+                    .unavailable(CHARACTER_ART, Absence::Missing)
+                    .unwrap(),
+            }
+            builder.finish().unwrap()
+        };
+        let named = store(Some(CharacterArt {
+            badges: std::array::from_fn(|row| 40 + row as u32),
+            portraits: [7; 10],
+        }));
+        let image = PeImage::with_game_data(&bytes, &named).unwrap();
+        assert_eq!(character_portrait(&image, 3).unwrap(), 43);
+        assert!(character_portrait(&image, 10).is_err());
+        let missing = store(None);
+        let image = PeImage::with_game_data(&bytes, &missing).unwrap();
+        assert_eq!(character_portrait(&image, 3).unwrap(), NO_PORTRAIT);
+    }
+
+    #[test]
+    #[ignore = "requires supplied 1.0, 1.2, 1.3 and 1.4 executables"]
+    fn original_every_version_shows_the_v14_character_portraits() {
+        let reference = std::fs::read(crate::fixtures::path("EXE")).unwrap();
+        let reference = PeImage::parse(&reference).unwrap();
+        for key in ["EXE_10", "EXE_12", "EXE_13", "EXE"] {
+            let bytes = std::fs::read(crate::fixtures::path(key)).unwrap();
+            let image = PeImage::parse(&bytes).unwrap();
+            for character in 0..10 {
+                let native = reference.at(0x541afc + character * 40, 4).unwrap();
+                assert_eq!(
+                    character_portrait(&image, character).unwrap(),
+                    u32::from_le_bytes(native.try_into().unwrap()),
+                    "{key} character {character}"
+                );
+            }
         }
     }
 }

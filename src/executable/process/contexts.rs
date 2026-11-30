@@ -300,4 +300,26 @@ pub(super) const KNOWN_CODE: &[KnownCode] = &[
             0x8b23ba, 0x8b22d0, 0x8af401, 0x8b2374, 0x8b22dd, 0x93c5c0,
         ],
     },
+    // 1.0 and 1.2: the code contexts above find only part of these roots, so
+    // their whole code sections carry the full set.
+    KnownCode {
+        start: 0x401000,
+        len: 1_150_976,
+        digest: digest("1c4c4beedb5cb36ef19684c00dc682bed4b9a937078b4e8e4312c3d8b071507c"),
+        fields: [
+            0x873931, 0x87393d, 0x873934, 0x8be00e, 0x8be010, 0x8fc3c5, 0x8e1db8, 0x8e1db9,
+            0x8e1dba, 0x8e1dc0, 0x8f595c, 0x873c40, 0x80f008, 0x8be014, 0x8be018, 0x870b51,
+            0x873932, 0x873848, 0x870d01, 0x8738ec, 0x873855, 0x8fc980,
+        ],
+    },
+    KnownCode {
+        start: 0x401000,
+        len: 1_155_072,
+        digest: digest("780c7f65b57b011e889e4e04790f7c96bac8cdbac4dd2df0204d0d013338d672"),
+        fields: [
+            0x878df9, 0x878e05, 0x878dfc, 0x8c34d6, 0x8c34d8, 0x9018b5, 0x8e7288, 0x8e7289,
+            0x8e728a, 0x8e7290, 0x8fae2c, 0x87910c, 0x812590, 0x8c34e4, 0x8c34e8, 0x875c7a,
+            0x878dfa, 0x878d10, 0x875e41, 0x878db4, 0x878d1d, 0x901e70,
+        ],
+    },
 ];

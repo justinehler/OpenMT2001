@@ -46,6 +46,9 @@ struct ConversionWorld<'a> {
     catalog: &'a crate::business_pool::BusinessCatalog,
     products: &'a [[[u32; 2]; 6]; 45],
     commodities: &'a [[u8; 28]; 32],
+    /// Business kinds as the executable orders them for display; empty on a
+    /// copy without that order, which offers no conversions.
+    order: &'a [u32],
 }
 
 /// Original 408140 fills both columns in the executable's display order.
@@ -63,16 +66,13 @@ fn conversion_options(
         catalog,
         products,
         commodities,
+        order,
     } = world;
     let row = buildings
         .get(building)
         .ok_or("Conversion building outside pool")?;
     let mut conversions = Vec::new();
-    for kind in image
-        .at(0x53bdc4, 45 * 4)?
-        .chunks_exact(4)
-        .map(|b| word(b, 0))
-    {
+    for &kind in order {
         let info = catalog
             .row(kind as usize)
             .ok_or("Conversion display order outside catalog")?;
@@ -260,6 +260,11 @@ impl Session<'_> {
                 catalog: &city.catalog.info,
                 products: &city.catalog.products,
                 commodities: &city.commodities.rows,
+                order: image
+                    .game_data()?
+                    .get(crate::game_data::presentation::STRATEGIC_SELECTORS)
+                    .map(|selectors| &selectors.business_order[..])
+                    .unwrap_or_default(),
             },
             self.world.clock.hour(),
             image,
@@ -521,10 +526,6 @@ mod tests {
             let at = address - 0x520000 + 0x100;
             bytes[at..at + 8].copy_from_slice(&value.to_le_bytes());
         }
-        // Deliberately nonnumeric order, with inadmissible candidates between.
-        for (i, kind) in [0, 3, 42, 2, 43, 4].into_iter().enumerate() {
-            put(&mut bytes, 0x53bdc4 - 0x520000 + 0x100 + i * 4, kind);
-        }
         bytes[0x5365f4 - 0x520000 + 0x100..0x5365f6 - 0x520000 + 0x100]
             .copy_from_slice(&4u16.to_le_bytes());
         synthetic_economy::complete_defaults(&mut bytes);
@@ -540,6 +541,29 @@ mod tests {
             current_player: 1,
             category_reserved: 0,
             pending: [0; 3],
+        }
+    }
+
+    #[test]
+    #[ignore = "requires supplied 1.0, 1.2, 1.3 and 1.4 executables"]
+    fn original_every_version_lists_conversions_in_the_v14_display_order() {
+        let reference = std::fs::read(crate::fixtures::path("EXE")).unwrap();
+        let reference: Vec<_> = PeImage::parse(&reference)
+            .unwrap()
+            .at(0x53bdc4, 45 * 4)
+            .unwrap()
+            .chunks_exact(4)
+            .map(|bytes| word(bytes, 0))
+            .collect();
+        for key in ["EXE_10", "EXE_12", "EXE_13", "EXE"] {
+            let bytes = std::fs::read(crate::fixtures::path(key)).unwrap();
+            let image = PeImage::parse(&bytes).unwrap();
+            let selectors = image
+                .game_data()
+                .unwrap()
+                .get(crate::game_data::presentation::STRATEGIC_SELECTORS)
+                .unwrap();
+            assert_eq!(selectors.business_order.as_slice(), reference, "{key}");
         }
     }
 
@@ -646,6 +670,9 @@ mod tests {
         let products = [[[0, 1f32.to_bits()]; 6]; 45];
         let mut commodities = [[0; 28]; 32];
         put(&mut commodities[0], 0x14, 3f32.to_bits());
+        // Deliberately nonnumeric order, with inadmissible candidates between.
+        let mut order = [0; 45];
+        order[..6].copy_from_slice(&[0, 3, 42, 2, 43, 4]);
         let options = |inputs: &business_permissions::Inputs, hour| {
             conversion_options(
                 inputs,
@@ -656,6 +683,7 @@ mod tests {
                     catalog: &catalog,
                     products: &products,
                     commodities: &commodities,
+                    order: &order,
                 },
                 hour,
                 &image,
