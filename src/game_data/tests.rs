@@ -204,11 +204,13 @@ fn moved_pe_produces_named_product_retained_after_source_is_dropped() {
             .unwrap(),
         0x43b2_8000
     );
+    // This fixture supplies only the retry item. Other catalogue families may
+    // legitimately report absence as subsystem extractors are added.
     assert!(
-        !report
+        report
             .notices()
             .iter()
-            .any(|notice| notice.feature == "AI offer retry")
+            .all(|row| row.feature != "AI offer retry")
     );
 }
 
@@ -248,13 +250,13 @@ fn source_absence_preserves_named_reason_and_never_tries_native_fallback() {
         let report = Report::default();
         let data = executable::game_data::extract(&source.view(), report.clone()).unwrap();
         assert_eq!(data.get(OFFER_RETRY).unwrap_err().reason, reason);
-        let retry_notices: Vec<_> = report
-            .notices()
-            .into_iter()
-            .filter(|notice| notice.feature == "AI offer retry")
+        let notices = report.notices();
+        let retry: Vec<_> = notices
+            .iter()
+            .filter(|row| row.feature == "AI offer retry")
             .collect();
-        assert_eq!(retry_notices.len(), 1);
-        assert!(retry_notices[0].dependency.contains("ai.offer_retry@1"));
+        assert_eq!(retry.len(), 1);
+        assert!(retry[0].dependency.contains("ai.offer_retry@1"));
         assert!(data.require_city("any_city").is_ok());
         // Exercise the real consumer with no other retry inputs in this PE.
         // Optional absence must stop before source reads or RNG advancement.

@@ -222,6 +222,18 @@ pub const CRANE_CARGO_LOCATOR: u32 = 0x6885e0;
 pub const CRANE_HOOK_LOCATOR: u32 = 0x6871a0;
 pub const CRANE_ROPE_LOCATOR: u32 = 0x6885d0;
 
+/// Stable engine model handles are selected only after source referents have
+/// been checked against their model registration roles.
+pub(crate) fn ship_reference(role: crate::game_data::transport::ShipModel) -> u32 {
+    use crate::game_data::transport::ShipModel;
+    REGISTRATIONS[match role {
+        ShipModel::Liner => 28,
+        ShipModel::Cruise => 29,
+        ShipModel::Cargo => 30,
+        ShipModel::Tanker => 31,
+    }]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
