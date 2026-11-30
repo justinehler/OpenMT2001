@@ -10,6 +10,9 @@ const PARTICLES_PER_KIND: usize = 90;
 // Shared with the dedicated result GPU owner; generic particles keep512.
 pub(super) const POINT_CAPACITY: usize = 750;
 const ANGLE_STEP: f64 = 0.017_453_292_5; // Original double at 525bb8.
+// A stock launch can stay active after its lifetime becomes negative.
+// 453210 indexes the original alpha data with that signed lifetime.
+const ALPHA_PREFIX: usize = 256;
 const DT: f32 = f32::from_bits(0x3dcccccd); // 52508c.
 const GRAVITY: f32 = f32::from_bits(0x3ca3d70b); // 525bc4.
 
@@ -85,7 +88,7 @@ pub struct Fireworks {
     origin: [f32; 3],
     rng: u32,
     emitters: Vec<Option<Emitter>>,
-    alpha: [[u8; 256]; 2],
+    alpha: [[u8; ALPHA_PREFIX + 256]; 2],
     burst_countdown: i32,
     tick: usize,
     submitted_count: usize,
@@ -101,9 +104,9 @@ impl Fireworks {
             1 => (30, [-172., 0., 201.], [310., 9.]),
             _ => return Err("unsupported original result fireworks setting".into()),
         };
-        let mut alpha = [[0; 256]; 2];
+        let mut alpha = [[0; ALPHA_PREFIX + 256]; 2];
         for (table, address) in alpha.iter_mut().zip([0x53a004, 0x53a104]) {
-            table.copy_from_slice(image.at(address, 256)?);
+            table.copy_from_slice(image.at(address - ALPHA_PREFIX as u32, table.len())?);
         }
         Ok(Self {
             emitter_count,
@@ -426,8 +429,11 @@ impl Fireworks {
                 if let Some(particle) = particle.filter(|particle| particle.active != 0) {
                     emitter.gathered_counts[usize::from(slot >= PARTICLES_PER_KIND)] += 1;
                     let table = &self.alpha[particle.alpha_table as usize];
-                    let life = particle.life.clamp(0, 255) as usize;
-                    let alpha = table[life];
+                    let life = usize::try_from(i64::from(particle.life) + ALPHA_PREFIX as i64)
+                        .map_err(|_| "result particle alpha lifetime out of range")?;
+                    let alpha = *table
+                        .get(life)
+                        .ok_or("result particle alpha lifetime out of range")?;
                     draw.push((index, slot, particle.rgb, alpha, particle.size));
                 }
             }
@@ -522,13 +528,26 @@ mod tests {
             origin: [-170., 0., -100.],
             rng,
             emitters,
-            alpha: [[255; 256]; 2],
+            alpha: [[255; ALPHA_PREFIX + 256]; 2],
             burst_countdown: -1,
             tick: 0,
             submitted_count: 0,
             points: Vec::new(),
             sounds: Vec::new(),
         }
+    }
+
+    #[test]
+    fn gathered_particle_uses_signed_alpha_lifetime() {
+        let mut effect = controlled_effect(0, 13289);
+        let emitter = effect.emitters[0].as_mut().unwrap();
+        emitter.phase = 2;
+        emitter.gathered_counts = [1, 0];
+        emitter.launch[0].as_mut().unwrap().life = -1;
+        effect.alpha[0][ALPHA_PREFIX - 1] = 123;
+        effect.alpha[0][ALPHA_PREFIX] = 0;
+        let point = effect.tick().unwrap()[0];
+        assert_eq!(point.argb >> 24, 123);
     }
 
     #[test]
