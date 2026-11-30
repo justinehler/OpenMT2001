@@ -86,6 +86,10 @@ pub enum Action {
     Sell {
         category: u32,
     },
+    /// Buy out a foreign business on a property this player owns.
+    Takeover {
+        category: u32,
+    },
     Demolish {
         category: u32,
     },
@@ -124,6 +128,7 @@ impl Action {
             Self::Rent { .. } => "rent",
             Self::Sell { .. } => "sell",
             Self::PropertySell { .. } => "property-sell",
+            Self::Takeover { .. } => "takeover",
             Self::Demolish { .. } => "demolish",
             Self::Convert { .. } => "convert",
             Self::Card { .. } => "card",
@@ -268,11 +273,13 @@ fn parse_action(name: &str, args: &[&str], rest: &str) -> Result<Action, String>
                 category: category(args[0])?,
             }
         }
-        "sell" | "demolish" => {
+        "sell" | "takeover" | "demolish" => {
             arity(1, 1)?;
             let category = category(args[0])?;
             if name == "sell" {
                 Action::Sell { category }
+            } else if name == "takeover" {
+                Action::Takeover { category }
             } else {
                 Action::Demolish { category }
             }
