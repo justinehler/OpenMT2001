@@ -22,17 +22,30 @@ pub struct Output {
 
 /// Map a native byte string (0x4e7690); inserted strings are never re-formatted.
 pub fn map_text(text: &[u8], row: &[u8]) -> Option<Vec<u8>> {
-    let mut out = Vec::new();
-    for &byte in text {
-        if byte == b'\n' {
-            out.extend([*row.get(0x3c)?, *row.get(0x4e)?]);
-        } else if byte < 32 {
-            break;
-        } else {
-            out.push(*row.get(usize::from(byte - 32))?);
-        }
-    }
-    Some(out)
+    mapped_text(text, row).collect()
+}
+
+/// Map display text without letting an absent character-table entry fail a UI.
+/// Stored/network bytes remain untouched. Native controls still end the string,
+/// except LF, which expands to the same two glyphs as `map_text`.
+pub fn map_text_lossy(text: &[u8], row: &[u8]) -> Vec<u8> {
+    mapped_text(text, row).flatten().collect()
+}
+
+fn mapped_text<'a>(text: &'a [u8], row: &'a [u8]) -> impl Iterator<Item = Option<u8>> + 'a {
+    text.iter()
+        .take_while(|&&byte| byte >= 32 || byte == b'\n')
+        .flat_map(move |&byte| {
+            let indices = if byte == b'\n' {
+                [Some(0x3c), Some(0x4e)]
+            } else {
+                [Some(usize::from(byte - 32)), None]
+            };
+            indices
+                .into_iter()
+                .flatten()
+                .map(|index| row.get(index).copied())
+        })
 }
 
 /// Expand one packed row using the font manager's startup configuration:

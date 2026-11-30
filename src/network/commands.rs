@@ -33,6 +33,7 @@
 //! | 27..2a auction notifications | Addressed 48-byte inbox descriptor padded to an auction envelope, immediate, no additional delay | Authority only, request owner 0 | 0x451720 / 0x450a30 |
 //! | Player messages (signed kind >= 21) | `player_messages::Packet` (48 bytes), sender/recipient/kind/args | Any admitted peer, but a client's sender must be its bound human row; clients send to authority, which routes locally, broadcasts, or forwards only to the recipient's peer | 0x48cab0 / 0x451720 / 0x4e2590 / 0x450a30 |
 //! | Category-ready | Internal runtime event, no remote request decoder | Allowed in the connected queue; generated locally by the property/auction lifecycle | 0x450a30 |
+//! | Qualified command request kinds (complete) | Ordinary: 09, 0a, 0f..13, 15, 16, 18, 1a; auction envelope: 16, 19, 1d..20, 27..2a | Schema and acting-row checks below apply before admission | 0x451720 / 0x450a30 |
 //! | Other command kinds / schemas | No qualified decoder | Unsupported as command requests; other live command variants are refused by the connected queue drain | 0x450a30 |
 //!
 //! The kind-08 tick ceiling is separate authority-only connection control
@@ -49,6 +50,9 @@
 //! coverage for every inbox kind. The submitting gameplay caller still owns its
 //! original quote/offer policy; a wire owner is never authority.
 mod auction;
+
+/// Literal passed to the returning native warning dialog (0x450a30).
+pub const LATE_MESSAGE: u32 = 0x539efc;
 
 use super::{Connection, Error, Message, Owner, Result, SLOTS, SessionBinding, Transfer};
 
@@ -629,6 +633,10 @@ impl<'a> Targets<'a> {
 /// Simulation-thread command adapter. All simulation storage is borrowed from
 /// the actual Session; this object owns neither a shadow queue nor a clock.
 pub struct Adapter {
+    #[cfg(feature = "lua4")]
+    late: Option<crate::live_commands::Command>,
+    /// The native dispatcher blocks receipt until this warning is acknowledged.
+    pub late_notice: super::synchronization::sample::Dialogs,
     binding: SessionBinding,
     host: bool,
     promotion: bool,
@@ -647,9 +655,19 @@ pub struct Adapter {
     departed: [bool; SLOTS],
     /// Departed peers whose players still await their status and removal.
     departures: std::collections::VecDeque<u8>,
+    #[cfg(feature = "lua4")]
+    pending_departure: Option<PendingDeparture>,
     /// This peer's own requests the authority dropped, whose producers' local
     /// pending flags still await release (`release_dropped`).
     dropped: std::collections::VecDeque<Request>,
+}
+/// Retain both commit identities and the publication cursor across errors.
+/// A locally enqueued command must only be published again, never enqueued twice.
+#[cfg(feature = "lua4")]
+struct PendingDeparture {
+    commits: [Commit; 2],
+    published: usize,
+    enqueued: bool,
 }
 impl Adapter {
     pub fn new(
@@ -679,6 +697,9 @@ impl Adapter {
             return Err(Error::Peer);
         }
         Ok(Self {
+            #[cfg(feature = "lua4")]
+            late: None,
+            late_notice: Default::default(),
             binding,
             host,
             promotion: false,
@@ -695,6 +716,8 @@ impl Adapter {
             received_messages: Default::default(),
             departed: [false; SLOTS],
             departures: Default::default(),
+            #[cfg(feature = "lua4")]
+            pending_departure: None,
             dropped: Default::default(),
         })
     }
@@ -832,6 +855,10 @@ impl Adapter {
         self.commit_authorized(peer, request, tick)
     }
     fn commit_authorized(&mut self, peer: u8, request: Request, tick: u32) -> Result<Message> {
+        #[cfg(feature = "lua4")]
+        if self.pending_departure.is_some() {
+            return Err(Error::Phase);
+        }
         // 451720 adds authority Total+25 and any announcement delay once.
         // Flag-zero auction actions retain zero, the native immediate sentinel.
         let due = request.command_due(tick)?;
@@ -1012,34 +1039,114 @@ impl Adapter {
         categories: &mut [[u8; 0x17c]; 52],
         tick: u32,
     ) -> std::result::Result<(), String> {
-        if !self.host || self.departures.is_empty() || self.commit_deferred(tick) {
+        if !self.host || self.departures.is_empty() {
             return Ok(());
         }
         worker.validate_binding(self.binding)?;
-        while let Some(peer) = self.departures.pop_front() {
-            for player in 0..self.owners.len() {
-                // Only a matching active player is cancelled.
-                if self.owners[player] != Some(peer)
-                    || !players
+        let binding = self.binding;
+        self.remove_departed_with(players, queue, categories, tick, |message| {
+            worker.send_gameplay(binding, None, message)
+        })
+    }
+    #[cfg(feature = "lua4")]
+    fn remove_departed_with(
+        &mut self,
+        players: &[crate::player_manager::Player],
+        queue: &mut crate::live_commands::Queue,
+        categories: &mut [[u8; 0x17c]; 52],
+        tick: u32,
+        mut publish: impl FnMut(Message) -> std::result::Result<(), String>,
+    ) -> std::result::Result<(), String> {
+        while let Some(&peer) = self.departures.front() {
+            if self.late.is_some() {
+                return Ok(());
+            }
+            if self.pending_departure.is_some() {
+                self.publish_departure(queue, categories, tick, &mut publish)?;
+                continue;
+            }
+            if self.commit_deferred(tick) {
+                return Ok(());
+            }
+            // Owners are unique, so a peer has at most one matching player.
+            let player = self.owners.iter().enumerate().find_map(|(player, owner)| {
+                (*owner == Some(peer)
+                    && players
                         .get(player)
-                        .is_some_and(|p| p.bytes.get(0x10).is_some_and(|active| *active != 0))
-                {
-                    continue;
+                        .is_some_and(|p| p.bytes.get(0x10).is_some_and(|active| *active != 0)))
+                .then_some(player)
+            });
+            let Some(player) = player else {
+                self.departures.pop_front();
+                continue;
+            };
+            // Reserve the entire pair before changing any counters. Its due
+            // tick and serials survive a failed enqueue or publish.
+            let next_request = self
+                .next_request
+                .checked_add(2)
+                .ok_or(Error::Exhausted)
+                .map_err(|e| e.to_string())?;
+            let next_commit = self
+                .next_commit
+                .checked_add(2)
+                .ok_or(Error::Exhausted)
+                .map_err(|e| e.to_string())?;
+            let status = Request::player_status(self.next_request, player as i32, DEPARTED);
+            let removal = Request::player_removal(self.next_request + 1, player as u8);
+            let due = status.command_due(tick).map_err(|e| e.to_string())?;
+            self.pending_departure = Some(PendingDeparture {
+                commits: [
+                    Commit {
+                        order: self.next_commit,
+                        due,
+                        request: status,
+                    },
+                    Commit {
+                        order: self.next_commit + 1,
+                        due,
+                        request: removal,
+                    },
+                ],
+                published: 0,
+                enqueued: false,
+            });
+            self.next_request = next_request;
+            self.next_commit = next_commit;
+            self.requests[usize::from(self.local_peer)] = Some(next_request - 1);
+            self.publish_departure(queue, categories, tick, &mut publish)?;
+        }
+        Ok(())
+    }
+    #[cfg(feature = "lua4")]
+    fn publish_departure(
+        &mut self,
+        queue: &mut crate::live_commands::Queue,
+        categories: &mut [[u8; 0x17c]; 52],
+        tick: u32,
+        mut publish: impl FnMut(Message) -> std::result::Result<(), String>,
+    ) -> std::result::Result<(), String> {
+        while let Some(pending) = &self.pending_departure {
+            let commit = pending.commits[pending.published].clone();
+            if !pending.enqueued {
+                // A retained commit can become late across a retry. Finish its
+                // warning dispatch before admitting the pair's next command.
+                if self.late.is_some() {
+                    return Ok(());
                 }
-                let status = self.next_serial().map_err(|e| e.to_string())?;
-                let removal = self.next_serial().map_err(|e| e.to_string())?;
-                for request in [
-                    Request::player_status(status, player as i32, DEPARTED),
-                    Request::player_removal(removal, player as u8),
-                ] {
-                    let message = self
-                        .commit_authorized(self.local_peer, request, tick)
-                        .map_err(|e| e.to_string())?;
-                    if let Message::CommandCommit(commit) = &message {
-                        self.enqueue(commit, queue, categories, tick)
-                            .map_err(|e| e.to_string())?;
-                    }
-                    worker.send_gameplay(self.binding, None, message)?;
+                self.enqueue(&commit, queue, categories, tick)
+                    .map_err(|e| e.to_string())?;
+                if let Some(pending) = &mut self.pending_departure {
+                    pending.enqueued = true;
+                }
+            }
+            publish(Message::CommandCommit(commit))?;
+            if let Some(pending) = &mut self.pending_departure {
+                pending.published += 1;
+                pending.enqueued = false;
+                if pending.published == pending.commits.len() {
+                    self.pending_departure = None;
+                    self.departures.pop_front();
                 }
             }
         }
@@ -1050,6 +1157,10 @@ impl Adapter {
     pub fn advance_deadline(&self, tick: u32) -> Result<Message> {
         if !self.host {
             return Err(Error::Peer);
+        }
+        #[cfg(feature = "lua4")]
+        if self.pending_departure.is_some() {
+            return Err(Error::Phase);
         }
         // 481680 tests unsigned Total >= the published ceiling, independently
         // of the periodic-player and network-maintenance frequencies.
@@ -1330,6 +1441,16 @@ impl Adapter {
             }
         }
         worker.validate_binding(self.binding)?;
+        // Finish any interrupted publication before admitting later commands
+        // or deadlines onto the same ordered stream. These commits already
+        // have their due ticks; retrying does not stamp a received decision.
+        let binding = self.binding;
+        self.publish_departure(queue, categories, tick, |message| {
+            worker.send_gameplay(binding, None, message)
+        })?;
+        if self.late.is_some() {
+            return Ok(());
+        }
         // A promoted client may inherit a ceiling farther ahead than its own
         // +25. Normal grants permit stamping on the grant tick itself.
         if self.host && (!maintenance || self.commit_deferred(tick)) {
@@ -1361,6 +1482,9 @@ impl Adapter {
                         return Err(Error::World.to_string());
                     }
                     self.enqueue_received(&commit, queue, categories, tick)?;
+                    if self.late.is_some() {
+                        return Ok(());
+                    }
                     continue;
                 }
                 Gameplay::Authority { binding, slot } => {
@@ -1442,6 +1566,9 @@ impl Adapter {
                     self.enqueue_received(&commit, queue, categories, tick)?;
                     if self.is_host() {
                         worker.send_gameplay(self.binding, None, Message::CommandCommit(commit))?;
+                    }
+                    if self.late.is_some() {
+                        return Ok(());
                     }
                 }
                 Message::CommandDeadline {
@@ -1573,6 +1700,20 @@ impl Adapter {
         self.enqueue(commit, queue, categories, tick)
             .map_err(|e| e.to_string())
     }
+    /// Resume the suspended receive-time dispatch after the native warning.
+    /// This command bypasses the timed queue and keeps the current Total.
+    #[cfg(feature = "lua4")]
+    pub fn take_late_ready(&mut self) -> Option<crate::live_commands::Command> {
+        if self.late_notice.is_waiting() {
+            None
+        } else {
+            self.late.take()
+        }
+    }
+    #[cfg(feature = "lua4")]
+    pub fn late_ready(&self) -> bool {
+        self.late.is_some() && !self.late_notice.is_waiting()
+    }
     #[cfg(feature = "lua4")]
     pub fn enqueue(
         &mut self,
@@ -1585,10 +1726,13 @@ impl Adapter {
         // advance only after admitting it into the actual live queue.
         let expected = self.next_enqueued;
         if commit.order != expected
-            || (commit.due != 0 && commit.due <= tick)
+            || (commit.due != 0 && commit.due == tick)
             || commit.due == u32::MAX
         {
             return Err(Error::Sequence);
+        }
+        if self.late.is_some() {
+            return Err(Error::Phase);
         }
         let request = &commit.request;
         request.validate()?;
@@ -1656,13 +1800,24 @@ impl Adapter {
                 _ => return Err(Error::Unsupported),
             }
         };
-        queue.restore_queued(
-            command,
-            crate::scheduler::ClockDomain::Total,
-            commit.due,
-            commit.due,
-            false,
-        );
+        if commit.due != 0 && commit.due < tick {
+            // 450a30 warns, then applies on return from the dialog, ahead of
+            // the next 480ec0 drain. Never restamp or hide a sync difference.
+            eprintln!(
+                "[multiplayer] received a message after its due tick (due {}, Total {tick})",
+                commit.due
+            );
+            self.late_notice.push(LATE_MESSAGE);
+            self.late = Some(command);
+        } else {
+            queue.restore_queued(
+                command,
+                crate::scheduler::ClockDomain::Total,
+                commit.due,
+                commit.due,
+                false,
+            );
+        }
         self.next_enqueued = next;
         if !self.host {
             self.next_commit = self.next_enqueued;
