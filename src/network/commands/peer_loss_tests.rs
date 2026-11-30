@@ -629,3 +629,90 @@ fn a_host_that_quits_allows_its_clients_to_resume_on_the_successor() {
         thread::sleep(Duration::from_millis(5));
     }
 }
+
+#[test]
+fn late_departure_retry_resumes_after_its_warning_without_duplicate_enqueue() {
+    let bytes = image_bytes();
+    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let board = crate::board::Board::from_v14(&image).unwrap();
+    let mut session = TestSession::new(&image, &board);
+    let (_, binding, _) = owner();
+    let mut adapter = Adapter::new(binding, true, 0, vec![Some(0), Some(4)]).unwrap();
+    adapter.lose_peer(4).unwrap();
+    assert_eq!(
+        adapter.remove_departed_with(
+            &session.roster.manager.players,
+            &mut session.queue,
+            &mut session.world.city.categories,
+            TICK,
+            |_| Err("injected status publication failure".into()),
+        ),
+        Err("injected status publication failure".into())
+    );
+    let mut published = Vec::new();
+    // The original due tick is retained even after it has passed. The removal
+    // now uses main's returning warning rather than the timed queue.
+    assert_eq!(
+        adapter.remove_departed_with(
+            &session.roster.manager.players,
+            &mut session.queue,
+            &mut session.world.city.categories,
+            TICK + 26,
+            |message| {
+                let Message::CommandCommit(commit) = message else {
+                    panic!("unexpected departure message");
+                };
+                if commit.request.kind == 0x0a {
+                    return Err("injected removal publication failure".into());
+                }
+                published.push(commit);
+                Ok(())
+            },
+        ),
+        Err("injected removal publication failure".into())
+    );
+    assert!(adapter.late_notice.is_waiting());
+    adapter
+        .remove_departed_with(
+            &session.roster.manager.players,
+            &mut session.queue,
+            &mut session.world.city.categories,
+            TICK + 27,
+            |_| panic!("publication overtook the local warning"),
+        )
+        .unwrap();
+    let notice = adapter.late_notice.next_request().unwrap();
+    assert!(adapter.late_notice.dismiss(crate::human_dialog::Reply {
+        callback: 0,
+        context: notice.body,
+        button: 1,
+    }));
+    assert!(matches!(
+        adapter.take_late_ready(),
+        Some(live_commands::Command::Eliminate { slot: 1 })
+    ));
+    adapter
+        .remove_departed_with(
+            &session.roster.manager.players,
+            &mut session.queue,
+            &mut session.world.city.categories,
+            TICK + 28,
+            |message| {
+                let Message::CommandCommit(commit) = message else {
+                    panic!("unexpected departure message");
+                };
+                published.push(commit);
+                Ok(())
+            },
+        )
+        .unwrap();
+    assert_eq!(adapter.next_enqueued, 2);
+    assert!(adapter.pending_departure.is_none());
+    assert!(adapter.departures.is_empty());
+    assert!(adapter.take_late_ready().is_none());
+    assert_eq!(queued(&session), vec![("status 1 3".into(), TICK + 25)]);
+    assert_eq!(published.len(), 2);
+    assert_eq!(published[0].request.kind, 0x09);
+    assert_eq!(published[1].request.kind, 0x0a);
+    assert!(published.iter().all(|commit| commit.due == TICK + 25));
+}
