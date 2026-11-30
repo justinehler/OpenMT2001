@@ -3918,6 +3918,13 @@ impl Locator {
         // separately by retain_refresh_ui_from, never copied as identities.
         self.pressed = old.pressed.and_then(|action| match action {
             Action::OwnedBusiness(_) => None,
+            Action::Scroll(_) | Action::ScrollTrack
+                if self.navigation_report_mode() != old.navigation_report_mode()
+                    || (self.city_info, self.player_info, self.poll_info)
+                        != (old.city_info, old.player_info, old.poll_info) =>
+            {
+                None
+            }
             _ => self.valid_press(action, visible, owned_visible),
         });
         self.hover = None;
