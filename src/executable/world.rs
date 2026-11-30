@@ -249,4 +249,4 @@ fn decode_districts(bytes: &[u8]) -> Option<DistrictCatalog> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
