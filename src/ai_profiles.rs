@@ -1,6 +1,15 @@
 //! Original character-specific switches used by valuation and candidate choice.
 use crate::pe::PeImage;
 
+/// The native profiles form one contiguous array at 0x7f92f8. Auction history
+/// for category 43 with bidder -1 can overwrite player+13f4 (the difficulty), so
+/// subsequent row reads can reach the following character's live data.
+/// Retain that backing memory, bounded by the complete character table.
+pub(crate) fn from_character(profiles: &[[u8; 0x650]], character: usize) -> Option<&[u8]> {
+    profiles.get(character)?;
+    Some(&profiles.as_flattened()[character * 0x650..])
+}
+
 ///47ce10. Signed additive amount, including the original zero default.
 pub fn adjustment(character: u32) -> i32 {
     [-650, 850, 450, -1000, 900, -400, 600, 250, 1000, -700]

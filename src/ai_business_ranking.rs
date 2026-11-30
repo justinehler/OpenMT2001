@@ -411,9 +411,9 @@ pub fn rank(
     }
     crate::native_sort::sort(&mut primary, &|a, b| compare(a[0], b[0]));
     if n > 0 {
-        let profile = profiles
-            .get(word(&player.bytes, 0x150) as usize)
-            .ok_or("AI ranking profile missing")?;
+        let profile =
+            crate::ai_profiles::from_character(profiles, word(&player.bytes, 0x150) as usize)
+                .ok_or("AI ranking profile missing")?;
         let preference = *profile
             .get(0x5ba + (word(&player.bytes, 0x13f4) as usize) * 36)
             .ok_or("AI ranking difficulty missing")?;
