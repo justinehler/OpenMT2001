@@ -1,6 +1,6 @@
 //! Original Font Group And Panels registration,004bd550.
-//! Paths come from the supplied v1.4 image; textures remain borrowed archive
-//! data. This reconstructs registration without executing the original loader.
+//! Font paths come from named source data; other panel registration reads
+//! retain their legacy interface. Textures remain borrowed archive data. This reconstructs registration without executing the original loader.
 
 use crate::texture::TextureRecord;
 use crate::{archive::ArchiveIndex, mesh::CachedMesh, pe::PeImage, texture::TextureSet};
@@ -42,14 +42,19 @@ impl<'a> FontPanels<'a> {
                 .ok_or("unterminated panel path")?;
             core::str::from_utf8(&bytes[..end]).map_err(|_| "invalid panel path".into())
         };
+        let data = image.game_data()?;
+        let fonts = data
+            .get(crate::game_data::process::FONT_PATHS)
+            .map_err(|error| error.to_string())?;
         let font = match display_width {
-            640 | 1280 => 0x547430,
-            800 | 1600 => 0x547450,
-            _ => 0x547470,
+            640 | 1280 => 0,
+            800 | 1600 => 1,
+            _ => 2,
         };
-        // Mode-1 font preloads do not register textures. The chosen font,
-        // cursors and billboards register every record with dedicated flag0.
-        let mut textures = TextureSet::parse(payload(path_at(font)?)?)
+        let font_path = core::str::from_utf8(&fonts.collections[font])
+            .map_err(|_| "invalid font collection path")?;
+        // Font collections share the named source with the text manager.
+        let mut textures = TextureSet::parse(payload(font_path)?)
             .map_err(|e| e.to_string())?
             .textures;
         textures.extend(
