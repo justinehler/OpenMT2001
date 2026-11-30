@@ -123,7 +123,7 @@ fn original(name: &str, positions: &[u32]) {
         assert_eq!(
             ntbs(
                 &raw,
-                single(&locate(&raw, ANCHORS, false).unwrap()[10]).unwrap()
+                single(&locate::<11>(&raw, FIELDS, ANCHORS, None).unwrap()[10]).unwrap()
             )
             .unwrap(),
             expected

@@ -1681,7 +1681,7 @@ impl SceneInputs {
         };
         if let Some(profile) = progress {
             crate::campaign_store::load_progress(&mut session.catalog, &profile)?;
-            if !session.catalog.select(id, false) {
+            if !session.catalog.select_saved(id) {
                 return Err(crate::load::Failure::UnavailableLevel(id));
             }
             session.campaign_profile = Some(profile);

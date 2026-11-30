@@ -29,16 +29,22 @@ impl Images {
         archive: &[u8],
         ui: [u32; 2],
     ) -> Result<Self, String> {
+        Self::load_from_image(&PeImage::parse(executable)?, index, archive, ui)
+    }
+    pub fn load_from_image(
+        pe: &PeImage<'_>,
+        index: &ArchiveIndex,
+        archive: &[u8],
+        ui: [u32; 2],
+    ) -> Result<Self, String> {
         if ui != [640, 480] {
             return Err("4c0e70: only actual GenericTextures640 producer admitted".into());
         }
-        let pe = PeImage::parse(executable)?;
-        let raw = pe.at(0x54c8f8, 128)?;
-        let n = raw
-            .iter()
-            .position(|&v| v == 0)
-            .ok_or("4c0e70 selected image path unterminated")?;
-        let path = std::str::from_utf8(&raw[..n])
+        let collection = pe
+            .game_data()?
+            .get(openmt2001::game_data::interface::IMAGE_COLLECTION)
+            .map_err(|error| error.to_string())?;
+        let path = std::str::from_utf8(&collection.path)
             .map_err(|_| "4c0e70 selected image path not ASCII")?
             .to_owned();
         let e = index
