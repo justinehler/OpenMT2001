@@ -10,6 +10,7 @@ fn restored_card_notices_use_normal_modal_speed_order_and_dismissal() {
         body,
         dismissal_id: 0,
         card: Some(prompt_queue::CardText {
+            affected_body: None,
             portrait: 7,
             actor: [0; 96],
             amount: None,

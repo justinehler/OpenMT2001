@@ -1,6 +1,8 @@
 use super::*;
 use crate::pe::PeImage;
 
+mod names;
+
 const BASE: u32 = 0x700000;
 const CODE: u32 = BASE + 0x1000;
 const DATA: u32 = BASE + 0x5000;
@@ -464,3 +466,5 @@ fn legacy_v14(bytes: &[u8]) -> (Vec<Registration>, Vec<Registration>) {
     };
     (read(0x4d8254, 52), read(0x4d90a2, 45))
 }
+
+mod script_numbers;

@@ -35,11 +35,21 @@ fn script_modal_admission_resets_speed_and_preserves_paused_lifetime() {
             ui.advance_to(host.prompt_updates());
             assert_eq!(ui.take_dialog_replies().len(), 1, "expires on update 1001");
             assert_eq!(
-                (pause, timers),
-                before,
+                (&pause, &timers),
+                (&before.0, &before.1),
                 "admission does not alter pause owners"
             );
             assert_eq!(host.policy.scheduler.iterations, 1, "1x remains selected");
+            host.set_fast(true);
+            assert_eq!(
+                host.policy.scheduler.iterations, 4,
+                "explicit fast selection"
+            );
+            assert_eq!(
+                (&pause, &timers),
+                (&before.0, &before.1),
+                "speed selection must not dismiss a script pause"
+            );
         }
     }
 }
@@ -483,4 +493,22 @@ fn modal_promotion_waits_for_enabled_passes_but_player_pause_keeps_ui_running() 
         assert_eq!(closed, vec![17]);
         assert_eq!(host.prompt_updates, 2);
     }
+}
+
+#[test]
+fn options_stops_the_auction_countdown_updates() {
+    let mut host = Host::new([0.; 3]);
+    host.game_active = true;
+    host.auction = Some(Auction {
+        visible: true,
+        ..Default::default()
+    });
+    assert!(host.auction_panel_updates());
+    // Local and network Options both hold the interface in mode 4.
+    for resume in [false, true] {
+        host.options_resume = Some(resume);
+        assert!(!host.auction_panel_updates());
+    }
+    host.options_resume = None;
+    assert!(host.auction_panel_updates());
 }

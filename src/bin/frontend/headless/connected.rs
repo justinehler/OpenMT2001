@@ -30,6 +30,8 @@ const STALL: Duration = Duration::from_secs(120);
 thread_local! {
     /// In-process soak tests run each peer on a transport owner of its own.
     static ISOLATED_OWNER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Let a client reach the grant before the test authority clicks at 1000.
+    static CEILING_TEST: std::cell::RefCell<Option<std::sync::Arc<std::sync::atomic::AtomicU32>>> = const { std::cell::RefCell::new(None) };
 }
 /// `scripts` is this peer's own scripts folder, which serves or receives the
 /// selected map when a joining peer lacks it.
@@ -139,6 +141,7 @@ pub type Staged = crate::intro::connected_start::Prepared;
 pub fn inputs(
     paths: &super::Paths,
     process: crate::live_host::process_runtime::Handle,
+    game_data: std::sync::Arc<openmt2001::game_data::GameDataStore>,
 ) -> Result<Inputs, String> {
     crate::intro::connected_start::headless_inputs(
         &paths.installer,
@@ -147,6 +150,7 @@ pub fn inputs(
         &paths.scripts,
         &paths.language,
         process,
+        game_data,
     )
 }
 
@@ -171,7 +175,7 @@ pub fn lobby(
     image: &openmt2001::pe::PeImage<'_>,
     paths: &super::Paths,
     names: &[Vec<u8>; 10],
-) -> Result<(crate::intro::connected_start::Request, Peer), String> {
+) -> Result<Option<(crate::intro::connected_start::Request, Peer)>, String> {
     let (worker, ticket) = match start {
         Start::Host {
             port,
@@ -194,7 +198,9 @@ pub fn lobby(
                 },
                 Some(&paths.scripts),
             )?;
-            let ticket = host_lobby(&worker, *players, *ai)?;
+            let Some(ticket) = host_lobby(&worker, *players, *ai)? else {
+                return Ok(None);
+            };
             (worker, ticket)
         }
         Start::Join { address, character } => {
@@ -207,7 +213,9 @@ pub fn lobby(
                 },
                 Some(&paths.scripts),
             )?;
-            let ticket = client_lobby(&worker)?;
+            let Some(ticket) = client_lobby(&worker)? else {
+                return Ok(None);
+            };
             (worker, ticket)
         }
         Start::Scenario { .. } | Start::Save { .. } => {
@@ -227,13 +235,13 @@ pub fn lobby(
             .count(),
         peer.seed
     );
-    Ok((
+    Ok(Some((
         crate::intro::connected_start::Request { ticket, worker },
         peer,
-    ))
+    )))
 }
 
-fn host_lobby(worker: &Handle, players: usize, ai: usize) -> Result<Ticket, String> {
+fn host_lobby(worker: &Handle, players: usize, ai: usize) -> Result<Option<Ticket>, String> {
     let deadline = Instant::now() + LOBBY_TIMEOUT;
     let (mut computers_added, mut started) = (false, false);
     let mut shown = None;
@@ -270,7 +278,8 @@ fn host_lobby(worker: &Handle, players: usize, ai: usize) -> Result<Ticket, Stri
                         started = true;
                     }
                 }
-                Update::Prepare(ticket) => return Ok(ticket),
+                Update::Prepare(ticket) => return Ok(Some(ticket)),
+                Update::Removed => return Ok(None),
                 Update::Notice(notice) => eprintln!("lobby: {notice}"),
                 Update::Map(status) => eprintln!("lobby: map {status:?}"),
                 Update::Failed(error) => return Err(error),
@@ -309,20 +318,21 @@ fn probe(address: SocketAddr) -> Result<openmt2001::network::lobby::worker::Sele
     }
 }
 
-fn client_lobby(worker: &Handle) -> Result<Ticket, String> {
+fn client_lobby(worker: &Handle) -> Result<Option<Ticket>, String> {
     let deadline = Instant::now() + LOBBY_TIMEOUT;
     let mut readied = false;
+    let mut needs_ready = false;
     loop {
         while let Some(update) = worker.poll() {
             match update {
                 Update::Lobby(view) => {
                     let row = view.snapshot.local_row(view.local_peer);
                     if !readied && row.is_some_and(|row| !view.snapshot.rows[row].player.ready) {
-                        worker.action(Action::Ready)?;
-                        readied = true;
+                        needs_ready = true;
                     }
                 }
-                Update::Prepare(ticket) => return Ok(ticket),
+                Update::Prepare(ticket) => return Ok(Some(ticket)),
+                Update::Removed => return Ok(None),
                 Update::Notice(notice) => eprintln!("lobby: {notice}"),
                 // With no one to ask, a headless player accepts the overwrite.
                 Update::Map(MapStatus::Overwrite) => {
@@ -336,6 +346,13 @@ fn client_lobby(worker: &Handle) -> Result<Ticket, String> {
                 Update::Failed(error) => return Err(error),
                 Update::Probed(_) | Update::Validated => (),
             }
+        }
+        // Drain terminal updates before acting on a queued older lobby view.
+        // If removal races this send, its update still determines a clean exit;
+        // a temporarily full action queue can also be retried on the next pass.
+        if needs_ready && worker.action(Action::Ready).is_ok() {
+            readied = true;
+            needs_ready = false;
         }
         if Instant::now() > deadline {
             return Err("timed out waiting for the host to start".into());
@@ -623,6 +640,9 @@ pub fn advance(
             break quit(host, session, assets);
         }
         let frame_started = Instant::now();
+        #[cfg(test)]
+        let receive_ready_before = CEILING_TEST.with_borrow(|test| test.is_some())
+            && session.connected.as_ref().unwrap().commands.late_ready();
         host.frame(session, assets, options.frame_ms);
         // A closed barrier asks the session worker to resynchronize its
         // process clock (0x4ebaa0); virtual frame time has nothing to rebase.
@@ -643,6 +663,27 @@ pub fn advance(
             Some(end) => break end,
             None => (),
         }
+        #[cfg(test)]
+        CEILING_TEST.with_borrow(|progress| {
+            if let Some(progress) = progress {
+                use std::sync::atomic::Ordering;
+                let tick = session.world.clock.timing[0];
+                if is_host(session) && tick == 1000 {
+                    let deadline = Instant::now() + Duration::from_secs(30);
+                    while progress.load(Ordering::SeqCst) < 1025 {
+                        assert!(Instant::now() < deadline, "client never reached its granted ceiling");
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                } else if !is_host(session) {
+                    progress.store(tick, Ordering::SeqCst);
+                    if tick < 950 { std::thread::sleep(Duration::from_millis(2)); }
+                    assert!(
+                        !receive_ready_before || !session.connected.as_ref().unwrap().commands.late_ready(),
+                        "Host::frame left a receive-time command behind its disabled logic timer at {tick}"
+                    );
+                }
+            }
+        });
         // The local human's scripted clicks, between frames as the session
         // worker takes the interface's requests.
         if let Some(script) = &mut script {
@@ -701,7 +742,6 @@ pub fn advance(
         line(out, &script.summary_line())?;
     }
     line(out, &samples.summary(&end, session.world.clock.timing[0]))?;
-    super::end_line(out, &end, session.world.clock.timing[0] - start)?;
     if matches!(end, End::Result { .. })
         && let Some(path) = &options.hold_result
     {
@@ -1184,6 +1224,87 @@ pub fn compare_main(arguments: &[String]) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn removed_headless_guest_leaves_the_lobby_successfully() {
+        for ready in [false, true] {
+            let host = Handle::open_isolated(
+                Open::Host {
+                    address: "127.0.0.1:0".parse().unwrap(),
+                    snapshot: Snapshot::host(
+                        Settings {
+                            name: b"Synthetic".to_vec(),
+                            level: 300001,
+                            parameter_bits: 2000f32.to_bits(),
+                            difficulty: 0,
+                            map: b"default".to_vec(),
+                            map_checksum: 0,
+                        },
+                        b"Host".to_vec(),
+                        0,
+                    )
+                    .unwrap(),
+                    token_names: std::array::from_fn(|i| vec![b'A' + i as u8]),
+                },
+                None,
+            )
+            .unwrap();
+            let deadline = Instant::now() + Duration::from_secs(30);
+            let address = loop {
+                if let Some(Update::Lobby(view)) = host.poll() {
+                    break view.address;
+                }
+                assert!(Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(5));
+            };
+            let (session, snapshot) =
+                openmt2001::network::transport::probe(address, Duration::from_secs(30)).unwrap();
+            let client = Handle::open_isolated(
+                Open::Join {
+                    selection: openmt2001::network::lobby::worker::Selection {
+                        address,
+                        session,
+                        snapshot,
+                    },
+                    name: b"Guest".to_vec(),
+                    token: 1,
+                },
+                None,
+            )
+            .unwrap();
+            if !ready {
+                // Leave the admitted view queued before the host removes this
+                // unready guest, so Ready must not fail ahead of Removed.
+                while client.chat_view().is_none() {
+                    assert!(Instant::now() < deadline);
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            }
+            let remove = std::thread::spawn(move || {
+                loop {
+                    if let Some(Update::Lobby(view)) = host.poll()
+                        && view.snapshot.rows[1].peer.is_some()
+                        && (!ready || view.snapshot.rows[1].player.ready)
+                    {
+                        host.action(Action::Kind(1)).unwrap();
+                        // Keep the host alive until the client completes cleanup.
+                        return host;
+                    }
+                    assert!(Instant::now() < deadline);
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            });
+            if !ready {
+                while client.gameplay_owner().phase() != Ok(openmt2001::network::Phase::Stopped) {
+                    assert!(Instant::now() < deadline);
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            }
+            assert!(client_lobby(&client).unwrap().is_none());
+            let _host = remove.join().unwrap();
+            assert!(client.validate().is_err());
+        }
+    }
     use openmt2001::network::synchronization::{Field, Mismatch};
 
     #[test]
@@ -1561,6 +1682,7 @@ mod tests {
             trace_ai: None,
             frame_ms: 40,
             dialogs: super::super::DialogPolicy::Last,
+            incoming_offers: Vec::new(),
             auctions: super::super::AuctionPolicy::Pass,
             write_save: None,
             autosave_dir: None,
@@ -1610,5 +1732,87 @@ mod tests {
             "{summary}"
         );
         assert!(host_log.contains("{\"sample\":1200,\"player\":1,\"result\":\"match\"}"));
+    }
+
+    #[test]
+    #[ignore = "requires original assets; two connected cities over loopback TCP"]
+    fn due_now_at_a_paused_ceiling_dispatches_through_the_live_frame() {
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let options = |start| Options {
+            start,
+            paths: super::super::Paths::from_fixtures(None, None).unwrap(),
+            ticks: 2400,
+            every: None,
+            fine_window: None,
+            trace_ai: None,
+            frame_ms: 40,
+            dialogs: super::super::DialogPolicy::Last,
+            incoming_offers: Vec::new(),
+            auctions: super::super::AuctionPolicy::Pass,
+            write_save: None,
+            autosave_dir: None,
+            autosaves: None,
+            rng: false,
+            checkpoint_saves: None,
+            shared_dir: None,
+            pace_ms: 0,
+            quit_at: None,
+            starting_cash: Vec::new(),
+            hold_result: None,
+            actions: None,
+        };
+        let host = options(Start::Host {
+            port,
+            level: "net0".into(),
+            map: "empty.lua".into(),
+            target: None,
+            difficulty: 1,
+            character: 4,
+            players: 2,
+            ai: 0,
+        });
+        let client = options(Start::Join {
+            address: SocketAddr::from(([127, 0, 0, 1], port)),
+            character: 3,
+        });
+        let progress = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let peer = |mut options: Options| {
+            let authority = matches!(options.start, Start::Host { .. });
+            options.actions = Some(
+                super::super::actions::Script::parse(if authority {
+                    "200 build 1 0\n1000 price 1 0 +1"
+                } else {
+                    "200 build 11 0"
+                })
+                .unwrap(),
+            );
+            let progress = progress.clone();
+            std::thread::Builder::new()
+                .stack_size(64 * 1024 * 1024)
+                .spawn(move || {
+                    ISOLATED_OWNER.set(true);
+                    CEILING_TEST.set(Some(progress));
+                    let mut out = Vec::new();
+                    let end = super::super::run(&options, &mut out);
+                    (end, String::from_utf8(out).unwrap())
+                })
+                .unwrap()
+        };
+        let (host, client) = (peer(host), peer(client));
+        let (host_end, host_log) = host.join().unwrap();
+        let (client_end, client_log) = client.join().unwrap();
+        assert!(progress.load(std::sync::atomic::Ordering::SeqCst) >= 2400);
+        assert_eq!(host_end, Ok(End::Ticks), "{host_log}");
+        assert_eq!(client_end, Ok(End::Ticks), "{client_log}");
+        let summary = compare_logs(&host_log, &[&client_log]).unwrap();
+        assert!(
+            summary.contains("host tick 2400, client 1 tick 2400"),
+            "{summary}"
+        );
+        assert!(host_log.contains("{\"sample\":2400,\"player\":1,\"result\":\"match\"}"));
     }
 }

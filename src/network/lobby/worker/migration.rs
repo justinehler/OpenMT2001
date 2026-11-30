@@ -83,7 +83,7 @@ pub(super) struct Coordinator<'a> {
     pub history: &'a mut History,
     pub cancel: &'a AtomicBool,
     pub timeout: Duration,
-    pub gameplay: &'a mpsc::Sender<Gameplay>,
+    pub gameplay: &'a ingress::Sender<Gameplay>,
 }
 impl Coordinator<'_> {
     fn publish(&self, item: Gameplay) -> Result<(), String> {
@@ -595,6 +595,62 @@ mod tests {
         assert!(start.elapsed() >= Duration::from_millis(40));
     }
     #[test]
+    fn wire_robustness_standby_lengths_sessions_and_sequences_are_bounded() {
+        for (length, session, sequence) in [
+            (u32::MAX, [7; 16], 0),
+            ((codec::MAX_FRAME - codec::HEADER + 1) as u32, [7; 16], 0),
+            (5, [7; 16], 0), // Incomplete body, sender remains connected.
+            (0, [8; 16], 0),
+            (0, [7; 16], u64::MAX),
+        ] {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            let (mut server, _) = listener.accept().unwrap();
+            server.set_nonblocking(true).unwrap();
+            client
+                .set_write_timeout(Some(Duration::from_secs(1)))
+                .unwrap();
+            let mut bytes = codec::encode(&Frame {
+                session,
+                sequence,
+                message: Message::LobbyDenied,
+            })
+            .unwrap();
+            bytes[8..12].copy_from_slice(&length.to_le_bytes());
+            client.write_all(&bytes).unwrap();
+            assert!(
+                read_message(
+                    &mut server,
+                    [7; 16],
+                    Instant::now() + Duration::from_millis(20),
+                    &AtomicBool::new(false),
+                )
+                .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn wire_robustness_unbounded_tail_claim_never_reads_a_peer_sized_history() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let _client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (mut server, _) = listener.accept().unwrap();
+        server.set_nonblocking(true).unwrap();
+        assert_eq!(
+            fetch_tail(
+                &mut server,
+                [7; 16],
+                0,
+                u64::MAX,
+                Instant::now() + Duration::from_secs(1),
+                &AtomicBool::new(false),
+            )
+            .unwrap(),
+            None
+        );
+    }
+
+    #[test]
     fn bounded_history_detects_ahead_and_expired_prefixes() {
         let mut history = History::default();
         for order in 0..300 {
@@ -654,7 +710,7 @@ mod loopback_tests {
         }
         let mut peers = [None; SLOTS];
         let mut departed = [false; SLOTS];
-        let (gameplay, ingress) = mpsc::channel();
+        let (gameplay, ingress) = ingress::channel(GAMEPLAY_CAPACITY);
         Coordinator {
             owner,
             binding,
@@ -730,7 +786,7 @@ mod loopback_tests {
             .unwrap();
         let mut peers = [None; SLOTS];
         let mut departed = [false; SLOTS];
-        let (gameplay, _ingress) = mpsc::channel();
+        let (gameplay, _ingress) = ingress::channel(GAMEPLAY_CAPACITY);
         Coordinator {
             owner,
             binding,

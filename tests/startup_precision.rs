@@ -253,9 +253,18 @@ fn startup_precision_map_add_building_forwards_the_invocation_context() {
             panic!("unexpected stock charge")
         }
     }
-    struct Geometry;
+    struct Geometry(Precision);
     impl building_pool::GeometryBinding for Geometry {
         fn prepare(&mut self, _: usize, _: &mut [u8; 916]) -> Result<(), String> {
+            panic!("map construction must forward its precision")
+        }
+        fn prepare_with_precision(
+            &mut self,
+            _: usize,
+            _: &mut [u8; 916],
+            precision: Precision,
+        ) -> Result<(), String> {
+            assert_eq!(precision, self.0);
             Ok(())
         }
         fn model_height(&mut self, _: u32) -> Result<f32, String> {
@@ -318,7 +327,7 @@ fn startup_precision_map_add_building_forwards_the_invocation_context() {
                         variation: 0,
                         quality: 0,
                     },
-                    &mut Geometry,
+                    &mut Geometry(precision),
                     &mut Hooks
                 )
                 .unwrap(),
