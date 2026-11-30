@@ -69,6 +69,7 @@ impl Assets {
         &self,
         draw: &mut OwnedDraw,
         state: &PulseLights,
+        _detail: u8,
         camera: CameraSample,
     ) -> Result<(), String> {
         particles_gpu::fill(draw, &self.points(state), camera)
@@ -114,7 +115,7 @@ mod tests {
             up: [0., 1., 0.],
             vertical_fov: 1.,
         };
-        assets.fill(&mut draw, &state, camera).unwrap();
+        assets.fill(&mut draw, &state, 2, camera).unwrap();
         // Four camera-facing quads, each sampling the whole flare page.
         assert_eq!(draw.vertices.len(), 24);
         for quad in draw.vertices.chunks(6) {
@@ -129,6 +130,64 @@ mod tests {
             draw.rgba.chunks(4).any(|t| t[0] != t[1]),
             "flare texels kept"
         );
+    }
+
+    // Invented points, sizes and colours.
+    fn synthetic_lights() -> (Assets, PulseLights, FireworkTexture, CameraSample) {
+        let assets = Assets {
+            positions: [[0., 0., 40.], [20., 0., 40.], [0., 20., 40.], [20., 20., 40.]],
+        };
+        let mut rows = [0u8; 96];
+        for row in rows.chunks_mut(24) {
+            row[4..8].copy_from_slice(&9u32.to_le_bytes());
+            row[16..20].copy_from_slice(&0x8040_2010u32.to_le_bytes());
+            row[20..24].copy_from_slice(&3u32.to_le_bytes());
+        }
+        let camera = CameraSample {
+            eye: [0.; 3],
+            target: [0., 0., -1.],
+            up: [0., 1., 0.],
+            vertical_fov: 1.,
+        };
+        (
+            assets,
+            PulseLights::from_bytes(&rows).unwrap(),
+            FireworkTexture::synthetic(1, 1, vec![255; 4].into()),
+            camera,
+        )
+    }
+
+    #[test]
+    fn synthetic_pulse_light_size_is_the_squares_half_width() {
+        let (assets, state, flare, camera) = synthetic_lights();
+        let mut draw = assets.empty_draw(&flare);
+        assets.fill(&mut draw, &state, 2, camera).unwrap();
+        let points = assets.points(&state);
+        assert_eq!(draw.vertices.len(), points.len() * 6);
+        for (quad, point) in draw.vertices.chunks(6).zip(points) {
+            for axis in 0..2 {
+                let low = quad.iter().map(|v| v[axis]).fold(f32::MAX, f32::min);
+                let high = quad.iter().map(|v| v[axis]).fold(f32::MIN, f32::max);
+                assert_eq!(
+                    [low, high],
+                    [
+                        point.position[axis] - point.size,
+                        point.position[axis] + point.size
+                    ]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn synthetic_pulse_lights_are_hidden_only_at_low_detail() {
+        let (assets, state, flare, camera) = synthetic_lights();
+        let mut draw = assets.empty_draw(&flare);
+        // One retained surface, as in play, across changes of the option.
+        for (detail, quads) in [(2, 4), (0, 0), (1, 4), (0, 0), (2, 4)] {
+            assets.fill(&mut draw, &state, detail, camera).unwrap();
+            assert_eq!(draw.borrowed().vertices.len(), quads * 6, "detail {detail}");
+        }
     }
 
     #[test]
@@ -204,7 +263,7 @@ mod tests {
                 vertical_fov: 45.,
             };
             let mut draw = assets.empty_draw(&flare);
-            assets.fill(&mut draw, &state, camera).unwrap();
+            assets.fill(&mut draw, &state, 2, camera).unwrap();
             let [near, far] = camera::city_clip(eye[1]).unwrap();
             let projection = camera::projection(
                 45.,

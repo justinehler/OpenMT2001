@@ -1478,13 +1478,14 @@ fn update_city_pulse(
     renderer: &Renderer,
     index: Option<usize>,
     state: Option<&openmt2001::pulse_lights::PulseLights>,
+    detail: u8,
     camera: CameraSample,
     scene: &mut Scene,
     prepared: &mut PreparedScene,
 ) -> Result<(), String> {
     if let (Some(assets), Some(index), Some(state)) = (assets, index, state) {
         let draw = &mut scene.draws[index];
-        assets.fill(draw, state, camera)?;
+        assets.fill(draw, state, detail, camera)?;
         renderer.update_surface(prepared, index, &draw.borrowed(), scene.camera, None)?;
     }
     Ok(())

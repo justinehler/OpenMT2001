@@ -533,6 +533,7 @@ impl Intro {
             &self.renderer,
             view.pulse_draw,
             view.pulse_state.as_ref(),
+            view.settings_menu.graphics.detail,
             view.camera,
             &mut view.scene,
             &mut view.prepared,
