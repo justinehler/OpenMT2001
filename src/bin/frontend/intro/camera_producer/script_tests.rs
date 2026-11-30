@@ -13,12 +13,22 @@ fn image_bytes() -> Vec<u8> {
     put(&mut bytes, 0x3c, 0x80);
     bytes[0x80..0x84].copy_from_slice(b"PE\0\0");
     bytes[0x84..0x86].copy_from_slice(&0x14cu16.to_le_bytes());
-    bytes[0x86..0x88].copy_from_slice(&1u16.to_le_bytes());
+    bytes[0x86..0x88].copy_from_slice(&2u16.to_le_bytes());
     bytes[0x94..0x96].copy_from_slice(&32u16.to_le_bytes());
     bytes[0x98..0x9a].copy_from_slice(&0x10bu16.to_le_bytes());
     put(&mut bytes, 0xb4, 0x400000);
-    put(&mut bytes, 0xc8, 0x200000);
-    put(&mut bytes, 0xcc, 0x200);
+    // Typed registration discovery requires distinct executable code and a
+    // writable, non-executable VM receiver. Both sections are invented.
+    for (at, rva, size, raw, flags) in [
+        (0xb8, 0, 0x1e0000, 0x200, 0x60000020),
+        (0xe0, 0x1e0000, 0x20000, 0x1e0200, 0xc0000040),
+    ] {
+        put(&mut bytes, at + 8, size);
+        put(&mut bytes, at + 12, rva);
+        put(&mut bytes, at + 16, size);
+        put(&mut bytes, at + 20, raw);
+        put(&mut bytes, at + 36, flags);
+    }
     for y in 1..4 {
         for x in 1..3 {
             bytes[0x1368b8 + y * 113 + x] = b'+';
@@ -27,6 +37,22 @@ fn image_bytes() -> Vec<u8> {
     // Authored names and inert instruction shapes for registration readers.
     // No original executable bytes or strings are fixtures.
     let offset = |address: u32| (address - 0x400000 + 0x200) as usize;
+    // Authored numeric-binder roles: retain ECX in EDI, widen the stack
+    // float for the VM, call two helpers, and restore the caller's stack.
+    // The fixture instructions are decoded only; no machine code executes.
+    let mut binder = vec![
+        0x57, 0x8b, 0xf9, 0xd9, 0x44, 0x24, 8, 0x83, 0xec, 8, 0xdd, 0x1c, 0x24, 0x8b, 0x07, 0x50,
+    ];
+    for (target, tail) in [
+        (0x4d6500u32, &[0x8b, 0x07, 0x52, 0x50][..]),
+        (0x4d6510, &[0x83, 0xc4, 20, 0x5f, 0xc2, 8, 0][..]),
+    ] {
+        binder.push(0xe8);
+        let end = 0x4d64a0 + binder.len() as u32 + 4;
+        binder.extend_from_slice(&target.wrapping_sub(end).to_le_bytes());
+        binder.extend_from_slice(tail);
+    }
+    bytes[offset(0x4d64a0)..offset(0x4d64a0) + binder.len()].copy_from_slice(&binder);
     for id in 0..32u32 {
         let code = 0x5c0000 + id * 8;
         let name = 0x5d0000 + id * 64;
@@ -45,7 +71,7 @@ fn image_bytes() -> Vec<u8> {
         bytes[offset(address + 5)] = 0x68;
         put(&mut bytes, offset(address + 6), (id as f32).to_bits());
         bytes[offset(address + 10)..offset(address + 16)]
-            .copy_from_slice(&[0xb9, 0xb0, 0xaa, 0x93, 0, 0xe8]);
+            .copy_from_slice(&[0xb9, 0, 0, 0x5e, 0, 0xe8]);
         put(
             &mut bytes,
             offset(address + 16),
@@ -69,7 +95,7 @@ fn image_bytes() -> Vec<u8> {
                 put(&mut bytes, offset(address + 6), (id as f32).to_bits());
             }
             bytes[offset(address + mov)..offset(address + mov + 6)]
-                .copy_from_slice(&[0xb9, 0xb0, 0xaa, 0x93, 0, 0xe8]);
+                .copy_from_slice(&[0xb9, 0, 0, 0x5e, 0, 0xe8]);
             put(
                 &mut bytes,
                 offset(address + mov + 6),
