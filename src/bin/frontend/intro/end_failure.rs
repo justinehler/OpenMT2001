@@ -13,7 +13,7 @@ impl Intro {
             menu.cancel_input();
             self.end_failure = Some(menu.frontend_prompt_assets().prepare_error(
                 &self.renderer,
-                &format!("{error}\nPress Enter or Escape to return to the menu."),
+                &format!("Press Enter or Escape to return to the menu. {error}"),
             )?);
         }
         Ok(())
