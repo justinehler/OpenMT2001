@@ -25,8 +25,8 @@ Unmodified source: https://ffmpeg.org/releases/ffmpeg-8.0.3.tar.xz
 
 SHA-256: `6136812ea6d4e68bdba27e33c2a94382711cdf4f8602ffef056ff792bd6f9818`.
 
-`packaging/build-ffmpeg.sh` contains the complete configure allowlist and platform
-flags. Every binary package includes the exact configure line, `-buildconf`,
+`licenses/FFmpeg-SOURCE.txt` records the exact configure lines for all three
+platforms; `packaging/build-ffmpeg.sh` is the reproducible build entry point. Every binary package includes the exact configure line, `-buildconf`,
 `-L`, license inventory, LGPL text, and complete corresponding upstream source
 archive under `licenses/ffmpeg/`. FFmpeg libraries are linked statically;
 platform C/runtime libraries remain system dependencies. GPL, nonfree, version-3,
