@@ -818,7 +818,7 @@ mod synchronization_warning_tests {
     #[test]
     fn warning_text_is_loaded_by_executable_id_and_mapped_through_language_row_zero() {
         const START: u32 = 0x539e00;
-        const SIZE: usize = 0x20300;
+        const SIZE: usize = 0x20400;
         let mut bytes = vec![0; 0x200 + SIZE];
         bytes[..2].copy_from_slice(b"MZ");
         bytes[0x3c..0x40].copy_from_slice(&0x80u32.to_le_bytes());
