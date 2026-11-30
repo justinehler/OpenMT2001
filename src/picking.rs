@@ -38,8 +38,7 @@ pub enum Restriction {
     Building(Option<u32>),
 }
 
-/// Restricted arms of 4c2ba0. Filter the query itself, so an ineligible
-/// foreground object cannot hide the permitted descriptor or building.
+/// Compatibility projection of the retained script restriction into the shared picker.
 pub fn restricted_hover(
     projection: &QueryProjection,
     categories: &[QueryCategory],
@@ -48,53 +47,104 @@ pub fn restricted_hover(
     restriction: Restriction,
     strategic: bool,
 ) -> Result<Option<QueryHit>, String> {
-    match restriction {
-        Restriction::None => hover(projection, categories, selected, mouse),
-        Restriction::Block(id) => {
-            // 4c2c47 clears related building; -1 walks the main pool without
-            // the committed descriptor fallback. Strategic 4c2dc4 requires
-            // an actual descriptor index (there is no -1 walk in that arm).
+    let mode = match restriction {
+        Restriction::None => HoverMode::Unrestricted(None),
+        Restriction::Block(id) => HoverMode::Blocks(id),
+        Restriction::Building(id) => HoverMode::SelectedBuildings(id),
+    };
+    hover_mode(projection, categories, selected, mouse, mode, strategic)
+}
+
+/// The branches preceding ordinary world/person picking at 0x4c2c3c.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HoverMode {
+    Disabled,
+    Unrestricted(Option<u32>),
+    Blocks(Option<u32>),
+    SelectedBuildings(Option<u32>),
+}
+
+impl HoverMode {
+    /// The common gate returns before even querying a new hover (0x4c2baa).
+    pub fn update_hover<T>(
+        self,
+        previous: Option<T>,
+        query: impl FnOnce() -> Option<T>,
+    ) -> Option<T> {
+        if self == Self::Disabled {
+            previous
+        } else {
+            query()
+        }
+    }
+
+    pub fn person_pool(self, strategic: bool, shift: bool) -> bool {
+        shift && !strategic && matches!(self, Self::Unrestricted(_))
+    }
+}
+
+/// Apply the tutorial mode before any descriptor/building competes for hover.
+pub fn hover_mode(
+    projection: &QueryProjection,
+    categories: &[QueryCategory],
+    selected: Option<usize>,
+    mouse: [i32; 2],
+    mode: HoverMode,
+    strategic: bool,
+) -> Result<Option<QueryHit>, String> {
+    match mode {
+        HoverMode::Disabled => Ok(None),
+        HoverMode::Unrestricted(id) => {
+            hover_restricted(projection, categories, selected, mouse, id)
+        }
+        HoverMode::SelectedBuildings(id) if strategic => {
+            hover_restricted(projection, categories, selected, mouse, id)
+        }
+        HoverMode::SelectedBuildings(id) => {
+            // 0x4c2cea queries only the committed property's building chain.
+            let Some(category) = selected.filter(|&i| categories.get(i).is_some_and(|c| c.visible))
+            else {
+                return Ok(None);
+            };
+            Ok(
+                nearest_building(projection, &categories[category].buildings, mouse, id)?.map(
+                    |building| QueryHit {
+                        category,
+                        building: Some(building),
+                    },
+                ),
+            )
+        }
+        HoverMode::Blocks(id) => {
+            // 0x4c2c47 clears the related building. Wildcard ordinary picking
+            // excludes the committed descriptor and has no selected fallback.
+            // Strategic -1 has no supported descriptor lookup (0x4c2dcd).
+            if strategic && id.is_none() {
+                return Ok(None);
+            }
             let mut nearest = f32::from_bits(0x497423f0);
             let mut hit = None;
-            for (index, item) in categories.iter().enumerate() {
-                let eligible = match id {
+            for (category, item) in categories.iter().enumerate() {
+                let admitted = match id {
                     Some(id) => item.bounds.id == id,
-                    None => !strategic && item.visible && Some(index) != selected,
+                    None => item.visible && Some(category) != selected,
                 };
-                let b = &item.bounds;
-                if eligible
-                    && projection.query(&b.bounds, b.center, b.radius, mouse, &mut nearest)?
+                if admitted
+                    && projection.query(
+                        &item.bounds.bounds,
+                        item.bounds.center,
+                        item.bounds.radius,
+                        mouse,
+                        &mut nearest,
+                    )?
                 {
                     hit = Some(QueryHit {
-                        category: index,
+                        category,
                         building: None,
                     });
                 }
             }
             Ok(hit)
-        }
-        Restriction::Building(id) if strategic => {
-            // Strategic mode still scans properties (4c2dfc); 4c3020 keeps
-            // its optional building-ID filter in that mode too.
-            hover_restricted(projection, categories, selected, mouse, id)
-        }
-        Restriction::Building(id) => {
-            // 4c2ce0 / 4c3020: only buildings in the committed property,
-            // with descriptor visibility bit 1 set, can produce a target.
-            let Some((category, item)) = selected
-                .and_then(|index| categories.get(index).map(|item| (index, item)))
-                .filter(|(_, item)| item.visible)
-            else {
-                return Ok(None);
-            };
-            Ok(
-                nearest_building(projection, &item.buildings, mouse, id)?.map(|building| {
-                    QueryHit {
-                        category,
-                        building: Some(building),
-                    }
-                }),
-            )
         }
     }
 }
@@ -727,3 +777,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "picking_hover_tests.rs"]
+mod hover_mode_tests;

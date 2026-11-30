@@ -51,7 +51,7 @@ impl Intro {
                 let navigator_point = view.pointer.filter(|_| view.over_navigator());
                 let admission = crate::navigator::CaptionAdmission::from_status(
                     view.live_status.as_ref(),
-                    view.prompts.blocks_controls(),
+                    view.planning.is_some(),
                 );
                 let navigator_tooltip = view
                     .navigator_hover
@@ -395,22 +395,24 @@ impl Intro {
                     view.utility_report.dirty = false;
                 }
             }
-            let pick_policy = view.pick_policy();
-            let person_pool =
-                pick_policy.person_pool(self.camera_physical.left_shift(), view.strategic);
-            let hovered = view
-                .scene_pointer()
-                .filter(|_| !person_pool)
-                .and_then(|point| {
-                    self.assets.selection.pick_with_policy(
-                        view.camera,
-                        &view.scene,
-                        point,
-                        view.selected,
-                        pick_policy,
-                        view.strategic,
-                    )
-                });
+            let picking = view.pick_policy();
+            let mode = picking.hover_mode();
+            let picking_disabled = mode == openmt2001::picking::HoverMode::Disabled;
+            let person_pool = mode.person_pool(view.strategic, self.camera_physical.left_shift());
+            let hovered = mode.update_hover(view.hovered, || {
+                view.scene_pointer()
+                    .filter(|_| !person_pool)
+                    .and_then(|point| {
+                        self.assets.selection.pick_with_policy(
+                            view.camera,
+                            &view.scene,
+                            point,
+                            view.selected,
+                            picking,
+                            view.strategic,
+                        )
+                    })
+            });
             // 4ba6b2 supplies UI occupancy to 4c2bdc. Native groups retain
             // the actual operand; the existing presentation uses its panel
             // regions until that graph is installed.
@@ -423,7 +425,13 @@ impl Intro {
             };
             let caption_pointer =
                 view.world_caption_pointer(&self.assets.time_panel, self.menu.as_ref());
-            if !pick_policy.retains_caption(view.strategic, hovered) {
+            // Common picking disabled retains the primary (0x4c2baa).
+            // Strategic fixed-block hits bypass show/clear at 0x4c2df7.
+            if !picking_disabled
+                && !(view.strategic
+                    && matches!(mode, openmt2001::picking::HoverMode::Blocks(_))
+                    && hovered.is_some())
+            {
                 view.camera_focus.update_world(
                     activity,
                     view.strategic,
@@ -471,6 +479,7 @@ impl Intro {
                     },
                 )?;
             }
+            // Caption dwell advances independently at the central tail (0x4ba9da).
             if view.ui_graph.is_some() {
                 camera_live::focus::present(
                     view,

@@ -41,6 +41,19 @@ impl PickPolicy {
         }
     }
 
+    pub fn hover_mode(self) -> openmt2001::picking::HoverMode {
+        use openmt2001::picking::{HoverMode, Restriction};
+        if self.disabled {
+            HoverMode::Disabled
+        } else {
+            match self.restriction {
+                Restriction::None => HoverMode::Unrestricted(None),
+                Restriction::Block(id) => HoverMode::Blocks(id),
+                Restriction::Building(id) => HoverMode::SelectedBuildings(id),
+            }
+        }
+    }
+
     pub fn restricted(self) -> bool {
         self.restriction != openmt2001::picking::Restriction::None
     }
@@ -467,12 +480,32 @@ impl Assets {
         previous: Option<Hit>,
         only_building: Option<u32>,
     ) -> Option<Hit> {
-        self.pick_query(
+        self.pick_mode(
             camera,
             scene,
             point,
             previous,
-            (PickPolicy::default(), false, only_building),
+            openmt2001::picking::HoverMode::Unrestricted(only_building),
+            false,
+        )
+    }
+
+    pub fn pick_tutorial(
+        &self,
+        camera: openmt2001::flyby::CameraSample,
+        scene: &openmt2001::render_scene::Scene,
+        point: [i32; 2],
+        previous: Option<Hit>,
+        picking: openmt2001::tutorial_two_interaction::State,
+        strategic: bool,
+    ) -> Option<Hit> {
+        self.pick_mode(
+            camera,
+            scene,
+            point,
+            previous,
+            picking.hover_mode(),
+            strategic,
         )
     }
 
@@ -485,19 +518,27 @@ impl Assets {
         policy: PickPolicy,
         strategic: bool,
     ) -> Option<Hit> {
-        self.pick_query(camera, scene, point, previous, (policy, strategic, None))
+        self.pick_mode(
+            camera,
+            scene,
+            point,
+            previous,
+            policy.hover_mode(),
+            strategic,
+        )
     }
 
-    fn pick_query(
+    fn pick_mode(
         &self,
         camera: openmt2001::flyby::CameraSample,
         scene: &openmt2001::render_scene::Scene,
         point: [i32; 2],
         previous: Option<Hit>,
-        (policy, strategic, only_building): (PickPolicy, bool, Option<u32>),
+        mode: openmt2001::picking::HoverMode,
+        strategic: bool,
     ) -> Option<Hit> {
         use openmt2001::{camera as cpu, picking};
-        if policy.disabled {
+        if mode == picking::HoverMode::Disabled {
             return None;
         }
         let frustum = CategoryFrustum::with_distance_scale(
@@ -536,9 +577,11 @@ impl Assets {
                 buildings.push(picking::QueryBox {
                     // Only 4c3020's optional filter consumes this ID. Returned
                     // hits use building_indices below, never a pool/save slot.
-                    id: if only_building.is_some()
-                        || matches!(policy.restriction, picking::Restriction::Building(_))
-                    {
+                    id: if matches!(
+                        mode,
+                        picking::HoverMode::Unrestricted(Some(_))
+                            | picking::HoverMode::SelectedBuildings(_)
+                    ) {
                         b.runtime_slot.or(b.saved_slot).unwrap_or(i)
                     } else {
                         b.saved_slot.unwrap_or(i)
@@ -561,19 +604,8 @@ impl Assets {
             previous.and_then(|hit| category_indices.iter().position(|i| *i == hit.category));
         // Pointer remains in the fixed 1280x960 UI until this world boundary.
         let point = world_pointer(point, scene.world_size);
-        let hit = if only_building.is_some() {
-            picking::hover_restricted(projection, &categories, previous, point, only_building)
-        } else {
-            picking::restricted_hover(
-                projection,
-                &categories,
-                previous,
-                point,
-                policy.restriction,
-                strategic,
-            )
-        }
-        .ok()??;
+        let hit = picking::hover_mode(projection, &categories, previous, point, mode, strategic)
+            .ok()??;
         Some(Hit {
             category: category_indices[hit.category],
             building: hit.building.map(|i| building_indices[hit.category][i]),

@@ -2312,10 +2312,11 @@ impl Intro {
             }
             // Otherwise the pass shows what the cached world pick holds; a
             // pointer over a panel leaves that pick empty.
-            let policy = view.pick_policy();
-            let pick = if policy.disabled {
-                None
-            } else if policy.person_pool(self.camera_physical.left_shift(), view.strategic) {
+            let pick = if view
+                .pick_policy()
+                .hover_mode()
+                .person_pool(view.strategic, self.camera_physical.left_shift())
+            {
                 view.world_caption_pointer(&self.assets.time_panel, self.menu.as_ref())
                     .and_then(|point| {
                         crate::selection::person_pick(

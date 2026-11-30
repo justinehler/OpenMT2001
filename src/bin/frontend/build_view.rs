@@ -450,6 +450,7 @@ impl Assets {
             slider_capture: None,
             drag: None,
             plate_cells: PlateCells::default(),
+            held_plate: None,
             plate_alpha: 0x80,
             plate_delta: 0x20,
             grid: None,
@@ -1123,6 +1124,7 @@ pub struct State {
     slider_capture: Option<usize>,
     drag: Option<u8>,
     plate_cells: PlateCells,
+    held_plate: Option<([i32; 4], u32)>,
     plate_alpha: i32,
     plate_delta: i32,
     pub grid: Option<[[f32; 2]; 64]>,
@@ -1535,19 +1537,20 @@ impl State {
             && w.max(h) <= word(row, 0x40) as i32
             && openmt2001::building_pool::can_place(occupancy, [x0, y0, x1, y1])
     }
-    pub fn grid_overlay(&mut self, renderer: &Renderer) -> Result<Option<PreparedScene>, String> {
-        let Some(grid) = &self.grid else {
-            return Ok(None);
-        };
-        // Stage 2 shows the dragged base plate. The later adjustment screen
-        // shows the chosen building instead.
-        if self.step != 2 {
+    /// UI occupancy skips the update at 0x4c2bed, but 0x4b48ee still draws
+    /// the last active rectangle and colour. Keep draw state separate from input.
+    fn plate_rectangle_color(&mut self) -> Result<Option<([i32; 4], u32)>, String> {
+        if self.step != 2 || self.drag.is_none() || !self.button_down {
+            self.held_plate = None;
             return Ok(None);
         }
-        let Some(first) = self.drag else {
-            return Ok(None);
+        let Some(pointer) = self.pointer else {
+            return Ok(self.held_plate);
         };
-        let Some(pointer) = self.pointer.filter(|p| !self.parent_hit(*p)) else {
+        if self.parent_hit(pointer) {
+            return Ok(self.held_plate);
+        }
+        let Some(grid) = &self.grid else {
             return Ok(None);
         };
         let Some(last) = build_panel::nearest_cell(
@@ -1557,33 +1560,19 @@ impl State {
         else {
             return Ok(None);
         };
+        let Some(first) = self.drag else {
+            return Ok(None);
+        };
         let rectangle = build_panel::rectangle_from_cells(first, last)?;
-        let [x0, y0, x1, y1] = rectangle;
-        let ids = [
-            x0 * 8 + y0,
-            (x1 + 1) * 8 + y0,
-            (x1 + 1) * 8 + y1 + 1,
-            x0 * 8 + y1 + 1,
-        ];
-        // Original 4b48ee..4b4940 submits just the selected two-triangle
-        // base plate, not 8x8 grid lines. 4c369a resets alpha on every held
-        // update before 4c3761 selects white (eligible) or red (invalid).
-        // Keep the subsequent pulse advance; the button-up path skips the reset.
-        if self.button_down {
-            self.plate_alpha = 0x80;
-        }
+        // 0x4c369a resets alpha on each held update, before white/red selection.
+        self.plate_alpha = 0x80;
         let rgb = if self.footprint_allowed(rectangle) {
             0x00ff_ffff
         } else {
             0x00ff_0000
         };
         let color = ((self.plate_alpha as u32) << 24) | rgb;
-        let mut surface = Surface::solid();
-        surface.quad(
-            ids.map(|i| grid[i as usize].map(|v| v * 0.5)),
-            [[0.; 2]; 4],
-            [color; 4],
-        );
+        self.held_plate = Some((rectangle, color));
         let next = self.plate_alpha + self.plate_delta;
         if !(0..=255).contains(&next) {
             self.plate_alpha = next.clamp(0, 255);
@@ -1591,6 +1580,28 @@ impl State {
         } else {
             self.plate_alpha = next;
         }
+        Ok(self.held_plate)
+    }
+
+    pub fn grid_overlay(&mut self, renderer: &Renderer) -> Result<Option<PreparedScene>, String> {
+        let Some(([x0, y0, x1, y1], color)) = self.plate_rectangle_color()? else {
+            return Ok(None);
+        };
+        let Some(grid) = &self.grid else {
+            return Ok(None);
+        };
+        let ids = [
+            x0 * 8 + y0,
+            (x1 + 1) * 8 + y0,
+            (x1 + 1) * 8 + y1 + 1,
+            x0 * 8 + y1 + 1,
+        ];
+        let mut surface = Surface::solid();
+        surface.quad(
+            ids.map(|i| grid[i as usize].map(|v| v * 0.5)),
+            [[0.; 2]; 4],
+            [color; 4],
+        );
         Ok(Some(renderer.prepare(
             &[surface.draw()],
             PROJECTION,
@@ -1827,6 +1838,7 @@ impl State {
         if self.close {
             return false;
         }
+        let press = down && !self.button_down;
         self.button_down = down;
         if !down {
             self.scroll_repeat.cancel();
@@ -1859,6 +1871,14 @@ impl State {
                 self.sample_captured_slider();
             }
             if self.step == 3 && self.kind != 2 && self.message.is_none() {
+                // 0x420f20 leaves the radios in press mode (0x443360,
+                // mode 2). 0x424600 restores the quality's stored design
+                // and refreshes its preview immediately, even if released off it.
+                if press && let Some(q) = QUALITY.iter().position(|r| hit(*r, p)) {
+                    self.quality = q;
+                    self.changed();
+                    return true;
+                }
                 self.slider_capture = [FLOOR_SLIDER, STYLE_SLIDER]
                     .iter()
                     .position(|bounds| hit(slider_track(*bounds), p));
@@ -1877,6 +1897,7 @@ impl State {
                 if let Some(cell) = self.drag {
                     self.plate_cells.press(cell);
                 }
+                self.held_plate = None;
                 self.plate_alpha = 0x80;
                 self.plate_delta = 0x20;
             }
@@ -2026,11 +2047,6 @@ impl State {
             3 => {
                 if self.kind == 2 {
                     return false;
-                }
-                if let Some(q) = QUALITY.iter().position(|r| hit(*r, p) && hit(*r, origin)) {
-                    self.quality = q;
-                    self.changed();
-                    return true;
                 }
                 if let Some(delta) = slider_arrow_step(FLOOR_SLIDER, p, origin) {
                     let row = self
@@ -2348,8 +2364,9 @@ pub fn verify_live_context(
     assert_eq!(state.context.provides_text_ids(39).unwrap(), [1077]);
     let click = |state: &mut State, p: [i32; 2]| {
         state.pointer(Some(p));
-        let pressed = state.mouse(true);
-        state.mouse(false) || pressed
+        let press = state.mouse(true);
+        let release = state.mouse(false);
+        press || release
     };
     // Fresh category 33 and its entire district are city-owned. Exercise
     // player-owned lists separately from the live worker's unchanged city.
@@ -2864,7 +2881,7 @@ pub fn verify_live_context(
     // Native generic radio children cue on press and after leaving/re-entering
     // while held; release clears the latch for the next press.
     state.pointer(Some([196, 355]));
-    assert!(!state.mouse(true));
+    assert!(state.mouse(true));
     assert!(state.pointer_click_cue());
     assert!(!state.pointer_click_cue());
     state.pointer(Some([700, 700]));
@@ -2874,9 +2891,9 @@ pub fn verify_live_context(
     state.pointer(Some([700, 700]));
     assert!(!state.mouse(false));
     state.pointer(Some([196, 355]));
-    assert!(!state.mouse(true));
+    assert!(state.mouse(true));
     assert!(state.pointer_click_cue());
-    assert!(state.mouse(false));
+    assert!(!state.mouse(false));
     // At the default 960x720 window, one planning-panel unit is 1.5
     // physical pixels. The visible native radio and arrow footprints own
     // their respective hitboxes; crossing between adjacent controls does not.
@@ -3876,6 +3893,7 @@ mod plate_readout_tests {
             slider_capture: None,
             drag: None,
             plate_cells: PlateCells::default(),
+            held_plate: None,
             plate_alpha: 0x80,
             plate_delta: 0x20,
             grid: Some(std::array::from_fn(|i| {
@@ -4103,6 +4121,96 @@ mod plate_readout_tests {
     }
 
     #[test]
+    fn quality_radios_select_once_on_press_and_keep_selection_on_any_release() {
+        for (quality, &[l, t, r, b]) in QUALITY.iter().enumerate() {
+            let mut state = style_planner();
+            state.sync_model_variants(&style_models()).unwrap();
+            state.quality = (quality + 1) % 3;
+            state.choices = [1, 2, 3];
+            state.quote = Some(BuildInspection {
+                total: 1234.,
+                category_locked: false,
+                placement_allowed: true,
+                affordable: true,
+                preview: None,
+                submitted: false,
+                command: openmt2001::construction::Command {
+                    category: 0,
+                    rectangle: [0, 0, 3, 3],
+                    height: 9,
+                    kind: 1,
+                    business: BAKERY,
+                    variation: 0,
+                    quality: state.quality as i8,
+                    owner: 1,
+                    components: [0.; 4],
+                },
+            });
+            state.preview_phase = Some(9);
+            state.preview_draws = 1;
+            let point = [(l + r) as i32, (t + b) as i32];
+            state.pointer(Some(point));
+            assert!(state.mouse(true), "quality {quality} activates on press");
+            assert_eq!(state.quality, quality);
+            assert_displayed_style_is_requested(&state, state.choices[quality]);
+            assert_eq!(state.choices, [1, 2, 3]);
+            assert!(state.needs_quote);
+            assert!(state.quote.is_none(), "press invalidates the old price");
+            assert_eq!(state.preview_phase, None);
+            assert_eq!(state.preview_draws, 0);
+
+            // Simulate the quote/preview having caught up while held. Further
+            // samples, including re-entry, must not invalidate them again.
+            state.needs_quote = false;
+            state.preview_phase = Some(9);
+            state.preview_draws = 1;
+            for held_point in [Some(point), Some([350, 470]), Some(point), None] {
+                state.pointer(held_point);
+                assert!(!state.mouse(true));
+                assert_eq!(state.quality, quality);
+                assert!(!state.needs_quote);
+                assert_eq!(state.preview_phase, Some(9));
+                assert_eq!(state.preview_draws, 1);
+            }
+            assert!(!state.mouse(false), "release outside the window is silent");
+            assert_eq!(state.quality, quality);
+            for release_point in [point, [350, 470]] {
+                state.pointer(Some(point));
+                assert!(state.mouse(true));
+                state.needs_quote = false;
+                state.pointer(Some(release_point));
+                assert!(!state.mouse(false));
+                assert_eq!(state.quality, quality);
+                assert!(!state.needs_quote);
+                assert_eq!(state.choices, [1, 2, 3]);
+            }
+        }
+    }
+
+    #[test]
+    fn quality_radios_ignore_drag_in_and_unavailable_controls() {
+        let point = [196, 355];
+        for (step, kind, message) in [(2, 1, None), (3, 2, None), (3, 1, Some(1201))] {
+            let mut state = style_planner();
+            state.step = step;
+            state.kind = kind;
+            state.message = message;
+            state.pointer(Some(point));
+            assert!(!state.mouse(true));
+            assert!(!state.mouse(false));
+            assert_eq!(state.quality, 0);
+            assert!(!state.needs_quote);
+        }
+        let mut state = style_planner();
+        state.pointer(Some([350, 470]));
+        assert!(!state.mouse(true));
+        state.pointer(Some(point));
+        assert!(!state.mouse(false));
+        assert_eq!(state.quality, 0);
+        assert!(!state.needs_quote);
+    }
+
+    #[test]
     fn build_style_selection_tracks_floor_quality_and_plate_counts() {
         let models = style_models();
         for change in 0..3 {
@@ -4306,6 +4414,34 @@ mod plate_readout_tests {
             assert!(state.grid_overlay(&renderer).unwrap().is_none());
             assert_eq!(state.placement_choices_pending, allowed);
             assert_eq!(state.rectangle, allowed.then_some(rectangle));
+        }
+    }
+
+    #[test]
+    fn held_plate_retains_rectangle_colour_and_pulse_over_construction_panel() {
+        for allowed in [true, false] {
+            let mut state = planner();
+            let last = (0..6)
+                .flat_map(|x| (0..6).map(move |y| [x, y]))
+                .find(|&[x, y]| state.footprint_allowed([0, 0, x, y]) == allowed)
+                .unwrap();
+            over(&mut state, 0, 0);
+            state.mouse(true);
+            over(&mut state, last[0], last[1]);
+            let plate = state.plate_rectangle_color().unwrap().unwrap();
+            assert_eq!(plate.0, [0, 0, last[0], last[1]]);
+            assert_eq!(plate.1, if allowed { 0x80ff_ffff } else { 0x80ff_0000 });
+            let pulse = (state.plate_alpha, state.plate_delta);
+            // This synthetic planner has its panel away from the synthetic lot.
+            state.input_bounds = [400., 300., 600., 450.];
+            state.pointer(Some([900, 700]));
+            assert!(state.parent_hit(state.pointer.unwrap()));
+            for _ in 0..4 {
+                assert_eq!(state.plate_rectangle_color().unwrap(), Some(plate));
+                assert_eq!((state.plate_alpha, state.plate_delta), pulse);
+            }
+            state.mouse(false);
+            assert_eq!(state.plate_rectangle_color().unwrap(), None);
         }
     }
 

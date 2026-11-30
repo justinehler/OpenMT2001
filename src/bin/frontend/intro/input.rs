@@ -2154,13 +2154,12 @@ impl Intro {
                     }
                     if pressed
                         && !view.mouse_buttons[1]
+                        // Tutorial restrictions take precedence over the
+                        // Shift person pool, and disabled picking admits none.
                         && view
                             .pick_policy()
-                            .person_pool(self.camera_physical.left_shift(), view.strategic)
-                        && !view
-                            .live_status
-                            .as_ref()
-                            .is_some_and(|s| s.tutorial_controls.picking_disabled)
+                            .hover_mode()
+                            .person_pool(view.strategic, self.camera_physical.left_shift())
                         && let Some(point) = view.scene_pointer()
                     {
                         let picked = crate::selection::person_pick(
@@ -2190,9 +2189,10 @@ impl Intro {
                     }
                     if pressed
                         && !view.mouse_buttons[1]
-                        && (!self.camera_physical.left_shift()
-                            || view.strategic
-                            || view.pick_policy().restricted())
+                        && !view
+                            .pick_policy()
+                            .hover_mode()
+                            .person_pool(view.strategic, self.camera_physical.left_shift())
                         && !view
                             .live_status
                             .as_ref()

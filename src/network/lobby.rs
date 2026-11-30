@@ -36,6 +36,13 @@ pub enum Request {
         token: i8,
         ready: bool,
     },
+    /// Resolve one arrow against the authority's current roster. The sender's
+    /// transport identity selects the row, as with legacy Edit requests.
+    Character {
+        direction: i8,
+    },
+    /// Change only readiness, preserving intervening character selections.
+    ToggleReady,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -196,6 +203,17 @@ impl Snapshot {
                 row.peer = Some(peer);
                 Ok(())
             }
+            Request::Character { direction } => {
+                let row = next.local_row(peer).ok_or(Error::Peer)?;
+                let token = next.unused(next.rows[row].player.token, direction)?;
+                next.rows[row].player.token = token;
+                Ok(())
+            }
+            Request::ToggleReady => {
+                let row = next.local_row(peer).ok_or(Error::Peer)?;
+                next.rows[row].player.ready = !next.rows[row].player.ready;
+                Ok(())
+            }
             Request::Edit { token, ready } => {
                 let row = next.local_row(peer).ok_or(Error::Peer)?;
                 next.rows[row].player.token = token;
@@ -222,8 +240,8 @@ impl Snapshot {
             Ok(())
         })
     }
-    /// The host can change its own human and AI/open/closed rows. Remote human
-    /// controls never become host controls, even if transport and row differ.
+    /// Only the authority applies these actions. Switching a remote human's
+    /// kind removes that peer and replaces the row with a computer (0x4a1b40).
     pub fn action(&mut self, action: Action, token_names: &[Vec<u8>; 10]) -> Result<()> {
         if action == Action::Start {
             return Err(Error::Phase);
@@ -245,15 +263,18 @@ impl Snapshot {
                 Action::Ready => next.rows[0].player.ready = true,
                 Action::Kind(row) => {
                     let slot = next.rows.get(row).ok_or(Error::Row)?;
-                    if slot.peer.is_some() {
+                    if slot.peer == Some(0) {
                         return Err(Error::Peer);
                     }
                     let kind = match slot.player.kind {
-                        RowKind::Open => RowKind::Ai,
+                        RowKind::Open | RowKind::Human => RowKind::Ai,
                         RowKind::Ai => RowKind::Closed,
                         RowKind::Closed => RowKind::Open,
-                        RowKind::Human => return Err(Error::Peer),
                     };
+                    // The original clears the old character before finding the
+                    // first free one, so the removed human's token is available.
+                    next.rows[row].peer = None;
+                    next.rows[row].player.token = -1;
                     let token = if kind == RowKind::Ai {
                         next.unused(-1, 1)?
                     } else {
@@ -284,19 +305,12 @@ impl Snapshot {
     }
     pub fn client_edit(&self, peer: u8, action: Action) -> Result<Request> {
         let row = self.local_row(peer).ok_or(Error::Peer)?;
-        let player = &self.rows[row].player;
         Ok(match action {
             Action::Character {
                 row: target,
                 direction,
-            } if row == target => Request::Edit {
-                token: self.unused(player.token, direction)?,
-                ready: player.ready,
-            },
-            Action::Ready => Request::Edit {
-                token: player.token,
-                ready: !player.ready,
-            },
+            } if row == target && matches!(direction, -1 | 1) => Request::Character { direction },
+            Action::Ready => Request::ToggleReady,
             _ => return Err(Error::Peer),
         })
     }
@@ -306,6 +320,7 @@ impl Request {
         match self {
             Self::Join { name, token } if text(name, 31) && (0..10).contains(token) => Ok(()),
             Self::Edit { token, .. } if (0..10).contains(token) => Ok(()),
+            Self::Character { direction: -1 | 1 } | Self::ToggleReady => Ok(()),
             _ => Err(Error::Row),
         }
     }
