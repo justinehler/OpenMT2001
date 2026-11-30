@@ -49,10 +49,10 @@ pub(super) fn geometry(raw: &RawPe<'_>) -> Result<StrategicGeometry, Absence> {
                     quads.insert(points);
                 }
             }
-            if let Some(transform) = transform(c) {
-                if transform.into_iter().all(|a| float(raw, a).is_ok()) {
-                    transforms.insert(transform);
-                }
+            if let Some(transform) = transform(c)
+                && transform.into_iter().all(|a| float(raw, a).is_ok())
+            {
+                transforms.insert(transform);
             }
         }
     }
@@ -63,13 +63,12 @@ pub(super) fn geometry(raw: &RawPe<'_>) -> Result<StrategicGeometry, Absence> {
     let [scale, x, z] = transforms.into_iter().next().ok_or(Absence::Missing)?;
     let mut positions = [[0.; 3]; 4];
     let mut uvs = [[0.; 2]; 4];
-    for row in 0..4 {
-        for axis in 0..3 {
-            positions[row][axis] = float(raw, quad + (row * 12 + axis * 4) as u32)?;
-        }
-        for axis in 0..2 {
-            uvs[row][axis] = float(raw, quad + 48 + (row * 8 + axis * 4) as u32)?;
-        }
+    // Four XYZ points followed by their four UV pairs.
+    for (i, value) in positions.iter_mut().flatten().enumerate() {
+        *value = float(raw, quad + i as u32 * 4)?;
+    }
+    for (i, value) in uvs.iter_mut().flatten().enumerate() {
+        *value = float(raw, quad + 48 + i as u32 * 4)?;
     }
     Ok(StrategicGeometry {
         positions,
