@@ -8,11 +8,20 @@ pub(super) fn restore(
     if buildings.len() != restored.len() * 916 {
         return Err("V2 building pool size differs".into());
     }
-    let _native = save.building_prefixes()?;
-    for (dst, src) in restored.iter_mut().zip(buildings.chunks_exact(916)) {
-        if dst[..64] != src[..64] {
+    // Native 447d70 copies the saved prefixes, then 445f50 reassigns +18
+    // as each building is attached in category-chain order. Demolition leaves
+    // gaps in the saved positions, so compare the two serialized sections,
+    // not the runtime prefixes after that legitimate native fixup.
+    let native = save.building_prefixes()?;
+    for ((dst, src), prefix) in restored
+        .iter_mut()
+        .zip(buildings.chunks_exact(916))
+        .zip(native.chunks_exact(64))
+    {
+        if prefix != &src[..64] {
             return Err("V2/native building prefixes disagree".into());
         }
+        // Keep native geometry, category links and rebuilt list positions.
         dst[0x58..0x80].copy_from_slice(&src[0x58..0x80]);
     }
     Ok(())
