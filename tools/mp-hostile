@@ -107,6 +107,10 @@ def probes(case, slot):
     if case == "offers":
         return [(20, inbox(slot, 0xff, 0x23, 7, bits)) for bits in
                 [0x7fc00000, 0x7f800000, 0xff800000, 0x7f7fffff, 0xff7fffff]]
+    if case == "transfer-max":
+        # Its own row takes two blocks for amounts no game reaches.
+        return [(13, request(100000 + i, owner, 0x16, struct.pack("<ihB", amount, block, owner)))
+                for i, (amount, block) in enumerate([(-0x7fffffff, 7), (0x7fffffff, 8)])]
     if case == "wrong-owner":
         return [(13, request(100000, 1, 0x16, struct.pack("<ihB", 1, 7, 1))),
                 (20, inbox(0, 0xff, 0x34, 0))]
@@ -376,6 +380,11 @@ class Relay:
                             p = redirect(p, self.successor)
                         if s is server and tag == 16:
                             self.rejected += 1
+                        if s is client and tag == 13 and self.case == "terms-max" \
+                                and struct.unpack_from("<I", p, 45)[0] == 0x18:
+                            # Every price and the rent of the peer's own terms.
+                            p = p[:66] + struct.pack("<I", 0x7f7fffff) * 7 + p[94:]
+                            self.sent += 1
                         if s is client and tag not in (4, 9, 25, 28):
                             sequence = struct.unpack_from("<Q", p, 28)[0] + delta
                             next_sequence = sequence + 1
@@ -465,6 +474,8 @@ def run(args, case, stage):
         stdout, stderr = open(out / f"{name}.log", "w"), open(out / f"{name}.err", "w")
         files.extend([stdout, stderr])
         command = host if name == "host" else common + ["--join", f"127.0.0.1:{address}"]
+        if name == "bad" and case == "terms-max":
+            command = command + ["--actions", "tools/mp-soak-actions/terms-max-client.txt"]
         processes[name] = subprocess.Popen(command, stdout=stdout, stderr=stderr)
 
     def await_humans(count):
@@ -640,7 +651,7 @@ CASES = {
               "lobby-session", "lobby-sequence", "lobby-requests", "lobby-gameplay",
               "lobby-command", "lobby-sync", "lobby-chat", *LOBBY_AUTHORITY],
     "city": ["none", "indices", "inbox", "construction-floats", "quote-max", "quote-max-one",
-             "terms-floats", "offers",
+             "terms-floats", "terms-max", "transfer-max", "offers",
              "wrong-owner", "auction", "authority", "authority-result", "generation",
              "malformed", "truncated", "oversized", "session", "sequence", "flood",
              "flood-sustained", "stall", "deaf"],
