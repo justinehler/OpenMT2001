@@ -38,6 +38,7 @@ fn scene() -> Scene {
         animation: Some(Animation {
             draw_distance_scale: 1.,
             original_fog: None,
+            fog_enabled: true,
             width: 1280,
             height: 960,
             facades: Vec::new(),
@@ -141,5 +142,65 @@ fn draw_distance_scale_keeps_daylight_fog_proportional() {
             original.distances().map(f32::to_bits)
         );
         city.set_draw_distance_scale(2.).unwrap();
+    }
+}
+
+#[test]
+fn fog_switch_preserves_enabled_draw_state_and_toggles_live() {
+    let mut city = scene();
+    city.advance_daylight(6, 197, camera()).unwrap();
+    city.reframe(camera()).unwrap();
+    let expected_light = synthetic_suncolors().sample(6, 197).unwrap().fog;
+    let expected_distances = expected_light.distances().map(f32::to_bits);
+    let fog_bits = |fog: Option<crate::render::EyeFog>| {
+        fog.map(|f| [f.color, f.start.to_bits(), f.end.to_bits()])
+    };
+    let expected = Some([
+        expected_light.color,
+        expected_distances[0],
+        expected_distances[1],
+    ]);
+    assert_eq!(fog_bits(city.fog), expected);
+    let original_camera = city.camera.map(f32::to_bits);
+    let original_ground = city.ground_colors;
+    city.set_fog_enabled(true).unwrap();
+    assert_eq!(
+        fog_bits(city.fog),
+        expected,
+        "ON preserves the old fog inputs bit for bit"
+    );
+    for enabled in [false, true, false, true] {
+        city.set_fog_enabled(enabled).unwrap();
+        assert_eq!(fog_bits(city.fog), if enabled { expected } else { None });
+        city.reframe(camera()).unwrap();
+        assert_eq!(city.camera.map(f32::to_bits), original_camera);
+        assert_eq!(city.ground_colors, original_ground);
+    }
+}
+
+#[test]
+fn fog_disabled_before_daylight_stays_off_across_distance_and_time_updates() {
+    let mut city = scene();
+    city.set_fog_enabled(false).unwrap();
+    assert!(city.fog.is_none());
+    for (phase, counter) in [(0, 0), (6, 197), (12, 400), (23, 1)] {
+        city.advance_daylight(phase, counter, camera()).unwrap();
+        assert!(city.fog.is_none());
+        for scale in [2., 1.5, 1.] {
+            city.set_draw_distance_scale(scale).unwrap();
+            assert!(city.fog.is_none());
+        }
+        // Also exercise the unchanged-time early return.
+        city.advance_daylight(phase, counter, camera()).unwrap();
+        assert!(city.fog.is_none());
+        city.set_fog_enabled(true).unwrap();
+        let expected = synthetic_suncolors().sample(phase, counter).unwrap().fog;
+        let fog = city.fog.unwrap();
+        assert_eq!(fog.color, expected.color);
+        assert_eq!(
+            [fog.start, fog.end].map(f32::to_bits),
+            expected.distances().map(f32::to_bits)
+        );
+        city.set_fog_enabled(false).unwrap();
     }
 }

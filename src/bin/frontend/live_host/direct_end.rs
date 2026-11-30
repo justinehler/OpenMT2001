@@ -9,6 +9,11 @@ pub(super) struct State {
     played: Option<Played>,
     requested: Option<(bool, i32)>,
     applied: bool,
+    next_step: usize,
+    menu: Option<ResultMenu>,
+    presentation: Vec<camera_bridge::EndEffect>,
+    pending: Option<camera_bridge::EndEffect>,
+    public_ui: bool,
 }
 struct Played {
     index: usize,
@@ -20,6 +25,10 @@ struct Played {
     statistics_menu: ResultMenu,
 }
 impl State {
+    pub(super) fn take_presentation(&mut self) -> Vec<camera_bridge::EndEffect> {
+        std::mem::take(&mut self.presentation)
+    }
+
     fn bind(&mut self, catalog: &Catalog, difficulty: u32, profile: Option<&Path>, option: u32) {
         if self.played.is_some() {
             return;
@@ -47,9 +56,60 @@ impl State {
         }
     }
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Step {
+    History,
+    StopFireworks,
+    HideScenes,
+    ResetTransport,
+    InputPause,
+    Mode0,
+    Mode4,
+    Inactive,
+    Frontend,
+    Destination,
+    Residents,
+    TimedCommands,
+    ScriptEvents,
+    Persist,
+    ClearOption,
+}
+const STEPS: [Step; 15] = [
+    Step::History,
+    Step::StopFireworks,
+    Step::HideScenes,
+    Step::ResetTransport,
+    Step::InputPause,
+    Step::Mode0,
+    Step::Mode4,
+    Step::Inactive,
+    Step::Frontend,
+    Step::Destination,
+    Step::Residents,
+    Step::TimedCommands,
+    Step::ScriptEvents,
+    Step::Persist,
+    Step::ClearOption,
+];
+
 impl Host {
+    /// Whether offline Game.End has retired this session.
+    pub fn direct_end_started(&self) -> bool {
+        self.direct_end.requested.is_some()
+    }
+    /// Completed statistics retain their existing Close interaction.
+    pub fn direct_end_pending(&self) -> bool {
+        self.direct_end_started() && !self.result_completed
+    }
+    /// The ordinary Intro presenter consumes End effects through Status.
+    /// Headless sessions have no UI effects; the camera bridge has its own ack.
+    pub fn enable_direct_end_presentation(&mut self) {
+        self.direct_end.public_ui = true;
+    }
+
     pub(super) fn bind_direct_end(&mut self, session: &Session<'_>) {
-        if session.connected.is_none() {
+        if session.connected.is_none() && session.result_presentation().is_none() {
+            session.scripts.runtime.retire_on_end(true);
             self.direct_end.bind(
                 &session.catalog,
                 session.difficulty as u32,
@@ -71,8 +131,12 @@ impl Host {
         }
     }
     /// Worker boundary for direct endings. Sequence and connected requests keep
-    /// their existing paths. This is still after the Lua callback returns.
-    pub(super) fn settle_direct_end(&mut self, session: &mut Session<'_>) -> bool {
+    /// their existing paths. Pending UI effects suspend this transaction.
+    pub(super) fn settle_direct_end(
+        &mut self,
+        session: &mut Session<'_>,
+        assets: &CommandAssets<'_, '_>,
+    ) -> bool {
         if session.connected.is_some() || session.result_presentation().is_some() {
             return false;
         }
@@ -90,30 +154,179 @@ impl Host {
         if self.failure.is_some() {
             return true;
         }
-        let stats = || {
-            let stats = openmt2001::stats_panel::State::show(
-                session.world.objective.kind,
-                false,
-                session.roster.manager.players.len(),
-            )?;
-            openmt2001::stats_panel::Snapshot::from_session(session, &stats)?;
-            Ok(stats)
-        };
-        // Validate before any award. Tutorials and abandonment do not need a graph.
-        let needs_stats = self.direct_end.requested.is_some_and(|r| r.0)
-            && self.direct_end.played.as_ref().is_some_and(|p| !p.tutorial);
-        let stats = if needs_stats {
-            stats().map(Some)
-        } else {
-            Ok(None)
-        };
-        let result = stats.and_then(|stats| self.finish_direct_end(&mut session.catalog, stats));
+        let result = self.run_end_steps(|host, step| host.apply_end_step(session, assets, step));
         if let Err(error) = result {
             self.fail(error);
         }
         true
     }
-    fn finish_direct_end(
+    /// Advance only after each effect completes. Pending presentation yields to
+    /// the worker request loop; a retry never samples history or awards twice.
+    fn run_end_steps(
+        &mut self,
+        mut apply: impl FnMut(&mut Host, Step) -> Result<bool, String>,
+    ) -> Result<(), String> {
+        while let Some(&step) = STEPS.get(self.direct_end.next_step) {
+            if !apply(self, step)? {
+                break;
+            }
+            self.direct_end.next_step += 1;
+        }
+        Ok(())
+    }
+    fn end_presentation(
+        &mut self,
+        session: &Session<'_>,
+        step: camera_bridge::EndPresentation,
+    ) -> Result<bool, String> {
+        if self.camera_bridge.is_none() {
+            return self.poll_end_presentation(step);
+        }
+        self.request_camera(camera_bridge::Operation::Apply {
+            operation: camera_bridge::NativeOperation::EndPresentation(step),
+            admission: self.camera_admission(session),
+        })
+        .map(|_| true)
+        .map_err(|e| e.to_string())
+    }
+    fn poll_end_presentation(
+        &mut self,
+        step: camera_bridge::EndPresentation,
+    ) -> Result<bool, String> {
+        if !self.direct_end.public_ui {
+            return Ok(true);
+        }
+        if let Some(pending) = &self.direct_end.pending {
+            if pending.step() != &step {
+                return Err("End presentation acknowledgement out of order".into());
+            }
+            if !pending.completed()? {
+                return Ok(false);
+            }
+            self.direct_end.pending = None;
+            return Ok(true);
+        }
+        let effect = camera_bridge::EndEffect::new(step);
+        self.direct_end.presentation.push(effect.clone());
+        self.direct_end.pending = Some(effect);
+        Ok(false)
+    }
+    fn apply_end_step(
+        &mut self,
+        session: &mut Session<'_>,
+        assets: &CommandAssets<'_, '_>,
+        step: Step,
+    ) -> Result<bool, String> {
+        use camera_bridge::EndPresentation as Ui;
+        match step {
+            Step::History => {
+                let accounts = session.roster.account_prefixes(&session.world.city)?;
+                session.population.sample_history(
+                    &mut session.history,
+                    &session.world.city,
+                    &accounts,
+                    assets.image,
+                )?;
+            }
+            Step::StopFireworks => {
+                if !self.end_presentation(session, Ui::StopFireworks)? {
+                    return Ok(false);
+                }
+            }
+            Step::HideScenes => {
+                if !self.end_presentation(session, Ui::HideScenes)? {
+                    return Ok(false);
+                }
+                self.time_runtime
+                    .lock()
+                    .map_err(|_| "Time runtime poisoned")?
+                    .hide(0)?;
+                self.pending_prompts.clear();
+                self.pending_prompt_closes.clear();
+                self.prompt_promotions_seen = 0;
+                self.prompt_closes_seen = 0;
+                self.prompt_state.lock().clear();
+                session.hooks.end_prompts();
+                self.event_list_visible = false;
+                self.event_list_opening = false;
+            }
+            Step::ResetTransport => {
+                if !self.end_presentation(session, Ui::ResetTransport)? {
+                    return Ok(false);
+                }
+            }
+            Step::InputPause => {
+                //4ba1f3: unlike Pause(), this increments reason0 only if the
+                //shared group2 suspension latch has not already been acquired.
+                if session.world.pause.bytes[8] == 0 {
+                    session.world.pause.pause(0, |event, _| {
+                        event.apply(&mut session.hooks.timers);
+                        Ok(())
+                    })?;
+                }
+            }
+            Step::Mode0 => {
+                if !self.end_presentation(session, Ui::Mode0)? {
+                    return Ok(false);
+                }
+            }
+            Step::Mode4 => {
+                if !self.end_presentation(session, Ui::Mode4)? {
+                    return Ok(false);
+                }
+            }
+            Step::Inactive => {
+                self.game_active = false;
+                self.running = false;
+            }
+            Step::Frontend => {
+                if !self.end_presentation(session, Ui::Frontend)? {
+                    return Ok(false);
+                }
+            }
+            Step::Destination => {
+                let needs_stats = self.direct_end.requested.is_some_and(|r| r.0)
+                    && self.direct_end.played.as_ref().is_some_and(|p| !p.tutorial);
+                let stats = if needs_stats {
+                    let stats = openmt2001::stats_panel::State::show(
+                        session.world.objective.kind,
+                        false,
+                        session.roster.manager.players.len(),
+                    )?;
+                    openmt2001::stats_panel::Snapshot::from_session(session, &stats)?;
+                    Some(stats)
+                } else {
+                    None
+                };
+                self.apply_direct_end(&mut session.catalog, stats)?;
+            }
+            Step::Residents => {
+                session
+                    .world
+                    .city
+                    .ledgers
+                    .residents
+                    .reset_resident_slots()?;
+                session.world.city.ledgers.residents.active_count = 0;
+                session.world.city.creation.auxiliary.reset_for_residents();
+            }
+            Step::TimedCommands => {
+                session.live_commands = Default::default();
+            }
+            Step::ScriptEvents => {
+                session.scripts.events = Default::default();
+            }
+            Step::Persist => {
+                self.persist_direct_end(&session.catalog)?;
+            }
+            Step::ClearOption => {
+                session.session_option_word = 0;
+                self.complete_direct_end();
+            }
+        }
+        Ok(true)
+    }
+    fn apply_direct_end(
         &mut self,
         catalog: &mut Catalog,
         stats: Option<openmt2001::stats_panel::State>,
@@ -162,15 +375,41 @@ impl Host {
             result?;
             self.direct_end.applied = true;
         }
-        if let Some(path) = &played.profile {
+        self.direct_end.menu = Some(menu);
+        Ok(())
+    }
+    fn persist_direct_end(&self, catalog: &Catalog) -> Result<(), String> {
+        if let Some(path) = self
+            .direct_end
+            .played
+            .as_ref()
+            .and_then(|p| p.profile.as_ref())
+        {
             openmt2001::campaign_store::save_progress(catalog, path)?;
         }
-        self.tutorial_completed = completed && played.tutorial;
+        Ok(())
+    }
+    fn complete_direct_end(&mut self) {
+        self.tutorial_completed = self.direct_end.requested.is_some_and(|r| r.0)
+            && self.direct_end.played.as_ref().is_some_and(|p| p.tutorial);
         self.result_completed = true;
-        self.abandoned_menu = Some(menu);
+        self.abandoned_menu = self.direct_end.menu;
         self.result_request = None;
         self.game_active = false;
         self.running = false;
+    }
+    #[cfg(test)]
+    fn finish_direct_end(
+        &mut self,
+        catalog: &mut Catalog,
+        stats: Option<openmt2001::stats_panel::State>,
+    ) -> Result<(), String> {
+        if self.result_completed {
+            return Ok(());
+        }
+        self.apply_direct_end(catalog, stats)?;
+        self.persist_direct_end(catalog)?;
+        self.complete_direct_end();
         Ok(())
     }
 }

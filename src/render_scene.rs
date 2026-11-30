@@ -328,6 +328,29 @@ impl OwnedDraw {
 
     pub fn borrowed(&self) -> TexturedDraw<'_> {
         let count = self.active_vertices.unwrap_or(self.vertices.len());
+        // Optional channels may be absent, but a present channel must cover
+        // every submitted vertex (as required by render::expand_vertices).
+        // Reject malformed geometry rather than inventing colors or UVs.
+        let invalid = count > self.vertices.len()
+            || self.specular.as_ref().is_some_and(|v| v.len() < count)
+            || self.diffuse_alpha.as_ref().is_some_and(|v| v.len() < count)
+            || self.secondary.as_ref().is_some_and(|s| s.uv.len() < count);
+        let count = if invalid {
+            static LOGGED_INVALID_DRAW: std::sync::Once = std::sync::Once::new();
+            LOGGED_INVALID_DRAW.call_once(|| {
+                eprintln!(
+                    "Discarding malformed {:?} draw: active {count}, vertices {}, specular {:?}, diffuse alpha {:?}, secondary UV {:?}",
+                    self.mode,
+                    self.vertices.len(),
+                    self.specular.as_ref().map(Vec::len),
+                    self.diffuse_alpha.as_ref().map(Vec::len),
+                    self.secondary.as_ref().map(|s| s.uv.len()),
+                );
+            });
+            0
+        } else {
+            count
+        };
         TexturedDraw {
             view_projection: self.view_projection,
             vertices: &self.vertices[..count],
@@ -2019,6 +2042,7 @@ fn assemble_with_style_internal(
         Some(Animation {
             draw_distance_scale: 1.,
             original_fog: fog,
+            fog_enabled: true,
             width,
             height: height_pixels,
             facades,
@@ -2383,6 +2407,7 @@ fn relight_facades(
 struct Animation {
     draw_distance_scale: f32,
     original_fog: Option<crate::render::EyeFog>,
+    fog_enabled: bool,
     width: u32,
     height: u32,
     facades: Vec<(usize, FacadeInputs)>,
@@ -2778,7 +2803,32 @@ impl Scene {
         if let Some(layer) = &mut self.halos {
             layer.draw_distance_scale = scale;
         }
-        self.fog = state.original_fog.map(|fog| fog.with_distance_scale(scale));
+        self.fog = state
+            .fog_enabled
+            .then_some(state.original_fog)
+            .flatten()
+            .map(|fog| fog.with_distance_scale(scale));
+        Ok(())
+    }
+
+    pub fn fog_enabled(&self) -> bool {
+        self.animation
+            .as_ref()
+            .is_none_or(|state| state.fog_enabled)
+    }
+
+    /// The switch at 0x4f09a0 gates fog blending, leaving projection and clear
+    /// state alone. Keep the daylight sample so enabling it again is immediate.
+    pub fn set_fog_enabled(&mut self, enabled: bool) -> Result<(), String> {
+        let state = self
+            .animation
+            .as_mut()
+            .ok_or("scene was not prepared for animation")?;
+        state.fog_enabled = enabled;
+        self.fog = enabled
+            .then_some(state.original_fog)
+            .flatten()
+            .map(|fog| fog.with_distance_scale(state.draw_distance_scale));
         Ok(())
     }
 
@@ -2852,7 +2902,9 @@ impl Scene {
             end,
         });
         self.fog = state
-            .original_fog
+            .fog_enabled
+            .then_some(state.original_fog)
+            .flatten()
             .map(|fog| fog.with_distance_scale(state.draw_distance_scale));
         let sky = crate::sky::Sky::original();
         let sky_colors = sky.colors(sun);
@@ -3750,6 +3802,7 @@ mod tests {
         }
     }
 
+    #[cfg(any(feature = "capture", feature = "native"))]
     #[test]
     #[ignore = "requires original intro assets and a GPU adapter"]
     fn animated_environment_advances_on_normal_logic_ticks() {
@@ -4601,6 +4654,10 @@ mod temporal_city_lighting_regressions {
         assert_native_normal_colors(&scene, &observations, row_for(7, 0), Some(slot));
     }
 }
+
+#[cfg(test)]
+#[path = "render_scene/owned_draw_tests.rs"]
+mod owned_draw_tests;
 
 #[cfg(test)]
 #[path = "render_scene/street_furniture_tests.rs"]

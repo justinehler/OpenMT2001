@@ -248,11 +248,19 @@ pub enum Event<'a> {
 }
 
 impl Session<'_> {
-    /// Poll admitted ingress before the host's pause/timer gate.
+    /// Poll clients and transport failures before the host's pause/timer gate.
     pub fn pump_connected_commands(
         &mut self,
         image: &crate::pe::PeImage<'_>,
         policy: &mut Policy,
+    ) -> Result<(), String> {
+        self.poll_connected_commands(image, policy, false)
+    }
+    fn poll_connected_commands(
+        &mut self,
+        image: &crate::pe::PeImage<'_>,
+        policy: &mut Policy,
+        maintenance: bool,
     ) -> Result<(), String> {
         let Some(connection) = &mut self.connected else {
             return Ok(());
@@ -268,7 +276,7 @@ impl Session<'_> {
             &self.world.city.ledgers.businesses,
             &self.world.city.categories,
         );
-        connection.commands.pump(
+        connection.commands.poll(
             &connection.worker,
             tick,
             &mut self.live_commands,
@@ -276,12 +284,13 @@ impl Session<'_> {
             targets,
             &mut self.world.city.pause,
             &mut self.hooks.timers,
+            maintenance,
         )?;
         if connection.commands.take_promotion() {
             self.promote_connected(image)?;
-            // Lost follows Promoted in the worker FIFO. Admit it in the new
-            // role, before scheduling the old authority's departure.
-            return self.pump_connected_commands(image, policy);
+            // Schedule the departures retained by Promoted in the new role,
+            // before issuing a grant. A later Lost notification is idempotent.
+            return self.poll_connected_commands(image, policy, maintenance);
         }
         connection.commands.release_dropped(
             &mut self.world.city.buildings,
@@ -351,7 +360,7 @@ impl Session<'_> {
         image: &crate::pe::PeImage<'_>,
         policy: &mut Policy,
     ) -> Result<bool, String> {
-        self.pump_connected_commands(image, policy)?;
+        self.poll_connected_commands(image, policy, true)?;
         let Some(connection) = self.connected.as_mut().filter(|c| !c.worker.host_lost()) else {
             return Ok(false);
         };
@@ -432,6 +441,9 @@ impl Session<'_> {
         assets: &CommandAssets<'_, '_>,
         _notifications: bool,
     ) -> Result<(), String> {
+        if self.scripts.runtime.session_ended() {
+            return Ok(());
+        }
         let closes_script = name == "InterfacePromptDismiss"
             && self
                 .hooks
@@ -495,6 +507,9 @@ impl Session<'_> {
             )
         })();
         self.models = std::mem::take(geometry.registrar_mut());
+        if self.scripts.runtime.session_ended() {
+            return Ok(());
+        }
         let refreshed = self
             .population
             .refresh_city(&self.world.city, assets.board)
@@ -508,7 +523,11 @@ impl Session<'_> {
         if closes_script {
             self.hooks.close_script_prompt(false);
         }
-        result.and(refreshed)
+        if self.scripts.runtime.session_ended() {
+            Ok(())
+        } else {
+            result.and(refreshed)
+        }
     }
     /// Run the original normal logic ordering over the retained session. Host
     /// effects are synchronous; a failing boundary preserves preceding stores.
@@ -530,6 +549,9 @@ impl Session<'_> {
     ) -> Result<(), String> {
         self.pump_connected_commands(assets.image, policy)?;
         // The receive router runs in network maintenance, even while paused.
+        if self.scripts.runtime.session_ended() {
+            return Ok(());
+        }
         self.receive_connected_messages(assets.image, policy.player_message_prior, &mut boundary)?;
         // In a connected game a player message for another peer leaves through
         // the transport (0x450490/0x4e2590) once this batch's simulation ends.
@@ -552,7 +574,19 @@ impl Session<'_> {
         //481718..481736 keeps the level script countdown active in auction
         //mode when the retained selected level object's+85c byte is nonzero.
         policy.scheduler.alternate_script_active = self.tutorial_state != 0;
-        if self.world.pause.has_reason() {
+        if self
+            .connected
+            .as_ref()
+            .is_some_and(|c| c.commands.late_notice.is_waiting())
+        {
+            return Ok(());
+        }
+        let mut late = self
+            .connected
+            .as_mut()
+            .and_then(|c| c.commands.take_late_ready());
+        let resume_late = late.is_some();
+        if self.world.pause.has_reason() && late.is_none() {
             return Ok(());
         }
         let image = assets.image;
@@ -640,11 +674,13 @@ impl Session<'_> {
                 camera: policy.camera,
                 distance_disabled: policy.distance_disabled,
             };
-            let result = dispatch.advance_with_animations(
-                &mut self.world,
-                &mut policy.scheduler,
-                animations,
-                |event, clock, city, scheduler, dispatch| {
+            #[rustfmt::skip]
+            let mut dispatch_command = |event, clock: &mut crate::clock::Clock, city: &mut level_startup::City,
+                scheduler: &mut scheduler::Controls,
+                dispatch: &mut crate::level_runtime::Dispatch<'_, crate::traffic::road::models::Models<'_>>| {
+                    if self.scripts.runtime.session_ended() {
+                        return Err("Game.End retired the current simulation batch".into());
+                    }
                     let event = match event {
                         crate::level_runtime::Event::AccountPosted(posting) => {
                             boundary(Event::AccountPosted(posting), clock)?;
@@ -1112,6 +1148,9 @@ impl Session<'_> {
                             std::mem::swap(context.utilities, &mut self.hooks.utilities);
                             script_context.update_clock(clock);
                             result?;
+                            if self.scripts.runtime.session_ended() {
+                                return Err("Game.End retired the current simulation batch".into());
+                            }
                             dispatch.population.refresh_bindings_if_changed(city,&self.resident_models,&self.people)?;
                             if self.hooks.commands.len() != command_start {
                                 boundary(Event::ScriptCommands(&self.hooks.commands[command_start..]), clock)?;
@@ -1157,7 +1196,7 @@ impl Session<'_> {
                             };
                             let mut outgoing_auctions=Vec::new();
                             let mut prepared_room=false;
-                            self.live_commands.drain_scheduling(&mut clocks, |command,enqueue| {
+                            let mut apply = |command: &live_commands::Command, enqueue: &mut dyn FnMut(live_commands::Command, crate::local_commands::Schedule) -> Result<(), String>| {
                                 if self.connected.is_some() && !matches!(command,live_commands::Command::Auction{..}|live_commands::Command::CategoryReady{..}|live_commands::Command::PropertyTransfer {..}|live_commands::Command::Build(_)|live_commands::Command::Demolish(_)|live_commands::Command::Open(_)|live_commands::Command::Convert(_)|live_commands::Command::SellBusiness(_)|live_commands::Command::Takeover(_)|live_commands::Command::Terms(_)|live_commands::Command::EventCard(_)
                                     // Kind 9 status and kind 10 removal of a departed player (0x450670).
                                     |live_commands::Command::OutcomeNotice{..}|live_commands::Command::Eliminate{..}) {
@@ -1219,7 +1258,12 @@ impl Session<'_> {
                                 });
                                 announcement.context.update_clock(command_context.clock);
                                 result
-                            })?;
+                            };
+                            if let Some(command) = late.take() {
+                                self.live_commands.apply_immediate(&command, &clocks, &mut apply)?;
+                            } else {
+                                self.live_commands.drain_scheduling(&mut clocks, &mut apply)?;
+                            }
                             if let Some(connection)=&mut self.connected {
                                 if prepared_room {
                                     connection.synchronization.auction_prepared(&mut runtime.city.pause,&mut self.hooks.timers)?;
@@ -1553,8 +1597,29 @@ impl Session<'_> {
                         other => return boundary(Event::Tick(other), clock),
                     }
                     Ok(0)
-                },
-            );
+                };
+            // Resume 450a30 at the receive tick before any scheduler step,
+            // including while reason-1 or script pauses disable timed work.
+            let result = (|| {
+                if resume_late {
+                    dispatch_command(
+                        crate::level_runtime::Event::Scheduled(scheduler::Event::Helper(0x480ec0)),
+                        &mut self.world.clock,
+                        &mut self.world.city,
+                        &mut policy.scheduler,
+                        &mut dispatch,
+                    )?;
+                }
+                if self.world.pause.has_reason() {
+                    return Ok(());
+                }
+                dispatch.advance_with_animations(
+                    &mut self.world,
+                    &mut policy.scheduler,
+                    animations,
+                    &mut dispatch_command,
+                )
+            })();
             context.hourly.before_six_sound = policy.scheduler.before_six_sound;
             policy.hourly = context.hourly;
             result
@@ -1567,6 +1632,11 @@ impl Session<'_> {
         // record that sales update directly (0x4625c0), so copy the accounts
         // again here: between batches the records always hold the live values
         // the panels, saves and the next batch's first readers see.
+        let result = if self.scripts.runtime.session_ended() {
+            Ok(())
+        } else {
+            result
+        };
         let result = result.and_then(|()| self.roster.publish_accounts(&self.world.city));
         if policy.scheduler.iterations == admitted_iterations {
             policy.scheduler.iterations = requested_iterations;

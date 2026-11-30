@@ -1790,7 +1790,7 @@ impl<'data> Session<'data> {
                 stage.map.clone()
             } else {
                 crate::skirmish_maps::Catalog::discover(input.scripts)?
-                    .resolve(input.scripts, &launch.map)?
+                    .resolve_launch(input.scripts, &launch.map)?
             })
         } else {
             None
@@ -1874,6 +1874,7 @@ impl<'data> Session<'data> {
             )?;
         }
         if skirmish.is_some() || saved_net {
+            scenarios::register_maps(&mut scripts.runtime, input.scripts)?;
             let relative = format!("{}/initialpref.lua", input.scenario);
             scripts
                 .runtime
@@ -2453,6 +2454,10 @@ pub struct Hooks {
     pub timers: Vec<crate::timers::Task>,
 }
 impl Hooks {
+    /// Finish hides messages without invoking their dismissal catches.
+    pub fn end_prompts(&mut self) {
+        *self.script_prompts.borrow_mut() = (self.commands.len(), Default::default());
+    }
     pub fn script_prompt(&self) -> Option<crate::prompt_queue::Request> {
         let mut metadata = self.script_prompts.borrow_mut();
         let (seen, state) = &mut *metadata;
@@ -2644,3 +2649,6 @@ mod build_acceptance_tests {
 
 #[cfg(test)]
 mod script_bindings_tests;
+
+#[cfg(test)]
+mod older_content_tests;

@@ -118,6 +118,7 @@ pub(crate) fn inspection_products(
         navigator: PreparedScene::default(),
         navigator_owners: Vec::new(),
         navigator_bounds: navigator_bounds,
+        navigator_hover: Default::default(),
         navigator_pressed: false,
         tutorial_go_to_block_pressed: false,
         tooltip: None,

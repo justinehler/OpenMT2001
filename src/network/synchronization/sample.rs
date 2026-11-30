@@ -75,6 +75,13 @@ pub struct Dialogs {
     active: Option<u32>,
 }
 impl Dialogs {
+    pub fn push(&mut self, message: u32) {
+        self.pending.push_back(message);
+    }
+    pub fn is_waiting(&self) -> bool {
+        self.is_active() || !self.pending.is_empty()
+    }
+
     pub fn is_active(&self) -> bool {
         self.active.is_some()
     }
