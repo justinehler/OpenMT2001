@@ -13,6 +13,10 @@ use openmt2001::{
 };
 use std::{fs, path::Path, sync::mpsc};
 
+#[cfg(test)]
+#[path = "build_view/era_tests.rs"]
+mod era_tests;
+
 pub struct Assets {
     base: Vec<Surface>,
     textures: Vec<Surface>,
@@ -402,9 +406,11 @@ impl Assets {
     }
     pub fn open(&self, context: Context) -> Result<State, String> {
         let close = context.entry() == build_panel::Entry::Exit;
+        // 424010 uses the retained style lists, not the calendar word. Reload
+        // 4806b0/4bc860 leaves the 2000 lists intact when later files are absent.
         let styles = self
             .styles
-            .get(context.era as usize)
+            .get(openmt2001::building_styles::bank(context.era))
             .ok_or("Planning era outside supplied parameter files")?
             .clone();
         let type_businesses = [
@@ -4630,6 +4636,27 @@ mod type_list_tests {
             text_colors: [0; 17],
             entry_bounds: [0.; 4],
             input_bounds: [0., 0., 200., 300.],
+        }
+    }
+
+    #[test]
+    fn planner_keeps_supplied_styles_for_late_and_invalid_eras() {
+        let mut assets = assets();
+        assets.styles = (0..8)
+            .map(|era| Styles {
+                qualities: std::array::from_fn(|quality| vec![era * 16 + quality as u32]),
+            })
+            .collect();
+        for era in [0, 1, 6, 7, 8, 9, 15, i32::MAX as u32, u32::MAX] {
+            let mut context = planner(1).context.clone();
+            context.era = era;
+            let state = assets.open(context).unwrap();
+            assert!(!state.close);
+            assert_eq!(state.context.era, era, "the calendar must remain unchanged");
+            assert_eq!(
+                state.styles.qualities,
+                assets.styles[era.min(7) as usize].qualities
+            );
         }
     }
 

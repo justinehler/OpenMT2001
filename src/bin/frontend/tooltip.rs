@@ -388,7 +388,7 @@ pub(crate) fn board_strings(installer: &Path) -> Result<Vec<Vec<u8>>, String> {
     //4922e0 installs USA board strings at2242, skipping the source character map.
     //The current native inspection host uses the supplied USA board.
     let path = installer.join("Standard/fonts/board/usa");
-    let packed = openmt2001::packed_language::PackedLanguage::load(&path.join("tycoon"))?;
+    let packed = openmt2001::packed_language::PackedLanguage::load_board(&path.join("tycoon"))?;
     Ok(packed.rows().into_iter().map(<[u8]>::to_vec).collect())
 }
 
@@ -397,7 +397,7 @@ pub(crate) fn board_strings(installer: &Path) -> Result<Vec<Vec<u8>>, String> {
 pub fn localized_strings(installer: &Path, base: &[&[u8]]) -> Result<Vec<Vec<u8>>, String> {
     let mut strings: Vec<_> = base.iter().map(|s| s.to_vec()).collect();
     let path = installer.join("Standard/fonts/board/usa/tycoon");
-    let board = openmt2001::packed_language::PackedLanguage::load(&path)?;
+    let board = openmt2001::packed_language::PackedLanguage::load_board(&path)?;
     crate::board_selection::overlay(&mut strings, &board)?;
     Ok(strings)
 }

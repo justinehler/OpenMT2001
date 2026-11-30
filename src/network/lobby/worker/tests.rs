@@ -33,6 +33,38 @@ fn wait(handle: &Handle, mut accept: impl FnMut(&Update) -> bool) -> Update {
         }
     }
 }
+/// Leave gameplay unconsumed at the receiver, but prove every prior queued
+/// send arrived. Chat uses a separate worker queue and can overtake gameplay.
+pub(crate) fn gameplay_fence(sender: &Handle, binding: network::SessionBinding, receiver: &Handle) {
+    let (done, flushed) = mpsc::channel();
+    sender
+        .gameplay_commands
+        .send(Command::FlushGameplay(done))
+        .unwrap();
+    flushed.recv_timeout(WAIT).expect("gameplay sends stalled");
+    // Synchronization sends enter the reliable transport directly. Only send
+    // the marker once the worker has queued the entire gameplay prefix there.
+    let marker = Message::Barrier {
+        sender: 0,
+        complete: 0,
+    };
+    let peer = receiver.chat_view().unwrap().local_peer;
+    assert!(
+        sender
+            .send_synchronization(binding, Some(peer), marker.clone())
+            .unwrap()
+    );
+    let deadline = Instant::now() + WAIT;
+    loop {
+        if let Some(ingress) = receiver.poll_synchronization() {
+            assert_eq!(ingress.message, marker);
+            return;
+        }
+        receiver.validate().unwrap();
+        assert!(Instant::now() < deadline, "gameplay prefix did not arrive");
+        thread::sleep(Duration::from_millis(2));
+    }
+}
 fn host_open(settings: Settings) -> Open {
     Open::Host {
         address: "127.0.0.1:0".parse().unwrap(),
@@ -780,6 +812,48 @@ pub(crate) fn playing_pair(with_ai: bool) -> (Handle, Handle, u8) {
     (host, client, view.local_peer)
 }
 
+#[cfg(feature = "lua4")]
+#[test]
+fn gameplay_fence_retains_requests_across_multiple_worker_batches() {
+    use network::{
+        Transfer,
+        commands::{Gameplay, Request},
+    };
+    let (host, client, _) = playing_pair(false);
+    host.bind_world(1).unwrap();
+    let binding = client.bind_world(2).unwrap();
+    // The worker takes at most 32 queued commands per pass. The marker must
+    // follow all passes, while leaving the receiver's gameplay FIFO intact.
+    for serial in 0..96 {
+        client
+            .send_gameplay(
+                binding,
+                None,
+                Message::CommandRequest(Request::transfer(
+                    serial,
+                    Transfer {
+                        category: 7,
+                        owner: 2,
+                        amount: 500,
+                        due: 0,
+                    },
+                )),
+            )
+            .unwrap();
+    }
+    gameplay_fence(&client, binding, &host);
+    for serial in 0..96 {
+        let Some(Gameplay::Frame(ingress)) = host.poll_gameplay() else {
+            panic!("request {serial} did not precede the fence");
+        };
+        let Message::CommandRequest(request) = ingress.message else {
+            panic!("expected request {serial}");
+        };
+        assert_eq!(request.serial, serial);
+    }
+    assert!(host.poll_gameplay().is_none());
+}
+
 /// Pause after Start is sent, before any client reports its content ready.
 fn preparing_peers(count: usize) -> (Handle, Vec<(Handle, u8)>, network::Content) {
     let host = spawn_worker(owner(), host_open(settings())).unwrap();
@@ -884,6 +958,10 @@ pub(crate) fn replace_standby_candidate(
                     Err(error) => panic!("{error}"),
                 }
             };
+            // Accepted sockets can inherit the listener's nonblocking mode
+            // on Windows/macOS. This raw responder uses blocking read_exact
+            // and write_all, bounded by the timeouts below.
+            socket.set_nonblocking(false).unwrap();
             socket.set_read_timeout(Some(WAIT)).unwrap();
             socket.set_write_timeout(Some(WAIT)).unwrap();
             let mut bytes = [0; network::codec::HEADER + 13];
@@ -2092,10 +2170,23 @@ fn resumed_synchronization_waits_for_the_simulation_promotion_acknowledgment() {
         assert!(Instant::now() < end);
         thread::sleep(Duration::from_millis(5));
     }
+    // Promotion only proves the successor has adopted its end. The survivor
+    // can still be reading the standby reply, with no application connection
+    // to send on. Wait for its adoption too before sending the sample.
+    loop {
+        if let Some(Gameplay::Authority { binding, slot }) = late.poll_gameplay() {
+            assert_eq!(binding, lb);
+            assert_eq!(slot, early_slot);
+            break;
+        }
+        late.validate_binding(lb).unwrap();
+        assert!(Instant::now() < end, "survivor did not adopt its authority");
+        thread::sleep(Duration::from_millis(5));
+    }
     assert!(
         late.send_synchronization(
             lb,
-            None,
+            Some(early_slot),
             Message::StateSample(Sample {
                 sender: 2,
                 tick: 200,

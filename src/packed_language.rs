@@ -20,6 +20,13 @@ impl PackedLanguage {
         Self::parse_with_namespace(off, bytes, namespace)
     }
 
+    /// 4922e0 reads board-local rows before projecting the selected board into
+    /// the main language suffix. A valid board is not an incomplete UI bank.
+    pub fn parse_board(off: &[u8], bytes: Vec<u8>) -> Result<Self, String> {
+        let namespace = TextNamespace::board_local(off, &bytes);
+        Self::parse_with_namespace(off, bytes, namespace)
+    }
+
     /// Attach runtime products of validated semantic field/registration readers.
     /// Native IDs must never enter the canonical lookup path directly.
     pub fn parse_with_namespace(
@@ -66,11 +73,20 @@ impl PackedLanguage {
         })
     }
     pub fn load(path: &Path) -> Result<Self, String> {
+        Self::load_with(path, Self::parse)
+    }
+    pub fn load_board(path: &Path) -> Result<Self, String> {
+        Self::load_with(path, Self::parse_board)
+    }
+    fn load_with(
+        path: &Path,
+        parse: fn(&[u8], Vec<u8>) -> Result<Self, String>,
+    ) -> Result<Self, String> {
         let read = |extension| {
             let p = path.with_extension(extension);
             fs::read(&p).map_err(|e| format!("{}: {e}", p.display()))
         };
-        Self::parse(&read("off")?, read("bin")?).map_err(|e| format!("{}: {e}", path.display()))
+        parse(&read("off")?, read("bin")?).map_err(|e| format!("{}: {e}", path.display()))
     }
     /// Install a role relationship decoded from this installation's source
     /// data, before installing a board. Conflicting producers make the key
@@ -228,6 +244,34 @@ mod namespace_tests {
                 .collect(),
             rows.concat(),
         )
+    }
+
+    #[test]
+    fn board_local_rows_overlay_without_an_unrecognized_ui_bank_notice() {
+        use crate::executable::notice::Report;
+        for labels in [1, 4] {
+            let report = Report::default();
+            let _scope = report.enter();
+            let alphabet: Vec<u8> = (0..95).collect();
+            let mut rows = vec![alphabet.clone()];
+            rows.extend((0..labels).map(|_| b"Invented board label".to_vec()));
+            let references: Vec<_> = rows.iter().map(Vec::as_slice).collect();
+            let (off, bin) = encoded(&references);
+            let board = PackedLanguage::parse_board(&off, bin.clone()).unwrap();
+            let mut base_rows = vec![alphabet, b"Keep this row".to_vec()];
+            base_rows.extend((0..labels).map(|_| b"Old label".to_vec()));
+            let mut base = PackedLanguage::test_rows(base_rows);
+            base.overlay(2, &board).unwrap();
+            assert_eq!(base.row(1).unwrap(), b"Keep this row");
+            for index in 0..labels {
+                assert_eq!(base.row(2 + index).unwrap(), b"Invented board label");
+            }
+            assert!(report.notices().is_empty());
+            // An unrecognized main UI bank still reports its weaker mapping.
+            PackedLanguage::parse(&off, bin).unwrap();
+            assert_eq!(report.notices().len(), 1);
+            assert_eq!(report.notices()[0].feature, "Labels");
+        }
     }
 
     #[test]

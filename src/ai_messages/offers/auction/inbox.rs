@@ -147,8 +147,25 @@ pub fn retry(
     image: &PeImage<'_>,
 ) -> Result<i32, String> {
     let cash = f32::from_bits(word(&player.bytes, 4));
-    if loan && (cash.is_nan() || cash < image.auction_retry_cutoff()?) {
-        return Ok(0);
+    if loan {
+        let data = image.game_data()?;
+        let retry = match data.get(crate::game_data::OFFER_RETRY) {
+            Ok(retry) => retry,
+            Err(error)
+                if matches!(
+                    error.reason,
+                    crate::game_data::Absence::Uncatalogued
+                        | crate::game_data::Absence::UnsupportedSchema
+                ) =>
+            {
+                return Err(error.to_string());
+            }
+            // Missing source data disables this offer, without inventing a cap.
+            Err(_) => return Ok(0),
+        };
+        if cash.is_nan() || cash < retry.loan_cash_cutoff {
+            return Ok(0);
+        }
     }
     let mut chance = Sum::from_i32(crate::ai_profiles::reserve(word(&player.bytes, 0x150)));
     chance.mul_f32(image.f32_at(0x525210)?)?;

@@ -111,6 +111,25 @@ not a request to read arbitrary executable bytes.
 
 ## Catalogue and count basis
 
+The N0 implementation starts in `game_data`: declare an owned `GameItem` and
+an `ItemKey<T>`, register its type, source index, schema minor, requirements and
+dependencies with `StoreBuilder`, then insert a validated product or an explicit
+`Absence`. `finish` rejects cycles and undeclared dependencies and propagates
+dependency failures. `require_city` evaluates only the selected city's required
+items; optional absence never rejects extraction. All notices use the existing
+`executable::notice::Report`, retained by the installation and entered by workers.
+
+`executable::game_data::extract` is the source adapter. The first family is
+`ai.offer_retry`, consumed by the live auction retry gate (477db0). The regular
+asset loader retains an `Arc<GameDataStore>` inside its shared `SceneInputs`,
+and headless startup retains the same store contract for its run. Temporary
+`PeImage::with_game_data` views allow unmigrated families to coexist without
+rediscovering migrated products; isolated legacy views lazily extract once per
+view, and resolved executable owners cache once per owner. N1–N11 add families
+to this builder and replace their consumer reads with typed `get` calls. N12
+removes the remaining source views and legacy constructors. N0 does not write
+or read a local pack, and does not claim closure of other families.
+
 The expected initial catalogue is **192 named families**. This is a planning
 estimate, not 192 proven unique source objects. The design decomposition below
 contains 121 table/scalar/text/presentation families plus 22 process loader

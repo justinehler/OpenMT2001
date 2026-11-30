@@ -115,12 +115,51 @@ pub(super) fn validate_runtime_allocation(
     reference: u32,
     size: usize,
     arena_end: u32,
-) -> Result<(), String> {
+) -> Result<u32, String> {
     let end = u32::try_from(size)
         .ok()
-        .and_then(|size| reference.checked_add(size));
-    if reference < 0x20000000 || end.is_none_or(|end| end > arena_end) {
+        .and_then(|size| reference.checked_add(size))
+        .ok_or("V2 runtime allocation leaves the saved arena")?;
+    if reference < 0x20000000 || end > arena_end {
         return Err("V2 runtime allocation leaves the saved arena".into());
+    }
+    Ok(end)
+}
+
+pub(super) fn validate_restored_allocations(
+    roster: &crate::level_startup::Roster,
+    arena_end: u32,
+) -> Result<(), String> {
+    let mut ranges = Vec::new();
+    let mut retain = |reference, size| -> Result<(), String> {
+        let end = validate_runtime_allocation(reference, size, arena_end)?;
+        // Empty retained ownership maps have no occupied bytes.
+        if reference != end {
+            ranges.push((reference, end));
+        }
+        Ok(())
+    };
+    for player in &roster.manager.players {
+        retain(player.reference, player.bytes.len())?;
+        for auxiliary in &player.auxiliaries {
+            retain(auxiliary.reference, auxiliary.bytes.len())?;
+        }
+    }
+    for (&reference, rows) in &roster.ai_ownership.lists {
+        let size = rows
+            .len()
+            .checked_mul(28)
+            .ok_or("V2 ownership allocation size overflow")?;
+        retain(reference, size)?;
+    }
+    for &reference in roster.liquidation_targets.keys() {
+        retain(reference, 12)?;
+    }
+    ranges.sort_unstable();
+    for pair in ranges.windows(2) {
+        if pair[1].0 < pair[0].1 {
+            return Err("V2 restored allocations overlap".into());
+        }
     }
     Ok(())
 }
@@ -165,6 +204,96 @@ mod tests {
             })
             .collect();
         references(bytes, &native, 0x20010000)
+    }
+
+    fn restored_roster(lists: &[(u32, usize)], targets: &[u32]) -> crate::level_startup::Roster {
+        let (bytes, native) = record(0x20003030);
+        check(&bytes, &native).unwrap();
+        let mut roster = crate::level_startup::Roster::new([0; 40]).unwrap();
+        let mut p = Input::new(&bytes);
+        let count = p.word().unwrap();
+        roster.manager.bytes.copy_from_slice(p.take(40).unwrap());
+        roster.status.current_player = p.word().unwrap();
+        for _ in 0..count {
+            let reference = p.word().unwrap();
+            let bytes = p.blob().unwrap().to_vec();
+            let n = p.word().unwrap();
+            let auxiliaries = (0..n)
+                .map(|_| crate::player_manager::Auxiliary {
+                    reference: p.word().unwrap(),
+                    bytes: p.take(48).unwrap().try_into().unwrap(),
+                })
+                .collect();
+            roster.manager.players.push(crate::player_manager::Player {
+                reference,
+                bytes,
+                auxiliaries,
+            });
+        }
+        p.end().unwrap();
+        let mut a = Output(Vec::new());
+        a.blob(&vec![0; roster.profiles.len() * 0x650]).unwrap();
+        a.blob(&vec![0; roster.category_counts.len() * 4]).unwrap();
+        a.word(0);
+        a.word(lists.len() as u32);
+        for &(reference, size) in lists {
+            a.word(reference);
+            a.blob(&vec![0; size]).unwrap();
+        }
+        a.word(targets.len() as u32);
+        for &reference in targets {
+            a.word(reference);
+            a.0.extend_from_slice(&[0; 12]);
+        }
+        a.0.extend_from_slice(&[0; 33 * 264 + 4]);
+        super::super::restore_ai_runtime(
+            &mut roster,
+            &mut crate::ai_demand::State::default(),
+            &a.0,
+            true,
+        )
+        .unwrap();
+        roster
+    }
+
+    #[test]
+    fn session_save_rejects_cross_allocation_overlaps() {
+        for (lists, targets) in [
+            (vec![(0x20008000, 28)], vec![0x20008000]),
+            (vec![(0x20008000, 28)], vec![0x2000801b]),
+            (vec![(0x20008000, 56), (0x2000801c, 28)], vec![]),
+            (vec![], vec![0x20008000, 0x2000800b]),
+            (vec![(0x20001000, 28)], vec![]),
+            (vec![], vec![0x20001000]),
+            (vec![(0x20000010, 28)], vec![]),
+            (vec![], vec![0x20000010]),
+        ] {
+            let roster = restored_roster(&lists, &targets);
+            let error = validate_restored_allocations(&roster, 0x20010000)
+                .expect_err("overlapping restored allocations must be rejected");
+            assert!(error.contains("overlap"), "{error}");
+        }
+    }
+
+    #[test]
+    fn session_save_allocation_boundaries_and_empty_maps_remain_valid() {
+        let roster = restored_roster(
+            &[(0x20008000, 28), (0x2000801c, 28), (0x20008000 - 1, 0)],
+            &[0x20008038, 0x20008044],
+        );
+        validate_restored_allocations(&roster, 0x20008050).unwrap();
+        let roster = restored_roster(&[(0xfffffff0, 28)], &[]);
+        assert!(
+            validate_restored_allocations(&roster, u32::MAX)
+                .unwrap_err()
+                .contains("arena")
+        );
+        let roster = restored_roster(&[], &[0xfffffff8]);
+        assert!(
+            validate_restored_allocations(&roster, u32::MAX)
+                .unwrap_err()
+                .contains("arena")
+        );
     }
 
     #[test]

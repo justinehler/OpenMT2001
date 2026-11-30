@@ -71,6 +71,49 @@ class HostLossTests(unittest.TestCase):
         self.assertEqual(self.run_soak(1), 1)
 
 
+class DelayedRunTests(unittest.TestCase):
+    def run_delayed(self, sample=None):
+        relay = SimpleNamespace(port=2345, stalls=0, errors=[], close=lambda: None)
+
+        class Peer:
+            pid = 1
+
+            def __init__(self, command, stdout, stderr):
+                if "--host" in command and sample:
+                    stdout.write(json.dumps(sample) + "\n")
+                    stdout.flush()
+
+            def poll(self):
+                return 0
+
+        with tempfile.TemporaryDirectory() as out, patch.object(soak.sys, "argv", [
+            "mp-soak", "game", "--delay-ms", "50", "--out", out,
+        ]), patch.object(soak, "DelayRelay", return_value=relay), patch.object(
+            soak.subprocess, "Popen", Peer
+        ), patch.object(soak.subprocess, "run", return_value=SimpleNamespace(
+            stdout="in sync\n", stderr="", returncode=0
+        )), contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            return soak.main()
+
+    def test_zero_compared_samples_cannot_pass_a_delayed_run(self):
+        self.assertEqual(self.run_delayed(), 1)
+        self.assertEqual(self.run_delayed(dict(sample=200, result="no local sample")), 1)
+        self.assertEqual(self.run_delayed(dict(sample=200, result="match")), 0)
+
+    def test_start_failure_closes_relay_and_logs(self):
+        with tempfile.TemporaryDirectory() as out, patch.object(soak.sys, "argv", [
+            "mp-soak", "game", "--delay-ms", "50", "--out", out,
+        ]), patch.object(soak, "DelayRelay") as relay, patch.object(
+            soak.subprocess, "Popen", side_effect=FileNotFoundError
+        ) as popen, contextlib.redirect_stderr(io.StringIO()):
+            relay.return_value.errors = []
+            with self.assertRaises(FileNotFoundError):
+                soak.main()
+            relay.return_value.close.assert_called_once()
+            self.assertTrue(popen.call_args.kwargs["stdout"].closed)
+            self.assertTrue(popen.call_args.kwargs["stderr"].closed)
+
+
 class AuthorityLossTests(unittest.TestCase):
     def run_losses(self, humans, second_promotion=True):
         peers = []
