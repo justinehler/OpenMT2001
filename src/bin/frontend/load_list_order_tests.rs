@@ -253,3 +253,56 @@ fn both_load_scrollbars_follow_the_held_pointer_outside_the_track() {
         assert_eq!((load.first, load.description_first), (0, 0));
     }
 }
+
+#[test]
+fn held_load_rows_refresh_details_and_preserve_import_guards() {
+    let root = Path::new("unused");
+    let mut load = synthetic_load(root, root, root);
+    load.visible = true;
+    load.entries = (0..2)
+        .map(|row| Entry {
+            path: PathBuf::from(format!("{row}.sav")),
+            name: format!("Save {row}"),
+            metadata: Ok([300001 + row, row, 100, 0]),
+            modified: None,
+            writable_id: (row == 0).then(|| "0.sav".into()),
+        })
+        .collect();
+    let point = |row: usize| [30., 45. + row as f32 * 14.];
+    assert!(!load.generic_button_enabled(0));
+    assert!(!load.generic_button_enabled(2));
+    // The Menu's held service uses the live pointer, independently of the
+    // press origin. Every preview/action reads the same chosen row.
+    assert_eq!(load.hit(point(0)), Some(3));
+    assert!(load.held_pointer(Some(3), point(0)));
+    assert_eq!(load.chosen, Some(0));
+    assert!(load.generic_button_enabled(0) && load.generic_button_enabled(2));
+    load.description_first = 4;
+    load.message = Some("previous failure".into());
+    assert!(load.held_pointer(Some(3), point(1)));
+    assert_eq!(load.chosen, Some(1));
+    assert_eq!(
+        load.entries[load.chosen.unwrap()].metadata,
+        Ok([300002, 1, 100, 0])
+    );
+    assert_eq!(load.description_first, 0);
+    assert!(load.message.is_none());
+    assert!(load.generic_button_enabled(0));
+    assert!(!load.generic_button_enabled(2), "imports stay read-only");
+    assert!(!load.held_pointer(Some(3), [30., 326.]));
+    assert!(!load.held_pointer(Some(3), [-50., -50.]));
+    assert_eq!(load.chosen, Some(1));
+    load.busy = true;
+    assert!(!load.held_pointer(Some(3), point(0)));
+    load.busy = false;
+    load.delete_confirmation = Some("0.sav".into());
+    assert!(!load.held_pointer(Some(3), point(0)));
+    load.delete_confirmation = None;
+    // A retained scrollbar track cannot turn into row selection.
+    assert!(!load.held_pointer(Some(3 + load.entries.len() + 2), point(0)));
+    assert_eq!(load.chosen, Some(1));
+    load.activate(2);
+    assert!(load.delete_confirmation.is_none());
+    load.activate(0);
+    assert_eq!(load.request, Some(PathBuf::from("1.sav")));
+}

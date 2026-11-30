@@ -33,6 +33,7 @@ fn mixed_case_save_rows_target_the_displayed_file_after_refresh() {
     };
     let click = |view: &mut View, point| {
         assert!(view.mouse(&assets, Some(point), true).is_none());
+        view.drag(&assets, Some(point)); // held service before release
         assert!(view.mouse(&assets, Some(point), false).is_none());
     };
     let mut view = View::default();

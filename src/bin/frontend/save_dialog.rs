@@ -592,7 +592,6 @@ pub struct View {
     pressed: Option<Button>,
     held: bool,
     cue_latch: Option<CueTarget>,
-    pressed_row: Option<usize>,
     modal: Option<Modal>,
     modal_pressed: Option<bool>,
     name: String,
@@ -704,7 +703,6 @@ impl View {
         self.pressed = None;
         self.held = false;
         self.cue_latch = None;
-        self.pressed_row = None;
         self.modal = None;
         self.modal_pressed = None;
         self.name.clear();
@@ -727,7 +725,6 @@ impl View {
         self.busy = false;
         self.held = false;
         self.cue_latch = None;
-        self.pressed_row = None;
         self.scroll_capture = None;
     }
     pub fn selected_name(&self) -> Option<&str> {
@@ -819,6 +816,7 @@ impl View {
         self.modal_pressed = None;
         Some(action)
     }
+    /// Service held list selection, or the retained scrollbar capture.
     /// Native 0x432360 held input samples the pointer (0x432260) and
     /// synchronizes the list (0x432600), including outside the captured track.
     pub fn drag(&mut self, assets: &Assets, pointer: Option<[f32; 2]>) -> bool {
@@ -826,7 +824,18 @@ impl View {
             return false;
         }
         let Some((index, origin)) = self.scroll_capture else {
-            return false;
+            // 0x431c90 event 5 selects each valid hovered row; 0x4981d0
+            // refreshes details/actions. Press and release leave it alone.
+            let Some(row) = pointer.and_then(|p| assets.list_hit(p, self.first, self.slots.len()))
+            else {
+                return false;
+            };
+            let changed =
+                self.selected != Some(row) || self.info_first != 0 || self.message.is_some();
+            self.selected = Some(row);
+            self.info_first = 0;
+            self.message = None;
+            return changed;
         };
         let track = ui::slider_track([LIST_SCROLL, INFO_SCROLL][index], true);
         if !inside(track, origin) {
@@ -868,7 +877,6 @@ impl View {
         if self.busy {
             if !pressed {
                 self.pressed = None;
-                self.pressed_row = None;
                 self.scroll_capture = None;
             }
             return None;
@@ -911,7 +919,6 @@ impl View {
             }) {
                 self.scroll_capture = Some((index, point));
                 self.pressed = None;
-                self.pressed_row = None;
                 self.drag(assets, pointer);
                 return None;
             }
@@ -963,8 +970,6 @@ impl View {
         if pressed {
             self.cue_latch = None;
             self.pressed = hit;
-            self.pressed_row =
-                pointer.and_then(|p| assets.list_hit(p, self.first, self.slots.len()));
             return None;
         }
         let activation = (hit == self.pressed).then_some(hit).flatten();
@@ -983,15 +988,7 @@ impl View {
                 }
                 _ => (),
             }
-        } else if let Some(i) = pointer
-            .and_then(|p| assets.list_hit(p, self.first, self.slots.len()))
-            .filter(|&i| self.pressed_row == Some(i))
-        {
-            self.selected = Some(i);
-            self.info_first = 0;
-            self.message = None;
         }
-        self.pressed_row = None;
         None
     }
     /// Native generic 443360 buttons sound on first held entry. Save list
@@ -1172,6 +1169,88 @@ mod tests {
         }
     }
     #[test]
+    fn held_save_rows_select_silently_before_release_and_keep_drag_off_preview() {
+        let mut bounds = vec![[0.; 4]; 26];
+        bounds[23] = [110., 360., 200., 390.];
+        bounds[22] = [210., 360., 300., 390.];
+        let assets = Assets {
+            base: Vec::new(),
+            bounds,
+            list_layout: openmt2001::frontend_list::Layout::new([20., 40., 284., 302.], 12., 3.)
+                .unwrap(),
+            info_layout: openmt2001::frontend_list::Layout::new([338., 287., 588., 379.], 12., 3.)
+                .unwrap(),
+            font1: Vec::new(),
+            font2: Vec::new(),
+            font4: Vec::new(),
+            tab1: Vec::new(),
+            tab2: Vec::new(),
+            tab4: Vec::new(),
+            strings: Vec::new(),
+            level_text: openmt2001::level_text::LevelTextCatalog::default(),
+            slider_textures: Vec::new(),
+        };
+        let mut view = View {
+            visible: true,
+            slots: (0..2)
+                .map(|row| crate::save_menu::Slot {
+                    id: format!("{row}.sav"),
+                    name: format!("Save {row}"),
+                    modified: None,
+                    metadata: Ok([300001 + row, row, 100, 0]),
+                })
+                .collect(),
+            ..View::default()
+        };
+        let a = Some([30., 45.]);
+        let b = Some([30., 60.]);
+        assert!(!view.button_enabled(Button::Save));
+        assert!(!view.button_enabled(Button::Delete));
+        view.mouse(&assets, a, true);
+        assert_eq!(view.selected, None, "press is not a held pass");
+        assert!(view.drag(&assets, a));
+        assert_eq!(view.selected_name(), Some("Save 0"));
+        assert!(view.button_enabled(Button::Save) && view.button_enabled(Button::Delete));
+        assert!(!view.pointer_click_cue(&assets, a));
+        view.info_first = 4;
+        view.message = Some("previous failure".into());
+        assert!(view.drag(&assets, b));
+        assert_eq!(view.selected_name(), Some("Save 1"));
+        assert_eq!(
+            view.selected_slot().unwrap().metadata,
+            Ok([300002, 1, 100, 0])
+        );
+        assert_eq!(view.info_first, 0);
+        assert!(view.message.is_none());
+        assert!(!view.pointer_click_cue(&assets, b));
+        assert!(!view.drag(&assets, Some([30., 326.])));
+        assert!(!view.drag(&assets, None));
+        assert!(view.mouse(&assets, None, false).is_none());
+        assert!(!view.drag(&assets, a));
+        assert_eq!(view.selected_name(), Some("Save 1"));
+        // Release itself never samples the row beneath it.
+        view.mouse(&assets, b, true);
+        view.drag(&assets, b);
+        view.mouse(&assets, a, false);
+        assert_eq!(view.selected_name(), Some("Save 1"));
+        view.mouse(&assets, a, true);
+        view.busy = true;
+        assert!(!view.drag(&assets, a));
+        view.busy = false;
+        view.modal = Some(Modal::Overwrite);
+        assert!(!view.drag(&assets, a));
+        view.modal = None;
+        view.mouse(&assets, None, false);
+        for (point, expected) in [
+            ([150., 375.], Action::ExistingSlot("1.sav".into())),
+            ([250., 375.], Action::DeleteSlot("1.sav".into())),
+        ] {
+            view.mouse(&assets, Some(point), true);
+            view.mouse(&assets, Some(point), false);
+            assert_eq!(view.enter(), Some(expected));
+        }
+    }
+    #[test]
     fn confirmation_fade_reaches_the_panel_model_only() {
         // 497f60/4981d0 raise the prompt with 43cb80, so 43bce0 fades the
         // bound save_menu_V2.tm model; 497ab0's rectangles keep their colours.
@@ -1316,11 +1395,9 @@ mod tests {
         assert_eq!(view.enter(), Some(Action::NewName("new-s\u{e9}ve".into())));
         view.mouse(&assets, Some([10., 10.]), true);
         view.mouse(&assets, Some([30., 45.]), false);
-        assert_eq!(
-            view.selected, None,
-            "release over row must follow a list press"
-        );
+        assert_eq!(view.selected, None, "release over a row does not select it");
         view.mouse(&assets, Some([30., 45.]), true);
+        view.drag(&assets, Some([30., 45.]));
         view.mouse(&assets, Some([30., 45.]), false);
         assert_eq!(view.selected, Some(0));
         view.mouse(&assets, Some([150., 375.]), true);

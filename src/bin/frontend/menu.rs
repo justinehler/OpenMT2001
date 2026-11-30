@@ -554,6 +554,14 @@ impl Menu {
             self.selected = None;
             self.dirty = true;
         }
+        if !self.desktop_quit.active()
+            && self.load.visible
+            && self.pressed
+            && let Some(point) = self.pointer_position
+            && self.load.held_pointer(self.pressed_origin, point)
+        {
+            self.dirty = true;
+        }
         if self.modal_fade.advance(self.frontend_modal_open()) {
             self.dirty = true;
         }
@@ -833,7 +841,7 @@ impl Menu {
             return;
         }
         self.load.pointer(p);
-        if self.load.visible && self.pressed && self.load.drag_track(self.pressed_origin, p) {
+        if self.load.visible && self.pressed && self.load.held_pointer(self.pressed_origin, p) {
             self.dirty = true;
         }
         self.profile.pointer(p);
@@ -1118,6 +1126,7 @@ impl Menu {
                 self.dirty = true;
             }
         } else if !profile_row
+            && !(self.load.visible && self.load.is_list_row(self.selected))
             && release_activates_without_track(
                 self.pressed,
                 self.pressed_origin,
@@ -1860,6 +1869,97 @@ mod light_click_tests {
 
 #[cfg(test)]
 mod settings_route_tests {
+    #[test]
+    #[ignore = "requires original menu assets and scripts"]
+    fn original_load_hold_uses_the_menu_pointer_and_timer_routes() {
+        use super::*;
+        let read = |key| fs::read(openmt2001::fixtures::path(key)).unwrap();
+        let directory = read("ARCHIVE_DIR");
+        let archive = read("ARCHIVE_BIN");
+        let executable = read("EXE");
+        let index = ArchiveIndex::parse(&directory, archive.len() as u64).unwrap();
+        let parameter = openmt2001::fixtures::path("PARAMETERS");
+        let installer = parameter.parent().unwrap().parent().unwrap();
+        let exe = openmt2001::fixtures::path("EXE");
+        let language = exe
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join("US/language/usa");
+        let scripts = openmt2001::fixtures::path("SCRIPTS");
+        let scratch = openmt2001::fixtures::ScratchDirectory::new("LOAD_HOLD_ROUTE");
+        let root = &scratch.0;
+        let mut menu = Menu::new(
+            Assets::load(
+                &index,
+                &archive,
+                installer,
+                &language,
+                &scripts,
+                root.clone(),
+                root.join("imports"),
+                &executable,
+            )
+            .unwrap(),
+        );
+        menu.profile.store.names = vec!["Hold Player".into()];
+        menu.profile.store.current = Some(0);
+        menu.profile.visible = false;
+        let profile = crate::save_menu::selected_profile_root(root, b"Hold Player");
+        let bytes = [0x2000u32, 16, 300001, 12, 100, 3, u32::MAX, 0]
+            .into_iter()
+            .flat_map(u32::to_le_bytes)
+            .collect::<Vec<_>>();
+        for name in ["A", "B"] {
+            crate::save_menu::write_target(
+                &profile,
+                &crate::save_menu::Target::NewName(name.into()),
+                &bytes,
+            )
+            .unwrap();
+        }
+        menu.selected = Some(4);
+        menu.activate();
+        assert!(menu.load.visible);
+        let point = |row: usize| {
+            (0..480)
+                .map(|y| [50., y as f32])
+                .find(|&point| menu.load.hit(point) == Some(3 + row))
+                .unwrap()
+        };
+        let (a, b) = (point(0), point(1));
+        let selected_path = |menu: &mut Menu| {
+            menu.load.activate(0);
+            menu.load.busy = false;
+            menu.load.request.take()
+        };
+        menu.pointer(a);
+        menu.mouse_button(true);
+        assert!(
+            !menu.load.generic_button_enabled(0),
+            "press waits for held service"
+        );
+        menu.desktop_ui_event1(desktop_quit::Sample::default(), true);
+        assert_eq!(selected_path(&mut menu), Some(profile.join("saves/A.sav")));
+        assert!(!menu.light_click_on_held_entry());
+        menu.pointer(b);
+        assert_eq!(selected_path(&mut menu), Some(profile.join("saves/B.sav")));
+        assert!(!menu.light_click_on_held_entry());
+        menu.pointer([-50., -50.]);
+        menu.mouse_button(false);
+        assert_eq!(selected_path(&mut menu), Some(profile.join("saves/B.sav")));
+        menu.pointer(a);
+        menu.desktop_ui_event1(desktop_quit::Sample::default(), true);
+        assert_eq!(selected_path(&mut menu), Some(profile.join("saves/B.sav")));
+        menu.mouse_button(true);
+        menu.mouse_button(false);
+        assert_eq!(
+            selected_path(&mut menu),
+            Some(profile.join("saves/B.sav")),
+            "release does not select A"
+        );
+    }
     #[test]
     #[ignore = "requires original menu/settings assets; OPENMT2001_SCRIPTS points to scripts root"]
     fn main_menu_settings_route_persists_selected_profile_for_launch() {

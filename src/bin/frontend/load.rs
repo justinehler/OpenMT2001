@@ -496,6 +496,31 @@ impl Load {
         *first = next;
         changed
     }
+    /// 0x431c90 event 5 selects the current valid row and sends 0x1c to
+    /// 0x4950f0. Event 4/6 (press/release) does not change that selection.
+    pub fn held_pointer(&mut self, origin: Option<usize>, p: [f32; 2]) -> bool {
+        if !self.visible || self.busy || self.prompt_pending() {
+            return false;
+        }
+        if self.is_scroll_track(origin) {
+            return self.drag_track(origin, p);
+        }
+        let Some(row) = self.hit(p).and_then(|i| i.checked_sub(3)) else {
+            return false;
+        };
+        if row >= self.entries.len() {
+            return false;
+        }
+        let changed =
+            self.chosen != Some(row) || self.description_first != 0 || self.message.is_some();
+        self.chosen = Some(row);
+        self.description_first = 0;
+        self.message = None;
+        changed
+    }
+    pub fn is_list_row(&self, hit: Option<usize>) -> bool {
+        hit.is_some_and(|i| i >= 3 && i < 3 + self.entries.len())
+    }
     pub fn pointer(&mut self, p: [f32; 2]) {
         self.pointer_position = Some(p);
         if self.prompt_pending() {
