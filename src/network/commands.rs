@@ -50,6 +50,8 @@
 //! coverage for every inbox kind. The submitting gameplay caller still owns its
 //! original quote/offer policy; a wire owner is never authority.
 mod auction;
+mod quotes;
+pub use quotes::Quotes;
 
 /// Player messages one `poll` takes before the city must route them.
 const RECEIVED_MESSAGES: usize = 64;
@@ -470,6 +472,8 @@ pub struct Targets<'a> {
     pub businesses: &'a [[u8; 0x220]],
     /// Copied from the live categories before borrowing their mutable occupancy.
     pub category_owners: [u8; 52],
+    /// Set where remote requests are admitted, to check the amounts they carry.
+    pub quotes: Option<Quotes<'a>>,
 }
 impl Default for Targets<'_> {
     fn default() -> Self {
@@ -477,6 +481,7 @@ impl Default for Targets<'_> {
             buildings: &[],
             businesses: &[],
             category_owners: [0; 52],
+            quotes: None,
         }
     }
 }
@@ -490,6 +495,7 @@ impl<'a> Targets<'a> {
             buildings,
             businesses,
             category_owners: categories.map(|row| row[5]),
+            quotes: None,
         }
     }
     fn business(&self, id: u32) -> Result<&[u8; 0x220]> {
@@ -571,6 +577,24 @@ impl<'a> Targets<'a> {
     /// requester's pending +0x6d like any other.
     fn stale(&self, request: &Request, refurbishment: bool) -> bool {
         request.kind != 0x19 && self.check(request, refurbishment).is_err()
+    }
+    /// A construction or demolition amount no honest quote gives.
+    fn dishonest(&self, request: &Request) -> Result<bool> {
+        let Some(quotes) = &self.quotes else {
+            return Ok(false);
+        };
+        let honest = match request.kind {
+            0x0f => quotes.construction(&request.construction_payload()?),
+            0x10 => quotes.demolition(&request.demolition_payload()?, self.buildings),
+            _ => true,
+        };
+        if !honest {
+            eprintln!(
+                "[multiplayer] Dropped command {} for player {}: its amount matches no quote.",
+                request.serial, request.owner
+            );
+        }
+        Ok(!honest)
     }
     fn check(&self, request: &Request, refurbishment: bool) -> Result<()> {
         match request.kind {
@@ -919,7 +943,11 @@ impl Adapter {
                 // 0x451720 has no refusal: it applies and broadcasts. Here a
                 // target that changed in flight drops the request instead,
                 // and only its sender is told.
-                if targets.stale(&request, self.refurbishment(&request, false)) {
+                // An unquotable amount is dropped the same way, so a sender's
+                // pending demolition flag is released.
+                if targets.stale(&request, self.refurbishment(&request, false))
+                    || targets.dishonest(&request)?
+                {
                     self.requests[usize::from(peer)] = Some(request.serial);
                     return Ok(Message::CommandDropped(request));
                 }

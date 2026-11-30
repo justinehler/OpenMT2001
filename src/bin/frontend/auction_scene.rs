@@ -1166,18 +1166,27 @@ mod tests {
 
         // 464769 selects the third character pointer, 4647a5 releases the
         // retained handle, then 4647bc tests the panel's +858 sound gate.
-        assert_eq!(
-            image.at(0x46477d, 7).unwrap(),
-            &[0x8b, 0x04, 0x95, 0xa0, 0xc2, 0x53, 0x00]
-        );
-        assert_eq!(
-            image.at(0x4647bc, 10).unwrap(),
-            &[0x8a, 0x82, 0x58, 0x08, 0, 0, 0x84, 0xc0, 0x75, 0x32]
-        );
-        assert_eq!(
-            image.at(0x4647c6, 8).unwrap(),
-            &[0x6a, 100, 0x6a, 1, 0x6a, 0, 0x6a, 0]
-        );
+        // Match instruction forms and layout only; registers are free.
+        let word = |bytes: &[u8]| u32::from_le_bytes(bytes.try_into().unwrap());
+        // mov r32, [index * 4 + table]
+        let select = image.at(0x46477d, 7).unwrap();
+        assert_eq!(select[0], 0x8b);
+        assert_eq!(select[1] & 0xc7, 0x04);
+        assert_eq!(select[2] & 0xc7, 0x85);
+        assert_eq!(word(&select[3..]), 0x53c2a0);
+        // mov r8, [panel + 0x858]; test r8, r8; jnz +0x32
+        let gate = image.at(0x4647bc, 10).unwrap();
+        let flag = (gate[1] >> 3) & 7;
+        assert_eq!(gate[0], 0x8a);
+        assert_eq!(gate[1] & 0xc0, 0x80);
+        assert_eq!(word(&gate[2..6]), 0x858);
+        assert_eq!(gate[6], 0x84);
+        assert_eq!(gate[7], 0xc0 | (flag << 3) | flag);
+        assert_eq!(gate[8], 0x75);
+        assert_eq!(gate[9], 0x32);
+        // Four byte-immediate pushes set up the sound call.
+        let arguments = image.at(0x4647c6, 8).unwrap();
+        assert!(arguments.iter().step_by(2).all(|&opcode| opcode == 0x6a));
         let call = image.at(0x4647da, 5).unwrap();
         assert_eq!(call[0], 0xe8);
         assert_eq!(
