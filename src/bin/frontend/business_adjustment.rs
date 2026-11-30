@@ -479,6 +479,7 @@ impl PreparedRefresh {
             state.edit_request = None;
             state.edit_pending = None;
             state.edit_inflight = None;
+            state.closing = false;
             state.requested_building = None;
             state.tutorial_control = None;
             state.tutorial_producer = None;
@@ -507,6 +508,7 @@ pub struct State {
     dirty_terms: bool,
     pub activity: Option<openmt2001::business_report::activity::Stream>,
     pub activity_target: Option<crate::business_edit::Target>,
+    closing: bool,
     edit_hover: Option<crate::business_edit::Action>,
     edit_pressed: Option<crate::business_edit::Action>,
     diagnostic: Option<String>,
@@ -635,6 +637,9 @@ impl State {
         self.dirty = true;
     }
     pub fn mouse(&mut self, down: bool) -> bool {
+        if self.closing {
+            return false;
+        }
         if !down
             && self.edit_pressed == self.edit_hover
             && let Some(action) = self.edit_hover
@@ -665,17 +670,33 @@ impl State {
         close && self.request_close()
     }
     pub fn request_close(&mut self) -> bool {
-        // 419938/40c890: OK only dismisses; dirty terms remain in the city.
+        // Original 43bed0 invokes hide callbacks 418f70/40c500, which
+        // submit through 464060 before retail OK emits tutorial control 53.
+        if self.edit_target.is_some() {
+            self.closing = true;
+            return false;
+        }
+        self.closed_tutorial_control();
+        true
+    }
+    fn closed_tutorial_control(&mut self) {
         if self.apartment.is_none() {
             self.tutorial_control = Some(53);
         }
-        true
     }
-    pub fn receive_edit(&mut self, result: Result<[u8; 544], String>) {
+    pub fn take_edit_request(&mut self) -> Option<crate::business_edit::Action> {
+        // Finish any queued/in-flight arrow before submitting the player-wide
+        // batch. A clean displayed business can still have dirty siblings.
+        self.edit_request
+            .take()
+            .or_else(|| self.closing.then_some(crate::business_edit::Action::Apply))
+    }
+    pub fn receive_edit(&mut self, result: Result<[u8; 544], String>) -> bool {
         self.dirty = true;
         let action = self.edit_inflight.take();
         match result {
             Err(error) => {
+                self.closing = false;
                 self.fail(error);
             }
             Ok(record) => {
@@ -722,10 +743,16 @@ impl State {
                     refresh_retail_rows(&mut self.rows, &record)
                 };
                 if let Err(error) = refreshed {
+                    self.closing = false;
                     self.fail(error);
+                }
+                if self.closing && action == Some(crate::business_edit::Action::Apply) {
+                    self.closed_tutorial_control();
+                    return true;
                 }
             }
         }
+        false
     }
     pub fn poll_activity(&mut self) -> Result<bool, String> {
         while let Some(update) = self
@@ -1235,6 +1262,7 @@ impl Assets {
                 edit_request: edit_target.map(|_| crate::business_edit::Action::Refresh),
                 edit_pending: None,
                 edit_inflight: None,
+                closing: false,
                 dirty_terms: pending_terms(record),
                 activity: None,
                 activity_target: edit_target,
@@ -1283,6 +1311,7 @@ impl Assets {
             edit_request: edit_target.map(|_| crate::business_edit::Action::Refresh),
             edit_pending: None,
             edit_inflight: None,
+            closing: false,
             dirty_terms: pending_terms(record),
             activity: None,
             activity_target: edit_target,
@@ -2303,6 +2332,7 @@ mod tests {
             edit_request: None,
             edit_pending: None,
             edit_inflight: None,
+            closing: false,
             dirty_terms: false,
             activity: None,
             activity_target: Some(crate::business_edit::Target {
@@ -2421,23 +2451,139 @@ mod tests {
         assert!(state.activity.is_some());
     }
     #[test]
-    fn ok_closes_retail_and_apartment_without_requesting_apply() {
-        let (_, mut record) = retail_fixture();
-        record[0x208] = 1;
+    fn ok_submits_before_closing_retail_and_apartment_even_if_displayed_terms_are_clean() {
+        use crate::business_edit::Action;
         for apartment in [false, true] {
-            let mut state = retail_state_fixture();
-            if apartment {
-                record[..4].copy_from_slice(&1u32.to_le_bytes());
-                state.apartment = Some(Apartment::from_record(&record, false, false).unwrap());
+            for dirty in [false, true] {
+                let (_, mut record) = retail_fixture();
+                record[0x208] = u8::from(dirty);
+                let mut state = retail_state_fixture();
+                if apartment {
+                    record[..4].copy_from_slice(&1u32.to_le_bytes());
+                    state.apartment = Some(Apartment::from_record(&record, false, false).unwrap());
+                }
+                state.dirty_terms = dirty;
+                state.hover = true;
+                assert!(!state.mouse(true));
+                assert!(
+                    !state.mouse(false),
+                    "retain the report until submission succeeds"
+                );
+                assert_eq!(state.take_tutorial_control(), None);
+                assert_eq!(state.take_edit_request(), Some(Action::Apply));
+                state.edit_inflight = Some(Action::Apply);
+                record[0x208] = 0;
+                assert!(state.receive_edit(Ok(record)));
+                assert!(!state.dirty_terms);
+                assert_eq!(
+                    state.take_tutorial_control(),
+                    if apartment { None } else { Some(53) }
+                );
             }
+        }
+    }
+
+    #[test]
+    fn close_finishes_queued_and_inflight_edits_and_keeps_failures_open() {
+        use crate::business_edit::Action;
+        let (_, mut record) = retail_fixture();
+        let mut state = retail_state_fixture();
+        let action = Action::Price {
+            slot: 0,
+            increase: true,
+        };
+        state.edit_request = Some(action);
+        assert!(!state.request_close());
+        assert_eq!(state.take_edit_request(), Some(action));
+        state.edit_inflight = Some(action);
+        record[0x208] = 1;
+        assert!(!state.receive_edit(Ok(record)));
+        assert_eq!(state.take_tutorial_control(), Some(7));
+        assert_eq!(state.take_edit_request(), Some(Action::Apply));
+        state.edit_inflight = Some(Action::Apply);
+        assert!(!state.receive_edit(Err("submission failed".into())));
+        assert_eq!(state.take_tutorial_control(), None);
+        assert_eq!(state.take_edit_request(), None);
+        assert!(!state.closing);
+    }
+
+    #[test]
+    fn ok_queues_dirty_owned_terms_in_slot_order_and_applies_after_25_ticks() {
+        use crate::business_edit::Action;
+        use openmt2001::economy::{LocalBusinessCommands, submit_business_terms};
+        let mut businesses = vec![[0; 544]; 600];
+        for (slot, owner, active) in [(2, 1, 1), (4, 2, 1), (6, 1, 0), (8, 1, 1)] {
+            let record = &mut businesses[slot];
+            record[10] = owner;
+            record[0x21c] = active;
+            record[0x208] = 1;
+            record[0x210..0x214].copy_from_slice(&(slot as u32).to_le_bytes());
+            record[0x20c..0x210].copy_from_slice(&(-1i32).to_le_bytes());
+        }
+        businesses[8][0] = 1;
+        businesses[2][0x1ec..0x1f0].copy_from_slice(&1.1f32.to_le_bytes());
+        businesses[2][0x1e0..0x1e2].copy_from_slice(&3i16.to_le_bytes());
+        businesses[8][0x204..0x208].copy_from_slice(&2.1f32.to_le_bytes());
+        let mut commands = LocalBusinessCommands::default();
+        let mut submitted = Vec::new();
+        for slot in [2, 8] {
+            let mut report = retail_state_fixture();
+            if slot == 8 {
+                report.apartment =
+                    Some(Apartment::from_record(&businesses[slot], false, false).unwrap());
+            }
+            // The first OK submits both businesses; the second queues nothing.
+            assert!(!report.request_close());
+            assert_eq!(report.take_edit_request(), Some(Action::Apply));
+            submit_business_terms(&mut businesses, 0, |command, records| {
+                assert_eq!(records[command.business_index as usize][0x208], 0);
+                submitted.push(command.business_index);
+                commands.submit(command, 100, true, |_| panic!("terms applied early"))
+            })
+            .unwrap();
+            report.edit_inflight = Some(Action::Apply);
+            assert!(report.receive_edit(Ok(businesses[slot])));
+        }
+        assert_eq!(submitted, [2, 8]);
+        assert_eq!(
+            businesses[4][0x208], 1,
+            "other player's dirty record survives"
+        );
+        assert_eq!(businesses[6][0x208], 1, "inactive record survives");
+        let mut applied = Vec::new();
+        let mut apply = |command: &openmt2001::economy::PendingBusinessTerms| {
+            applied.push(command.business_index);
+            openmt2001::save::restore::apply_business_terms_without_tenant_callback(
+                &mut businesses,
+                command.business_index,
+                &command.terms,
+            )
+        };
+        commands
+            .drain(&mut [124, 0], |_| panic!("terms applied before tick 125"))
+            .unwrap();
+        commands.drain(&mut [125, 0], &mut apply).unwrap();
+        assert_eq!(applied, [2, 8]);
+        assert_eq!(&businesses[2][0x1c4..0x1c8], &1.1f32.to_le_bytes());
+        assert_eq!(&businesses[2][0x1b8..0x1ba], &3i16.to_le_bytes());
+        assert_eq!(&businesses[8][0x1dc..0x1e0], &2.1f32.to_le_bytes());
+    }
+
+    #[test]
+    fn navigation_and_cancel_press_do_not_submit_terms() {
+        for next in [false, true] {
+            let mut state = retail_state_fixture();
+            state.navigation = vec![0, 1];
             state.dirty_terms = true;
-            assert!(state.request_close());
-            assert!(state.edit_request.is_none());
+            state.arrow_hover = Some(if next { 5 } else { 4 });
+            assert!(!state.mouse(true));
+            assert!(!state.mouse(false));
+            assert_eq!(state.requested_building, Some(1));
+            assert_eq!(state.take_edit_request(), None);
+            // Opening Options cancels presses while preserving the report.
+            state.cancel_press();
+            assert_eq!(state.take_edit_request(), None);
             assert!(state.dirty_terms);
-            assert_eq!(
-                state.take_tutorial_control(),
-                if apartment { None } else { Some(53) }
-            );
         }
     }
 
@@ -2476,7 +2622,7 @@ mod tests {
 
     #[test]
     #[ignore = "requires original scripts and models for the real business command queue"]
-    fn ok_retains_player_wide_terms_until_explicit_apply_and_delayed_consumption() {
+    fn ok_submits_player_wide_terms_before_closing_and_delayed_consumption() {
         std::thread::Builder::new()
             .stack_size(16 * 1024 * 1024)
             .spawn(|| {
@@ -2657,22 +2803,29 @@ mod tests {
                         })
                         .count()
                 };
-                for record in [price, rent] {
+                assert_eq!(terms_count(&session), 0);
+                let due = session.world.clock.timing[0] + 25;
+                for (target, record) in [(retail, price), (apartment, rent)] {
                     let mut report = retail_state_fixture();
+                    report.edit_target = Some(target);
                     let apartment = record[..4] == [1, 0, 0, 0];
                     if apartment {
                         report.apartment =
                             Some(Apartment::from_record(&record, false, false).unwrap());
                     }
                     report.dirty_terms = pending_terms(&record);
-                    assert!(report.request_close());
-                    assert!(report.edit_request.is_none());
+                    assert!(!report.request_close());
+                    assert_eq!(report.take_tutorial_control(), None);
+                    let action = report.take_edit_request().unwrap();
+                    assert_eq!(action, Action::Apply);
+                    let result = edit(&mut session, &assets, target, action).unwrap();
+                    report.edit_inflight = Some(action);
+                    assert!(report.receive_edit(Ok(result)));
                     assert_eq!(
                         report.take_tutorial_control(),
                         if apartment { None } else { Some(53) }
                     );
                 }
-                assert_eq!(terms_count(&session), 0);
                 assert_eq!(
                     &session.world.ledgers.businesses[retail.business][0x1b8..0x1dc],
                     &original[0x1b8..0x1dc]
@@ -2681,26 +2834,7 @@ mod tests {
                     &session.world.ledgers.businesses[apartment.business][0x1dc..0x1e0],
                     old_rent
                 );
-                let mut controls = refresh_assets_fixture();
-                controls.regions = vec![[0.; 4]; 30];
-                controls.regions[29] = [100., 100., 160., 124.];
-                state.pointer(&controls, Some([240, 220]));
-                state.mouse(true);
-                state.mouse(false);
-                assert_eq!(state.take_tutorial_control(), None);
-                let due = session.world.clock.timing[0] + 25;
-                let result = edit(
-                    &mut session,
-                    &assets,
-                    retail,
-                    state.edit_request.take().unwrap(),
-                )
-                .unwrap();
                 assert_eq!(terms_count(&session), 2);
-                state.edit_inflight = Some(Action::Apply);
-                state.receive_edit(Ok(result));
-                assert!(!state.dirty_terms);
-                assert_eq!(state.take_tutorial_control(), None);
                 assert_eq!(session.world.ledgers.businesses[active[2]][0x208], 1);
                 session.world.clock.timing[0] = due - 1;
                 session.drain_commands(&assets, |_| Ok(())).unwrap();
