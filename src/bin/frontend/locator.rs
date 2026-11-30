@@ -4120,12 +4120,20 @@ impl Locator {
                 building: None,
             });
         }
+        self.update_owned_rows(rows);
+    }
+
+    fn update_owned_rows(&mut self, rows: Vec<OwnedRow>) {
         if self.owned_rows != rows {
             self.owned_rows = rows;
             self.owned_scroll = self
                 .owned_scroll
                 .min(self.owned_rows.len().saturating_sub(1));
-            self.pressed = None;
+            if let Some(Action::OwnedBusiness(index)) = self.pressed
+                && !self.owned_rows.iter().any(|r| r.building == Some(index))
+            {
+                self.pressed = None;
+            }
             self.dirty = true;
         }
     }
@@ -6715,6 +6723,79 @@ pub mod refresh_ui_tests {
             assert_eq!(new.latch_action(action, false), Some(action));
             assert_eq!(new.latch_action(action, false), None);
         }
+    }
+
+    #[test]
+    fn city_tabs_activate_through_mouse_dispatch_after_refresh() {
+        let assets = super::people_entry_tests::synthetic_assets();
+        for mode in 0..4 {
+            let mut old = fresh();
+            old.attach_people(report(1));
+            old.prestige =
+                Some(crate::city_prestige::Prestige::from_categories(&[[0; 380]; 52]).unwrap());
+            old.rights = Some(crate::city_rights::Rights {
+                categories: [crate::city_rights::Category {
+                    mode: 0,
+                    owner: 0,
+                    remaining: 0,
+                }; 52],
+                owner_number: 1,
+            });
+            old.ownership = Some(
+                crate::city_ownership::Ownership::from_categories(&[[0; 380]; 52], &[]).unwrap(),
+            );
+            // Exercise reselecting People as well as switching to other tabs.
+            old.people_mode = 2;
+            let b = assets.city_layout.buttons[mode];
+            let point = Some([(b[0] + b[2]) as i32, (b[1] + b[3]) as i32]);
+            old.mouse_input(&assets, point, true);
+            assert!(!old.prestige_mode && old.people_mode == 2);
+            let mut new = fresh();
+            new.attach_people(report(2));
+            new.prestige = old.prestige.clone();
+            new.rights = old.rights.take();
+            new.ownership = old.ownership.clone();
+            new.retain_refresh_ui_from(&old, [19; 2], &[], &[]).unwrap();
+            new.mouse_input(&assets, point, false);
+            assert_eq!(
+                (new.prestige_mode, new.rights_mode, new.ownership_mode),
+                (mode == 1, mode == 2, mode == 3)
+            );
+            if mode == 0 {
+                assert_eq!(new.people_mode, 0);
+            }
+            assert_eq!(new.take_tutorial_control(), Some(24 + mode as u32));
+        }
+    }
+
+    #[test]
+    fn owned_row_refresh_keeps_unrelated_press_and_cancels_missing_building() {
+        let mut state = fresh();
+        state.latch_action(Action::CityMode(1), true);
+        state.update_owned_rows(vec![OwnedRow {
+            label: 7,
+            building: Some(2),
+        }]);
+        assert_eq!(
+            state.latch_action(Action::CityMode(1), false),
+            Some(Action::CityMode(1))
+        );
+        state.latch_action(Action::OwnedBusiness(2), true);
+        state.update_owned_rows(vec![OwnedRow {
+            label: 8,
+            building: Some(2),
+        }]);
+        assert_eq!(
+            state.latch_action(Action::OwnedBusiness(2), false),
+            Some(Action::OwnedBusiness(2))
+        );
+        state.latch_action(Action::OwnedBusiness(2), true);
+        state.update_owned_rows(vec![]);
+        state.update_owned_rows(vec![OwnedRow {
+            label: 7,
+            building: Some(2),
+        }]);
+        assert_eq!(state.latch_action(Action::OwnedBusiness(2), false), None);
     }
 
     #[test]
