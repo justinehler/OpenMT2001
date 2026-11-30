@@ -278,8 +278,10 @@ fn business_category(id: u32, w: &World<'_>) -> Result<u32, String> {
     }
 }
 fn limit(player: &Player, w: &World<'_>, selling: bool) -> Result<i32, String> {
+    // Earlier rows of this pass may already have lowered a business count.
+    let profiles = crate::ai_profiles::with_counts(w.profiles, w.counts);
     let profile =
-        crate::ai_profiles::from_character(w.profiles, word(&player.bytes, 0x150) as usize)
+        crate::ai_profiles::from_character(&profiles, word(&player.bytes, 0x150) as usize)
             .ok_or("maintenance profile missing")?;
     Ok(i32::from(
         *profile

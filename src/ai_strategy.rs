@@ -23,7 +23,7 @@ pub fn continue_strategy(
         return Ok(());
     }
     if callback(ContinuationCall::Viable, player, profiles)? as u8 == 0 {
-        let profile = profiles
+        let profile = crate::ai_profiles::characters_mut(profiles)
             .get_mut(word(&player.bytes, 0x150) as usize)
             .ok_or("AI continuation profile missing")?;
         crate::ai_parameters::reset_profile(profile, &mut player.bytes[0x1400]);

@@ -114,6 +114,7 @@ fn with_image_and_buildings(
         offer_auction: None,
         auction_state: None,
         cash_statuses: &[0; 6],
+        computer_players: 0,
     };
     run(&mut world, &image);
 }

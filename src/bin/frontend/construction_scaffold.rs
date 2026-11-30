@@ -2,6 +2,7 @@
 use crate::object_scene::Model;
 use openmt2001::{
     archive::ArchiveIndex,
+    game_data::presentation::SCAFFOLD_MODELS,
     lighting::{Palette, SunColors},
     mesh::CachedMesh,
     pe::PeImage,
@@ -13,10 +14,6 @@ use std::{collections::BTreeMap, sync::Arc};
 
 // 4bdc2e..4bdd05 registers these twelve references. Two paths deliberately
 // occur twice in the native table, once for a different edge orientation.
-const MODEL_PATHS: [u32; 12] = [
-    0x547be8, 0x547ba4, 0x547b60, 0x547b28, 0x547af0, 0x547aac, 0x547be8, 0x547a68, 0x547a2c,
-    0x5479f0, 0x547af0, 0x5479b4,
-];
 const MAX_FRAME: usize = 24;
 
 pub struct Resources {
@@ -63,20 +60,18 @@ impl Resources {
                 )
             })
             .collect();
-        let mut distinct = BTreeMap::<u32, Arc<Vec<Model>>>::new();
-        let mut models = Vec::with_capacity(MODEL_PATHS.len());
-        for address in MODEL_PATHS {
-            if let Some(existing) = distinct.get(&address) {
+        let paths = &image
+            .game_data()?
+            .get(SCAFFOLD_MODELS)
+            .map_err(|error| error.to_string())?
+            .paths;
+        let mut distinct = BTreeMap::<&str, Arc<Vec<Model>>>::new();
+        let mut models = Vec::with_capacity(paths.len());
+        for path in paths {
+            if let Some(existing) = distinct.get(path.as_str()) {
                 models.push(Arc::clone(existing));
                 continue;
             }
-            let path = image.at(address, 260)?;
-            let end = path
-                .iter()
-                .position(|&byte| byte == 0)
-                .ok_or("unterminated scaffold model path")?;
-            let path =
-                std::str::from_utf8(&path[..end]).map_err(|_| "non-UTF8 scaffold model path")?;
             let entry = index.find(path).ok_or("original scaffold model absent")?;
             let data = archive
                 .get(entry.offset as usize..(entry.offset + entry.length) as usize)
@@ -91,7 +86,7 @@ impl Resources {
                 .map(|frame| Model::from_mesh_frame(&mesh, &textures, &regions, None, frame))
                 .collect::<Result<Vec<_>, _>>()?;
             let frames = Arc::new(frames);
-            distinct.insert(address, Arc::clone(&frames));
+            distinct.insert(path, Arc::clone(&frames));
             models.push(frames);
         }
         Ok(Self { surfaces, models })
