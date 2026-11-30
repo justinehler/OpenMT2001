@@ -148,6 +148,15 @@ const REBUILT_OPPONENT_FIELDS: [std::ops::Range<usize>; 6] = [
 /// other player and profile byte must already match, so a genuine save/load
 /// loss still fails here. Afterwards both sessions must continue identically.
 fn loaded_opponents(control: &mut Session<'_>, loaded: &Session<'_>) {
+    for (slot, (expected, actual)) in control.roster.manager.players.iter()
+        .zip(&loaded.roster.manager.players).enumerate() {
+        let differences: Vec<_> = expected.bytes.iter().zip(&actual.bytes).enumerate()
+            .filter(|(at, (before, after))| before != after &&
+                !REBUILT_OPPONENT_FIELDS.iter().any(|range| range.contains(at)))
+            .map(|(at, (before, after))| (at, *before, *after)).collect();
+        eprintln!("B11 opponent {slot} unexpected differences: {differences:x?}");
+    }
+    eprintln!("B11 allocation cursor: {:#x} -> {:#x}", control.allocation_next, loaded.allocation_next);
     assert_eq!(
         control.roster.manager.players.len(),
         loaded.roster.manager.players.len()
