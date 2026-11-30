@@ -15,6 +15,7 @@ pub mod business_report;
 pub mod campaign_store;
 pub mod category_reset;
 pub mod chimney_smoke;
+pub mod citizen;
 pub mod city_structures;
 pub mod clock;
 pub mod code_page;
@@ -22,6 +23,8 @@ pub mod compatibility;
 pub mod decimal_text;
 pub mod economy;
 pub mod era;
+pub mod executable;
+pub mod ffmpeg_path;
 /// Test support: locates private original files for original-backed tests.
 #[doc(hidden)]
 pub mod fixtures;
@@ -29,6 +32,8 @@ pub mod geometry;
 pub mod hourly;
 pub mod housing;
 pub mod human_dialog;
+pub mod installshield;
+pub mod iso9660;
 pub mod light_halos;
 pub mod light_pools;
 pub mod lighting;
@@ -40,11 +45,13 @@ pub mod navigator_map;
 pub mod network;
 pub mod opening_sequence;
 pub mod panels;
+pub mod patch;
 pub mod pause;
 pub mod pavement_resource;
 pub mod pe;
 pub mod people;
 pub mod picking;
+pub mod player_config;
 pub mod player_startup;
 pub mod polygon;
 pub mod profile;
@@ -265,3 +272,6 @@ pub mod window_texture;
 
 #[cfg(test)]
 mod account_posting_test_support;
+
+/// Feature-level notices for optional user-supplied content.
+pub mod content_notice;

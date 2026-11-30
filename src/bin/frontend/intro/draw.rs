@@ -567,7 +567,7 @@ impl Intro {
             result.letterbox = Some((height, opening::prepare_overlay(&self.renderer, &[bars])?));
         }
         if let Some((_, bars)) = &result.letterbox {
-            self.renderer.draw_overlay(
+            self.renderer.draw_full_window_overlay(
                 &self.frame_target.color_view,
                 &self.frame_target.depth_view,
                 bars,
@@ -665,6 +665,7 @@ impl Intro {
                 &self.renderer,
                 &mut view.prepared,
                 view.settings_menu.graphics,
+                self.fog_enabled,
             )?;
             // Options updates are live even while the city camera and clock
             // are stationary. Tree retention makes unchanged frames cheap.
@@ -694,6 +695,7 @@ impl Intro {
             &self.renderer,
             &mut self.prepared,
             graphics,
+            self.fog_enabled,
         )?;
         // App serviced focus and fed admitted physical samples at redraw entry.
         self.service_camera_turns();

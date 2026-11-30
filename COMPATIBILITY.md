@@ -145,3 +145,38 @@ screen, statistics or a winner, because the original has none to follow.
 This is a documented-blocker difference. Strict mode behaves the same way:
 reproducing a crash would not show anything more about v1.4, so `--strict-v14`
 also stops cleanly with the same message at the same point.
+
+
+## Older content without executable translation
+
+The content loader accepts missing optional scenario registrations, a missing
+Multiplayer map selector, and shorter board-language suffixes. The selector
+shows no entries when its directory is absent; direct older NET startup lets
+the selected hub construct its map. A missing paired launch file removes only
+that picker entry. Unsafe paths and malformed files remain errors.
+
+No-argument era callbacks retain their simulation writes. When the host supplies
+the restoration bypass, it suppresses their prompt and sound callbacks. Result
+handlers may omit callback arguments and supply a literal title. Missing income
+properties use the existing common v1.4 defaults. Optional loose texture files
+are not setup requirements. Feature degradation emits one notice per process.
+
+Numeric language ID translation remains work for the executable adapter. The
+current code paths needing that translation include:
+
+- `level_catalog/script.rs`: executable registrations of localized level IDs;
+  `level_text.rs` and frontend `singleplayer.rs` / `load.rs`: their labels.
+- `board.rs`, `board_style.rs`, `packed_language.rs`, frontend
+  `board_selection.rs` and `tooltip.rs`: category names and board suffix IDs.
+- `session.rs`: character-name IDs; `session/result.rs`: result and credit IDs.
+- `prompt_format.rs`, `level_script.rs`, frontend `prompt.rs`, `card_panel.rs`
+  and `ui_text/`: script-provided, event-card and layout label IDs.
+- Frontend `menu.rs`, `skirmish_setup.rs`, `skirmish_roster.rs`, `settings_*.rs`,
+  `business_adjustment.rs`, `locator.rs`, `stats_panel.rs` and report panels:
+  fixed UI IDs and IDs read from executable layouts.
+
+These paths do not infer a build from the bank length. Out-of-range packed-bank
+lookups use an engine-owned neutral label encoded through the supplied alphabet;
+this cannot identify a shifted but in-range label. Mixed-input ignored tests
+use the common executable fixture with each older content root and short runs.
+They do not establish older-executable or full-day compatibility.

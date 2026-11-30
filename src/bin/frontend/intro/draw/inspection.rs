@@ -48,14 +48,20 @@ impl Intro {
                 )?;
             }
             if view.ui_graph.is_none() {
+                let navigator_point = view.pointer.filter(|_| view.over_navigator());
+                let admission = crate::navigator::CaptionAdmission::from_status(
+                    view.live_status.as_ref(),
+                    view.planning.is_some(),
+                );
                 let navigator_tooltip = view
-                    .pointer
-                    .filter(|_| view.over_navigator())
-                    .and_then(|point| {
-                        self.assets
-                            .navigator
-                            .pick_inspection(&self.assets.selection.blocks, point)
-                    })
+                    .navigator_hover
+                    .update(
+                        self.assets.navigator.bounds,
+                        &self.assets.selection.blocks,
+                        navigator_point,
+                        admission,
+                    )
+                    .filter(|_| view.city_layers().hud_visible() && !view.strategic)
                     .map(|(category, point)| {
                         (self.assets.selection.blocks[category].text_id, point)
                     });
@@ -135,6 +141,16 @@ impl Intro {
                     })
                 });
             if let (Some(locator), Some(menu)) = (&mut view.locator, &self.menu) {
+                if let Some(session) = &view._fresh_session
+                    && let Some(activity) = locator.activity_frame(
+                        view.strategic && view.adjustment.is_none() && view.ui_graph.is_none(),
+                        &view.scene.inspection_buildings,
+                    )?
+                {
+                    session
+                        .send(FreshRequest::WatchStrategic(activity))
+                        .map_err(|_| "C activity session disconnected")?;
+                }
                 // 4b7770 samples822d40 published by the session interface
                 // replies. Reapply it after scene refreshes replace this view.
                 locator.observe_flash_tick(view.environment_tick);
@@ -379,60 +395,91 @@ impl Intro {
                     view.utility_report.dirty = false;
                 }
             }
-            let person_pool = self.camera_physical.left_shift() && !view.strategic;
-            let hovered = view
-                .scene_pointer()
-                .filter(|_| !person_pool)
-                .and_then(|point| {
-                    self.assets
-                        .selection
-                        .pick(view.camera, &view.scene, point, view.selected)
-                });
-            // 4c2ba0 walks property pool 688740 or the left-Shift person
-            // pool 6899a0, never road vehicles or entrance descriptors.
-            let caption_hit = if let Some(point) =
-                view.world_caption_pointer(&self.assets.time_panel, self.menu.as_ref())
-            {
-                if view.strategic {
-                    hovered.filter(|hit| hit.building.is_some()).map(Into::into)
-                } else if person_pool {
-                    crate::selection::person_pick(
-                        view.people.as_ref(),
-                        view.camera,
-                        &view.scene,
-                        u32::from(view.settings_menu.graphics.distance),
-                        point,
-                        self.camera_physical.left_shift(),
-                    )?
-                } else {
-                    hovered.map(Into::into)
-                }
+            let picking = view.world_picking();
+            let mode = picking.hover_mode();
+            let picking_disabled = mode == openmt2001::picking::HoverMode::Disabled;
+            let person_pool = mode.person_pool(view.strategic, self.camera_physical.left_shift());
+            let hovered = mode.update_hover(view.hovered, || {
+                view.scene_pointer()
+                    .filter(|_| !person_pool)
+                    .and_then(|point| {
+                        self.assets.selection.pick_tutorial(
+                            view.camera,
+                            &view.scene,
+                            point,
+                            view.selected,
+                            picking,
+                            view.strategic,
+                        )
+                    })
+            });
+            // 4ba6b2 supplies UI occupancy to 4c2bdc. Native groups retain
+            // the actual operand; the existing presentation uses its panel
+            // regions until that graph is installed.
+            let activity = if view.ui_graph.is_some() {
+                self.assets.activity.presentation4c2bdc()
             } else {
-                None
+                u32::from(
+                    view.world_caption_panel_occupied(&self.assets.time_panel, self.menu.as_ref()),
+                )
             };
-            if caption_hit != view.camera_focus.world_target() {
-                let text =
-                    if let Some(crate::tooltip::world::Target::Descriptor { kind: 1 | 2, id }) =
-                        caption_hit
-                    {
-                        view.people.as_ref().map_or(Ok(None), |people| {
-                            people.caption(id, &self.assets.ui_text.fonts().language)
-                        })?
-                    } else {
-                        crate::tooltip::world::caption(
-                            caption_hit,
-                            &self.assets.selection.blocks,
-                            &view.scene.inspection_buildings,
-                            view.locator
-                                .as_ref()
-                                .map(|l| l.financial_records())
-                                .unwrap_or(&view.scene.saved_players),
-                            &self.assets.ui_text.fonts().language,
-                        )?
-                    };
-                view.camera_focus
-                    .show_world(caption_hit.zip(text), view.strategic);
+            let caption_pointer =
+                view.world_caption_pointer(&self.assets.time_panel, self.menu.as_ref());
+            // Common picking disabled retains the primary (0x4c2baa).
+            // Strategic fixed-block hits bypass show/clear at 0x4c2df7.
+            if !picking_disabled
+                && !(view.strategic
+                    && matches!(mode, openmt2001::picking::HoverMode::Blocks(_))
+                    && hovered.is_some())
+            {
+                view.camera_focus.update_world(
+                    activity,
+                    view.strategic,
+                    || {
+                        // 4c2ba0 walks property pool 688740 or the left-Shift
+                        // person pool 6899a0, never vehicles or entrances.
+                        if let Some(point) = caption_pointer {
+                            if view.strategic {
+                                Ok(hovered.filter(|hit| hit.building.is_some()).map(Into::into))
+                            } else if person_pool {
+                                crate::selection::person_pick(
+                                    view.people.as_ref(),
+                                    view.camera,
+                                    &view.scene,
+                                    u32::from(view.settings_menu.graphics.distance),
+                                    point,
+                                    self.camera_physical.left_shift(),
+                                )
+                            } else {
+                                Ok(hovered.map(Into::into))
+                            }
+                        } else {
+                            Ok(None)
+                        }
+                    },
+                    |caption_hit| {
+                        if let Some(crate::tooltip::world::Target::Descriptor { kind: 1 | 2, id }) =
+                            caption_hit
+                        {
+                            view.people.as_ref().map_or(Ok(None), |people| {
+                                people.caption(id, &self.assets.ui_text.fonts().language)
+                            })
+                        } else {
+                            crate::tooltip::world::caption(
+                                caption_hit,
+                                &self.assets.selection.blocks,
+                                &view.scene.inspection_buildings,
+                                view.locator
+                                    .as_ref()
+                                    .map(|l| l.financial_records())
+                                    .unwrap_or(&view.scene.saved_players),
+                                &self.assets.ui_text.fonts().language,
+                            )
+                        }
+                    },
+                )?;
             }
+            // Caption dwell advances independently at the central tail (0x4ba9da).
             if view.ui_graph.is_some() {
                 camera_live::focus::present(
                     view,
@@ -748,6 +795,19 @@ impl Intro {
                 let base_panel_visible = view.main_panel_visible() && view.planning.is_none();
                 if base_panel_visible
                     && view.details_visible
+                    && view.citizen.active.is_some()
+                    && let Some(menu) = &self.menu
+                {
+                    let panel = view.citizen.panel(menu.locator_assets(), &self.renderer)?;
+                    self.renderer.draw_overlay(
+                        &self.frame_target.color_view,
+                        &self.frame_target.depth_view,
+                        panel,
+                    );
+                }
+                if view.citizen.active.is_none()
+                    && base_panel_visible
+                    && view.details_visible
                     && !view.strategic
                     && view.operations.building.is_none()
                     && let Some((panel, _)) = &view.information
@@ -758,7 +818,8 @@ impl Intro {
                         panel,
                     );
                 }
-                if base_panel_visible
+                if view.citizen.active.is_none()
+                    && base_panel_visible
                     && view.details_visible
                     && !view.strategic
                     && view.adjustment.is_none()

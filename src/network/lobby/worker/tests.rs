@@ -40,6 +40,370 @@ fn host_open(settings: Settings) -> Open {
         token_names: names(),
     }
 }
+// A real TCP relay can hold every host reply after admission while requests
+// continue flowing. Chat is an ordered fence: seeing it at the host proves the
+// preceding actions arrived without relying on thread scheduling or sleeps.
+struct DelayedReplies {
+    address: SocketAddr,
+    held: std::sync::Arc<AtomicBool>,
+    requests_held: std::sync::Arc<AtomicBool>,
+    stop: std::sync::Arc<AtomicBool>,
+    relay: Option<thread::JoinHandle<()>>,
+}
+impl DelayedReplies {
+    fn new(host: SocketAddr) -> Self {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let held = std::sync::Arc::new(AtomicBool::new(false));
+        let stop = std::sync::Arc::new(AtomicBool::new(false));
+        let requests_held = std::sync::Arc::new(AtomicBool::new(false));
+        let requests_paused = requests_held.clone();
+        let paused = held.clone();
+        let stopped = stop.clone();
+        listener.set_nonblocking(true).unwrap();
+        let relay = thread::spawn(move || {
+            let mut client = loop {
+                match listener.accept() {
+                    Ok((stream, _)) => break stream,
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => (),
+                    Err(e) => panic!("{e}"),
+                }
+                if stopped.load(Ordering::Relaxed) {
+                    return;
+                }
+                thread::sleep(Duration::from_millis(1));
+            };
+            let mut server = std::net::TcpStream::connect(host).unwrap();
+            client.set_nonblocking(true).unwrap();
+            server.set_nonblocking(true).unwrap();
+            let mut to_host = Vec::new();
+            let mut to_client = Vec::new();
+            let mut bytes = [0; 4096];
+            while !stopped.load(Ordering::Relaxed) {
+                for (source, buffer) in [(&mut client, &mut to_host), (&mut server, &mut to_client)]
+                {
+                    match source.read(&mut bytes) {
+                        Ok(0) => return,
+                        Ok(n) => buffer.extend_from_slice(&bytes[..n]),
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => (),
+                        Err(_) => return,
+                    }
+                }
+                for (target, buffer, enabled) in [
+                    (
+                        &mut server,
+                        &mut to_host,
+                        !requests_paused.load(Ordering::Relaxed),
+                    ),
+                    (&mut client, &mut to_client, !paused.load(Ordering::Relaxed)),
+                ] {
+                    if enabled && !buffer.is_empty() {
+                        match target.write(buffer) {
+                            Ok(n) => {
+                                buffer.drain(..n);
+                            }
+                            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => (),
+                            Err(_) => return,
+                        }
+                    }
+                }
+                thread::sleep(Duration::from_millis(1));
+            }
+        });
+        Self {
+            address,
+            held,
+            requests_held,
+            stop,
+            relay: Some(relay),
+        }
+    }
+}
+impl Drop for DelayedReplies {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(relay) = self.relay.take() {
+            relay.join().unwrap();
+        }
+    }
+}
+fn delayed_client(host: &Handle, token: i8) -> (DelayedReplies, Handle, View) {
+    let Update::Lobby(view) = wait(host, |u| matches!(u, Update::Lobby(_))) else {
+        panic!()
+    };
+    let probe = spawn_worker(owner(), Open::Probe(view.address)).unwrap();
+    let Update::Probed(mut selection) = wait(&probe, |u| matches!(u, Update::Probed(_))) else {
+        panic!()
+    };
+    drop(probe);
+    let relay = DelayedReplies::new(view.address);
+    selection.address = relay.address;
+    let client = spawn_worker(
+        owner(),
+        Open::Join {
+            selection,
+            name: b"Client".to_vec(),
+            token,
+        },
+    )
+    .unwrap();
+    let Update::Lobby(view) = wait(&client, |u| matches!(u, Update::Lobby(_))) else {
+        panic!()
+    };
+    relay.held.store(true, Ordering::Relaxed);
+    (relay, client, view)
+}
+fn lobby_revision(handle: &Handle, revision: u64) -> View {
+    let Update::Lobby(view) = wait(
+        handle,
+        |u| matches!(u, Update::Lobby(v) if v.snapshot.revision >= revision),
+    ) else {
+        panic!()
+    };
+    view
+}
+#[test]
+fn rapid_client_actions_survive_delayed_replies() {
+    let host = spawn_worker(owner(), host_open(settings())).unwrap();
+    let (relay, client, initial) = delayed_client(&host, 1);
+    let row = initial.snapshot.local_row(initial.local_peer).unwrap();
+    let right = Action::Character { row, direction: 1 };
+    let left = Action::Character { row, direction: -1 };
+    let mut revision = initial.snapshot.revision;
+    for (index, (actions, token, ready)) in [
+        (vec![right, right, right], 4, false),
+        (vec![left, right], 4, false),
+        (vec![Action::Ready, Action::Ready], 4, false),
+        (vec![right, Action::Ready], 5, true),
+        (vec![Action::Ready, left], 4, false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        relay.held.store(true, Ordering::Relaxed);
+        revision += actions.len() as u64;
+        for action in actions {
+            client.action(action).unwrap();
+        }
+        assert!(
+            client
+                .submit_chat(format!("batch {index}").into_bytes(), None)
+                .unwrap()
+        );
+        chat_lines(&host, index + 1);
+        relay.held.store(false, Ordering::Relaxed);
+        let view = lobby_revision(&client, revision);
+        assert_eq!(view.snapshot.revision, revision);
+        assert_eq!(view.snapshot.rows[row].player.token, token);
+        assert_eq!(view.snapshot.rows[row].player.ready, ready);
+        assert_eq!(view.snapshot.settings, initial.snapshot.settings);
+    }
+}
+#[test]
+fn rapid_host_actions_use_current_rows_before_publication() {
+    let host = spawn_worker(owner(), host_open(settings())).unwrap();
+    let (relay, client, initial) = delayed_client(&host, 1);
+    let mut expected = initial.snapshot.clone();
+    let actions = [
+        Action::Character {
+            row: 0,
+            direction: 1,
+        },
+        Action::Character {
+            row: 0,
+            direction: 1,
+        },
+        Action::Character {
+            row: 0,
+            direction: -1,
+        },
+        Action::Kind(2),
+        Action::Difficulty(2),
+        Action::Difficulty(2),
+        Action::Difficulty(2),
+        Action::Difficulty(2),
+        Action::Character {
+            row: 2,
+            direction: 1,
+        },
+        Action::Character {
+            row: 2,
+            direction: 1,
+        },
+        Action::Kind(3),
+        Action::Kind(3),
+        Action::Kind(3),
+        Action::Ready,
+        Action::Ready,
+    ];
+    for action in actions {
+        expected.action(action, &names()).unwrap();
+        host.action(action).unwrap();
+    }
+    let actual = lobby_revision(&host, expected.revision);
+    assert_eq!(actual.snapshot.rows[0].player.token, 2);
+    assert_eq!(actual.snapshot.rows[2].player.token, 4);
+    assert_eq!(actual.snapshot.rows[2].difficulty, 1);
+    assert_eq!(actual.snapshot.rows[3].player.kind, network::RowKind::Open);
+    assert_eq!(actual.snapshot.settings, initial.snapshot.settings);
+    assert_eq!(actual.snapshot, expected);
+    relay.held.store(false, Ordering::Relaxed);
+    assert_eq!(
+        lobby_revision(&client, expected.revision).snapshot,
+        expected
+    );
+}
+#[test]
+fn rapid_two_client_steps_resolve_competing_tokens_in_order() {
+    let host = spawn_worker(owner(), host_open(settings())).unwrap();
+    let (first_relay, first, _) = delayed_client(&host, 1);
+    let (second_relay, second, second_view) = delayed_client(&host, 2);
+    // Both clients know both occupied tokens before replies are withheld.
+    // Their first right steps would otherwise both choose free token 3.
+    first_relay.held.store(false, Ordering::Relaxed);
+    let first_view = lobby_revision(&first, second_view.snapshot.revision);
+    first_relay.held.store(true, Ordering::Relaxed);
+    let first_row = first_view
+        .snapshot
+        .local_row(first_view.local_peer)
+        .unwrap();
+    let second_row = second_view
+        .snapshot
+        .local_row(second_view.local_peer)
+        .unwrap();
+    let mut expected = second_view.snapshot.clone();
+    for (index, (client, peer, row)) in [
+        (&first, first_view.local_peer, first_row),
+        (&second, second_view.local_peer, second_row),
+        (&first, first_view.local_peer, first_row),
+        (&second, second_view.local_peer, second_row),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let action = Action::Character { row, direction: 1 };
+        expected
+            .request(peer, expected.client_edit(peer, action).unwrap())
+            .unwrap();
+        client.action(action).unwrap();
+        assert!(
+            client
+                .submit_chat(format!("step {index}").into_bytes(), None)
+                .unwrap()
+        );
+        chat_lines(&host, index + 1);
+    }
+    assert_eq!(expected.rows[first_row].player.token, 5);
+    assert_eq!(expected.rows[second_row].player.token, 6);
+    assert_eq!(lobby_revision(&host, expected.revision).snapshot, expected);
+    first_relay.held.store(false, Ordering::Relaxed);
+    second_relay.held.store(false, Ordering::Relaxed);
+    assert_eq!(lobby_revision(&first, expected.revision).snapshot, expected);
+    assert_eq!(
+        lobby_revision(&second, expected.revision).snapshot,
+        expected
+    );
+}
+#[test]
+fn in_flight_client_step_uses_host_changes_and_preserves_row_ownership() {
+    let host = spawn_worker(owner(), host_open(settings())).unwrap();
+    let (relay, client, initial) = delayed_client(&host, 1);
+    let row = initial.snapshot.local_row(initial.local_peer).unwrap();
+    relay.requests_held.store(true, Ordering::Relaxed);
+    client
+        .action(Action::Character { row, direction: 1 })
+        .unwrap();
+    assert!(
+        client
+            .submit_chat(b"step in flight".to_vec(), None)
+            .unwrap()
+    );
+    chat_lines(&client, 1);
+    // The host cannot edit the in-flight action's human row.
+    host.action(Action::Character { row, direction: 1 })
+        .unwrap();
+    wait(&host, |u| matches!(u, Update::Notice(_)));
+    host.action(Action::Character {
+        row: 0,
+        direction: 1,
+    })
+    .unwrap();
+    let changed = lobby_revision(&host, initial.snapshot.revision + 1);
+    assert_eq!(changed.snapshot.rows[0].player.token, 2);
+    relay.requests_held.store(false, Ordering::Relaxed);
+    chat_lines(&host, 1);
+    relay.held.store(false, Ordering::Relaxed);
+    let view = lobby_revision(&client, initial.snapshot.revision + 2);
+    assert_eq!(view.snapshot.rows[0].player.token, 2);
+    assert_eq!(view.snapshot.rows[row].player.token, 3);
+    assert!(!view.snapshot.rows[row].player.ready);
+    client
+        .action(Action::Character {
+            row: 0,
+            direction: 1,
+        })
+        .unwrap();
+    wait(&client, |u| matches!(u, Update::Notice(_)));
+    client
+        .action(Action::Character { row, direction: 1 })
+        .unwrap();
+    assert_eq!(
+        lobby_revision(&client, initial.snapshot.revision + 3)
+            .snapshot
+            .rows[row]
+            .player
+            .token,
+        4
+    );
+}
+#[test]
+fn in_flight_ready_edit_cannot_change_frozen_start_or_hide_prepare() {
+    let host = spawn_worker(owner(), host_open(settings())).unwrap();
+    let (relay, client, initial) = delayed_client(&host, 1);
+    client.action(Action::Ready).unwrap();
+    assert!(client.submit_chat(b"ready".to_vec(), None).unwrap());
+    chat_lines(&host, 1);
+    relay.held.store(false, Ordering::Relaxed);
+    let ready = lobby_revision(&client, initial.snapshot.revision + 1);
+    assert!(ready.snapshot.start_enabled());
+    relay.held.store(true, Ordering::Relaxed);
+    relay.requests_held.store(true, Ordering::Relaxed);
+    client.action(Action::Ready).unwrap();
+    assert!(
+        client
+            .submit_chat(b"unready in flight".to_vec(), None)
+            .unwrap()
+    );
+    chat_lines(&client, 2);
+    host.action(Action::Start).unwrap();
+    let Update::Prepare(ticket) = wait(&host, |u| matches!(u, Update::Prepare(_))) else {
+        panic!()
+    };
+    assert_eq!(ticket.view.snapshot, ready.snapshot);
+    let content = network::Content {
+        level: ready.snapshot.settings.level,
+        parameter_bits: ready.snapshot.settings.parameter_bits,
+        difficulty: ready.snapshot.settings.difficulty,
+        map_checksum: 0,
+        fingerprint: [4; 32],
+    };
+    host.prepared(Ok(content)).unwrap();
+    // The host's Prepared command precedes this chat fence, so the launch
+    // publication and Start are queued before the late edit's denial.
+    assert!(host.submit_chat(b"start sent".to_vec(), None).unwrap());
+    chat_lines(&host, 2);
+    relay.requests_held.store(false, Ordering::Relaxed);
+    chat_lines(&host, 3);
+    relay.held.store(false, Ordering::Relaxed);
+    let Update::Prepare(client_ticket) = wait(&client, |u| matches!(u, Update::Prepare(_))) else {
+        panic!()
+    };
+    assert_eq!(client_ticket.view.snapshot, ready.snapshot);
+    client.prepared(Ok(content)).unwrap();
+    wait(&host, |u| matches!(u, Update::Validated));
+    wait(&client, |u| matches!(u, Update::Validated));
+}
 #[test]
 fn loopback_probe_join_edit_revision_start_and_leave_over_real_transport() {
     let host = spawn_worker(owner(), host_open(settings())).unwrap();
@@ -770,6 +1134,13 @@ fn playing_client_that_loses_the_host_resumes_without_failure() {
     host.bind_world(1).unwrap();
     let binding = client.bind_world(2).unwrap();
     let successor_binding = successor.bind_world(3).unwrap();
+    assert!(
+        client
+            .submit_chat(b"keep through migration".to_vec(), None)
+            .unwrap()
+    );
+    let retained = chat_lines(&client, 1).lines;
+    assert_eq!(chat_lines(&successor, 1).lines, retained);
     drop(host);
     let deadline = Instant::now() + WAIT;
     let mut promoted = false;
@@ -790,6 +1161,8 @@ fn playing_client_that_loses_the_host_resumes_without_failure() {
     assert!(!client.host_lost());
     assert_eq!(client.validate_binding(binding), Ok(()));
     assert_eq!(successor.validate_binding(successor_binding), Ok(()));
+    assert_eq!(client.chat_view().unwrap().lines, retained);
+    assert_eq!(successor.chat_view().unwrap().lines, retained);
     for handle in [&client, &successor] {
         while let Some(update) = handle.poll() {
             assert!(!matches!(update, Update::Failed(_)), "{update:?}");
@@ -1270,6 +1643,46 @@ fn chat_join(host: &Handle, name: &[u8], token: i8) -> Handle {
     join
 }
 #[test]
+fn new_city_reset_ignores_invalid_received_sender_queued_during_start() {
+    let (host, client, peer) = playing_pair(false);
+    // Start is validated, but neither peer has bound its city yet. A broken
+    // authority sender waits in the transport until world binding, then is
+    // ignored before the next valid line on the same ordered stream.
+    let connection = {
+        let state = host.owner.lock().unwrap();
+        Connection {
+            attempt: host.attempt,
+            slot: peer,
+            identity: state.peers[usize::from(peer)].as_ref().unwrap().identity,
+        }
+    };
+    host.owner
+        .send(
+            connection,
+            Message::Chat(network::chat::Packet {
+                sender: u32::MAX,
+                recipients: 0,
+                text: b"invalid sender".to_vec(),
+            }),
+        )
+        .unwrap();
+    for handle in [&host, &client] {
+        handle.bind_world(42).unwrap();
+        assert!(handle.chat_view().unwrap().lines.is_empty());
+    }
+    assert!(client.submit_chat(b"city".to_vec(), None).unwrap());
+    for handle in [&host, &client] {
+        assert_eq!(chat_lines(handle, 1).lines[0].text, b"Client: city");
+        for _ in 0..999 {
+            handle.tick_chat();
+        }
+        assert_eq!(handle.chat_view().unwrap().lines.len(), 1);
+        handle.tick_chat();
+        assert!(handle.chat_view().unwrap().lines.is_empty());
+        handle.validate().unwrap();
+    }
+}
+#[test]
 fn chat_submit_transport_receive_ring_group_selected_and_admitted_identity() {
     let host = spawn_worker(owner(), host_open(settings())).unwrap();
     // Keep the initial update for chat_join, which also waits for admission.
@@ -1370,7 +1783,7 @@ fn chat_submit_transport_receive_ring_group_selected_and_admitted_identity() {
             thread::sleep(Duration::from_millis(10));
         }
     }
-    // The same worker and ring survive lobby -> validated city binding.
+    // The same worker and identity survive; new-city binding empties the ring.
     first.action(Action::Ready).unwrap();
     second.action(Action::Ready).unwrap();
     wait(
@@ -1393,17 +1806,26 @@ fn chat_submit_transport_receive_ring_group_selected_and_admitted_identity() {
     }
     for peer in [&host, &first, &second] {
         wait(peer, |u| matches!(u, Update::Validated));
+        let retained = peer.chat_view().unwrap();
+        assert!(!retained.lines.is_empty());
+        assert!(peer.bind_world(0).is_err());
+        assert_eq!(peer.chat_view().unwrap(), retained);
         peer.bind_world(42).unwrap();
+        let city = peer.chat_view().unwrap();
+        assert!(city.lines.is_empty());
+        assert_eq!(city.snapshot, retained.snapshot);
+        assert_eq!(city.local_peer, retained.local_peer);
     }
-    assert_eq!(host.chat_view().unwrap().lines[0].text, b"Host: lobby");
     // Selected submission after actual binding uses the same production route.
     assert!(
         first
             .submit_chat(b"city".to_vec(), Some(recipients))
             .unwrap()
     );
-    chat_lines(&first, 4);
-    chat_lines(&second, 4);
+    chat_lines(&first, 1);
+    chat_lines(&second, 1);
+    assert!(first.bind_world(42).is_err());
+    assert_eq!(first.chat_view().unwrap().lines[0].text, b"Blue: city");
     // A client cannot choose who a line is from: the host attributes it to the admitted
     // connection it arrived on, whatever sender the payload names, and never relays it
     // back to that connection.
@@ -1428,17 +1850,17 @@ fn chat_submit_transport_receive_ring_group_selected_and_admitted_identity() {
             )
             .unwrap();
     }
-    for (peer, count) in [(&host, 4), (&second, 6)] {
+    for (peer, count) in [(&host, 2), (&second, 3)] {
         let view = chat_lines(peer, count);
         for line in &view.lines[count - 2..] {
             assert_eq!(line.text, b"Blue: forged");
             assert_eq!((line.row, line.token), (local, token));
         }
     }
-    // No relay returns to first: its four submits each echoed exactly once;
+    // No relay returns to first: its city submit echoed exactly once;
     // no-recipient, self-only and empty submits never occupied the ring.
     thread::sleep(Duration::from_millis(200));
-    assert_eq!(first.chat_view().unwrap().lines.len(), 4);
+    assert_eq!(first.chat_view().unwrap().lines.len(), 1);
 }
 #[path = "map_download_tests.rs"]
 mod map_download;
@@ -1698,5 +2120,356 @@ fn resumed_synchronization_waits_for_the_simulation_promotion_acknowledgment() {
         }
         assert!(Instant::now() < end);
         thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn lobby_view(handle: &Handle, accept: impl Fn(&View) -> bool) -> View {
+    let Update::Lobby(view) = wait(handle, |u| matches!(u, Update::Lobby(v) if accept(v))) else {
+        panic!("expected lobby")
+    };
+    view
+}
+fn join_lobby(owner: &'static Owner, address: SocketAddr, token: i8) -> (Handle, View) {
+    let selection = probe_selection(address, WAIT).unwrap();
+    let handle = spawn_worker(
+        owner,
+        Open::Join {
+            selection,
+            name: format!("Guest {token}").into_bytes(),
+            token,
+        },
+    )
+    .unwrap();
+    let view = lobby_view(&handle, |_| true);
+    (handle, view)
+}
+fn assert_removed(handle: &Handle) {
+    wait(handle, |u| matches!(u, Update::Removed));
+    assert_eq!(handle.owner.phase(), Ok(network::Phase::Stopped));
+    assert!(transport_closed(handle.owner));
+    assert!(handle.failure.lock().unwrap().is_none());
+    assert!(handle.chat_view().is_none());
+    // The successful worker return drops its channels even while the UI still
+    // holds the Handle. It must not publish Failed or wait for UI cancellation.
+    assert!(matches!(
+        handle.updates.recv_timeout(WAIT),
+        Err(mpsc::RecvTimeoutError::Disconnected)
+    ));
+    assert!(handle.poll_gameplay().is_none());
+}
+
+#[test]
+fn host_replaces_joined_or_ready_guest_and_starts_without_it() {
+    for ready in [false, true] {
+        let host = spawn_worker(owner(), host_open(settings())).unwrap();
+        let initial = lobby_view(&host, |_| true);
+        let (removed, first) = join_lobby(owner(), initial.address, 1);
+        let row = first.snapshot.local_row(first.local_peer).unwrap();
+        let (other, third) = join_lobby(owner(), initial.address, 2);
+        other.action(Action::Ready).unwrap();
+        if ready {
+            removed.action(Action::Ready).unwrap();
+        }
+        lobby_view(&host, |v| {
+            v.snapshot.capacity().0 == 3
+                && v.snapshot.rows[row].player.ready == ready
+                && v.snapshot.rows[2].player.ready
+        });
+        host.action(Action::Kind(row)).unwrap();
+        assert_removed(&removed);
+        let expected = lobby_view(&host, |v| {
+            v.snapshot.rows[row].player.kind == network::RowKind::Ai
+        });
+        let observed = lobby_view(&other, |v| {
+            v.snapshot.revision == expected.snapshot.revision
+        });
+        assert_eq!(observed.snapshot, expected.snapshot);
+        assert_eq!(expected.snapshot.rows[row].peer, None);
+        assert_eq!(expected.snapshot.rows[row].player.name, names()[1]);
+        assert_eq!(expected.snapshot.rows[row].player.token, 1);
+        assert!(expected.snapshot.rows[row].player.ready);
+        assert!(expected.snapshot.start_enabled());
+        host.action(Action::Start).unwrap();
+        let Update::Prepare(ticket) = wait(&host, |u| matches!(u, Update::Prepare(_))) else {
+            panic!()
+        };
+        assert_eq!(ticket.view.snapshot, expected.snapshot);
+        let content = network::Content {
+            level: settings().level,
+            parameter_bits: settings().parameter_bits,
+            difficulty: settings().difficulty,
+            map_checksum: 0,
+            fingerprint: [8; 32],
+        };
+        host.prepared(Ok(content)).unwrap();
+        let Update::Prepare(other_ticket) = wait(&other, |u| matches!(u, Update::Prepare(_)))
+        else {
+            panic!()
+        };
+        assert_eq!(other_ticket.view.snapshot, ticket.view.snapshot);
+        other.prepared(Ok(content)).unwrap();
+        for peer in [&host, &other] {
+            wait(peer, |u| matches!(u, Update::Validated));
+        }
+        let directory = host.owner.lock().unwrap().directory.clone();
+        assert_eq!(
+            directory.iter().map(|e| e.0).collect::<Vec<_>>(),
+            vec![third.local_peer]
+        );
+        assert!(!directory.iter().any(|e| e.0 == first.local_peer));
+        host.bind_world(10).unwrap();
+        other.bind_world(11).unwrap();
+        assert!(removed.poll().is_none());
+        assert!(host.failure.lock().unwrap().is_none());
+    }
+}
+
+#[test]
+fn removed_guest_can_rejoin_only_an_open_human_row_without_replacing_the_computer() {
+    let mut snapshot = Snapshot::host(settings(), b"Host".to_vec(), 0).unwrap();
+    for row in 2..SLOTS {
+        snapshot.action(Action::Kind(row), &names()).unwrap();
+        snapshot.action(Action::Kind(row), &names()).unwrap();
+    }
+    let host = spawn_worker(
+        owner(),
+        Open::Host {
+            address: "127.0.0.1:0".parse().unwrap(),
+            snapshot,
+            token_names: names(),
+        },
+    )
+    .unwrap();
+    let initial = lobby_view(&host, |_| true);
+    let client_owner = owner();
+    let (removed, _) = join_lobby(client_owner, initial.address, 1);
+    host.action(Action::Kind(1)).unwrap();
+    assert_removed(&removed);
+    let replaced = lobby_view(&host, |v| {
+        v.snapshot.rows[1].player.kind == network::RowKind::Ai
+    });
+    let rejected = spawn_worker(
+        client_owner,
+        Open::Join {
+            selection: probe_selection(initial.address, WAIT).unwrap(),
+            name: b"Guest".to_vec(),
+            token: 1,
+        },
+    )
+    .unwrap();
+    let Update::Failed(error) = wait(&rejected, |u| matches!(u, Update::Failed(_))) else {
+        panic!()
+    };
+    assert!(error.contains("no open human slots"), "{error}");
+    drop(rejected);
+    let deadline = Instant::now() + WAIT;
+    while host.owner.lock().unwrap().peers.iter().any(Option::is_some) {
+        assert!(Instant::now() < deadline, "prior admission did not close");
+        thread::sleep(Duration::from_millis(5));
+    }
+    host.action(Action::Kind(2)).unwrap();
+    lobby_view(&host, |v| {
+        v.snapshot.rows[2].player.kind == network::RowKind::Open
+    });
+    let (rejoined, view) = join_lobby(client_owner, initial.address, 1);
+    assert_eq!(view.snapshot.local_row(view.local_peer), Some(2));
+    assert_eq!(view.snapshot.rows[1], replaced.snapshot.rows[1]);
+    // Dropping the removed attempt cannot retire the new session on that owner.
+    drop(removed);
+    assert_eq!(rejoined.owner.phase(), Ok(network::Phase::Lobby));
+    rejoined.action(Action::Ready).unwrap();
+    lobby_view(&host, |v| v.snapshot.rows[2].player.ready);
+    // Transport slots and roster rows diverge on readmission. Removing that
+    // row must still address the newly admitted peer, not its row number.
+    assert_ne!(usize::from(view.local_peer), 2);
+    host.action(Action::Kind(2)).unwrap();
+    assert_removed(&rejoined);
+    let again = lobby_view(&host, |v| {
+        v.snapshot.rows[2].player.kind == network::RowKind::Ai
+    });
+    assert_eq!(again.snapshot.rows[1], replaced.snapshot.rows[1]);
+    assert!(host.failure.lock().unwrap().is_none());
+}
+
+#[test]
+fn removed_peers_late_edits_rejoins_chat_failure_and_eof_cannot_affect_the_lobby() {
+    let host = spawn_worker(owner(), host_open(settings())).unwrap();
+    let initial = lobby_view(&host, |_| true);
+    // A synthetic peer deliberately keeps its socket open after removal and
+    // sends queued messages instead of running the ordinary client cleanup.
+    let raw = Owner::new().unwrap();
+    let attempt = raw.begin().unwrap();
+    raw.connect(attempt, initial.address, WAIT).unwrap();
+    let deadline = Instant::now() + WAIT;
+    let mut connection = None;
+    let mut local_peer = None;
+    let mut joined = false;
+    while !joined {
+        for event in raw.pump(attempt, None).unwrap() {
+            match event {
+                Event::Connected {
+                    connection: c,
+                    local_slot,
+                } => {
+                    connection = Some(c);
+                    local_peer = Some(local_slot);
+                    raw.send(
+                        c,
+                        Message::LobbyRequest(Request::Join {
+                            name: b"Removed".to_vec(),
+                            token: 1,
+                        }),
+                    )
+                    .unwrap();
+                }
+                Event::Message { message, .. } => {
+                    if let Message::Lobby(v) = *message {
+                        joined = local_peer.is_some_and(|p| v.local_row(p).is_some());
+                    }
+                }
+                Event::Failed { error, .. } => panic!("{error}"),
+            }
+        }
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(5));
+    }
+    let connection = connection.unwrap();
+    let local_peer = local_peer.unwrap();
+    let (other, _) = join_lobby(owner(), initial.address, 2);
+    host.action(Action::Kind(1)).unwrap();
+    let removed = lobby_view(&host, |v| {
+        v.snapshot.rows[1].player.kind == network::RowKind::Ai
+    });
+    for message in [
+        Message::LobbyRequest(Request::Edit {
+            token: 9,
+            ready: true,
+        }),
+        Message::LobbyRequest(Request::Join {
+            name: b"Late rejoin".to_vec(),
+            token: 9,
+        }),
+        Message::Chat(network::chat::Packet {
+            sender: 0,
+            recipients: 0,
+            text: b"late".to_vec(),
+        }),
+        Message::StartFailure,
+    ] {
+        raw.send_reliable(connection, message).unwrap();
+    }
+    raw.flush(attempt).unwrap();
+    raw.retire(attempt).unwrap();
+    // Transport emits complete frames before EOF. Once it has retired this
+    // link, every one of the late messages above has passed the worker guard.
+    while host.owner.lock().unwrap().peers[usize::from(local_peer)].is_some() {
+        assert!(
+            Instant::now() < deadline,
+            "removed connection did not close"
+        );
+        thread::sleep(Duration::from_millis(5));
+    }
+    other.action(Action::Ready).unwrap();
+    let current = lobby_view(&host, |v| v.snapshot.rows[2].player.ready);
+    assert_eq!(current.snapshot.rows[1], removed.snapshot.rows[1]);
+    assert_eq!(current.snapshot.revision, removed.snapshot.revision + 1);
+    assert_eq!(current.snapshot.capacity().0, 2);
+    assert!(host.chat_view().unwrap().lines.is_empty());
+    assert!(other.chat_view().unwrap().lines.is_empty());
+    assert!(host.failure.lock().unwrap().is_none());
+    assert!(current.snapshot.start_enabled());
+}
+
+#[test]
+fn removal_followed_by_other_frames_and_host_eof_is_a_successful_deferred_exit() {
+    let authority = Owner::new().unwrap();
+    let attempt = authority.begin().unwrap();
+    let session = [6; 16];
+    let address = authority
+        .listen(attempt, "127.0.0.1:0".parse().unwrap(), session)
+        .unwrap();
+    let mut snapshot = Snapshot::host(settings(), b"Host".to_vec(), 0).unwrap();
+    authority.advertise(attempt, snapshot.clone()).unwrap();
+    let client = spawn_worker(
+        owner(),
+        Open::Join {
+            selection: Selection {
+                address,
+                session,
+                snapshot: snapshot.clone(),
+            },
+            name: b"Guest".to_vec(),
+            token: 1,
+        },
+    )
+    .unwrap();
+    let deadline = Instant::now() + WAIT;
+    let connection = loop {
+        let mut joined = None;
+        for event in authority.pump(attempt, None).unwrap() {
+            match event {
+                Event::Connected { connection, .. } => {
+                    authority
+                        .send(connection, Message::Lobby(snapshot.clone()))
+                        .unwrap();
+                }
+                Event::Message {
+                    connection,
+                    message,
+                } => {
+                    if let Message::LobbyRequest(request) = *message {
+                        snapshot.request(connection.slot(), request).unwrap();
+                        authority
+                            .send(connection, Message::Lobby(snapshot.clone()))
+                            .unwrap();
+                        joined = Some(connection);
+                    }
+                }
+                Event::Failed { error, .. } => panic!("{error}"),
+            }
+        }
+        authority.flush(attempt).unwrap();
+        if let Some(connection) = joined {
+            break connection;
+        }
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(5));
+    };
+    lobby_view(&client, |_| true);
+    for message in [Message::LobbyRemoved, Message::StartFailure] {
+        authority.send_reliable(connection, message).unwrap();
+    }
+    authority.flush(attempt).unwrap();
+    authority.retire(attempt).unwrap();
+    assert_removed(&client);
+}
+
+#[cfg(feature = "lua4")]
+#[test]
+fn peer_chat_all_admitted_bytes_and_maximum_length_keep_city_workers_bound() {
+    let (host, client, _) = playing_pair(false);
+    let binding = host.bind_world(1).unwrap();
+    let other = client.bind_world(2).unwrap();
+    for text in network::peer_text_test::cases() {
+        let Some(text) = network::peer_text_test::received_chat(&text).filter(|t| !t.is_empty())
+        else {
+            continue;
+        };
+        assert!(host.submit_chat(text.clone(), None).unwrap());
+        let expected = [b"Host: ".as_slice(), &text].concat();
+        let deadline = Instant::now() + WAIT;
+        loop {
+            if client
+                .chat_view()
+                .is_some_and(|view| view.lines.last().is_some_and(|line| line.text == expected))
+            {
+                break;
+            }
+            assert!(Instant::now() < deadline, "missing peer chat {text:?}");
+            assert!(client.validate_binding(other).is_ok());
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(host.validate_binding(binding).is_ok());
+        assert!(client.validate_binding(other).is_ok());
     }
 }
