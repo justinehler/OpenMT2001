@@ -210,9 +210,16 @@ fn missing_cards_leave_city_available_and_skip_draw_with_one_notice() {
     );
 }
 #[test]
-#[ignore = "requires the supplied executable; compare every record to its own source"]
+#[ignore = "requires four supplied executable fixtures"]
 fn supplied_card_rows_and_amount_scale_match_own_positions() {
-    let bytes = std::fs::read(crate::fixtures::path("EXE")).unwrap();
+    for fixture in ["EXE_10", "EXE_12", "EXE_13", "EXE"] {
+        let report = crate::executable::notice::Report::default();
+        let _scope = report.enter();
+        check_supplied_copy(fixture);
+    }
+}
+fn check_supplied_copy(fixture: &str) {
+    let bytes = std::fs::read(crate::fixtures::path(fixture)).unwrap();
     let hash = format!("{:x}", Sha256::digest(&bytes));
     let (_, offset) = KNOWN
         .iter()
