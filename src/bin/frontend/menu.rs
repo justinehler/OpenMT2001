@@ -533,6 +533,7 @@ impl Menu {
     pub fn desktop_right_button(&mut self, down: bool) {
         self.desktop_quit.right(down);
         self.profile.prompt_right(down);
+        self.multiplayer.join_right_button(down);
     }
     /// Before a city, App delivers each owed50Hz central timer update,
     /// independently of redraws. Current/previous samples persist across ticks.
@@ -544,6 +545,9 @@ impl Menu {
         }
         self.skirmish.advance_highlight();
         self.multiplayer.advance_highlight();
+        if !self.desktop_quit.active() && self.multiplayer.visible {
+            self.multiplayer.join_ui_event1(sample);
+        }
         if self.single.advance_highlight() {
             self.dirty = true;
         }
@@ -565,7 +569,9 @@ impl Menu {
         self.desktop_quit.active()
             || self.profile.visible && self.profile.modal_open()
             || self.load.visible && self.load.prompt_pending()
-            || self.multiplayer.visible && self.multiplayer.notice.is_some()
+            || self.multiplayer.visible
+                && (self.multiplayer.notice.is_some()
+                    || self.multiplayer.join_presentation().is_some())
     }
     fn desktop_reply(&mut self, button: usize) {
         let exit = &mut self.desktop_exit_requested;
@@ -749,6 +755,11 @@ impl Menu {
         Ok(())
     }
     pub fn new(mut assets: Assets) -> Self {
+        if let Some(route) = &mut assets.multiplayer
+            && let Some(bounds) = assets.prompts.frontend_dialog_buttons(1).first()
+        {
+            route.configure_join_button(*bounds);
+        }
         Self {
             ui_tick: 0,
             front_main: Default::default(),
@@ -1490,6 +1501,13 @@ impl Menu {
                 self.modal_fade.alpha(),
             )?;
             renderer.draw_overlay(color, depth, &panel);
+            if let Some((dialog, modal)) = self.multiplayer.join_presentation() {
+                let prompt = self
+                    .assets
+                    .prompts
+                    .prepare_frontend_dialog(renderer, dialog, modal)?;
+                renderer.draw_overlay(color, depth, &prompt);
+            }
             if let Some(message) = &self.multiplayer.notice {
                 let modal = self
                     .assets
