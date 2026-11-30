@@ -262,6 +262,11 @@ mod tests {
         let closed = worker.lock().head_generation;
         worker.lock().submit(timed(29)); // Reuses the same allocation.
         assert_ne!(worker.snapshot([0.; 2]).unwrap().generation(), closed);
+        let before_clear = worker.snapshot([0.; 2]).unwrap().generation();
+        worker.lock().clear();
+        assert!(worker.snapshot([0.; 2]).is_none());
+        worker.lock().submit(timed(41));
+        assert_ne!(worker.snapshot([0.; 2]).unwrap().generation(), before_clear);
     }
 
     #[test]

@@ -287,6 +287,13 @@ pub struct State {
     head_generation: u64,
 }
 impl State {
+    /// Session teardown discards the queue without reusing an input identity.
+    pub fn clear(&mut self) {
+        *self = Self {
+            head_generation: self.head_generation.wrapping_add(1),
+            ..Default::default()
+        };
+    }
     fn invalidate_head_input(&mut self) {
         self.head_generation = self.head_generation.wrapping_add(1);
         self.cancel_press();

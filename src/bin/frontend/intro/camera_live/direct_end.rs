@@ -111,7 +111,7 @@ fn present_inner(
                         .next(id)?;
                 }
             }
-            view.prompts = crate::prompt::State::default();
+            view.prompts.lock().clear();
         }
         EndPresentation::ResetTransport => {
             view.transport_audio_player
