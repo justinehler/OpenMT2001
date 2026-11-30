@@ -2,8 +2,12 @@
 use super::*;
 use sha2::{Digest, Sha256};
 
+#[cfg(test)]
 fn renderer() -> Renderer {
-    let descriptor = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
+    let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
+    if cfg!(windows) && std::env::var_os("WGPU_BACKEND").is_none() {
+        descriptor.backends = wgpu::Backends::DX12;
+    }
     let renderer = pollster::block_on(Renderer::new(descriptor)).unwrap();
     eprintln!("SNAPSHOT_REFRESH adapter={}", renderer.adapter_name);
     renderer
@@ -50,7 +54,7 @@ fn gpu_bytes(renderer: &Renderer, scene: &PreparedScene) -> Vec<u8> {
     result
 }
 
-fn assert_same(renderer: &Renderer, full: &PreparedScene, retained: &PreparedScene) -> String {
+pub fn assert_same(renderer: &Renderer, full: &PreparedScene, retained: &PreparedScene) -> String {
     assert_eq!(full.draws.len(), retained.draws.len());
     for (index, (a, b)) in full.draws.iter().zip(&retained.draws).enumerate() {
         assert_eq!(
@@ -78,7 +82,7 @@ fn assert_same(renderer: &Renderer, full: &PreparedScene, retained: &PreparedSce
     format!("{:x}", Sha256::digest(&a))
 }
 
-fn capture(renderer: &Renderer, scene: &PreparedScene, width: u32, height: u32) -> Vec<u8> {
+pub fn capture(renderer: &Renderer, scene: &PreparedScene, width: u32, height: u32) -> Vec<u8> {
     let size = wgpu::Extent3d {
         width,
         height,

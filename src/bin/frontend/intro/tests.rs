@@ -234,7 +234,7 @@ fn original_time_panel_texture_preparation_performance() {
     );
 }
 
-fn test_board_style(executable: &[u8]) -> openmt2001::board_style::Style {
+pub(super) fn test_board_style(executable: &[u8]) -> openmt2001::board_style::Style {
     let parameters = openmt2001::fixtures::path("PARAMETERS");
     crate::block_sidewalk_labels::load_style(
         &openmt2001::pe::PeImage::parse(executable).unwrap(),

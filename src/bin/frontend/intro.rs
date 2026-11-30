@@ -3024,3 +3024,7 @@ mod panel_tooltip_tests;
 #[cfg(test)]
 #[path = "intro/city_audio_retirement_tests.rs"]
 mod city_audio_retirement_tests;
+
+#[cfg(all(test, feature = "capture"))]
+#[path = "intro/snapshot_refresh_tests.rs"]
+mod snapshot_refresh_tests;

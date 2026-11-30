@@ -195,7 +195,7 @@ pub struct SecondaryTexture<'a> {
 }
 
 // Test-only readback verifies the actual retained GPU bytes, including growth.
-const PREPARED_READBACK: wgpu::BufferUsages = if cfg!(test) {
+const PREPARED_READBACK: wgpu::BufferUsages = if cfg!(any(test, feature = "test-support")) {
     wgpu::BufferUsages::COPY_SRC
 } else {
     wgpu::BufferUsages::empty()
@@ -3074,5 +3074,6 @@ mod retained_facade_upload_regressions {
     }
 }
 
-#[cfg(all(test, feature = "capture"))]
-mod snapshot_refresh_tests;
+#[cfg(all(feature = "capture", any(test, feature = "test-support")))]
+#[doc(hidden)]
+pub mod snapshot_refresh_tests;
