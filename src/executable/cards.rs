@@ -34,8 +34,8 @@ fn decode(bytes: &[u8]) -> Option<CardRecords> {
         return None;
     }
     let mut kinds = [false; 4];
-    for bytes in bytes.chunks_exact(20) {
-        let row = CardRecord::decode(bytes.try_into().ok()?);
+    for bytes in bytes.as_chunks::<20>().0 {
+        let row = CardRecord::decode(*bytes);
         let kind = row.kind() as usize;
         if kind >= kinds.len()
             || (row.native_body().0 >= 65536 && row.native_body().0 != u32::MAX)
@@ -51,9 +51,12 @@ fn decode(bytes: &[u8]) -> Option<CardRecords> {
         return None;
     }
     let rows = bytes
-        .chunks_exact(20)
-        .map(|b| b.try_into().ok().map(CardRecord::decode))
-        .collect::<Option<Vec<_>>>()?
+        .as_chunks::<20>()
+        .0
+        .iter()
+        .copied()
+        .map(CardRecord::decode)
+        .collect::<Vec<_>>()
         .try_into()
         .ok()?;
     Some(CardRecords { rows })
