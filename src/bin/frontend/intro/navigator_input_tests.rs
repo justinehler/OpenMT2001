@@ -138,9 +138,12 @@ fn original_navigator_selection_retains_nonempty_property_report_and_expansion()
                 inputs.archive.len() as u64,
             )
             .unwrap();
-            let selection =
-                crate::selection::Assets::load(&inputs.executable, &index, &inputs.archive)
-                    .unwrap();
+            let selection = crate::selection::Assets::load(
+                &openmt2001::pe::PeImage::parse(&inputs.executable).unwrap(),
+                &index,
+                &inputs.archive,
+            )
+            .unwrap();
             let navigation =
                 crate::navigation::Navigation::load(&index, &inputs.archive, &inputs.executable)
                     .unwrap();
