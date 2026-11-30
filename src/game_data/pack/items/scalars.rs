@@ -191,3 +191,53 @@ impl Value for AmbientDefaults {
         })
     }
 }
+
+impl Value for data::CatalogLabels {
+    fn encode(&self, out: &mut Vec<u8>) -> Result<()> {
+        if self.rows.is_empty() || self.rows.len() > 45 {
+            return Err(Error::Invalid("label row limit"));
+        }
+        out.extend((self.rows.len() as u32).to_le_bytes());
+        for row in &self.rows {
+            for key in row {
+                if key.0 as usize >= crate::executable::text::UI_TEXT_KEYS {
+                    return Err(Error::Invalid("text key outside canonical namespace"));
+                }
+                out.extend(key.0.to_le_bytes());
+            }
+        }
+        Ok(())
+    }
+    fn decode(input: &mut Input<'_>) -> Result<Self> {
+        let count = input.u32()? as usize;
+        if count == 0 || count > 45 {
+            return Err(Error::Invalid("label row limit"));
+        }
+        let mut rows = Vec::with_capacity(count);
+        for _ in 0..count {
+            let mut row = [crate::executable::text::TextKey(0); 2];
+            for key in &mut row {
+                let id = input.u32()?;
+                if id as usize >= crate::executable::text::UI_TEXT_KEYS {
+                    return Err(Error::Invalid("text key outside canonical namespace"));
+                }
+                *key = crate::executable::text::TextKey(id);
+            }
+            rows.push(row);
+        }
+        Ok(Self { rows })
+    }
+    fn validate(&self, id: ItemId) -> Result<()> {
+        let count = if id == data::BUSINESS_LABELS.id() {
+            45
+        } else if id == data::COMMODITY_LABELS.id() {
+            32
+        } else {
+            return Err(Error::Invalid("unknown label catalogue"));
+        };
+        if self.rows.len() != count {
+            return Err(Error::Invalid("catalogue label row count"));
+        }
+        Ok(())
+    }
+}

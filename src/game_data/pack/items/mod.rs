@@ -17,13 +17,16 @@ mod tests;
 trait Value: GameItem + Sized {
     fn encode(&self, out: &mut Vec<u8>) -> Result<()>;
     fn decode(input: &mut Input<'_>) -> Result<Self>;
+    fn validate(&self, _id: ItemId) -> Result<()> {
+        Ok(())
+    }
 }
 struct SchemaCodec {
     id: ItemId,
     type_id: TypeId,
     feature: &'static str,
     dependencies: &'static [ItemId],
-    encode: fn(&data::Entry) -> Result<Vec<u8>>,
+    encode: fn(&data::Entry, ItemId) -> Result<Vec<u8>>,
     load: fn(&mut StoreBuilder, &Entry, Option<&[u8]>, &SchemaCodec) -> Result<()>,
 }
 fn schema<T: Value>(key: ItemKey<T>, feature: &'static str) -> SchemaCodec {
@@ -32,7 +35,7 @@ fn schema<T: Value>(key: ItemKey<T>, feature: &'static str) -> SchemaCodec {
         type_id: TypeId::of::<T>(),
         feature,
         dependencies: &[],
-        encode: |entry| {
+        encode: |entry, id| {
             if entry.type_id != TypeId::of::<T>() {
                 return Err(Error::Invalid("catalogue type mismatch"));
             }
@@ -41,6 +44,7 @@ fn schema<T: Value>(key: ItemKey<T>, feature: &'static str) -> SchemaCodec {
                 .as_ref()
                 .and_then(|v| v.downcast_ref::<T>())
                 .ok_or(Error::Invalid("missing typed payload"))?;
+            value.validate(id)?;
             let mut out = Vec::new();
             value.encode(&mut out)?;
             if out.len() as u64 > MAX_ITEM {
@@ -62,6 +66,7 @@ fn schema<T: Value>(key: ItemKey<T>, feature: &'static str) -> SchemaCodec {
             if let Some(payload) = payload {
                 let mut input = Input(payload);
                 let value = T::decode(&mut input)?;
+                value.validate(codec.id)?;
                 if !input.0.is_empty() {
                     return Err(Error::Invalid("trailing item bytes"));
                 }
@@ -77,6 +82,8 @@ fn catalogue() -> Vec<SchemaCodec> {
     use data::transport::*;
     vec![
         schema(data::OFFER_RETRY, "AI offer retry"),
+        schema(data::BUSINESS_LABELS, "Business labels"),
+        schema(data::COMMODITY_LABELS, "Commodity labels"),
         schema(ROAD_SIGNALS, "Road traffic"),
         schema(ROAD_GEOMETRY, "Road traffic"),
         schema(ROAD_MOTION, "Road traffic"),
@@ -184,7 +191,7 @@ impl Pack {
                 source_id: entry.info.source.0,
                 method_id,
                 payload: if status.is_present() {
-                    (codec.encode)(entry)?
+                    (codec.encode)(entry, codec.id)?
                 } else {
                     vec![]
                 },
@@ -313,6 +320,8 @@ fn feature_id(feature: &str) -> Result<&'static str> {
     match feature {
         "AI offer retry" => Ok("ai_offer_retry"),
         "Road traffic" => Ok("road_traffic"),
+        "Business labels" => Ok("business_labels"),
+        "Commodity labels" => Ok("commodity_labels"),
         "Train motion" => Ok("train_motion"),
         "Ambient transport" => Ok("ambient_transport"),
         _ => Err(Error::Invalid("uncatalogued affected feature")),

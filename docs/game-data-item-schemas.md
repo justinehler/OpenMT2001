@@ -17,6 +17,8 @@ no padding, native addresses, executable instructions or trailing bytes.
 | Key | Payload, in wire order |
 | --- | --- |
 | `ai.offer_retry` | f32 loan_cash_cutoff |
+| `economy.business_labels` | u32 count = 45; 45 rows of two u32 canonical text IDs (full and alternate labels) |
+| `resident.commodity_labels` | u32 count = 32; 32 rows of two u32 canonical text IDs (full and alternate labels) |
 | `transport.road_signals` | u32 count = 2; two rows of 32 u8 pattern cells |
 | `transport.road_geometry` | u32 count = 12; 12 rows of four u32 masks; u32 count = 12; 12 rows of four u32 reservations |
 | `transport.road_motion` | f32 unbounded, end_offset, lookahead, entry_space, spacing, node_fraction, distance_scale, maximum_speed, response, acceleration, minimum_speed |
@@ -28,13 +30,15 @@ no padding, native addresses, executable instructions or trailing bytes.
 Ship-role IDs are engine-owned: 0 liner, 1 cruise, 2 cargo, 3 tanker. Other
 IDs are invalid. Item cross-references use manifest `(namespace, name, major)`
 schema keys and must match the codec's declared dependency set. They are never
-native pointer values. The current eight schemas have no text or cross-item
-payload references. A future text schema must specify an encoding tag and a
+native pointer values. The ten schemas have no text payloads. Label IDs reference the external canonical
+text namespace and must be below its declared `UI_TEXT_KEYS` bound; setup still
+validates the selected language resources through provenance. A future text schema must specify an encoding tag and a
 bounded u32 byte length explicitly rather than serializing a Rust string.
 
 Missing items carry no payload. Directory availability preserves the store's
 reason; the manifest preserves affected feature IDs (`ai_offer_retry`,
-`road_traffic`, `train_motion`, `ambient_transport`). The reader checks those
+`road_traffic`, `train_motion`, `ambient_transport`, `business_labels`,
+`commodity_labels`). The reader checks those
 against trusted catalogue features before publishing the capability report.
 There is no fabricated default for a missing product.
 

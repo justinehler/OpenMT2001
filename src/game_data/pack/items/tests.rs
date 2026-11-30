@@ -1,6 +1,8 @@
 use super::*;
 use crate::executable::notice::Report;
-use data::{OFFER_RETRY, OfferRetry, transport::*};
+use data::{
+    BUSINESS_LABELS, COMMODITY_LABELS, CatalogLabels, OFFER_RETRY, OfferRetry, transport::*,
+};
 use syn::visit::Visit;
 
 fn manifest() -> Manifest {
@@ -141,6 +143,20 @@ fn synthetic() -> GameDataStore {
             rope_length: 71.0,
         },
     );
+    for (key, count, base) in [
+        (data::BUSINESS_LABELS, 45, 101),
+        (data::COMMODITY_LABELS, 32, 301),
+    ] {
+        let rows = (0..count)
+            .map(|i| {
+                [
+                    crate::executable::text::TextKey(base + i * 2),
+                    crate::executable::text::TextKey(base + i * 2 + 1),
+                ]
+            })
+            .collect();
+        add(&mut b, key, data::CatalogLabels { rows });
+    }
     b.finish().unwrap()
 }
 fn equal(a: &GameDataStore, b: &GameDataStore) {
@@ -158,6 +174,8 @@ fn equal(a: &GameDataStore, b: &GameDataStore) {
     )+ }; }
     same!(
         OFFER_RETRY,
+        data::BUSINESS_LABELS,
+        data::COMMODITY_LABELS,
         ROAD_SIGNALS,
         ROAD_GEOMETRY,
         ROAD_MOTION,
@@ -171,8 +189,8 @@ fn equal(a: &GameDataStore, b: &GameDataStore) {
         let entry = &a.entries[&codec.id];
         if entry.value.is_some() {
             assert_eq!(
-                (codec.encode)(entry).unwrap(),
-                (codec.encode)(&b.entries[&codec.id]).unwrap()
+                (codec.encode)(entry, codec.id).unwrap(),
+                (codec.encode)(&b.entries[&codec.id], codec.id).unwrap()
             );
         }
     }
@@ -260,7 +278,7 @@ fn scalar_and_table_wire_layouts_are_pinned() {
 fn truncated_trailing_oversized_and_nonfinite_payloads_are_rejected() {
     let data = synthetic();
     for codec in catalogue() {
-        let bytes = (codec.encode)(&data.entries[&codec.id]).unwrap();
+        let bytes = (codec.encode)(&data.entries[&codec.id], codec.id).unwrap();
         for end in 0..bytes.len() {
             let mut b = StoreBuilder::new(Report::default());
             let entry = Entry {
@@ -317,6 +335,40 @@ fn truncated_trailing_oversized_and_nonfinite_payloads_are_rejected() {
     bytes[4..8].copy_from_slice(&9u32.to_le_bytes());
     assert!(AmbientDefaults::decode(&mut Input(&bytes)).is_err());
 }
+#[test]
+fn label_catalogue_bounds_and_text_id_references_are_checked() {
+    use crate::executable::text::TextKey;
+    let data = synthetic();
+    let mut out = vec![];
+    data.get(data::BUSINESS_LABELS)
+        .unwrap()
+        .encode(&mut out)
+        .unwrap();
+    assert_eq!(out.len(), 364);
+    assert_eq!(&out[..12], &[45, 0, 0, 0, 101, 0, 0, 0, 102, 0, 0, 0]);
+    out[4..8].copy_from_slice(&u32::MAX.to_le_bytes());
+    assert!(data::CatalogLabels::decode(&mut Input(&out)).is_err());
+    assert!(data::CatalogLabels::decode(&mut Input(&u32::MAX.to_le_bytes())).is_err());
+    let mut b = StoreBuilder::new(Report::default());
+    add(
+        &mut b,
+        data::BUSINESS_LABELS,
+        data::CatalogLabels {
+            rows: vec![[TextKey(100), TextKey(101)]; 32],
+        },
+    );
+    assert!(Pack::from_store(&b.finish().unwrap(), manifest(), 1).is_err());
+    let mut b = StoreBuilder::new(Report::default());
+    add(
+        &mut b,
+        data::COMMODITY_LABELS,
+        data::CatalogLabels {
+            rows: vec![[TextKey(u32::MAX), TextKey(101)]; 32],
+        },
+    );
+    assert!(Pack::from_store(&b.finish().unwrap(), manifest(), 1).is_err());
+}
+
 #[test]
 fn missing_reasons_and_affected_features_survive_without_payload() {
     for reason in [
