@@ -608,6 +608,10 @@ fn accented_chat_assets() -> Assets {
 }
 
 fn received_city_chat(sender: &[u8], text: &[u8]) -> openmt2001::network::chat::View {
+    received_city_chats(sender, &[text.to_vec()])
+}
+
+fn received_city_chats(sender: &[u8], messages: &[Vec<u8>]) -> openmt2001::network::chat::View {
     use openmt2001::network::{
         self,
         lobby::{
@@ -685,21 +689,94 @@ fn received_city_chat(sender: &[u8], text: &[u8]) -> openmt2001::network::chat::
         wait(handle, |u| matches!(u, Update::Validated));
         handle.bind_world(42).unwrap();
     }
-    assert!(host.submit_chat(text.to_vec(), None).unwrap());
+    for text in messages {
+        assert!(host.submit_chat(text.clone(), None).unwrap());
+    }
+    let expected: Vec<Vec<u8>> = messages[messages.len().saturating_sub(10)..]
+        .iter()
+        .map(|text| [sender, b": ", text.as_slice()].concat())
+        .collect();
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         if let Some(view) = client.chat_view()
-            && view.lines.len() == 1
+            && view.lines.iter().map(|line| &line.text).eq(&expected)
         {
-            let mut expected = sender.to_vec();
-            expected.extend_from_slice(b": ");
-            expected.extend_from_slice(text);
-            assert_eq!(view.lines[0].text, expected);
             return view;
         }
         assert!(Instant::now() < deadline, "received city chat timeout");
         std::thread::sleep(Duration::from_millis(5));
     }
+}
+
+#[test]
+fn city_chat_history_draws_oldest_first_at_native_origins_and_size() {
+    let mut assets = synthetic_assets();
+    assets.tab = crate::ui::synthetic_text_font(9, 12);
+    assets.colors = std::array::from_fn(|i| 0x010101 * (i as u32 + 1));
+    for count in [0, 1, 2, 10] {
+        let mut chat = recipient_chat(2);
+        chat.lines = (0..count)
+            .map(|row| openmt2001::network::chat::Line {
+                row: 0,
+                token: row as i8,
+                text: b"Host: hi".to_vec(),
+            })
+            .collect();
+        let surfaces = assets
+            .chat_surfaces(&chat, &crate::chat_panel::Panel::default(), 0)
+            .unwrap();
+        let vertices = &surfaces[1].vertices;
+        assert_eq!(vertices.len(), count * b"Host: hi".len() * 6);
+        for (row, line) in vertices.chunks_exact(b"Host: hi".len() * 6).enumerate() {
+            assert_eq!(line[0][0], 199.5);
+            assert_eq!(line[2][1], 469.5 - 10. * (count - row) as f32);
+            for glyph in line.chunks_exact(6) {
+                assert_eq!(glyph[1][0] - glyph[0][0], 9.);
+                assert_eq!(glyph[0][1] - glyph[2][1], 12.);
+                let color = chat.lines[row].color(&assets.colors);
+                assert_eq!(
+                    &glyph[0][3..6],
+                    &[16, 8, 0].map(|shift| ((color >> shift) & 255) as f32 / 255.)
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn city_chat_received_hostile_and_maximum_lines_keep_native_size_and_bounded_history() {
+    let mut assets = synthetic_assets();
+    assets.tab = crate::ui::synthetic_text_font(9, 12);
+    let sender = b"%s%i%n\xff\x81Host";
+    let mut messages = vec![
+        b"good message".to_vec(),
+        vec![b'W'; openmt2001::network::chat::Packet::MAX_TEXT],
+        vec![0xff, 0x81, 0xfe],
+        vec![b'W'; 80],
+    ];
+    for message in &messages {
+        let chat = received_city_chat(sender, message);
+        let surfaces = assets
+            .chat_surfaces(&chat, &crate::chat_panel::Panel::default(), 0)
+            .unwrap();
+        let vertices = &surfaces[1].vertices;
+        assert!(!vertices.is_empty());
+        assert_eq!(vertices[0][0], 199.5);
+        assert_eq!(vertices[2][1], 459.5);
+        assert_eq!(vertices[1][0] - vertices[0][0], 9.);
+        assert!(vertices.iter().flatten().all(|v| v.is_finite()));
+        assert!(vertices.iter().all(|v| v[0] <= 639.5));
+        if message.len() >= 80 {
+            assert!(vertices.iter().any(|v| v[0] == 639.5));
+            assert!(vertices.len() < chat.lines[0].text.len() * 6);
+        }
+    }
+    messages.extend((0..30).map(|i| format!("message {i}").into_bytes()));
+    let chat = received_city_chats(sender, &messages);
+    assert_eq!(chat.lines.len(), 10);
+    assets
+        .chat_surfaces(&chat, &crate::chat_panel::Panel::default(), 0)
+        .unwrap();
 }
 
 #[test]
@@ -775,6 +852,7 @@ fn peer_text_bytes_and_protocol_boundaries_do_not_fail_city_chat_or_comparison()
                         &[player],
                         &[(0, 100.)],
                         &[true; 6],
+                        &settled_presentation(&[(0, 100.)]),
                         None,
                         None,
                         true,
@@ -793,6 +871,7 @@ fn peer_text_bytes_and_protocol_boundaries_do_not_fail_city_chat_or_comparison()
                     &[player],
                     &[(0, 100.)],
                     &[true; 6],
+                    &settled_presentation(&[(0, 100.)]),
                     None,
                     None,
                     true,
