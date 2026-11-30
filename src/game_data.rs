@@ -19,9 +19,10 @@ use std::{
 };
 
 pub mod pack;
+pub mod process;
 pub mod residents;
 
-pub const CATALOGUE_REVISION: u16 = 3;
+pub const CATALOGUE_REVISION: u16 = 4;
 pub mod scripts;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;

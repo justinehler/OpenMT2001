@@ -124,12 +124,18 @@ pub enum ErrorWord {
 }
 #[derive(Clone, Debug)]
 pub struct SelectorState {
+    /// False disables source cache/batch state when its named birth input is
+    /// unavailable. Placeholder words must never be read in that mode.
+    pub source_available: bool,
     pub cached: u32,
     pub pending: [u32; 2],
     pub notify: u32,
 }
 impl Fonts {
     pub fn select(&mut self, id: u32) -> Result<(), String> {
+        if !self.selector.source_available {
+            return self.direct_index(id);
+        }
         //455420 cache hit returns before any manager/index/batch read.
         if self.selector.cached == id {
             return Ok(());
@@ -145,6 +151,9 @@ impl Fonts {
     ///missing page-batch/notify callbacks remain unsupported frontiers.
     ///4e7470 stores current BEFORE calling notify; cache publishes afterward.
     pub(crate) fn select455420_retained(&mut self, id: u32) -> Result<(), String> {
+        if !self.selector.source_available {
+            return self.direct_index(id);
+        }
         if self.selector.cached == id {
             return Ok(());
         }
@@ -1115,6 +1124,7 @@ pub mod fixtures {
             },
             error: super::ErrorWord::Unknown,
             selector: super::SelectorState {
+                source_available: true,
                 cached: 0,
                 pending: [0, 0],
                 notify: 0,
