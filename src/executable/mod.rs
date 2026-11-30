@@ -2,6 +2,7 @@
 //! All parsing is read-only; native code and addresses are never executed.
 
 pub mod identity;
+pub mod known;
 pub mod raw_pe;
 pub mod resolver;
 pub mod schema;

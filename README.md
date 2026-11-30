@@ -96,6 +96,35 @@ are saved in its `screenshots` folder. The app never needs to write inside
 its bundle. Allow local-network access when using multiplayer; it is used
 to discover and connect to other players.
 
+## Engine preferences
+
+Open Settings from the main menu or Options during play, then press **F10**.
+Use Up/Down and Left/Right, or click a row. F10 or Esc saves changed preferences;
+restart the game to apply them. Original remains the default. Window size and
+windowed/borderless mode are separate from the render preset; borderless uses
+the desktop size. The original game's options screens remain unchanged.
+
+For normal launches, engine precedence is **command line > engine fields in
+per-user config.json > profile-root engine.ini > Original defaults**. A preset
+chooses a render baseline before that layer's individual fields apply. A changed
+F10 visit saves a complete engine snapshot in the shared JSON file, preserving
+legacy engine.ini, game paths and unknown JSON fields. An explicit Original reset
+saves defaults so legacy Enhanced preferences do not return. Unchanged visits
+write nothing; command-line overrides are temporary and never copied by F10.
+
+An explicit `--profile-dir`, or a complete set of all five game-path flags
+(`--assets`, `--scene-root`, `--executable`, `--intro-map`, `--language`), isolates
+engine settings: **command line > that profile's engine.ini > Original defaults**.
+These runs never locate, read or write per-user JSON for engine preferences;
+F10 saves only the selected profile's engine.ini, as before. A complete set of
+path flags also bypasses saved game paths, following the setup rules above.
+
+Bad, future-version or unreadable engine JSON, or an unavailable config directory,
+produces a warning on stderr and falls back to engine.ini/Original without
+blocking engine startup. F10 refuses to overwrite an invalid shared file and
+keeps edits available for retry. `--window-size WIDTHxHEIGHT` and
+`--window-mode windowed|borderless` override the saved window choices for one run.
+
 ## Running a source build
 
 Build the native game and run it with explicit paths:

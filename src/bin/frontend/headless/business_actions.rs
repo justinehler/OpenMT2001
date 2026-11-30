@@ -147,9 +147,13 @@ pub(super) fn validate_local(script: &super::actions::Script) -> Result<(), Stri
                 | Action::AuctionLeave
                 | Action::Demolish { .. }
                 | Action::Convert { .. }
+                | Action::Build { .. }
+                | Action::Card { .. }
+                | Action::CardTarget { .. }
+                | Action::Rights { .. }
         ) {
             return Err(format!(
-                "--actions line {}: {} is unsupported in a local run; only price, stock, rent, demolish, convert and auction-leave are supported",
+                "--actions line {}: {} is unsupported in a local run; only price, stock, rent, demolish, convert, build, card, card-target, rights and auction-leave are supported",
                 timed.line,
                 timed.action.name()
             ));
@@ -223,6 +227,42 @@ pub(super) fn apply_local(
                 },
             )
         }
+        Action::Build {
+            category,
+            business,
+            size,
+            height,
+            quality,
+        } => super::construction_actions::build(
+            session,
+            assets,
+            *category,
+            *business,
+            *size,
+            *height,
+            *quality,
+            |session| {
+                let styles = session
+                    .era_styles
+                    .get(openmt2001::building_styles::bank(
+                        session.world.clock.calendar[2],
+                    ))
+                    .ok_or("build era outside original parameter banks")?;
+                let choices = openmt2001::build_panel::placement_choices(
+                    &mut session.build_random_state,
+                    styles.qualities.each_ref().map(Vec::len),
+                )?;
+                if session.tutorial_state == 1 {
+                    session.dispatch_session_event("TutorialEvent", 88, assets, false)?;
+                }
+                Ok(choices)
+            },
+        ),
+        Action::Card { button } => super::card_actions::card(session, assets, *button),
+        Action::CardTarget { category, building } => {
+            super::card_actions::target(session, assets, *category, *building)
+        }
+        Action::Rights { category } => rights(session, *category),
         _ => Err(format!("{} is unsupported in a local run", action.name())),
     }
 }
@@ -275,6 +315,32 @@ pub(super) fn operation(
     }
 }
 
+/// The property-rights button's current owner/rights/pending checks and producer.
+pub(super) fn rights(session: &mut Session<'_>, category: u32) -> Result<Outcome, String> {
+    let before = session.inspect_property_rights(category, 0)?;
+    if !before.activate_visible {
+        return Ok(Outcome::Refused(format!(
+            "rights activation is disabled on block {category}"
+        )));
+    }
+    session.activate_property_rights(category, 0)?;
+    let mut detail = format!(
+        "rights on block {category}, pending={}",
+        session.world.categories[category as usize][0x6d]
+    );
+    for (_, due, admission, _, command) in session.live_commands.snapshot()? {
+        if let openmt2001::live_commands::Command::Auction { descriptor } = command
+            && word(descriptor, 4) == 25
+            && word(descriptor, 20) == category
+        {
+            detail.push_str(&format!(
+                ", queue_due_total={due}, admission_due_total={admission}"
+            ));
+        }
+    }
+    Ok(Outcome::Applied(detail))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -302,7 +368,7 @@ mod tests {
             super::super::actions::Script::parse("10000 rent 30 +1\n20000 buy 30").unwrap();
         assert_eq!(
             validate_local(&script).unwrap_err(),
-            "--actions line 2: buy is unsupported in a local run; only price, stock, rent, demolish, convert and auction-leave are supported"
+            "--actions line 2: buy is unsupported in a local run; only price, stock, rent, demolish, convert, build, card, card-target, rights and auction-leave are supported"
         );
         assert!(
             validate_local(
