@@ -206,6 +206,10 @@ fn original_model_references_all_builds_match_oracle() {
     {
         let bytes = std::fs::read(crate::fixtures::path(key)).unwrap();
         let raw = RawPe::parse(&bytes).unwrap();
+        assert!(
+            raw.source_sha256() == KNOWN_BUILDS[build],
+            "fixture must be the genuine known build {build}"
+        );
         for family in [
             Family::People,
             Family::Road,
