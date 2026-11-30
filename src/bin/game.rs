@@ -61,6 +61,9 @@ mod skirmish_setup;
 #[path = "frontend/time_panel.rs"]
 pub mod time_panel;
 fn main() -> std::process::ExitCode {
+    if let Some(result) = openmt2001::player_config::disc::progress::process() {
+        return result;
+    }
     // Capture launch context before Finder redirects stderr to its log.
     let mut launch = openmt2001::player_config::native::Launch::from_process();
     #[cfg(target_os = "macos")]
