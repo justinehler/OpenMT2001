@@ -508,7 +508,7 @@ fn inspect_run<'a>(
     *work = work
         .checked_add(
             windows
-                .checked_mul(spec.count)
+                .checked_mul(calls.len())
                 .ok_or("registration work overflow")?,
         )
         .ok_or("registration work overflow")?;
@@ -516,16 +516,10 @@ fn inspect_run<'a>(
         return Err("registration discovery work bound exceeded".into());
     }
     for (start, window) in calls.windows(spec.count).enumerate() {
-        // An ordinal family is complete, not a prefix of a larger family.
-        // In particular, the first 45 block ordinals are not businesses.
-        if spec.values == NumericValues::Ordinals
-            && [start.checked_sub(1), Some(start + spec.count)]
-                .into_iter()
-                .flatten()
-                .filter_map(|index| calls.get(index))
-                .filter_map(|call| integer(call.bits))
-                .any(|value| value >= spec.count as u32)
-        {
+        // A complete ordinal family cannot be an interior slice of a larger
+        // complete family. Adjacent unrelated high values are distractors,
+        // not evidence that the smaller family is incomplete.
+        if spec.values == NumericValues::Ordinals && is_subfamily(calls, start, spec.count) {
             continue;
         }
         if let Some(candidate) = validate_window(raw, window, spec)? {
@@ -536,6 +530,36 @@ fn inspect_run<'a>(
         }
     }
     Ok(())
+}
+
+fn is_subfamily(calls: &[Call], start: usize, count: usize) -> bool {
+    let graph = calls[start].graph;
+    let mut values: BTreeSet<_> = (0..count as u32).collect();
+    let mut left = start.checked_sub(1);
+    let mut right = Some(start + count);
+    while left.is_some() || right.is_some() {
+        for (cursor, backwards) in [(&mut left, true), (&mut right, false)] {
+            let Some(index) = *cursor else { continue };
+            let next = calls
+                .get(index)
+                .filter(|call| call.graph == graph)
+                .and_then(|call| integer(call.bits));
+            match next {
+                Some(value) if values.insert(value) => {
+                    if values.last().copied() == Some(values.len() as u32 - 1) {
+                        return true;
+                    }
+                    *cursor = if backwards {
+                        index.checked_sub(1)
+                    } else {
+                        Some(index + 1)
+                    };
+                }
+                _ => *cursor = None,
+            }
+        }
+    }
+    false
 }
 
 fn validate_window<'a>(

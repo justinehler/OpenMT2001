@@ -210,6 +210,20 @@ fn shuffled_ordinals_remain_typed_and_ordered() {
 }
 
 #[test]
+fn adjacent_unrelated_values_do_not_hide_a_complete_family() {
+    let mut f = Fixture::new();
+    f.family("slot_", 52, true);
+    f.call("unrelated_before", 700, RECEIVER, BINDER);
+    for id in (0..45).rev() {
+        f.call(&format!("shop_{id}"), id, RECEIVER, BINDER);
+    }
+    f.call("unrelated_after", 900, RECEIVER, BINDER);
+    let raw = RawPe::parse(&f.bytes).unwrap();
+    let products = Registrations::discover(&raw).unwrap();
+    assert_eq!(products.businesses[44].name, b"shop_44");
+}
+
+#[test]
 fn rejects_duplicate_incorrect_ordinals_names_and_targets() {
     for mutation in 0..10 {
         let mut f = Fixture::new();
