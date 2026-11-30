@@ -1424,7 +1424,7 @@ fn shared_capture_after_host_removal_preserves_the_local_ended_save_guard() {
             // fields in place. The remaining client's game has not ended.
             let host = &mut session.roster.manager.players[0];
             host.bytes[0x10] = 0;
-            openmt2001::player_manager::put(&mut host.bytes, 0x154, 2);
+            openmt2001::session_save::put(&mut host.bytes, 0x154, 2);
             let before = session.save_v2(&image, cameras, 1).unwrap();
             assert!(!session.world.city.result_notice);
             assert!(session.result_presentation.is_none());
@@ -1434,7 +1434,7 @@ fn shared_capture_after_host_removal_preserves_the_local_ended_save_guard() {
 
             let client = &mut session.roster.manager.players[2];
             client.bytes[0x10] = 0;
-            openmt2001::player_manager::put(&mut client.bytes, 0x154, 2);
+            openmt2001::session_save::put(&mut client.bytes, 0x154, 2);
             assert_eq!(
                 session.save_v2(&image, cameras, 1).unwrap_err(),
                 openmt2001::session_save::ENDED_GAME_SAVE_ERROR
@@ -1451,7 +1451,7 @@ fn shared_capture_player_skips_departed_humans_and_computer_controllers() {
     let player = |reference, active, kind| {
         let mut bytes = vec![0; 0x224];
         bytes[0x10] = active;
-        openmt2001::player_manager::put(&mut bytes, 0x154, kind);
+        openmt2001::session_save::put(&mut bytes, 0x154, kind);
         openmt2001::player_manager::Player {
             reference,
             bytes,
@@ -1466,7 +1466,7 @@ fn shared_capture_player_skips_departed_humans_and_computer_controllers() {
     ];
     assert_eq!(shared_current_player(&players), Some(30));
     players[2].bytes[0x10] = 0;
-    openmt2001::player_manager::put(&mut players[2].bytes, 0x154, 2);
+    openmt2001::session_save::put(&mut players[2].bytes, 0x154, 2);
     assert_eq!(shared_current_player(&players), Some(40));
     players[3].bytes[0x10] = 0;
     assert_eq!(shared_current_player(&players), None);

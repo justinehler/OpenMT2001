@@ -435,7 +435,7 @@ fn shared_current_player(players: &[openmt2001::player_manager::Player]) -> Opti
     players
         .iter()
         .find(|player| {
-            player.bytes[0x10] != 0 && openmt2001::player_manager::word(&player.bytes, 0x154) == 0
+            player.bytes[0x10] != 0 && openmt2001::session_save::word(&player.bytes, 0x154) == 0
         })
         .map(|player| player.reference)
 }
