@@ -7,6 +7,7 @@ use sha2::{Digest, Sha256};
 use super::{raw_pe::RawPe, schema::UserVa};
 use crate::process_image::Cells;
 
+mod construction;
 mod contexts;
 mod font_paths;
 mod font_selector;
@@ -308,6 +309,7 @@ pub(crate) fn extract_named(
     }
     font_paths::extract_named(image.raw(), builder)?;
     interface::extract_named(image.raw(), builder)?;
+    construction::extract_named(image, builder)?;
     Ok(())
 }
 
