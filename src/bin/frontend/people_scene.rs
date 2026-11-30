@@ -350,7 +350,7 @@ struct Model {
 pub struct Resources {
     surfaces: Vec<openmt2001::render_scene::OwnedDraw>,
     models: Vec<Model>,
-    owner_colors: [u32; 10],
+    owner_colors: Option<[u32; 10]>,
 }
 impl Resources {
     pub fn new(
@@ -446,15 +446,11 @@ impl Resources {
                 models.push(Model { parts, uvs });
             }
         }
-        let mut owner_colors = [0; 10];
-        for (character, color) in owner_colors.iter_mut().enumerate() {
-            *color = u32::from_le_bytes(
-                image
-                    .at(0x541af0 + character as u32 * 40, 4)?
-                    .try_into()
-                    .unwrap(),
-            );
-        }
+        let owner_colors = image
+            .game_data()?
+            .get(openmt2001::game_data::presentation::OWNER_COLORS)
+            .ok()
+            .map(|colors| colors.primary);
         Ok(Self {
             surfaces,
             models,
@@ -553,7 +549,7 @@ impl Layer {
                         [4, 8].map(|at| u32::from_le_bytes(node[at..at + 4].try_into().unwrap()))
                     },
                     row,
-                    bag: if auxiliary[0xb8] & 1 == 0 {
+                    bag: if auxiliary[0xb8] & 1 == 0 || resources.owner_colors.is_none() {
                         None
                     } else {
                         // The secondary pass uses +38, not the pool ordinal.
@@ -571,7 +567,16 @@ impl Layer {
                             &session.world.buildings,
                             &session.world.ledgers.businesses,
                             &session.roster.manager,
-                            |character| Ok(resources.owner_colors[character as usize]),
+                            |character| {
+                                resources
+                                    .owner_colors
+                                    .as_ref()
+                                    .and_then(|p| p.get(character as usize))
+                                    .copied()
+                                    .ok_or_else(|| {
+                                        "shopping bag character colour unavailable".into()
+                                    })
+                            },
                         )?
                     },
                 })

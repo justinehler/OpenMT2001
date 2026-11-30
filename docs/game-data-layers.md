@@ -499,3 +499,10 @@ Completion means every consumed executable input has a named owner, every
 runtime path uses the validated pack, and setup presents one honest outcome.
 
 Transport extraction uses the supplied file's semantic operands: disc 1.0 selects a different lane-spacing fraction slot, while the engine keeps the same algorithms for every copy.
+
+World-scene inputs are named items too: street, roof and auction models and the
+startup registration order (which decides texture cache hits and atlas
+placement), the facade substitution handle, strategic-map geometry, models and
+selectors, character colours, badges and portraits, resident marker colours and
+the scripted camera's initial curves. Each is optional: a copy which does not
+name one loses that part of the picture, with one notice.
