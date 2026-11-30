@@ -6,6 +6,7 @@ pub mod game_data;
 pub mod identity;
 pub mod known;
 pub mod notice;
+pub mod process;
 pub mod raw_pe;
 pub mod registrations;
 pub mod resolver;

@@ -6,6 +6,7 @@ pub enum Feature {
     Labels,
     BoardLanguage,
     Era,
+    ProcessStartup,
 }
 pub fn once(feature: Feature, message: &str) {
     use crate::executable::notice::{Report, State};
