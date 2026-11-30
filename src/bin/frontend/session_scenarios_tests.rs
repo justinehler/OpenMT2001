@@ -3445,17 +3445,37 @@ fn tutorial_six_management_flow(hover_only: bool) {
         host.status(&session).tutorial_message.unwrap().dismissal_id,
         16
     );
-    // Prompt 15 asks for OK only. Original 0x419938/0x40c890 OK dismisses the
-    // panel without Apply (#196): the edited term stays in the city record and
-    // no terms command is scheduled, so the record keeps its dirty byte.
+    // Native 419938 hides the panel; its 418f70 hide callback submits the
+    // player's terms through 464060 before retail tutorial callback53.
     let edited = session.world.ledgers.businesses[target.business];
-    let control = adjustment_control(&mut adjustment, 53).unwrap();
-    assert!(
-        adjustment.edit_request.is_none(),
-        "owned retail OK closes without Apply"
+    let queued = session.live_commands.snapshot().unwrap().len();
+    assert!(adjustment_control(&mut adjustment, 53).is_none());
+    assert_eq!(
+        host.status(&session).tutorial_message.unwrap().dismissal_id,
+        16,
+        "OK waits for the worker submission before advancing the lesson"
+    );
+    let action = adjustment.take_edit_request().unwrap();
+    assert_eq!(action, crate::business_edit::Action::Apply);
+    adjustment.edit_inflight = Some(action);
+    assert!(adjustment.receive_edit(crate::business_edit::edit(
+        &mut session,
+        &assets,
+        target,
+        action,
+    )));
+    let control = adjustment.take_tutorial_control().unwrap();
+    assert_eq!(control, 53);
+    assert_eq!(adjustment.take_tutorial_control(), None);
+    let submitted = session.world.ledgers.businesses[target.business];
+    assert_eq!(submitted[0x208], 0);
+    assert_eq!(&submitted[0x1ec..0x204], &edited[0x1ec..0x204]);
+    assert_eq!(
+        session.live_commands.snapshot().unwrap().len(),
+        queued + 1,
+        "the actual OK submission queues the edited business terms"
     );
     host.tutorial_event(&mut session, &assets, control).unwrap();
-    assert_eq!(session.world.ledgers.businesses[target.business], edited);
     assert_eq!(host.status(&session).tutorial_enabled_controls, vec![11]);
     let control = business_control(&mut business, 11);
     host.tutorial_event(&mut session, &assets, control).unwrap();
