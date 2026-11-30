@@ -197,6 +197,9 @@ impl<S: Source> Cabinet<S> {
     pub fn with_limits(source: S, limits: Limits) -> io::Result<Self> {
         parse::open(source, limits)
     }
+    pub(crate) fn source_ref(&self) -> &S {
+        &self.source
+    }
     pub fn files(&self) -> &[File] {
         &self.files
     }

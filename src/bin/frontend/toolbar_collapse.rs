@@ -277,6 +277,27 @@ mod tests {
         assert!(q.enabled(Action::Info));
     }
     #[test]
+    fn tutorial_whitelist_keeps_only_info_targetable_and_reopens_collapsed_body() {
+        let mut q = policy();
+        q.tutorial_allowed = [true, false, false];
+        let mut input = Input::default();
+        let mut body = false;
+        for action in Action::ALL {
+            let [l, t, r, b] = B[action.index()];
+            let point = [(l + r) * 0.5, (t + b) * 0.5];
+            assert_eq!(
+                q.target(B, point),
+                (action == Action::Info).then_some(Action::Info)
+            );
+        }
+        click(&mut input, q, Action::Info)
+            .unwrap()
+            .reveal(&mut body);
+        assert!(body);
+        q.tutorial_allowed[0] = false;
+        assert_eq!(q.target(B, [15., 60.]), None);
+    }
+    #[test]
     fn build_does_not_force_body_open_and_true_global_hide_removes_all() {
         let mut input = Input::default();
         let mut q = policy();

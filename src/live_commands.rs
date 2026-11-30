@@ -373,17 +373,15 @@ impl Runtime<'_> {
     pub fn auction_phase(
         &mut self,
         d: &[u8; 52],
-        image: &PeImage<'_>,
         clock: &mut crate::clock::Clock,
         network: [bool; 2],
         event: impl FnMut(Event, &crate::clock::Clock) -> Result<u32, String>,
     ) -> Result<(), String> {
-        self.auction_phase_with_tutorial(d, image, clock, network, None, event)
+        self.auction_phase_with_tutorial(d, clock, network, None, event)
     }
     pub fn auction_phase_with_tutorial(
         &mut self,
         d: &[u8; 52],
-        image: &PeImage<'_>,
         clock: &mut crate::clock::Clock,
         network: [bool; 2],
         mut tutorial: Option<(
@@ -397,7 +395,7 @@ impl Runtime<'_> {
             ai_messages::offers::auction,
             player_manager::{put, word},
         };
-        if network[0] && !self.connected_auction_phase(d, image) {
+        if network[0] && !self.connected_auction_phase(d) {
             return Ok(());
         }
         match word(d, 4) {

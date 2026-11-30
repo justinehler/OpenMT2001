@@ -51,6 +51,14 @@ fn valid_packet(packet: &Packet, roster_len: usize, authority: bool) -> bool {
     {
         return false;
     }
+    // Only clients send city requests by NetworkSend. On the authority,
+    // route's Broadcast arm consumes them locally (deck/offer); it forwards
+    // only NetworkRecipient, which always names a concrete roster row.
+    // Replies may have city sender 0xff, but never city recipient 0xff.
+    // route() consumes recipient -1 on the authority via Route::Broadcast.
+    // Only Route::NetworkRecipient { slot } is forwarded, with that same
+    // concrete recipient byte. City replies may have sender -1 (reply swaps
+    // the bytes), but never recipient -1 on a client.
     if !authority && packet[0x15] == 0xff {
         return false;
     }
@@ -308,5 +316,28 @@ mod tests {
         assert!(deck.release(u32::MAX).is_err());
         assert!(!valid_packet(&release, 2, true));
         assert_eq!(deck.used, before);
+    }
+}
+
+#[cfg(test)]
+mod routing_preflight_tests {
+    use super::*;
+    #[test]
+    fn city_requests_stay_on_authority_and_city_replies_reach_clients() {
+        for kind in [0x22u32, 0x23, 0x26, 0x31, 0x32, 0x34] {
+            let mut request = [0; 48];
+            request[4..8].copy_from_slice(&kind.to_le_bytes());
+            request[0x14] = 1;
+            request[0x15] = 0xff;
+            assert!(valid_packet(&request, 2, true));
+            assert!(!valid_packet(&request, 2, false));
+        }
+        for kind in 0x21u32..=0x34 {
+            let mut reply = [0; 48];
+            reply[4..8].copy_from_slice(&kind.to_le_bytes());
+            reply[0x14] = 0xff;
+            reply[0x15] = 1;
+            assert!(valid_packet(&reply, 2, false));
+        }
     }
 }

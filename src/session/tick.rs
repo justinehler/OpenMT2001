@@ -1135,7 +1135,7 @@ impl Session<'_> {
                                         let mut runtime=live_commands::Runtime{city,roster:&mut roster,
                                             population:dispatch.population,utilities:&mut utilities,board,
                                             event_cards:&mut self.event_cards,message_context:&mut messages};
-                                        runtime.auction_phase_with_tutorial(&descriptor,image,clock,
+                                        runtime.auction_phase_with_tutorial(&descriptor,clock,
                                             [scheduler.network_enabled,scheduler.network_override],
                                             Some((self.tutorial_state,&mut geometry,&mut bridge)),
                                             |call,clock|boundary(Event::Command(call),clock))
@@ -1207,7 +1207,7 @@ impl Session<'_> {
                                         let hooks=std::cell::RefCell::new(&mut self.hooks);
                                         let mut announcement=super::tutorial_announcement::Bridge{
                                             scripts:&mut self.scripts,hooks:&hooks,context:&mut script_context};
-                                        return runtime.auction_phase_with_tutorial(descriptor,image,clock,[scheduler.network_enabled,scheduler.network_override],
+                                        return runtime.auction_phase_with_tutorial(descriptor,clock,[scheduler.network_enabled,scheduler.network_override],
                                             Some((self.tutorial_state,&mut geometry,&mut announcement)),|event,clock|{
                                             if let live_commands::Event::AuctionQueue{descriptor,additional_delay}=event {
                                                 if self.connected.is_some(){outgoing_auctions.push((descriptor,additional_delay));Ok(0)}else{

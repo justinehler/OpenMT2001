@@ -222,8 +222,8 @@ impl Snapshot {
             Ok(())
         })
     }
-    /// The host can change its own human and AI/open/closed rows. Remote human
-    /// controls never become host controls, even if transport and row differ.
+    /// Only the authority applies these actions. Switching a remote human's
+    /// kind removes that peer and replaces the row with a computer (0x4a1b40).
     pub fn action(&mut self, action: Action, token_names: &[Vec<u8>; 10]) -> Result<()> {
         if action == Action::Start {
             return Err(Error::Phase);
@@ -245,15 +245,18 @@ impl Snapshot {
                 Action::Ready => next.rows[0].player.ready = true,
                 Action::Kind(row) => {
                     let slot = next.rows.get(row).ok_or(Error::Row)?;
-                    if slot.peer.is_some() {
+                    if slot.peer == Some(0) {
                         return Err(Error::Peer);
                     }
                     let kind = match slot.player.kind {
-                        RowKind::Open => RowKind::Ai,
+                        RowKind::Open | RowKind::Human => RowKind::Ai,
                         RowKind::Ai => RowKind::Closed,
                         RowKind::Closed => RowKind::Open,
-                        RowKind::Human => return Err(Error::Peer),
                     };
+                    // The original clears the old character before finding the
+                    // first free one, so the removed human's token is available.
+                    next.rows[row].peer = None;
+                    next.rows[row].player.token = -1;
                     let token = if kind == RowKind::Ai {
                         next.unused(-1, 1)?
                     } else {

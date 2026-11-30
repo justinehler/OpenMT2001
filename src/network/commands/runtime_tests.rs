@@ -325,7 +325,6 @@ impl TestSession {
                         {
                             return runtime.auction_phase(
                                 descriptor,
-                                image,
                                 clock,
                                 [true, controls.network_override],
                                 |_, _| Ok(0),
@@ -2024,6 +2023,215 @@ fn loopback_authority_completes_remote_human_building_without_client_rebroadcast
         left.world.ledgers.businesses,
         right.world.ledgers.businesses
     );
+}
+
+/// Action 6 (469bf0) retains its business until kind 17 applies on every peer.
+#[test]
+fn ai_refurbishment_loopback_replaces_owned_business_once_at_125() {
+    use crate::ai_messages::offers::execution;
+    use std::{
+        thread,
+        time::{Duration, Instant},
+    };
+    let bytes = image_bytes();
+    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let board = crate::board::Board::from_v14(&image).unwrap();
+    let mut left = TestSession::new(&image, &board);
+    let mut right = TestSession::new(&image, &board);
+    for session in [&mut left, &mut right] {
+        ready_building(session, 0, 2);
+        put(&mut session.world.city.buildings[0], 0x1c, 0);
+        let business = &mut session.world.city.ledgers.businesses[0];
+        put(business, 4, 1);
+        put(business, 0x20c, u32::MAX);
+        business[8..10].copy_from_slice(&0u16.to_le_bytes());
+        business[0xa] = 2;
+        business[0x21c] = 1;
+        session.roster.category_counts[7 * 45 + 1] = 1;
+        let player = &mut session.roster.manager.players[1];
+        player.bytes.resize(0x1434, 0);
+        put(&mut player.bytes, 0x154, 1);
+        // One invented product: 8 units at $2, purchased on refurbishment.
+        let info = session.world.city.catalog.info.row_mut(0).unwrap();
+        info[0x4c] = 1;
+        put(info, 0x58, 1f32.to_bits());
+        session.world.city.catalog.products[0][0] = [0, 1f32.to_bits()];
+        put(
+            &mut session.world.city.commodities.rows[0],
+            0x14,
+            2f32.to_bits(),
+        );
+        put(
+            &mut session.world.city.commodities.rows[0],
+            0x18,
+            1f32.to_bits(),
+        );
+        session.world.clock.calendar[0] = 12;
+    }
+    let (host, client, peer) = crate::network::lobby::worker::tests::playing_pair(false);
+    let hb = host
+        .bind_world(left.world.topology.epoch().serial())
+        .unwrap();
+    let cb = client
+        .bind_world(right.world.topology.epoch().serial())
+        .unwrap();
+    let owners = vec![Some(0), None, Some(peer)];
+    let mut authority = Adapter::new(hb, true, 0, owners.clone()).unwrap();
+    let mut replica = Adapter::new(cb, false, peer, owners).unwrap();
+    authority.admit_deadline(0, 124).unwrap();
+    // A pending construction completion cannot replace even an AI's business.
+    let targets = Targets::new(
+        &left.world.city.buildings,
+        &left.world.city.ledgers.businesses,
+        &left.world.city.categories,
+    );
+    assert!(
+        authority
+            .submit_completion(
+                &host,
+                &crate::business_open::Command {
+                    kind: 0,
+                    building: 0,
+                    owner: 2,
+                    stock_argument: 0,
+                },
+                &mut left.queue,
+                &mut left.world.city.categories,
+                targets,
+                99
+            )
+            .is_err()
+    );
+    // Promotion can defer this producer until the inherited ceiling catches up.
+    authority.inherited_deadline = Some(124);
+
+    let player = &mut left.roster.manager.players[1];
+    let offer = 0x250;
+    put(&mut player.bytes, offer + 0x10, 6);
+    put(&mut player.bytes, offer + 0x18, 1);
+    put(&mut player.bytes, offer + 0x28, 0);
+    put(&mut player.bytes, offer + 0x2c, 0);
+    player.bytes[0x1404] = 1;
+    let reference = player.reference + offer as u32;
+    let mut removed = Vec::new();
+    execution::execute(
+        player,
+        reference,
+        &mut execution::World {
+            category_owners: vec![0; 52],
+            buildings: &left.world.city.buildings,
+            auction: None,
+            colors: None,
+            event_gate: false,
+        },
+        |call, player, _| {
+            match call {
+                execution::Call::RemoveOwnedBusiness(business) => removed.push(business),
+                execution::Call::Producer {
+                    address: 0x48ad80,
+                    arguments,
+                    count: 3,
+                } => {
+                    let command = crate::business_open::Command::from_completion(
+                        player,
+                        arguments[0],
+                        arguments[1],
+                        arguments[2] as u8,
+                    )?;
+                    let targets = Targets::new(
+                        &left.world.city.buildings,
+                        &left.world.city.ledgers.businesses,
+                        &left.world.city.categories,
+                    );
+                    authority.submit(
+                        &host,
+                        live_commands::Command::Open(command),
+                        &mut left.queue,
+                        &mut left.world.city.categories,
+                        targets,
+                        99,
+                    )?;
+                }
+                other => panic!("unexpected action 6 call {other:?}"),
+            }
+            Ok(execution::Reply::default())
+        },
+    )
+    .unwrap();
+    assert_eq!(removed, [0]);
+    assert!(left.queue.snapshot().unwrap().is_empty());
+    assert_eq!(player_manager::word(&player.bytes, offer + 0x10), 0);
+    let until = Instant::now() + Duration::from_secs(5);
+    loop {
+        for (adapter, worker, session) in [
+            (&mut authority, &host, &mut left),
+            (&mut replica, &client, &mut right),
+        ] {
+            let targets = Targets::new(
+                &session.world.city.buildings,
+                &session.world.city.ledgers.businesses,
+                &session.world.city.categories,
+            );
+            adapter
+                .pump(
+                    worker,
+                    100,
+                    &mut session.queue,
+                    &mut session.world.city.categories,
+                    targets,
+                    &mut session.world.city.pause,
+                    &mut session.tasks,
+                )
+                .unwrap();
+        }
+        if right.queue.snapshot().unwrap().len() == 1 {
+            break;
+        }
+        assert!(
+            Instant::now() < until,
+            "refurbishment did not cross loopback"
+        );
+        thread::sleep(Duration::from_millis(2));
+    }
+    for session in [&mut left, &mut right] {
+        assert_eq!(session.queue.snapshot().unwrap()[0].1, 125);
+        while session.world.clock.timing[0] < 124 {
+            session.tick(&image, &board);
+        }
+        assert_eq!(session.world.ledgers.businesses[0][0x21c], 1);
+        assert_eq!(session.world.ledgers.players[1].cash, 10000.);
+        assert!(session.applied.is_empty());
+        session.tick(&image, &board);
+        assert_eq!(session.applied, [0x11]);
+        assert_eq!(session.world.ledgers.businesses[0][0x21c], 0);
+        let id = player_manager::word(&session.world.buildings[0], 0x1c) as usize;
+        assert_ne!(id, 0);
+        let business = &session.world.ledgers.businesses[id];
+        assert_eq!(business[0x21c], 1);
+        assert_eq!(business[0xa], 2);
+        assert_eq!(player_manager::word(business, 4), 0);
+        assert_eq!(
+            u16::from_le_bytes(business[0x80..0x82].try_into().unwrap()),
+            8
+        );
+        assert_eq!(session.world.ledgers.players[1].cash, 9984.);
+        // 463960/463560 suppress human owner-count notifications for AI rows.
+        assert_eq!(session.roster.category_counts[7 * 45 + 1], 1);
+        assert_eq!(session.roster.category_counts[7 * 45], 0);
+        session.controls.deadline = 150;
+        session.world.city.pause.bytes[1] = 0;
+        session.tick(&image, &board);
+        assert_eq!(session.applied, [0x11]);
+        assert_eq!(session.world.ledgers.players[1].cash, 9984.);
+    }
+    assert_eq!(
+        left.world.ledgers.businesses,
+        right.world.ledgers.businesses
+    );
+    assert_eq!(left.world.buildings, right.world.buildings);
+    assert_eq!(left.postings, right.postings);
+    host.cancellation().cancel();
+    client.cancellation().cancel();
 }
 
 #[path = "auction_tests.rs"]

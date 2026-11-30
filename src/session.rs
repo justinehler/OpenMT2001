@@ -837,7 +837,6 @@ impl<'data> Session<'data> {
             };
             let result = runtime.auction_phase(
                 &descriptor,
-                assets.image,
                 &mut self.world.clock,
                 [false, false],
                 |call, _| event(call),
@@ -897,7 +896,6 @@ impl<'data> Session<'data> {
         };
         let result = runtime.auction_phase_with_tutorial(
             &descriptor,
-            assets.image,
             &mut self.world.clock,
             [false, false],
             Some((self.tutorial_state, &mut geometry, &mut announcement)),
