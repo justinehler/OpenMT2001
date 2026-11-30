@@ -260,9 +260,17 @@ fn session_save_player_allocations_survive_native_import_and_auction() {
                         format!("{:?}", host.auction_save_state()),
                         format!("{:?}", loaded_host.auction_save_state())
                     );
-                    for _ in 0..30 {
+                    let tick = cold.world.clock.timing[0];
+                    for _ in 0..10000 {
                         step(&mut cold, &mut loaded_host, &assets);
+                        if cold.world.clock.timing[0].wrapping_sub(tick) >= 30 {
+                            break;
+                        }
                     }
+                    assert!(
+                        cold.world.clock.timing[0].wrapping_sub(tick) >= 30,
+                        "loaded Host did not continue through 30 logic ticks"
+                    );
                     drop(loaded_host);
                     loaded_presenter.join().unwrap();
                     if active_room {
