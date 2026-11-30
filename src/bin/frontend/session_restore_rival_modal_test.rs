@@ -31,7 +31,19 @@ pub(super) fn rival_native_load<'data>(
             );
             let mut rival = player.payload.to_vec();
             // The original notice gate is actor != current, for both AI and
-            // human rivals. Keep this city's controller/script setup intact.
+            // human rivals. This one is a computer opponent on this machine,
+            // as in a single-player game: replies reach its own inbox instead
+            // of the network. Give it the AI controller (48c800 then builds the
+            // AI player) and a character the human has not taken.
+            let character = (word(&rival, 0x14c) + 1) % 10;
+            rival[0x14c..0x150].copy_from_slice(&character.to_le_bytes());
+            rival[0x150..0x154].copy_from_slice(&1u32.to_le_bytes());
+            // Player+0x0c (payload+8) is the identity of the offer a computer
+            // player is waiting on, -1 for none (466870, 469bf0). A human
+            // record carries an unrelated leftover there. The due cards run
+            // while the file is read, with the saved word, and their messages
+            // record it; only afterwards does 4bbd20 reset the AI.
+            rival[8..12].copy_from_slice(&u32::MAX.to_le_bytes());
             rival[0x154..0x1b4].fill(0);
             rival[0x154..0x159].copy_from_slice(b"Rival");
             // Exercise the normal held-card reply/deck rebuild before the due
@@ -53,12 +65,22 @@ pub(super) fn rival_native_load<'data>(
         .position(|p| p.reference == live.roster.status.current_player)
         .unwrap();
     assert_eq!(current, 0);
+    let rival = &live.roster.manager.players[1].bytes;
+    assert_eq!(word(rival, 0x154), 1, "the rival is a local AI player");
+    assert_ne!(
+        word(rival, 0x150),
+        word(&live.roster.manager.players[0].bytes, 0x150)
+    );
     let target = live
         .world
         .buildings
         .iter()
         .position(|b| b[0x3f] != 0 && b[0x2d] == 1 && word(b, 0x1c) != u32::MAX)
         .unwrap();
+    // The business the last card moves to the rival (building+1c, 4455a0).
+    let transferred = word(&live.world.buildings[target], 0x1c) as usize;
+    let rival_owner = live.roster.manager.players[1].bytes[0x1bc] + 1;
+    assert_ne!(live.world.ledgers.businesses[transferred][0xa], rival_owner);
     let find = |kind, raw: Option<u32>| {
         (0..83)
             .find(|&card| {
@@ -162,14 +184,66 @@ pub(super) fn rival_native_load<'data>(
         &loaded.world.buildings[target][..64],
         &live.world.buildings[target][..64]
     );
-    for (loaded, live) in loaded
+    // The rival's list of its own businesses is the one place the two paths
+    // differ, as they do in the original. The transfer (41bdf0) changes the
+    // owner and tells only the old owner (message 2e); it adds nothing to the
+    // new owner's list. A load runs a due card while reading the file (4bc290,
+    // 4810e0, 480af0) and rebuilds each computer player's lists from ownership
+    // afterwards (4bbd20, 478ea0, 467a30). The running city was rebuilt before
+    // the card ran, so its list does not have the business.
+    let owned: Vec<_> = (0..live.world.ledgers.businesses.len())
+        .filter(|&i| {
+            let business = &live.world.ledgers.businesses[i];
+            business[0x21c] != 0 && business[0xa] == rival_owner
+        })
+        .collect();
+    assert_eq!(owned, [transferred]);
+    let held = &live.roster.manager.players[1];
+    let rebuilt = &loaded.roster.manager.players[1];
+    let mut ownership = live.roster.ai_ownership.state(held).unwrap();
+    assert!(ownership.lists[0].entries.is_empty());
+    assert_eq!(ownership.lists[0].active_count, 0);
+    // A new list entry (46aa40, 4708a0): in use, business, value, no link.
+    let value = openmt2001::ai_ownership::live_entry_value_from_catalog(
+        transferred as i32,
+        &live.world.ledgers.businesses,
+        &live.world.buildings,
+        &live.world.categories,
+        &live.world.catalog.info,
+    )
+    .unwrap();
+    let mut entry = [0; 28];
+    entry[0] = 1;
+    entry[4..8].copy_from_slice(&(transferred as u32).to_le_bytes());
+    entry[20..24].copy_from_slice(&value.to_le_bytes());
+    entry[24..28].copy_from_slice(&u32::MAX.to_le_bytes());
+    ownership.lists[0].entries.push(entry);
+    ownership.lists[0].active_count = 1;
+    assert_eq!(
+        loaded.roster.ai_ownership.state(rebuilt).unwrap(),
+        ownership
+    );
+    // In the record itself this is the list's address and its two counts
+    // (in use, allocated). Every other byte of the rival is still compared.
+    assert_eq!(word(&held.bytes, 0xb3c), 0);
+    assert_ne!(word(&rebuilt.bytes, 0xb3c), 0);
+    let mut rival_record = held.bytes.clone();
+    rival_record[0xb3c..0xb40].copy_from_slice(&rebuilt.bytes[0xb3c..0xb40]);
+    rival_record[0xb44..0xb48].copy_from_slice(&[1, 0, 1, 0]);
+    for (slot, (loaded, live)) in loaded
         .roster
         .manager
         .players
         .iter()
         .zip(&live.roster.manager.players)
+        .enumerate()
     {
-        assert_eq!(loaded.bytes, live.bytes);
+        let expected = if slot == 1 {
+            &rival_record
+        } else {
+            &live.bytes
+        };
+        assert_eq!(&loaded.bytes, expected, "player {slot}");
         assert_eq!(loaded.auxiliaries.len(), live.auxiliaries.len());
         for (loaded, live) in loaded.auxiliaries.iter().zip(&live.auxiliaries) {
             assert_eq!(loaded.bytes, live.bytes);
