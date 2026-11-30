@@ -63,6 +63,25 @@ fn moved_layout_uses_named_products_and_preserves_payload() {
     }
 }
 #[test]
+fn unrelated_string_pool_is_not_a_category_catalog() {
+    let mut bytes = fixture();
+    bytes.copy_within(0x307..0x307 + 52 * 88, 0x3500);
+    // A string pool can accidentally satisfy row width, termination and
+    // finite-word checks. It has no category-to-district relationships.
+    for i in 0..52 {
+        bytes[0x3500 + i * 88 + 4] = 0;
+    }
+    let image = PeImage::parse(&bytes).unwrap();
+    assert_eq!(
+        image.world_category_catalog().unwrap().rows[23].label,
+        NativeTextRow(7023)
+    );
+    bytes[0x307 + 7 * 88 + 4] = 12;
+    let image = PeImage::parse(&bytes).unwrap();
+    assert!(image.world_category_catalog().is_err());
+}
+
+#[test]
 fn duplicate_catalog_is_a_named_city_dependency() {
     let mut bytes = fixture();
     bytes.copy_within(0x307..0x307 + 52 * 88, 0x3500);

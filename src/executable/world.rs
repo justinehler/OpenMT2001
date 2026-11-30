@@ -131,6 +131,16 @@ fn locate<T>(
             // Invalid metadata falls through to the same bounded discovery.
         }
     }
+    if raw
+        .sections()
+        .iter()
+        .try_fold(0usize, |n, section| n.checked_add(section.raw.len))
+        .is_none_or(|len| len > 64 * 1024 * 1024)
+    {
+        return Err(format!(
+            "city dependency {name}: discovery size bound exceeded"
+        ));
+    }
     let mut found = None;
     for section in raw.sections() {
         let bytes = raw.file_at(section.raw)?;
@@ -195,6 +205,19 @@ fn decode_categories(bytes: &[u8]) -> Option<CategoryCatalog> {
         .try_into()
         .ok()?;
     // An empty/filler run cannot establish a catalogue identity.
+    if rows.iter().all(|row| row.district == rows[0].district) {
+        return None;
+    }
+    // Repeated descriptor names share their source-language binding. This
+    // rejects unrelated string pools without matching any original strings.
+    for (i, row) in rows.iter().enumerate() {
+        if rows[..i]
+            .iter()
+            .any(|other| (other.label == row.label) != (other.name == row.name))
+        {
+            return None;
+        }
+    }
     if rows.iter().all(|row| row.name == rows[0].name) {
         return None;
     }
