@@ -2008,6 +2008,19 @@ impl Intro {
                             .utility_report
                             .mouse_with_rights_admission(pressed, rights_enabled)
                         {
+                            if let Some(category) = view.utility_report.take_property_reselect()
+                                && let Some(index) = self
+                                    .assets
+                                    .selection
+                                    .blocks
+                                    .iter()
+                                    .position(|block| block.id == category)
+                            {
+                                // 404460 clears the old selection before
+                                // 4c3a20 -> 4c38d0 initializes the block camera.
+                                // Do not skip an already-selected block.
+                                view.focus_category(index, &self.assets.selection);
+                            }
                             let tutorial_after = view.utility_report.take_tutorial_control();
                             let camera_post = (tutorial_after == Some(6))
                                 .then(|| view.camera_control_post(6))

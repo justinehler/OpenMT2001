@@ -890,6 +890,82 @@ fn city_view_notice_click_leaves_city_view_for_the_hidden_rows_block() {
 }
 
 #[test]
+fn property_title_same_block_reinitializes_camera_without_resetting_yaw() {
+    let assets = crate::selection::Assets::descriptor_test_assets(
+        vec![openmt2001::board::Block {
+            id: 7,
+            name: "Property".into(),
+            text_id: 0,
+            kind: 0,
+            center: [200., -150.],
+            size: [82.; 2],
+            pavement_color: 0,
+            flags: 0,
+            street_sides: 0,
+        }],
+        [0; 116],
+    );
+    let mut view = View {
+        active: fresh(),
+        strategic: false,
+        normal_return: None,
+    };
+    let mut camera = Core::new(new_process_owner().unwrap());
+    camera.project(view.active.camera).unwrap();
+    camera
+        .event(
+            &mut view,
+            Event::select_block(0, &assets),
+            Resolved::Local,
+            &assets,
+        )
+        .unwrap();
+    let center = view.active.controls.center;
+    let selected = view.active.selected;
+    let mut moved = camera.capture().into_records();
+    // A pan, orbit and zoom after selection. 4c38d0 preserves yaw when the
+    // title's 404460 path re-runs the block initializer.
+    for (at, value) in [(0x7c, 0.75f32), (0x38, 300.), (0xb0, 160.), (0xb4, 900.)] {
+        moved[0][at..at + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    camera = core(Capture::from_records(moved));
+    view.active.controls.angle = 0.75;
+    view.active.controls.height = 300.;
+    view.active.controls.radius = 160.;
+    view.active.controls.center[0] = 900.;
+    let mut report = crate::utility_report::View::default();
+    report.select(Some(7));
+    report.property_tab = 1;
+    for _ in 0..2 {
+        report.property_control_pointer(Some(crate::utility_report::PROPERTY_TITLE_CONTROL));
+        assert!(report.mouse(true));
+        assert!(report.mouse(false));
+        let category = report.take_property_reselect().unwrap();
+        let index = assets
+            .blocks
+            .iter()
+            .position(|block| block.id == category)
+            .unwrap();
+        camera
+            .event(
+                &mut view,
+                Event::select_block(index, &assets),
+                Resolved::Local,
+                &assets,
+            )
+            .unwrap();
+        assert_eq!(view.active.selected, selected);
+        assert_eq!(view.active.controls.center, center);
+        assert_eq!(view.active.controls.angle, 0.75);
+        assert_eq!(view.active.controls.height, 120.);
+        assert_eq!(view.active.controls.radius, 80.);
+        assert_eq!(camera.kind(), 12);
+        assert_eq!(report.property_tab, 1);
+        assert!(report.dirty);
+    }
+}
+
+#[test]
 fn alt_f_event_uses_requested_eye_and_tab_returns_to_exact_flight_record() {
     let assets = crate::selection::Assets::descriptor_test_assets(vec![], [0; 116]);
     let mut owner = new_process_owner().unwrap();

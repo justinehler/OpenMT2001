@@ -213,6 +213,8 @@ pub struct RightsRequest {
     pub panel_mode: u8,
     pub activate: bool,
 }
+/// Local title-child identity; the original publishes no tutorial event here.
+pub const PROPERTY_TITLE_CONTROL: u32 = 103;
 #[derive(Default)]
 pub struct View {
     category: Option<usize>,
@@ -222,6 +224,7 @@ pub struct View {
     pub row_hover: Option<usize>,
     row_pressed: Option<usize>,
     pub requested_slot: Option<usize>,
+    property_reselect: Option<usize>,
     pub hover: Option<usize>,
     pub pressed: Option<usize>,
     pub dirty: bool,
@@ -254,6 +257,7 @@ impl View {
             self.row_hover = None;
             self.row_pressed = None;
             self.requested_slot = None;
+            self.property_reselect = None;
             self.hover = None;
             self.pressed = None;
             self.tutorial_activated = None;
@@ -335,6 +339,12 @@ impl View {
                 && self.property_control_hover == Some(control)
             {
                 match control {
+                    PROPERTY_TITLE_CONTROL => {
+                        // 404460 forces selection publication even for the same
+                        // block; 41f290/4024b0 re-enter the retained report/mode.
+                        self.property_reselect = self.category;
+                        self.refresh_property_offer();
+                    }
                     9 => {
                         self.close_property_offer();
                         self.close_property_rights();
@@ -411,6 +421,9 @@ impl View {
     }
     pub fn take_tutorial_control(&mut self) -> Option<u32> {
         self.tutorial_activated.take()
+    }
+    pub fn take_property_reselect(&mut self) -> Option<usize> {
+        self.property_reselect.take()
     }
     /// Original402390 toggles the Lease/Sell mode without reconstructing the
     /// numeric widget. Native404d90 then refreshes its retained amount/ranges.
@@ -821,6 +834,62 @@ mod tests {
             assert_eq!(actual, expected, "{name} {utility} {details} {owner}");
         }
         assert_eq!(at, b.len());
+    }
+    #[test]
+    fn property_title_reselects_same_category_and_refreshes_retained_mode() {
+        for mode in 0..3 {
+            let mut view = View::default();
+            view.select(Some(7));
+            view.property_tab = 3;
+            view.previous_efficiency = true;
+            if mode == 1 {
+                view.open_property_offer(7);
+                view.take_property_request();
+            } else if mode == 2 {
+                view.open_property_rights(7, 0);
+                view.take_rights_request();
+            }
+            for _ in 0..2 {
+                view.dirty = false;
+                view.property_control_pointer(Some(PROPERTY_TITLE_CONTROL));
+                assert!(view.mouse(true));
+                assert_eq!(view.take_property_reselect(), None);
+                assert!(view.mouse(false));
+                assert_eq!(view.take_property_reselect(), Some(7));
+                assert_eq!(view.take_property_reselect(), None);
+                assert!(view.dirty);
+                assert_eq!(view.property_tab, 3);
+                assert!(view.previous_efficiency);
+                assert_eq!(view.property_offer_open(), mode == 1);
+                assert_eq!(view.property_rights_open(), mode == 2);
+                assert_eq!(view.take_tutorial_control(), None);
+                if mode == 1 {
+                    let request = view.take_property_request().unwrap();
+                    assert_eq!(request.category, 7);
+                    assert!(!request.submit);
+                } else if mode == 2 {
+                    let request = view.take_rights_request().unwrap();
+                    assert_eq!(request.category, 7);
+                    assert!(!request.activate);
+                }
+            }
+        }
+    }
+    #[test]
+    fn property_title_release_outside_or_after_selection_change_does_not_reselect() {
+        let mut view = View::default();
+        view.select(Some(7));
+        view.property_control_pointer(Some(PROPERTY_TITLE_CONTROL));
+        assert!(view.mouse(true));
+        view.property_control_pointer(None);
+        assert!(view.mouse(false));
+        assert_eq!(view.take_property_reselect(), None);
+        view.property_control_pointer(Some(PROPERTY_TITLE_CONTROL));
+        assert!(view.mouse(true));
+        view.select(Some(2));
+        view.property_control_pointer(Some(PROPERTY_TITLE_CONTROL));
+        assert!(view.mouse(false));
+        assert_eq!(view.take_property_reselect(), None);
     }
     #[test]
     fn property_controls_only_publish_original_tutorial_events() {
