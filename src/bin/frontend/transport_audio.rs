@@ -129,19 +129,19 @@ fn pcm16(path: &Path) -> Result<Vec<f32>, String> {
 
 /// The supplied installer retains the original mixed-case WAV filenames,
 /// while v1.4 requests some of them through lowercase PE strings. Resolve the
-/// actual directory entry so the same private assets load on case-sensitive
-/// Linux/macOS filesystems as well as Windows.
-pub(crate) fn original_case_path(path: &Path) -> Result<PathBuf, String> {
+/// actual final directory entry, even on case-insensitive filesystems. The
+/// parent must already exist. Prefer an exact spelling; otherwise require one
+/// ASCII case-insensitive match. Never use this disk spelling as an effect key:
+/// original 0x4aaa50 compares the caller's requested bytes case-sensitively.
+pub fn original_case_path(path: &Path) -> Result<PathBuf, String> {
     let _stage = openmt2001::stall_stage!("audio file path lookup");
-    if path.is_file() {
-        return Ok(path.to_path_buf());
-    }
     let parent = path.parent().ok_or("original sound path has no parent")?;
     let requested = path
         .file_name()
         .and_then(|name| name.to_str())
         .ok_or("original sound filename is not UTF-8")?;
     let mut folded = None;
+    let mut ambiguous = false;
     for entry in
         std::fs::read_dir(parent).map_err(|error| format!("{}: {error}", parent.display()))?
     {
@@ -153,16 +153,22 @@ pub(crate) fn original_case_path(path: &Path) -> Result<PathBuf, String> {
             return Ok(entry.path());
         }
         if name.eq_ignore_ascii_case(requested) {
-            if folded.is_some() {
-                return Err(format!(
-                    "{}: ambiguous case-folded original sound",
-                    path.display()
-                ));
-            }
+            ambiguous |= folded.is_some();
             folded = Some(entry.path());
         }
     }
+    if ambiguous {
+        return Err(format!(
+            "{}: ambiguous case-folded original sound",
+            path.display()
+        ));
+    }
     folded.ok_or_else(|| format!("{}: original sound missing", path.display()))
+}
+
+#[cfg(test)]
+mod case_tests {
+    include!("transport_audio_case_tests.rs");
 }
 
 // Missing/unsupported optional coast audio must not disable the other city beds.
