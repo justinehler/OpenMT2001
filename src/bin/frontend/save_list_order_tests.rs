@@ -176,7 +176,7 @@ fn save_screen_returns_unselected_after_each_write() {
     let path = write_target(&root, &Target::ExistingSlot("charlie.sav".into()), &bytes).unwrap();
     view.saved(Ok(path), &root);
     assert_eq!(names(&view), ["beta", "charlie", "delta"]);
-    assert_unselected(&view, "overwrite");
+    assert_unselected(&view, "rewrite");
 
     // Delete the selected game.
     select(&mut view, "beta");

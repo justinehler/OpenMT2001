@@ -2026,7 +2026,7 @@ mod tests {
         let mut assets = refresh_assets_fixture();
         assets.tab = ui::synthetic_text_font(7, 10);
         assets.strings = vec![Vec::new(); 2245];
-        assets.strings[1427] = b"Tenants".iter().map(|b| b - 32).collect();
+        assets.strings[1427] = b"Lodgers".iter().map(|b| b - 32).collect();
         assets.strings[2243] = vec![b'$' - 32];
         assets.strings[2244] = vec![0x4c];
         assets.apartment_regions = vec![[0.; 4]; 18];
@@ -2054,7 +2054,7 @@ mod tests {
                 apartment.toggle(1);
             }
             let expected = [
-                "Tenants",
+                "Lodgers",
                 "$18.00",
                 if previous { "16/45" } else { "17/45" },
                 if previous { "$288.00" } else { "$306.00" },

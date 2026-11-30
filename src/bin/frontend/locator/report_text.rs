@@ -534,13 +534,13 @@ mod tests {
     fn pending_rights_message_wraps_at_full_font_height() {
         let tab = ui::synthetic_text_font(6, 9);
         let bounds = rights_message_bounds([30.4, 29.6, 188.8, 298.4]);
-        let text = b"Pausing for Fiddlers chorus to arrive presently.".map(|b| b - 32);
+        let text = b"Pausing yet Fiddlers chorus to arrive presently.".map(|b| b - 32);
         let mut pages = [Surface::solid(), Surface::solid()];
         assert_eq!(
             paint_title(&mut pages, &tab, bounds, &text, Align::Left, 0xffffffff).unwrap(),
             2
         );
-        let first = b"Pausing for Fiddlers chorus".len();
+        let first = b"Pausing yet Fiddlers chorus".len();
         for (index, glyph) in pages[0].vertices.as_chunks::<6>().0.iter().enumerate() {
             assert_eq!(glyph[0][1] - glyph[2][1], 9.);
             assert_eq!(glyph[2][1], 108.5 + if index < first { 0. } else { 9. });
