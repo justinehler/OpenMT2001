@@ -60,27 +60,35 @@ impl Inspection {
         &mut self,
         selection: &crate::selection::Assets,
     ) -> Result<(), String> {
-        loop {
-            let request = match self.navigator_input.as_ref().map(|input| input.try_recv()) {
-                Some(Ok(request)) => request,
-                None | Some(Err(mpsc::TryRecvError::Empty | mpsc::TryRecvError::Disconnected)) => {
-                    return Ok(());
-                }
-            };
-            self.prompts
-                .apply_requests(request.prompts, &request.prompt_closes);
-            let result = self.apply_navigator_input(
-                request.category,
-                request.controls,
-                request.enabled,
-                selection,
-            );
-            let _ = request.reply.stall_send(
-                result.clone(),
-                openmt2001::stall_site!("navigator UI reply"),
-            );
-            result?;
+        while self.service_one_navigator_input(selection)? {}
+        Ok(())
+    }
+    fn service_one_navigator_input(
+        &mut self,
+        selection: &crate::selection::Assets,
+    ) -> Result<bool, String> {
+        let request = match self.navigator_input.as_ref().map(|input| input.try_recv()) {
+            Some(Ok(request)) => request,
+            None | Some(Err(mpsc::TryRecvError::Empty | mpsc::TryRecvError::Disconnected)) => {
+                return Ok(false);
+            }
+        };
+        self.prompts
+            .apply_requests(request.prompts, &request.prompt_closes);
+        if let Some(status) = &mut self.live_status {
+            status.tutorial_interaction = request.interaction;
         }
+        let result = self.apply_navigator_input(
+            request.category,
+            request.controls,
+            request.enabled,
+            selection,
+        );
+        let _ = request.reply.stall_send(
+            result.clone(),
+            openmt2001::stall_site!("navigator UI reply"),
+        );
+        result.map(|()| true)
     }
     fn apply_navigator_input(
         &mut self,

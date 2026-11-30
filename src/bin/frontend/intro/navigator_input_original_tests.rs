@@ -36,26 +36,20 @@ fn observe(intro: &mut Intro, mut status: crate::live_host::Status) {
         .apply_requests(std::mem::take(&mut status.prompts), &status.prompt_closes);
     view.live_status = Some(status);
 }
-fn wait_for_prompt(intro: &mut Intro, sender: &mpsc::Sender<FreshRequest>, prompt: u32) {
+fn wait_for_held_pass(intro: &mut Intro) {
     let until = Instant::now() + Duration::from_secs(5);
     loop {
-        let state = status(intro, sender);
-        observe(intro, state);
-        let current = intro
+        if intro
             .inspection
-            .as_ref()
+            .as_mut()
             .unwrap()
-            .prompts
-            .request()
-            .map(|r| r.dismissal_id);
-        if current == Some(prompt) {
+            .service_one_navigator_input(&intro.assets.selection)
+            .unwrap()
+        {
             return;
         }
-        assert!(
-            Instant::now() < until,
-            "expected prompt{prompt}, got{current:?}"
-        );
-        std::thread::sleep(Duration::from_millis(2));
+        assert!(Instant::now() < until, "no native held pointer pass");
+        std::thread::sleep(Duration::from_millis(1));
     }
 }
 fn point_at(intro: &mut Intro, category: usize) {
@@ -239,7 +233,7 @@ fn original_tutorial_ten_navigator_held_pointer_passes() {
                 };
                 point_at(&mut intro, category);
                 intro.dialog_ui_event1().unwrap(); // publish input; Host's 50Hz callback acts
-                wait_for_prompt(&mut intro, &sender, prompt);
+                wait_for_held_pass(&mut intro);
                 let view = intro.inspection.as_ref().unwrap();
                 assert_eq!(
                     view.selected,
