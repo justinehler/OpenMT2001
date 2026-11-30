@@ -270,3 +270,6 @@ pub mod window_texture;
 
 #[cfg(test)]
 mod account_posting_test_support;
+
+/// Feature-level notices for optional user-supplied content.
+pub mod content_notice;
