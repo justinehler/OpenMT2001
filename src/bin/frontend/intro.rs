@@ -1204,6 +1204,9 @@ enum FreshRequest {
         reply: mpsc::Sender<Result<[u8; 544], String>>,
     },
     ReportActivity(openmt2001::business_report::activity::Subscription),
+    WatchAuctionMap(
+        std::sync::Weak<std::sync::Mutex<openmt2001::auction_panel::map_hover::Activity>>,
+    ),
     Run(bool),
     Focus(focus::Event),
     Options {
@@ -2194,6 +2197,20 @@ impl Intro {
         self.inspection.as_ref().map(|view| {
             if let Some(state) = &view.camera_ui {
                 return state.cursor_index();
+            }
+            if view
+                .auction
+                .scene
+                .as_ref()
+                .is_some_and(|(_, active)| *active)
+                && view
+                    .live_status
+                    .as_ref()
+                    .and_then(|s| s.auction.as_ref())
+                    .is_some_and(|a| a.visible)
+                && view.auction_panel.map_hover().reset_cursor
+            {
+                return 0;
             }
             if view.secondary_enabled()
                 && let Some(page) = view.settings_menu.page

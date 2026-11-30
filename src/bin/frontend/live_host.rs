@@ -2,6 +2,8 @@
 //! a stop: resuming must never replay a partially completed original tick.
 #[path = "live_host/auction_camera.rs"]
 mod auction_camera;
+#[path = "live_host/auction_map_activity.rs"]
+mod auction_map_activity;
 #[path = "live_host/camera_bridge.rs"]
 pub mod camera_bridge;
 #[path = "live_host/camera_session_service.rs"]
@@ -335,6 +337,8 @@ pub struct Host {
     stats: Option<openmt2001::stats_panel::State>,
     comparison: Option<openmt2001::comparison::Runtime>,
     planner_activity: Option<std::sync::Weak<std::sync::Mutex<openmt2001::build_panel::Activity>>>,
+    auction_map_activity:
+        Option<std::sync::Weak<std::sync::Mutex<openmt2001::auction_panel::map_hover::Activity>>>,
     pub report_activity: Option<openmt2001::business_report::activity::Subscription>,
     market_share: openmt2001::market_share_panel::State,
     pub cash_arrow: openmt2001::cash_arrow::State,
@@ -609,6 +613,7 @@ impl Host {
             stats: None,
             comparison: None,
             planner_activity: None,
+            auction_map_activity: None,
             report_activity: None,
             market_share: Default::default(),
             cash_arrow: openmt2001::cash_arrow::State::default(),
@@ -3839,6 +3844,7 @@ impl Host {
                         .refresh_reports(session, assets)
                         .and_then(|()| self.refresh_comparison(session, assets))
                         .and_then(|()| self.refresh_planner(session, assets))
+                        .and_then(|()| self.refresh_auction_map(session))
                         .map_err(camera_bridge::RequestError::Failed),
                     // All successful UI early returns converge here. One tail
                     // per actual central callback, never scheduler.iterations.

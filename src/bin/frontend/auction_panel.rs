@@ -287,6 +287,11 @@ pub struct Assets {
 }
 #[derive(Default)]
 pub struct View {
+    pub map_activity:
+        std::sync::Arc<std::sync::Mutex<openmt2001::auction_panel::map_hover::Activity>>,
+    map_watched: bool,
+    map_request: Option<openmt2001::auction_panel::map_hover::Request>,
+    map_hover: openmt2001::auction_panel::map_hover::Hover,
     pressed: Option<usize>,
     held: bool,
     cue_latch: Option<usize>,
@@ -295,6 +300,55 @@ pub struct View {
     projection: Projection,
 }
 impl View {
+    pub fn watch_map(
+        &mut self,
+    ) -> Option<std::sync::Weak<std::sync::Mutex<openmt2001::auction_panel::map_hover::Activity>>>
+    {
+        if self.map_watched {
+            return None;
+        }
+        self.map_watched = true;
+        Some(std::sync::Arc::downgrade(&self.map_activity))
+    }
+
+    pub fn map_hover(&self) -> openmt2001::auction_panel::map_hover::Hover {
+        self.map_hover
+    }
+
+    pub fn update_map_hover(
+        &mut self,
+        request: openmt2001::auction_panel::map_hover::Request,
+        admitted: bool,
+        maps: Option<&openmt2001::auction_panel::Maps>,
+    ) -> Result<(), String> {
+        let mut activity = self
+            .map_activity
+            .lock()
+            .map_err(|_| "Auction map activity poisoned")?;
+        activity.admitted = admitted;
+        activity.request = Some(request);
+        if !admitted {
+            return Ok(());
+        }
+        // Input messages have the same 0x415a80 prelude as message 11.
+        // An idle pointer consumes only the worker's two-second sample.
+        if self.map_request != Some(request) {
+            self.map_hover = openmt2001::auction_panel::map_hover::track(
+                request,
+                self.map_hover,
+                maps.into_iter().flat_map(|m| &m.blocks),
+            );
+            activity.hover = self.map_hover;
+            activity.refresh = None;
+            self.map_request = Some(request);
+        } else if let Some((sampled_request, hover)) = activity.refresh.take()
+            && sampled_request == request
+        {
+            self.map_hover = hover;
+        }
+        Ok(())
+    }
+
     pub fn set_projection(&mut self, projection: Projection) {
         if self.projection != projection {
             self.projection = projection;
