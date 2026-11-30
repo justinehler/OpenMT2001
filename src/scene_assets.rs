@@ -362,6 +362,9 @@ fn startup_textures<'a>(
     for &(group, padding, paths) in SCENERY_STARTUP_MESHES {
         let names = paths.names(image)?;
         for path in names {
+            if crate::city_light_locators::skip_unavailable_startup_mesh(&path, index, archive) {
+                continue;
+            }
             let Some(entry) = index.find(&path) else {
                 let feature = match paths {
                     StartupPaths::AmbientAlias(_) => {

@@ -895,6 +895,13 @@ impl Files {
 
 /// Run one headless city and write JSON lines to `out`.
 pub fn run(options: &Options, out: &mut dyn Write) -> Result<End, String> {
+    let capabilities = openmt2001::executable::notice::Report::default();
+    let _scope = capabilities.enter();
+    let result = run_city(options, out);
+    capabilities.write_json(out)?;
+    result
+}
+fn run_city(options: &Options, out: &mut dyn Write) -> Result<End, String> {
     let files = Files::load(&options.paths)?;
     let paths = &options.paths;
     let image = openmt2001::pe::PeImage::parse(&files.executable)?;
@@ -912,6 +919,7 @@ pub fn run(options: &Options, out: &mut dyn Write) -> Result<End, String> {
     let index =
         openmt2001::archive::ArchiveIndex::parse(&files.directory, files.archive.len() as u64)
             .map_err(|e| e.to_string())?;
+    let _ = openmt2001::city_light_locators::optional(&index, &files.archive);
     let names = crate::fresh_city::character_names(&image, &paths.language)?;
     let compatibility = crate::compatibility::Mode::default();
     let (process, mut activity) =

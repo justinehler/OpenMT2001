@@ -33,6 +33,7 @@ fn inputs(profile_root: PathBuf) -> Arc<SceneInputs> {
     let style = crate::block_sidewalk_labels::load_style(&image, &installer).unwrap();
     let names = crate::fresh_city::character_names(&image, &language).unwrap();
     Arc::new(SceneInputs {
+        capabilities: openmt2001::executable::notice::Report::current(),
         process_runtime: None,
         compatibility: crate::compatibility::Mode::StrictV14,
         style,
