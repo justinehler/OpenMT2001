@@ -292,9 +292,8 @@ fn developed_city_snapshot_refresh_matches_full_gpu_data() {
                     let after = capture(&r, &retained, 1024, 768);
                     assert!(before == after, "paused snapshot pixels differ hour={hour}");
                     for (name, pixels) in [("before", before), ("after", after)] {
-                        let path = crate::fixtures::scratch(&format!(
-                            "snapshot-refresh-{hour}-{name}.png"
-                        ));
+                        let path = crate::fixtures::scratch("snapshot-refresh")
+                            .join(format!("{hour}-{name}.png"));
                         let file = std::fs::File::create(&path).unwrap();
                         let mut encoder = png::Encoder::new(file, 1024, 768);
                         encoder.set_color(png::ColorType::Rgba);
