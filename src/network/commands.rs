@@ -359,7 +359,7 @@ impl Request {
         }
         Ok(command)
     }
-    pub(super) fn validate(&self) -> Result<()> {
+    pub(crate) fn validate(&self) -> Result<()> {
         if self.is_auction() {
             return self.auction_payload().map(|_| ());
         }
@@ -1721,7 +1721,7 @@ impl Adapter {
         self.enqueue(commit, queue, categories, tick)
             .map_err(|e| e.to_string())
     }
-    /// Resume the suspended receive-time dispatch after the native warning.
+    /// Resume receive-time dispatch, after a warning only for a late command.
     /// This command bypasses the timed queue and keeps the current Total.
     #[cfg(feature = "lua4")]
     pub fn take_late_ready(&mut self) -> Option<crate::live_commands::Command> {
@@ -1746,10 +1746,7 @@ impl Adapter {
         // Authority incremented its order when minting this commit. Clients
         // advance only after admitting it into the actual live queue.
         let expected = self.next_enqueued;
-        if commit.order != expected
-            || (commit.due != 0 && commit.due == tick)
-            || commit.due == u32::MAX
-        {
+        if commit.order != expected || commit.due == u32::MAX {
             return Err(Error::Sequence);
         }
         if self.late.is_some() {
@@ -1821,14 +1818,18 @@ impl Adapter {
                 _ => return Err(Error::Unsupported),
             }
         };
-        if commit.due != 0 && commit.due < tick {
-            // 450a30 warns, then applies on return from the dialog, ahead of
-            // the next 480ec0 drain. Never restamp or hide a sync difference.
-            eprintln!(
-                "[multiplayer] received a message after its due tick (due {}, Total {tick})",
-                commit.due
-            );
-            self.late_notice.push(LATE_MESSAGE);
+        if commit.due != 0 && commit.due <= tick {
+            // 450a30 applies due-now commands at the retained Total, ahead of
+            // the next 480ec0 drain. Only a strictly late command warns first.
+            // A client can reach a granted ceiling before the host's decision
+            // on the grant tick arrives; that is not a sequence violation.
+            if commit.due < tick {
+                eprintln!(
+                    "[multiplayer] received a message after its due tick (due {}, Total {tick})",
+                    commit.due
+                );
+                self.late_notice.push(LATE_MESSAGE);
+            }
             self.late = Some(command);
         } else {
             queue.restore_queued(

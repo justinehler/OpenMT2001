@@ -8,9 +8,11 @@ impl Intro {
             let size = presenter.window.inner_size();
             if let Some(menu) = &mut self.menu
                 && menu.update_city_header([size.width, size.height])
-                && let Some(locator) = &mut view.locator
             {
-                locator.dirty = true;
+                view.utility_report.dirty = true;
+                if let Some(locator) = &mut view.locator {
+                    locator.dirty = true;
+                }
             }
             if view.tutorial_start.holds_loading(
                 view.tutorial_camera_seen,
@@ -51,7 +53,7 @@ impl Intro {
                 let navigator_point = view.pointer.filter(|_| view.over_navigator());
                 let admission = crate::navigator::CaptionAdmission::from_status(
                     view.live_status.as_ref(),
-                    view.prompts.blocks_controls(),
+                    view.planning.is_some(),
                 );
                 let navigator_tooltip = view
                     .navigator_hover
@@ -322,6 +324,36 @@ impl Intro {
                         view.property_pending = None;
                     }
                 }
+                if view.utility_report.property_offer_open()
+                    && !view.strategic
+                    && view.main_panel_visible()
+                    && view.details_visible
+                    && view.adjustment.is_none()
+                    && view.planning.is_none()
+                    && !view.options_visible()
+                    && !view.settings_visible()
+                    && !view.save_visible()
+                    && !view.prompts.blocks_controls()
+                    && !view.stats_requested
+                    && !view.chat_panel.open
+                    && let Some((report, category)) = view
+                        .block_information
+                        .as_ref()
+                        .zip(view.utility_category(&self.assets.selection.blocks))
+                {
+                    // Body input clears the camera's mouse button state when
+                    // consumed; the amount control retains its own press.
+                    // Refresh its hit before servicing drag-off or re-entry.
+                    menu.locator_assets().property_pointer(
+                        &mut view.utility_report,
+                        view.pointer,
+                        report,
+                        category,
+                    );
+                    view.utility_report.held_update();
+                } else {
+                    view.utility_report.cancel_amount_press();
+                }
                 if view.property_pending.is_none()
                     && let Some(request) = view.utility_report.take_property_request()
                 {
@@ -422,21 +454,24 @@ impl Intro {
                     view.utility_report.dirty = false;
                 }
             }
-            let person_pool = self.camera_physical.left_shift() && !view.strategic;
-            let hovered = view
-                .scene_pointer()
-                .filter(|_| !person_pool)
-                .and_then(|point| {
-                    self.assets.selection.pick_restricted(
-                        view.camera,
-                        &view.scene,
-                        point,
-                        view.selected,
-                        view.live_status
-                            .as_ref()
-                            .and_then(|status| status.tutorial_interaction.building_restriction()),
-                    )
-                });
+            let picking = view.world_picking();
+            let mode = picking.hover_mode();
+            let picking_disabled = mode == openmt2001::picking::HoverMode::Disabled;
+            let person_pool = mode.person_pool(view.strategic, self.camera_physical.left_shift());
+            let hovered = mode.update_hover(view.hovered, || {
+                view.scene_pointer()
+                    .filter(|_| !person_pool)
+                    .and_then(|point| {
+                        self.assets.selection.pick_tutorial(
+                            view.camera,
+                            &view.scene,
+                            point,
+                            view.selected,
+                            picking,
+                            view.strategic,
+                        )
+                    })
+            });
             // 4ba6b2 supplies UI occupancy to 4c2bdc. Native groups retain
             // the actual operand; the existing presentation uses its panel
             // regions until that graph is installed.
@@ -449,52 +484,61 @@ impl Intro {
             };
             let caption_pointer =
                 view.world_caption_pointer(&self.assets.time_panel, self.menu.as_ref());
-            view.camera_focus.update_world(
-                activity,
-                view.strategic,
-                || {
-                    // 4c2ba0 walks property pool 688740 or the left-Shift
-                    // person pool 6899a0, never vehicles or entrances.
-                    if let Some(point) = caption_pointer {
-                        if view.strategic {
-                            Ok(hovered.filter(|hit| hit.building.is_some()).map(Into::into))
-                        } else if person_pool {
-                            crate::selection::person_pick(
-                                view.people.as_ref(),
-                                view.camera,
-                                &view.scene,
-                                u32::from(view.settings_menu.graphics.distance),
-                                point,
-                                self.camera_physical.left_shift(),
-                            )
+            // Common picking disabled retains the primary (0x4c2baa).
+            // Strategic fixed-block hits bypass show/clear at 0x4c2df7.
+            if !picking_disabled
+                && !(view.strategic
+                    && matches!(mode, openmt2001::picking::HoverMode::Blocks(_))
+                    && hovered.is_some())
+            {
+                view.camera_focus.update_world(
+                    activity,
+                    view.strategic,
+                    || {
+                        // 4c2ba0 walks property pool 688740 or the left-Shift
+                        // person pool 6899a0, never vehicles or entrances.
+                        if let Some(point) = caption_pointer {
+                            if view.strategic {
+                                Ok(hovered.filter(|hit| hit.building.is_some()).map(Into::into))
+                            } else if person_pool {
+                                crate::selection::person_pick(
+                                    view.people.as_ref(),
+                                    view.camera,
+                                    &view.scene,
+                                    u32::from(view.settings_menu.graphics.distance),
+                                    point,
+                                    self.camera_physical.left_shift(),
+                                )
+                            } else {
+                                Ok(hovered.map(Into::into))
+                            }
                         } else {
-                            Ok(hovered.map(Into::into))
+                            Ok(None)
                         }
-                    } else {
-                        Ok(None)
-                    }
-                },
-                |caption_hit| {
-                    if let Some(crate::tooltip::world::Target::Descriptor { kind: 1 | 2, id }) =
-                        caption_hit
-                    {
-                        view.people.as_ref().map_or(Ok(None), |people| {
-                            people.caption(id, &self.assets.ui_text.fonts().language)
-                        })
-                    } else {
-                        crate::tooltip::world::caption(
-                            caption_hit,
-                            &self.assets.selection.blocks,
-                            &view.scene.inspection_buildings,
-                            view.locator
-                                .as_ref()
-                                .map(|l| l.financial_records())
-                                .unwrap_or(&view.scene.saved_players),
-                            &self.assets.ui_text.fonts().language,
-                        )
-                    }
-                },
-            )?;
+                    },
+                    |caption_hit| {
+                        if let Some(crate::tooltip::world::Target::Descriptor { kind: 1 | 2, id }) =
+                            caption_hit
+                        {
+                            view.people.as_ref().map_or(Ok(None), |people| {
+                                people.caption(id, &self.assets.ui_text.fonts().language)
+                            })
+                        } else {
+                            crate::tooltip::world::caption(
+                                caption_hit,
+                                &self.assets.selection.blocks,
+                                &view.scene.inspection_buildings,
+                                view.locator
+                                    .as_ref()
+                                    .map(|l| l.financial_records())
+                                    .unwrap_or(&view.scene.saved_players),
+                                &self.assets.ui_text.fonts().language,
+                            )
+                        }
+                    },
+                )?;
+            }
+            // Caption dwell advances independently at the central tail (0x4ba9da).
             if view.ui_graph.is_some() {
                 camera_live::focus::present(
                     view,

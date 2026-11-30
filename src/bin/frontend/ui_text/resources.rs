@@ -257,7 +257,7 @@ impl UiTextResources {
         if self.board_stem.as_ref() == Some(&path) {
             return Ok(());
         }
-        let board = PackedLanguage::load(&path)?;
+        let board = PackedLanguage::load_board(&path)?;
         let native = expand_one(
             &ntbs(&PeImage::parse(executable)?, 0x542324, 128)?,
             name.as_str().as_bytes(),

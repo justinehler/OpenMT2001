@@ -1,4 +1,5 @@
 //! Original403b10 utility revenue projections, read-only over saved business pools.
+use crate::ui;
 use openmt2001::{save::SaveFile, x87::Sum};
 #[path = "property_scroll.rs"]
 pub mod property_scroll;
@@ -245,6 +246,7 @@ pub struct View {
     property_error: Option<String>,
     pub property_control_hover: Option<u32>,
     property_control_pressed: Option<u32>,
+    property_amount_repeat: ui::ButtonRepeat,
     property_initialize_amount: bool,
 }
 impl View {
@@ -273,6 +275,7 @@ impl View {
             self.property_initialize_amount = true;
             self.property_control_hover = None;
             self.property_control_pressed = None;
+            self.property_amount_repeat.cancel();
             self.dirty = true;
         }
     }
@@ -297,6 +300,7 @@ impl View {
                 self.property_control_hover = None;
                 self.property_control_pressed = None;
                 self.report_scroll.cancel();
+                self.property_amount_repeat.cancel();
             }
         }
     }
@@ -325,6 +329,9 @@ impl View {
     /// control 91 owns the Activate Building Rights child; a visible message
     /// alone does not enable its click after DisableAllControls.
     pub fn mouse_with_rights_admission(&mut self, down: bool, rights_enabled: bool) -> bool {
+        if !down {
+            self.property_amount_repeat.cancel();
+        }
         if self.report_scroll.mouse(down, &mut self.scroll) {
             self.dirty = true;
             return true;
@@ -340,6 +347,10 @@ impl View {
         if self.property_control_hover.is_some() || self.property_control_pressed.is_some() {
             if down {
                 self.property_control_pressed = self.property_control_hover;
+                if let Some(control @ (100 | 101)) = self.property_control_pressed {
+                    self.property_amount_repeat.press();
+                    self.adjust_property_amount(control == 101);
+                }
             } else if let Some(control) = self.property_control_pressed.take()
                 && self.property_control_hover == Some(control)
             {
@@ -373,7 +384,6 @@ impl View {
                         self.scroll = 0;
                     }
                     35 => self.submit_property_offer(),
-                    100 | 101 => self.adjust_property_amount(control == 101),
                     _ => (),
                 }
                 // 0x41fc80 publishes mode/report events9..19 and period
@@ -423,6 +433,34 @@ impl View {
     pub fn take_tutorial_control(&mut self) -> Option<u32> {
         self.tutorial_activated.take()
     }
+    pub fn cancel_press(&mut self) {
+        self.cancel_amount_press();
+        self.property_control_pressed = None;
+        self.row_pressed = None;
+        self.pressed = None;
+    }
+    pub fn cancel_amount_press(&mut self) {
+        self.property_amount_repeat.cancel();
+        if matches!(self.property_control_pressed, Some(100 | 101)) {
+            self.property_control_pressed = None;
+            self.dirty = true;
+        }
+    }
+    /// The property spinner's children use mode 4 (42ec20/443360).
+    /// Leaving the arrow pauses its count; release or losing the panel cancels it.
+    pub fn held_update(&mut self) {
+        if !self.property_offer_open
+            || self.property_panel.visible == 0
+            || self.property_panel.amount_visible == 0
+        {
+            self.property_amount_repeat.cancel();
+        } else if self.property_control_pressed == self.property_control_hover
+            && let Some(control @ (100 | 101)) = self.property_control_pressed
+            && self.property_amount_repeat.held()
+        {
+            self.adjust_property_amount(control == 101);
+        }
+    }
     /// Original402390 toggles the Lease/Sell mode without reconstructing the
     /// numeric widget. Native404d90 then refreshes its retained amount/ranges.
     pub fn open_property_offer(&mut self, category: usize) {
@@ -444,6 +482,7 @@ impl View {
         self.dirty = true;
     }
     pub fn close_property_offer(&mut self) {
+        self.property_amount_repeat.cancel();
         self.property_offer_open = false;
         self.property_request = None;
         self.dirty = true;
@@ -559,7 +598,21 @@ impl View {
             return;
         }
         match result {
-            Ok(inspection) if inspection.category == category => {
+            Ok(mut inspection) if inspection.category == category => {
+                // A reply may describe an earlier pulse. Keep newer local
+                // steps (or the queued submit) while accepting refreshed limits.
+                if let Some(request) = &mut self.property_request
+                    && !request.initialize_amount
+                {
+                    if inspection.panel.visible != 0 && inspection.panel.amount_visible != 0 {
+                        inspection.panel.amount = self
+                            .property_panel
+                            .amount
+                            .max(inspection.panel.minimum)
+                            .min(inspection.panel.maximum);
+                    }
+                    request.panel = inspection.panel;
+                }
                 self.property_panel = inspection.panel;
                 self.property_inspection = Some(inspection);
                 self.property_error = None;
@@ -633,6 +686,130 @@ impl View {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn offer_view() -> View {
+        let mut view = View::default();
+        view.open_property_offer(0);
+        view.take_property_request();
+        view.apply_property_inspection(
+            0,
+            Ok(openmt2001::session::property::Inspection {
+                category: 0,
+                owned: false,
+                panel: openmt2001::property_offer::Panel {
+                    visible: 1,
+                    amount_visible: 1,
+                    action_visible: 1,
+                    amount: 2000.,
+                    ..Default::default()
+                },
+                submitted: false,
+            }),
+        );
+        view
+    }
+    #[test]
+    fn property_amount_arrows_press_repeat_and_release() {
+        for (control, delta) in [(100, -100.), (101, 100.)] {
+            let mut view = offer_view();
+            view.property_control_pointer(Some(control));
+            assert!(view.mouse(true));
+            assert_eq!(view.property_panel.amount, 2000. + delta);
+            assert!(!view.take_property_request().unwrap().submit);
+            for _ in 0..10 {
+                view.held_update();
+                assert_eq!(view.property_panel.amount, 2000. + delta);
+                assert!(view.take_property_request().is_none());
+            }
+            view.held_update();
+            view.held_update();
+            assert_eq!(view.property_panel.amount, 2000. + 3. * delta);
+            assert_eq!(
+                view.take_property_request().unwrap().panel,
+                view.property_panel
+            );
+            view.mouse(false);
+            view.held_update();
+            assert_eq!(view.property_panel.amount, 2000. + 3. * delta);
+            assert!(view.take_property_request().is_none());
+            assert!(view.take_tutorial_control().is_none());
+        }
+    }
+    #[test]
+    fn property_amount_hold_pauses_off_arrow_and_cancels_with_panel() {
+        let mut view = offer_view();
+        view.property_control_pointer(Some(101));
+        view.mouse(true);
+        for _ in 0..10 {
+            view.held_update();
+        }
+        for hover in [None, Some(100), Some(35)] {
+            view.property_control_pointer(hover);
+            for _ in 0..20 {
+                view.held_update();
+            }
+            assert_eq!(view.property_panel.amount, 2100.);
+        }
+        view.property_control_pointer(Some(101));
+        view.held_update();
+        assert_eq!(view.property_panel.amount, 2200.);
+        view.property_control_pointer(None);
+        view.mouse(false);
+        view.property_control_pointer(Some(101));
+        view.held_update();
+        assert_eq!(view.property_panel.amount, 2200.);
+        for cancel in 0..4 {
+            let mut view = offer_view();
+            view.property_control_pointer(Some(101));
+            view.mouse(true);
+            match cancel {
+                0 => view.cancel_press(),
+                1 => view.close_property_offer(),
+                2 => view.select(Some(1)),
+                _ => view.apply_property_status(&[0]),
+            }
+            for _ in 0..20 {
+                view.held_update();
+            }
+            assert_eq!(view.property_panel.amount, 2100.);
+        }
+    }
+    #[test]
+    fn property_amount_repeat_retains_clamps_and_queued_submit_across_reply() {
+        for (control, start, limit) in [(100, 1100., 1000.), (101, 99900., 100000.)] {
+            let mut view = offer_view();
+            view.property_panel.amount = start;
+            view.property_control_pointer(Some(control));
+            view.mouse(true);
+            for _ in 0..20 {
+                view.held_update();
+            }
+            assert_eq!(view.property_panel.amount, limit);
+            view.mouse(false);
+        }
+        let mut view = offer_view();
+        view.property_control_pointer(Some(101));
+        view.mouse(true);
+        let first = view.take_property_request().unwrap();
+        for _ in 0..12 {
+            view.held_update();
+        }
+        view.mouse(false);
+        view.property_control_pointer(Some(35));
+        view.mouse(true);
+        assert!(
+            !view.property_request.unwrap().submit,
+            "submit waits for release"
+        );
+        view.mouse(false);
+        let mut reply = *view.property_panel_state().unwrap();
+        reply.panel = first.panel;
+        view.apply_property_inspection(0, Ok(reply));
+        assert_eq!(view.property_panel.amount, 2300.);
+        let submit = view.take_property_request().unwrap();
+        assert!(submit.submit);
+        assert_eq!(submit.panel.amount, 2300.);
+        assert!(view.take_tutorial_control().is_none());
+    }
     #[test]
     #[ignore = "private original railroad report oracle"]
     fn matches_native_railroad_report() {

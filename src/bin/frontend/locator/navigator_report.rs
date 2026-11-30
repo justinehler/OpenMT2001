@@ -48,6 +48,14 @@ impl Layout {
             scrollbar: [r - slider_width, (t + 42.).trunc(), r, b.trunc()],
         }
     }
+    fn city_group_band(&self, row: usize) -> [f32; 4] {
+        // 430e8d..430f59 draws on leaving the heading's style: ten units
+        // above the NEXT row, with the configured one-unit horizontal inset.
+        // This is one unit below the heading's text origin (pitch 11).
+        let [l, t, r, _] = self.list.bounds;
+        let bottom = t + 3. + (row + 1) as f32 * report_text::ROW_PITCH;
+        [l + 1., bottom - 10., r - 1., bottom]
+    }
     pub(super) fn row_at(&self, point: [f32; 2]) -> Option<usize> {
         let [l, t, r, _] = self.list.bounds;
         let top = t + 3.;
@@ -363,7 +371,7 @@ impl City<'_> {
                 }
             };
             if heading {
-                solid.rect(layout.list.heading(i), [self.list.palette[17]; 4]);
+                solid.rect(layout.city_group_band(i), [self.list.palette[17]; 4]);
             }
             // Shared font3 and heading bar, also used by List/block reports.
             let mut bounds = layout.list.line(i, false);
@@ -704,6 +712,24 @@ mod tests {
                 12,
                 "two green heading bars"
             );
+            let bands = output[0]
+                .vertices
+                .as_chunks::<6>()
+                .0
+                .iter()
+                .filter(|q| q[0][3..6] == [18. / 255., 52. / 255., 86. / 255.])
+                .map(|q| [q[0][0], q[0][1], q[2][0], q[2][1]])
+                .collect::<Vec<_>>();
+            // 430e8d: group fill ends at the next row's origin. Both
+            // prestige grades and player names use this rectangle.
+            let second_top = if prestige { 107. } else { 96. };
+            assert_eq!(
+                bands,
+                [
+                    [31., 74., 181., 84.],
+                    [31., second_top, 181., second_top + 10.]
+                ]
+            );
             assert!(color_count(&output[0], 0xff183088) > 0, "blue track");
             assert!(color_count(&output[0], 0xff1067cf) > 0, "blue handle");
             assert_eq!(output[1].vertices.len(), 6);
@@ -766,6 +792,9 @@ mod tests {
             state.ownership_scroll = layout.selection(1000., count);
             assert_eq!(state.ownership_scroll, count - layout.list.visible_rows());
             let output = city.paint(&state, &layout).unwrap();
+            // Once a heading is scrolled out, it must not leave a green
+            // fill over ordinary rows at the top of the viewport.
+            assert_eq!(color_count(&output[0], palette[17]), 0);
             // Every last block remains reachable, including the final row.
             assert!(!output[3].vertices.is_empty());
             assert!(output[3].vertices.iter().any(|v| v[1] > 250.));
