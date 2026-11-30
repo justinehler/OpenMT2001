@@ -186,6 +186,11 @@ impl Focus {
         self.inline = Some(glyphs);
         self.refresh();
     }
+    fn show_player_hint(&mut self, position: usize, name: &[u8], language: &[u8]) {
+        // Peer bytes absent from a short alphabet must not fail the draw caller.
+        let glyphs = openmt2001::prompt_format::map_text_lossy(name, language);
+        self.show_inline_child(ChildKey::LocatorPortrait(position), glyphs);
+    }
     pub(crate) fn inline_caption(&self) -> Option<&[u8]> {
         (self.visible && self.dwell > 25 && self.child.is_some())
             .then_some(self.inline.as_deref())
@@ -349,17 +354,10 @@ pub(in crate::intro) fn update_player_hint(
         locator.player_hint_at(menu?.locator_assets(), point)
     })
     .flatten();
-    let hint = hint
-        .map(|(position, name)| {
-            openmt2001::prompt_format::map_text(name, assets.ui_text.fonts().language.row(0)?)
-                .map(|glyphs| (position, glyphs))
-                .ok_or_else(|| "Player hint character mapping incomplete".to_owned())
-        })
-        .transpose()?;
     let was_inline = view.camera_focus.inline.is_some();
-    if let Some((position, glyphs)) = hint {
+    if let Some((position, name)) = hint {
         view.camera_focus
-            .show_inline_child(ChildKey::LocatorPortrait(position), glyphs);
+            .show_player_hint(position, name, assets.ui_text.fonts().language.row(0)?);
     } else {
         view.camera_focus.clear_child();
     }
@@ -373,6 +371,29 @@ pub(in crate::intro) fn update_player_hint(
 #[cfg(test)]
 mod panel_tests {
     use super::{ChildKey, Focus};
+
+    #[test]
+    fn portrait_focus_caller_tolerates_unmapped_peer_bytes_and_keeps_tokens_literal() {
+        for (language, expected) in [
+            ((0..95).collect::<Vec<u8>>(), vec![33, 5, 83]),
+            ((0..224).collect(), vec![33, 223, 5, 83]),
+        ] {
+            let mut focus = Focus::default();
+            for _ in 0..25 {
+                focus.show_player_hint(2, b"A\xff%s", &language);
+                focus.advance();
+                assert_eq!(focus.inline_caption(), None);
+            }
+            focus.show_player_hint(2, b"A\xff%s", &language);
+            focus.advance();
+            assert_eq!(focus.inline_caption(), Some(expected.as_slice()));
+            // The real publication caller preserves dwell on an unchanged hit.
+            focus.show_player_hint(2, b"A\xff%s", &language);
+            assert_eq!(focus.inline_caption(), Some(expected.as_slice()));
+            focus.clear_child();
+            assert_eq!(focus.inline_caption(), None);
+        }
+    }
 
     fn world_target(building: Option<usize>) -> crate::tooltip::world::Target {
         crate::selection::Hit {
