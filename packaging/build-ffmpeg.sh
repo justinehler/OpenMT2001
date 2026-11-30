@@ -31,6 +31,7 @@ configure=(
   --enable-filter=scale,fps,format,aresample,aformat,anull,null
   "${platform[@]}"
 )
+mkdir -p "${TMPDIR:-/var/tmp}"
 scratch=$(mktemp -d "${TMPDIR:-/var/tmp}/openmt-ffmpeg.XXXXXX")
 trap 'rm -rf "$scratch"' EXIT
 archive="$scratch/ffmpeg-$version.tar.xz"
