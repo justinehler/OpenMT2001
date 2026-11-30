@@ -106,7 +106,8 @@ impl Fireworks {
         };
         let mut alpha = [[0; ALPHA_PREFIX + 256]; 2];
         for (table, address) in alpha.iter_mut().zip([0x53a004, 0x53a104]) {
-            table.copy_from_slice(image.at(address - ALPHA_PREFIX as u32, table.len())?);
+            let bytes = image.at(address - ALPHA_PREFIX as u32, ALPHA_PREFIX + 256)?;
+            table.copy_from_slice(bytes);
         }
         Ok(Self {
             emitter_count,
