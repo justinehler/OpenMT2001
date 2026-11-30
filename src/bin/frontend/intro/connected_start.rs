@@ -145,13 +145,7 @@ impl SceneInputs {
         }
         // Nested map helpers must agree between peers and remain available
         // after validation, even when the source tree changes or disappears.
-        for relative in openmt2001::session::scenarios::map_sources() {
-            if let Some(path) = crate::campaign_store::original_path(scripts_root, &relative)? {
-                let bytes = fs::read(path)
-                    .map_err(|e| format!("Missing connected content {relative}: {e}"))?;
-                scripts.insert(relative.to_ascii_lowercase(), bytes);
-            }
-        }
+        openmt2001::session::scenarios::stage_maps(scripts_root, &mut scripts)?;
         let objective = openmt2001::level_script::objective_selection::evaluate_setup(
             &image,
             level,
