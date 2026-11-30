@@ -301,7 +301,7 @@ pub fn present(
 }
 
 /// Actual portrait hit regions supply inline names; use the shared focus clock.
-pub(crate) fn update_player_hint(
+pub(in crate::intro) fn update_player_hint(
     view: &mut Inspection,
     assets: &Assets,
     menu: Option<&crate::menu::Menu>,
