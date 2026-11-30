@@ -57,9 +57,10 @@ They contain only the engine; you still need your own game files.
    Existing path flags override saved paths for that run and use stderr for
    notices/errors, without dialogs or config writes. Supplying all five path
    flags bypasses config entirely. Partial flags may read saved paths. An explicit
-   `--setup` opens the picker only when no path flags are supplied. Without saved paths,
-   complete relative defaults still work: `assets/`, `max/`, `mc.exe`,
-   `scripts/MAPS/intromap.lua` and `language/usa/`; otherwise setup opens.
+   `--setup` opens the picker only when no path flags are supplied. Without saved
+   paths, complete relative defaults still work: `assets/`, `max/`, `mc.exe`,
+   `scripts/MAPS/intromap.lua` and `language/usa/`. Otherwise a double-click launch
+   opens setup; terminal/script launches report the missing paths on stderr.
 
 Install FFmpeg on PATH, or pass `--ffmpeg /path/to/ffmpeg`; it is required for
 movies and compressed audio, including when using `--menu`.
