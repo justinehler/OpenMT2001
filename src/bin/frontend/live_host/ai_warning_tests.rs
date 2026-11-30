@@ -86,7 +86,8 @@ fn image_bytes() -> Vec<u8> {
 
 fn with_world(run: impl FnOnce(&mut World<'_>, &PeImage<'_>)) {
     let bytes = image_bytes();
-    let image = PeImage::parse(&bytes).unwrap();
+    let data = openmt2001::game_data::testing::authored_ai(&bytes).unwrap();
+    let image = PeImage::with_game_data(&bytes, &data).unwrap();
     let properties = economy::PropertyIncome {
         owners: [1, 0, 0, 1],
         totals: [10.125, 20.5, 30.75, 40.25],
