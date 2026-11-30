@@ -2,7 +2,7 @@
 //! and utility rebates retain synchronous boundaries for their world helpers.
 use super::{
     Deck,
-    lifecycle::{Command, card_row},
+    lifecycle::{Command, card},
 };
 use crate::{
     economy::{AccountPosting, PlayerAccount},
@@ -168,17 +168,24 @@ pub fn apply(
     if actor >= world.accounts.len() || world.active.len() != world.accounts.len() {
         return Err("event player leaves roster".into());
     }
-    let row = card_row(image, command.card)?;
-    let raw = word(row, 8) as i32;
-    let amount = product(raw, image.f32_at(0x534200)?)?;
+    let row = card(image, command.card)?;
+    let raw = row.operand();
+    let amount = product(
+        raw,
+        image
+            .game_data()?
+            .get(crate::game_data::cards::AMOUNTS)
+            .map_err(|e| e.to_string())?
+            .scale,
+    )?;
     let mut notice = Notice {
         player: actor,
         card: command.card,
-        enabled: row[0x10] != 0,
+        enabled: row.notice(),
         affected: false,
         amount: 0.,
     };
-    let kind = word(row, 12);
+    let kind = row.effect();
     match kind {
         0 => post(world, actor, amount, 0x24, &mut notice, &mut callback)?,
         7 => post(world, actor, -amount, 0x12, &mut notice, &mut callback)?,

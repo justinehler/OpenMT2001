@@ -37,5 +37,33 @@ pub fn extract(
             builder.unavailable(OFFER_RETRY, reason)?;
         }
     }
+    use crate::game_data::cards::{AMOUNTS, RECORDS};
+    builder.declare(
+        RECORDS,
+        SourceId(0),
+        0,
+        vec![Requirement::Optional("Event cards")],
+        vec![],
+    )?;
+    builder.declare(
+        AMOUNTS,
+        SourceId(0),
+        0,
+        vec![Requirement::Optional("Event cards")],
+        vec![RECORDS.id()],
+    )?;
+    match super::cards::records(image.raw(), true) {
+        Ok((records, position)) => {
+            builder.insert(RECORDS, records, false)?;
+            match super::cards::amounts(image.raw(), position) {
+                Ok(amounts) => builder.insert(AMOUNTS, amounts, false)?,
+                Err(reason) => builder.unavailable(AMOUNTS, reason)?,
+            }
+        }
+        Err(reason) => {
+            builder.unavailable(RECORDS, reason)?;
+            builder.unavailable(AMOUNTS, Absence::DependencyMissing)?;
+        }
+    }
     builder.finish()
 }

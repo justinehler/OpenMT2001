@@ -1727,6 +1727,7 @@ mod modal_speed_tests {
                 dismissal_id: 0,
                 dialog: None,
                 card: Some(crate::prompt_queue::CardText {
+                    affected_body: None,
                     portrait: 1,
                     actor: [0; 96],
                     amount: None,

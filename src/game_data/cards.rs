@@ -1,0 +1,81 @@
+//! Complete event records, retaining exact field widths and flag bytes.
+use super::{GameItem, ItemKey};
+use crate::executable::text::NativeTextRow;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CardRecord {
+    encoded: [u8; 20],
+}
+impl CardRecord {
+    pub(crate) fn decode(encoded: [u8; 20]) -> Self {
+        Self { encoded }
+    }
+    fn word(&self, at: usize) -> u32 {
+        u32::from_le_bytes([
+            self.encoded[at],
+            self.encoded[at + 1],
+            self.encoded[at + 2],
+            self.encoded[at + 3],
+        ])
+    }
+    pub fn kind(&self) -> u32 {
+        self.word(0)
+    }
+    pub fn body(&self) -> NativeTextRow {
+        NativeTextRow(self.word(4))
+    }
+    /// Signed amount for financial cards; target-role selector for type 2.
+    pub fn operand(&self) -> i32 {
+        self.word(8) as i32
+    }
+    pub fn effect(&self) -> u32 {
+        self.word(12)
+    }
+    pub fn notice(&self) -> bool {
+        self.encoded[16] != 0
+    }
+    pub(crate) fn encoded_flags_invalid(&self) -> bool {
+        self.encoded[16] > 1 || self.encoded[17] > 1 || self.encoded[18..20] != [0; 2]
+    }
+    pub fn first_day(&self) -> bool {
+        self.encoded[17] != 0
+    }
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn encoded(&self) -> &[u8; 20] {
+        &self.encoded
+    }
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CardRecords {
+    pub rows: [CardRecord; 83],
+}
+impl GameItem for CardRecords {}
+pub const RECORDS: ItemKey<CardRecords> = ItemKey::new("cards", "records", 1);
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CardAmounts {
+    pub scale: f32,
+}
+impl GameItem for CardAmounts {}
+pub const AMOUNTS: ItemKey<CardAmounts> = ItemKey::new("cards", "amounts", 1);
+
+/// Complete invented table for tests that exercise one row in a larger PE.
+/// Call before setting the row under test. Production extraction never uses it.
+#[cfg(any(test, feature = "test-support"))]
+pub fn seed_fixture(bytes: &mut [u8], table_offset: usize) {
+    // Distinguish the authored allocation from its zero-filled surroundings.
+    bytes[table_offset - 4..table_offset].fill(0xcd);
+    bytes[table_offset + 83 * 20..table_offset + 83 * 20 + 4].fill(0xcd);
+    bytes[table_offset..table_offset + 83 * 20].fill(0);
+    for i in 0..83 {
+        let row = table_offset + i * 20;
+        bytes[row + 4..row + 8].copy_from_slice(&3u32.to_le_bytes());
+    }
+    for (index, kind) in [(80, 1u32), (81, 2), (82, 3)] {
+        let row = table_offset + index * 20;
+        bytes[row..row + 4].copy_from_slice(&kind.to_le_bytes());
+        if kind == 2 {
+            bytes[row + 12..row + 16].copy_from_slice(&6u32.to_le_bytes());
+        }
+    }
+}

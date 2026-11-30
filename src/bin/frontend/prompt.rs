@@ -19,13 +19,18 @@ fn card_body(request: &Request, strings: &[Vec<u8>]) -> Result<Vec<Vec<u8>>, Str
         &card.actor[..end],
         strings.first().ok_or("card language map missing")?,
     );
+    let Some(template) = strings.get(request.body as usize) else {
+        openmt2001::content_notice::once(
+            openmt2001::content_notice::Feature::Labels,
+            "An event-card label is unavailable in the supplied language bank; leaving its text empty.",
+        );
+        return Ok(Vec::new());
+    };
     // 41c906/41c947 use 441150 -> 4e8410 -> 4e7fe0, just as 41b800 does.
     // This also expands block references inside the card name in the notice.
     let mut body = vec![
         openmt2001::prompt_format::resource(
-            strings
-                .get(request.body as usize)
-                .ok_or("card body language missing")?,
+            template,
             strings,
             &[openmt2001::prompt_format::Argument::Glyphs(&name)],
         )
@@ -46,11 +51,19 @@ fn card_body(request: &Request, strings: &[Vec<u8>]) -> Result<Vec<Vec<u8>>, Str
         } else {
             [value.as_slice(), symbol.as_slice()].concat()
         };
+        let affected = card
+            .affected_body
+            .unwrap_or_else(|| request.body.wrapping_add(1));
+        let Some(template) = strings.get(affected as usize) else {
+            openmt2001::content_notice::once(
+                openmt2001::content_notice::Feature::Labels,
+                "An event-card label is unavailable in the supplied language bank; leaving its text empty.",
+            );
+            return Ok(body);
+        };
         body.push(
             openmt2001::prompt_format::resource(
-                strings
-                    .get(request.body.wrapping_add(1) as usize)
-                    .ok_or("card affected language missing")?,
+                template,
                 strings,
                 &[openmt2001::prompt_format::Argument::Glyphs(&currency)],
             )
@@ -2298,11 +2311,30 @@ mod card_text_tests {
             body: 1,
             dismissal_id: 0,
             card: Some(CardText {
+                affected_body: None,
                 portrait: 0,
                 actor,
                 amount: Some(10f32.to_bits()),
             }),
         }
+    }
+    #[test]
+    fn missing_notice_body_does_not_fail_card_presentation() {
+        let report = openmt2001::executable::notice::Report::default();
+        let _scope = report.enter();
+        let mut request = request();
+        request.body = i32::MAX as u32;
+        for _ in 0..3 {
+            assert!(card_body(&request, &[Vec::new()]).unwrap().is_empty());
+        }
+        assert_eq!(
+            report
+                .notices()
+                .iter()
+                .filter(|n| n.feature == "Labels")
+                .count(),
+            1
+        );
     }
     #[test]
     fn peer_names_all_bytes_lengths_and_tokens_draw_in_card_and_human_dialogs() {

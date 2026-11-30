@@ -213,6 +213,7 @@ pub fn script_field(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CardText {
     pub portrait: u32,
+    pub affected_body: Option<u32>,
     pub actor: [u8; 96],
     pub amount: Option<u32>,
 }
@@ -232,14 +233,18 @@ pub fn card_request(
     if character >= 10 {
         return Err("card notice character outside original portrait registry".into());
     }
-    let text = image.text_id(TextEntry::EventBody(notice.card))?;
+    let text = image.text_id(TextEntry::EventNotice(notice.card))?;
     Ok(Request {
         script: None,
         dialog: None,
         title: 1488,
-        body: text.wrapping_add(1),
+        body: text,
         dismissal_id: 0,
         card: Some(CardText {
+            affected_body: notice
+                .affected
+                .then(|| image.text_id(TextEntry::EventAffected(notice.card)))
+                .transpose()?,
             portrait: u32::from_le_bytes(
                 image.at(0x541afc + character * 40, 4)?.try_into().unwrap(),
             ),

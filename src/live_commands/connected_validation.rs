@@ -92,13 +92,13 @@ impl Runtime<'_> {
                 {
                     return false;
                 }
-                let Ok(row) = crate::event_cards::lifecycle::card_row(image, c.card) else {
+                let Ok(row) = crate::event_cards::lifecycle::card(image, c.card) else {
                     return false;
                 };
-                if word(row, 12) != 6 {
+                if row.effect() != 6 {
                     return true;
                 }
-                match word(row, 8) {
+                match row.operand() as u32 {
                     0 => self
                         .city
                         .ledgers

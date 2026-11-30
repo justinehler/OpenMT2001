@@ -10,6 +10,8 @@ pub enum TextEntry<'a> {
     CommodityName(u32),
     CommodityShortName(u32),
     EventBody(u32),
+    EventNotice(u32),
+    EventAffected(u32),
     LanguageConstant(&'a [u8]),
 }
 
@@ -31,7 +33,19 @@ pub(crate) fn read(image: &PeImage<'_>, entry: TextEntry<'_>) -> Result<u32, Str
         TextEntry::CommodityName(i) => field(i, 32, 0x53be9c, 28)?,
         TextEntry::CommodityShortName(i) => field(i, 32, 0x53bea0, 28)?,
         // Original 41b800/41bdf0: body and the following notice variants.
-        TextEntry::EventBody(i) => field(i, 83, 0x53420c, 20)?,
+        TextEntry::EventBody(i) | TextEntry::EventNotice(i) | TextEntry::EventAffected(i) => {
+            let row = crate::event_cards::lifecycle::card(image, i)?.body().0;
+            if row > i32::MAX as u32 {
+                return Ok(i32::MAX as u32);
+            }
+            row.checked_add(match entry {
+                TextEntry::EventNotice(_) => 1,
+                TextEntry::EventAffected(_) => 2,
+                _ => 0,
+            })
+            .filter(|id| *id <= i32::MAX as u32)
+            .ok_or("card text row overflow")?
+        }
         TextEntry::LanguageConstant(name) => {
             image
                 .language_bindings()?
