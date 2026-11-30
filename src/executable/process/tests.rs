@@ -376,3 +376,95 @@ fn original_modified_v14_context_still_starts() {
     assert_eq!(startup_loader(&stripped).unwrap(), expected);
     assert!(process_runtime::startup(&bytes, "").is_ok());
 }
+
+#[test]
+fn context_minimum_excludes_padding_and_masked_operands() {
+    let (mut bytes, anchors, _) = fixture(false, false);
+    let operand = anchors[0].operand;
+    let references: Vec<_> = RawPe::parse(&bytes)
+        .unwrap()
+        .relocations()
+        .iter()
+        .map(|relocation| relocation.address.0)
+        .collect();
+    for padding in [0x00, 0x90, 0xcc] {
+        for effective_len in [63, 64] {
+            // Authored context: the relocation's four bytes are deliberately
+            // non-padding too, but must not contribute to the minimum.
+            bytes[0x400..0x400 + WINDOW].fill(padding);
+            bytes[0x400..0x400 + effective_len].fill(0x31);
+            bytes[0x400 + PREFIX as usize..0x404 + PREFIX as usize].fill(0x31);
+            let raw = RawPe::parse(&bytes).unwrap();
+            assert_eq!(
+                context(&raw, &references, operand).is_some(),
+                effective_len == 64,
+                "padding {padding:02x}, effective length {effective_len}"
+            );
+        }
+    }
+    for effective_len in [62, 63] {
+        bytes[0x400..0x400 + WINDOW].fill(0xcc);
+        bytes[0x400..0x400 + effective_len].fill(0x31);
+        // A relative call contributes its opcode, but not its displacement.
+        bytes[0x400 + 100] = 0xe8;
+        bytes[0x400 + 101..0x400 + 105].fill(0x31);
+        assert_eq!(
+            context(&RawPe::parse(&bytes).unwrap(), &references, operand).is_some(),
+            effective_len == 63
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires supplied 1.0, 1.2, 1.3 and 1.4 executables"]
+fn original_contexts_have_unique_references() {
+    for key in ["EXE_10", "EXE_12", "EXE_13", "EXE"] {
+        let bytes = std::fs::read(crate::fixtures::path(key)).unwrap();
+        let raw = RawPe::parse(&bytes).unwrap();
+        let references: Vec<_> = raw
+            .relocations()
+            .iter()
+            .map(|relocation| relocation.address.0)
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let mut matches: BTreeMap<_, Vec<_>> = BTreeMap::new();
+        for &operand in &references {
+            if let Some(digest) = context(&raw, &references, operand) {
+                matches.entry(digest).or_default().push(operand);
+            }
+        }
+        let known = known_layout(&raw, contexts::KNOWN_CODE).unwrap();
+        let fields = reference_candidates(&raw, contexts::ANCHORS).unwrap();
+        assert!(fields.iter().all(|candidates| candidates.len() <= 1));
+        if let Some(schema) = &known {
+            for (candidates, binding) in fields.iter().zip(schema.bindings()) {
+                assert_eq!(candidates, &BTreeSet::from([binding.native.0]), "{key}");
+            }
+        }
+        eprintln!("process roots {key}: {fields:?}");
+        for anchor in contexts::ANCHORS {
+            let operands = matches.get(&anchor.digest).cloned().unwrap_or_default();
+            assert!(operands.len() <= 1, "{key}: ambiguous context");
+            if anchor.root == 10 {
+                assert_eq!(operands.len(), 1, "{key}: required context must match");
+            }
+            if key == "EXE" {
+                assert_eq!(
+                    operands,
+                    [anchor.operand],
+                    "every anchor must pass the minimum"
+                );
+            }
+            if let Some(schema) = &known {
+                for operand in operands {
+                    let value = raw.at(UserVa(operand), 4).unwrap();
+                    let target = u32::from_le_bytes(value.try_into().unwrap())
+                        .checked_add_signed(anchor.adjust)
+                        .unwrap();
+                    assert_eq!(target, schema.bindings()[anchor.root].native.0, "{key}");
+                }
+            }
+        }
+    }
+}
