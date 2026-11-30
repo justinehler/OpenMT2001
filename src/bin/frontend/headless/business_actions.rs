@@ -190,11 +190,6 @@ pub(super) fn validate_local(script: &super::actions::Script) -> Result<(), Stri
             ));
         }
     }
-    let auction = script.actions.iter().any(|t| t.action.is_auction());
-    let ordinary = script.actions.iter().any(|t| !t.action.is_auction());
-    if auction && ordinary {
-        return Err("local auction actions cannot share a script with other actions".into());
-    }
     Ok(())
 }
 
@@ -478,20 +473,16 @@ mod tests {
     }
 
     #[test]
-    fn local_auction_leave_scripts_have_one_frame_boundary() {
+    fn local_scripts_can_mix_auction_and_city_controls() {
         let parse = super::super::actions::Script::parse;
-        assert!(validate_local(&parse("10000 auction-leave").unwrap()).is_ok());
-        assert!(validate_local(&parse("10000 auction-leave\n10000 demolish 30").unwrap()).is_err());
-        assert!(
-            validate_local(&parse("10000 auction-leave\n10000 rent 30 -1").unwrap())
-                .unwrap_err()
-                .contains("cannot share a script")
-        );
-        assert!(
-            validate_local(&parse("10000 auction-leave\n10000 stock 30 0 -1").unwrap())
-                .unwrap_err()
-                .contains("cannot share a script")
-        );
+        for text in [
+            "10000 auction-leave",
+            "10000 auction-leave\n10100 demolish 30",
+            "10000 rent 30 -1\n10100 auction-pass",
+            "10000 stock 30 0 -1\n10100 auction-bid 50",
+        ] {
+            assert!(validate_local(&parse(text).unwrap()).is_ok());
+        }
     }
 
     #[test]

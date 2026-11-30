@@ -220,3 +220,91 @@ fn frame_budget_defers_remaining_frames_without_losing_them() {
     assert_eq!(second.frames, vec![hello; 2]);
     assert_eq!(second.terminal, Some(Error::Closed));
 }
+
+#[test]
+fn wire_robustness_length_lies_and_stalls_remain_bounded() {
+    let valid = frame(0);
+    for length in [
+        0,
+        1,
+        (MAX_FRAME - HEADER) as u32,
+        (MAX_FRAME - HEADER + 1) as u32,
+        u32::MAX,
+    ] {
+        for end in [io::ErrorKind::WouldBlock, io::ErrorKind::UnexpectedEof] {
+            let mut bytes = valid[..HEADER].to_vec();
+            bytes[8..12].copy_from_slice(&length.to_le_bytes());
+            let mut input = reader(bytes, usize::MAX, end);
+            let mut framing = Framing::default();
+            let batch = framing.read(&mut input);
+            if length > (MAX_FRAME - HEADER) as u32 {
+                assert_eq!(
+                    batch.terminal,
+                    Some(Error::Protocol(crate::network::Error::Oversized))
+                );
+                assert_eq!(framing.target, HEADER);
+            } else if length == 0 {
+                assert_eq!(batch.frames.len(), 1);
+                assert!(codec::decode(&batch.frames[0]).is_err());
+            } else if end == io::ErrorKind::UnexpectedEof {
+                assert_eq!(batch.terminal, Some(Error::Truncated));
+            } else {
+                // Repeated pumps with a silent sender retain just the header.
+                for _ in 0..128 {
+                    let batch = framing.read(&mut input);
+                    assert!(batch.frames.is_empty());
+                    assert_eq!(batch.terminal, None);
+                    assert_eq!(framing.filled, HEADER);
+                    assert_eq!(framing.target, HEADER + length as usize);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn wire_robustness_fixed_seed_fragmentation_and_frame_flood() {
+    use crate::network::wire_robustness_tests::Random;
+    let expected: Vec<_> = (0..257).map(frame).collect();
+    let mut input = reader(expected.concat(), 1, io::ErrorKind::WouldBlock);
+    let mut random = Random::new(0x1234_5678_fedc_ba98);
+    let mut framing = Framing::default();
+    let mut received = Vec::new();
+    for _ in 0..1024 {
+        input.chunk = 1 + random.next() % MAX_FRAME;
+        let batch = framing.read(&mut input);
+        assert!(batch.frames.len() <= MAX_INPUT_FRAMES);
+        assert!(batch.terminal.is_none());
+        assert!(framing.filled <= framing.target && framing.target <= MAX_FRAME);
+        received.extend(batch.frames);
+        if received.len() == expected.len() {
+            break;
+        }
+    }
+    assert_eq!(received, expected);
+}
+
+#[test]
+fn wire_robustness_fixed_seed_headers_never_size_storage_from_peer_length() {
+    use crate::network::wire_robustness_tests::Random;
+    let mut random = Random::new(0x3141_5926_5358_9793);
+    for _ in 0..2048 {
+        let mut bytes = vec![0; MAX_FRAME];
+        for byte in &mut bytes {
+            *byte = random.next() as u8;
+        }
+        let declared = random.next() as u32;
+        bytes[8..12].copy_from_slice(&declared.to_le_bytes());
+        let mut input = reader(
+            bytes,
+            1 + random.next() % MAX_FRAME,
+            io::ErrorKind::WouldBlock,
+        );
+        let mut framing = Framing::default();
+        let batch = framing.read(&mut input);
+        assert!(framing.target <= MAX_FRAME);
+        assert!(framing.filled <= MAX_FRAME);
+        assert!(batch.frames.len() <= MAX_INPUT_FRAMES);
+        assert_eq!(framing.output.len(), 0);
+    }
+}

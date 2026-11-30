@@ -16,10 +16,11 @@ use std::{
     marker::PhantomData,
 };
 
+pub mod pack;
 pub mod process;
 pub mod residents;
 
-pub const CATALOGUE_REVISION: u16 = 3;
+pub const CATALOGUE_REVISION: u16 = 4;
 
 /// Engine-authored catalogue identity. A major change defines a new schema.
 /// Names are static catalogue declarations; a future pack reader must match
