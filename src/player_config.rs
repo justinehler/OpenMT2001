@@ -16,6 +16,7 @@ use std::{
 pub mod disc;
 mod discovery;
 pub mod patch_overlay;
+pub mod setup_report;
 pub use discovery::{VersionNotice, discover, languages, loading_image, version_notice};
 #[cfg(feature = "native")]
 mod asset_view;
