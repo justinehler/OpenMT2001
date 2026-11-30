@@ -3488,6 +3488,13 @@ fn tutorial_control(action: Action) -> Option<u32> {
         _ => None,
     }
 }
+// 0x411860 separates list selection from the tab/button tutorial producers.
+fn tutorial_event(action: Action) -> Option<u32> {
+    match action {
+        Action::Select(_) => None,
+        _ => tutorial_control(action),
+    }
+}
 pub struct Locator {
     strategic_state: Option<strategic::State>,
     saved_panels: bool,
@@ -4118,7 +4125,7 @@ impl Locator {
         if self.pressed.take() != Some(action) {
             return None;
         }
-        self.tutorial_activated = tutorial_control(action);
+        self.tutorial_activated = tutorial_event(action);
         match action {
             Action::OwnershipBlock(category) => {
                 // 0x430a70 retains the list index before the parent event28.
@@ -6354,6 +6361,20 @@ pub mod refresh_ui_tests {
                 );
             }
             state.open = true;
+        }
+    }
+    #[test]
+    fn locator_type_selection_keeps_admission_without_tutorial_event() {
+        for kind in 0..45 {
+            assert_eq!(tutorial_control(Action::Select(kind)), Some(31));
+            assert_eq!(tutorial_event(Action::Select(kind)), None);
+        }
+        for (action, event) in [
+            (Action::Mode(1), 25),
+            (Action::Mode(2), 26),
+            (Action::Toggle, 22),
+        ] {
+            assert_eq!(tutorial_event(action), Some(event));
         }
     }
     pub fn fresh() -> Locator {
