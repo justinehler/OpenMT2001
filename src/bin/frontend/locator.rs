@@ -2325,6 +2325,7 @@ impl Assets {
             selected: None,
             scroll: 0,
             pressed: None,
+            list_input: ListInput::default(),
             hover: None,
             tutorial_activated: None,
             flash_tick: 0,
@@ -3351,6 +3352,34 @@ impl Assets {
         let bounds = self.owned_list();
         report_text::Layout { bounds }.visible_rows()
     }
+    fn active_list(&self, state: &Locator) -> Option<(navigator_report::Layout, usize)> {
+        if state.city_info {
+            return (state.prestige_mode || state.ownership_mode).then(|| {
+                (
+                    self.city_report_layout(),
+                    navigator_report::city_rows(state).len(),
+                )
+            });
+        }
+        if state.poll_info {
+            return None;
+        }
+        if state.player_info {
+            return Some((self.finance_layout(), state.player.line_count()));
+        }
+        let (bounds, count) = if state.my_business {
+            (self.owned_list(), state.owned_rows.len())
+        } else {
+            (self.list, state.rows.len())
+        };
+        Some((
+            navigator_report::Layout {
+                list: report_text::Layout { bounds },
+                scrollbar: self.scrollbar,
+            },
+            count,
+        ))
+    }
     pub fn contains(&self, state: &Locator, p: [i32; 2]) -> bool {
         let p = p.map(|x| x as f32 * 0.5);
         state.city_people.is_some() && inside(p, [5.6, 53.6, 28.8, 76.8])
@@ -3464,6 +3493,45 @@ pub enum Action {
     Scroll(i32),
     ScrollTrack,
 }
+impl Action {
+    fn held_list(self) -> bool {
+        matches!(self, Self::Select(_) | Self::Scroll(_) | Self::ScrollTrack)
+    }
+}
+
+#[derive(Default)]
+struct ListInput {
+    down: bool,
+    arrow_services: [u32; 2],
+}
+impl ListInput {
+    fn mouse(&mut self, action: Action, down: bool) -> Option<Action> {
+        self.down = down;
+        self.arrow_services = [0; 2];
+        // 0x443360 mode4 pulses on press; rows (0x431c90) and tracks
+        // (0x432360) wait for phase5, the first held service.
+        if down && matches!(action, Action::Scroll(_)) {
+            self.service(action)
+        } else {
+            None
+        }
+    }
+    fn service(&mut self, action: Action) -> Option<Action> {
+        if !self.down {
+            return None;
+        }
+        match action {
+            Action::Scroll(delta) => {
+                let count = &mut self.arrow_services[usize::from(delta > 0)];
+                let pulse = *count == 0 || *count > 10;
+                *count = count.saturating_add(1);
+                pulse.then_some(action)
+            }
+            Action::Select(_) | Action::ScrollTrack => Some(action),
+            _ => None,
+        }
+    }
+}
 pub fn icon_tooltip(action: Action) -> Option<u32> {
     match action {
         Action::City => Some(1146),
@@ -3525,6 +3593,7 @@ pub struct Locator {
     selected: Option<u32>,
     scroll: usize,
     pressed: Option<Action>,
+    list_input: ListInput,
     hover: Option<Action>,
     tutorial_activated: Option<u32>,
     flash_tick: u32,
@@ -3805,6 +3874,7 @@ impl Locator {
         self.pending_category = None;
         self.poll_category = None; // Recomputed from the remapped Inspection hit.
         self.pressed = None;
+        self.list_input = ListInput::default();
         self.hover = None;
         self.tutorial_activated = None;
         self.prepared = None;
@@ -3929,6 +3999,7 @@ impl Locator {
                 .owned_scroll
                 .min(self.owned_rows.len().saturating_sub(1));
             self.pressed = None;
+            self.list_input = ListInput::default();
             self.dirty = true;
         }
     }
@@ -4054,40 +4125,56 @@ impl Locator {
             .collect()
     }
     pub fn scroll(&mut self, assets: &Assets, delta: i32) {
-        if self.city_info && (self.prestige_mode || self.ownership_mode) {
-            let count = navigator_report::city_rows(self).len();
-            self.ownership_scroll = self
-                .ownership_scroll
-                .saturating_add_signed(delta as isize)
-                .min(assets.city_report_layout().maximum(count));
-            self.dirty = true;
+        if let Some((layout, count)) = assets.active_list(self) {
+            self.apply_list_action(&layout, count, Action::Scroll(delta), None);
+        }
+    }
+    fn apply_list_action(
+        &mut self,
+        layout: &navigator_report::Layout,
+        count: usize,
+        action: Action,
+        point: Option<[i32; 2]>,
+    ) {
+        if let Action::Select(kind) = action {
+            self.dirty |= self.selected != Some(kind);
+            self.selected = Some(kind);
+            self.tutorial_activated = tutorial_control(action);
             return;
         }
-        if self.city_info || self.poll_info {
-            return;
+        let offset = if self.city_info {
+            &mut self.ownership_scroll
+        } else if self.player_info {
+            &mut self.player.scroll
+        } else if self.my_business {
+            &mut self.owned_scroll
+        } else {
+            &mut self.scroll
+        };
+        let previous = *offset;
+        match action {
+            Action::Scroll(delta) => {
+                *offset = offset
+                    .saturating_add_signed(delta as isize)
+                    .min(layout.maximum(count));
+            }
+            Action::ScrollTrack => {
+                if let Some(point) = point {
+                    *offset = layout.selection(point[1] as f32 * 0.5, count);
+                }
+            }
+            _ => return,
         }
-        if self.player_info {
-            self.player.scroll = self
-                .player
-                .scroll
-                .saturating_add_signed(delta as isize)
-                .min(assets.finance_layout().maximum(self.player.line_count()));
-            self.dirty = true;
-            return;
+        self.dirty |= previous != *offset;
+    }
+    /// One phase5 input service, including when the pointer is stationary.
+    pub fn service_held(&mut self, assets: &Assets, point: Option<[i32; 2]>) {
+        let action = point.map_or(Action::None, |p| assets.hit(self, p));
+        if let Some(action) = self.list_input.service(action)
+            && let Some((layout, count)) = assets.active_list(self)
+        {
+            self.apply_list_action(&layout, count, action, point);
         }
-        if self.my_business {
-            self.owned_scroll = self
-                .owned_scroll
-                .saturating_add_signed(delta as isize)
-                .min(self.owned_rows.len().saturating_sub(assets.owned_visible()));
-            self.dirty = true;
-            return;
-        }
-        self.scroll = self
-            .scroll
-            .saturating_add_signed(delta as isize)
-            .min(self.rows.len().saturating_sub(assets.visible()));
-        self.dirty = true;
     }
     /// Badge phase is 822d40; list hover phase is the separate 822d38 counter.
     pub fn observe_animation_ticks(&mut self, tick: u32, hover_tick: u32) {
@@ -4098,7 +4185,7 @@ impl Locator {
                 self.city_info && (self.rights_mode || self.prestige_mode || self.ownership_mode);
         }
     }
-    /// Match press/release target; disabled headers never activate or select the city underneath.
+    /// Lists use held input; other controls require matching press/release targets.
     pub fn mouse(
         &mut self,
         assets: &Assets,
@@ -4110,12 +4197,11 @@ impl Locator {
         self.refresh_scene(scene);
         self.pointer(assets, p);
         let action = p.map(|p| assets.hit(self, p)).unwrap_or(Action::None);
-        if pressed {
-            self.dirty = true;
-            self.pressed = Some(action);
-            return None;
-        }
-        if self.pressed.take() != Some(action) {
+        let action = self.mouse_action(action, pressed)?;
+        if action.held_list() {
+            if let Some((layout, count)) = assets.active_list(self) {
+                self.apply_list_action(&layout, count, action, p);
+            }
             return None;
         }
         self.tutorial_activated = tutorial_control(action);
@@ -4204,46 +4290,26 @@ impl Locator {
                     std::mem::swap(&mut self.scroll, &mut self.other_scroll);
                 }
             }
-            Action::Select(kind) => {
-                self.selected = Some(kind);
-            }
-            Action::Scroll(delta) => self.scroll(assets, delta),
-            Action::ScrollTrack => {
-                if let Some(point) = p {
-                    if self.city_info && (self.prestige_mode || self.ownership_mode) {
-                        self.ownership_scroll = assets.city_report_layout().selection(
-                            point[1] as f32 * 0.5,
-                            navigator_report::city_rows(self).len(),
-                        );
-                    } else if self.player_info {
-                        self.player.scroll = assets
-                            .finance_layout()
-                            .selection(point[1] as f32 * 0.5, self.player.line_count());
-                    } else if self.my_business {
-                        self.owned_scroll = ui::slider_selection(
-                            ui::slider_track(assets.scrollbar, true),
-                            point[1] as f32 * 0.5,
-                            self.owned_rows.len().saturating_sub(assets.owned_visible()) as i32,
-                            true,
-                        ) as usize;
-                    } else {
-                        self.scroll = ui::slider_selection(
-                            ui::slider_track(assets.scrollbar, true),
-                            point[1] as f32 * 0.5,
-                            self.rows.len().saturating_sub(assets.visible()) as i32,
-                            true,
-                        ) as usize;
-                    }
-                }
-            }
+            Action::Select(_) | Action::Scroll(_) | Action::ScrollTrack => unreachable!(),
             Action::None => (),
         }
         self.dirty = true;
         None
     }
+    fn mouse_action(&mut self, action: Action, pressed: bool) -> Option<Action> {
+        self.dirty |= pressed || self.pressed.is_some();
+        let list_action = self.list_input.mouse(action, pressed);
+        if pressed {
+            self.pressed = Some(action);
+            return list_action;
+        }
+        let captured = self.pressed.take();
+        (captured == Some(action) && !action.held_list()).then_some(action)
+    }
     pub fn cancel_press(&mut self) {
         self.dirty |= self.pressed.is_some() || self.hover.is_some();
         self.pressed = None;
+        self.list_input = ListInput::default();
         self.hover = None;
     }
     pub fn pressed(&self) -> bool {
@@ -4590,6 +4656,10 @@ fn type_list_layout([l, t, r, b]: [f32; 4], scroll_width: f32) -> ([f32; 4], [f3
         [x as f32, y as f32, (x + 16) as f32, (y + length) as f32],
     )
 }
+
+#[cfg(test)]
+#[path = "locator/list_input_tests.rs"]
+mod list_input_tests;
 
 #[cfg(test)]
 mod tests {
@@ -5771,6 +5841,7 @@ mod tests {
                 .line(apartment_row - state.scroll, false),
             );
             state.mouse(&assets, &scene, Some(apartment), true);
+            state.service_held(&assets, Some(apartment));
             state.mouse(&assets, &scene, Some(apartment), false);
             assert_eq!(state.selected, Some(42));
             let prepared = assets.prepare(&renderer, &state, &scene).unwrap();
@@ -5874,6 +5945,7 @@ mod tests {
                     + 8.) as i32,
             ];
             state.mouse(&assets, &scene, Some(point), true);
+            state.service_held(&assets, Some(point));
             state.mouse(&assets, &scene, Some(point), false);
             assert_eq!(state.selected, Some(id));
             let prepared = assets.prepare(&renderer, &state, &scene).unwrap();
@@ -6394,6 +6466,7 @@ pub mod refresh_ui_tests {
             selected: None,
             scroll: 0,
             pressed: None,
+            list_input: ListInput::default(),
             hover: None,
             tutorial_activated: None,
             flash_tick: 0,
