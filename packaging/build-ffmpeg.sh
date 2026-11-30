@@ -19,7 +19,7 @@ case "$target" in
 esac
 # This allowlist is also included verbatim in every package.
 configure=(
-  --disable-everything --disable-autodetect --disable-gpl --disable-nonfree
+  --disable-everything --disable-autodetect --disable-iconv --disable-gpl --disable-nonfree
   --disable-version3 --disable-shared --enable-static --disable-network
   --disable-doc --disable-debug --disable-programs --enable-ffmpeg
   --disable-avdevice
@@ -47,8 +47,9 @@ cd "$scratch/ffmpeg-$version"
 make -j"${FFMPEG_BUILD_JOBS:-2}" "$binary"
 ./"$binary" -hide_banner -buildconf > "$scratch/buildconf.txt" 2>&1
 ./"$binary" -hide_banner -L > "$scratch/license.txt" 2>&1
-if ! grep -q 'GNU Lesser General Public License' "$scratch/license.txt" ||
-   grep -Eq -- '--enable-(gpl|nonfree)|GNU General Public License' "$scratch/license.txt" "$scratch/buildconf.txt"; then
+if ! grep -q 'GNU Lesser General Public' "$scratch/license.txt" ||
+   ! grep -q 'version 2.1' "$scratch/license.txt" ||
+   grep -Eq -- '--enable-(gpl|nonfree)|GNU General Public' "$scratch/license.txt" "$scratch/buildconf.txt"; then
   echo 'FFmpeg is not the expected LGPL build' >&2
   exit 1
 fi

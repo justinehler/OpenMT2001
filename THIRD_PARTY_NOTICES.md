@@ -35,7 +35,8 @@ network and autodetected external components are disabled.
 The allowlist supports MPEG-PS / MPEG-1 video + MP2 audio and ASF / WMA v2
 music, decoded to RGBA rawvideo or stereo 44.1 kHz float PCM. It enables only
 file/pipe I/O, MPEG video/audio parsers, scale/fps/format and audio conversion
-filters (plus the filter graph's null endpoints). Original WAV effects are
+filters. FFmpeg also selects its required crop, rotate, transpose, flip and trim
+graph filters. Original WAV effects are
 uncompressed PCM decoded by the engine without FFmpeg.
 
 ## MMPX
