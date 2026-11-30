@@ -270,8 +270,8 @@ impl Session<'_> {
         )?;
         if connection.commands.take_promotion() {
             self.promote_connected(image)?;
-            // Lost follows Promoted in the worker FIFO. Admit it in the new
-            // role, before scheduling the old authority's departure.
+            // Schedule the departures retained by Promoted in the new role,
+            // before issuing a grant. A later Lost notification is idempotent.
             return self.pump_connected_commands(image, policy);
         }
         connection.commands.release_dropped(
