@@ -138,7 +138,13 @@ impl Intro {
                     .iter()
                     .find(|b| b.id == planning.context.category)
                     .ok_or("Planning block missing")?;
-                planning.project_grid(view.camera, block.center, view.scene.world_size)?;
+                planning.project_grid(
+                    view.camera,
+                    block.center,
+                    view.scene.world_size,
+                    self.frame_layout,
+                    self.frame_target.physical_size(),
+                )?;
                 if let Some(receiver) = &planning.placement_pending {
                     match receiver.try_recv() {
                         Ok(Ok(Some(choices))) => planning.apply_placement_choices(choices),

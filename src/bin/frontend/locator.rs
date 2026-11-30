@@ -943,6 +943,76 @@ impl Assets {
         };
         crate::tooltip::block_tab_at(&self.city_layout.buttons, count, point)
     }
+    fn property_report_layout(
+        &self,
+        state: &crate::utility_report::View,
+        report: &crate::block_information::Report,
+        category: usize,
+    ) -> Option<crate::utility_report::property_scroll::Layout> {
+        if state.property_offer_open()
+            || state.property_rights_open()
+            || !report.categories.get(category).is_some_and(Option::is_some)
+            || !matches!(state.property_tab, 1..=4)
+        {
+            return None;
+        }
+        let count = if state.property_tab == 1 {
+            report.land_rent[category].len()
+        } else {
+            let previous = if state.property_tab == 2 {
+                state.previous_profit
+            } else {
+                state.previous_efficiency
+            };
+            let rows = report
+                .businesses
+                .as_ref()?
+                .rows(category, state.property_tab, previous);
+            if matches!(rows, [crate::block_information::business::Row::Empty]) {
+                return None;
+            }
+            rows.len()
+        };
+        Some(crate::utility_report::property_scroll::Layout::new(
+            self.bounds,
+            self.scrollbar[2] - self.scrollbar[0],
+            matches!(state.property_tab, 2 | 3),
+            count,
+        ))
+    }
+    fn property_report_scrollbar(
+        &self,
+        surfaces: &mut Vec<Surface>,
+        state: &crate::utility_report::View,
+        layout: crate::utility_report::property_scroll::Layout,
+    ) {
+        use crate::utility_report::property_scroll::Control;
+        // 4326d0 disables short reports. At exactly one full viewport the
+        // native extent is one, though the list offset remains zero.
+        let action = |control| match control {
+            Some(Control::Up) => Some(Action::Scroll(-1)),
+            Some(Control::Down) => Some(Action::Scroll(1)),
+            Some(Control::Track) => Some(Action::ScrollTrack),
+            None => None,
+        };
+        let extent = layout.extent() as usize;
+        let layout = navigator_report::Layout {
+            list: report_text::Layout {
+                bounds: layout.list,
+            },
+            scrollbar: layout.scrollbar,
+        };
+        // Reuse the native arrow textures and slider primitives. The generic
+        // list painter takes its extent as rows-visible, hence the extra row.
+        surfaces.extend(self.navigator_list().paint_scrollbar(
+            Surface::solid(),
+            &layout,
+            layout.list.visible_rows() + extent,
+            state.scroll,
+            action(state.report_scroll.hover),
+            action(state.report_scroll.pressed),
+        ));
+    }
     fn property_control_at(
         &self,
         state: &crate::utility_report::View,
@@ -1009,8 +1079,11 @@ impl Assets {
         let Some(p) = point.map(|p| p.map(|v| v as f32 * 0.5)) else {
             return false;
         };
-        self.property_control_at(state, p, report, category)
-            .is_some()
+        self.property_report_layout(state, report, category)
+            .is_some_and(|layout| layout.hit(p).is_some())
+            || self
+                .property_control_at(state, p, report, category)
+                .is_some()
             || !state.property_offer_open()
                 && !state.property_rights_open()
                 && self
@@ -1019,6 +1092,32 @@ impl Assets {
                     .iter()
                     .take(self.property_tab_count(report, category))
                     .any(|bounds| crate::cursor::control_hover(*bounds, Some(p)))
+    }
+    pub fn property_scroll_pointer(
+        &self,
+        state: &mut crate::utility_report::View,
+        point: Option<[i32; 2]>,
+        report: &crate::block_information::Report,
+        category: usize,
+    ) {
+        let before = (
+            state.scroll,
+            state.report_scroll.hover,
+            state.report_scroll.pressed,
+        );
+        let layout = self.property_report_layout(state, report, category);
+        state.report_scroll.pointer(
+            layout,
+            state.property_tab,
+            point.map(|p| p.map(|v| v as f32 * 0.5)),
+            &mut state.scroll,
+        );
+        state.dirty |= before
+            != (
+                state.scroll,
+                state.report_scroll.hover,
+                state.report_scroll.pressed,
+            );
     }
     /// One property pointer route serves production and original tutorial tests.
     pub fn property_pointer(
@@ -1037,6 +1136,7 @@ impl Assets {
             },
             &self.city_layout.buttons,
         );
+        self.property_scroll_pointer(state, point, report, category);
         let control = point
             .map(|p| p.map(|v| v as f32 * 0.5))
             .and_then(|p| self.property_control_at(state, p, report, category));
@@ -1046,7 +1146,12 @@ impl Assets {
             state.previous_efficiency
         };
         let hover = point.and_then(|p| {
-            if state.property_offer_open() || state.property_rights_open() || control.is_some() {
+            if state.property_offer_open()
+                || state.property_rights_open()
+                || control.is_some()
+                || state.report_scroll.hover.is_some()
+                || state.report_scroll.pressed.is_some()
+            {
                 return None;
             }
             let [x, y] = p.map(|v| v as f32 * 0.5);
@@ -1056,7 +1161,10 @@ impl Assets {
                 } else {
                     43.
                 };
-            if x < self.bounds[0] || x > self.bounds[2] || y < top || y >= self.bounds[3] - 5. {
+            let right = self
+                .property_report_layout(state, report, category)
+                .map_or(self.bounds[2], |layout| layout.list[2]);
+            if x < self.bounds[0] || x > right || y < top || y >= self.bounds[3] - 5. {
                 return None;
             }
             let row = state.scroll + ((y - top) / report_text::ROW_PITCH) as usize;
@@ -1407,13 +1515,12 @@ impl Assets {
         state: &crate::utility_report::View,
     ) -> Result<(), String> {
         use crate::block_information::land_rent::Row;
+        let report_layout = self
+            .property_report_layout(state, report, category)
+            .unwrap();
+        self.property_report_scrollbar(surfaces, state, report_layout);
         let layout = report_text::Layout {
-            bounds: [
-                self.bounds[0],
-                self.bounds[1] + 40.,
-                self.bounds[2] - 2.,
-                self.bounds[3],
-            ],
+            bounds: report_layout.list,
         };
         let encoded = |s: &str| s.bytes().map(|b| b - 32).collect::<Vec<_>>();
         let money = |amount: f32| -> Result<Vec<u8>, String> {
@@ -1424,7 +1531,7 @@ impl Assets {
         for (i, row) in report.land_rent[category]
             .iter()
             .skip(state.scroll)
-            .take(self.land_rent_visible_rows())
+            .take(layout.visible_rows())
             .enumerate()
         {
             let mut heading = false;
@@ -1962,6 +2069,13 @@ impl Assets {
             )?;
             return Ok(());
         }
+        let report_layout = self
+            .property_report_layout(state, report, category)
+            .unwrap();
+        self.property_report_scrollbar(surfaces, state, report_layout);
+        let layout = report_text::Layout {
+            bounds: report_layout.list,
+        };
         let count = layout.visible_rows();
         for (index, row) in rows.iter().skip(state.scroll).take(count).enumerate() {
             let mut heading = false;
@@ -3758,6 +3872,16 @@ impl Locator {
             .min(self.owned_rows.len().saturating_sub(extents[1]));
         self.retain_ui_choices(old, extents[0], extents[1])?;
         self.owned_scroll = scroll;
+        // Only a runtime building identity can carry a row press into a new scene.
+        if let Some(Action::OwnedBusiness(index)) = old.pressed {
+            self.pressed = old_scene.get(index).and_then(|building| {
+                let slot = building.runtime_slot?;
+                let index = scene.iter().position(|b| {
+                    b.runtime_slot == Some(slot) && b.category == building.category
+                })?;
+                self.valid_press(Action::OwnedBusiness(index), extents[0], extents[1])
+            });
+        }
         Ok(())
     }
 
@@ -3886,12 +4010,97 @@ impl Locator {
         self.hover_tick = old.hover_tick;
         self.pending_category = None;
         self.poll_category = None; // Recomputed from the remapped Inspection hit.
-        self.pressed = None;
+        // 0x443360 keeps a child's armed latch until release or cancellation.
+        // Snapshot replacement is not a mouse release. Scene indices are remapped
+        // separately by retain_refresh_ui_from, never copied as identities.
+        self.pressed = old.pressed.and_then(|action| match action {
+            Action::OwnedBusiness(_) => None,
+            Action::Scroll(_) | Action::ScrollTrack
+                if self.navigation_report_mode() != old.navigation_report_mode()
+                    || (self.city_info, self.player_info, self.poll_info)
+                        != (old.city_info, old.player_info, old.poll_info) =>
+            {
+                None
+            }
+            _ => self.valid_press(action, visible, owned_visible),
+        });
         self.hover = None;
         self.tutorial_activated = None;
         self.prepared = None;
         self.dirty = true;
         Ok(())
+    }
+
+    fn valid_press(&self, action: Action, visible: usize, owned_visible: usize) -> Option<Action> {
+        let locator = self.body_open() && !self.city_info && !self.player_info && !self.poll_info;
+        let city = self.body_open() && self.city_info;
+        let finance = self.body_open() && self.player_info;
+        let enabled = match action {
+            Action::None => false,
+            Action::City => self.city_people.is_some(),
+            Action::Player => !self.player.players.is_empty(),
+            Action::Toggle => self.saved_panels,
+            Action::Poll => self.polls.is_some(),
+            Action::CityMode(mode) => {
+                city && match mode {
+                    0 => true,
+                    1 => self.prestige.is_some(),
+                    2 => self.rights.is_some(),
+                    3 => self.ownership.is_some(),
+                    _ => false,
+                }
+            }
+            Action::PeopleStep(_) => {
+                city && !self.prestige_mode && !self.rights_mode && !self.ownership_mode
+            }
+            Action::OwnershipBlock(category) => {
+                city && navigator_report::city_rows(self)
+                    .contains(&navigator_report::CityRow::Block(category))
+            }
+            Action::PlayerSelect { player, .. } => {
+                return finance
+                    .then(|| {
+                        self.player_display_order()
+                            .iter()
+                            .position(|&p| p == player)
+                    })
+                    .flatten()
+                    .map(|position| Action::PlayerSelect { player, position });
+            }
+            Action::PeriodStep(_) => finance,
+            Action::Mode(mode) => locator && mode < 3,
+            Action::OwnedBusiness(index) => {
+                locator
+                    && self.my_business
+                    && self.owned_rows.iter().any(|r| r.building == Some(index))
+            }
+            Action::Select(kind) => {
+                locator
+                    && !self.my_business
+                    && self.rows.iter().any(|r| r.kind == kind && kind != u32::MAX)
+            }
+            Action::Scroll(_) | Action::ScrollTrack => {
+                if city && (self.prestige_mode || self.ownership_mode) {
+                    navigator_report::city_rows(self).len() > self.city_visible_rows
+                } else if finance {
+                    self.player.line_count() > self.player.visible_rows
+                } else if locator && self.my_business {
+                    self.owned_rows.len() > owned_visible
+                } else {
+                    locator && self.rows.len() > visible
+                }
+            }
+        };
+        enabled.then_some(action)
+    }
+
+    fn latch_action(&mut self, action: Action, down: bool) -> Option<Action> {
+        if down {
+            self.pressed = Some(action);
+            None
+        } else {
+            (self.pressed.take() == Some(action)).then_some(action)
+        }
     }
 
     // 0x40d779 creates these four visual action children via 0x43ed20.
@@ -4008,12 +4217,20 @@ impl Locator {
                 building: None,
             });
         }
+        self.update_owned_rows(rows);
+    }
+
+    fn update_owned_rows(&mut self, rows: Vec<OwnedRow>) {
         if self.owned_rows != rows {
             self.owned_rows = rows;
             self.owned_scroll = self
                 .owned_scroll
                 .min(self.owned_rows.len().saturating_sub(1));
-            self.pressed = None;
+            if let Some(Action::OwnedBusiness(index)) = self.pressed
+                && !self.owned_rows.iter().any(|r| r.building == Some(index))
+            {
+                self.pressed = None;
+            }
             self.dirty = true;
         }
     }
@@ -4204,14 +4421,8 @@ impl Locator {
         self.tutorial_activated = None;
         self.pointer(assets, p);
         let action = p.map(|p| assets.hit(self, p)).unwrap_or(Action::None);
-        if pressed {
-            self.dirty = true;
-            self.pressed = Some(action);
-            return None;
-        }
-        if self.pressed.take() != Some(action) {
-            return None;
-        }
+        self.dirty = true;
+        let action = self.latch_action(action, pressed)?;
         self.tutorial_activated = tutorial_event(action);
         match action {
             Action::OwnershipBlock(category) => {
@@ -4892,7 +5103,11 @@ mod tests {
         check_rect(&surfaces[0], [180., 83., 193., 284.], 0xcc183088);
     }
 
-    fn map_building(lot: [u8; 4], owner: Option<u32>, slot: usize) -> InspectionBuilding {
+    pub(super) fn map_building(
+        lot: [u8; 4],
+        owner: Option<u32>,
+        slot: usize,
+    ) -> InspectionBuilding {
         let [x, z, width, depth] = lot.map(f32::from);
         // Synthetic model bounds for 10-unit lot cells on a block at (100, 200).
         let bounds = std::array::from_fn(|corner| {
@@ -6697,6 +6912,231 @@ pub mod refresh_ui_tests {
             old = new;
         }
     }
+    #[test]
+    fn press_refresh_release_keeps_enabled_report_controls() {
+        let mut old = fresh();
+        old.attach_people(report(1));
+        old.open = true;
+        old.city_info = true;
+        old.prestige =
+            Some(crate::city_prestige::Prestige::from_categories(&[[0; 380]; 52]).unwrap());
+        old.rights = Some(crate::city_rights::Rights {
+            categories: [crate::city_rights::Category {
+                mode: 0,
+                owner: 0,
+                remaining: 0,
+            }; 52],
+            owner_number: 1,
+        });
+        old.ownership =
+            Some(crate::city_ownership::Ownership::from_categories(&[[0; 380]; 52], &[]).unwrap());
+        for action in (0..4)
+            .map(Action::CityMode)
+            .chain([Action::PeopleStep(true), Action::City])
+        {
+            assert_eq!(old.latch_action(action, true), None);
+            let mut new = fresh();
+            new.attach_people(report(2));
+            new.prestige = old.prestige.clone();
+            new.rights = Some(crate::city_rights::Rights {
+                categories: old.rights.as_ref().unwrap().categories,
+                owner_number: 1,
+            });
+            new.ownership = old.ownership.clone();
+            new.retain_ui_choices(&old, 2, 2).unwrap();
+            assert_eq!(new.latch_action(action, false), Some(action));
+            assert_eq!(new.latch_action(action, false), None);
+        }
+    }
+
+    #[test]
+    fn city_tabs_activate_through_mouse_dispatch_after_refresh() {
+        let assets = super::people_entry_tests::synthetic_assets();
+        for mode in 0..4 {
+            let mut old = fresh();
+            old.attach_people(report(1));
+            old.prestige =
+                Some(crate::city_prestige::Prestige::from_categories(&[[0; 380]; 52]).unwrap());
+            old.rights = Some(crate::city_rights::Rights {
+                categories: [crate::city_rights::Category {
+                    mode: 0,
+                    owner: 0,
+                    remaining: 0,
+                }; 52],
+                owner_number: 1,
+            });
+            old.ownership = Some(
+                crate::city_ownership::Ownership::from_categories(&[[0; 380]; 52], &[]).unwrap(),
+            );
+            // Exercise reselecting People as well as switching to other tabs.
+            old.people_mode = 2;
+            let b = assets.city_layout.buttons[mode];
+            let point = Some([(b[0] + b[2]) as i32, (b[1] + b[3]) as i32]);
+            old.mouse_input(&assets, point, true);
+            assert!(!old.prestige_mode && old.people_mode == 2);
+            let mut new = fresh();
+            new.attach_people(report(2));
+            new.prestige = old.prestige.clone();
+            new.rights = old.rights.take();
+            new.ownership = old.ownership.clone();
+            new.retain_refresh_ui_from(&old, [19; 2], &[], &[]).unwrap();
+            new.mouse_input(&assets, point, false);
+            assert_eq!(
+                (new.prestige_mode, new.rights_mode, new.ownership_mode),
+                (mode == 1, mode == 2, mode == 3)
+            );
+            if mode == 0 {
+                assert_eq!(new.people_mode, 0);
+            }
+            assert_eq!(new.take_tutorial_control(), Some(24 + mode as u32));
+        }
+    }
+
+    #[test]
+    fn owned_row_refresh_keeps_unrelated_press_and_cancels_missing_building() {
+        let mut state = fresh();
+        state.latch_action(Action::CityMode(1), true);
+        state.update_owned_rows(vec![OwnedRow {
+            label: 7,
+            building: Some(2),
+        }]);
+        assert_eq!(
+            state.latch_action(Action::CityMode(1), false),
+            Some(Action::CityMode(1))
+        );
+        state.latch_action(Action::OwnedBusiness(2), true);
+        state.update_owned_rows(vec![OwnedRow {
+            label: 8,
+            building: Some(2),
+        }]);
+        assert_eq!(
+            state.latch_action(Action::OwnedBusiness(2), false),
+            Some(Action::OwnedBusiness(2))
+        );
+        state.latch_action(Action::OwnedBusiness(2), true);
+        state.update_owned_rows(vec![]);
+        state.update_owned_rows(vec![OwnedRow {
+            label: 7,
+            building: Some(2),
+        }]);
+        assert_eq!(state.latch_action(Action::OwnedBusiness(2), false), None);
+    }
+
+    #[test]
+    fn press_refresh_release_cancels_removed_controls() {
+        let mut old = fresh();
+        old.attach_people(report(1));
+        old.open = true;
+        old.city_info = true;
+        old.prestige =
+            Some(crate::city_prestige::Prestige::from_categories(&[[0; 380]; 52]).unwrap());
+        old.latch_action(Action::CityMode(1), true);
+        let mut new = fresh();
+        new.attach_people(report(2));
+        new.retain_ui_choices(&old, 2, 2).unwrap();
+        // A disappearing child cannot re-arm itself if it later returns.
+        new.prestige = old.prestige.clone();
+        assert_eq!(new.latch_action(Action::CityMode(1), false), None);
+    }
+
+    #[test]
+    fn press_refresh_release_remaps_finance_player_identity() {
+        let mut record = [0; 440];
+        record[0xc] = 1;
+        let mut old = fresh();
+        old.open = true;
+        old.player_info = true;
+        old.player = crate::player_info::State::new(&[record, record]).unwrap();
+        for action in [
+            Action::PlayerSelect {
+                player: 1,
+                position: 1,
+            },
+            Action::PeriodStep(true),
+        ] {
+            old.latch_action(action, true);
+            let mut new = fresh();
+            new.player = crate::player_info::State::new(&[record, record]).unwrap();
+            new.retain_refresh_ui_from(&old, [19; 2], &[], &[]).unwrap();
+            assert_eq!(new.latch_action(action, false), Some(action));
+            let mut gone = fresh();
+            gone.retain_refresh_ui_from(&old, [19; 2], &[], &[])
+                .unwrap();
+            assert_eq!(gone.latch_action(action, false), None);
+        }
+    }
+
+    #[test]
+    fn press_refresh_release_remaps_owned_building_and_rejects_replaced_index() {
+        use openmt2001::render_scene::InspectionBuilding;
+        let building = |slot| InspectionBuilding {
+            category: 3,
+            ..super::tests::map_building([0; 4], None, slot)
+        };
+        let mut old = fresh();
+        old.open = true;
+        old.owned_rows = vec![OwnedRow {
+            label: 7,
+            building: Some(0),
+        }];
+        old.latch_action(Action::OwnedBusiness(0), true);
+        let mut new = fresh();
+        new.owned_rows = vec![OwnedRow {
+            label: 7,
+            building: Some(1),
+        }];
+        new.retain_refresh_ui_from(&old, [19; 2], &[building(8)], &[building(9), building(8)])
+            .unwrap();
+        assert_eq!(
+            new.latch_action(Action::OwnedBusiness(1), false),
+            Some(Action::OwnedBusiness(1))
+        );
+        let mut removed = fresh();
+        removed.owned_rows = old.owned_rows.clone();
+        removed
+            .retain_refresh_ui_from(&old, [19; 2], &[building(8)], &[building(9)])
+            .unwrap();
+        assert_eq!(removed.latch_action(Action::OwnedBusiness(0), false), None);
+        let mut reused = building(8);
+        reused.category = 4;
+        let mut replacement = fresh();
+        replacement.owned_rows = old.owned_rows.clone();
+        replacement
+            .retain_refresh_ui_from(&old, [19; 2], &[building(8)], &[reused])
+            .unwrap();
+        assert_eq!(
+            replacement.latch_action(Action::OwnedBusiness(0), false),
+            None
+        );
+    }
+
+    #[test]
+    fn press_refresh_release_keeps_list_keys_and_enabled_scrollbars() {
+        for action in [
+            Action::Select(7),
+            Action::Mode(1),
+            Action::Scroll(1),
+            Action::ScrollTrack,
+        ] {
+            let mut old = fresh();
+            old.open = true;
+            old.my_business = false;
+            old.rows = rows(&[6, 7, 8]);
+            old.latch_action(action, true);
+            let mut new = fresh();
+            new.rows = rows(&[7, 8, 9]);
+            new.retain_ui_choices(&old, 1, 1).unwrap();
+            assert_eq!(new.latch_action(action, false), Some(action));
+            old.latch_action(action, true);
+            let mut removed = fresh();
+            removed.rows = rows(&[9]);
+            removed.retain_ui_choices(&old, 1, 1).unwrap();
+            if !matches!(action, Action::Mode(_)) {
+                assert_eq!(removed.latch_action(action, false), None);
+            }
+        }
+    }
+
     #[test]
     fn commodity_orientation_and_stable_scroll_remap_then_removal() {
         let mut old = fresh();

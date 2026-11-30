@@ -494,36 +494,73 @@ fn options_quit_then_load_and_start_in_one_process_advances_clock() {
     }
 }
 #[test]
-#[ignore = "private supplied inputs and owned disk scratch; partial construction has no replacement custody"]
-fn joined_constructor_failure_cannot_return_defaults_or_enable_successor() {
+#[ignore = "private supplied inputs and owned disk scratch; refused saves return the menu's controllers"]
+fn refused_saves_return_the_same_custody_and_the_next_save_loads() {
     let scratch = Scratch::new();
     let (inputs, owner) = inputs(scratch.0.join("profiles"));
-    let custody = owner.borrow_mut().take_custody(false).unwrap();
-    let (tx, rx) = mpsc::channel();
-    let mut worker = camera_producer::spawn_session_joined(
-        "pf-failed-constructor",
-        inputs,
-        WorkerStart::Saved(scratch.0.join("absent.sav"), None),
-        fresh_city_camera().0,
-        tx,
-        None,
-        true,
-        Some(custody),
-    )
-    .unwrap();
-    assert!(rx.recv_timeout(Duration::from_secs(15)).unwrap().is_err());
-    let deadline = Instant::now() + Duration::from_secs(30);
-    let error = loop {
-        if let Some(result) = worker.poll() {
-            break result.unwrap_err();
+    fs::create_dir_all(&scratch.0).unwrap();
+    let save = openmt2001::fixtures::path("SAVE_ONE");
+    let good = fs::read(&save).unwrap();
+    let truncated = scratch.0.join("truncated.sav");
+    fs::write(&truncated, &good[..good.len() / 2]).unwrap();
+    let mut other_build = good.clone();
+    other_build[8] ^= 0xff; // First byte of the compatibility record.
+    let incompatible = scratch.0.join("incompatible.sav");
+    fs::write(&incompatible, other_build).unwrap();
+    // A camera with no horizontal view direction is rejected only after the
+    // whole world has loaded.
+    let view = openmt2001::save::SaveFile::parse(&good).unwrap();
+    let camera = view.sections.iter().find(|s| s.tag == 0x100).unwrap();
+    let mut straight_down = good.clone();
+    let at = camera.offset + 8;
+    straight_down.copy_within(at + 0x58..at + 0x5c, at + 0x4c);
+    straight_down.copy_within(at + 0x60..at + 0x64, at + 0x54);
+    let unusable = scratch.0.join("camera.sav");
+    fs::write(&unusable, straight_down).unwrap();
+
+    for path in [
+        scratch.0.join("absent.sav"),
+        truncated,
+        incompatible,
+        unusable,
+    ] {
+        let custody = owner.borrow_mut().take_custody(false).unwrap();
+        let before = (custody.pause.clone(), custody.tasks.clone(), custody.epoch);
+        let (tx, rx) = mpsc::channel();
+        let mut worker = camera_producer::spawn_session_joined(
+            "pf-refused-save",
+            inputs.clone(),
+            WorkerStart::Saved(path.clone(), None),
+            fresh_city_camera().0,
+            tx,
+            None,
+            true,
+            Some(custody),
+        )
+        .unwrap();
+        assert!(rx.recv_timeout(Duration::from_secs(45)).unwrap().is_err());
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            if let Some(result) = worker.poll() {
+                result.unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+                break;
+            }
+            assert!(Instant::now() < deadline);
+            std::thread::yield_now();
         }
-        assert!(Instant::now() < deadline);
-        std::thread::yield_now();
-    };
-    assert!(worker.take_custody().is_none());
-    owner.borrow_mut().fail(error);
-    assert_eq!(owner.borrow().phase, Phase::Failed);
-    assert!(owner.borrow_mut().take_custody(true).is_err());
+        let custody = worker.take_custody().expect("controllers returned");
+        assert_eq!(
+            (custody.pause.clone(), custody.tasks.clone(), custody.epoch),
+            before
+        );
+        owner.borrow_mut().return_custody(custody).unwrap();
+        assert_eq!(owner.borrow().phase, Phase::Menu);
+        owner.borrow_mut().menu_event1_steps().unwrap();
+    }
+
+    let mut run = Running::start(inputs, owner.clone(), WorkerStart::Saved(save, None));
+    let custody = run.finish().unwrap();
+    owner.borrow_mut().return_custody(custody).unwrap();
 }
 
 #[test]

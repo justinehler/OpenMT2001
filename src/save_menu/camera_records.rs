@@ -30,15 +30,56 @@ pub(super) fn stationary(camera: crate::flyby::CameraSample) -> Result<[RawRecor
     Ok([row; 2])
 }
 
-/// Older engine writers synthesized zero-filled records and overlaid only
-/// the sampled pose. Repair their missing flight divisors before attaching
-/// the saved view. Original imports and every nonzero word remain untouched.
+/// Cameras of a city nobody has looked at: the overview every normal city
+/// start selects (kind 6, stores at 0x4b9e5f..91), already reached, so the
+/// current, wanted and sampled poses agree. Headless runs save these.
+pub fn fresh_city() -> Result<[RawRecord; 2], String> {
+    let mut bank = Bank::loader_zero_storage();
+    bank.initialize_process(PROCESS_WIDTH, 0, &mut 0)?;
+    bank.reset_yaw();
+    bank.set_world_reset_final_fields(&mut 0);
+    let mut row = *bank.primary();
+    // Wanted eye and look-at at 34/40; current at 04/10, sampled at 4c/58.
+    for to in [0x04, 0x4c] {
+        row.copy_within(0x34..0x40, to);
+    }
+    for to in [0x10, 0x58] {
+        row.copy_within(0x40..0x4c, to);
+    }
+    Ok([row; 2])
+}
+
+/// The two records older headless runs wrote for a fresh `--scenario` city: a
+/// view straight down from [0,20,0], which the windowed loader cannot turn
+/// into city camera controls. The earlier one was zero-filled apart from the
+/// pose (its divisors are repaired below before this comparison).
+fn old_headless_rows() -> Result<[RawRecord; 2], String> {
+    let view = crate::flyby::CameraSample {
+        eye: [0., 20., 0.],
+        target: [0.; 3],
+        up: [0., 0., 1.],
+        vertical_fov: 0.7,
+    };
+    let seeded = super::cameras(None, view)?[0];
+    let mut zero_filled = super::cameras(Some([[0; 196]; 2]), view)?[0];
+    let defaults = initialized(PROCESS_WIDTH)?;
+    zero_filled[0xa0..0xa8].copy_from_slice(&defaults[0xa0..0xa8]);
+    Ok([seeded, zero_filled])
+}
+
+/// Repairs records that older engine writers synthesized, before the saved view
+/// is attached. Original imports are never touched.
+///
+/// - Zero-filled records had no flight divisors: fill only those two words.
+/// - Records byte-identical to an old headless fresh-city view are replaced by
+///   [`fresh_city`]. Any other record keeps every nonzero byte, so an unusable
+///   camera is still refused by the loader.
 pub fn prepare_engine(cameras: &mut [RawRecord; 2], engine_written: bool) -> Result<bool, String> {
     if !engine_written {
         return Ok(false);
     }
     let mut repaired = false;
-    for row in cameras {
+    for row in cameras.iter_mut() {
         let zero = |at| f32::from_le_bytes(row[at..at + 4].try_into().unwrap()) == 0.;
         if !zero(0xa0) && !zero(0xa4) {
             continue;
@@ -50,6 +91,13 @@ pub fn prepare_engine(cameras: &mut [RawRecord; 2], engine_written: bool) -> Res
                 row[at..at + 4].copy_from_slice(&defaults[at..at + 4]);
                 repaired = true;
             }
+        }
+    }
+    let old = old_headless_rows()?;
+    for (row, fresh) in cameras.iter_mut().zip(fresh_city()?) {
+        if old.contains(row) {
+            *row = fresh;
+            repaired = true;
         }
     }
     Ok(repaired)
@@ -96,6 +144,36 @@ mod tests {
                     .flatten()
                     .all(f32::is_finite)
             );
+        }
+    }
+
+    #[test]
+    fn old_headless_fresh_city_records_become_the_start_overview() {
+        let view = crate::flyby::CameraSample {
+            eye: [0., 20., 0.],
+            target: [0.; 3],
+            up: [0., 0., 1.],
+            vertical_fov: 0.7,
+        };
+        let seeded = super::super::cameras(None, view).unwrap();
+        let zero_filled = super::super::cameras(Some([[0; 196]; 2]), view).unwrap();
+        for old in [seeded, zero_filled] {
+            let mut rows = old;
+            assert!(!prepare_engine(&mut rows, false).unwrap());
+            assert_eq!(rows, old, "original saves are never rewritten");
+            assert!(prepare_engine(&mut rows, true).unwrap());
+            assert_eq!(rows, fresh_city().unwrap());
+            assert!(!prepare_engine(&mut rows, true).unwrap());
+        }
+        // Any other straight-down record keeps its bytes for the loader to refuse.
+        for at in [0x00, 0x04, 0x50, 0x7c] {
+            let mut rows = seeded;
+            for row in &mut rows {
+                row[at] ^= 1;
+            }
+            let unrecognised = rows;
+            prepare_engine(&mut rows, true).unwrap();
+            assert_eq!(rows, unrecognised, "{at:#x}");
         }
     }
 

@@ -1593,6 +1593,8 @@ fn tutorial_eight(mode: crate::compatibility::Mode) {
                 },
                 block.center,
                 [1280., 960.],
+                crate::render_settings::FrameLayout::Stretch,
+                [1280, 960],
             )
             .unwrap();
         let centers = crate::build_panel::cell_centers(planning.grid.as_ref().unwrap());
@@ -2882,6 +2884,8 @@ fn tutorial_three_to_five_body(
             },
             block.center,
             [1280., 960.],
+            crate::render_settings::FrameLayout::Stretch,
+            [1280, 960],
         )
         .unwrap();
     let centers = crate::build_panel::cell_centers(planning.grid.as_ref().unwrap());
@@ -4750,6 +4754,8 @@ fn original_tutorial_twelve_lease_auction_flow() {
             },
             block.center,
             [1280., 960.],
+            crate::render_settings::FrameLayout::Stretch,
+            [1280, 960],
         )
         .unwrap();
     let centers = crate::build_panel::cell_centers(planning.grid.as_ref().unwrap());

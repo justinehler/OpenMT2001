@@ -11,6 +11,7 @@ pub struct DispatchCustody {
     pub frame: timers::Frame,
     pub epoch: Instant,
 }
+#[derive(Clone)]
 pub struct Seed {
     pub objective: scenario_objective::State,
     pub pause: pause::State,
@@ -147,6 +148,18 @@ impl DispatchCustody {
     }
 }
 impl Seed {
+    /// Hand the controllers back to the menu from a start that never produced a
+    /// city: nothing was adopted, so nothing is retired.
+    pub fn unused(self, timing: Timing) -> DispatchCustody {
+        DispatchCustody {
+            objective: self.objective,
+            pause: self.pause,
+            tasks: self.tasks,
+            frequency: self.frequency,
+            frame: timing.frame,
+            epoch: timing.epoch,
+        }
+    }
     ///4b9d40 ->4eb6f0 is shared by fresh and native saved load.
     pub fn world_reset_accumulators(&mut self) {
         for task in &mut self.tasks {
