@@ -22,6 +22,7 @@ fn epoch() -> openmt2001::level_startup::SourceEpoch {
             bytes[0x1368b8 + y * 113 + x] = b'+';
         }
     }
+    synthetic_economy::complete_defaults(&mut bytes);
     openmt2001::executable::world::testing::write_catalogs(&mut bytes, 0x1387a0, 0x139980);
     openmt2001::executable::world::testing::write_city_inputs(&mut bytes, 0x1368b8);
     let image = PeImage::parse(&bytes).unwrap();
@@ -215,4 +216,15 @@ fn citizen_async_pick_poll_follow_and_close_restores_entry_camera() {
     assert!(refresh.send(Err("late refresh".into())).is_err());
     assert_eq!(producer.capture(), before);
     assert_eq!(reader.read(epoch).unwrap().capture(), before);
+}
+
+mod synthetic_economy {
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/support/economy_code.rs"
+    ));
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/support/economy_defaults.rs"
+    ));
 }
