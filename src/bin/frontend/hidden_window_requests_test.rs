@@ -1,5 +1,6 @@
 /// A hidden window may get no redraw. The event loop's own turns must still
-/// answer everything the simulation worker blocks on during an auction.
+/// answer everything the simulation worker blocks on during an auction, and
+/// entering and leaving the room must still cut and restore the camera.
 #[test]
 #[ignore = "requires X11/GPU, supplied original assets/SAVE_ONE, ffmpeg and OPENMT2001_TOOLBAR_RIGHT_TEST_ROOT"]
 #[allow(deprecated)]
@@ -58,6 +59,37 @@ fn auction_requests_are_answered_without_a_redraw() {
             intro.open_menu();
             install_snapshot(&mut intro, &presenter, &save, false);
 
+            // A preview has no camera owner; attach the one a live city uses.
+            let (camera, controls) = fresh_city_camera();
+            let (loaded, session) = intro
+                .assets
+                .inputs
+                .saved_preview(&save, camera, &mut SnapshotCache::default())
+                .unwrap();
+            let (publisher, _reader) =
+                openmt2001::save_menu::camera_source::channel(session.world.topology.epoch());
+            let initial = camera_producer::Initial::from_loaded(
+                &loaded,
+                camera_producer::Controls {
+                    camera,
+                    controls,
+                    inertia: openmt2001::camera::BlockCameraInertia::new(camera.eye, camera.target),
+                    saved: false,
+                    building: false,
+                    building_angle: 0.,
+                    selected: None,
+                },
+            )
+            .unwrap();
+            let producer =
+                camera_producer::Producer::attach(&mut intro.camera_parked, publisher, &initial)
+                    .unwrap();
+            let view = intro.inspection.as_mut().unwrap();
+            initial.active.put(view);
+            view.camera_producer = Some(producer);
+            let city = (view.camera.eye, view.camera.target);
+            let city_kind = view.camera_producer.as_ref().unwrap().kind();
+
             // Stand in for the simulation worker's ends of the request channels.
             let (scene_sender, scene_requests) = mpsc::channel();
             let (voice_sender, voice_requests) = mpsc::channel();
@@ -70,6 +102,7 @@ fn auction_requests_are_answered_without_a_redraw() {
             view.era_audio_requests = Some(era_requests);
 
             let (progress, steps) = mpsc::channel();
+            let (resume, resumed) = mpsc::channel();
             let worker = std::thread::spawn(move || {
                 let scene_sender = Some(scene_sender);
                 let voice_sender = Some(voice_sender);
@@ -83,6 +116,7 @@ fn auction_requests_are_answered_without_a_redraw() {
                 progress.send("room prepared").unwrap();
                 scene::request(&scene_sender, scene::Operation::Activate).unwrap();
                 progress.send("room activated").unwrap();
+                resumed.recv().unwrap();
                 let _ = gameplay::request(&sound_sender, gameplay::Operation::AuctionAmbientCreate);
                 progress.send("ambient sound answered").unwrap();
                 let _ = voice::request(
@@ -100,7 +134,19 @@ fn auction_requests_are_answered_without_a_redraw() {
             let mut done = Vec::new();
             while !worker.is_finished() && Instant::now() < deadline {
                 intro.service_worker_requests().unwrap();
-                done.extend(steps.try_iter());
+                for step in steps.try_iter() {
+                    if step == "room activated" {
+                        let view = intro.inspection.as_ref().unwrap();
+                        let room = crate::auction_scene::initial_camera();
+                        let eye = view.camera.eye;
+                        assert!(
+                            (0..3).all(|i| (eye[i] - room.eye[i]).abs() < 0.001),
+                            "camera not cut to the room: {eye:?}"
+                        );
+                        resume.send(()).unwrap();
+                    }
+                    done.push(step);
+                }
                 std::thread::sleep(std::time::Duration::from_millis(1));
             }
             done.extend(steps.try_iter());
@@ -110,7 +156,18 @@ fn auction_requests_are_answered_without_a_redraw() {
                 "worker stalled after {done:?}"
             );
             worker.join().unwrap();
-            assert!(intro.inspection.as_ref().unwrap().auction.scene.is_none());
+            let view = intro.inspection.as_ref().unwrap();
+            assert!(view.auction.scene.is_none());
+            assert_eq!(view.camera_producer.as_ref().unwrap().kind(), city_kind);
+            for (actual, expected) in [view.camera.eye, view.camera.target]
+                .into_iter()
+                .zip([city.0, city.1])
+            {
+                assert!(
+                    (0..3).all(|i| (actual[i] - expected[i]).abs() < 0.001),
+                    "city camera not restored: {actual:?} != {expected:?}"
+                );
+            }
             drop(intro);
             let _ = fs::remove_dir_all(profiles);
         })

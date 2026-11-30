@@ -149,12 +149,28 @@ fn answer_auction_scene_requests(
                     .apply(crate::gameplay_sound::Operation::AuctionActor(cue))?;
             }
             let inputs = &assets.inputs;
-            view.auction.present(
+            let activate = matches!(
+                &request.operation,
+                crate::auction_bridge::Operation::Activate
+            );
+            let restore = matches!(
+                &request.operation,
+                crate::auction_bridge::Operation::Restore
+            );
+            let mut result = view.auction.present(
                 request.operation,
                 renderer,
                 (&inputs.executable, &inputs.directory, &inputs.archive),
                 if view.strategic { 3 } else { 0 },
-            )
+            )?;
+            if let Some(producer) = &mut view.camera_producer {
+                if activate {
+                    result = producer.activate_auction(&mut view.camera)?;
+                } else if restore {
+                    producer.restore_auction(&mut view.camera)?;
+                }
+            }
+            Ok(result)
         })();
         view.keys = [false; 4];
         view.taps = [false; 4];
