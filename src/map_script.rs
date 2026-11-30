@@ -940,6 +940,7 @@ mod tests {
                         ai_neighbors: _,
                         ai_demand: _,
                         building_parameters: _,
+                        result_notice: _,
                     },
             } = world;
             let crate::level_startup::Scripts {
