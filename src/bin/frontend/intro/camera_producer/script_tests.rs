@@ -40,21 +40,35 @@ fn image_bytes() -> Vec<u8> {
     // Authored names and inert instruction shapes for registration readers.
     // No original executable bytes or strings are fixtures.
     let offset = |address: u32| (address - 0x400000 + 0x200) as usize;
-    // Authored numeric-binder roles: retain ECX in EDI, widen the stack
-    // float for the VM, call two helpers, and restore the caller's stack.
+    // Authored numeric-binder roles, one instruction at a time: keep the
+    // receiver in ESI, widen the stack float for the VM, call two helpers
+    // with the VM pointer, and restore the caller's stack.
     // The fixture instructions are decoded only; no machine code executes.
-    let mut binder = vec![
-        0x57, 0x8b, 0xf9, 0xd9, 0x44, 0x24, 8, 0x83, 0xec, 8, 0xdd, 0x1c, 0x24, 0x8b, 0x07, 0x50,
-    ];
-    for (target, tail) in [
-        (0x4d6500u32, &[0x8b, 0x07, 0x52, 0x50][..]),
-        (0x4d6510, &[0x83, 0xc4, 20, 0x5f, 0xc2, 8, 0][..]),
-    ] {
+    let call = |binder: &mut Vec<u8>, target: u32| {
         binder.push(0xe8);
         let end = 0x4d64a0 + binder.len() as u32 + 4;
         binder.extend_from_slice(&target.wrapping_sub(end).to_le_bytes());
-        binder.extend_from_slice(tail);
-    }
+    };
+    let mut binder = Vec::new();
+    binder.push(0x56); // push esi
+    binder.push(0x53); // push ebx
+    binder.extend([0x8b, 0xf1]); // mov esi, ecx
+    binder.extend([0xd9, 0x44, 0x24, 12]); // fld dword [esp+12]
+    binder.extend([0x83, 0xec, 16]); // sub esp, 16
+    binder.push(0x90); // nop
+    binder.extend([0xdd, 0x1c, 0x24]); // fstp qword [esp]
+    binder.extend([0x8b, 0x16]); // mov edx, [esi]
+    binder.push(0x52); // push edx
+    call(&mut binder, 0x4d6500);
+    binder.push(0x90); // nop
+    binder.extend([0x8b, 0x06]); // mov eax, [esi]
+    binder.push(0x50); // push eax
+    binder.push(0x51); // push ecx
+    call(&mut binder, 0x4d6510);
+    binder.extend([0x83, 0xc4, 28]); // add esp, 28
+    binder.push(0x5b); // pop ebx
+    binder.push(0x5e); // pop esi
+    binder.extend([0xc2, 8, 0]); // ret 8
     bytes[offset(0x4d64a0)..offset(0x4d64a0) + binder.len()].copy_from_slice(&binder);
     for id in 0..33u32 {
         let code = 0x5c0000 + id * 8;
