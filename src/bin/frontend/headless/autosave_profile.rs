@@ -98,13 +98,15 @@ mod tests {
                 })
             };
             assert_eq!(row[..4], 6u32.to_le_bytes());
-            // Current, wanted and sampled eye and look-at, then up.
-            for at in [0x04, 0x34, 0x4c] {
-                assert_eq!(triple(at), [26., 586., -695.], "{at:#x}");
+            // Current, wanted and sampled eye and look-at, then up. The view
+            // itself is checked against the windowed start in intro::tests.
+            for at in [0x34, 0x4c] {
+                assert_eq!(triple(at), triple(0x04), "{at:#x}");
             }
-            for at in [0x10, 0x40, 0x58] {
-                assert_eq!(triple(at), [26., 463., -595.], "{at:#x}");
+            for at in [0x40, 0x58] {
+                assert_eq!(triple(at), triple(0x10), "{at:#x}");
             }
+            assert_ne!(triple(0x04), triple(0x10));
             assert_eq!(triple(0x64), [0., 1., 0.]);
         }
     }
