@@ -202,7 +202,8 @@ const PREPARED_READBACK: wgpu::BufferUsages = if cfg!(any(test, feature = "test-
 };
 
 /// GPU surfaces whose textures and bindings persist between frames.
-#[derive(Default)]
+/// Clones share GPU buffers; updating one also changes the shared contents.
+#[derive(Clone, Default)]
 pub struct PreparedScene {
     draws: Vec<GpuDraw>,
     material_revision: u64,
@@ -228,6 +229,7 @@ struct WindowTextureGpu {
     view: wgpu::TextureView,
 }
 
+#[derive(Clone)]
 struct GpuDraw {
     camera: wgpu::Buffer,
     camera_offset: u64,

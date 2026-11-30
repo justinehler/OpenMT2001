@@ -24,6 +24,7 @@ impl Intro {
                 self.loading = None;
                 let refreshing = self.refreshing_fresh;
                 self.refreshing_fresh = false;
+                let mut retained_upload = false;
                 let result = result.and_then(|loaded| {
                     let camera_initial = if loaded.camera_publisher.is_some() {
                         Some(camera_producer::Initial::from_loaded(&loaded, camera_producer::Controls {
@@ -118,7 +119,8 @@ impl Intro {
                             .ok_or("refresh has no retained inspection")?;
                         let previous_draws = previous.scene.draws.iter()
                             .map(|draw| draw.borrowed()).collect::<Vec<_>>();
-                        let mut prepared = std::mem::take(&mut previous.prepared);
+                        retained_upload = true;
+                        let mut prepared = previous.prepared.clone();
                         self.renderer.refresh_prepared_from(
                             &mut prepared, &previous_draws, &draws, scene.camera, scene.fog,
                         )?;
@@ -501,6 +503,27 @@ impl Intro {
                     }
                     Ok((view, plan, camera_inbox, property_install,pending_music_era))
                 });
+                if result.is_err()
+                    && retained_upload
+                    && let Some(previous) = &mut self.inspection
+                {
+                    // Refresh validation can reject the new UI after its GPU
+                    // upload. Restore shared buffer contents before retaining
+                    // the same old inspection for the existing bounded retry.
+                    let draws = previous
+                        .scene
+                        .draws
+                        .iter()
+                        .map(|draw| draw.borrowed())
+                        .collect::<Vec<_>>();
+                    self.renderer.refresh_prepared_from(
+                        &mut previous.prepared,
+                        &draws,
+                        &draws,
+                        previous.scene.camera,
+                        previous.scene.fog,
+                    )?;
+                }
                 if let Some(menu) = &mut self.menu {
                     match result {
                         Ok((mut view, plan, camera_inbox, property_install, pending_music_era)) => {

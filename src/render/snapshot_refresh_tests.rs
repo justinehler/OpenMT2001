@@ -317,6 +317,25 @@ fn material_and_layout_changes_match_fresh_preparation() {
         &r.prepare(&[draw, draw], camera, None).unwrap(),
         &retained,
     );
+    // The frontend retains these handles until all later UI validation passes.
+    // A rejected snapshot must be able to restore the previous shared bytes.
+    let mut rejected = retained.clone();
+    let old_draws = [draw, draw];
+    let mut changed_draw = draw;
+    changed_draw.vertices = &vertices[..6];
+    let changed_uv = [[1., 0.]; 6];
+    changed_draw.secondary.as_mut().unwrap().uv = &changed_uv;
+    r.refresh_prepared_from(
+        &mut rejected,
+        &old_draws,
+        &[changed_draw, draw],
+        camera,
+        None,
+    )
+    .unwrap();
+    r.refresh_prepared_from(&mut retained, &old_draws, &old_draws, camera, None)
+        .unwrap();
+    assert_same(&r, &r.prepare(&old_draws, camera, None).unwrap(), &retained);
     let allocation = retained.draws[0].vertices.clone();
     r.set_texture_overrides(None);
     r.refresh_prepared_from(&mut retained, &[draw, draw], &[draw, draw], camera, None)
