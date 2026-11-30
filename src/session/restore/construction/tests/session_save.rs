@@ -183,7 +183,10 @@ fn encode_with_cards(
 #[test]
 fn no_script_camera_activity_keeps_main_save_bytes() -> Result<(), String> {
     let bytes = image_bytes();
-    let image = crate::pe::PeImage::parse(&bytes)?;
+    let named = crate::game_data::test_support::session_defaults_for_image(
+        &crate::pe::PeImage::parse(&bytes)?,
+    );
+    let image = crate::pe::PeImage::with_game_data(&bytes, &named)?;
     for autosave in [false, true] {
         let encode_state = |state: Option<&crate::camera::script_api::State>| {
             let (mut world, mut roster) = world(&image);
@@ -216,7 +219,10 @@ fn headless_camera_writes_reach_manual_and_autosave_records() -> Result<(), Stri
         script_api::{Property, Request, State},
     };
     let image_bytes = image_bytes();
-    let image = crate::pe::PeImage::parse(&image_bytes)?;
+    let named = crate::game_data::test_support::session_defaults_for_image(
+        &crate::pe::PeImage::parse(&image_bytes)?,
+    );
+    let image = crate::pe::PeImage::with_game_data(&image_bytes, &named)?;
     let mut state = State::default();
     state.apply(Request::Set(Property::X, 42.5f32.to_bits()))?;
     state.apply(Request::Set(Property::TargetInertia, 1))?;
