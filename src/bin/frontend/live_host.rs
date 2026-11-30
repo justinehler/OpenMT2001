@@ -2294,13 +2294,19 @@ impl Host {
         if self.settle_direct_end(session, assets) || self.stop_retired_camera() {
             return;
         }
-        self.collect_synchronization_dialog(session);
+        if session
+            .connected
+            .as_ref()
+            .is_some_and(|c| c.commands.late_notice.is_waiting())
+        {
+            self.collect_synchronization_dialog(session);
+            return;
+        }
         let late_ready = session
             .connected
             .as_ref()
             .is_some_and(|c| c.commands.late_ready());
-        if synchronization_dialog_active(session)
-            || self.failure.is_some()
+        if self.failure.is_some()
             || ((!self.running || session.world.pause.has_reason()) && !late_ready)
         {
             return;

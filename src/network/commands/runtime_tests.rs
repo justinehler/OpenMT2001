@@ -2642,6 +2642,8 @@ fn late_commit_warns_then_applies_once_before_due_now_commands_at_the_retained_t
                 99,
             )
             .unwrap();
+        assert!(!adapter.late_notice.is_waiting());
+        assert!(adapter.take_late_ready().is_none());
         session.world.clock.timing[0] = 100;
         let late = make(1, 99, 7, 500);
         adapter
@@ -2725,6 +2727,17 @@ fn late_commit_warns_then_applies_once_before_due_now_commands_at_the_retained_t
         assert_eq!(runtime.city.categories[7][5], 2);
         assert_eq!(runtime.city.categories[8][5], 0);
         assert_eq!(postings.len(), 1);
+        // A receive-time application changes the ordinary synchronization sum;
+        // the late branch must not conceal the resulting peer divergence.
+        let player_sum = crate::network::synchronization::sample::players(
+            runtime
+                .city
+                .ledgers
+                .players
+                .iter()
+                .map(|account| (true, account)),
+        );
+        assert_eq!(player_sum, 19500);
         assert!(adapter.take_late_ready().is_none());
         assert!(!adapter.late_notice.is_waiting());
         session
