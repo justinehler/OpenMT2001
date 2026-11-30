@@ -1,4 +1,5 @@
 //! Scenario objective manager86ce60, distinct from resident objectives.
+#[derive(Clone)]
 pub struct State {
     pub kind: i32,
     pub target: f32,

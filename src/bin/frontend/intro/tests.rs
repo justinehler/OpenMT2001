@@ -320,6 +320,20 @@ fn normal_saved_city_selects_primary_pose_and_owns_fov() {
 }
 
 #[test]
+fn headless_fresh_city_cameras_load_as_the_windowed_start_view() {
+    let records = openmt2001::save_menu::camera_records::fresh_city().unwrap();
+    let (sample, controls) = normal_saved_city_viewpoint(&records).unwrap();
+    let (start, start_controls) = fresh_city_camera();
+    assert_eq!(
+        (sample.eye, sample.target, sample.up),
+        (start.eye, start.target, start.up)
+    );
+    assert_eq!(controls.radius, start_controls.radius);
+    assert_eq!(controls.height, start_controls.height);
+    camera_producer::Controls::from_raw(&records[0], false).unwrap();
+}
+
+#[test]
 #[ignore = "requires supplied v1.4 PE and both original saves; read-only camera contract"]
 fn supplied_normal_city_camera_matches_pe_fov_and_projection() {
     let executable = fs::read(openmt2001::fixtures::path("EXE")).unwrap();

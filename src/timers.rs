@@ -171,6 +171,7 @@ pub fn reconfigure(task: &mut Task, frequency: f32) {
 }
 
 /// Timer globals used by Calendar.SetFrequency (004d9870).
+#[derive(Clone, Copy)]
 pub struct CalendarFrequency {
     pub frequency: f32,
     pub calendar_timer: Option<usize>,
