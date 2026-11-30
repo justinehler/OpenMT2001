@@ -267,6 +267,11 @@ Native vtables become checked method-role/entity references, never code payload.
 Use the same mutable owner for preimage checks and later mutation. Then remove
 all whole-section imports; do not hide one inside an item called “process data.”
 
+N11 migration status: `interface.text_literals@1` (version label format,
+separator, row colours) and `interface.image_collection@1` (640x480 interface
+image archive name) are located in the supported builds. The rest of the window
+start path still reads fixed positions (#1286).
+
 N10 migration status: `process.startup@1` retains the #1157 loader-root
 projection; frontend and headless process birth use the installation's shared
 store. `process.font_selector@1` retains the cached font and two pending batch
