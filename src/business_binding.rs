@@ -470,7 +470,14 @@ pub fn bind(
             .categories
             .get_mut(identity as usize)
             .ok_or("landscape identity leaves table")?;
-        let value = (f64::from(volume) * f64::from(image.f32_at(0x52508c)?)
+        let value = (f64::from(volume)
+            * f64::from(
+                image
+                    .game_data()?
+                    .get(crate::game_data::economy::PROPERTY_VOLUME)
+                    .map_err(|e| e.to_string())?
+                    .scale,
+            )
             + f64::from(f32::from_bits(word(target, 0x84)))) as f32;
         target[0x84..0x88].copy_from_slice(&value.to_le_bytes());
     }

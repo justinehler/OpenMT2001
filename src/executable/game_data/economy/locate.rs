@@ -1,6 +1,7 @@
 //! Bounded instruction/data grammars, not copied instruction windows or value
 //! signatures. Operands supply data locations; their values never select a build.
 use super::*;
+mod residual;
 
 #[derive(Clone, Copy, Debug)]
 struct Operand {
@@ -118,6 +119,7 @@ pub(super) fn discover(raw: &RawPe<'_>) -> BTreeMap<u32, Result<u32, Absence>> {
             continue;
         }
         let ops = operands(bytes, raw);
+        residual::discover(raw, bytes, &ops, &mut map);
         // 4634c0: four BusinessInfo fields copied by the allocator. Their
         // widths, row-relative offsets and common index register identify the table.
         let mut loads = Vec::new();

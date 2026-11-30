@@ -208,6 +208,12 @@ impl Profile {
             && openmt2001::ui_mesh::parent_hit(self.assets.confirm[3], p, [0.; 2])
     }
 
+    /// Registration and Player Selection use generic buttons (4959f0,
+    /// 498420): enabled action hits request cursor1 through 442760.
+    pub fn action_cursor_hover(&self, p: [f32; 2]) -> bool {
+        self.visible && self.hit(p).is_some_and(|i| i < 4)
+    }
+
     pub fn load(
         index: &ArchiveIndex,
         archive: &[u8],
@@ -1044,6 +1050,55 @@ mod tests {
         profile.name = Some(String::new());
         profile.visible = false;
         assert!(!profile.name_cursor_hover([320., 225.], false));
+    }
+
+    #[test]
+    fn profile_action_cursor_follows_registration_and_selection_enabled_states() {
+        let scratch = Scratch::new();
+        let mut profile = scratch.load();
+        let ok = [250., 275.];
+        let back = [390., 275.];
+        assert!(!profile.action_cursor_hover(ok));
+        assert!(!profile.action_cursor_hover(back)); // first-launch Back
+        profile.input("Alice");
+        assert!(profile.action_cursor_hover(ok));
+        assert!(!profile.action_cursor_hover(back));
+        clear_name(&mut profile);
+        assert!(!profile.action_cursor_hover(ok));
+
+        profile.first_registration = false;
+        assert!(profile.action_cursor_hover(back));
+        profile.input("Alice");
+        assert!(profile.action_cursor_hover(ok));
+        profile.notice = Some(super::Notice::Duplicate);
+        assert!(!profile.action_cursor_hover(ok));
+        assert!(!profile.action_cursor_hover(back));
+        profile.notice = None;
+
+        profile.name = None;
+        for (i, part) in [11, 10, 13, 12].into_iter().enumerate() {
+            let left = 100. + i as f32 * 100.;
+            profile.assets.bounds[part] = [left, 320., left + 80., 350.];
+        }
+        profile.store.names = vec!["Alice".into(); 12];
+        for chosen in [None, Some(0)] {
+            profile.chosen = chosen;
+            for i in 0..4 {
+                assert_eq!(
+                    profile.action_cursor_hover([140. + i as f32 * 100., 335.]),
+                    i == 0 || chosen.is_some(),
+                    "selection action {i}, chosen {chosen:?}"
+                );
+            }
+        }
+        assert!(!profile.action_cursor_hover([220., 205.])); // list row
+        assert!(!profile.action_cursor_hover([448., 240.])); // scrollbar
+        assert!(!profile.action_cursor_hover([20., 20.]));
+        profile.notice = Some(super::Notice::Delete);
+        assert!(!profile.action_cursor_hover([140., 335.]));
+        profile.notice = None;
+        profile.visible = false;
+        assert!(!profile.action_cursor_hover([140., 335.]));
     }
     struct Scratch(PathBuf);
     impl Scratch {

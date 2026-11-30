@@ -1089,7 +1089,8 @@ impl Menu {
         if self.profile.visible {
             return self
                 .profile
-                .name_cursor_hover(p, self.pressed || self.desktop_quit.blocked_by_right());
+                .name_cursor_hover(p, self.pressed || self.desktop_quit.blocked_by_right())
+                || self.profile.action_cursor_hover(p);
         }
         if self.single_mode {
             return false;

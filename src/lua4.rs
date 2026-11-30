@@ -82,6 +82,12 @@ unsafe extern "C" {
         member: *const c_char,
         function: *const c_char,
     ) -> c_int;
+    fn mt4_register_number_results(
+        runtime: *mut c_void,
+        name: *const c_char,
+        id: u32,
+        count: usize,
+    ) -> c_int;
     fn mt4_register_properties(runtime: *mut c_void, name: *const c_char, id: u32) -> c_int;
     fn mt4_calendar_binding(runtime: *mut c_void, name: *const c_char, id: u32) -> c_int;
     fn mt4_calendar_method(
@@ -420,6 +426,23 @@ impl Runtime {
     pub fn register(&mut self, name: &str, id: u32) -> Result<(), String> {
         let name = CString::new(name).map_err(|_| "Lua function name contains NUL")?;
         self.check(unsafe { mt4_register(self.raw.as_ptr(), name.as_ptr(), id) })
+    }
+    /// Fixed numeric tuple callback. Each result invokes the host in order with
+    /// (Lua-tonumber first argument, zero-based result index). Lua errors are
+    /// raised only after the host frame returns. Extra arguments are ignored.
+    pub fn register_number_results(
+        &mut self,
+        name: &str,
+        id: u32,
+        count: usize,
+    ) -> Result<(), String> {
+        if !(1..=16).contains(&count) {
+            return Err("invalid Lua numeric result count".into());
+        }
+        let name = CString::new(name).map_err(|_| "NUL in tuple callback name")?;
+        self.check(unsafe {
+            mt4_register_number_results(self.raw.as_ptr(), name.as_ptr(), id, count)
+        })
     }
     /// Begin returns the active prompt context (None means no modal). The C
     /// boundary calls its nonzero dismiss catch, then finish unlinks the head.
