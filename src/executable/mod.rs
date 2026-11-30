@@ -3,6 +3,7 @@
 
 pub mod identity;
 pub mod known;
+pub mod process;
 pub mod raw_pe;
 pub mod registrations;
 pub mod resolver;
