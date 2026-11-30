@@ -1,5 +1,6 @@
 //! Original48b560 result dialogs and48b490 response selection.
 use crate::{
+    game_data::presentation::CHARACTER_ART,
     pe::PeImage,
     player_manager::{Player, word},
     scenario_objective,
@@ -108,6 +109,16 @@ fn actor<'a>(world: &World<'a, '_>, slot: u32) -> Result<&'a Player, String> {
         .get(slot as usize)
         .ok_or("outcome player outside roster".into())
 }
+/// A copy whose character art cannot be located shows no portrait.
+fn portrait(image: &PeImage<'_>, character: u32) -> Result<u32, String> {
+    let Ok(art) = image.game_data()?.get(CHARACTER_ART) else {
+        return Ok(crate::human_dialog::NO_PORTRAIT);
+    };
+    art.outcome_portraits
+        .get(character as usize)
+        .copied()
+        .ok_or("outcome character beyond the portrait records".into())
+}
 fn name(world: &World<'_, '_>, slot: u32) -> Result<Argument, String> {
     Ok(Argument::Name(
         actor(world, slot)?.bytes[0x158..0x1b8].try_into().unwrap(),
@@ -133,10 +144,7 @@ pub fn present(
         );
     }
     let character = word(&actor(world, player)?.bytes, 0x150);
-    call(Call::Portrait(word(
-        world.image.at(0x541afc + character * 40, 4)?,
-        0,
-    )))?;
+    call(Call::Portrait(portrait(world.image, character)?))?;
     call(Call::Buttons(1))?;
     call(Call::Button {
         index: 0,
@@ -484,4 +492,69 @@ fn matches_native_outcomes() {
         assert_eq!(tasks.as_flattened(), after, "finish-local{case}");
     }
     assert!(r.0.is_empty());
+}
+
+#[cfg(test)]
+mod portrait_tests {
+    use super::*;
+    use crate::game_data::{Absence, SourceId, StoreBuilder, presentation::CharacterArt};
+
+    #[test]
+    fn portrait_comes_from_the_character_art_and_is_absent_without_it() {
+        // A bare header: the portraits may only come from named data.
+        let mut bytes = vec![0; 0x200];
+        bytes[..2].copy_from_slice(b"MZ");
+        bytes[0x3c..0x40].copy_from_slice(&0x80u32.to_le_bytes());
+        bytes[0x80..0x84].copy_from_slice(b"PE\0\0");
+        bytes[0x84..0x86].copy_from_slice(&0x14cu16.to_le_bytes());
+        bytes[0x94..0x96].copy_from_slice(&32u16.to_le_bytes());
+        bytes[0x98..0x9a].copy_from_slice(&0x10bu16.to_le_bytes());
+        bytes[0xb4..0xb8].copy_from_slice(&0x400000u32.to_le_bytes());
+        let store = |art: Option<CharacterArt>| {
+            let mut builder = StoreBuilder::new(Default::default());
+            builder
+                .declare(CHARACTER_ART, SourceId(0), 0, vec![], vec![])
+                .unwrap();
+            match art {
+                Some(art) => builder.insert(CHARACTER_ART, art, false).unwrap(),
+                None => builder
+                    .unavailable(CHARACTER_ART, Absence::Missing)
+                    .unwrap(),
+            }
+            builder.finish().unwrap()
+        };
+        let named = store(Some(CharacterArt {
+            badges: [5; 10],
+            portraits: [7; 10],
+            outcome_portraits: std::array::from_fn(|row| 40 + row as u32),
+        }));
+        let image = PeImage::with_game_data(&bytes, &named).unwrap();
+        assert_eq!(portrait(&image, 13).unwrap(), 53);
+        assert!(portrait(&image, 14).is_err());
+        let missing = store(None);
+        let image = PeImage::with_game_data(&bytes, &missing).unwrap();
+        assert_eq!(
+            portrait(&image, 3).unwrap(),
+            crate::human_dialog::NO_PORTRAIT
+        );
+    }
+
+    #[test]
+    #[ignore = "requires supplied 1.0, 1.2, 1.3 and 1.4 executables"]
+    fn original_every_version_shows_the_v14_outcome_portraits() {
+        let reference = std::fs::read(crate::fixtures::path("EXE")).unwrap();
+        let reference = PeImage::parse(&reference).unwrap();
+        for key in ["EXE_10", "EXE_12", "EXE_13", "EXE"] {
+            let bytes = std::fs::read(crate::fixtures::path(key)).unwrap();
+            let image = PeImage::parse(&bytes).unwrap();
+            for character in 0..14 {
+                let native = reference.at(0x541afc + character * 40, 4).unwrap();
+                assert_eq!(
+                    portrait(&image, character).unwrap(),
+                    word(native, 0),
+                    "{key} character {character}"
+                );
+            }
+        }
+    }
 }

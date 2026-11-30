@@ -3024,8 +3024,7 @@ impl Host {
                 Event::AccountPosted(posting)
                 | Event::Command(openmt2001::live_commands::Event::AccountPosted(posting)) =>
                     account_ui_post(posting, current_slot, |amount| {
-                        ledger_ui_post(&mut cash_arrow.borrow_mut(), &gameplay_sound, true, amount,
-                            assets.image.f32_at(0x525040)?)
+                        ledger_ui_post(&mut cash_arrow.borrow_mut(), &gameplay_sound, true, amount, 0.)
                     }),
                 Event::Command(openmt2001::live_commands::Event::Construction(
                     openmt2001::construction::Event::RefreshInterface,

@@ -445,11 +445,29 @@ fn original_contexts_have_unique_references() {
         let known = known_layout(&raw, contexts::KNOWN_CODE).unwrap();
         let fields = reference_candidates(&raw, ROOTS, contexts::ANCHORS).unwrap();
         assert!(fields.iter().all(|candidates| candidates.len() <= 1));
-        if let Some(schema) = &known {
-            for (candidates, binding) in fields.iter().zip(schema.bindings()) {
+        let schema = known.unwrap_or_else(|| panic!("{key}: no reviewed code layout"));
+        // The contexts find every root of 1.3 and 1.4. On 1.0 and 1.2 they find
+        // some, and whatever they find must be what the layout records.
+        let partial = matches!(key, "EXE_10" | "EXE_12");
+        let mut found = 0;
+        for (candidates, binding) in fields.iter().zip(schema.bindings()) {
+            if !partial || !candidates.is_empty() {
                 assert_eq!(candidates, &BTreeSet::from([binding.native.0]), "{key}");
+                found += 1;
             }
         }
+        assert!(
+            found >= if partial { 8 } else { ROOTS.len() },
+            "{key}: {found}"
+        );
+        let image = crate::pe::PeImage::parse(&bytes).unwrap();
+        let store = crate::executable::game_data::extract(&image, Default::default()).unwrap();
+        let startup = crate::game_data::process::STARTUP;
+        assert!(store.get(startup).is_ok(), "{key}");
+        assert!(
+            !startup_loader_status(&raw).unwrap().1,
+            "{key}: startup resolved, not filled in"
+        );
         eprintln!("process roots {key}: {fields:?}");
         for anchor in contexts::ANCHORS {
             let operands = matches.get(&anchor.digest).cloned().unwrap_or_default();
