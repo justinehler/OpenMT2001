@@ -15,7 +15,7 @@ pub fn complete_group(
     if owner == 0 {
         return Ok(false);
     }
-    let group = image.at(0x5385a4 + category * 88, 1)?[0];
+    let group = ai_strategy_queries::category_district(image, category)?;
     for id in ai_strategy_queries::group(image, u32::from(group))? {
         if id > -1
             && categories
@@ -129,7 +129,11 @@ pub fn clear_space(
                 let quote = ai_maintenance::demolition_quote(offset / 916, w)?;
                 let bits = quote.to_f32().to_bits();
                 let mut threshold = quote;
-                threshold.add_f32(w.image.f32_at(0x525058)?)?;
+                threshold.add_f32(
+                    w.image
+                        .item(crate::game_data::ai_behaviour::CONSTRUCTION_CHOICE)?
+                        .demolition_margin,
+                )?;
                 let cash = f32::from_bits(word(&player.bytes, 4));
                 if cash.is_nan() || threshold.compare(crate::x87::Sum::from_f32(cash)?).is_lt() {
                     ai_maintenance::proposal(false, player, [id as u32, 0, building, bits], w)?;
@@ -353,19 +357,23 @@ pub fn build(
         != 0
         || homeless < 30
         || cash.is_nan()
-        || cash < image.f32_at(0x525040)?
+        || cash
+            < image
+                .item(crate::game_data::ai_behaviour::CONSTRUCTION_CHOICE)?
+                .housing_cash
     {
         return Ok(());
     }
     if groups(player)? == 0 {
         return Ok(());
     }
+    let choice = image.item(crate::game_data::ai_behaviour::CONSTRUCTION_CHOICE)?;
     let mut budget = Sum::from_f32(cash)?;
-    budget.mul_f32(image.f32_at(0x52508c)?)?;
+    budget.mul_f32(choice.housing_budget_share)?;
     budget.add_f32(cash)?;
     let mut budget = budget.ftol_low_word();
     let mut floor = Sum::from_f32(cash)?;
-    floor.add_f32(image.f32_at(0x525ca0)?)?;
+    floor.add_f32(choice.housing_budget_floor)?;
     let floor = Sum::from_f32(floor.to_f32())?;
     if !Sum::from_i32(budget).compare(floor).is_gt() {
         budget = floor.ftol_low_word();

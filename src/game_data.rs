@@ -472,6 +472,7 @@ pub const COMMODITY_LABELS: ItemKey<CatalogLabels> =
 mod tests;
 
 pub mod ai;
+pub mod ai_behaviour;
 pub mod cards;
 
 pub mod audio;

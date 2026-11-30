@@ -1,25 +1,6 @@
 # Fixed-address reads of the executable outside the named game-data layer,
 # counted per file by tools/check_exe_reads.py (docs/game-data-layers.md).
 # Entries only shrink: do not add or raise one to make a change pass.
-4 src/ai_actions/continuation.rs
-1 src/ai_actions/demand.rs
-5 src/ai_actions/expansion.rs
-1 src/ai_actions/liquidation_producer.rs
-1 src/ai_actions/performance.rs
-2 src/ai_actions/planning.rs
-1 src/ai_actions/queries.rs
-3 src/ai_finance.rs
-1 src/ai_guards.rs
-1 src/ai_hourly.rs
-4 src/ai_maintenance.rs
-1 src/ai_messages.rs
-2 src/ai_messages/offers.rs
-2 src/ai_messages/offers/auction/inbox.rs
-1 src/ai_profiles.rs
-6 src/ai_runtime.rs
-5 src/ai_strategy.rs
-1 src/ai_takeover.rs
-1 src/ai_tick.rs
 4 src/bin/frontend/auction_audio.rs
 2 src/bin/frontend/auction_notice.rs
 5 src/bin/frontend/auction_panel.rs

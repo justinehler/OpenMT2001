@@ -1,6 +1,7 @@
 //! Original47b240 strategy selection and47b3e0 action initiation. Strategic
 //! scoring and world transactions remain explicit synchronous dependencies.
 use crate::{
+    game_data::ai_behaviour::{PLAN_RECORDS, StrategyScript},
     pe::PeImage,
     player_manager::{Player, put, word},
 };
@@ -71,17 +72,24 @@ pub enum Call {
     Diagnostic(u32),
 }
 
-fn defaults(player: &mut Player, image: &PeImage<'_>) -> Result<(), String> {
-    let name = image.at(0x53edb8, 0x104)?;
-    let len = name
-        .iter()
-        .position(|&b| b == 0)
-        .ok_or("AI strategy default name unterminated")?
-        + 1;
-    player.bytes[0xe3c..0xe3c + len].copy_from_slice(&name[..len]);
-    player.bytes[0xf40..0x1048].copy_from_slice(image.at(0x53fa18, 264)?);
-    player.bytes[0x1048..0x1150].copy_from_slice(image.at(0x540570, 264)?);
+/// The retained default name, strategy and action of an idle player.
+pub(crate) fn copy_defaults(player: &mut Player, image: &PeImage<'_>) -> Result<(), String> {
+    let defaults = image.item(crate::game_data::player::AI_RESET_TEMPLATES)?;
+    player.bytes[0xe3c..0xe3c + defaults.name.len()].copy_from_slice(&defaults.name);
+    player.bytes[0xf40..0x1048].copy_from_slice(&defaults.strategy);
+    player.bytes[0x1048..0x1150].copy_from_slice(&defaults.finance);
     Ok(())
+}
+
+/// The script behind one of the identities 467220 and the retirement paths
+/// pass to the script call.
+pub(crate) fn script(identity: u32) -> Result<StrategyScript, String> {
+    match identity {
+        0x53ca70 => Ok(StrategyScript::Idle),
+        0x53ca58 => Ok(StrategyScript::ModeThree),
+        0x53ca4c => Ok(StrategyScript::ModeFour),
+        _ => Err(format!("AI strategy script {identity:08x} is unbound")),
+    }
 }
 
 fn idle(
@@ -100,7 +108,7 @@ fn idle(
     put(&mut player.bytes, 0x1e18, 0);
     player.bytes[0x1e13] = 0;
     crate::player_constructor::reset_business_state(&mut player.bytes);
-    defaults(player, image)
+    copy_defaults(player, image)
 }
 
 ///47b6d0 chooses development/buying action within the profile's time windows.
@@ -206,9 +214,12 @@ pub fn select(
         6 => Some(9),
         _ => None,
     };
+    let records = image.item(PLAN_RECORDS)?;
     if let Some(table) = table {
-        let at = 0x53f0d0u32.wrapping_add(table.wrapping_mul(264));
-        player.bytes[0xf40..0x1048].copy_from_slice(image.at(at, 264)?);
+        let record = records
+            .strategy(table)
+            .ok_or("AI strategy selector leaves records")?;
+        player.bytes[0xf40..0x1048].copy_from_slice(record);
     }
     let action = match word(&player.bytes, 0x1040) {
         0 | 1 => 0,
@@ -222,8 +233,8 @@ pub fn select(
         }
         _ => u32::MAX,
     };
-    let at = 0x53fc28u32.wrapping_add(action.wrapping_mul(264));
-    player.bytes[0x1048..0x1150].copy_from_slice(image.at(at, 264)?);
+    let record = records.action(action).ok_or("AI action leaves records")?;
+    player.bytes[0x1048..0x1150].copy_from_slice(record);
     Ok(())
 }
 
