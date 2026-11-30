@@ -8,6 +8,8 @@ pub mod camera_bridge;
 pub mod camera_session_service;
 #[path = "live_host/direct_end.rs"]
 mod direct_end;
+#[path = "live_host/planner_activity.rs"]
+mod planner_activity;
 use auction_camera::AuctionCamera;
 #[path = "live_host/process_runtime.rs"]
 pub mod process_runtime;
@@ -329,6 +331,7 @@ pub struct Host {
     game_active: bool,
     stats: Option<openmt2001::stats_panel::State>,
     comparison: Option<openmt2001::comparison::Runtime>,
+    planner_activity: Option<std::sync::Weak<std::sync::Mutex<openmt2001::build_panel::Activity>>>,
     pub report_activity: Option<openmt2001::business_report::activity::Subscription>,
     market_share: openmt2001::market_share_panel::State,
     pub cash_arrow: openmt2001::cash_arrow::State,
@@ -600,6 +603,7 @@ impl Host {
             game_active: false,
             stats: None,
             comparison: None,
+            planner_activity: None,
             report_activity: None,
             market_share: Default::default(),
             cash_arrow: openmt2001::cash_arrow::State::default(),
@@ -1051,6 +1055,7 @@ impl Host {
             visible: self.auction.as_ref().is_some_and(|auction| auction.visible),
             interface_ticks: self.interface_ticks,
             announcement_seconds: self.auction_seconds,
+            announcement_dispatch: self.saved_announcement_dispatch(),
         })
     }
     pub fn restore_auction_widgets(
@@ -1059,6 +1064,8 @@ impl Host {
         session: &Session<'_>,
     ) -> Result<(), String> {
         if let Some(state) = state {
+            self.announcement_dispatch = state.announcement_dispatch;
+            self.prompt_promotions_seen = self.pending_prompts.len();
             self.interface_ticks = state.interface_ticks;
             self.auction_seconds = state.announcement_seconds;
             if session.saved_logic_mode == Some(2) {
@@ -1470,11 +1477,13 @@ impl Host {
         }
         Ok(())
     }
-    fn refresh_reports(
+    /// Tick the retained subscription independently of how its city sample is read.
+    fn tick_report_activity(
         &mut self,
-        session: &mut Session<'_>,
-        assets: &CommandAssets<'_, '_>,
-    ) -> Result<(), String> {
+        sample: impl FnOnce(
+            &openmt2001::business_report::activity::Subscription,
+        ) -> openmt2001::business_report::activity::Update,
+    ) -> Result<bool, String> {
         // This host never runs the media probe, so 8fca98 stays awaiting for
         // the whole process (see intro/pause_keys.rs). No result means the
         // media branch is not taken; it must not end the session.
@@ -1487,48 +1496,55 @@ impl Host {
             Some(Ok(byte)) => byte != 0,
             Some(Err(error)) => return Err(error.to_string()),
         };
+        let mut closed = false;
         if let Some(report) = &self.report_activity {
-            let mut closed = false;
             let retained = report.tick(blocked, || {
-                let sample = report.sample(session);
+                let sample = sample(report);
                 closed = matches!(sample, Ok(None));
                 sample
             });
             if !retained {
                 self.report_activity = None;
             }
-            if closed {
-                // 43bed0 clears open345, then B418f70/H40c500 hide callbacks
-                // submit the current player's pending terms and restore A.
-                // Automatic invalidation emits no click sound or tutorial event.
-                let player = session
-                    .roster
-                    .manager
-                    .players
-                    .iter()
-                    .find(|p| p.reference == session.roster.status.current_player)
-                    .ok_or("Report close current player missing")?;
-                let player = i32::from(player.bytes[0x1bc]);
-                let mut commands = Vec::new();
-                openmt2001::economy::submit_business_terms(
-                    &mut session.world.ledgers.businesses,
-                    player,
-                    |command, _| {
-                        commands.push(command);
-                        Ok(())
+        }
+        Ok(closed)
+    }
+    fn refresh_reports(
+        &mut self,
+        session: &mut Session<'_>,
+        assets: &CommandAssets<'_, '_>,
+    ) -> Result<(), String> {
+        if self.tick_report_activity(|report| report.sample(session))? {
+            // 43bed0 clears open345, then B418f70/H40c500 hide callbacks
+            // submit the current player's pending terms and restore A.
+            // Automatic invalidation emits no click sound or tutorial event.
+            let player = session
+                .roster
+                .manager
+                .players
+                .iter()
+                .find(|p| p.reference == session.roster.status.current_player)
+                .ok_or("Report close current player missing")?;
+            let player = i32::from(player.bytes[0x1bc]);
+            let mut commands = Vec::new();
+            openmt2001::economy::submit_business_terms(
+                &mut session.world.ledgers.businesses,
+                player,
+                |command, _| {
+                    commands.push(command);
+                    Ok(())
+                },
+            )?;
+            for command in commands {
+                session.submit_command(
+                    openmt2001::live_commands::Command::Terms(command),
+                    assets,
+                    |event| {
+                        Err(format!(
+                            "Immediate report-close callback requires {event:?}"
+                        ))
                     },
                 )?;
-                for command in commands {
-                    session.submit_command(
-                        openmt2001::live_commands::Command::Terms(command),
-                        assets,
-                        |event| {
-                            Err(format!(
-                                "Immediate report-close callback requires {event:?}"
-                            ))
-                        },
-                    )?;
-                }
             }
         }
         Ok(())
@@ -2316,6 +2332,7 @@ impl Host {
         let market_share = &mut self.market_share;
         let objective_kind = session.world.objective.kind;
         let prompts = &mut self.pending_prompts;
+        let prompt_promotions_seen = self.prompt_promotions_seen;
         let announcement_dispatch = &mut self.announcement_dispatch;
         let auction_seconds = &mut self.auction_seconds;
         let auction_renderer = &self.auction_renderer;
@@ -2392,6 +2409,11 @@ impl Host {
                             controls:auction.as_ref().map(|a|a.controls.clone()).unwrap_or_default(),
                             visible:auction.as_ref().is_some_and(|a|a.visible),
                             interface_ticks,announcement_seconds:*auction_seconds,
+                            announcement_dispatch: {
+                                let mut dispatch = *announcement_dispatch;
+                                if prompts.len() > prompt_promotions_seen { dispatch.show_message(); }
+                                dispatch
+                            },
                         });
                         let bytes=request.encode_once(cameras.into_records(),clock.timing[5],host,mode)
                             .map_err(Failure::Encoding)?;
@@ -3246,6 +3268,15 @@ impl Host {
         self.policy.scheduler.modal_activated();
         self.pending_prompts.push(request);
     }
+    fn saved_announcement_dispatch(
+        &self,
+    ) -> openmt2001::ai_messages::offers::auction::announcement::Dispatch {
+        let mut dispatch = self.announcement_dispatch;
+        if self.pending_prompts.len() > self.prompt_promotions_seen {
+            dispatch.show_message();
+        }
+        dispatch
+    }
     fn collect_prompt_promotions(&mut self) {
         if self.pending_prompts.len() > self.prompt_promotions_seen {
             self.announcement_dispatch.show_message();
@@ -3573,6 +3604,19 @@ impl Host {
         assets: &CommandAssets<'_, '_>,
         elapsed: i32,
     ) {
+        self.frame_with_logic_boundary(session, assets, elapsed, |_, _| Ok(()));
+    }
+
+    /// Invoke input after a completed scheduler callback (0x481892), before
+    /// any later central/interface timer callback in this frame. Local headless
+    /// play uses one scheduler iteration per callback, as the original at 1x.
+    pub fn frame_with_logic_boundary(
+        &mut self,
+        session: &mut Session<'_>,
+        assets: &CommandAssets<'_, '_>,
+        elapsed: i32,
+        mut boundary: impl FnMut(&mut Self, &mut Session<'_>) -> Result<(), String>,
+    ) {
         if self.stop_retired_camera() || self.failure.is_some() || self.result_completed {
             return;
         }
@@ -3617,10 +3661,8 @@ impl Host {
         }
         if session.tutorial_state == 1 && !self.tutorial_started {
             self.tutorial_started = true;
-            if let Err(error) = session.enter_tutorial_level(assets) {
-                self.fail(error);
-                return;
-            }
+            // Level already ran at 4ba07d / 4bcd2f. The presenter only
+            // consumes its retained commands; it must not restart the script.
             self.collect_script_prompts(session);
             if self.settle_direct_end(session) {
                 return;
@@ -3715,6 +3757,7 @@ impl Host {
                     0x4baa10 => self
                         .refresh_reports(session, assets)
                         .and_then(|()| self.refresh_comparison(session, assets))
+                        .and_then(|()| self.refresh_planner(session, assets))
                         .map_err(camera_bridge::RequestError::Failed),
                     // All successful UI early returns converge here. One tail
                     // per actual central callback, never scheduler.iterations.
@@ -3732,7 +3775,14 @@ impl Host {
                         })
                         .map_err(camera_bridge::RequestError::Failed),
                     0x481680 => {
+                        let before = session.world.clock.timing[0];
                         self.tick(session, assets);
+                        if self.failure.is_none()
+                            && session.world.clock.timing[0] != before
+                            && let Err(error) = boundary(self, session)
+                        {
+                            self.fail(error);
+                        }
                         if let Some(error) = &self.failure {
                             Err(camera_bridge::RequestError::Failed(error.clone()))
                         } else if self.stop_retired_camera() {
@@ -4059,6 +4109,23 @@ mod report_activity_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn auction_save_collects_unobserved_message_promotions_without_advancing() {
+        let mut host = Host::new([0.; 3]);
+        host.announcement_dispatch.show_announcement();
+        assert_eq!(host.announcement_dispatch.advance(1), 1);
+        host.refuse_insufficient_cash().unwrap();
+        assert_eq!(host.prompt_promotions_seen, 0);
+        let mut saved = host.auction_save_state().unwrap().announcement_dispatch;
+        // Saving must preserve the pending promotion, without consuming it.
+        assert_eq!(saved.advance(1), 2);
+        host.collect_prompt_promotions();
+        let mut saved = host.auction_save_state().unwrap().announcement_dispatch;
+        assert_eq!(saved.advance(1), 2);
+        assert_eq!(host.announcement_dispatch.advance(1), 2);
+        let mut saved = host.auction_save_state().unwrap().announcement_dispatch;
+        assert_eq!(saved.advance(1), 1);
+    }
     #[test]
     fn insufficient_cash_refusal_queues_the_not_enough_money_modal() {
         // 48a6d0: Blake's portrait 0x12e, title 0x6b6 "Not enough money",

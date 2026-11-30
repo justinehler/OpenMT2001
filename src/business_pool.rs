@@ -15,12 +15,43 @@ pub const BUSINESS_INFO_COUNT: usize = 45;
 pub const BUSINESS_INFO_SIZE: usize = 0x74;
 const BUSINESS_INFO_BASE: u32 = 0x0053_a960;
 
-/// Resolve an owner read through a building's business link. For the normal
-/// no-business link (-1), v1.4 reads an initialized zero byte before the pool.
-/// Other links must still resolve to an actual business.
-pub(crate) fn owner(id: i32, businesses: &[[u8; BUSINESS_RECORD_SIZE]]) -> Option<i32> {
+/// Live fields aliased by an unchecked business[-1] read in v1.4.
+/// The pool starts at 0x7a41a8 with stride 0x220; its preceding bytes
+/// overlap the resident timetable and the objective RNG, not an empty business.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct RemovedBusiness {
+    pub kind: u32,
+    pub building: i16,
+    pub owner: i8,
+    pub balance: f32,
+    pub previous_income: f32,
+}
+
+impl RemovedBusiness {
+    pub fn from_live(timetables: &crate::resident::Timetables, objective_rng: u32) -> Self {
+        let cell = |row, hour| timetables.action(row, hour).unwrap_or(-1) as u32;
+        // +0x209 = 0x7a4191, byte 1 of the live objective RNG at 0x7a4190.
+        let bank = (((objective_rng >> 8) as u8).wrapping_add(3) & 3) as usize;
+        Self {
+            // +4 = 0x7a3f8c; +8/+0xa = 0x7a3f90/0x7a3f92.
+            kind: cell(94, 15),
+            building: cell(94, 16) as i16,
+            owner: (cell(94, 16) >> 16) as u8 as i8,
+            // +0x20 = 0x7a3fa8; history +0x58..+0x64 = 0x7a3fe0..ec.
+            balance: f32::from_bits(cell(94, 22)),
+            previous_income: f32::from_bits(cell(95, 12 + bank)),
+        }
+    }
+}
+
+/// Resolve the signed owner byte, including the live timetable alias for -1.
+pub(crate) fn owner(
+    id: i32,
+    businesses: &[[u8; BUSINESS_RECORD_SIZE]],
+    removed_owner: i8,
+) -> Option<i32> {
     if id == -1 {
-        Some(0)
+        Some(i32::from(removed_owner))
     } else {
         businesses.get(id as usize).map(|b| i32::from(b[10] as i8))
     }

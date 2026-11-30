@@ -16,6 +16,9 @@ struct AiEvents<'a, 'b> {
     image: &'a crate::pe::PeImage<'a>,
 }
 impl crate::script_events::Host for AiEvents<'_, '_> {
+    fn admit_pending(&mut self, events: &mut crate::script_events::Events) {
+        self.roster.borrow_mut().scripts.admit_pending(events);
+    }
     fn invoke(
         &mut self,
         event: crate::script_events::Event,
@@ -1378,7 +1381,7 @@ impl Session<'_> {
                                             }),
                                             categories:&mut city.categories,buildings:&city.buildings,businesses:&mut city.ledgers.businesses,
                                             ownership:&mut self.roster.ai_ownership,
-                                            removed_business_kind:crate::ai_developed_targets::removed_business_kind(&city.configuration.timetables),
+                                            removed_business:crate::business_pool::RemovedBusiness::from_live(&city.configuration.timetables,city.creation.initialization_rng.objective),
                                             allocation_next:&mut message_context.arena.next,
                                             global_reset:&mut city.ai_demand.ready,
                                             income:crate::ai_finance::IncomeTotals::from_economy(&dispatch.population.properties,context.utilities),

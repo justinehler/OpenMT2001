@@ -418,21 +418,8 @@ mod tests {
 
     #[test]
     fn board_settings_route_accept_cancel_scroll_and_profile_reload_change_city_name_source() {
-        let root = std::env::temp_dir().join(format!(
-            "openmt-board-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        struct Cleanup(std::path::PathBuf);
-        impl Drop for Cleanup {
-            fn drop(&mut self) {
-                let _ = fs::remove_dir_all(&self.0);
-            }
-        }
-        let _cleanup = Cleanup(root.clone());
+        let scratch_root = openmt2001::fixtures::ScratchDirectory::new("BOARD_SETTINGS");
+        let root = scratch_root.0.clone();
         let us = Name::parse(b"usa").unwrap();
         let other = Name::parse(b"synthetic").unwrap();
         write_language(

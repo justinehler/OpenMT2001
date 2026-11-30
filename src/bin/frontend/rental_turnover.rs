@@ -848,14 +848,7 @@ fn with_legal_rental_save<T>(
     };
     let cameras = crate::save_menu::cameras(None, camera).unwrap();
     let bytes = session.save_v2(&image, cameras, 1).unwrap();
-    let root = openmt2001::fixtures::scratch("RENTAL_SAVES").join(format!(
-        "rental-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
+    let root = openmt2001::fixtures::unique_scratch("RENTAL_SAVES");
     let path = crate::save_menu::write_new(&root, &bytes).unwrap();
     check(session, host, assets, target, path)
 }
