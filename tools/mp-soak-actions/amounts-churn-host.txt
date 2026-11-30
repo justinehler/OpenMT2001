@@ -1,0 +1,439 @@
+# Honest business terms, offers, acceptances and auction bids; see issue 1295.
+# `--dialogs first` accepts offers. Pair host and client:
+#   tools/mp-soak GAME --days 3 --ai 2 --target 20000 --delay-ms 100 --jitter-ms 80 \
+#     --host-actions tools/mp-soak-actions/amounts-churn-host.txt \
+#     --client-actions 1:tools/mp-soak-actions/amounts-churn-client.txt \
+#     -- --fixtures --dialogs first --auctions wait --starting-cash 0:200000 --starting-cash 1:200000
+200 buy 1
+1500 build 11 0
+2100 build 13 42
+3200 auction-bid 50
+3280 auction-bid 500
+3360 auction-bid 100
+3440 auction-bid 50
+3520 auction-bid 500
+3600 auction-bid 100
+3680 auction-bid 50
+3760 auction-bid 500
+3840 auction-bid 100
+3920 auction-bid 50
+4000 auction-bid 500
+4080 auction-bid 100
+4160 auction-bid 50
+4240 auction-bid 500
+4320 auction-bid 100
+4400 auction-bid 50
+4480 auction-bid 500
+4560 auction-bid 100
+4640 auction-bid 50
+4720 auction-bid 500
+4800 auction-bid 100
+4880 auction-bid 50
+4960 auction-bid 500
+5040 auction-bid 100
+5120 auction-bid 50
+5200 auction-bid 500
+5280 auction-bid 100
+5360 auction-bid 50
+5440 auction-bid 500
+5520 auction-bid 100
+5800 auction-pass
+6000 auction-pass
+6200 auction-pass
+6400 auction-pass
+6500 price 11 0 +25
+6600 auction-pass
+6600 stock 11 0 -3
+6700 rent 13 +30
+6800 auction-pass
+7000 auction-pass
+7200 auction-pass
+7400 auction-pass
+7400 price 11 0 -7
+7500 stock 11 0 +2
+7600 auction-pass
+7600 rent 13 -9
+7800 auction-pass
+8000 auction-pass
+8200 auction-pass
+8300 price 11 0 +60
+8400 auction-pass
+8400 stock 11 0 +9
+8500 rent 13 +80
+8600 auction-pass
+9000 buy 6
+9200 price 11 0 -40
+9300 stock 11 0 -5
+9400 rent 13 -50
+10100 price 11 0 +25
+10200 stock 11 0 -3
+10300 rent 13 +30
+11000 price 11 0 -7
+11100 stock 11 0 +2
+11200 rent 13 -9
+11900 price 11 0 +60
+12000 auction-bid 50
+12000 stock 11 0 +9
+12080 auction-bid 500
+12100 rent 13 +80
+12160 auction-bid 100
+12240 auction-bid 50
+12320 auction-bid 500
+12400 auction-bid 100
+12480 auction-bid 50
+12560 auction-bid 500
+12640 auction-bid 100
+12720 auction-bid 50
+12800 auction-bid 500
+12800 price 11 0 -40
+12880 auction-bid 100
+12900 stock 11 0 -5
+12960 auction-bid 50
+13000 rent 13 -50
+13040 auction-bid 500
+13120 auction-bid 100
+13200 auction-bid 50
+13280 auction-bid 500
+13360 auction-bid 100
+13440 auction-bid 50
+13520 auction-bid 500
+13600 auction-bid 100
+13680 auction-bid 50
+13700 price 11 0 +25
+13760 auction-bid 500
+13800 stock 11 0 -3
+13840 auction-bid 100
+13900 rent 13 +30
+13920 auction-bid 50
+14000 auction-bid 500
+14080 auction-bid 100
+14160 auction-bid 50
+14240 auction-bid 500
+14320 auction-bid 100
+14600 auction-pass
+14600 price 11 0 -7
+14700 stock 11 0 +2
+14800 auction-pass
+14800 rent 13 -9
+15000 auction-pass
+15007 offer 1 2250
+15010 offer 1
+15042 offer 6 2750
+15045 offer 6
+15077 offer 11 3250
+15080 offer 11
+15091 offer 13 3450
+15094 offer 13
+15200 auction-pass
+15400 auction-pass
+15500 price 11 0 +60
+15600 auction-pass
+15600 stock 11 0 +9
+15700 rent 13 +80
+15800 auction-pass
+16000 auction-pass
+16200 auction-pass
+16400 auction-pass
+16400 price 11 0 -40
+16500 stock 11 0 -5
+16600 auction-pass
+16600 rent 13 -50
+16800 auction-pass
+17000 auction-pass
+17000 auction-bid 50
+17080 auction-bid 500
+17160 auction-bid 100
+17200 auction-pass
+17240 auction-bid 50
+17300 price 11 0 +25
+17320 auction-bid 500
+17400 auction-pass
+17400 auction-bid 100
+17400 stock 11 0 -3
+17480 auction-bid 50
+17500 rent 13 +30
+17560 auction-bid 500
+17640 auction-bid 100
+17720 auction-bid 50
+17800 auction-bid 500
+17880 auction-bid 100
+17960 auction-bid 50
+18040 auction-bid 500
+18120 auction-bid 100
+18200 auction-bid 50
+18200 price 11 0 -7
+18280 auction-bid 500
+18300 stock 11 0 +2
+18360 auction-bid 100
+18400 rent 13 -9
+18440 auction-bid 50
+18520 auction-bid 500
+18600 auction-bid 100
+18680 auction-bid 50
+18760 auction-bid 500
+18840 auction-bid 100
+18920 auction-bid 50
+19000 auction-bid 500
+19080 auction-bid 100
+19100 price 11 0 +60
+19160 auction-bid 50
+19200 stock 11 0 +9
+19240 auction-bid 500
+19300 rent 13 +80
+19320 auction-bid 100
+19600 auction-pass
+19800 auction-pass
+20000 auction-pass
+20000 price 11 0 -40
+20100 stock 11 0 -5
+20200 auction-pass
+20200 rent 13 -50
+20400 auction-pass
+20600 auction-pass
+20800 auction-pass
+20900 price 11 0 +25
+21000 auction-pass
+21000 stock 11 0 -3
+21100 rent 13 +30
+21200 auction-pass
+21400 auction-pass
+21600 auction-pass
+21800 auction-pass
+21800 price 11 0 -7
+21900 stock 11 0 +2
+22000 auction-pass
+22000 rent 13 -9
+22007 offer 1 2320
+22010 offer 1
+22042 offer 6 2820
+22045 offer 6
+22077 offer 11 3320
+22080 offer 11
+22091 offer 13 3520
+22094 offer 13
+22200 auction-pass
+22400 auction-pass
+22700 price 11 0 +60
+22800 stock 11 0 +9
+22900 rent 13 +80
+23600 price 11 0 -40
+23700 stock 11 0 -5
+23800 rent 13 -50
+24000 auction-bid 50
+24080 auction-bid 500
+24160 auction-bid 100
+24240 auction-bid 50
+24320 auction-bid 500
+24400 auction-bid 100
+24480 auction-bid 50
+24500 price 11 0 +25
+24560 auction-bid 500
+24600 stock 11 0 -3
+24640 auction-bid 100
+24700 rent 13 +30
+24720 auction-bid 50
+24800 auction-bid 500
+24880 auction-bid 100
+24960 auction-bid 50
+25040 auction-bid 500
+25120 auction-bid 100
+25200 auction-bid 50
+25280 auction-bid 500
+25360 auction-bid 100
+25400 price 11 0 -7
+25440 auction-bid 50
+25500 stock 11 0 +2
+25520 auction-bid 500
+25600 auction-bid 100
+25600 rent 13 -9
+25680 auction-bid 50
+25760 auction-bid 500
+25840 auction-bid 100
+25920 auction-bid 50
+26000 auction-bid 500
+26080 auction-bid 100
+26160 auction-bid 50
+26240 auction-bid 500
+26300 price 11 0 +60
+26320 auction-bid 100
+26400 stock 11 0 +9
+26500 rent 13 +80
+26600 auction-pass
+26800 auction-pass
+27000 auction-pass
+27200 auction-pass
+27200 price 11 0 -40
+27300 stock 11 0 -5
+27400 auction-pass
+27400 rent 13 -50
+27600 auction-pass
+27800 auction-pass
+28000 auction-pass
+28100 price 11 0 +25
+28200 auction-pass
+28200 stock 11 0 -3
+28300 rent 13 +30
+28400 auction-pass
+28600 auction-pass
+28800 auction-pass
+29000 auction-pass
+29000 price 11 0 -7
+29007 offer 1 2390
+29010 offer 1
+29042 offer 6 2890
+29045 offer 6
+29077 offer 11 3390
+29080 offer 11
+29091 offer 13 3590
+29094 offer 13
+29100 stock 11 0 +2
+29200 auction-pass
+29200 rent 13 -9
+29400 auction-pass
+29900 price 11 0 +60
+30000 stock 11 0 +9
+30100 rent 13 +80
+30800 price 11 0 -40
+30900 stock 11 0 -5
+31000 auction-bid 50
+31000 rent 13 -50
+31080 auction-bid 500
+31160 auction-bid 100
+31240 auction-bid 50
+31320 auction-bid 500
+31400 auction-bid 100
+31480 auction-bid 50
+31560 auction-bid 500
+31640 auction-bid 100
+31700 price 11 0 +25
+31720 auction-bid 50
+31800 auction-bid 500
+31800 stock 11 0 -3
+31880 auction-bid 100
+31900 rent 13 +30
+31960 auction-bid 50
+32040 auction-bid 500
+32120 auction-bid 100
+32200 auction-bid 50
+32280 auction-bid 500
+32360 auction-bid 100
+32440 auction-bid 50
+32520 auction-bid 500
+32600 auction-bid 100
+32600 price 11 0 -7
+32680 auction-bid 50
+32700 stock 11 0 +2
+32760 auction-bid 500
+32800 rent 13 -9
+32840 auction-bid 100
+32920 auction-bid 50
+33000 auction-bid 500
+33080 auction-bid 100
+33160 auction-bid 50
+33240 auction-bid 500
+33320 auction-bid 100
+33500 price 11 0 +60
+33600 auction-pass
+33600 stock 11 0 +9
+33700 rent 13 +80
+33800 auction-pass
+34000 auction-pass
+34200 auction-pass
+34400 auction-pass
+34400 price 11 0 -40
+34500 stock 11 0 -5
+34600 auction-pass
+34600 rent 13 -50
+34800 auction-pass
+35000 auction-pass
+35200 auction-pass
+35300 price 11 0 +25
+35400 auction-pass
+35400 stock 11 0 -3
+35500 rent 13 +30
+35600 auction-pass
+35800 auction-pass
+36000 auction-pass
+36007 offer 1 2460
+36010 offer 1
+36042 offer 6 2960
+36045 offer 6
+36077 offer 11 3460
+36080 offer 11
+36091 offer 13 3660
+36094 offer 13
+36200 auction-pass
+36200 price 11 0 -7
+36300 stock 11 0 +2
+36400 auction-pass
+36400 rent 13 -9
+37100 price 11 0 +60
+37200 stock 11 0 +9
+37300 rent 13 +80
+38000 auction-bid 50
+38000 price 11 0 -40
+38080 auction-bid 500
+38100 stock 11 0 -5
+38160 auction-bid 100
+38200 rent 13 -50
+38240 auction-bid 50
+38320 auction-bid 500
+38400 auction-bid 100
+38480 auction-bid 50
+38560 auction-bid 500
+38640 auction-bid 100
+38720 auction-bid 50
+38800 auction-bid 500
+38880 auction-bid 100
+38900 price 11 0 +25
+38960 auction-bid 50
+39000 stock 11 0 -3
+39040 auction-bid 500
+39100 rent 13 +30
+39120 auction-bid 100
+39200 auction-bid 50
+39280 auction-bid 500
+39360 auction-bid 100
+39440 auction-bid 50
+39520 auction-bid 500
+39600 auction-bid 100
+39680 auction-bid 50
+39760 auction-bid 500
+39800 price 11 0 -7
+39840 auction-bid 100
+39900 stock 11 0 +2
+39920 auction-bid 50
+40000 auction-bid 500
+40000 rent 13 -9
+40080 auction-bid 100
+40160 auction-bid 50
+40240 auction-bid 500
+40320 auction-bid 100
+40600 auction-pass
+40700 price 11 0 +60
+40800 auction-pass
+40800 stock 11 0 +9
+40900 rent 13 +80
+41000 auction-pass
+41000 property-sell 1
+41200 auction-pass
+41400 auction-pass
+41600 auction-pass
+41600 price 11 0 -40
+41700 stock 11 0 -5
+41800 auction-pass
+41800 rent 13 -50
+42000 auction-pass
+42200 auction-pass
+42400 auction-pass
+42500 price 11 0 +25
+42600 auction-pass
+42600 stock 11 0 -3
+42700 rent 13 +30
+42800 auction-pass
+43000 auction-pass
+43200 auction-pass
+43400 auction-pass
+43400 price 11 0 -7
+43500 stock 11 0 +2
+43600 rent 13 -9
