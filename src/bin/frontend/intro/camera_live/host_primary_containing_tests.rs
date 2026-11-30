@@ -21,6 +21,7 @@ pub(crate) fn inspection_products(
     let now = Instant::now();
     Inspection {
         navigator_input: None,
+        citizen: Default::default(),
         tutorial_start: Default::default(),
         smoke_draw: None,
         smoke_state: None,

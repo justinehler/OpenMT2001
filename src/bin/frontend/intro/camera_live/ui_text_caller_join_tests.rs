@@ -46,6 +46,7 @@ fn inspection(assets: &Assets) -> Inspection {
     }
     Inspection {
         navigator_input: None,
+        citizen: Default::default(),
         tutorial_start: Default::default(),
         smoke_draw: None,
         smoke_state: None,

@@ -64,7 +64,8 @@ impl Assets {
         let mut text = self.font3.clone();
         let mut actions = self.font1.clone();
         art.rect(regions[0], [0xff6e04ab, 0xff6e04ab, 0x806e04ab, 0x806e04ab]);
-        art.rect(regions[1], [0x80909090; 4]);
+        // 0x4924f8..0x492523: the list heading fades from opaque to alpha 128.
+        art.rect(regions[1], [0xff909090, 0xff909090, 0x80909090, 0x80909090]);
         crate::ui::text_widget_style9(
             &mut title,
             &self.tab,
@@ -264,6 +265,23 @@ mod tests {
 
     fn rgb(color: u32) -> [f32; 3] {
         [16, 8, 0].map(|shift| ((color >> shift) & 255) as f32 / 255.)
+    }
+
+    #[test]
+    fn board_list_heading_fades_from_opaque_left_to_half_opaque_right() {
+        let assets = list_assets();
+        let surfaces = assets.board_surfaces(0, None, 0, None, None).unwrap();
+        let art = &surfaces[0];
+        let [l, t, r, b] = assets.panel(Page::Board).regions[1];
+        assert_eq!(
+            art.vertices[6..12]
+                .iter()
+                .map(|v| [v[0], v[1]])
+                .collect::<Vec<_>>(),
+            [[l, t], [l, b], [r, b], [l, t], [r, b], [r, t]]
+        );
+        assert!(art.vertices[6..12].iter().all(|v| v[3..6] == rgb(0x909090)));
+        assert_eq!(&art.alpha[6..12], &[255, 255, 128, 255, 128, 128]);
     }
 
     #[test]
@@ -500,7 +518,9 @@ mod tests {
         );
         assert!(Name::parse(b"../outside").is_err());
         assert!(Name::parse(b"").is_err());
-        assert!(board_selection::overlay(&mut city_strings[..2245], &language).is_err());
+        let mut shorter = city_strings[..2245].to_vec();
+        board_selection::overlay(&mut shorter, &language).unwrap();
+        assert_eq!(shorter[2245], b"Second Street");
         fs::remove_dir_all(root).unwrap();
     }
 

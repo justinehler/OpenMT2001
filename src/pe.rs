@@ -9,6 +9,8 @@ use crate::executable::{
 
 pub struct PeImage<'a> {
     view: View<'a>,
+    registrations:
+        std::sync::OnceLock<Result<crate::executable::registrations::Registrations, String>>,
 }
 
 enum View<'a> {
@@ -25,6 +27,7 @@ impl<'a> PeImage<'a> {
     /// This assumes the current 1.4 layout; it does not detect or adapt a build.
     pub fn parse(bytes: &'a [u8]) -> Result<Self, String> {
         Ok(Self {
+            registrations: std::sync::OnceLock::new(),
             view: View::Identity {
                 raw: RawPe::parse(bytes)?,
                 bytes,
@@ -36,6 +39,7 @@ impl<'a> PeImage<'a> {
     pub fn resolved(data: &'a ExecutableData) -> Self {
         Self {
             view: View::Resolved(data),
+            registrations: std::sync::OnceLock::new(),
         }
     }
 
@@ -58,6 +62,37 @@ impl<'a> PeImage<'a> {
                     .bytes)
             }
         }
+    }
+
+    /// Native input for typed extractors. Ordinary game payload reads retain
+    /// the canonical at() boundary; native addresses never enter dispatch.
+    pub fn raw(&self) -> &RawPe<'_> {
+        match &self.view {
+            View::Identity { raw, .. } => raw,
+            View::Resolved(data) => data.raw(),
+        }
+    }
+
+    /// Cached typed products, including the native binding graph that other
+    /// registration families must agree with.
+    pub fn registration_data(
+        &self,
+    ) -> Result<&crate::executable::registrations::Registrations, String> {
+        match &self.view {
+            View::Identity { raw, .. } => self
+                .registrations
+                .get_or_init(|| crate::executable::registrations::Registrations::discover(raw))
+                .as_ref()
+                .map_err(Clone::clone),
+            View::Resolved(data) => data.registration_data().map_err(|error| error.to_string()),
+        }
+    }
+
+    pub fn registrations(
+        &self,
+        family: crate::executable::schema::RegistrationFamily,
+    ) -> Result<&[crate::executable::schema::Registration], String> {
+        self.registration_data()?.family(family)
     }
 
     pub fn f32_at(&self, address: u32) -> Result<f32, String> {

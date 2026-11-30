@@ -15,6 +15,7 @@ pub mod business_report;
 pub mod campaign_store;
 pub mod category_reset;
 pub mod chimney_smoke;
+pub mod citizen;
 pub mod city_structures;
 pub mod clock;
 pub mod code_page;
@@ -44,6 +45,7 @@ pub mod navigator_map;
 pub mod network;
 pub mod opening_sequence;
 pub mod panels;
+pub mod patch;
 pub mod pause;
 pub mod pavement_resource;
 pub mod pe;
@@ -270,3 +272,6 @@ pub mod window_texture;
 
 #[cfg(test)]
 mod account_posting_test_support;
+
+/// Feature-level notices for optional user-supplied content.
+pub mod content_notice;

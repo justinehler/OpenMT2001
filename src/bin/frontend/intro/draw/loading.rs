@@ -260,6 +260,7 @@ impl Intro {
                     let pending_music_era=loaded.music_era;
                     let mut view = Inspection {
                         navigator_input: loaded.navigator_input,
+        citizen: Default::default(),
                         tutorial_start: camera_producer::TutorialStart::new(loaded.tutorial_session),
                         music_admission:self.focus.enabled().then(||self.focus.music_admission()),
                         camera_epoch: loaded.camera_epoch,
