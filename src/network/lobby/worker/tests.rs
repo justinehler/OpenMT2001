@@ -998,8 +998,14 @@ fn playing_survivor_promotes_past_a_removed_client_when_the_host_leaves() {
     loop {
         match survivor.poll_gameplay() {
             Some(network::commands::Gameplay::Frame(ingress)) => received.push(ingress.message),
-            Some(network::commands::Gameplay::Promoted { binding: seen }) => {
+            Some(network::commands::Gameplay::Promoted {
+                binding: seen,
+                departed,
+            }) => {
                 assert_eq!(seen, binding);
+                assert!(departed[0]);
+                assert!(departed[usize::from(removed_peer)]);
+                assert!(!departed[usize::from(survivor_peer)]);
                 break;
             }
             _ => (),
@@ -1564,7 +1570,16 @@ fn startup_directory_uses_reported_ports_and_lobby_admission_order_after_slot_re
         assert_ne!(address.port(), 0);
         let _socket = std::net::TcpStream::connect_timeout(&address, WAIT).unwrap();
         let binding = client.bind_world(u64::from(slot) + 10).unwrap();
-        assert!(client.owner.accept_standby(binding).unwrap().is_some());
+        // A completed connect need not already be visible to nonblocking
+        // accept. Wait for the pending socket, as the migration worker does.
+        let deadline = Instant::now() + WAIT;
+        while client.owner.accept_standby(binding).unwrap().is_none() {
+            assert!(
+                Instant::now() < deadline,
+                "standby connection was not accepted"
+            );
+            thread::sleep(Duration::from_millis(1));
+        }
     }
     assert_eq!(
         network::directory::successor(&directory, &[true; SLOTS]),
