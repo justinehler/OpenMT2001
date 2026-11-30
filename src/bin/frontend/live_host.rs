@@ -4311,9 +4311,63 @@ mod outcome_tests;
 #[path = "live_host/report_activity_tests.rs"]
 mod report_activity_tests;
 
+fn city_task_indices(
+    timers: &[openmt2001::timers::Task],
+    connected: bool,
+) -> Result<Vec<usize>, String> {
+    let indices: Vec<_> = timers
+        .iter()
+        .enumerate()
+        .filter_map(|(index, task)| {
+            matches!(
+                u32::from_le_bytes(task[16..20].try_into().unwrap()),
+                0x4baa10 | 0x4ba580 | 0x481680 | 0x450410
+            )
+            .then_some(index)
+        })
+        .collect();
+    // 450470 disables the process registration; it remains in later local
+    // cities. Keep its index and disabled state rather than counting it as a
+    // fourth required local task or removing it from the retained table.
+    let network_count = indices
+        .iter()
+        .filter(|&&i| timers[i][16..20] == 0x450410_u32.to_le_bytes())
+        .count();
+    if network_count > 1
+        || (connected && network_count != 1)
+        || indices.len() != 3 + network_count
+        || [0x4baa10, 0x4ba580, 0x481680].into_iter().any(|address| {
+            indices
+                .iter()
+                .filter(|i| u32::from_le_bytes(timers[**i][16..20].try_into().unwrap()) == address)
+                .count()
+                != 1
+        })
+    {
+        return Err("Missing unique original activity/interface/logic timer registration".into());
+    }
+    Ok(indices)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn retained_network_timer_does_not_block_a_later_local_city() {
+        let mut tasks = openmt2001::timers::startup_tasks([0; 20]);
+        let mut network = [0; 20];
+        openmt2001::timers::configure(&mut network, 5., 0x450410);
+        network[0] = 0; // Native 450470 keeps the registration after Quit.
+        tasks.push(network);
+        assert_eq!(city_task_indices(&tasks, false).unwrap(), vec![0, 2, 3, 4]);
+        assert_eq!(city_task_indices(&tasks, true).unwrap(), vec![0, 2, 3, 4]);
+        tasks.push(tasks[0]);
+        assert!(city_task_indices(&tasks, false).is_err());
+        tasks.pop();
+        tasks.push(network);
+        assert!(city_task_indices(&tasks, true).is_err());
+    }
+
     #[test]
     fn auction_save_collects_unobserved_message_promotions_without_advancing() {
         let mut host = Host::new([0.; 3]);

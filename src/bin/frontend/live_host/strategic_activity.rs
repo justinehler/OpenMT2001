@@ -8,24 +8,15 @@ pub(super) fn timer_indices(
     tasks: &[openmt2001::timers::Task],
     connected: bool,
 ) -> Result<Vec<usize>, String> {
-    let address =
-        |task: &openmt2001::timers::Task| u32::from_le_bytes(task[16..20].try_into().unwrap());
-    let controller = tasks.iter().filter(|t| address(t) == 0x4ba4d0).count() == 1;
-    let indices: Vec<_> = tasks
+    let mut indices = super::city_task_indices(tasks, connected)?;
+    let controllers: Vec<_> = tasks
         .iter()
         .enumerate()
-        .filter_map(|(i, t)| {
-            (matches!(address(t), 0x4baa10 | 0x4ba580 | 0x481680 | 0x450410)
-                || controller && address(t) == 0x4ba4d0)
-                .then_some(i)
-        })
+        .filter_map(|(index, task)| (task[16..20] == 0x4ba4d0_u32.to_le_bytes()).then_some(index))
         .collect();
-    if indices.len() != 3 + usize::from(connected) + usize::from(controller)
-        || [0x4baa10, 0x4ba580, 0x481680]
-            .into_iter()
-            .any(|a| indices.iter().filter(|&&i| address(&tasks[i]) == a).count() != 1)
-    {
-        return Err("Missing unique original activity/interface/logic timer registration".into());
+    if controllers.len() == 1 {
+        indices.push(controllers[0]);
+        indices.sort_unstable();
     }
     Ok(indices)
 }
@@ -181,6 +172,22 @@ mod tests {
             Some(7),
             "mode 4 retains"
         );
+    }
+
+    #[test]
+    fn strategic_timer_keeps_retained_network_registration_in_local_cities() {
+        let mut tasks = openmt2001::timers::startup_tasks([0; 20]);
+        let mut network = [0; 20];
+        openmt2001::timers::configure(&mut network, 5., 0x450410);
+        network[0] = 0;
+        tasks.push(network);
+        for connected in [false, true] {
+            assert_eq!(
+                timer_indices(&tasks, connected).unwrap(),
+                vec![0, 1, 2, 3, 4]
+            );
+        }
+        assert_eq!(tasks[4][0], 0);
     }
 
     #[test]

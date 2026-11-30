@@ -8,9 +8,11 @@ impl Intro {
             let size = presenter.window.inner_size();
             if let Some(menu) = &mut self.menu
                 && menu.update_city_header([size.width, size.height])
-                && let Some(locator) = &mut view.locator
             {
-                locator.dirty = true;
+                view.utility_report.dirty = true;
+                if let Some(locator) = &mut view.locator {
+                    locator.dirty = true;
+                }
             }
             if view.tutorial_start.holds_loading(
                 view.tutorial_camera_seen,
@@ -121,8 +123,13 @@ impl Intro {
                     })
                     .map(|(_, id)| id)
                     .zip(view.pointer.map(crate::tooltip::pointer_anchor))
-                    .or(navigator_tooltip)
-                    .or_else(|| visible_icon.zip(view.pointer.map(crate::tooltip::pointer_anchor)));
+                    .or_else(|| {
+                        crate::tooltip::ordinary_hover_caption(
+                            navigator_tooltip,
+                            target.is_some(),
+                            visible_icon.zip(view.pointer.map(crate::tooltip::pointer_anchor)),
+                        )
+                    });
                 if tooltip_state != view.tooltip_state {
                     view.tooltip = tooltip_state
                         .map(|(text_id, point)| {
@@ -338,6 +345,36 @@ impl Intro {
                             .apply_property_inspection(pending.category, result);
                         view.property_pending = None;
                     }
+                }
+                if view.utility_report.property_offer_open()
+                    && !view.strategic
+                    && view.main_panel_visible()
+                    && view.details_visible
+                    && view.adjustment.is_none()
+                    && view.planning.is_none()
+                    && !view.options_visible()
+                    && !view.settings_visible()
+                    && !view.save_visible()
+                    && !view.prompts.blocks_controls()
+                    && !view.stats_requested
+                    && !view.chat_panel.open
+                    && let Some((report, category)) = view
+                        .block_information
+                        .as_ref()
+                        .zip(view.utility_category(&self.assets.selection.blocks))
+                {
+                    // Body input clears the camera's mouse button state when
+                    // consumed; the amount control retains its own press.
+                    // Refresh its hit before servicing drag-off or re-entry.
+                    menu.locator_assets().property_pointer(
+                        &mut view.utility_report,
+                        view.pointer,
+                        report,
+                        category,
+                    );
+                    view.utility_report.held_update();
+                } else {
+                    view.utility_report.cancel_amount_press();
                 }
                 if view.property_pending.is_none()
                     && let Some(request) = view.utility_report.take_property_request()

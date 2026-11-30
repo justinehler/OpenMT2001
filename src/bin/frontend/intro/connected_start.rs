@@ -369,9 +369,11 @@ impl SceneInputs {
             .ok_or("Connected startup requires the process seed boundary")?;
         let session = crate::fresh_city::Session::initialize_connected_joined(
             crate::fresh_city::Inputs {
-                tree_locators: Some(
-                    openmt2001::trees::Assets::load(&image, &index, &self.archive)?.locators,
-                ),
+                tree_locators: Some(openmt2001::trees::ambient_locators(
+                    &image,
+                    &index,
+                    &self.archive,
+                )?),
                 image: &image,
                 board: &board,
                 file: &file,
@@ -428,6 +430,18 @@ pub(crate) fn shared_state(
     shared_state_with(session, image, 1, None)
 }
 
+// A departed host remains in row 0 as inactive kind 2. Selecting that row
+// would make the save guard mistake a surviving peer for an ended local game.
+// Every peer instead uses the same first surviving human for diagnostics.
+fn shared_current_player(players: &[openmt2001::player_manager::Player]) -> Option<u32> {
+    players
+        .iter()
+        .find(|player| {
+            player.bytes[0x10] != 0 && openmt2001::session_save::word(&player.bytes, 0x154) == 0
+        })
+        .map(|player| player.reference)
+}
+
 /// `shared_state` captured with the game mode and the Host's auction widgets,
 /// as the live save does (`save_v2_with_auction`), so it also works while
 /// an auction is open or after one has settled.
@@ -438,13 +452,8 @@ pub(crate) fn shared_state_with(
     auction: Option<openmt2001::session_save::AuctionHostState>,
 ) -> Result<Vec<Vec<u8>>, String> {
     let current = session.roster.status.current_player;
-    let first = session
-        .roster
-        .manager
-        .players
-        .first()
-        .ok_or("Connected city has no players")?
-        .reference;
+    let canonical = shared_current_player(&session.roster.manager.players)
+        .ok_or("Connected city has no active human players")?;
     let cash_display: Vec<[u8; 4]> = session
         .roster
         .manager
@@ -457,7 +466,7 @@ pub(crate) fn shared_state_with(
             old
         })
         .collect();
-    session.roster.status.current_player = first;
+    session.roster.status.current_player = canonical;
     let (camera, _) = fresh_city_camera();
     let bytes = crate::save_menu::cameras(None, camera)
         .and_then(|cameras| session.save_v2_with_auction(image, cameras, game_mode, auction));

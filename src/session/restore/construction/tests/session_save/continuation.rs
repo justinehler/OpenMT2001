@@ -355,12 +355,32 @@ fn optional_art_and_labels_preserve_synthetic_city_ticks_with_one_notice_each() 
         assert_eq!(city.advance(&image), control.advance(&image));
         assert_eq!(city.digest(), control.digest());
     }
+    // The retry capability is resolved, so it is not a degradation. Blank
+    // catalogues may independently lack their business and commodity labels.
     let rows: Vec<_> = report
-        .snapshot()
+        .notices()
         .into_iter()
-        .filter(|row| matches!(row.feature.as_str(), "Ambient lights" | "Labels"))
+        .filter(|row| {
+            matches!(
+                row.feature.as_str(),
+                "Ambient lights" | "Labels" | "Business labels" | "Commodity labels"
+            )
+        })
         .collect();
-    assert_eq!(rows.len(), 2);
+    let data = image.game_data().unwrap();
+    let mut missing_catalogues = 0;
+    for (key, feature) in [
+        (crate::game_data::BUSINESS_LABELS, "Business labels"),
+        (crate::game_data::COMMODITY_LABELS, "Commodity labels"),
+    ] {
+        let missing = usize::from(data.get(key).is_err());
+        missing_catalogues += missing;
+        assert_eq!(
+            rows.iter().filter(|row| row.feature == feature).count(),
+            missing
+        );
+    }
+    assert_eq!(rows.len(), 2 + missing_catalogues);
     assert_eq!(
         rows.iter()
             .filter(|row| row.feature == "Ambient lights")

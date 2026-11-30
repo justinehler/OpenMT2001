@@ -1,5 +1,5 @@
 //! Original46f130 event evaluation and46c080 time gates.
-use super::lifecycle::{auxiliary, card_row};
+use super::lifecycle::{auxiliary, card};
 use crate::{
     pe::PeImage,
     player_manager::{Player, put, word},
@@ -55,10 +55,7 @@ pub fn evaluate(
 ) -> Result<(), String> {
     let reference = word(&player.bytes, 0x21c);
     let index = auxiliary(player, reference)?;
-    let kind = word(
-        card_row(image, word(&player.auxiliaries[index].bytes, 4))?,
-        8,
-    );
+    let kind = card(image, word(&player.auxiliaries[index].bytes, 4))?.operand() as u32;
     let mut discard = false;
     if allowed(kind, hour, period) {
         let choice = call(Call::Choose(kind), player)?;

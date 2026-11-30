@@ -91,6 +91,10 @@ impl TextNamespace {
         self.rows.len()
     }
 
+    pub(crate) fn native_row_count(&self) -> usize {
+        self.native_rows
+    }
+
     pub(crate) fn complete(&self) -> bool {
         self.rows
             .iter()

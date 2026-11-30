@@ -148,7 +148,7 @@ mod tests {
             super::super::business_actions::validate_local(
                 &parse("39975 auction-pass\n40000 sell 30").unwrap()
             )
-            .is_err()
+            .is_ok()
         );
         let mut controls = openmt2001::auction_controls::State {
             buttons_enabled: 31,

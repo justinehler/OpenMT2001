@@ -14,6 +14,9 @@ pub struct PackedLanguage {
     namespace: TextNamespace,
 }
 impl PackedLanguage {
+    pub(crate) fn source_namespace(&self) -> &TextNamespace {
+        &self.namespace
+    }
     /// Factored existing menu/tooltip/result parser: OFF contains u16 lengths.
     pub fn parse(off: &[u8], bytes: Vec<u8>) -> Result<Self, String> {
         let namespace = TextNamespace::for_bank(off, &bytes, off.len() / 2);
