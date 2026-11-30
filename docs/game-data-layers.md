@@ -438,3 +438,5 @@ pack persistence, and wholesale process-section transport.
 
 Completion means every consumed executable input has a named owner, every
 runtime path uses the validated pack, and setup presents one honest outcome.
+
+Transport extraction uses the supplied file's semantic operands: disc 1.0 selects a different lane-spacing fraction slot, while the engine keeps the same algorithms for every copy.
