@@ -848,8 +848,15 @@ impl Intro {
     ) {
         if let Some(view) = &mut self.inspection {
             if button == winit::event::MouseButton::Left && !pressed {
-                let captured = navigator_input::button(&mut view.navigator_pressed, false, false);
-                if captured {
+                // Release retained indicators before another control can consume the edge.
+                let report_captured = view.utility_report.report_scroll.pressed.is_some();
+                if report_captured {
+                    view.utility_report.mouse(false);
+                    view.double_click.clear();
+                }
+                let navigator_captured =
+                    navigator_input::button(&mut view.navigator_pressed, false, false);
+                if report_captured || navigator_captured {
                     view.mouse_buttons[0] = false;
                     return;
                 }
@@ -2477,8 +2484,14 @@ impl Intro {
         }
     }
     pub fn inspection_unfocus(&mut self) {
-        if let Some(view) = &mut self.inspection {
+        Self::unfocus_inspection(self.inspection.as_mut());
+    }
+    pub(super) fn unfocus_inspection(inspection: Option<&mut Inspection>) {
+        if let Some(view) = inspection {
             view.toolbar_input.cancel();
+            view.utility_report.dirty |= view.utility_report.report_scroll.pressed.is_some()
+                || view.utility_report.report_scroll.hover.is_some();
+            view.utility_report.report_scroll.cancel();
             view.toolbar_right_held = false;
             if let Some(planning) = &mut view.planning {
                 planning.cancel_press();
@@ -2532,4 +2545,56 @@ fn escape_in_city(
         view.open_options()?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod property_focus_tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "requires original city/audio assets; CPU-only focus-loss caller"]
+    fn property_report_focus_loss_cancels_held_arrow_through_inspection_handler() {
+        std::thread::Builder::new()
+            .stack_size(32 * 1024 * 1024)
+            .spawn(|| {
+                let root = openmt2001::fixtures::unique_scratch("PROPERTY_FOCUS");
+                let (mut view, _process) =
+                    crate::intro::process_review_tests::audio_view(root.clone());
+                let layout = crate::utility_report::property_scroll::Layout::new(
+                    [30., 40., 190., 320.],
+                    16.,
+                    false,
+                    60,
+                );
+                view.utility_report.report_scroll.pointer(
+                    Some(layout),
+                    1,
+                    Some([182., 312.]),
+                    &mut view.utility_report.scroll,
+                );
+                view.utility_report
+                    .report_scroll
+                    .mouse(true, &mut view.utility_report.scroll);
+                view.mouse_buttons[0] = true;
+                let offset = view.utility_report.scroll;
+                assert_eq!(offset, 1);
+                Intro::unfocus_inspection(Some(&mut view));
+                assert!(!view.mouse_buttons[0]);
+                assert!(view.utility_report.report_scroll.pressed.is_none());
+                assert!(view.utility_report.report_scroll.hover.is_none());
+                for _ in 0..50 {
+                    view.utility_report
+                        .report_scroll
+                        .service(&mut view.utility_report.scroll);
+                }
+                assert_eq!(
+                    view.utility_report.scroll, offset,
+                    "release outside the window cannot keep scrolling"
+                );
+                std::fs::remove_dir_all(root).unwrap();
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
 }
