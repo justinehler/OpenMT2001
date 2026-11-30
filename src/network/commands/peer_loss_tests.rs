@@ -473,7 +473,7 @@ fn departure_pump_retries_failed_removal_publication_without_repeating_status() 
 fn departure_queue_backpressure_does_not_fail_the_live_pump() {
     use crate::network::lobby::worker::tests as workers;
     let bytes = image_bytes();
-    let image = crate::pe::PeImage::parse(&bytes).unwrap();
+    let image = crate::game_data::test_support::session_image(&bytes).unwrap();
     let board = crate::board::Board::from_v14(&image).unwrap();
     let mut left = three_humans(&image, &board);
     let mut right = three_humans(&image, &board);
