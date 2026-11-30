@@ -624,7 +624,8 @@ mod tests {
         let scratch = openmt2001::fixtures::ScratchDirectory::new("fog-settings");
         let mut page = EnginePage::new(RenderSettings::load(&scratch.0));
         page.open();
-        page.selected = EnginePage::LABELS.iter().position(|s| *s == "Fog").unwrap();
+        let fog_row = EnginePage::LABELS.iter().position(|s| *s == "Fog").unwrap();
+        page.selected = fog_row;
         page.cycle(1);
         assert!(!page.settings.fog);
         page.close(&scratch.0).unwrap();
@@ -634,7 +635,7 @@ mod tests {
         );
         assert_eq!(RenderSettings::load(&scratch.0), page.settings);
         page.open();
-        page.selected = EnginePage::LABELS.len() - 1;
+        page.selected = fog_row;
         page.cycle(-1);
         page.close(&scratch.0).unwrap();
         assert!(RenderSettings::load(&scratch.0).fog);
