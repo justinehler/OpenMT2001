@@ -683,6 +683,7 @@ impl Intro {
                 }
             }
             if view.auction_visible()
+                && !view.options_visible()
                 && let (Some(menu), Some(auction)) = (
                     &self.menu,
                     view.live_status
