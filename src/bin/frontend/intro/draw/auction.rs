@@ -30,6 +30,8 @@ impl Intro {
             view.auction.reframe(&self.renderer, self.world_size)?;
             view.auction
                 .update_participants(&self.renderer, &auction.participants)?;
+            view.auction
+                .update_markers(&self.renderer, auction.floor_marker_x)?;
             view.auction_panel.set_world_size(self.world_size);
             view.auction
                 .update_spotlights(&self.renderer, &auction.spotlights)?;
