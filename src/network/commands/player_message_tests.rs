@@ -276,7 +276,7 @@ fn a_burst_of_player_messages_waits_for_the_inbox_without_ending_the_session() {
             .send_player_message(&client, Route::NetworkSend, &packet(index))
             .unwrap();
     }
-    let mut pump = |authority: &mut Peer| {
+    let pump = |authority: &mut Peer| {
         authority
             .adapter
             .pump(
