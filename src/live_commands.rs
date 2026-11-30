@@ -1168,6 +1168,7 @@ impl Runtime<'_> {
                     },
                     |call| {
                         if call == crate::outcome_notice::Call::Pause {
+                            self.city.result_notice = true;
                             self.city.pause.pause(0, |timers, _| {
                                 event(
                                     Event::Outcome(crate::outcome_notice::Call::Timers(timers)),

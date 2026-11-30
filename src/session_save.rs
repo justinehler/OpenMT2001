@@ -13,6 +13,20 @@ use crate::{
 };
 pub use auction::{AuctionContinuation, AuctionHostState, AuctionLoadMode};
 
+pub const ENDED_GAME_SAVE_ERROR: &str =
+    "Saving after the local player's game has ended is unavailable";
+pub const ENDED_GAME_LOAD_ERROR: &str =
+    "This save was written after the game ended and cannot be resumed";
+
+fn validate_saved_player_runtime(bytes: &[u8]) -> Result<(), String> {
+    // 48af20 changes the human's kind in place. Older engine writers retained
+    // its short human body, while 48c800/48c5d0 recreate kind 2 as an AI.
+    if bytes.len() == 0x224 && bytes[0x10] == 0 && word(bytes, 0x154) == 2 {
+        return Err(ENDED_GAME_LOAD_ERROR.into());
+    }
+    Ok(())
+}
+
 pub fn word(bytes: &[u8], at: usize) -> u32 {
     u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap())
 }
@@ -911,6 +925,7 @@ impl<'data> Session<'data> {
         for (player, native) in self.roster.manager.players.iter_mut().zip(&native_players) {
             let reference = p.word()?;
             let bytes = p.blob()?;
+            validate_saved_player_runtime(bytes)?;
             if reference != player.reference || bytes.len() != player.bytes.len() {
                 return Err("V2 player allocation differs from checked native constructor".into());
             }
@@ -1267,8 +1282,16 @@ impl SaveProjection<'_> {
             return Err("Unsupported tutorial state".into());
         }
 
-        if self.result_present {
-            return Err("Saving a result presentation is not yet supported".into());
+        // 48b560 holds the result modal; 4ba580 blocks Options while that
+        // pause is held. 48b490 then starts the ending, without a city resume.
+        if self.result_present
+            || self.city.result_notice
+            || self.roster.manager.players.iter().any(|player| {
+                player.reference == self.roster.status.current_player
+                    && word(&player.bytes, 0x154) == 2
+            })
+        {
+            return Err(ENDED_GAME_SAVE_ERROR.into());
         }
         if !matches!(interface_mode, 0 | 3) {
             return Err("Saving this interface view is unsupported".into());
@@ -1674,5 +1697,25 @@ impl AutosaveRequest for SaveRequest<'_, '_> {
             .take()
             .ok_or("Autosave request already consumed")?;
         projection.encode(self.image, cameras, game_mode, host, interface_mode)
+    }
+}
+
+#[cfg(test)]
+mod result_save_tests {
+    use super::*;
+
+    #[test]
+    fn old_ended_human_save_has_actionable_load_error() {
+        let mut bytes = vec![0; 0x224];
+        put(&mut bytes, 0x154, 2);
+        assert_eq!(
+            validate_saved_player_runtime(&bytes),
+            Err(ENDED_GAME_LOAD_ERROR.into())
+        );
+        bytes[0x10] = 1;
+        assert!(validate_saved_player_runtime(&bytes).is_ok());
+        bytes[0x10] = 0;
+        bytes.resize(0x1e50, 0);
+        assert!(validate_saved_player_runtime(&bytes).is_ok());
     }
 }

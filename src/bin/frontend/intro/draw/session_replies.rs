@@ -274,9 +274,14 @@ impl Intro {
                                 view.save_dialog.fail(format!("Save failed: {error}"));
                             }
                         }
+                        if status.result_notice {
+                            view.game_options.close();
+                            view.options_ack.cancel();
+                        }
                         view.game_options.set_save_disabled(
                             !view.options_ack.ready()
                                 || status.tutorial_session
+                                || status.result_notice
                                 || status.network_enabled
                                 || status.failure.is_some()
                                 || view
