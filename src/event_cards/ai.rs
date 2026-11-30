@@ -57,17 +57,19 @@ pub fn evaluate(
     let index = auxiliary(player, reference)?;
     let kind = card(image, word(&player.auxiliaries[index].bytes, 4))?.operand() as u32;
     let data = image.game_data()?;
-    let Ok(parameters) = data.get(crate::game_data::cards::SELECTION_PARAMETERS) else {
-        return Ok(());
-    };
-    if data
-        .get(crate::game_data::cards::CATEGORY_SELECTION)
-        .is_err()
-    {
-        return Ok(());
-    }
+    // A copy without its targeting values keeps the card; one already used is
+    // still retired below.
+    let targeting = data
+        .get(crate::game_data::cards::SELECTION_PARAMETERS)
+        .ok()
+        .filter(|_| {
+            data.get(crate::game_data::cards::CATEGORY_SELECTION)
+                .is_ok()
+        });
     let mut discard = false;
-    if allowed(kind, hour, period) {
+    if let Some(parameters) = targeting
+        && allowed(kind, hour, period)
+    {
         let choice = call(Call::Choose(kind), player)?;
         let mut select = false;
         match kind {
@@ -238,6 +240,51 @@ pub fn run_update(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn missing_targeting_values_keep_the_card_but_retire_a_used_one() {
+        let mut bytes = vec![0; 0x400];
+        bytes[..2].copy_from_slice(b"MZ");
+        bytes[0x3c] = 0x80;
+        bytes[0x80..0x84].copy_from_slice(b"PE\0\0");
+        bytes[0x84..0x86].copy_from_slice(&0x14cu16.to_le_bytes());
+        bytes[0x86] = 1;
+        bytes[0x94] = 32;
+        bytes[0x98..0x9a].copy_from_slice(&0x10bu16.to_le_bytes());
+        bytes[0xb6] = 0x40;
+        bytes[0xc9] = 2;
+        bytes[0xcd] = 2;
+        let records = crate::game_data::cards::CardRecords {
+            rows: std::array::from_fn(|_| crate::game_data::cards::CardRecord::decode([0; 20])),
+        };
+        let data = crate::game_data::testing::authored_cards(records, None).unwrap();
+        let image = PeImage::with_test_game_data(&bytes, data).unwrap();
+        for used in [0, 1] {
+            let mut auxiliary = [0; 0x30];
+            auxiliary[8] = used;
+            auxiliary[0x14] = 7;
+            let mut player = Player {
+                reference: 7,
+                bytes: vec![0; 0x1400],
+                auxiliaries: vec![crate::player_manager::Auxiliary {
+                    reference: 9,
+                    bytes: auxiliary,
+                }],
+            };
+            put(&mut player.bytes, 0x21c, 9);
+            let mut calls = vec![];
+            evaluate(&mut player, 12, 0, &image, |call, _| {
+                calls.push(call);
+                Ok(Choice::default())
+            })
+            .unwrap();
+            let expected = if used == 0 {
+                vec![]
+            } else {
+                vec![Call::Retire(9)]
+            };
+            assert_eq!(calls, expected, "used {used}");
+        }
+    }
     struct Reader<'a>(&'a [u8]);
     impl<'a> Reader<'a> {
         fn take(&mut self, n: usize) -> &'a [u8] {
