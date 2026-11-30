@@ -15,6 +15,42 @@ use openmt2001::{
 use std::{fs, path::Path};
 const PANEL: &str = "gamedata2\\brand_new_panels\\network_chat_V2.tm";
 
+/// ParticipantLobby's 0x4a1c20 caption, distinct from campaign token setup.
+/// A template without directives stays unchanged, as in the native formatter.
+pub(super) fn difficulty_caption(
+    strings: &[Vec<u8>],
+    difficulty: u32,
+    objective_kind: i32,
+    target: f32,
+) -> Result<Vec<u8>, String> {
+    use openmt2001::prompt_format::{Argument, resource};
+    let id = [1654, 1655, 1658]
+        .get(difficulty as usize)
+        .ok_or("invalid lobby difficulty")?;
+    let template = strings.get(*id).ok_or("lobby difficulty label missing")?;
+    if !target.is_finite() {
+        return Err("invalid lobby objective target".into());
+    }
+    // The original truncates to i64, then passes its low word to the widget.
+    let target = target.trunc() as i64 as i32;
+    let money;
+    let argument = if matches!(objective_kind, 3 | 5) {
+        money = ui::integer_money(
+            target,
+            strings.get(2243).ok_or("currency symbol missing")?,
+            strings.get(2244).ok_or("currency layout missing")?.first() != Some(&b'L'),
+        );
+        Argument::Glyphs(&money)
+    } else {
+        Argument::Word(target as u32)
+    };
+    let output = resource(template, strings, &[argument]);
+    if !output.complete {
+        return Err("invalid lobby difficulty template".into());
+    }
+    Ok(output.glyphs)
+}
+
 pub enum Outcome {
     None,
     Back(skirmish_setup::Handoff),
@@ -876,6 +912,64 @@ impl RosterPanel {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn lobby_difficulty_caption_formats_all_objective_kinds_and_difficulties() {
+        let packed = |raw: &[u8]| raw.iter().map(|b| b - 32).collect::<Vec<_>>();
+        let mut strings = vec![vec![]; 2245];
+        strings[0] = (0..224).collect();
+        strings[2243] = packed(b"XYZ");
+        for kind in 0..=6 {
+            for (difficulty, id) in [1654, 1655, 1658].into_iter().enumerate() {
+                for (target, digits) in [(12345.875, "12345"), (-12.875, "-12")] {
+                    for suffix in [false, true] {
+                        strings[2244] = vec![if suffix { b'R' } else { b'L' }];
+                        let currency = matches!(kind, 3 | 5);
+                        let template =
+                            format!("Choice{difficulty}: %{}!", if currency { 's' } else { 'd' });
+                        strings[id] = packed(template.as_bytes());
+                        let value = if currency {
+                            let magnitude = digits.trim_start_matches('-');
+                            let sign = if target < 0. { "-" } else { "" };
+                            if suffix {
+                                format!("{sign}{magnitude}XYZ")
+                            } else {
+                                format!("{sign}XYZ{magnitude}")
+                            }
+                        } else {
+                            digits.to_owned()
+                        };
+                        assert_eq!(
+                            difficulty_caption(&strings, difficulty as u32, kind, target).unwrap(),
+                            packed(format!("Choice{difficulty}: {value}!").as_bytes()),
+                            "kind {kind}, difficulty {difficulty}, suffix {suffix}"
+                        );
+                        strings[id] = packed(b"Standalone label");
+                        assert_eq!(
+                            difficulty_caption(&strings, difficulty as u32, kind, target).unwrap(),
+                            strings[id],
+                            "native formatting does not append an unused argument"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn lobby_difficulty_caption_uses_truncated_low_word_and_rejects_invalid_input() {
+        let packed = |raw: &[u8]| raw.iter().map(|b| b - 32).collect::<Vec<_>>();
+        let mut strings = vec![vec![]; 2245];
+        strings[0] = (0..224).collect();
+        strings[1654] = packed(b"Target %d");
+        assert_eq!(
+            difficulty_caption(&strings, 0, 6, 4294967296.).unwrap(),
+            packed(b"Target 0")
+        );
+        assert!(difficulty_caption(&strings, 3, 6, 1.).is_err());
+        assert!(difficulty_caption(&strings, 0, 6, f32::NAN).is_err());
+        strings[1654] = packed(b"Target %d %d");
+        assert!(difficulty_caption(&strings, 0, 6, 1.).is_err());
+    }
     #[test]
     fn name_entry_keeps_code_page_bytes_and_uses_font_three_limits() {
         let mut panel = synthetic_panel();

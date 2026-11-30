@@ -48,13 +48,18 @@ impl crate::script_events::Host for AiEvents<'_, '_> {
                 components: &mut city.construction_components,
                 hour: self.hour,
                 mode: city.objective.kind as u32,
-                allowance: i32::from_le_bytes(
-                    self.image
-                        .at(0x541c7c, 4)?
-                        .try_into()
-                        .map_err(|_| "AI allowance truncated")?,
-                ),
-                discount: self.image.f32_at(0x53be78)?,
+                allowance: self
+                    .image
+                    .game_data()?
+                    .get(crate::game_data::economy::CONSTRUCTION_ALLOWANCE)
+                    .map_err(|e| e.to_string())?
+                    .amount,
+                discount: self
+                    .image
+                    .game_data()?
+                    .get(crate::game_data::economy::CONSTRUCTION_ALLOWANCE)
+                    .map_err(|e| e.to_string())?
+                    .discount,
                 affordability_override: false,
             };
             let mut context = crate::ai_script::selection::World {
@@ -549,7 +554,12 @@ impl Session<'_> {
     ) -> Result<(), String> {
         self.pump_connected_commands(assets.image, policy)?;
         // The receive router runs in network maintenance, even while paused.
-        if self.scripts.runtime.session_ended() {
+        if self.scripts.runtime.session_ended()
+            || self
+                .connected
+                .as_ref()
+                .is_some_and(|c| c.commands.publication_blocked())
+        {
             return Ok(());
         }
         self.receive_connected_messages(assets.image, policy.player_message_prior, &mut boundary)?;
@@ -756,6 +766,7 @@ impl Session<'_> {
                                         CalendarEvent::Clock(crate::clock::Event::Autosave) => {
                                             if city.result_notice { return Ok(false); }
                                             let projection=crate::session_save::SaveProjection {
+                                                script_camera: self.hooks.headless_script_camera(),
                                                 live_commands: &self.live_commands,
                                                 city,
                                                 clock,
@@ -1395,16 +1406,16 @@ impl Session<'_> {
                                             ownership_refresh_counter:&mut city.ownership_refresh_counter,
                                             utility_enabled:context.utilities.enabled,
                                             liquidation_targets:&mut self.roster.liquidation_targets,
-                                            colors:Some(crate::ai_messages::offers::execution::Colors{
+                                            colors:self.player_style_indices.as_ref().map(|players| crate::ai_messages::offers::execution::Colors{
                                                 banks:[&self.building_styles.qualities[0],&self.building_styles.qualities[1],&self.building_styles.qualities[2]],
-                                                players:&self.player_style_indices,
+                                                players,
                                             }),
                                             category_counts:&mut self.roster.category_counts,
                                             ai_demand_rows:&city.ai_demand.rows,
                                     active_player_count:u32::from_le_bytes(manager.bytes[12..16].try_into().unwrap()),
                                             construction_components:&mut city.construction_components,
-                                            construction_allowance:i32::from_le_bytes(image.at(0x541c7c,4)?.try_into().unwrap()),
-                                            construction_discount:image.f32_at(0x53be78)?,
+                                            construction_allowance:image.game_data()?.get(crate::game_data::economy::CONSTRUCTION_ALLOWANCE).map_err(|e| e.to_string())?.amount,
+                                            construction_discount:image.game_data()?.get(crate::game_data::economy::CONSTRUCTION_ALLOWANCE).map_err(|e| e.to_string())?.discount,
                                             affordability_override:false,
                                             acquisition_checks:false, //4b91b1 startup default.
                                             proposal_identity:&mut self.roster.proposal_identity,
@@ -1723,6 +1734,7 @@ mod modal_speed_tests {
                 dismissal_id: 0,
                 dialog: None,
                 card: Some(crate::prompt_queue::CardText {
+                    affected_body: None,
                     portrait: 1,
                     actor: [0; 96],
                     amount: None,

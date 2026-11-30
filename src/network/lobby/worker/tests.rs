@@ -15,6 +15,9 @@ fn owner() -> &'static Owner {
 pub(crate) fn captured_owner(handle: &Handle) -> &'static Owner {
     handle.owner
 }
+pub(crate) fn gameplay_capacity(handle: &mut Handle, capacity: usize) -> usize {
+    handle.gameplay_commands.set_capacity(capacity)
+}
 pub(crate) fn transport_closed(owner: &Owner) -> bool {
     owner.lock().unwrap().transport.is_none()
 }

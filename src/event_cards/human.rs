@@ -36,7 +36,7 @@ pub fn open(
     call(Call::Activate, player)?;
     let index = lifecycle::auxiliary(player, reference)?;
     let card = word(&player.auxiliaries[index].bytes, 4);
-    if word(lifecycle::card_row(image, card)?, 0) != 2 {
+    if lifecycle::card(image, card)?.kind() != 2 {
         lifecycle::retire(player, reference, validate, |command, p| {
             call(Call::Submit(command), p)
         })?;
