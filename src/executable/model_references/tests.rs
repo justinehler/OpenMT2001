@@ -320,10 +320,11 @@ fn optional_appearances_and_crane_do_not_remove_simulation_bounds() {
             variant: 0,
             auxiliaries: [[0; 300]; 2],
             effects: [[0; 20]; 9],
-            models: [0; 4],
+            models: Some([0; 4]),
         },
         aircraft: [[0; 304]; 8],
         trains: [[0; 60]; 10],
+        train_motion: None,
         environment: Default::default(),
         first_frame: false,
     };
@@ -385,4 +386,100 @@ fn original_model_loaders_all_builds() {
         assert!(!models.crane_available());
         assert!(models.routes().is_ok());
     }
+}
+
+fn ambient_fixture() -> Fixture {
+    ambient_fixture_variant(2, 0x1d, 0)
+}
+fn ambient_fixture_variant(destination: u8, sib: u8, delta: usize) -> Fixture {
+    let mut f = Fixture::new();
+    f.family(Family::Transport);
+    f.family(Family::Actors);
+    let table = DATA + 0x6000 + delta as u32;
+    let tick = table + 64;
+    let length = table + 96;
+    for (i, role) in [31, 28, 30, 29].into_iter().enumerate() {
+        put32(&mut f.bytes, 0x16200 + delta + i * 4, HANDLES + role * 16);
+    }
+    put32(&mut f.bytes, 0x16240 + delta, 37 + delta as u32);
+    put32(
+        &mut f.bytes,
+        0x16260 + delta,
+        (23.25f32 + delta as f32).to_bits(),
+    );
+    f.emit(&[0x8b, (destination << 3) | 4, sib]);
+    f.emit(&table.to_le_bytes());
+    f.emit(&[0x90; 16]);
+    for role in [14, 15] {
+        f.emit(&[0xa1]);
+        f.emit(&tick.to_le_bytes());
+        f.emit(&[0x8b, ((destination ^ 3) << 3) | 5]);
+        f.emit(&(HANDLES + role * 16).to_le_bytes());
+        f.emit(&[0x90; 4]);
+    }
+    f.emit(&[0xd8, 0x35]);
+    f.emit(&length.to_le_bytes());
+    f.emit(&[0x90; 16]);
+    f.emit(&[0xa1]);
+    f.emit(&(HANDLES + 11 * 16).to_le_bytes());
+    f.emit(&[0xd9, 0x1d]);
+    f.emit(&length.to_le_bytes());
+    f
+}
+#[test]
+fn moved_ambient_referents_normalize_to_roles_and_match_locator_owners() {
+    use crate::game_data::transport::ShipModel;
+    for (destination, sib, delta) in [(2, 0x1d, 0), (5, 0xf5, 128)] {
+        let f = ambient_fixture_variant(destination, sib, delta);
+        let raw = RawPe::parse(&f.bytes).unwrap();
+        let v = ambient_defaults(&raw).unwrap();
+        assert_eq!(
+            v.ships,
+            [
+                ShipModel::Tanker,
+                ShipModel::Liner,
+                ShipModel::Cargo,
+                ShipModel::Cruise
+            ]
+        );
+        assert_eq!(v.sequence_tick, 37 + delta as u32);
+        assert_eq!(v.rope_length.to_bits(), (23.25f32 + delta as f32).to_bits());
+        let image = crate::pe::PeImage::parse(&f.bytes).unwrap();
+        let scene = crate::traffic::scene::Scene::fresh(&image, [3, 5, 7]).unwrap();
+        assert_eq!(
+            scene.hourly.models,
+            Some(v.ships.map(crate::traffic::models::ship_reference))
+        );
+        assert_eq!(scene.environment.sequence_tick, 37 + delta as u32);
+        assert_eq!(
+            scene.environment.rope.length.to_bits(),
+            (23.25f32 + delta as f32).to_bits()
+        );
+    }
+}
+#[test]
+fn absent_or_ambiguous_ambient_table_disables_only_ambient_effects() {
+    use crate::game_data::Absence;
+    let mut f = ambient_fixture();
+    let second = DATA + 0x6100;
+    f.emit(&[0x8b, 0x3c, 0xed]);
+    f.emit(&second.to_le_bytes());
+    f.emit(&[0x90; 16]);
+    let table = f.bytes[0x16200..0x16210].to_vec();
+    f.bytes[0x16300..0x16310].copy_from_slice(&table);
+    let raw = RawPe::parse(&f.bytes).unwrap();
+    assert_eq!(ambient_defaults(&raw), Err(Absence::Ambiguous));
+    f.bytes[0x16200..0x16210].fill(0);
+    f.bytes[0x16300..0x16310].fill(0);
+    let image = crate::pe::PeImage::parse(&f.bytes).unwrap();
+    let scene = crate::traffic::scene::Scene::fresh(&image, [3, 5, 7]).unwrap();
+    assert!(scene.hourly.models.is_none());
+    assert!(
+        image
+            .game_data()
+            .unwrap()
+            .require_city("invented city")
+            .is_ok()
+    );
+    assert!(scene.hourly.effects.iter().flatten().all(|&b| b == 0));
 }

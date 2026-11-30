@@ -204,6 +204,8 @@ fn moved_pe_produces_named_product_retained_after_source_is_dropped() {
             .unwrap(),
         0x43b2_8000
     );
+    // This fixture supplies only the retry item. Other catalogue families may
+    // legitimately report absence as subsystem extractors are added.
     assert!(
         report
             .notices()

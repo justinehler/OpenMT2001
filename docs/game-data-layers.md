@@ -263,7 +263,8 @@ relocation-masked code relationships; missing, ambiguous and malformed results
 remain explicit availability. An unavailable selector disables its cache/batch
 state; registered fonts remain selectable directly with one capability notice.
 The text loader no longer imports whole sections for those three words. A
-missing startup reference retains #1157's existing loader-zero derivation and notice; this does not resolve the missing reference.
+missing startup reference retains #1157's existing loader-zero derivation and
+notice; this does not resolve the missing reference.
 
 Still open in N10: all 18 primary, 23 frontend and seven auction entity births,
 native method-role normalization, the generic PE/Cells helpers and static
@@ -458,3 +459,5 @@ pack persistence, and wholesale process-section transport.
 
 Completion means every consumed executable input has a named owner, every
 runtime path uses the validated pack, and setup presents one honest outcome.
+
+Transport extraction uses the supplied file's semantic operands: disc 1.0 selects a different lane-spacing fraction slot, while the engine keeps the same algorithms for every copy.

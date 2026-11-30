@@ -7,6 +7,7 @@
 //! # }
 //! ```
 use crate::executable::notice::{Report, State};
+pub mod transport;
 use std::{
     any::{Any, TypeId},
     collections::BTreeMap,

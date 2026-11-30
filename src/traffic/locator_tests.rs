@@ -63,10 +63,11 @@ fn native_locator_and_aircraft_match() {
                     variant: 0,
                     auxiliaries: [[0; 300]; 2],
                     effects: [[0; 20]; 9],
-                    models: [0; 4],
+                    models: Some([0; 4]),
                 },
                 aircraft: [[0; 304]; 8],
                 trains: [[0; 60]; 10],
+                train_motion: None,
                 environment: Environment {
                     crane_position: [0.; 3],
                     ship_position: [0.; 3],
