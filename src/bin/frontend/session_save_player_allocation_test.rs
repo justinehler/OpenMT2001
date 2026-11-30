@@ -3,9 +3,24 @@ use super::*;
 #[test]
 #[ignore = "requires original v1.4 assets and scripts; Host Save As across a held-card import and auction"]
 fn session_save_player_allocations_survive_native_import_and_auction() {
+    player_allocation_roundtrip(None);
+    if let Some(path) = openmt2001::fixtures::optional("PLAYER_ALLOCATION_SAVE") {
+        player_allocation_roundtrip(Some(path));
+    }
+}
+
+fn player_allocation_roundtrip(fixture: Option<std::path::PathBuf>) {
     std::thread::Builder::new()
         .stack_size(32 * 1024 * 1024)
-        .spawn(|| {
+        .spawn(move || {
+            eprintln!(
+                "player allocation fixture: {}",
+                if fixture.is_some() {
+                    "supplied"
+                } else {
+                    "built-in"
+                }
+            );
             use crate::fresh_city::{CommandAssets, Inputs, Policy};
             let read = |key| std::fs::read(openmt2001::fixtures::path(key)).unwrap();
             let exe = read("OPENMT2001_EXE");
@@ -73,29 +88,28 @@ fn session_save_player_allocations_survive_native_import_and_auction() {
 
             let scratch =
                 openmt2001::fixtures::ScratchDirectory::new("PLAYER_ALLOCATION_SAVE_TEST");
-            let original =
-                if let Some(path) = openmt2001::fixtures::optional("PLAYER_ALLOCATION_SAVE") {
-                    std::fs::read(path).unwrap()
-                } else {
-                    // Make a native-format input with a held card before another
-                    // player. This needs original assets, but no private save fixture.
-                    let mut source = Session::initialize(inputs(), policy()).unwrap();
-                    assert!(source.roster.manager.players.len() > 1);
-                    put(&mut source.roster.manager.players[0].bytes, 0x1b8, 1);
-                    let bytes = source.save_v2(&image, cameras, 1).unwrap();
-                    let save = SaveFile::parse(&bytes).unwrap();
-                    assert!(save.auction().unwrap().is_none());
-                    let end = save
-                        .sections
-                        .iter()
-                        .find(|s| s.tag == extension::TAG)
-                        .unwrap()
-                        .offset;
-                    let mut native = bytes[..end].to_vec();
-                    native.extend_from_slice(&u32::MAX.to_le_bytes());
-                    native.extend_from_slice(&save.terminator_padding);
-                    native
-                };
+            let original = if let Some(path) = fixture {
+                std::fs::read(path).unwrap()
+            } else {
+                // Make a native-format input with a held card before another
+                // player. This needs original assets, but no private save fixture.
+                let mut source = Session::initialize(inputs(), policy()).unwrap();
+                assert!(source.roster.manager.players.len() > 1);
+                put(&mut source.roster.manager.players[0].bytes, 0x1b8, 1);
+                let bytes = source.save_v2(&image, cameras, 1).unwrap();
+                let save = SaveFile::parse(&bytes).unwrap();
+                assert!(save.auction().unwrap().is_none());
+                let end = save
+                    .sections
+                    .iter()
+                    .find(|s| s.tag == extension::TAG)
+                    .unwrap()
+                    .offset;
+                let mut native = bytes[..end].to_vec();
+                native.extend_from_slice(&u32::MAX.to_le_bytes());
+                native.extend_from_slice(&save.terminator_padding);
+                native
+            };
             let saved = SaveFile::parse(&original).unwrap();
             let [id, _, _, difficulty] = saved.level_metadata().unwrap();
             let catalog = crate::campaign_store::load_catalog(&image, scripts).unwrap();
