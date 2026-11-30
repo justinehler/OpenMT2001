@@ -12,6 +12,14 @@ fn spawn_worker(owner: &'static Owner, open: Open) -> Result<Handle, String> {
 fn owner() -> &'static Owner {
     Box::leak(Box::new(Owner::new().unwrap()))
 }
+/// A listening host with only its own row seated, and its address.
+pub(super) fn open_lobby() -> (Handle, std::net::SocketAddr) {
+    let host = spawn_worker(owner(), host_open(settings())).unwrap();
+    let Update::Lobby(view) = wait(&host, |u| matches!(u, Update::Lobby(_))) else {
+        panic!()
+    };
+    (host, view.address)
+}
 pub(crate) fn captured_owner(handle: &Handle) -> &'static Owner {
     handle.owner
 }
