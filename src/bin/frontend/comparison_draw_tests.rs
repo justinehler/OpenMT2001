@@ -732,10 +732,15 @@ fn city_chat_history_draws_oldest_first_at_native_origins_and_size() {
             .unwrap();
         let vertices = &surfaces[1].vertices;
         assert_eq!(vertices.len(), count * b"Host: hi".len() * 6);
-        for (row, line) in vertices.chunks_exact(b"Host: hi".len() * 6).enumerate() {
+        for (row, line) in vertices
+            .as_chunks::<{ b"Host: hi".len() * 6 }>()
+            .0
+            .iter()
+            .enumerate()
+        {
             assert_eq!(line[0][0], 199.5);
             assert_eq!(line[2][1], 469.5 - 10. * (count - row) as f32);
-            for glyph in line.chunks_exact(6) {
+            for glyph in line.as_chunks::<6>().0 {
                 assert_eq!(glyph[1][0] - glyph[0][0], 9.);
                 assert_eq!(glyph[0][1] - glyph[2][1], 12.);
                 let color = chat.lines[row].color(&assets.colors);
