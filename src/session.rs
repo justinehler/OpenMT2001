@@ -1790,7 +1790,7 @@ impl<'data> Session<'data> {
                 stage.map.clone()
             } else {
                 crate::skirmish_maps::Catalog::discover(input.scripts)?
-                    .resolve(input.scripts, &launch.map)?
+                    .resolve_launch(input.scripts, &launch.map)?
             })
         } else {
             None
@@ -1874,6 +1874,7 @@ impl<'data> Session<'data> {
             )?;
         }
         if skirmish.is_some() || saved_net {
+            scenarios::register_maps(&mut scripts.runtime, input.scripts)?;
             let relative = format!("{}/initialpref.lua", input.scenario);
             scripts
                 .runtime
@@ -1942,23 +1943,16 @@ impl<'data> Session<'data> {
             scenario_name: input.scenario,
             scenario_hub: &scenario_hub,
         };
-        if !load_mode && !matches!(id, 100000..=100012) {
-            scripts.initialize_active(
-                sources,
-                &mut world.script_state(&[None; 6]),
-                &context,
-                &mut geometry,
-                &mut hooks,
-            )?;
-        } else {
-            scripts.initialize(
-                sources,
-                &mut world.script_state(&[None; 6]),
-                &context,
-                &mut geometry,
-                &mut hooks,
-            )?;
-        }
+        // 4ba07d / 4bcd2f: both tutorial starts and restores run the
+        // initializer and body before any player instances or saved records.
+        scripts.initialize_session(
+            sources,
+            matches!(id, 100000..=100012),
+            &mut world.script_state(&[None; 6]),
+            &context,
+            &mut geometry,
+            &mut hooks,
+        )?;
         if let Some(launch) = &skirmish {
             //4ba07d: Level has executed; the extra multiplayer map precedes48cca0.
             let resolved = resolved_skirmish_map
@@ -2441,71 +2435,6 @@ impl<'data> Session<'data> {
             result_presentation: None,
         })
     }
-    /// Tutorial EVENT_Level follows the native optional-roster stage.
-    pub fn enter_tutorial_level(&mut self, assets: &CommandAssets<'_, '_>) -> Result<(), String> {
-        if self.tutorial_state != 1 {
-            return Ok(());
-        }
-        self.scripts.bind_tutorial_camera()?;
-        let procedural = std::cell::RefCell::new(crate::map_script::procedural::Context {
-            random: &mut self.procedural_random_state,
-            selected: &mut self.building_selection,
-        });
-        let script_random = std::cell::RefCell::new(&mut self.script_random_state);
-        let mut context = self.world.script_context(
-            assets.image,
-            &self.resident_models,
-            level_startup::HostContext {
-                precision: crate::x87::Precision::Pc64,
-                accounting_enabled: true,
-                difficulty: self.difficulty as i32,
-                notifications: self.world.city.ai_demand.ready != 0,
-                auxiliary_template: self.policy.auxiliary_prior_bytes,
-                category_base: 0x617628,
-                building_base: 0x591318,
-            },
-        )?;
-        context.script_random = Some(&script_random);
-        context.procedural = Some(&procedural);
-        let mut geometry = crate::building_geometry::BuildingGeometry::new(
-            assets.board,
-            assets.file,
-            std::mem::take(&mut self.models),
-        );
-        let result = (|| {
-            for index in 0..geometry.registrar().models.len() {
-                geometry.retain_model(
-                    crate::building_geometry::RegisteredModel::from_definition(
-                        index as u32 + 1,
-                        &geometry.registrar().models[index].definition,
-                    )?,
-                )?;
-            }
-            let players: Vec<_> = self
-                .roster
-                .manager
-                .players
-                .iter()
-                .map(|player| {
-                    Some(crate::business_binding::Player {
-                        identity: player.reference,
-                        kind: u32::from_le_bytes(player.bytes[0x154..0x158].try_into().unwrap()),
-                    })
-                })
-                .collect();
-            self.scripts.enter_level(
-                &mut self
-                    .world
-                    .script_state(&players)
-                    .with_current_player(self.roster.status.current_player),
-                &context,
-                &mut geometry,
-                &mut self.hooks,
-            )
-        })();
-        self.models = std::mem::take(geometry.registrar_mut());
-        result
-    }
 }
 
 /// Recorded UI work is retained for a later presenter, never treated as applied.
@@ -2525,6 +2454,10 @@ pub struct Hooks {
     pub timers: Vec<crate::timers::Task>,
 }
 impl Hooks {
+    /// Finish hides messages without invoking their dismissal catches.
+    pub fn end_prompts(&mut self) {
+        *self.script_prompts.borrow_mut() = (self.commands.len(), Default::default());
+    }
     pub fn script_prompt(&self) -> Option<crate::prompt_queue::Request> {
         let mut metadata = self.script_prompts.borrow_mut();
         let (seen, state) = &mut *metadata;
@@ -2716,3 +2649,6 @@ mod build_acceptance_tests {
 
 #[cfg(test)]
 mod script_bindings_tests;
+
+#[cfg(test)]
+mod older_content_tests;

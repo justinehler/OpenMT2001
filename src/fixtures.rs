@@ -12,6 +12,10 @@
 //!
 //! Names may be written with or without the `OPENMT2001_` prefix.
 //!
+//! Fixture paths are read-only inputs. When a test passes a fixture to code
+//! that can write it, use [`ScratchDirectory::copy_fixture`] and keep the
+//! directory alive until that code has finished.
+//!
 //! The manifest is a flat TOML table. Each entry is either a path string or an
 //! inline table whose `path` key holds the path. Other keys, such as `sha256`,
 //! are for the tool that assembles the fixture directory and are ignored here:
@@ -88,6 +92,73 @@ pub fn scratch(name: &str) -> PathBuf {
     std::fs::create_dir_all(&directory)
         .unwrap_or_else(|error| panic!("cannot create scratch {}: {error}", directory.display()));
     std::path::absolute(&directory).unwrap_or(directory)
+}
+
+/// Exclusively creates a fresh child of [`scratch`], independent of clock
+/// resolution. The caller owns the directory and must arrange its cleanup.
+pub fn unique_scratch(name: &str) -> PathBuf {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    create_unique_scratch(&scratch(name), || {
+        format!(
+            "{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        )
+    })
+}
+
+fn create_unique_scratch(root: &Path, mut next: impl FnMut() -> String) -> PathBuf {
+    loop {
+        let path = root.join(next());
+        match std::fs::create_dir(&path) {
+            Ok(()) => return path,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => panic!("cannot create scratch {}: {error}", path.display()),
+        }
+    }
+}
+
+/// An exclusively owned test directory, removed on drop, including unwinding.
+pub struct ScratchDirectory(pub PathBuf);
+
+impl ScratchDirectory {
+    pub fn new(name: &str) -> Self {
+        Self(unique_scratch(name))
+    }
+
+    /// Copies a required fixture file into this owned directory for writing.
+    /// The copy is independent of the source, including its permissions.
+    /// Each fixture name may be copied once per directory.
+    pub fn copy_fixture(&self, name: &str) -> PathBuf {
+        self.copy_file(bare(name), &path(name))
+    }
+
+    fn copy_file(&self, name: &str, source: &Path) -> PathBuf {
+        use std::io::Write;
+
+        let destination = self.0.join(name.to_ascii_lowercase());
+        let bytes = std::fs::read(source)
+            .unwrap_or_else(|error| panic!("cannot read fixture {}: {error}", source.display()));
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&destination)
+            .unwrap_or_else(|error| {
+                panic!("cannot create scratch {}: {error}", destination.display())
+            });
+        file.write_all(&bytes).unwrap_or_else(|error| {
+            panic!("cannot copy fixture to {}: {error}", destination.display())
+        });
+        destination
+    }
+}
+
+impl Drop for ScratchDirectory {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
 }
 
 fn bare(name: &str) -> &str {
@@ -241,6 +312,89 @@ impl<'a> Cursor<'a> {
 #[cfg(test)]
 mod tests {
     use super::parse;
+
+    #[test]
+    fn writable_fixture_copies_preserve_source_and_isolate_runs() {
+        let source_root = super::ScratchDirectory::new("WRITABLE_FIXTURE_TESTS");
+        let source = source_root.0.join("source");
+        std::fs::write(&source, b"initial progress").unwrap();
+        let original_permissions = std::fs::metadata(&source).unwrap().permissions();
+        let mut permissions = original_permissions.clone();
+        permissions.set_readonly(true);
+        std::fs::set_permissions(&source, permissions).unwrap();
+
+        let first = super::ScratchDirectory::new("WRITABLE_FIXTURE_TESTS");
+        let second = super::ScratchDirectory::new("WRITABLE_FIXTURE_TESTS");
+        let first_path = first.copy_file("PROFILE", &source);
+        let second_path = second.copy_file("PROFILE", &source);
+        assert_ne!(first_path, second_path);
+        assert_eq!(std::fs::read(&first_path).unwrap(), b"initial progress");
+        std::fs::write(&first_path, b"completed progress").unwrap();
+        assert_eq!(std::fs::read(&second_path).unwrap(), b"initial progress");
+        assert_eq!(std::fs::read(&source).unwrap(), b"initial progress");
+        drop(first);
+        assert!(!first_path.exists());
+        assert!(second_path.exists());
+        // Windows cannot remove a read-only source during directory cleanup.
+        std::fs::set_permissions(&source, original_permissions).unwrap();
+    }
+
+    #[test]
+    fn scratch_retries_existing_files_and_directories_without_touching_them() {
+        let root = super::ScratchDirectory::new("SCRATCH_ALLOCATION_TESTS");
+        std::fs::create_dir(root.0.join("directory")).unwrap();
+        std::fs::write(root.0.join("file"), b"keep").unwrap();
+        let mut names = ["directory", "file", "fresh"].into_iter();
+        let path = super::create_unique_scratch(&root.0, || names.next().unwrap().into());
+        assert_eq!(path, root.0.join("fresh"));
+        assert!(path.is_dir());
+        assert_eq!(std::fs::read(root.0.join("file")).unwrap(), b"keep");
+        assert!(root.0.join("directory").is_dir());
+    }
+
+    #[test]
+    fn scratch_isolates_parallel_owners_and_cleans_up_after_unwinding() {
+        let owners = std::thread::scope(|scope| {
+            let workers = (0..32)
+                .map(|i| {
+                    scope.spawn(move || {
+                        let owner = super::ScratchDirectory::new("SCRATCH_ALLOCATION_TESTS");
+                        std::fs::write(owner.0.join("owner"), i.to_string()).unwrap();
+                        (i, owner)
+                    })
+                })
+                .collect::<Vec<_>>();
+            workers
+                .into_iter()
+                .map(|w| w.join().unwrap())
+                .collect::<Vec<_>>()
+        });
+        let paths = owners
+            .iter()
+            .map(|(_, owner)| owner.0.clone())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            paths.iter().collect::<std::collections::HashSet<_>>().len(),
+            32
+        );
+        for (i, owner) in &owners {
+            assert_eq!(
+                std::fs::read_to_string(owner.0.join("owner")).unwrap(),
+                i.to_string()
+            );
+        }
+        drop(owners);
+        assert!(paths.iter().all(|path| !path.exists()));
+
+        let mut path = None;
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let owner = super::ScratchDirectory::new("SCRATCH_ALLOCATION_TESTS");
+            path = Some(owner.0.clone());
+            panic!("exercise scratch cleanup");
+        }));
+        assert!(result.is_err());
+        assert!(!path.unwrap().exists());
+    }
 
     #[test]
     fn parses_plain_and_table_entries() {

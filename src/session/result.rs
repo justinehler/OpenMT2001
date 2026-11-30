@@ -35,6 +35,8 @@ pub struct ResultPresentation {
     pub credit_lines: Vec<CreditRow>,
     pub bypass_enabled: bool,
     pub fixed_camera: bool,
+    /// Presence of the last FlybyEnded catch, independent of its Lua return.
+    pub flyby_ended_handled: bool,
     pub end_requested: Option<u32>,
 }
 
@@ -58,6 +60,7 @@ impl ResultPresentation {
             credit_lines: Vec::new(),
             bypass_enabled: true,
             fixed_camera: false,
+            flyby_ended_handled: false,
             end_requested: None,
         }
     }
@@ -187,6 +190,7 @@ impl Session<'_> {
         if self.result_presentation.is_some() {
             return Err("result sequence already active".into());
         }
+        self.scripts.runtime.retire_on_end(false);
         let folder = match sequence {
             Sequence::Win => "WIN_SEQUENCE",
             Sequence::Lose => "LOSE_SEQUENCE",
@@ -362,16 +366,25 @@ impl Session<'_> {
                         }
                     }
                 } else {
-                    self.scripts.dispatch_catch_event(
-                        (event, 0),
-                        &mut self
-                            .world
-                            .script_state(&players)
-                            .with_current_player(self.roster.status.current_player),
-                        &context,
-                        &mut geometry,
-                        &mut self.hooks,
-                    )?;
+                    let handled = self
+                        .scripts
+                        .dispatch_catch_event(
+                            (event, 0),
+                            &mut self
+                                .world
+                                .script_state(&players)
+                                .with_current_player(self.roster.status.current_player),
+                            &context,
+                            &mut geometry,
+                            &mut self.hooks,
+                        )?
+                        .is_some();
+                    if *event == "FlybyEnded" {
+                        self.result_presentation
+                            .as_mut()
+                            .ok_or("result state lost")?
+                            .flyby_ended_handled = handled;
+                    }
                 }
             }
             let presentation = self

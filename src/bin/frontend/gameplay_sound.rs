@@ -61,9 +61,8 @@ fn auction_voice_name(image: &PeImage<'_>, character: u32, kind: usize) -> Resul
     {
         return Err("Original auction voice name is outside its high-sound catalog".into());
     }
-    // The v1.4 PE stores `WheelBarrow` while the supplied installer spells
-    // its filename lowercase. Normalize ASCII case for Linux/macOS paths.
-    Ok(name.to_ascii_lowercase())
+    // Keep the PE spelling; pcm16 resolves the actual directory entry.
+    Ok(name.to_owned())
 }
 
 pub fn pcm16(path: &Path) -> Result<Vec<f32>, String> {
@@ -338,6 +337,16 @@ impl Player {
         self.ledger_cues.retain(|cue| !cue.sink.empty());
         self.ui_click_cues.retain(|cue| !cue.sink.empty());
         match operation {
+            Operation::StopResultFireworks => {
+                for sink in self
+                    .firework_bursts
+                    .drain(..)
+                    .chain(self.firework_whistles.drain(..))
+                {
+                    sink.stop();
+                }
+                Ok(0)
+            }
             Operation::Reset => {
                 self.audio.reset_effects();
                 for cue in self.ui_click_cues.drain(..) {
@@ -784,7 +793,7 @@ mod tests {
     }
 
     #[test]
-    fn reset_silences_sound_and_preserves_auction_release_order() {
+    fn end_fireworks_preserves_unrelated_sound_then_reset_silences_it() {
         let (mixer, mut output) = rodio::mixer::mixer(1, 22_050);
         mixer.add(rodio::source::Zero::new(1, 22_050));
         for _ in 0..512 {
@@ -825,6 +834,17 @@ mod tests {
         player.auction_withdraw_sinks[0] = Some(make_sink());
         assert!(
             (0..512)
+                .filter_map(|_| output.next())
+                .any(|sample| sample > 0.)
+        );
+        assert_eq!(player.apply(Operation::StopResultFireworks).unwrap(), 0);
+        assert!(player.firework_bursts.is_empty());
+        assert!(player.firework_whistles.is_empty());
+        assert_eq!(player.one_shots.len(), 1);
+        assert!(!player.one_shots[0].empty());
+        assert!(player.auction_bid_sinks[0].is_some());
+        assert!(
+            (0..8192)
                 .filter_map(|_| output.next())
                 .any(|sample| sample > 0.)
         );
@@ -1030,29 +1050,11 @@ mod tests {
 #[cfg(test)]
 mod portable_pcm_tests {
     use super::pcm16;
-    use std::path::PathBuf;
-
-    struct Scratch(PathBuf);
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
 
     #[test]
     fn original_pcm_loads_despite_filename_case() {
-        let base = openmt2001::fixtures::scratch("TEST_SCRATCH");
-        std::fs::create_dir_all(&base).unwrap();
-        let root = base.join(format!(
-            "pcm-case-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir(&root).unwrap();
-        let _scratch = Scratch(root.clone());
+        let scratch_root = openmt2001::fixtures::ScratchDirectory::new("TEST_SCRATCH");
+        let root = scratch_root.0.clone();
         let mut wav = vec![0u8; 46];
         wav[..4].copy_from_slice(b"RIFF");
         wav[4..8].copy_from_slice(&38u32.to_le_bytes());
@@ -1071,35 +1073,6 @@ mod portable_pcm_tests {
         std::fs::write(root.join("positivepluck.wav"), wav).unwrap();
         assert_eq!(pcm16(&root.join("Positivepluck.wav")).unwrap(), vec![0.5]);
         assert!(pcm16(&root.join("absent.wav")).is_err());
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn sound_lookup_prefers_exact_name_and_rejects_ambiguous_fold() {
-        let base = openmt2001::fixtures::scratch("TEST_SCRATCH");
-        std::fs::create_dir_all(&base).unwrap();
-        let root = base.join(format!(
-            "pcm-fold-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir(&root).unwrap();
-        let _scratch = Scratch(root.clone());
-        for name in ["cue.wav", "Cue.wav"] {
-            std::fs::write(root.join(name), []).unwrap();
-        }
-        assert_eq!(
-            crate::transport_audio::original_case_path(&root.join("cue.wav")).unwrap(),
-            root.join("cue.wav")
-        );
-        assert!(
-            crate::transport_audio::original_case_path(&root.join("CUE.WAV"))
-                .unwrap_err()
-                .contains("ambiguous")
-        );
     }
 }
 

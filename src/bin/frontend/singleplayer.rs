@@ -39,14 +39,7 @@ mod campaign_picker_tests {
     struct Scratch(PathBuf);
     impl Scratch {
         fn new() -> Self {
-            let nonce = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos();
-            Self(
-                std::env::temp_dir()
-                    .join(format!("campaign-picker-{}-{nonce}", std::process::id())),
-            )
+            Self(openmt2001::fixtures::unique_scratch("CAMPAIGN_PICKER"))
         }
         fn profile(&self) -> PathBuf {
             crate::campaign_store::profile_path(&self.0, b"Player")
@@ -886,8 +879,8 @@ mod tutorial_progress_tests {
     fn none_done_selects_first_without_ticks() {
         let catalog = catalog();
         assert_eq!(tutorial_preselection(&catalog), Some(0));
-        assert_eq!(tutorial_tick_rows(Some(&catalog)).collect::<Vec<_>>(), []);
-        assert_eq!(tutorial_tick_rows(None).collect::<Vec<_>>(), []);
+        assert!(tutorial_tick_rows(Some(&catalog)).next().is_none());
+        assert!(tutorial_tick_rows(None).next().is_none());
     }
 
     #[test]
@@ -927,19 +920,7 @@ mod tutorial_progress_tests {
 
     #[test]
     fn restart_and_profile_switch_read_saved_tutorial_progress() {
-        struct Scratch(std::path::PathBuf);
-        impl Drop for Scratch {
-            fn drop(&mut self) {
-                let _ = std::fs::remove_dir_all(&self.0);
-            }
-        }
-        let nonce = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let scratch = Scratch(
-            std::env::temp_dir().join(format!("tutorial-progress-{}-{nonce}", std::process::id())),
-        );
+        let scratch = openmt2001::fixtures::ScratchDirectory::new("TUTORIAL_PROGRESS");
         let alice = crate::campaign_store::profile_path(&scratch.0, b"Alice");
         let bob = crate::campaign_store::profile_path(&scratch.0, b"Bob");
         let mut active = catalog();
@@ -958,7 +939,7 @@ mod tutorial_progress_tests {
         );
         crate::campaign_store::load_progress(&mut restarted, &bob).unwrap();
         assert_eq!(tutorial_preselection(&restarted), Some(0));
-        assert_eq!(tutorial_tick_rows(Some(&restarted)).collect::<Vec<_>>(), []);
+        assert!(tutorial_tick_rows(Some(&restarted)).next().is_none());
         crate::campaign_store::load_progress(&mut restarted, &alice).unwrap();
         assert_eq!(tutorial_preselection(&restarted), Some(2));
         assert_eq!(
@@ -3161,21 +3142,12 @@ mod preferred_flow_tests {
         );
     }
 
-    fn scratch_root(name: &str) -> PathBuf {
-        std::env::temp_dir().join(format!(
-            "{name}-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ))
-    }
     #[test]
     #[ignore = "requires supplied original assets; source-only candidate"]
     fn ordinary_arrows_persist_active_name_and_reopen_isolated() {
         let (mut panel, catalog) = supplied();
-        let root = scratch_root("ordinary-token");
+        let scratch = openmt2001::fixtures::ScratchDirectory::new("ordinary-token");
+        let root = scratch.0.clone();
         let a = crate::campaign_store::profile_path(&root, b"Alice");
         let b = crate::campaign_store::profile_path(&root, b"Bob");
         panel.open(true, "Alice", catalog.clone(), a.clone());
@@ -3213,7 +3185,8 @@ mod preferred_flow_tests {
     #[ignore = "requires supplied original assets and scripts"]
     fn shipped_scenarios_show_their_scripted_opponents() {
         let (mut panel, mut catalog) = supplied();
-        let root = scratch_root("scripted-opponents");
+        let scratch = openmt2001::fixtures::ScratchDirectory::new("scripted-opponents");
+        let root = scratch.0.clone();
         let profile = crate::campaign_store::profile_path(&root, b"ref");
         let id = |catalog: &openmt2001::level_catalog::Catalog, directory: &[u8]| {
             catalog
@@ -3334,24 +3307,8 @@ mod participant_biography_contract_tests {
         let parameter = openmt2001::fixtures::path("PARAMETERS");
         let exe = openmt2001::fixtures::path("EXE");
         let scripts = openmt2001::fixtures::path("SCRIPTS");
-        let parent = openmt2001::fixtures::scratch("BIOGRAPHY_TEST_ROOT");
-        assert!(parent.is_dir());
-        let root = parent.join(format!(
-            "participant-biography-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        fs::create_dir(&root).unwrap();
-        struct Cleanup(PathBuf);
-        impl Drop for Cleanup {
-            fn drop(&mut self) {
-                let _ = fs::remove_dir_all(&self.0);
-            }
-        }
-        let _cleanup = Cleanup(root.clone());
+        let scratch = openmt2001::fixtures::ScratchDirectory::new("BIOGRAPHY_TEST_ROOT");
+        let root = scratch.0.clone();
         let assets = crate::menu::Assets::load(
             &index,
             &archive,

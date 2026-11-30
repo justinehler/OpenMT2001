@@ -256,9 +256,16 @@ pub fn load_catalog(image: &PeImage<'_>, scripts: &Path) -> Result<Catalog, Stri
         .iter()
         .map(|(name, bytes)| (name.as_str(), bytes.as_slice()))
         .collect();
-    script::load_sources(image, &buffers, false, |name| {
+    let catalog = script::load_sources(image, &buffers, false, |name| {
         directory_checksum(&scripts, name)
-    })
+    })?;
+    if catalog.find(400002).is_none() {
+        crate::content_notice::once(
+            crate::content_notice::Feature::Scenarios,
+            "Sandbox is absent from this content set; installed campaign scenarios remain available.",
+        );
+    }
+    Ok(catalog)
 }
 /// A reversible encoding prevents profile names becoming filesystem paths.
 pub fn profile_path(root: &Path, name: &[u8]) -> PathBuf {
@@ -816,12 +823,8 @@ mod tests {
         }
         // A previous test process can leave a committed progress file under a
         // reused PID. Each run needs a fresh profile to test launch abandonment.
-        let nonce = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let root = crate::fixtures::scratch("ECONOMY")
-            .join(format!("campaign-abort-{}-{nonce}", std::process::id()));
+        let scratch_root = crate::fixtures::ScratchDirectory::new("ECONOMY");
+        let root = scratch_root.0.clone();
         let path = root.join("progress.lua");
         let mut active = base.clone();
         load_progress(&mut active, &path).unwrap();

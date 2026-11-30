@@ -7,19 +7,7 @@ use std::time::Duration;
 struct Scratch(PathBuf);
 impl Scratch {
     fn new() -> Self {
-        let root = openmt2001::fixtures::scratch("TEST_SCRATCH");
-        assert!(root.is_absolute());
-        fs::create_dir_all(&root).unwrap();
-        let path = root.join(format!(
-            "pf-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        fs::create_dir(&path).unwrap();
-        Self(path)
+        Self(openmt2001::fixtures::unique_scratch("TEST_SCRATCH"))
     }
 }
 impl Drop for Scratch {

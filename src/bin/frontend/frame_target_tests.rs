@@ -2,6 +2,9 @@ use super::*;
 use crate::present::Blit;
 use openmt2001::render::{SurfaceMode, TexturedDraw};
 
+#[path = "auction_projection_tests.rs"]
+mod auction_projection_tests;
+
 struct OffscreenPresenter<'a> {
     renderer: &'a Renderer,
     blit: Blit,
@@ -1407,3 +1410,6 @@ fn aspect_ui_pixel_centres_follow_the_ui_viewport() {
     assert_eq!(pixel(2, 2), [0, 0, 0], "outline texel");
     assert_eq!(pixel(4, 2), [58, 253, 135], "face texel");
 }
+
+#[path = "strategic_overlay_tests.rs"]
+mod strategic_overlay_tests;

@@ -456,14 +456,8 @@ mod route_contract_tests {
         exe[0x8c..0x90].copy_from_slice(&0x200u32.to_le_bytes());
         let options =
             openmt2001::skirmish::Options::from_pe(&PeImage::parse(&exe).unwrap()).unwrap();
-        let scripts = openmt2001::fixtures::scratch("SKIRMISH_ROUTE").join(format!(
-            "back-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let scratch_scripts = openmt2001::fixtures::ScratchDirectory::new("SKIRMISH_ROUTE");
+        let scripts = scratch_scripts.0.clone();
         fs::create_dir_all(scripts.join("MAPS/Multiplayer")).unwrap();
         let mut route = Route {
             press: None,

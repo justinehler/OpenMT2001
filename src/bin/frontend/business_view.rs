@@ -65,6 +65,14 @@ fn quad(s: &mut Surface, [l, t, r, b]: [f32; 4], color: u32) {
 fn information_heading_style(info: usize) -> (usize, usize, usize) {
     (0, 16, [30, 1405][info])
 }
+fn report_number_glyphs(value: f64) -> Result<Vec<u8>, String> {
+    // 407010 supplies Landscape values to 441480's %f token, whose
+    // internal format is %.2f (535894), shared with Voting Results.
+    Ok(ui::decimal2(value as f32)?
+        .bytes()
+        .map(|b| b - 32)
+        .collect())
+}
 impl Assets {
     pub fn apply_board(
         &mut self,
@@ -457,7 +465,7 @@ impl Assets {
                             &self.strings[2243],
                             self.strings[2244].first() != Some(&0x4c),
                         ),
-                        Value::Number(v) => format!("{v:.6}").bytes().map(|b| b - 32).collect(),
+                        Value::Number(v) => report_number_glyphs(*v)?,
                         Value::Integer(v) => {
                             (*v as i32).to_string().bytes().map(|b| b - 32).collect()
                         }
@@ -602,6 +610,20 @@ impl Assets {
                 surfaces.push(plot);
             }
             if state.mode == 0 && state.info == 0 && !data.report.expenses.is_empty() {
+                // 0x407380/0x409bb0 place this navy fill behind the ordinary
+                // business selector; class-2 reports have no expense rows.
+                let mut selector_band = Surface::solid();
+                let top = self.bounds[1] + 142.;
+                selector_band.rect(
+                    [
+                        self.detail_buttons[0][0] + 2.,
+                        top,
+                        self.detail_buttons[1][0] + 5.,
+                        top + self.textures[97].height as f32 - 4.,
+                    ],
+                    [0xcc183088; 4],
+                );
+                surfaces.push(selector_band);
                 for (i, rect) in self.detail_buttons.iter().enumerate() {
                     let texture = 97
                         + i * 4
@@ -706,10 +728,11 @@ impl Assets {
                             self.palette[9],
                         )?;
                     }
-                } else if state.mode != 3 {
-                    if state.mode == 4 {
-                        text(&mut font, &self.strings[84], self.layout.quote, false)?;
-                    }
+                } else if state.mode == 4 || price.is_some() {
+                    // 0x406a80 draws both Refurbish quote texts only after a
+                    // selection; 0x408430 supplies that target's amount.
+                    let caption = if state.mode == 3 { 87 } else { 84 };
+                    text(&mut font, &self.strings[caption], self.layout.quote, false)?;
                     if let Some(price) = price {
                         ui::text_fit(
                             &mut font,
@@ -857,6 +880,25 @@ impl View {
                 ..Self::default()
             };
         }
+    }
+    /// Original 0x407660 keeps selection, leaves only trade mode, and resets
+    /// the information choice/subcontrols before refreshing the selected rows.
+    pub fn trade_completed(&mut self, building: usize) {
+        if self.building != Some(building) {
+            return;
+        }
+        if self.mode == 2 {
+            self.mode = 0;
+        }
+        self.info = 0;
+        self.selected = None;
+        self.pressed = None;
+        self.hovered = None;
+        self.scroll_capture = None;
+        self.action = None;
+        // Discard a pre-completion inspection; request the applied state.
+        self.pending = None;
+        self.refresh = true;
     }
     pub fn poll(&mut self) {
         if let Some(rx) = &self.pending {
@@ -1238,6 +1280,23 @@ pub fn capture_inspection(data: &Inspection) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn landscape_report_numbers_have_two_decimals() {
+        // 407010's size row is volume * 0.1f32; prestige is a promoted f32.
+        for (value, expected) in [
+            (4. * f64::from(0.1f32), "0.40"),
+            (f64::from(3f32), "3.00"),
+            (0., "0.00"),
+            (0.125, "0.13"),
+        ] {
+            let text = report_number_glyphs(value)
+                .unwrap()
+                .into_iter()
+                .map(|b| b + 32)
+                .collect::<Vec<_>>();
+            assert_eq!(text, expected.as_bytes());
+        }
+    }
     #[test]
     fn information_heading_uses_native_font_color_and_language() {
         assert_eq!(information_heading_style(0), (0, 16, 30));
