@@ -154,6 +154,12 @@ impl Catalog {
         };
         self.selected.is_some()
     }
+    /// Original 4bcb90 retries 48d740 with the network-family flag when a
+    /// saved level is absent from the single-player family. Offline Skirmish
+    /// uses that family too; selection alone does not join a network game.
+    pub fn select_saved(&mut self, id: u32) -> bool {
+        self.select(id, false) || self.select(id, true)
+    }
     ///48dab0, before a profile's SetLevelInfo records are applied.
     pub fn reset_progress(&mut self) {
         for level in &mut self.levels {
@@ -255,6 +261,38 @@ pub mod script;
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn saved_level_selection_restores_both_families_and_retains_setup() {
+        let mut catalog = completion_catalog(&[234567, 312345]);
+        catalog.levels[1].set_objective_target(23.5);
+        catalog.difficulty = 2;
+        catalog.set_level_info(312345, 9, [1, 0, 1]);
+        // A save carries the identity and difficulty separately from the
+        // selected level's target and the profile's progress.
+        let words = [0x2000u32, 16, 312345, 1987, 321, 2, u32::MAX, 0];
+        let bytes = words
+            .into_iter()
+            .flat_map(u32::to_le_bytes)
+            .collect::<Vec<_>>();
+        let metadata = crate::save::SaveFile::parse(&bytes)
+            .unwrap()
+            .level_metadata()
+            .unwrap();
+        assert!(!catalog.select(metadata[0], false));
+        assert!(catalog.select_saved(metadata[0]));
+        assert_eq!(catalog.selected, Some(1));
+        let selected = catalog.selected_level().unwrap();
+        assert_eq!(selected.objective_target(), 23.5);
+        assert_eq!(selected.attempts(), 9);
+        assert_eq!(selected.completed(), [true, false, true]);
+        assert_eq!(catalog.difficulty, metadata[3]);
+        assert!(catalog.select_saved(234567));
+        assert_eq!(catalog.selected, Some(0));
+        assert!(!catalog.select_saved(456789));
+        assert_eq!(catalog.selected, None);
+        assert!(!catalog.select_saved(u32::MAX));
+        assert_eq!(catalog.selected, None);
+    }
     fn completion_catalog(ids: &[i32]) -> Catalog {
         let mut catalog = Catalog::default();
         for &id in ids {
