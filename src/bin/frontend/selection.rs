@@ -500,7 +500,13 @@ impl Assets {
             {
                 let transform = cpu::translated_scene_view(view, b.translation);
                 buildings.push(picking::QueryBox {
-                    id: b.runtime_slot.or(b.saved_slot).unwrap_or(i) as u32,
+                    // Only 4c3020's optional filter consumes this ID. Returned
+                    // hits use building_indices below, never a pool/save slot.
+                    id: if matches!(policy.restriction, picking::Restriction::Building(_)) {
+                        b.runtime_slot.or(b.saved_slot).unwrap_or(i)
+                    } else {
+                        b.saved_slot.unwrap_or(i)
+                    } as u32,
                     bounds: b.bounds.map(|p| cpu::transform_scene_point(transform, p)),
                     center: cpu::transform_scene_point(transform, b.center),
                     radius: b.radius,
@@ -728,6 +734,86 @@ mod tests {
             animated: false,
         })
         .unwrap()
+    }
+
+    #[test]
+    fn building_filter_uses_runtime_identity_but_hits_keep_scene_indices() {
+        use openmt2001::{picking::Restriction, render_scene::InspectionBuilding};
+        let mut scene = synthetic_scene();
+        let assets = Assets::descriptor_test_assets(
+            vec![Block {
+                id: 0,
+                name: "Block".into(),
+                text_id: 1,
+                kind: 0,
+                center: [0.; 2],
+                size: [82.; 2],
+                pavement_color: 0,
+                flags: 0,
+                street_sides: 0,
+            }],
+            [0; 116],
+        );
+        let camera = openmt2001::flyby::CameraSample {
+            eye: [0., 5., -100.],
+            target: [0., 5., 0.],
+            up: [0., 1., 0.],
+            vertical_fov: 45.,
+        };
+        let bounds = std::array::from_fn(|i| {
+            [
+                if i & 1 == 0 { -5. } else { 5. },
+                if i & 2 == 0 { 0. } else { 10. },
+                if i & 4 == 0 { -5. } else { 5. },
+            ]
+        });
+        scene.inspection_buildings = vec![InspectionBuilding {
+            category: 0,
+            saved_slot: Some(9),
+            runtime_slot: Some(42),
+            lot: [0; 4],
+            height: 10,
+            kind: 0,
+            quality: 0,
+            saved_business: None,
+            initialized_business: None,
+            initialized_apartment: None,
+            saved_owner_character: None,
+            camera_entrance: None,
+            bounds,
+            center: [0., 5., 0.],
+            radius: 9.,
+            translation: [0.; 3],
+        }];
+        let expected = Some(Hit {
+            category: 0,
+            building: Some(0),
+        });
+        let selected = Some(Hit {
+            category: 0,
+            building: None,
+        });
+        let pick = |restriction| {
+            assets.pick_with_policy(
+                camera,
+                &scene,
+                [640, 480],
+                selected,
+                PickPolicy {
+                    disabled: false,
+                    restriction,
+                },
+                false,
+            )
+        };
+        assert_eq!(assets.pick(camera, &scene, [640, 480], selected), expected);
+        assert_eq!(pick(Restriction::Building(None)), expected);
+        assert_eq!(pick(Restriction::Building(Some(42))), expected);
+        assert_eq!(pick(Restriction::Building(Some(9))), None);
+        // Neither pool slot is a presentation-vector index. Every admitted
+        // pick still identifies the same row that panels/captions consume.
+        let row = &scene.inspection_buildings[expected.unwrap().building.unwrap()];
+        assert_eq!((row.saved_slot, row.runtime_slot), (Some(9), Some(42)));
     }
 
     fn non_property_draw_does_not_capture_hover(kind: u16) {
