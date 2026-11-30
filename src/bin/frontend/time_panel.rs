@@ -222,6 +222,8 @@ impl Button {
     pub(crate) fn tooltip(self, speed: u32) -> Option<u32> {
         match self {
             Self::ScenarioReminder => Some(1141),
+            // 425120 stores 0x691 in the graph control's caption identifier.
+            Self::Manager => Some(1681),
             // 425490/481940: the caption describes the next action, with
             // 1144 at normal speed and 1145 after switching to four passes.
             // 43e310/43e0a0 retain it even when button events are disabled.

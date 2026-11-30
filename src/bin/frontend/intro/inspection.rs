@@ -344,6 +344,49 @@ impl Inspection {
         }
         None
     }
+    /// The clock's Card (4281e0), bottom graph (425120), and compass
+    /// (425400) use the same secondary-focus path as the speed control.
+    /// Disabled Card actions still retain their hover caption.
+    pub(super) fn hud_tooltip(
+        &self,
+        time: &crate::time_panel::Assets,
+        menu: Option<&crate::menu::Menu>,
+    ) -> Option<(camera_live::focus::ChildKey, u32)> {
+        use camera_live::{focus::ChildKey, ui_graph::PanelId};
+        if !self.city_layers().hud_visible()
+            || self.settings_visible()
+            || self.save_visible()
+            || self.prompts.request().is_some()
+        {
+            return None;
+        }
+        if let Some((button, id)) = self.time_tooltip(time) {
+            return Some((ChildKey::Time(button), id));
+        }
+        if self
+            .live_status
+            .as_ref()
+            .is_some_and(|s| s.time_display.visible)
+            && (self.ui_graph.is_none() || self.graph_input(PanelId::Clock))
+            && let (Some(menu), Some(point)) = (menu, self.pointer)
+            && crate::tooltip::hud_card_at(menu.card_assets().entry, point)
+        {
+            return Some((ChildKey::Card, 1489));
+        }
+        if !self.over_navigation() {
+            return None;
+        }
+        // A live graph keeps its installed mode caption. Imported saves use
+        // the same City/Block mode carried by their retained presentation.
+        let identifier = if self.ui_graph.is_some() {
+            self.camera_navigation.as_ref()?.compass_identifier()
+        } else if self.city_view() {
+            1143
+        } else {
+            1142
+        };
+        Some((ChildKey::Compass, identifier))
+    }
     pub(super) fn time_tooltip(
         &self,
         assets: &crate::time_panel::Assets,
