@@ -31,7 +31,24 @@ fn plates(anchors: impl Iterator<Item = [f32; 2]>) -> Surface {
 }
 
 fn draw_plates(renderer: &Renderer, frame: &FrameTarget, plates: &Surface) -> Vec<u8> {
-    let camera = glam::Mat4::orthographic_rh(0., 640., 480., 0., -1., 1.).to_cols_array();
+    let camera = [
+        2. / 640.,
+        0.,
+        0.,
+        0.,
+        0.,
+        -2. / 480.,
+        0.,
+        0.,
+        0.,
+        0.,
+        1.,
+        0.,
+        -1.,
+        1.,
+        0.,
+        1.,
+    ];
     let empty = renderer.prepare(&[], camera, None).unwrap();
     let overlay = renderer.prepare(&[plates.draw()], camera, None).unwrap();
     renderer.draw_prepared(&frame.world_color_view, &frame.world_depth_view, &empty);
