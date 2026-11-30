@@ -145,10 +145,20 @@ impl GameDataStore {
             call_site: matches!(reason, Absence::Uncatalogued | Absence::UnsupportedSchema)
                 .then(|| caller.to_string()),
         };
-        let entry = self
-            .entries
-            .get(&key.id)
-            .ok_or_else(|| failure(Absence::Uncatalogued, None))?;
+        let entry = self.entries.get(&key.id).ok_or_else(|| {
+            let other_major = self
+                .entries
+                .keys()
+                .any(|id| id.namespace == key.id.namespace && id.name == key.id.name);
+            failure(
+                if other_major {
+                    Absence::UnsupportedSchema
+                } else {
+                    Absence::Uncatalogued
+                },
+                None,
+            )
+        })?;
         if entry.type_id != TypeId::of::<T>() {
             return Err(failure(Absence::UnsupportedSchema, Some(entry)));
         }
@@ -394,8 +404,8 @@ impl StoreBuilder {
                 let row = features
                     .entry(requirement.feature())
                     .or_insert_with(|| (Vec::new(), State::Resolved));
+                row.0.push(format!("{id}: {:?}", entry.info.availability));
                 if let Availability::Unavailable(reason) = entry.info.availability {
-                    row.0.push(format!("{id}: {reason:?}"));
                     row.1 = match reason {
                         Absence::Ambiguous => State::Ambiguous,
                         Absence::Malformed | Absence::UnsupportedSchema | Absence::Uncatalogued => {
@@ -403,7 +413,9 @@ impl StoreBuilder {
                         }
                         _ => State::Missing,
                     };
-                } else if row.0.is_empty() && entry.info.availability == Availability::Derived {
+                } else if matches!(row.1, State::Resolved | State::Derived)
+                    && entry.info.availability == Availability::Derived
+                {
                     row.1 = State::Derived;
                 }
             }
@@ -413,7 +425,7 @@ impl StoreBuilder {
                 feature,
                 &missing.join(", "),
                 state,
-                if missing.is_empty() {
+                if matches!(state, State::Resolved | State::Derived) {
                     ""
                 } else {
                     "Check your game files or supply a patch."

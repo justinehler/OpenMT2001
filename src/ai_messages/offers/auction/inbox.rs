@@ -149,9 +149,19 @@ pub fn retry(
     let cash = f32::from_bits(word(&player.bytes, 4));
     if loan {
         let data = image.game_data()?;
-        let Ok(retry) = data.get(crate::game_data::OFFER_RETRY) else {
+        let retry = match data.get(crate::game_data::OFFER_RETRY) {
+            Ok(retry) => retry,
+            Err(error)
+                if matches!(
+                    error.reason,
+                    crate::game_data::Absence::Uncatalogued
+                        | crate::game_data::Absence::UnsupportedSchema
+                ) =>
+            {
+                return Err(error.to_string());
+            }
             // Missing source data disables this offer, without inventing a cap.
-            return Ok(0);
+            Err(_) => return Ok(0),
         };
         if cash.is_nan() || cash < retry.loan_cash_cutoff {
             return Ok(0);

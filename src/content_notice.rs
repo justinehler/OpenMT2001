@@ -16,6 +16,7 @@ pub fn once(feature: Feature, message: &str) {
         Feature::Labels => "Labels",
         Feature::BoardLanguage => "Board labels",
         Feature::Era => "Era restoration prompts and sounds",
+        Feature::ProcessStartup => "Process startup",
     };
     Report::current().record(
         name,

@@ -56,6 +56,11 @@ fn duplicate_keys_payloads_and_type_mismatches_are_rejected() {
     assert_eq!(wrong.reason, Absence::UnsupportedSchema);
     assert!(wrong.call_site.unwrap().contains("tests.rs"));
     assert_eq!(data.get(OTHER).unwrap_err().reason, Absence::Uncatalogued);
+    let other_major: ItemKey<OfferRetry> = ItemKey::new("ai", "offer_retry", 2);
+    assert_eq!(
+        data.get(other_major).unwrap_err().reason,
+        Absence::UnsupportedSchema
+    );
 }
 
 #[test]
@@ -99,12 +104,11 @@ fn partial_store_blocks_only_the_dependent_city_and_reports_once() {
     assert_eq!(failures[0].item, OFFER_RETRY.id());
     assert_eq!(data.capabilities().snapshot(), report.snapshot());
     assert_eq!(report.notices().len(), 2);
-    assert!(
-        report
-            .notices()
-            .iter()
-            .any(|r| r.dependency.contains("ai.offer_retry@1: DependencyMissing"))
-    );
+    assert!(data.get(OTHER).unwrap_err().affected.contains(&"Test city"));
+    assert!(report.notices().iter().any(|r| {
+        r.dependency
+            .contains("ai.offer_retry@1: Unavailable(DependencyMissing)")
+    }));
     assert_eq!(
         data.info(&OTHER.id()).unwrap().availability,
         Availability::Unavailable(Absence::Ambiguous)
@@ -212,6 +216,37 @@ fn retained_product_wins_over_later_source_payload_changes() {
     let bytes = moved_bytes(999.);
     let view = PeImage::with_game_data(&bytes, &data).unwrap();
     assert_eq!(view.auction_retry_cutoff().unwrap(), 713.);
+}
+
+#[test]
+fn source_absence_preserves_named_reason_and_never_tries_native_fallback() {
+    for (state, reason) in [
+        (DependencyState::Missing, Absence::Missing),
+        (DependencyState::Ambiguous, Absence::Ambiguous),
+        (DependencyState::Malformed, Absence::Malformed),
+    ] {
+        let source = ExecutableData::resolve(
+            moved_bytes(999.),
+            Resolution::new(
+                vec![Binding {
+                    schema: AUCTION_RETRY_CUTOFF,
+                    source: BindingSource::Unavailable(crate::executable::schema::Unavailable {
+                        feature: "Synthetic retry input".into(),
+                        state,
+                    }),
+                }],
+                vec![],
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let report = Report::default();
+        let data = executable::game_data::extract(&source.view(), report.clone()).unwrap();
+        assert_eq!(data.get(OFFER_RETRY).unwrap_err().reason, reason);
+        assert_eq!(report.notices().len(), 1);
+        assert!(report.notices()[0].dependency.contains("ai.offer_retry@1"));
+        assert!(data.require_city("any_city").is_ok());
+    }
 }
 
 #[test]

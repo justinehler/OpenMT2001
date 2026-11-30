@@ -604,6 +604,7 @@ pub(crate) fn headless_inputs(
     scripts: &std::path::Path,
     language: &std::path::Path,
     process: crate::live_host::process_runtime::Handle,
+    game_data: Arc<openmt2001::game_data::GameDataStore>,
 ) -> Result<Arc<SceneInputs>, String> {
     let read = |path: PathBuf| fs::read(&path).map_err(|e| format!("{}: {e}", path.display()));
     let executable = read(executable.to_path_buf())?;
@@ -611,10 +612,7 @@ pub(crate) fn headless_inputs(
     let style = crate::block_sidewalk_labels::load_style(&image, installer)?;
     let character_names = crate::fresh_city::character_names(&image, language)?;
     Ok(Arc::new(SceneInputs {
-        game_data: Arc::new(openmt2001::executable::game_data::extract(
-            &image,
-            openmt2001::executable::notice::Report::current(),
-        )?),
+        game_data,
         capabilities: openmt2001::executable::notice::Report::current(),
         process_runtime: Some(process),
         compatibility: crate::compatibility::Mode::default(),

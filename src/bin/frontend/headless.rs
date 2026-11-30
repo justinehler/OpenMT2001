@@ -930,7 +930,11 @@ fn run_city(options: &Options, out: &mut dyn Write) -> Result<End, String> {
     // A connected start first runs the lobby and validates the staged content
     // with every peer, as the windowed game does before its session worker.
     let connected_inputs = match options.start.connected() {
-        true => Some(connected::inputs(paths, process.clone())?),
+        true => Some(connected::inputs(
+            paths,
+            process.clone(),
+            game_data.clone(),
+        )?),
         false => None,
     };
     let (mut connected_start, mut peer) = (None, None);
