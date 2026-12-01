@@ -61,6 +61,8 @@ pub struct State {
     maps: Vec<Vec<u8>>,
     map_selected: Option<usize>,
     map_first: usize,
+    /// The content has no map picker; `map` is the launch each hub expects.
+    hub_maps: bool,
     pub name_focused: bool,
     first: usize,
     description_first: usize,
@@ -88,6 +90,7 @@ impl State {
             maps: vec![],
             map_selected: None,
             map_first: 0,
+            hub_maps: false,
             name_focused: false,
             first: 0,
             description_first: 0,
@@ -133,6 +136,28 @@ impl State {
         self.map_selected = (!self.maps.is_empty()).then_some(0);
         self.map = self.maps.first().cloned();
         self.map_first = 0;
+        self.hub_maps = false;
+    }
+    /// Offer what this content has: its picker's maps, or none to choose when
+    /// each level sets its own map (versions before 1.4).
+    pub fn offer_maps(
+        &mut self,
+        catalog: &openmt2001::skirmish_maps::Catalog,
+    ) -> Result<(), String> {
+        if catalog.hub_owned() {
+            self.set_map(None);
+            self.map = Some(openmt2001::skirmish_maps::NO_OVERLAY.into());
+            self.hub_maps = true;
+            return Ok(());
+        }
+        self.set_maps(
+            catalog
+                .names()
+                .iter()
+                .map(|name| name.as_bytes().to_vec())
+                .collect(),
+            catalog.default_index(),
+        )
     }
     /// Host-validated bare basenames in host order; no discovery, sorting or I/O.
     /// Preserve the current identity if retained, otherwise default/first. Invalid
@@ -150,6 +175,7 @@ impl State {
         self.map = selected.map(|i| rows[i].clone());
         self.maps = rows;
         self.map_selected = selected;
+        self.hub_maps = false;
         // The panel clamps this anchor to its actual viewport capacity. A newly
         // supplied selected row must be visible even if the default is near EOF.
         self.map_first = selected.unwrap_or(0);
@@ -182,10 +208,15 @@ impl State {
             self.name.pop();
         }
     }
+    /// The map a confirmed setup launches: the selected row, or the hub's own
+    /// map on content that has no rows to select.
+    fn ready_map(&self) -> Option<&Vec<u8>> {
+        let map = self.map.as_ref().filter(|m| !m.is_empty())?;
+        let selected = self.map_selected.and_then(|i| self.maps.get(i));
+        (self.hub_maps || selected == Some(map)).then_some(map)
+    }
     fn map_ready(&self) -> bool {
-        self.map_selected
-            .and_then(|i| self.maps.get(i))
-            .is_some_and(|m| !m.is_empty() && self.map.as_ref() == Some(m))
+        self.ready_map().is_some()
     }
     pub fn confirm(&mut self) -> Outcome {
         if !self.visible {
@@ -195,12 +226,8 @@ impl State {
             return Outcome::None;
         };
         // Native refuses the empty string, not whitespace. Missing map is a
-        // modern host boundary; never fabricate an empty.lua map identity.
-        let Some(map) = self
-            .map_selected
-            .and_then(|i| self.maps.get(i))
-            .filter(|m| !m.is_empty() && self.map.as_ref() == Some(*m))
-        else {
+        // modern host boundary, except on content that has no map picker.
+        let Some(map) = self.ready_map() else {
             return Outcome::None;
         };
         if self.name.is_empty() {
@@ -263,6 +290,8 @@ pub struct SetupPanel {
     /// Native global5362c0 is a runtime theme color, supplied by the host.
     backing: u32,
 }
+/// Shown in place of the map list on content without a map picker.
+const HUB_MAPS_NOTE: [&[u8]; 2] = [b"No map choice here:", b"the level sets the map."];
 fn inside(b: [f32; 4], p: [f32; 2]) -> bool {
     p[0] >= b[0] && p[0] <= b[2] && p[1] >= b[1] && p[1] <= b[3]
 }
@@ -920,6 +949,11 @@ impl SetupPanel {
                     layout,
                     i - first,
                 )?;
+            }
+            if state.hub_maps {
+                for (row, line) in HUB_MAPS_NOTE.iter().enumerate() {
+                    ui::list_text(&mut pages[1], tab, &self.encoded(line)?, layout, row)?;
+                }
             }
             let maximum = self.map_limit(state)?;
             ui::Slider {
@@ -1636,6 +1670,7 @@ mod map_catalog_state_tests {
             maps: vec![],
             map_selected: None,
             map_first: 0,
+            hub_maps: false,
             name_focused: false,
             first: 7,
             description_first: 9,
@@ -1797,5 +1832,108 @@ mod map_catalog_state_tests {
         assert!(s.maps.is_empty() && s.map.is_none());
         s.set_map(Some(vec![]));
         assert!(s.maps.is_empty() && s.map.is_none());
+    }
+    fn open_synthetic_setup() -> (Options, State) {
+        let options = Options::from_rules(vec![Default::default(); 7]).unwrap();
+        let mut catalog = Catalog::default();
+        catalog
+            .register(
+                openmt2001::level_catalog::Registration {
+                    id: 300001,
+                    directory: b"net1".to_vec(),
+                    labels: Labels::Literal {
+                        title: b"Scenario".to_vec(),
+                        description: vec![],
+                    },
+                    checksum: 0,
+                },
+                false,
+                true,
+            )
+            .unwrap();
+        let state = State::open(catalog, b"Player", None, &options, |_| Ok(6)).unwrap();
+        (options, state)
+    }
+    #[test]
+    fn hub_owned_catalog_without_multiplayer_folder_confirms_with_empty_lua() {
+        let scripts = tempfile::tempdir().unwrap();
+        std::fs::create_dir(scripts.path().join("MAPS")).unwrap();
+        let maps = openmt2001::skirmish_maps::Catalog::discover(scripts.path()).unwrap();
+        assert!(maps.hub_owned());
+        assert!(maps.names().is_empty());
+        let resolved = maps
+            .resolve_launch(scripts.path(), openmt2001::skirmish_maps::NO_OVERLAY)
+            .unwrap();
+        assert_eq!(
+            resolved.identity,
+            openmt2001::skirmish_maps::MapIdentity::LegacyEmpty
+        );
+        assert!(resolved.bytes.is_empty());
+
+        let (options, mut state) = open_synthetic_setup();
+        assert_eq!(state.confirm(), Outcome::None);
+        state.offer_maps(&maps).unwrap();
+        assert!(state.hub_maps);
+        assert!(state.maps.is_empty());
+        assert_eq!(state.map_selected, None);
+        let Outcome::Roster(handoff) = state
+            .activate(Action::Ok, &options, &mut |_| Ok(6))
+            .unwrap()
+        else {
+            panic!("expected hub-owned setup to confirm");
+        };
+        assert_eq!(
+            handoff.map,
+            openmt2001::skirmish_maps::NO_OVERLAY.as_bytes()
+        );
+    }
+    #[test]
+    fn catalog_with_multiplayer_folder_keeps_picker_selection_requirement() {
+        let scripts = tempfile::tempdir().unwrap();
+        let maps_dir = scripts.path().join("MAPS");
+        let picker_dir = maps_dir.join("Multiplayer");
+        std::fs::create_dir_all(&picker_dir).unwrap();
+
+        // An empty picker folder is not hub-owned and cannot confirm without a selected map.
+        let empty_picker = openmt2001::skirmish_maps::Catalog::discover(scripts.path()).unwrap();
+        assert!(!empty_picker.hub_owned());
+        assert!(empty_picker.names().is_empty());
+        let (options, mut state) = open_synthetic_setup();
+        state.offer_maps(&empty_picker).unwrap();
+        assert!(!state.hub_maps);
+        assert_eq!(
+            state
+                .activate(Action::Ok, &options, &mut |_| Ok(6))
+                .unwrap(),
+            Outcome::None
+        );
+
+        // Adding an invented map pair makes that map selectable and confirmable.
+        let body = b"-- invented skirmish map\n";
+        std::fs::write(picker_dir.join("tiny.lua"), body).unwrap();
+        std::fs::write(maps_dir.join("tiny.lua"), body).unwrap();
+        let maps = openmt2001::skirmish_maps::Catalog::discover(scripts.path()).unwrap();
+        assert!(!maps.hub_owned());
+        assert_eq!(maps.names(), ["tiny.lua"]);
+        state.offer_maps(&maps).unwrap();
+        assert!(!state.hub_maps);
+        assert_eq!(state.maps, vec![b"tiny.lua".to_vec()]);
+        assert_eq!(state.map_selected, Some(0));
+        let Outcome::Roster(handoff) = state
+            .activate(Action::Ok, &options, &mut |_| Ok(6))
+            .unwrap()
+        else {
+            panic!("expected picker-backed setup with selected map to confirm");
+        };
+        assert_eq!(handoff.map, b"tiny.lua");
+
+        // Clearing selection still refuses confirmation when picker-backed.
+        state.map_selected = None;
+        assert_eq!(
+            state
+                .activate(Action::Ok, &options, &mut |_| Ok(6))
+                .unwrap(),
+            Outcome::None
+        );
     }
 }

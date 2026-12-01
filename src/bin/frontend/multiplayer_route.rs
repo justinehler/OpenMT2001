@@ -410,10 +410,7 @@ impl Route {
         if let Some(name) = &self.launch.session_name {
             state.set_session_name(name);
         }
-        state.set_maps(
-            maps.names().iter().map(|s| s.as_bytes().to_vec()).collect(),
-            maps.default_index(),
-        )?;
+        state.offer_maps(&maps)?;
         self.setup = Some(state);
         self.page = Page::Setup;
         Ok(())
