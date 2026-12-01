@@ -829,8 +829,9 @@ impl<'data> Session<'data> {
         &mut self,
         save: &SaveFile<'_>,
         image: &crate::pe::PeImage<'_>,
+        mode: crate::compatibility::Mode,
     ) -> Result<Option<Metadata>, String> {
-        let metadata = self.restore_v2_extension(save)?;
+        let metadata = self.restore_v2_extension(save, mode)?;
         self.demolition_points = self.demolition_effects.points(image)?;
         Ok(metadata)
     }
@@ -838,6 +839,7 @@ impl<'data> Session<'data> {
     pub fn restore_v2_extension(
         &mut self,
         save: &SaveFile<'_>,
+        mode: crate::compatibility::Mode,
     ) -> Result<Option<Metadata>, String> {
         let Some(ext) = extension::Extension::parse(save)? else {
             return Ok(None);
@@ -1151,6 +1153,7 @@ impl<'data> Session<'data> {
             &mut self.scripts.runtime,
             self.roster.scripts.runtime(),
             self.tutorial_state == 1,
+            mode,
         )?;
         // Native import recreates resident placement and increments category
         // counters. Placement is a constructor side effect, independent of the

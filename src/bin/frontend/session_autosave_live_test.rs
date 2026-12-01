@@ -162,7 +162,9 @@ fn run(era: bool) {
         assert_eq!(loaded.session_option_word, 2);
         assert_eq!(loaded.saved_logic_mode, Some(1));
         let native_allocation_next=loaded.allocation_next;
-        loaded.restore_v2_extension_with_image(&saved,&image).unwrap();
+        loaded
+            .restore_v2_extension_with_image(&saved, &image, crate::compatibility::Mode::Modern)
+            .unwrap();
         let manual = loaded.save_v2(&image, cameras, 1).unwrap();
         assert_eq!(SaveFile::parse(&manual).unwrap().session_option_word().unwrap(), 2);
         assert_eq!(loaded.world.clock.calendar[3],if era{239}else{23});
@@ -368,7 +370,10 @@ fn tutorial_midnight_publishes_overwrites_and_restarts_original_scripts() {
         assert_eq!(source.save_v2(&image, cameras, 1).unwrap_err(), "Manual Save is disabled in tutorials");
         // Same native initialization and extension restoration as the Load route.
         let mut loaded = Session::load_original(inputs(), policy(), &bytes).unwrap();
-        let metadata = loaded.restore_v2_extension_with_image(&saved, &image).unwrap().unwrap();
+        let metadata = loaded
+            .restore_v2_extension_with_image(&saved, &image, crate::compatibility::Mode::Modern)
+            .unwrap()
+            .unwrap();
         assert_eq!(metadata.profile_filename, source.campaign_profile.as_ref().map(|p|p.file_name().unwrap().to_str().unwrap().to_owned()));
         assert_eq!(loaded.tutorial_state, 1);
         assert_eq!(loaded.world.clock.calendar, [0, 0, 0, 23, 1]);

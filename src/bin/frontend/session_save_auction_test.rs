@@ -91,7 +91,10 @@ fn continue_auction_saves(prior_mode: u32, lose_sell_list: bool) -> Vec<std::pat
             assert_eq!(ext.version, 4); assert!(ext.records.contains_key(&15)); assert!(ext.records.contains_key(&16)); assert!(!ext.records.contains_key(&14));
             let mut restored = Session::load_original(inputs(), policy(), &bytes).unwrap();
             let native_allocation_next = restored.allocation_next;
-            let metadata = restored.restore_v2_extension(&save).unwrap().unwrap();
+            let metadata = restored
+                .restore_v2_extension(&save, crate::compatibility::Mode::Modern)
+                .unwrap()
+                .unwrap();
             continuation_test::allocation_cursor(&mut session, &restored, native_allocation_next, false);
             assert_eq!(metadata.interface_mode, Some(3)); assert!(metadata.auction.is_none());
             assert_eq!(restored.saved_cameras, Some(cameras));
@@ -146,7 +149,10 @@ fn continue_auction_saves(prior_mode: u32, lose_sell_list: bool) -> Vec<std::pat
         assert_eq!(countdown_save.session_option_word().unwrap(), 0);
         let mut resumed = Session::load_original(inputs(), policy(), &countdown_bytes).unwrap();
         let native_allocation_next = resumed.allocation_next;
-        let metadata = resumed.restore_v2_extension(&countdown_save).unwrap().unwrap();
+        let metadata = resumed
+            .restore_v2_extension(&countdown_save, crate::compatibility::Mode::Modern)
+            .unwrap()
+            .unwrap();
         continuation_test::load_boundary(&mut session, &resumed, &assets, &countdown_save, native_allocation_next);
         let continuation = metadata.auction.unwrap(); assert_eq!(continuation.game_mode, 1); assert_eq!(continuation.prior_mode, prior_mode);
         host.restore_auction_widgets(continuation.host.as_ref(), &session).unwrap();
@@ -186,7 +192,12 @@ fn continue_auction_saves(prior_mode: u32, lose_sell_list: bool) -> Vec<std::pat
                 resumed = Session::load_original(inputs(), policy(), &bytes).unwrap();
                 let native_allocation_next = resumed.allocation_next;
                 assert_eq!(save.session_option_word().unwrap(), 0);
-                let continuation = resumed.restore_v2_extension(&save).unwrap().unwrap().auction.unwrap();
+                let continuation = resumed
+                    .restore_v2_extension(&save, crate::compatibility::Mode::Modern)
+                    .unwrap()
+                    .unwrap()
+                    .auction
+                    .unwrap();
                 continuation_test::load_boundary(&mut session, &resumed, &assets, &save, native_allocation_next);
                 assert_eq!(continuation.game_mode, 2); assert_eq!(continuation.prior_mode, prior_mode);
                 resumed_host = crate::live_host::Host::new(camera.eye);
@@ -223,7 +234,12 @@ fn continue_auction_saves(prior_mode: u32, lose_sell_list: bool) -> Vec<std::pat
                 assert!(dormant_save.auction().unwrap().is_none());
                 resumed = Session::load_original(inputs(), policy(), &dormant_bytes).unwrap();
                 let native_allocation_next = resumed.allocation_next;
-                let dormant = resumed.restore_v2_extension(&dormant_save).unwrap().unwrap().auction.unwrap();
+                let dormant = resumed
+                    .restore_v2_extension(&dormant_save, crate::compatibility::Mode::Modern)
+                    .unwrap()
+                    .unwrap()
+                    .auction
+                    .unwrap();
                 continuation_test::load_boundary(&mut session, &resumed, &assets, &dormant_save, native_allocation_next);
                 resumed_host.activate_saved_auction(&mut resumed).unwrap();
                 dormant.apply(&mut resumed).unwrap();
