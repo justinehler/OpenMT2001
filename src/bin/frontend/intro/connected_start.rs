@@ -169,7 +169,7 @@ impl SceneInputs {
         let map_name = std::str::from_utf8(&snapshot.settings.map)
             .map_err(|_| "Invalid connected map name")?;
         let map = crate::skirmish_maps::Catalog::discover(scripts_root)?
-            .resolve(scripts_root, map_name)
+            .resolve_launch(scripts_root, map_name)
             .map_err(|e| format!("Missing or invalid connected map content: {e}"))?;
         let rows: Vec<_> = snapshot
             .rows

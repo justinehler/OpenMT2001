@@ -123,13 +123,7 @@ impl Route {
         let mut setup = setup::State::open(catalog, name, None, self.setup_panel.options(), |l| {
             objective(exe, scripts, l)
         })?;
-        setup.set_maps(
-            maps.names()
-                .iter()
-                .map(|name| name.as_bytes().to_vec())
-                .collect(),
-            maps.default_index(),
-        )?;
+        setup.offer_maps(&maps)?;
         self.setup = Some(setup);
         self.profile = name.to_vec();
         self.token = token;

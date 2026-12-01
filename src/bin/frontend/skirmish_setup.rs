@@ -61,6 +61,8 @@ pub struct State {
     maps: Vec<Vec<u8>>,
     map_selected: Option<usize>,
     map_first: usize,
+    /// The content has no map picker; `map` is the launch each hub expects.
+    hub_maps: bool,
     pub name_focused: bool,
     first: usize,
     description_first: usize,
@@ -88,6 +90,7 @@ impl State {
             maps: vec![],
             map_selected: None,
             map_first: 0,
+            hub_maps: false,
             name_focused: false,
             first: 0,
             description_first: 0,
@@ -133,6 +136,28 @@ impl State {
         self.map_selected = (!self.maps.is_empty()).then_some(0);
         self.map = self.maps.first().cloned();
         self.map_first = 0;
+        self.hub_maps = false;
+    }
+    /// Offer what this content has: its picker's maps, or none to choose when
+    /// each level sets its own map (versions before 1.4).
+    pub fn offer_maps(
+        &mut self,
+        catalog: &openmt2001::skirmish_maps::Catalog,
+    ) -> Result<(), String> {
+        if catalog.hub_owned() {
+            self.set_map(None);
+            self.map = Some(openmt2001::skirmish_maps::NO_OVERLAY.into());
+            self.hub_maps = true;
+            return Ok(());
+        }
+        self.set_maps(
+            catalog
+                .names()
+                .iter()
+                .map(|name| name.as_bytes().to_vec())
+                .collect(),
+            catalog.default_index(),
+        )
     }
     /// Host-validated bare basenames in host order; no discovery, sorting or I/O.
     /// Preserve the current identity if retained, otherwise default/first. Invalid
@@ -150,6 +175,7 @@ impl State {
         self.map = selected.map(|i| rows[i].clone());
         self.maps = rows;
         self.map_selected = selected;
+        self.hub_maps = false;
         // The panel clamps this anchor to its actual viewport capacity. A newly
         // supplied selected row must be visible even if the default is near EOF.
         self.map_first = selected.unwrap_or(0);
@@ -182,10 +208,15 @@ impl State {
             self.name.pop();
         }
     }
+    /// The map a confirmed setup launches: the selected row, or the hub's own
+    /// map on content that has no rows to select.
+    fn ready_map(&self) -> Option<&Vec<u8>> {
+        let map = self.map.as_ref().filter(|m| !m.is_empty())?;
+        let selected = self.map_selected.and_then(|i| self.maps.get(i));
+        (self.hub_maps || selected == Some(map)).then_some(map)
+    }
     fn map_ready(&self) -> bool {
-        self.map_selected
-            .and_then(|i| self.maps.get(i))
-            .is_some_and(|m| !m.is_empty() && self.map.as_ref() == Some(m))
+        self.ready_map().is_some()
     }
     pub fn confirm(&mut self) -> Outcome {
         if !self.visible {
@@ -195,12 +226,8 @@ impl State {
             return Outcome::None;
         };
         // Native refuses the empty string, not whitespace. Missing map is a
-        // modern host boundary; never fabricate an empty.lua map identity.
-        let Some(map) = self
-            .map_selected
-            .and_then(|i| self.maps.get(i))
-            .filter(|m| !m.is_empty() && self.map.as_ref() == Some(*m))
-        else {
+        // modern host boundary, except on content that has no map picker.
+        let Some(map) = self.ready_map() else {
             return Outcome::None;
         };
         if self.name.is_empty() {
@@ -263,6 +290,8 @@ pub struct SetupPanel {
     /// Native global5362c0 is a runtime theme color, supplied by the host.
     backing: u32,
 }
+/// Shown in place of the map list on content without a map picker.
+const HUB_MAPS_NOTE: [&[u8]; 2] = [b"No map choice here:", b"the level sets the map."];
 fn inside(b: [f32; 4], p: [f32; 2]) -> bool {
     p[0] >= b[0] && p[0] <= b[2] && p[1] >= b[1] && p[1] <= b[3]
 }
@@ -920,6 +949,11 @@ impl SetupPanel {
                     layout,
                     i - first,
                 )?;
+            }
+            if state.hub_maps {
+                for (row, line) in HUB_MAPS_NOTE.iter().enumerate() {
+                    ui::list_text(&mut pages[1], tab, &self.encoded(line)?, layout, row)?;
+                }
             }
             let maximum = self.map_limit(state)?;
             ui::Slider {
@@ -1636,6 +1670,7 @@ mod map_catalog_state_tests {
             maps: vec![],
             map_selected: None,
             map_first: 0,
+            hub_maps: false,
             name_focused: false,
             first: 7,
             description_first: 9,
