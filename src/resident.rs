@@ -3620,9 +3620,9 @@ impl Resident {
                 .get_mut(owner)
                 .ok_or("purchase category owner leaves player pool")?;
             let increment = match self.bytes[0x74] as i8 {
-                0 => 40,
-                1 => 20,
-                2 => 10,
+                0 => crate::gameplay_values::residents::RETAIL_COUNTER_INCREMENTS[0],
+                1 => crate::gameplay_values::residents::RETAIL_COUNTER_INCREMENTS[1],
+                2 => crate::gameplay_values::residents::RETAIL_COUNTER_INCREMENTS[2],
                 _ => 0,
             };
             owner.retail_counters[0] = owner.retail_counters[0].wrapping_add(increment);
@@ -8859,5 +8859,34 @@ mod tests {
             at += 0x104;
         }
         assert_eq!(at, bytes.len());
+    }
+
+    #[test]
+    fn purchase_category_adds_retail_counter_increments_by_wealth_class() {
+        use crate::gameplay_values::residents::RETAIL_COUNTER_INCREMENTS;
+        let mut category_owners = [None; 52];
+        category_owners[3] = Some(0);
+        for (wealth, expected) in [
+            (0_u8, RETAIL_COUNTER_INCREMENTS[0]),
+            (1, RETAIL_COUNTER_INCREMENTS[1]),
+            (2, RETAIL_COUNTER_INCREMENTS[2]),
+            (3, 0),
+        ] {
+            let mut resident = Resident::from_bytes([0; 0x14a]);
+            resident.bytes[0x74] = wealth;
+            let mut owners = [crate::economy::PlayerAccount::from_runtime(&[0; 0x1e50]).unwrap()];
+            let picked = resident
+                .select_purchase_category(&category_owners, &mut owners, |_, category| {
+                    Ok(PurchaseValue::from(if category == 3 {
+                        1.0_f32
+                    } else {
+                        0.0
+                    }))
+                })
+                .unwrap();
+            assert!(picked);
+            assert_eq!(owners[0].retail_counters[0], expected, "wealth {wealth}");
+            assert_eq!(resident.bytes[0x74], wealth.wrapping_add(1));
+        }
     }
 }

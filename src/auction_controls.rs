@@ -165,7 +165,9 @@ impl State {
             return Ok(());
         }
         let command = if button < 3 {
-            let amount = price.wrapping_add([50, 100, 500][button as usize]);
+            let amount = price.wrapping_add(
+                crate::gameplay_values::economy::AUCTION_BID_INCREMENTS[button as usize],
+            );
             // Original ADD wraps, then FILD signed DWORD/FSTP single precision.
             call(Call::Affordable(amount as i32 as f32))?.then_some(Command {
                 action: 0,
@@ -367,4 +369,22 @@ fn original_auction_bidder_tick() {
         assert_eq!(actual, trace, "native bidder call order case{case}");
     }
     assert!(words.next().is_none());
+}
+
+#[test]
+fn auction_bid_buttons_add_gameplay_value_increments() {
+    use crate::gameplay_values::economy::AUCTION_BID_INCREMENTS;
+    for (button, increment) in AUCTION_BID_INCREMENTS.into_iter().enumerate() {
+        let mut state = State::default();
+        let mut command = None;
+        state
+            .button(button as u32, 0, 0, 1000, |call| {
+                if let Call::Action(cmd) = call {
+                    command = Some(cmd);
+                }
+                Ok(true)
+            })
+            .unwrap();
+        assert_eq!(command.unwrap().amount, 1000 + increment);
+    }
 }

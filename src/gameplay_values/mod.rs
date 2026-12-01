@@ -11,6 +11,7 @@
 //! The game-data layer inserts each value under the item key of the same name,
 //! so code that needs one asks the store for it as for any other game data.
 pub mod ai;
+pub mod economy;
 pub mod render;
 pub mod residents;
 pub mod transport;

@@ -18,3 +18,7 @@ pub const SPEED_DEFAULTS: SpeedDefaults = SpeedDefaults {
     by_age: [0.4, 0.4, 0.4, 0.4, 0.4],
     variation: 0.2,
 };
+
+/// Retail counter increments added to the category owner for each resident
+/// wealth class (low, middle, high).
+pub const RETAIL_COUNTER_INCREMENTS: [i32; 3] = [40, 20, 10];
