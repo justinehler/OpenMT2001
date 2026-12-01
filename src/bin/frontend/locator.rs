@@ -3648,6 +3648,48 @@ pub enum Action {
     Scroll(i32),
     ScrollTrack,
 }
+fn click_action(action: Action) -> Option<Action> {
+    (!matches!(
+        action,
+        Action::None | Action::Select(_) | Action::ScrollTrack
+    ))
+    .then_some(action)
+}
+
+#[test]
+fn city_press_click_locator_buttons_and_hyperlinks_exclude_plain_rows_and_tracks() {
+    for action in [
+        Action::Toggle,
+        Action::City,
+        Action::Player,
+        Action::Poll,
+        Action::CityMode(0),
+        Action::CityMode(1),
+        Action::CityMode(2),
+        Action::CityMode(3),
+        Action::Mode(0),
+        Action::Mode(1),
+        Action::Mode(2),
+        Action::PlayerSelect {
+            player: 5,
+            position: 2,
+        },
+        Action::PeopleStep(false),
+        Action::PeopleStep(true),
+        Action::PeriodStep(false),
+        Action::PeriodStep(true),
+        Action::OwnershipBlock(3),
+        Action::OwnedBusiness(7),
+        Action::Scroll(-1),
+        Action::Scroll(1),
+    ] {
+        assert_eq!(click_action(action), Some(action));
+    }
+    for action in [Action::None, Action::Select(3), Action::ScrollTrack] {
+        assert_eq!(click_action(action), None);
+    }
+}
+
 pub fn icon_tooltip(action: Action) -> Option<u32> {
     match action {
         Action::City => Some(1146),
@@ -4120,6 +4162,10 @@ impl Locator {
     pub fn enabled_cursor_hover(&self, assets: &Assets, point: Option<[i32; 2]>) -> bool {
         point.is_some_and(|p| assets.hit(self, p) != Action::None)
     }
+    pub fn click_target(&self, assets: &Assets, point: Option<[i32; 2]>) -> Option<Action> {
+        point.and_then(|p| click_action(assets.hit(self, p)))
+    }
+
     pub fn city_mode_at(&self, layout: &ui::MppModes, point: [f32; 2]) -> Option<Action> {
         if !self.body_open() || !self.city_info {
             return None;

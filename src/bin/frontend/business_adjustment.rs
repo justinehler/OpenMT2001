@@ -505,6 +505,11 @@ impl PreparedRefresh {
         state.dirty = true;
     }
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClickTarget {
+    Button(usize),
+    Edit(crate::business_edit::Action),
+}
 pub struct State {
     pub edit_target: Option<crate::business_edit::Target>,
     pub edit_request: Option<crate::business_edit::Action>,
@@ -541,6 +546,17 @@ pub struct State {
     tutorial_producer: Option<(u32, u32)>,
 }
 impl State {
+    /// Read the same enabled targets as mouse(), excluding report rows.
+    pub fn click_target(&self) -> Option<ClickTarget> {
+        if self.closing {
+            return None;
+        }
+        self.edit_hover
+            .filter(|&action| self.edit_enabled(action))
+            .map(ClickTarget::Edit)
+            .or_else(|| self.arrow_hover.map(|arrow| ClickTarget::Button(arrow + 1)))
+            .or_else(|| self.hover.then_some(ClickTarget::Button(0)))
+    }
     fn edit_enabled(&self, action: crate::business_edit::Action) -> bool {
         use crate::business_edit::Action;
         self.edit_target.is_some()
@@ -2406,6 +2422,36 @@ mod tests {
         )
         .unwrap();
         (rows, record)
+    }
+
+    #[test]
+    fn city_press_click_adjustment_excludes_rows_and_closing_controls() {
+        let mut state = retail_state_fixture();
+        state.row_hover = Some(0);
+        assert_eq!(state.click_target(), None);
+        state.hover = true;
+        assert_eq!(state.click_target(), Some(ClickTarget::Button(0)));
+        state.hover = false;
+        for arrow in 0..6 {
+            state.arrow_hover = Some(arrow);
+            assert_eq!(state.click_target(), Some(ClickTarget::Button(arrow + 1)));
+        }
+        state.arrow_hover = None;
+        state.edit_hover = Some(crate::business_edit::Action::Apply);
+        assert_eq!(state.click_target(), None, "clean Apply stays silent");
+        state.dirty_terms = true;
+        assert_eq!(
+            state.click_target(),
+            Some(ClickTarget::Edit(crate::business_edit::Action::Apply))
+        );
+        state.edit_hover = Some(crate::business_edit::Action::Price {
+            slot: state.active_row + 1,
+            increase: true,
+        });
+        assert_eq!(state.click_target(), None, "inactive rows stay silent");
+        state.edit_hover = Some(crate::business_edit::Action::Apply);
+        state.closing = true;
+        assert_eq!(state.click_target(), None);
     }
 
     fn retail_state_fixture() -> State {

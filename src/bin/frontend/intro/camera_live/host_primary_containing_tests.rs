@@ -141,6 +141,7 @@ pub(crate) fn inspection_products(
         details_visible: true,
         details_pressed: false,
         toolbar_input: Default::default(),
+        city_click: Default::default(),
         toolbar_right_held: false,
         toolbar_bounds: [[0.; 4]; 3],
         toolbar_regions: [None; 3],

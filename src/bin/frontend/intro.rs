@@ -16,6 +16,8 @@ pub(crate) mod camera_live;
 mod camera_producer;
 #[path = "intro/citizen.rs"]
 mod citizen;
+#[path = "intro/city_click.rs"]
+mod city_click;
 #[path = "intro/city_keys.rs"]
 mod city_keys;
 #[path = "intro/city_ui.rs"]
@@ -1450,6 +1452,7 @@ struct Inspection {
     details_visible: bool,
     details_pressed: bool,
     toolbar_input: crate::locator::toolbar_collapse::Input,
+    city_click: city_click::Input,
     // Physical Right events delivered to inspection, sampled before routing.
     // Separate from camera/drag mouse_buttons, which modal handlers may swallow.
     toolbar_right_held: bool,
