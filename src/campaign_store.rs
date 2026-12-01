@@ -93,6 +93,21 @@ pub fn original_path(root: &Path, name: &str) -> Result<Option<PathBuf>, String>
     Ok(Some(path))
 }
 
+/// [`original_path`] relative to `root`, in the supplied files' spelling.
+/// `original_path` answers with a canonical path, so the canonical root is what
+/// comes off it: `root` may be relative, pass through a link or `..`, or on
+/// Windows lack the verbatim prefix.
+pub fn original_relative(root: &Path, name: &str) -> Result<Option<PathBuf>, String> {
+    let Some(path) = original_path(root, name)? else {
+        return Ok(None);
+    };
+    let root = fs::canonicalize(root).map_err(|e| format!("{}: {e}", root.display()))?;
+    let relative = path
+        .strip_prefix(&root)
+        .map_err(|_| format!("{name} is outside the scripts directory"))?;
+    Ok(Some(relative.to_path_buf()))
+}
+
 fn read_registration(path: &Path, remaining: &mut usize) -> Result<Vec<u8>, String> {
     let _stage = crate::stall_stage!("campaign registration file open/read");
     let mut bytes = Vec::new();
@@ -398,6 +413,19 @@ mod tests {
     impl Drop for Fixture {
         fn drop(&mut self) {
             fs::remove_dir_all(&self.0).unwrap();
+        }
+    }
+    #[test]
+    fn relative_script_path_ignores_how_the_root_is_spelled() {
+        let fixture = Fixture::new();
+        fixture.write("Scenario1/hub.lua", b"-- level");
+        let through_parent = fixture.0.join("GAMESTART").join("..");
+        for root in [fixture.0.as_path(), through_parent.as_path()] {
+            assert_eq!(
+                original_relative(root, "scenario1").unwrap(),
+                Some(PathBuf::from("Scenario1"))
+            );
+            assert_eq!(original_relative(root, "scenario2").unwrap(), None);
         }
     }
     #[test]
