@@ -417,17 +417,18 @@ pub fn score_housing_category_cached(
         capacity = capacity.wrapping_add(available);
         weighted_rent = housing_weighted_rent(weighted_rent, available, candidate.rent);
     }
+    use crate::gameplay_values::ai_weights::RESIDENT_SCORING as W;
     if capacity == 0 {
-        return Ok(-99_999_999);
+        return Ok(W.housing_empty_sentinel);
     }
     let mut district = Sum::from_f32(inputs.district_weight)?;
     district.mul_f32(inputs.district_value)?;
-    district.mul_f32(40.)?;
+    district.mul_f32(W.housing_district_scale)?;
     let district = district.ftol_low_word();
     let base = district.wrapping_add(if inputs.current_category {
-        50
+        W.housing_current_bonus
     } else {
-        capacity.min(100)
+        capacity.min(W.housing_capacity_cap)
     });
     // Native stores the scaled sum to f32 before dividing by retained average
     // times capacity. FCOM's unordered result also selects the zero clamp.
@@ -438,7 +439,7 @@ pub fn score_housing_category_cached(
         denominator.mul(Sum::from_i32(capacity));
         let mut ratio = Sum::from_f32(scaled_rent)?;
         ratio.div(denominator)?;
-        let mut term = Sum::from_i32(200);
+        let mut term = Sum::from_i32(W.housing_rent_ceiling);
         term.add(ratio.negated());
         Ok(term)
     };
@@ -448,7 +449,7 @@ pub fn score_housing_category_cached(
         Err(_) => {
             // Zero capacity-weighted average and nonfinite f32 spills still
             // follow FCOM's clamp. A positive infinity reaches invalid FTOL.
-            let term = (200.
+            let term = (W.housing_rent_ceiling_f64
                 - f64::from(scaled_rent) / (f64::from(average_rent) * f64::from(capacity)))
             .max(0.);
             if term.is_infinite() {
@@ -480,7 +481,8 @@ pub fn select_residence(
     {
         return Err("invalid housing selection inputs".into());
     }
-    let mut best = -99_999_999;
+    use crate::gameplay_values::ai_weights::RESIDENT_SCORING as W;
+    let mut best = W.housing_empty_sentinel;
     let mut selected = None;
     for (index, candidate) in candidates.iter().enumerate() {
         if !candidate.rent.is_finite() {
@@ -497,14 +499,15 @@ pub fn select_residence(
         }
         // Original selection accepts negative capacity and truncates the rent
         // contribution before adding it to the retained attribute contribution.
-        let mut attribute = Sum::from_i32((i32::from(candidate.attribute_2c) + 1) * 33);
+        let mut attribute =
+            Sum::from_i32((i32::from(candidate.attribute_2c) + 1) * W.building_attribute_scale);
         attribute.mul_f32(attribute_weight)?;
         let mut rent = Sum::from_f32(candidate.rent)?;
         rent.mul_f32(rent_weight)?;
         attribute.add(Sum::from_i32(rent.ftol_low_word()));
         let mut score = attribute.ftol_low_word();
         if is_current {
-            score = score.wrapping_add(50);
+            score = score.wrapping_add(W.housing_current_bonus);
         }
         if score > best {
             best = score;
@@ -512,6 +515,122 @@ pub fn select_residence(
         }
     }
     Ok(selected)
+}
+
+#[cfg(test)]
+mod scoring_weight_tests {
+    use super::*;
+    use crate::gameplay_values::ai_weights::RESIDENT_SCORING as W;
+
+    #[test]
+    fn resident_housing_and_purchase_scoring_use_gameplay_value_weights() {
+        // Empty housing category returns housing_empty_sentinel.
+        let inputs = HousingScoreInputs {
+            current_category: false,
+            affordability_factor: 1.0,
+            welfare: 500.0,
+            rent_weight: 1.0,
+            district_weight: 1.0,
+            district_value: 2.0,
+            average_rent: 100.0,
+        };
+        assert_eq!(
+            score_housing_category(&[], None, inputs).unwrap(),
+            W.housing_empty_sentinel
+        );
+
+        // Single candidate with capacity 150 (clamped to housing_capacity_cap), rent == average_rent (100%).
+        let cand = HousingCandidate {
+            residential: true,
+            capacity: 150,
+            occupied: 0,
+            rent: 100.0,
+            attribute_2c: 2,
+        };
+        let got = score_housing_category(&[cand], None, inputs).unwrap();
+        let expected = (2.0 * W.housing_district_scale) as i32
+            + W.housing_capacity_cap
+            + (W.housing_rent_ceiling - 100);
+        assert_eq!(got, expected);
+
+        // Current category uses housing_current_bonus instead of capacity cap.
+        let current_inputs = HousingScoreInputs {
+            current_category: true,
+            ..inputs
+        };
+        let got_curr = score_housing_category(&[cand], Some(0), current_inputs).unwrap();
+        let expected_curr = (2.0 * W.housing_district_scale) as i32
+            + W.housing_current_bonus
+            + (W.housing_rent_ceiling - 100);
+        assert_eq!(got_curr, expected_curr);
+
+        // select_residence picks current over identical non-current due to housing_current_bonus.
+        assert_eq!(
+            select_residence(&[cand, cand], Some(1), 1.0, 500.0, 0.0, 1.0).unwrap(),
+            Some(1)
+        );
+
+        // purchase_distance_adjustment: source (0, 0) to target (10, 0) -> dist 10.
+        let mut resident = Resident::from_bytes([0; 0x14a]);
+        resident.bytes[0xe..0x10].copy_from_slice(&(-1i16).to_le_bytes());
+        let centers = [[10.0, 0.0]; 52];
+        let adj = resident
+            .purchase_distance_adjustment(0, &centers, [0.0, 0.0], 1.0, false)
+            .unwrap()
+            .to_f32();
+        assert_eq!(
+            adj,
+            (W.purchase_distance_base - 10.0 * W.purchase_distance_scale) as f32
+        );
+
+        // score_purchase_candidate: cell 100 / price 100 = 1.0 -> ratio = purchase_value_ratio_scale.
+        let mut resident = Resident::from_bytes([0; 0x14a]);
+        resident.bytes[0x70..0x74].copy_from_slice(&200.0f32.to_le_bytes());
+        let mut account = SpendingAccount::from_bytes([0; 0x90]);
+        account.bytes[4..8].copy_from_slice(&100.0f32.to_le_bytes());
+        let mut business = [0u8; 0x220];
+        business[0x218..0x21c].copy_from_slice(&1u32.to_le_bytes());
+        let score = resident
+            .score_purchase_candidate(
+                &business,
+                &[account],
+                PurchaseCandidateInputs {
+                    commodity: 0,
+                    markup: 1.0,
+                    value: 1.0,
+                    building_attribute: 1,
+                    weights: [1.0, 1.0, 1.0],
+                },
+                |_, _| Ok(100.0),
+                |_| Ok(2.0),
+            )
+            .unwrap();
+        assert_eq!(score.ratio, Some(W.purchase_value_ratio_scale as f32));
+        assert_eq!(
+            score.category_factor,
+            Some((2.0 * W.purchase_category_factor_scale) as f32)
+        );
+        let expected_total = W.purchase_value_ratio_scale
+            + (W.building_attribute_scale * 2) as f64
+            + 2.0 * W.purchase_category_factor_scale;
+        assert_eq!(score.value.to_f32(), expected_total as f32);
+
+        // score_purchase_category: empty/ineligible returns purchase_category_empty_sentinel.
+        let empty = resident
+            .score_purchase_category(
+                0,
+                &[SpendingAccount::from_bytes([0; 0x90])],
+                0,
+                &[],
+                |_, _, _| unreachable!(),
+                |_, _| unreachable!(),
+            )
+            .unwrap();
+        assert_eq!(
+            empty.to_f32().to_bits(),
+            W.purchase_category_empty_sentinel.to_bits()
+        );
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -3466,8 +3585,9 @@ impl Resident {
                 .ok_or("purchase distance source leaves category table")?
         };
         // 0x45abb9 loads a binary64 scale; the return remains in ST0.
-        Ok(PurchaseValue::from(100.)
-            .minus(purchase_distance(source, *target).times(0.1.into()))
+        let weights = crate::gameplay_values::ai_weights::RESIDENT_SCORING;
+        Ok(PurchaseValue::from(weights.purchase_distance_base)
+            .minus(purchase_distance(source, *target).times(weights.purchase_distance_scale.into()))
             .times(weight.into()))
     }
 
@@ -3514,18 +3634,26 @@ impl Resident {
             .and_then(|index| accounts.get(index))
             .ok_or("purchase candidate account leaves spending pool")?;
         let cell = account.float(4 + inputs.commodity * 4);
+        use crate::gameplay_values::ai_weights::RESIDENT_SCORING as W;
         let ratio = PurchaseValue::from(cell)
             .over(price(business, inputs.commodity)?.into())
-            .times(80.0.into());
+            .times(W.purchase_value_ratio_scale.into());
         result.ratio = Some(ratio.to_f32());
         // Compare the retained value, before the output's f32 rounding.
-        if ratio.compare(80.0.into()).is_none_or(|c| c.is_lt()) || word(0x6c) != 0 {
+        if ratio
+            .compare(W.purchase_value_ratio_min.into())
+            .is_none_or(|c| c.is_lt())
+            || word(0x6c) != 0
+        {
             return Ok(result);
         }
-        let factor = PurchaseValue::from(category_factor(business)?).times(20.0.into());
+        let factor = PurchaseValue::from(category_factor(business)?)
+            .times(W.purchase_category_factor_scale.into());
         result.category_factor = Some(factor.to_f32());
-        let map_term = PurchaseValue::from(33 * (i32::from(inputs.building_attribute) + 1))
-            .times(inputs.weights[2].into());
+        let map_term = PurchaseValue::from(
+            W.building_attribute_scale * (i32::from(inputs.building_attribute) + 1),
+        )
+        .times(inputs.weights[2].into());
         // The ratio output is reloaded, while the factor's unrounded copy
         // survives its output store (0x45a95c..0x45a9b7).
         let ratio_term = PurchaseValue::from(result.ratio.unwrap()).times(inputs.weights[0].into());
@@ -3551,7 +3679,9 @@ impl Resident {
         mut candidate_score: impl FnMut(&Self, usize, usize) -> Result<PurchaseValue, String>,
         adjustment: impl FnOnce(&Self, usize) -> Result<PurchaseValue, String>,
     ) -> Result<PurchaseValue, String> {
-        let default = PurchaseValue::from(f32::from_bits(0xccbebc20));
+        let default = PurchaseValue::from(
+            crate::gameplay_values::ai_weights::RESIDENT_SCORING.purchase_category_empty_sentinel,
+        );
         if category >= 52 {
             return Err("purchase category exceeds category table".into());
         }
