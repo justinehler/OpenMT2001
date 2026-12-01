@@ -1,18 +1,14 @@
 //! City smoke: 004b2ac0/004b5cb0 initialize, 004b5db0 updates,
 //! and 004b60d0 submits camera-facing points. Emitters are world locators,
 //! not BuildFile details or flags on individual building models.
-use crate::{archive::ArchiveIndex, mesh::CachedMesh};
+use crate::{archive::ArchiveIndex, gameplay_values::scene as scene_values, mesh::CachedMesh};
 
 pub const LOCATOR_MODEL: &str = "gamedata2/NEW_building stuff/smoke_stack_locators.tm";
 pub const RNG_REFERENCE: u32 = 0x8b2250;
 pub const SLOTS: usize = 20;
 
 /// 004b5d05's additional emitter precedes every locator from the TM model.
-const FIXED_POSITION: [f32; 3] = [
-    f32::from_bits(0x43922666),
-    f32::from_bits(0x42780000),
-    f32::from_bits(0xc323e666),
-];
+const FIXED_POSITION: [f32; 3] = scene_values::CHIMNEY_SMOKE_FIXED_POSITION;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Point {
@@ -113,7 +109,11 @@ impl Smoke {
             emitters: std::iter::once(FIXED_POSITION)
                 .chain(locators.iter().copied())
                 .map(|[x, y, z]| Emitter {
-                    origin: [x, (f64::from(y) + 2.) as f32, -z],
+                    origin: [
+                        x,
+                        (f64::from(y) + scene_values::CHIMNEY_SMOKE_LOCATOR_LIFT_Y) as f32,
+                        -z,
+                    ],
                     puffs: [Puff::default(); SLOTS],
                 })
                 .collect(),

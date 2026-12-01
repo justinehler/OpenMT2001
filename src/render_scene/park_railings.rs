@@ -59,7 +59,7 @@ mod tests {
             eye: [-100., 200., -560.],
             target: [-100., 0., -435.],
             up: [0., 1., 0.],
-            vertical_fov: 53.,
+            vertical_fov: crate::gameplay_values::camera::CITY_VERTICAL_FOV,
         };
         for source in [Source::Map(&fresh), Source::Save(&save)] {
             let city = assemble(Request {

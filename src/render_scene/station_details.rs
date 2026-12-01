@@ -308,7 +308,7 @@ mod tests {
             eye: [100., 112., 500.],
             target: [100., 0., 0.],
             up: [0., 1., 0.],
-            vertical_fov: 53.,
+            vertical_fov: crate::gameplay_values::camera::CITY_VERTICAL_FOV,
         };
         let runtime_records = vec![[0u8; 0x394]; 600];
         for source in [

@@ -1436,10 +1436,10 @@ mod tests {
             suncols: Some(&suncols),
             phase: Some(12),
             camera: Some(CameraSample {
-                eye: [26., 586., -695.],
-                target: [26., 463., -595.],
+                eye: openmt2001::gameplay_values::camera::WORLD_RESET_EYE,
+                target: openmt2001::gameplay_values::camera::WORLD_RESET_TARGET,
                 up: [0., 1., 0.],
-                vertical_fov: 45.,
+                vertical_fov: openmt2001::gameplay_values::camera::MENU_VERTICAL_FOV,
             }),
             width: crate::frame_target::LOGICAL_SIZE[0],
             height: crate::frame_target::LOGICAL_SIZE[1],

@@ -1,6 +1,6 @@
 //! Recovered selected-actor initializer00481cb0, with explicit input and trig. Liveness and UI transitions belong to its caller.
 use super::{Bank, RawRecord, put, word};
-use crate::{camera::primary::AngularTrig, x87::Sum};
+use crate::{camera::primary::AngularTrig, gameplay_values::camera as camera_values, x87::Sum};
 use std::cmp::Ordering;
 
 /// Captured actor/building data at the original selected-actor setup call.
@@ -42,7 +42,7 @@ impl Bank {
     ) -> Result<()> {
         self.try_update_primary(|raw| {
             raw[0x70..0x73].fill(1);
-            put(raw, 0x74, 20);
+            put(raw, 0x74, camera_values::BUILDING_CAMERA_SMOOTHING_TICKS);
             if word(raw, 0xa8) == 2 {
                 put(raw, 0xb4, input.selected_xz_words[0]);
                 put(raw, 0xb8, 0);
@@ -54,8 +54,16 @@ impl Bank {
                     v.add(Sum::from_f32(input.actor_model_center[j])?);
                     store(raw, 0xb4 + j * 4, v)?;
                 }
-                put(raw, 0x38, 90f32.to_bits());
-                put(raw, 0xb0, 75f32.to_bits());
+                put(
+                    raw,
+                    0x38,
+                    camera_values::BUILDING_CAMERA_MANUAL_HEIGHT.to_bits(),
+                );
+                put(
+                    raw,
+                    0xb0,
+                    camera_values::BUILDING_CAMERA_MANUAL_RADIUS.to_bits(),
+                );
             } else {
                 let (across, forward) = if input.building_kind == 2 {
                     (
@@ -82,9 +90,21 @@ impl Bank {
                 x.add(across.negated());
                 store(raw, 0xb4, x)?;
                 let z = difference(input.actor_translation[2], forward)?;
-                put(raw, 0xb8, 20f32.to_bits());
-                put(raw, 0x38, 70f32.to_bits());
-                put(raw, 0xb0, 45f32.to_bits());
+                put(
+                    raw,
+                    0xb8,
+                    camera_values::BUILDING_CAMERA_AUTO_CENTER_Y.to_bits(),
+                );
+                put(
+                    raw,
+                    0x38,
+                    camera_values::BUILDING_CAMERA_AUTO_HEIGHT.to_bits(),
+                );
+                put(
+                    raw,
+                    0xb0,
+                    camera_values::BUILDING_CAMERA_AUTO_RADIUS.to_bits(),
+                );
                 store(raw, 0xbc, z)?;
                 let abs_forward = Sum::from_f32(forward)?.ftol_low_word().wrapping_abs();
                 let abs_across = across.ftol_low_word().wrapping_abs();
