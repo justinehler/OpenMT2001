@@ -469,7 +469,16 @@ impl Runtime<'_> {
                             && (word(&controller.record, 0x58) as usize != participant
                                 || controller.record[participant * 12 + 8] == 0
                                 || word(d, 28) as i32 <= 0
-                                || word(d, 28) <= word(&controller.record, 0x6c)))
+                                || word(d, 28) <= word(&controller.record, 0x6c)
+                                // A person bids with the three buttons. The
+                                // price only rises, so a late bid stays inside.
+                                // Computer players (kind 1) are the authority's.
+                                || (word(&self.roster.manager.players[participant].bytes, 0x154)
+                                    != 1
+                                    && word(d, 28)
+                                        > word(&controller.record, 0x6c).saturating_add(
+                                            crate::auction_controls::BID_INCREMENTS[2],
+                                        ))))
                     {
                         return Ok(());
                     }

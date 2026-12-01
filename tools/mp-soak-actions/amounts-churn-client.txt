@@ -1,0 +1,439 @@
+# Honest business terms, offers, acceptances and auction bids; see issue 1295.
+# `--dialogs first` accepts offers. Pair host and client:
+#   tools/mp-soak GAME --days 3 --ai 2 --target 20000 --delay-ms 100 --jitter-ms 80 \
+#     --host-actions tools/mp-soak-actions/amounts-churn-host.txt \
+#     --client-actions 1:tools/mp-soak-actions/amounts-churn-client.txt \
+#     -- --fixtures --dialogs first --auctions wait --starting-cash 0:200000 --starting-cash 1:200000
+200 buy 2
+1513 build 15 0
+2113 build 17 42
+3213 auction-bid 50
+3293 auction-bid 500
+3373 auction-bid 100
+3453 auction-bid 50
+3533 auction-bid 500
+3613 auction-bid 100
+3693 auction-bid 50
+3773 auction-bid 500
+3853 auction-bid 100
+3933 auction-bid 50
+4013 auction-bid 500
+4093 auction-bid 100
+4173 auction-bid 50
+4253 auction-bid 500
+4333 auction-bid 100
+4413 auction-bid 50
+4493 auction-bid 500
+4573 auction-bid 100
+4653 auction-bid 50
+4733 auction-bid 500
+4813 auction-bid 100
+4893 auction-bid 50
+4973 auction-bid 500
+5053 auction-bid 100
+5133 auction-bid 50
+5213 auction-bid 500
+5293 auction-bid 100
+5373 auction-bid 50
+5453 auction-bid 500
+5533 auction-bid 100
+5813 auction-pass
+6013 auction-pass
+6213 auction-pass
+6413 auction-pass
+6513 price 15 0 +25
+6613 auction-pass
+6613 stock 15 0 -3
+6713 rent 17 +30
+6813 auction-pass
+7013 auction-pass
+7213 auction-pass
+7413 auction-pass
+7413 price 15 0 -7
+7513 stock 15 0 +2
+7613 auction-pass
+7613 rent 17 -9
+7813 auction-pass
+8013 auction-pass
+8213 auction-pass
+8313 price 15 0 +60
+8413 auction-pass
+8413 stock 15 0 +9
+8513 rent 17 +80
+8613 auction-pass
+9000 buy 7
+9213 price 15 0 -40
+9313 stock 15 0 -5
+9413 rent 17 -50
+10113 price 15 0 +25
+10213 stock 15 0 -3
+10313 rent 17 +30
+11013 price 15 0 -7
+11113 stock 15 0 +2
+11213 rent 17 -9
+11913 price 15 0 +60
+12013 auction-bid 50
+12013 stock 15 0 +9
+12093 auction-bid 500
+12113 rent 17 +80
+12173 auction-bid 100
+12253 auction-bid 50
+12333 auction-bid 500
+12413 auction-bid 100
+12493 auction-bid 50
+12573 auction-bid 500
+12653 auction-bid 100
+12733 auction-bid 50
+12813 auction-bid 500
+12813 price 15 0 -40
+12893 auction-bid 100
+12913 stock 15 0 -5
+12973 auction-bid 50
+13013 rent 17 -50
+13053 auction-bid 500
+13133 auction-bid 100
+13213 auction-bid 50
+13293 auction-bid 500
+13373 auction-bid 100
+13453 auction-bid 50
+13533 auction-bid 500
+13613 auction-bid 100
+13693 auction-bid 50
+13713 price 15 0 +25
+13773 auction-bid 500
+13813 stock 15 0 -3
+13853 auction-bid 100
+13913 rent 17 +30
+13933 auction-bid 50
+14013 auction-bid 500
+14093 auction-bid 100
+14173 auction-bid 50
+14253 auction-bid 500
+14333 auction-bid 100
+14613 auction-pass
+14613 price 15 0 -7
+14713 stock 15 0 +2
+14813 auction-pass
+14813 rent 17 -9
+15013 auction-pass
+15020 offer 1 2250
+15023 offer 1
+15055 offer 6 2750
+15058 offer 6
+15090 offer 11 3250
+15093 offer 11
+15104 offer 13 3450
+15107 offer 13
+15213 auction-pass
+15413 auction-pass
+15513 price 15 0 +60
+15613 auction-pass
+15613 stock 15 0 +9
+15713 rent 17 +80
+15813 auction-pass
+16013 auction-pass
+16213 auction-pass
+16413 auction-pass
+16413 price 15 0 -40
+16513 stock 15 0 -5
+16613 auction-pass
+16613 rent 17 -50
+16813 auction-pass
+17013 auction-pass
+17013 auction-bid 50
+17093 auction-bid 500
+17173 auction-bid 100
+17213 auction-pass
+17253 auction-bid 50
+17313 price 15 0 +25
+17333 auction-bid 500
+17413 auction-pass
+17413 auction-bid 100
+17413 stock 15 0 -3
+17493 auction-bid 50
+17513 rent 17 +30
+17573 auction-bid 500
+17653 auction-bid 100
+17733 auction-bid 50
+17813 auction-bid 500
+17893 auction-bid 100
+17973 auction-bid 50
+18053 auction-bid 500
+18133 auction-bid 100
+18213 auction-bid 50
+18213 price 15 0 -7
+18293 auction-bid 500
+18313 stock 15 0 +2
+18373 auction-bid 100
+18413 rent 17 -9
+18453 auction-bid 50
+18533 auction-bid 500
+18613 auction-bid 100
+18693 auction-bid 50
+18773 auction-bid 500
+18853 auction-bid 100
+18933 auction-bid 50
+19013 auction-bid 500
+19093 auction-bid 100
+19113 price 15 0 +60
+19173 auction-bid 50
+19213 stock 15 0 +9
+19253 auction-bid 500
+19313 rent 17 +80
+19333 auction-bid 100
+19613 auction-pass
+19813 auction-pass
+20013 auction-pass
+20013 price 15 0 -40
+20113 stock 15 0 -5
+20213 auction-pass
+20213 rent 17 -50
+20413 auction-pass
+20613 auction-pass
+20813 auction-pass
+20913 price 15 0 +25
+21013 auction-pass
+21013 stock 15 0 -3
+21113 rent 17 +30
+21213 auction-pass
+21413 auction-pass
+21613 auction-pass
+21813 auction-pass
+21813 price 15 0 -7
+21913 stock 15 0 +2
+22013 auction-pass
+22013 rent 17 -9
+22020 offer 1 2320
+22023 offer 1
+22055 offer 6 2820
+22058 offer 6
+22090 offer 11 3320
+22093 offer 11
+22104 offer 13 3520
+22107 offer 13
+22213 auction-pass
+22413 auction-pass
+22713 price 15 0 +60
+22813 stock 15 0 +9
+22913 rent 17 +80
+23613 price 15 0 -40
+23713 stock 15 0 -5
+23813 rent 17 -50
+24013 auction-bid 50
+24093 auction-bid 500
+24173 auction-bid 100
+24253 auction-bid 50
+24333 auction-bid 500
+24413 auction-bid 100
+24493 auction-bid 50
+24513 price 15 0 +25
+24573 auction-bid 500
+24613 stock 15 0 -3
+24653 auction-bid 100
+24713 rent 17 +30
+24733 auction-bid 50
+24813 auction-bid 500
+24893 auction-bid 100
+24973 auction-bid 50
+25053 auction-bid 500
+25133 auction-bid 100
+25213 auction-bid 50
+25293 auction-bid 500
+25373 auction-bid 100
+25413 price 15 0 -7
+25453 auction-bid 50
+25513 stock 15 0 +2
+25533 auction-bid 500
+25613 auction-bid 100
+25613 rent 17 -9
+25693 auction-bid 50
+25773 auction-bid 500
+25853 auction-bid 100
+25933 auction-bid 50
+26013 auction-bid 500
+26093 auction-bid 100
+26173 auction-bid 50
+26253 auction-bid 500
+26313 price 15 0 +60
+26333 auction-bid 100
+26413 stock 15 0 +9
+26513 rent 17 +80
+26613 auction-pass
+26813 auction-pass
+27013 auction-pass
+27213 auction-pass
+27213 price 15 0 -40
+27313 stock 15 0 -5
+27413 auction-pass
+27413 rent 17 -50
+27613 auction-pass
+27813 auction-pass
+28013 auction-pass
+28113 price 15 0 +25
+28213 auction-pass
+28213 stock 15 0 -3
+28313 rent 17 +30
+28413 auction-pass
+28613 auction-pass
+28813 auction-pass
+29013 auction-pass
+29013 price 15 0 -7
+29020 offer 1 2390
+29023 offer 1
+29055 offer 6 2890
+29058 offer 6
+29090 offer 11 3390
+29093 offer 11
+29104 offer 13 3590
+29107 offer 13
+29113 stock 15 0 +2
+29213 auction-pass
+29213 rent 17 -9
+29413 auction-pass
+29913 price 15 0 +60
+30013 stock 15 0 +9
+30113 rent 17 +80
+30813 price 15 0 -40
+30913 stock 15 0 -5
+31013 auction-bid 50
+31013 rent 17 -50
+31093 auction-bid 500
+31173 auction-bid 100
+31253 auction-bid 50
+31333 auction-bid 500
+31413 auction-bid 100
+31493 auction-bid 50
+31573 auction-bid 500
+31653 auction-bid 100
+31713 price 15 0 +25
+31733 auction-bid 50
+31813 auction-bid 500
+31813 stock 15 0 -3
+31893 auction-bid 100
+31913 rent 17 +30
+31973 auction-bid 50
+32053 auction-bid 500
+32133 auction-bid 100
+32213 auction-bid 50
+32293 auction-bid 500
+32373 auction-bid 100
+32453 auction-bid 50
+32533 auction-bid 500
+32613 auction-bid 100
+32613 price 15 0 -7
+32693 auction-bid 50
+32713 stock 15 0 +2
+32773 auction-bid 500
+32813 rent 17 -9
+32853 auction-bid 100
+32933 auction-bid 50
+33013 auction-bid 500
+33093 auction-bid 100
+33173 auction-bid 50
+33253 auction-bid 500
+33333 auction-bid 100
+33513 price 15 0 +60
+33613 auction-pass
+33613 stock 15 0 +9
+33713 rent 17 +80
+33813 auction-pass
+34013 auction-pass
+34213 auction-pass
+34413 auction-pass
+34413 price 15 0 -40
+34513 stock 15 0 -5
+34613 auction-pass
+34613 rent 17 -50
+34813 auction-pass
+35013 auction-pass
+35213 auction-pass
+35313 price 15 0 +25
+35413 auction-pass
+35413 stock 15 0 -3
+35513 rent 17 +30
+35613 auction-pass
+35813 auction-pass
+36013 auction-pass
+36020 offer 1 2460
+36023 offer 1
+36055 offer 6 2960
+36058 offer 6
+36090 offer 11 3460
+36093 offer 11
+36104 offer 13 3660
+36107 offer 13
+36213 auction-pass
+36213 price 15 0 -7
+36313 stock 15 0 +2
+36413 auction-pass
+36413 rent 17 -9
+37113 price 15 0 +60
+37213 stock 15 0 +9
+37313 rent 17 +80
+38013 auction-bid 50
+38013 price 15 0 -40
+38093 auction-bid 500
+38113 stock 15 0 -5
+38173 auction-bid 100
+38213 rent 17 -50
+38253 auction-bid 50
+38333 auction-bid 500
+38413 auction-bid 100
+38493 auction-bid 50
+38573 auction-bid 500
+38653 auction-bid 100
+38733 auction-bid 50
+38813 auction-bid 500
+38893 auction-bid 100
+38913 price 15 0 +25
+38973 auction-bid 50
+39013 stock 15 0 -3
+39053 auction-bid 500
+39113 rent 17 +30
+39133 auction-bid 100
+39213 auction-bid 50
+39293 auction-bid 500
+39373 auction-bid 100
+39453 auction-bid 50
+39533 auction-bid 500
+39613 auction-bid 100
+39693 auction-bid 50
+39773 auction-bid 500
+39813 price 15 0 -7
+39853 auction-bid 100
+39913 stock 15 0 +2
+39933 auction-bid 50
+40013 auction-bid 500
+40013 rent 17 -9
+40093 auction-bid 100
+40173 auction-bid 50
+40253 auction-bid 500
+40333 auction-bid 100
+40613 auction-pass
+40713 price 15 0 +60
+40813 auction-pass
+40813 stock 15 0 +9
+40913 rent 17 +80
+41013 auction-pass
+41013 property-sell 2
+41213 auction-pass
+41413 auction-pass
+41613 auction-pass
+41613 price 15 0 -40
+41713 stock 15 0 -5
+41813 auction-pass
+41813 rent 17 -50
+42013 auction-pass
+42213 auction-pass
+42413 auction-pass
+42513 price 15 0 +25
+42613 auction-pass
+42613 stock 15 0 -3
+42713 rent 17 +30
+42813 auction-pass
+43013 auction-pass
+43213 auction-pass
+43413 auction-pass
+43413 price 15 0 -7
+43513 stock 15 0 +2
+43613 rent 17 -9
