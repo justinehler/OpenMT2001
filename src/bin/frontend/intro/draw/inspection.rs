@@ -586,6 +586,10 @@ impl Intro {
                 mode,
                 ui_occupied,
             );
+            if view.ui_graph.is_none() {
+                camera_live::focus::update_player_hint(view, &self.assets, self.menu.as_ref())?;
+            }
+            // Caption dwell advances independently at the central tail (0x4ba9da).
             if view.ui_graph.is_some() {
                 camera_live::focus::present(
                     view,
@@ -605,9 +609,14 @@ impl Intro {
             }
             let world_state = view
                 .camera_focus
-                .world_caption()
-                .zip(view.world_caption_pointer(&self.assets.time_panel, self.menu.as_ref()))
-                .map(|(text, point)| (text.to_vec(), point.map(|v| v / 2)));
+                .inline_caption()
+                .zip(view.pointer)
+                .or_else(|| {
+                    view.camera_focus.world_caption().zip(
+                        view.world_caption_pointer(&self.assets.time_panel, self.menu.as_ref()),
+                    )
+                })
+                .map(|(text, point)| (text.to_vec(), crate::tooltip::pointer_anchor(point)));
             if world_state != view.world_tooltip_state {
                 view.world_tooltip = world_state
                     .as_ref()

@@ -2498,6 +2498,7 @@ mod tests {
         let buildings: Vec<_> = (0..2)
             .map(|slot| InspectionBuilding {
                 category: 0,
+                category_position: slot,
                 saved_slot: None,
                 runtime_slot: Some(slot),
                 lot: [0; 4],
