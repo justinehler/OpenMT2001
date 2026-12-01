@@ -352,6 +352,18 @@ fn midnight_after_native_load_leaves_computer_players_unaged() {
             )
             .unwrap();
             let names = std::array::from_fn(|_| Vec::new());
+            let saved = read("PROFILE_TABLE_LOAD_SAVE");
+            let save = openmt2001::save::SaveFile::parse(&saved).unwrap();
+            let [id, _, _, difficulty] = save.level_metadata().unwrap();
+            let catalog = openmt2001::campaign_store::load_catalog(&image, scripts).unwrap();
+            let level = catalog.levels.get(catalog.find(id).unwrap()).unwrap();
+            let scenario = openmt2001::campaign_store::original_path(
+                scripts,
+                std::str::from_utf8(level.directory()).unwrap(),
+            )
+            .unwrap()
+            .unwrap();
+            let scenario = scenario.strip_prefix(scripts).unwrap().to_str().unwrap();
             let inputs = Inputs {
                 tree_locators: None,
                 image: &image,
@@ -371,8 +383,8 @@ fn midnight_after_native_load_leaves_computer_players_unaged() {
                 parameters: std::str::from_utf8(&parameters).unwrap(),
                 era_styles,
                 timetable: std::str::from_utf8(&timetable).unwrap(),
-                scenario: "SCENARIO1",
-                difficulty: 0,
+                scenario,
+                difficulty: difficulty as i32,
                 selected_character: 4,
                 profile_name: b"Midnight fixture",
                 character_names: &names,
@@ -386,8 +398,7 @@ fn midnight_after_native_load_leaves_computer_players_unaged() {
                 board: &board,
                 file: &file,
             };
-            let mut session =
-                Session::load_original(inputs, policy, &read("PROFILE_TABLE_LOAD_SAVE")).unwrap();
+            let mut session = Session::load_original(inputs, policy, &saved).unwrap();
             assert_eq!(session.world.ai_demand.ready, 0);
             let opponent = session
                 .roster
@@ -416,14 +427,16 @@ fn midnight_after_native_load_leaves_computer_players_unaged() {
                         .collect();
                     (word(bytes, 0xc98), word(bytes, cooldown), ages)
                 };
+                let next_normal_hour = (session.world.clock.timing[1] / 625 + 1) * 625;
                 session.world.clock.calendar[0] = 23;
+                session.world.clock.timing[1] = next_normal_hour - 1;
                 session.world.clock.timing[2] = 624;
                 session.world.clock.timing[3] = 14999;
-                let day = session.world.clock.calendar[3];
+                let day = session.world.clock.calendar[4];
                 let before = state(session);
                 host.tick(session, &assets);
                 assert!(host.failure.is_none(), "{:?}", host.failure);
-                assert_eq!(session.world.clock.calendar[3], day + 1, "midnight reached");
+                assert_eq!(session.world.clock.calendar[4], day + 1, "midnight reached");
                 (before, state(session))
             };
             let (before, after) = midnight(&mut session);
