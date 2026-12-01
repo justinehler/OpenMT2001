@@ -2,9 +2,9 @@
 use super::{raw_pe::RawPe, schema::UserVa};
 use crate::{
     game_data::{Absence, ai::*},
+    gameplay_values,
     pe::PeImage,
 };
-use std::collections::BTreeMap;
 
 mod scoring;
 
@@ -44,34 +44,17 @@ fn unique<T>(candidates: Vec<T>) -> Result<T> {
     }
     candidates.into_iter().next().ok_or(Absence::Missing)
 }
-fn f32_value(raw: &RawPe<'_>, address: u32) -> Result<f32> {
-    let bytes = raw.at(UserVa(address), 4).map_err(|_| Absence::Malformed)?;
-    let value = f32::from_le_bytes(bytes.try_into().map_err(|_| Absence::Malformed)?);
-    value.is_finite().then_some(value).ok_or(Absence::Malformed)
-}
-fn f64_value(raw: &RawPe<'_>, address: u32) -> Result<f64> {
-    let bytes = raw.at(UserVa(address), 8).map_err(|_| Absence::Malformed)?;
-    let value = f64::from_le_bytes(bytes.try_into().map_err(|_| Absence::Malformed)?);
-    value.is_finite().then_some(value).ok_or(Absence::Malformed)
-}
 // Each shape describes one instruction. Zero mask bits wildcard every
 // encoded register, SIB operand, displacement, immediate and address.
 type MaskByte = (u8, u8);
 const ANY: MaskByte = (0, 0);
 const CALL: &[MaskByte] = &[(0xe8, 0xff), ANY, ANY, ANY, ANY];
-const FRAME_STORE: &[MaskByte] = &[(0x89, 0xff), (0x44, 0xc7), ANY, ANY];
-const FRAME_INTEGER: &[MaskByte] = &[(0xdb, 0xff), (0x44, 0xff), ANY, ANY];
-const FRAME_FLOAT: &[MaskByte] = &[(0xd9, 0xff), (0x44, 0xff), ANY, ANY];
-const COMPARE_POP: &[MaskByte] = &[(0xde, 0xff), (0xd9, 0xff)];
-const STATUS: &[MaskByte] = &[(0xdf, 0xff), (0xe0, 0xff)];
-const TEST_REGISTER: &[MaskByte] = &[(0xf6, 0xff), (0xc0, 0xf8), ANY];
 const LOAD_ACCUMULATOR: &[MaskByte] = &[(0xa1, 0xff), ANY, ANY, ANY, ANY];
 const LOAD_REGISTER: &[MaskByte] = &[(0x8b, 0xff), (0x05, 0xc7), ANY, ANY, ANY, ANY];
 const MOVE_IMMEDIATE: &[MaskByte] = &[(0xb8, 0xf8), ANY, ANY, ANY, ANY];
 const PUSH_REGISTER: &[MaskByte] = &[(0x50, 0xf8)];
 const PUSH_BYTE: &[MaskByte] = &[(0x6a, 0xff), ANY];
 const PUSH_WORD: &[MaskByte] = &[(0x68, 0xff), ANY, ANY, ANY, ANY];
-const RETURN: &[MaskByte] = &[(0xc3, 0xff)];
 fn shape(bytes: &[u8], at: usize, pattern: &[MaskByte]) -> bool {
     bytes.get(at..at + pattern.len()).is_some_and(|input| {
         input
@@ -79,19 +62,6 @@ fn shape(bytes: &[u8], at: usize, pattern: &[MaskByte]) -> bool {
             .zip(pattern)
             .all(|(byte, (value, mask))| byte & mask == *value)
     })
-}
-fn absolute(bytes: &[u8], at: usize, opcode: u8, operation: u8) -> Option<u32> {
-    let instruction = [
-        (opcode, 0xff),
-        (operation * 8 + 5, 0xff),
-        ANY,
-        ANY,
-        ANY,
-        ANY,
-    ];
-    shape(bytes, at, &instruction)
-        .then(|| word(bytes, at + 2))
-        .flatten()
 }
 fn relative(bytes: &[u8], at: usize, address: u32) -> Option<u32> {
     shape(bytes, at, CALL)
@@ -103,131 +73,6 @@ fn relative(bytes: &[u8], at: usize, address: u32) -> Option<u32> {
             )
         })
         .flatten()
-}
-/// 4477e0 calls the prestige factor, scales twice, adds a double, truncates,
-/// reloads the integer and scales once more. Follow the call to 445a20's
-/// stack-argument load/multiply/add. Reject a second matching function.
-pub(crate) fn offer_valuation(raw: &RawPe<'_>) -> Result<OfferValuation> {
-    let mut candidates = Vec::new();
-    for (base, bytes) in code(raw)? {
-        for (offset, body) in bytes.windows(40).enumerate() {
-            let address = base + offset as u32;
-            let Some(factor) = relative(body, 0, address) else {
-                continue;
-            };
-            let Some(property) = absolute(body, 5, 0xd8, 1) else {
-                continue;
-            };
-            let Some(value) = absolute(body, 11, 0xd8, 1) else {
-                continue;
-            };
-            let Some(rounding) = absolute(body, 17, 0xdc, 0) else {
-                continue;
-            };
-            if relative(body, 23, address).is_none()
-                || !shape(body, 28, FRAME_STORE)
-                || !shape(body, 32, FRAME_INTEGER)
-                // The reload must address the location just written, whatever
-                // frame operands this executable uses.
-                || body.get(30..32) != body.get(34..36)
-            {
-                continue;
-            }
-            // The final absolute multiply extends beyond the initial window.
-            let Some(tail) = bytes.get(offset + 36..offset + 42) else {
-                continue;
-            };
-            let Some(integer) = absolute(tail, 0, 0xd8, 1) else {
-                continue;
-            };
-            if !raw.sections().iter().any(|section| {
-                let start = u64::from(raw.base().0) + u64::from(section.rva);
-                let end = start + section.raw.len as u64;
-                section.characteristics & 0x2000_0000 != 0
-                    && section.characteristics & 0x8000_0000 == 0
-                    && start <= u64::from(factor)
-                    && u64::from(factor) + 17 <= end
-            }) {
-                continue;
-            }
-            let Ok(factor) = raw.at(UserVa(factor), 17) else {
-                continue;
-            };
-            if !shape(factor, 0, FRAME_FLOAT) || !shape(factor, 16, RETURN) {
-                continue;
-            }
-            let Some(prestige) = absolute(factor, 4, 0xd8, 1) else {
-                continue;
-            };
-            let Some(offset) = absolute(factor, 10, 0xd8, 0) else {
-                continue;
-            };
-            candidates.push([prestige, offset, property, value, rounding, integer]);
-        }
-    }
-    decode_valuation(raw, unique(candidates)?)
-}
-fn decode_valuation(raw: &RawPe<'_>, at: [u32; 6]) -> Result<OfferValuation> {
-    Ok(OfferValuation {
-        prestige_scale: f32_value(raw, at[0])?,
-        prestige_offset: f32_value(raw, at[1])?,
-        property_scale: f32_value(raw, at[2])?,
-        value_scale: f32_value(raw, at[3])?,
-        rounding_offset: f64_value(raw, at[4])?,
-        integer_scale: f32_value(raw, at[5])?,
-    })
-}
-/// 47ef20 repeats the size-plus-padding/fcompp geometry test and the
-/// fcomp/fnstsw category bound. Require repeated references to both operands.
-pub(crate) fn neighbor_parameters(raw: &RawPe<'_>) -> Result<NeighborParameters> {
-    let mut pairs = BTreeMap::<(u32, u32, u32), usize>::new();
-    for (base, bytes) in code(raw)? {
-        for (i, body) in bytes.windows(11).enumerate() {
-            if !shape(body, 6, COMPARE_POP) || !shape(body, 8, STATUS) {
-                continue;
-            }
-            let Some(padding) = absolute(body, 0, 0xd8, 0) else {
-                continue;
-            };
-            // Join only the nearby checks, rather than multiplying all distinct
-            // operands in an untrusted section. One bound counts once per site.
-            let mut nearby = std::collections::BTreeSet::new();
-            for distance in 1..96 {
-                let Some(check) = bytes.get(i + distance..i + distance + 11) else {
-                    break;
-                };
-                if shape(check, 6, STATUS)
-                    && shape(check, 8, TEST_REGISTER)
-                    && let Some(bound) = absolute(check, 0, 0xd8, 3)
-                {
-                    nearby.insert(bound);
-                }
-            }
-            for bound in nearby {
-                *pairs.entry((base, padding, bound)).or_default() += 1;
-                if pairs.len() > 4096 {
-                    return Err(Absence::Malformed);
-                }
-            }
-        }
-    }
-    let candidates = pairs
-        .into_iter()
-        .filter_map(|((_, padding, bound), count)| (count >= 3).then_some((padding, bound)))
-        .collect();
-    let (padding, maximum) = unique(candidates)?;
-    let product = NeighborParameters {
-        padding: f32_value(raw, padding)?,
-        maximum_category: f32_value(raw, maximum)?,
-    };
-    if product.padding < 0.
-        || product.maximum_category < 0.
-        || product.maximum_category >= 52.
-        || product.maximum_category.fract() != 0.
-    {
-        return Err(Absence::Malformed);
-    }
-    Ok(product)
 }
 fn identifier(raw: &RawPe<'_>, at: u32) -> Result<String> {
     let mut bytes = Vec::new();
@@ -308,12 +153,7 @@ pub(crate) fn script_callbacks(raw: &RawPe<'_>) -> Result<ScriptCallbacks> {
 
 // Whole-file identities select only the already-verified raw-family metadata.
 // Unknown copies always use structural discovery; no short-region digest exists.
-struct KnownItems {
-    valuation: Result<OfferValuation>,
-    neighbors: Result<NeighborParameters>,
-    callbacks: Result<ScriptCallbacks>,
-}
-fn known_items(raw: &RawPe<'_>) -> Option<KnownItems> {
+fn known_callbacks(raw: &RawPe<'_>) -> Option<Result<ScriptCallbacks>> {
     use super::schema::{CanonicalSpan, CanonicalVa, FileOffset, SourceSpan};
     use sha2::{Digest, Sha256};
     let hash: [u8; 32] = Sha256::digest(raw.file_bytes()).into();
@@ -345,34 +185,6 @@ fn known_items(raw: &RawPe<'_>) -> Option<KnownItems> {
         };
         raw.file_at(source).map_err(|_| Absence::Malformed)
     };
-    let float = |address| -> Result<f32> {
-        let value = f32::from_le_bytes(
-            read(address, 4)?
-                .try_into()
-                .map_err(|_| Absence::Malformed)?,
-        );
-        value.is_finite().then_some(value).ok_or(Absence::Malformed)
-    };
-    let valuation = || {
-        Ok(OfferValuation {
-            prestige_scale: float(0x52502c)?,
-            prestige_offset: float(0x525034)?,
-            property_scale: float(0x525b20)?,
-            value_scale: float(0x525b1c)?,
-            rounding_offset: f64::from_le_bytes(
-                read(0x5250e8, 8)?
-                    .try_into()
-                    .map_err(|_| Absence::Malformed)?,
-            ),
-            integer_scale: float(0x525248)?,
-        })
-    };
-    let neighbors = || {
-        Ok(NeighborParameters {
-            padding: float(0x5251c0)?,
-            maximum_category: float(0x525d70)?,
-        })
-    };
     let callbacks = || {
         let mut names = Vec::new();
         for at in [0x5414fc, 0x5414f0, 0x5414e4] {
@@ -399,11 +211,7 @@ fn known_items(raw: &RawPe<'_>) -> Option<KnownItems> {
             hourly: names.try_into().map_err(|_| Absence::Malformed)?,
         })
     };
-    Some(KnownItems {
-        valuation: valuation(),
-        neighbors: neighbors(),
-        callbacks: callbacks(),
-    })
+    Some(callbacks())
 }
 
 pub(crate) fn register(
@@ -430,25 +238,21 @@ pub(crate) fn register(
         }
     }
     let raw = image.raw();
-    let known = known_items(raw);
-    let (valuation, neighbors, callbacks) = match known {
-        Some(products) => (
-            products.valuation.or_else(|_| offer_valuation(raw)),
-            products.neighbors.or_else(|_| neighbor_parameters(raw)),
-            products.callbacks.or_else(|_| script_callbacks(raw)),
-        ),
-        None => (
-            offer_valuation(raw),
-            neighbor_parameters(raw),
-            script_callbacks(raw),
-        ),
+    let callbacks = match known_callbacks(raw) {
+        Some(callbacks) => callbacks.or_else(|_| script_callbacks(raw)),
+        None => script_callbacks(raw),
     };
-    add(builder, OFFER_VALUATION, "AI offer valuation", valuation)?;
+    add(
+        builder,
+        OFFER_VALUATION,
+        "AI offer valuation",
+        Ok(gameplay_values::ai::OFFER_VALUATION),
+    )?;
     add(
         builder,
         NEIGHBOR_PARAMETERS,
         "AI neighbor selection",
-        neighbors,
+        Ok(gameplay_values::ai::NEIGHBOR_PARAMETERS),
     )?;
     add(
         builder,
@@ -456,24 +260,43 @@ pub(crate) fn register(
         "Hourly script callbacks",
         callbacks,
     )?;
-    let scoring = scoring::discover(raw);
     let valuation = "AI property valuation";
-    add(builder, VALUATION_CLASSES, valuation, scoring.classes)?;
-    add(builder, VALUATION_LIMITS, valuation, scoring.limits)?;
-    add(builder, VALUATION_SCORES, valuation, scoring.scores)?;
+    add(
+        builder,
+        VALUATION_CLASSES,
+        valuation,
+        Ok(gameplay_values::ai::VALUATION_CLASSES),
+    )?;
+    add(
+        builder,
+        VALUATION_LIMITS,
+        valuation,
+        Ok(gameplay_values::ai::VALUATION_LIMITS),
+    )?;
+    add(
+        builder,
+        VALUATION_SCORES,
+        valuation,
+        Ok(gameplay_values::ai::VALUATION_SCORES),
+    )?;
     let candidates = "AI candidate selection";
-    add(builder, TARGET_PARAMETERS, candidates, scoring.targets)?;
+    add(
+        builder,
+        TARGET_PARAMETERS,
+        candidates,
+        Ok(gameplay_values::ai::TARGET_PARAMETERS),
+    )?;
     add(
         builder,
         CANDIDATE_PARAMETERS,
         candidates,
-        scoring.candidates,
+        Ok(gameplay_values::ai::CANDIDATE_PARAMETERS),
     )?;
     add(
         builder,
         STRATEGY_TEMPLATES,
         "AI strategy stages",
-        scoring.templates,
+        scoring::templates(raw),
     )?;
     use crate::game_data::world::*;
     let reason = |error: String| {
