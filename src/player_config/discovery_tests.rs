@@ -153,3 +153,42 @@ fn an_install_with_differently_cased_names_is_discovered_and_valid() {
         assert!(path.exists(), "{}", path.display());
     }
 }
+
+#[test]
+fn a_partial_gamedata_folder_beside_standard_is_read_as_one_folder() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    tree(root);
+    fs::rename(root.join("gamedata"), root.join("Standard")).unwrap();
+    fs::create_dir_all(root.join("gamedata/BuildTextures")).unwrap();
+    fs::write(root.join("gamedata/BuildTextures/added.tga"), b"synthetic").unwrap();
+    let paths = discover(root, None).unwrap();
+    paths.validate().unwrap();
+    // A required file may come from either name.
+    fs::rename(
+        root.join("Standard/infogrames.mpg"),
+        root.join("gamedata/infogrames.mpg"),
+    )
+    .unwrap();
+    paths.validate().unwrap();
+    // Missing from both: name the folder that should hold the complete set.
+    fs::remove_file(root.join("gamedata/infogrames.mpg")).unwrap();
+    let error = paths.validate().unwrap_err();
+    let expected = paths.assets.join("Standard").join("infogrames.mpg");
+    assert!(error.contains(&expected.display().to_string()), "{error}");
+}
+
+#[test]
+fn an_extracted_copy_keeps_its_language_under_a_cabinet_group() {
+    for group in ["US", "EURO1", "EURO2"] {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        tree(root);
+        let language = root.join(group).join("language/usa");
+        fs::create_dir_all(language.parent().unwrap()).unwrap();
+        fs::rename(root.join("language/usa"), &language).unwrap();
+        let paths = discover(root, None).unwrap();
+        assert_eq!(paths.language, fs::canonicalize(language).unwrap());
+        paths.validate().unwrap();
+    }
+}

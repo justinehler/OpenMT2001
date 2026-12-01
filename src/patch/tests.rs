@@ -25,8 +25,11 @@ fn string(bytes: &mut Vec<u8>, text: &str) -> u32 {
 // Entirely made-up IS6 metadata and data, with one file per component. There
 // are no executable instructions in either the fake launcher or the payload.
 fn inner() -> Vec<(String, Vec<u8>)> {
+    inner_with(("", "mc.exe", vec![17; 70000]))
+}
+fn inner_with(essential: (&str, &str, Vec<u8>)) -> Vec<(String, Vec<u8>)> {
     let records = [
-        ("Essential", "", "mc.exe", vec![17; 70000]),
+        ("Essential", essential.0, essential.1, essential.2),
         (
             "US",
             "language\\usa",
@@ -124,6 +127,11 @@ fn exe(cab: &[u8]) -> Vec<u8> {
 }
 pub(crate) fn synthetic_patch(path: &Path) {
     std::fs::write(path, exe(&outer(&inner(), "", cab::CompressionType::MsZip))).unwrap();
+}
+/// As `synthetic_patch`, but its one `Essential` file is `directory\name`.
+pub(crate) fn synthetic_patch_adding(path: &Path, directory: &str, name: &str) {
+    let files = inner_with((directory, name, b"synthetic addition".to_vec()));
+    std::fs::write(path, exe(&outer(&files, "", cab::CompressionType::MsZip))).unwrap();
 }
 fn source(root: &Path, bytes: &[u8]) -> PathBuf {
     let source = root.join("patch.exe");

@@ -169,7 +169,7 @@ fn rejects_source_symlinks_and_destination_aliases() {
 }
 
 #[test]
-#[ignore = "requires PATCH12, INSTALLER, ARCHIVE_DIR, EXE and LANGUAGE private fixtures"]
+#[ignore = "requires PATCH12, PATCH13, PATCH14, INSTALLER, ARCHIVE_DIR, EXE and LANGUAGE private fixtures"]
 fn original_patch_overlay_preserves_base_and_matches_every_selected_payload() {
     let source = GamePaths {
         assets: crate::fixtures::path("INSTALLER"),
@@ -181,35 +181,89 @@ fn original_patch_overlay_preserves_base_and_matches_every_selected_payload() {
         intro_map: crate::fixtures::path("INSTALLER").join("scripts/MAPS/intromap.lua"),
         language: crate::fixtures::path("LANGUAGE"),
     };
-    let patch = crate::fixtures::path("PATCH12");
-    let before = disc::hash(&patch).unwrap();
-    let scratch = crate::fixtures::ScratchDirectory::new("PATCH_OVERLAY_ORIGINAL");
-    let plan = OverlayPlan::open(&source, &patch).unwrap();
-    let staged = plan
-        .extract(&scratch.0.join("data"), disc::available_space, |_| true)
+    for name in ["PATCH12", "PATCH13", "PATCH14"] {
+        let patch = crate::fixtures::path(name);
+        let before = disc::hash(&patch).unwrap();
+        let scratch = crate::fixtures::ScratchDirectory::new("PATCH_OVERLAY_ORIGINAL");
+        let plan = OverlayPlan::open(&source, &patch).unwrap();
+        let staged = plan
+            .extract(&scratch.0.join("data"), disc::available_space, |_| true)
+            .unwrap();
+        staged.paths.validate().unwrap();
+        let selected = plan.patch.plan(selection(&plan.indices)).unwrap();
+        let payload = scratch.0.join("expected");
+        plan.patch
+            .extract_to(&payload, selection(&plan.indices), |_| true)
+            .unwrap();
+        let mut compared = 0;
+        for f in plan.files.values() {
+            let expected = if f.patch {
+                payload.join(&f.source)
+            } else {
+                f.source.clone()
+            };
+            assert_eq!(
+                disc::hash(&staged.paths.assets.join(&f.target)).unwrap(),
+                disc::hash(&expected).unwrap()
+            );
+            compared += 1;
+        }
+        assert_eq!(disc::hash(&patch).unwrap(), before);
+        eprintln!(
+            "{name}: verified {compared} overlay files and {} selected patch payload files",
+            selected.files.len()
+        );
+    }
+}
+
+/// A base under its cabinet name (disc setup) or its installed name, with a
+/// patch that writes into the installed `gamedata` folder.
+fn overlaid(folder: &str, directory: &str, name: &str) {
+    let scratch = crate::fixtures::ScratchDirectory::new("PATCH_OVERLAY_GAMEDATA");
+    let root = scratch.0.join("source");
+    let source = inputs(&root);
+    if folder != "gamedata" {
+        fs::rename(root.join("gamedata"), root.join(folder)).unwrap();
+    }
+    let patch = scratch.0.join("patch.exe");
+    crate::patch::tests::synthetic_patch_adding(&patch, directory, name);
+    let staged = OverlayPlan::open(&source, &patch)
+        .unwrap()
+        .extract(&scratch.0.join("data"), |_| Ok(u64::MAX), |_| true)
         .unwrap();
     staged.paths.validate().unwrap();
-    let selected = plan.patch.plan(selection(&plan.indices)).unwrap();
-    let payload = scratch.0.join("expected");
-    plan.patch
-        .extract_to(&payload, selection(&plan.indices), |_| true)
-        .unwrap();
-    let mut compared = 0;
-    for f in plan.files.values() {
-        let expected = if f.patch {
-            payload.join(&f.source)
-        } else {
-            f.source.clone()
-        };
-        assert_eq!(
-            disc::hash(&staged.paths.assets.join(&f.target)).unwrap(),
-            disc::hash(&expected).unwrap()
-        );
-        compared += 1;
+    let standard = staged.paths.assets.join("Standard");
+    let added = standard
+        .join(directory.trim_start_matches("gamedata\\"))
+        .join(name);
+    assert_eq!(fs::read(added).unwrap(), b"synthetic addition");
+    for kept in ["infogrames.mpg", "sound/high/spot_any_ui_lightclick.wav"] {
+        assert_eq!(fs::read(standard.join(kept)).unwrap(), b"synthetic");
     }
-    assert_eq!(disc::hash(&patch).unwrap(), before);
-    eprintln!(
-        "verified {compared} overlay files and {} selected patch payload files",
-        selected.files.len()
-    );
+    assert!(!staged.paths.assets.join("gamedata").exists());
+}
+#[test]
+fn patch_gamedata_files_join_the_base_assets_under_either_name() {
+    for folder in ["Standard", "gamedata"] {
+        overlaid(folder, "gamedata\\BuildTextures", "added.tga");
+        // The patch's copy replaces the base file of the same name.
+        overlaid(folder, "gamedata\\Screens", "DeepRed.tga");
+    }
+}
+#[test]
+fn installed_files_replace_cabinet_files_when_a_source_holds_both() {
+    let scratch = crate::fixtures::ScratchDirectory::new("PATCH_OVERLAY_BOTH");
+    let root = scratch.0.join("source");
+    let source = inputs(&root);
+    fs::create_dir_all(root.join("Standard/screens")).unwrap();
+    fs::write(root.join("Standard/screens/deepred.tga"), b"cabinet").unwrap();
+    fs::write(root.join("Standard/cabinet.bin"), b"cabinet").unwrap();
+    let staged = OverlayPlan::open(&source, &patch(&scratch.0))
+        .unwrap()
+        .extract(&scratch.0.join("data"), |_| Ok(u64::MAX), |_| true)
+        .unwrap();
+    let standard = staged.paths.assets.join("Standard");
+    let read = |name: &str| fs::read(standard.content_join(name)).unwrap();
+    assert_eq!(read("Screens/DeepRed.tga"), b"synthetic");
+    assert_eq!(read("cabinet.bin"), b"cabinet");
 }

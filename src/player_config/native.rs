@@ -349,14 +349,7 @@ fn finish(
 
 fn language_choices(paths: &GamePaths) -> Vec<PathBuf> {
     super::languages()
-        .flat_map(|code| {
-            [
-                paths.assets.join("language").join(code),
-                paths.assets.join("US/language").join(code),
-                paths.assets.join("EURO1/language").join(code),
-                paths.assets.join("EURO2/language").join(code),
-            ]
-        })
+        .flat_map(|code| super::discovery::language_directories(&paths.assets, code))
         // A selected patch may repair missing language files. Final validation
         // happens after that step; selecting a locale must not preempt it.
         .filter(|p| p.is_dir())
@@ -880,6 +873,40 @@ mod tests {
         assert_eq!(ui.errors.len(), 1);
         assert_eq!(std::fs::read(&file).unwrap(), before);
         assert_eq!(std::fs::read_dir(root.join("data")).unwrap().count(), 0);
+    }
+    #[test]
+    fn setup_finds_base_files_beside_a_partial_gamedata_folder() {
+        let scratch = crate::fixtures::ScratchDirectory::new("PARTIAL_GAMEDATA_SETUP");
+        let root = &scratch.0;
+        let source = install(&root.join("source"));
+        std::fs::rename(
+            source.assets.join("gamedata"),
+            source.assets.join("Standard"),
+        )
+        .unwrap();
+        std::fs::create_dir_all(source.assets.join("US/language")).unwrap();
+        std::fs::rename(&source.language, source.assets.join("US/language/usa")).unwrap();
+        let added = source.assets.join("gamedata/BuildTextures");
+        std::fs::create_dir_all(&added).unwrap();
+        std::fs::write(added.join("added.tga"), b"synthetic").unwrap();
+        let file = root.join("config/config.json");
+        let mut ui = Ui::new(vec![source.assets]);
+        let paths = resolve_setup_at(true, &file, missing(root), &mut ui)
+            .unwrap()
+            .unwrap();
+        for name in [
+            "Standard/Screens/DeepRed.tga",
+            "Standard/BuildTextures/added.tga",
+        ] {
+            assert!(paths.assets.join(name).is_file(), "{name}");
+        }
+        assert!(paths.language.ends_with("US/language/usa"));
+        // The saved view still finds everything on the next launch.
+        let again = resolve_setup_at(false, &file, missing(root), &mut ui)
+            .unwrap()
+            .unwrap();
+        assert_eq!(again, paths);
+        assert_eq!(ui.picks, 1);
     }
     #[test]
     fn disc_folder_and_iso_use_the_interactive_setup_path_and_private_data_directory() {
