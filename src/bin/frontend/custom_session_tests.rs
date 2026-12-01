@@ -855,50 +855,36 @@ fn original_custom_all_eight_three_difficulties_startup_matrix() {
                 assert!(valid_level(selected));
                 assert_eq!(selected.id(), id);
                 assert!(same_directory(selected.directory(), scenario.as_bytes()));
-                let (title, description_len, description_fingerprint) = match id {
-                    500000 => (
-                        "Empire Catch Up!".as_bytes(),
-                        245usize,
-                        0x8eb9c849e6210fc3u64,
-                    ),
-                    500001 => (
-                        "State Run Utilities.".as_bytes(),
-                        248usize,
-                        0x9e55909d915e51ceu64,
-                    ),
-                    500002 => ("You Got It All".as_bytes(), 199usize, 0x9de77d0db7c50407u64),
-                    500003 => (
-                        "Swinging Sixties".as_bytes(),
-                        128usize,
-                        0x005df3f03198b59du64,
-                    ),
-                    500004 => ("Land of Riches".as_bytes(), 251usize, 0x1a97a5720478e282u64),
-                    500005 => ("Block Release".as_bytes(), 329usize, 0x535a007c31bffa31u64),
-                    500006 => (
-                        "The Campaign Trail".as_bytes(),
-                        236usize,
-                        0x8616c716d566208eu64,
-                    ),
-                    500007 => (
-                        "Reign of the Outsider".as_bytes(),
-                        396usize,
-                        0x19a037c278e5a89du64,
-                    ),
+                let description_len = match id {
+                    500000 => 245usize,
+                    500001 => 248,
+                    500002 => 199,
+                    500003 => 128,
+                    500004 => 251,
+                    500005 => 329,
+                    500006 => 236,
+                    500007 => 396,
                     _ => unreachable!(),
                 };
+                // The labels are the two literals the level's own
+                // registration script gives.
+                let registration =
+                    std::fs::read(openmt2001::content_path::ContentPath::content_join(
+                        scripts,
+                        format!("{scenario}/register.lua"),
+                    ))
+                    .unwrap();
                 match selected.labels() {
-                    Labels::Literal {
-                        title: actual_title,
-                        description: actual_description,
-                    } => {
-                        assert_eq!(actual_title.as_slice(), title);
-                        assert_eq!(actual_description.len(), description_len);
-                        let fingerprint = actual_description
-                            .iter()
-                            .fold(0xcbf29ce484222325u64, |hash, byte| {
-                                (hash ^ u64::from(*byte)).wrapping_mul(0x100000001b3)
-                            });
-                        assert_eq!(fingerprint, description_fingerprint);
+                    Labels::Literal { title, description } => {
+                        assert!(!title.is_empty());
+                        assert_eq!(description.len(), description_len);
+                        for label in [&title, &description] {
+                            let quoted = [b"\"".as_slice(), label.as_slice(), b"\""].concat();
+                            assert!(
+                                registration.windows(quoted.len()).any(|run| run == quoted),
+                                "{id}: label is not the registered text"
+                            );
+                        }
                     }
                     _ => panic!("{id}: expected authored literal catalog labels"),
                 }

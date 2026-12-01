@@ -2,6 +2,9 @@
 //! player remain authoritative session inputs; this owns only interface state.
 use crate::ai_messages::offers::auction::Command;
 
+/// How far above the current price each of the three bid buttons bids.
+pub const BID_INCREMENTS: [u32; 3] = crate::gameplay_values::economy::AUCTION_BID_INCREMENTS;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Call {
     Affordable(f32),

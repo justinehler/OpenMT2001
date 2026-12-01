@@ -1747,6 +1747,27 @@ pub fn stock_capacity(area: i32, height: u8, capacity_per_unit: f32) -> i32 {
     ftol_low_word(f64::from(area.wrapping_mul(i32::from(height))) * f64::from(capacity_per_unit))
 }
 
+/// One press of a price or rent arrow (0x419cfb, 0x40cb68). Both stop at 0.1
+/// below. Retail compares the extended result; apartments first store it as a
+/// float. Above 2^21 the step no longer changes the stored value.
+pub fn adjust_price(current: f32, increase: bool, apartment: bool) -> f32 {
+    let mut value = f64::from(current)
+        + if increase {
+            f64::from(0.1_f32)
+        } else {
+            -f64::from(0.1_f32)
+        };
+    if apartment {
+        value = f64::from(value as f32);
+    }
+    let minimum = f64::from(0.1_f32);
+    // FCOM sets its less-than bit for unordered as well.
+    if value.partial_cmp(&minimum) != Some(std::cmp::Ordering::Greater) && value != minimum {
+        value = minimum;
+    }
+    value as f32
+}
+
 /// Original00464240 adjusts the pending stock word, without changing live
 /// stock or live targets. Catalog traversal stops at its first-1 identity or
 /// six entries; the selected fraction is resolved separately by the caller.

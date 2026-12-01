@@ -216,6 +216,8 @@ pub struct RightsRequest {
     pub panel_mode: u8,
     pub activate: bool,
 }
+/// Local title-child identity; the original publishes no tutorial event here.
+pub const PROPERTY_TITLE_CONTROL: u32 = 103;
 #[derive(Default)]
 pub struct View {
     category: Option<usize>,
@@ -226,6 +228,7 @@ pub struct View {
     pub row_hover: Option<usize>,
     row_pressed: Option<usize>,
     pub requested_slot: Option<usize>,
+    property_reselect: Option<usize>,
     pub hover: Option<usize>,
     pub pressed: Option<usize>,
     pub dirty: bool,
@@ -251,6 +254,12 @@ pub struct View {
     property_initialize_amount: bool,
 }
 impl View {
+    pub fn click_target(&self) -> Option<usize> {
+        self.property_control_hover
+            .map(|id| id as usize)
+            .or_else(|| self.row_hover.map(|slot| 1000 + slot))
+            .or_else(|| self.hover.map(|tab| 15 + tab))
+    }
     /// 4419f0 alternates accented values at (822d40 & 31) > 16.
     /// Invalidate the retained panel only when that visible phase changes.
     pub fn observe_report_tick(&mut self, tick: u32) {
@@ -278,6 +287,7 @@ impl View {
             self.row_hover = None;
             self.row_pressed = None;
             self.requested_slot = None;
+            self.property_reselect = None;
             self.hover = None;
             self.pressed = None;
             self.tutorial_activated = None;
@@ -373,6 +383,12 @@ impl View {
                 && self.property_control_hover == Some(control)
             {
                 match control {
+                    PROPERTY_TITLE_CONTROL => {
+                        // 404460 forces selection publication even for the same
+                        // block; 41f290/4024b0 re-enter the retained report/mode.
+                        self.property_reselect = self.category;
+                        self.refresh_property_offer();
+                    }
                     9 => {
                         self.close_property_offer();
                         self.close_property_rights();
@@ -451,11 +467,18 @@ impl View {
     pub fn take_tutorial_control(&mut self) -> Option<u32> {
         self.tutorial_activated.take()
     }
+    pub fn take_property_reselect(&mut self) -> Option<usize> {
+        self.property_reselect.take()
+    }
     pub fn cancel_press(&mut self) {
         self.cancel_amount_press();
         self.property_control_pressed = None;
         self.row_pressed = None;
         self.pressed = None;
+    }
+    /// Stop a held amount arrow at release, wherever that release is routed.
+    pub fn end_amount_repeat(&mut self) {
+        self.property_amount_repeat.cancel();
     }
     pub fn cancel_amount_press(&mut self) {
         self.property_amount_repeat.cancel();
@@ -464,16 +487,16 @@ impl View {
             self.dirty = true;
         }
     }
-    /// The property spinner's children use mode 4 (42ec20/443360).
-    /// Leaving the arrow pauses its count; release or losing the panel cancels it.
+    /// The property spinner's children use mode 4 (42ec20/443360). While one
+    /// is held, 0x43c8e0 keeps it as the target (0x443350), so dragging off
+    /// does not stop it; release or losing the panel cancels it.
     pub fn held_update(&mut self) {
         if !self.property_offer_open
             || self.property_panel.visible == 0
             || self.property_panel.amount_visible == 0
         {
             self.property_amount_repeat.cancel();
-        } else if self.property_control_pressed == self.property_control_hover
-            && let Some(control @ (100 | 101)) = self.property_control_pressed
+        } else if let Some(control @ (100 | 101)) = self.property_control_pressed
             && self.property_amount_repeat.held()
         {
             self.adjust_property_amount(control == 101);
@@ -703,6 +726,30 @@ impl View {
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn city_press_click_property_tabs_controls_and_links_only() {
+        let mut view = super::View::default();
+        assert_eq!(view.click_target(), None);
+        for id in [9, 10, 11, 33, 34, 35, 100, 101, 102] {
+            view.property_control_pointer(Some(id));
+            assert_eq!(view.click_target(), Some(id as usize));
+        }
+        view.property_control_pointer(None);
+        for tab in 0..5 {
+            view.hover = Some(tab);
+            assert_eq!(view.click_target(), Some(15 + tab));
+        }
+        view.hover = None;
+        view.row_hover = Some(23);
+        assert_eq!(view.click_target(), Some(1023));
+        view.select(Some(2));
+        assert_eq!(
+            view.click_target(),
+            None,
+            "new selection clears old controls"
+        );
+    }
+
     use super::*;
 
     #[test]
@@ -790,28 +837,35 @@ mod tests {
         }
     }
     #[test]
-    fn property_amount_hold_pauses_off_arrow_and_cancels_with_panel() {
+    fn property_amount_hold_keeps_stepping_off_arrow_and_cancels_with_panel() {
         let mut view = offer_view();
         view.property_control_pointer(Some(101));
         view.mouse(true);
         for _ in 0..10 {
             view.held_update();
         }
-        for hover in [None, Some(100), Some(35)] {
+        assert_eq!(view.property_panel.amount, 2100.);
+        // The pressed arrow stays captured over nothing, the other arrow and
+        // the submit button, and keeps its own direction.
+        for (step, hover) in [None, Some(100), Some(35)].into_iter().enumerate() {
             view.property_control_pointer(hover);
-            for _ in 0..20 {
-                view.held_update();
-            }
-            assert_eq!(view.property_panel.amount, 2100.);
+            view.held_update();
+            assert_eq!(view.property_panel.amount, 2200. + 100. * step as f32);
         }
-        view.property_control_pointer(Some(101));
-        view.held_update();
-        assert_eq!(view.property_panel.amount, 2200.);
         view.property_control_pointer(None);
         view.mouse(false);
         view.property_control_pointer(Some(101));
         view.held_update();
-        assert_eq!(view.property_panel.amount, 2200.);
+        assert_eq!(view.property_panel.amount, 2400.);
+        // A release another panel consumes still ends the repeat.
+        let mut view = offer_view();
+        view.property_control_pointer(Some(101));
+        view.mouse(true);
+        view.end_amount_repeat();
+        for _ in 0..20 {
+            view.held_update();
+        }
+        assert_eq!(view.property_panel.amount, 2100.);
         for cancel in 0..4 {
             let mut view = offer_view();
             view.property_control_pointer(Some(101));
@@ -1097,6 +1151,62 @@ mod tests {
             assert_eq!(actual, expected, "{name} {utility} {details} {owner}");
         }
         assert_eq!(at, b.len());
+    }
+    #[test]
+    fn property_title_reselects_same_category_and_refreshes_retained_mode() {
+        for mode in 0..3 {
+            let mut view = View::default();
+            view.select(Some(7));
+            view.property_tab = 3;
+            view.previous_efficiency = true;
+            if mode == 1 {
+                view.open_property_offer(7);
+                view.take_property_request();
+            } else if mode == 2 {
+                view.open_property_rights(7, 0);
+                view.take_rights_request();
+            }
+            for _ in 0..2 {
+                view.dirty = false;
+                view.property_control_pointer(Some(PROPERTY_TITLE_CONTROL));
+                assert!(view.mouse(true));
+                assert_eq!(view.take_property_reselect(), None);
+                assert!(view.mouse(false));
+                assert_eq!(view.take_property_reselect(), Some(7));
+                assert_eq!(view.take_property_reselect(), None);
+                assert!(view.dirty);
+                assert_eq!(view.property_tab, 3);
+                assert!(view.previous_efficiency);
+                assert_eq!(view.property_offer_open(), mode == 1);
+                assert_eq!(view.property_rights_open(), mode == 2);
+                assert_eq!(view.take_tutorial_control(), None);
+                if mode == 1 {
+                    let request = view.take_property_request().unwrap();
+                    assert_eq!(request.category, 7);
+                    assert!(!request.submit);
+                } else if mode == 2 {
+                    let request = view.take_rights_request().unwrap();
+                    assert_eq!(request.category, 7);
+                    assert!(!request.activate);
+                }
+            }
+        }
+    }
+    #[test]
+    fn property_title_release_outside_or_after_selection_change_does_not_reselect() {
+        let mut view = View::default();
+        view.select(Some(7));
+        view.property_control_pointer(Some(PROPERTY_TITLE_CONTROL));
+        assert!(view.mouse(true));
+        view.property_control_pointer(None);
+        assert!(view.mouse(false));
+        assert_eq!(view.take_property_reselect(), None);
+        view.property_control_pointer(Some(PROPERTY_TITLE_CONTROL));
+        assert!(view.mouse(true));
+        view.select(Some(2));
+        view.property_control_pointer(Some(PROPERTY_TITLE_CONTROL));
+        assert!(view.mouse(false));
+        assert_eq!(view.take_property_reselect(), None);
     }
     #[test]
     fn property_controls_only_publish_original_tutorial_events() {

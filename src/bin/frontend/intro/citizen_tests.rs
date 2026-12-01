@@ -252,6 +252,7 @@ fn citizen_links_resolve_original_slots_instead_of_render_indices() {
     }];
     let building = |category, runtime_slot, saved_slot| InspectionBuilding {
         category,
+        category_position: 0,
         runtime_slot,
         saved_slot,
         lot: [0; 4],

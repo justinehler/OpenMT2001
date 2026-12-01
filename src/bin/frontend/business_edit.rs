@@ -15,25 +15,11 @@ pub struct Target {
     pub business: usize,
 }
 
-/// Original419cfb/419d3c and40cb68/40cbd5. Retail compares the extended
-/// result; apartments first store the result as float. Both clamp to0.1.
+/// Move one pending price or rent by an arrow step (0x419d3c, 0x40cbd5).
 fn monetary_step(record: &mut [u8; 544], at: usize, increase: bool, apartment: bool) {
     let current = f32::from_le_bytes(record[at..at + 4].try_into().unwrap());
-    let mut value = f64::from(current)
-        + if increase {
-            f64::from(0.1_f32)
-        } else {
-            -f64::from(0.1_f32)
-        };
-    if apartment {
-        value = f64::from(value as f32);
-    }
-    let minimum = f64::from(0.1_f32);
-    // FCOM sets its less-than bit for unordered as well.
-    if value.partial_cmp(&minimum) != Some(std::cmp::Ordering::Greater) && value != minimum {
-        value = minimum;
-    }
-    record[at..at + 4].copy_from_slice(&(value as f32).to_le_bytes());
+    let value = openmt2001::economy::adjust_price(current, increase, apartment);
+    record[at..at + 4].copy_from_slice(&value.to_le_bytes());
     record[0x208] = 1;
 }
 

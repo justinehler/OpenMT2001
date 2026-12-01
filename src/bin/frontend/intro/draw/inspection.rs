@@ -147,10 +147,36 @@ impl Intro {
                             .is_some_and(|p| menu.locator_assets().contains(locator, p))
                     })
                 });
+            let locator_options_visible = view.options_visible();
+            let picking = view.pick_policy();
+            let mode = picking.hover_mode();
+            let picking_disabled = mode == openmt2001::picking::HoverMode::Disabled;
+            let person_pool = mode.person_pool(view.strategic, self.camera_physical.left_shift());
+            let hovered = mode.update_hover(view.hovered, || {
+                view.scene_pointer()
+                    .filter(|_| !person_pool)
+                    .and_then(|point| {
+                        self.assets.selection.pick_with_policy(
+                            view.camera,
+                            &view.scene,
+                            point,
+                            view.selected,
+                            picking,
+                            view.strategic,
+                        )
+                    })
+            });
+            let world_occupied =
+                view.world_caption_panel_occupied(&self.assets.time_panel, self.menu.as_ref());
+            let world_visible = view.strategic
+                && view.city_layers().hud_visible()
+                && !view.auction_visible()
+                && view.adjustment.is_none()
+                && view.planning.is_none();
             if let (Some(locator), Some(menu)) = (&mut view.locator, &self.menu) {
                 if let Some(session) = &view._fresh_session
                     && let Some(activity) = locator.activity_frame(
-                        view.strategic && view.adjustment.is_none() && view.ui_graph.is_none(),
+                        world_visible && view.ui_graph.is_none(),
                         &view.scene.inspection_buildings,
                     )?
                 {
@@ -172,20 +198,62 @@ impl Intro {
                         .get(hit.category)
                         .map(|block| block.id)
                 }));
-                locator.pointer(
-                    menu.locator_assets(),
-                    if view.strategic
-                        && view.adjustment.is_none()
-                        && view
-                            .ui_graph
+                if view.ui_graph.is_none() {
+                    let inside_report =
+                        menu.locator_assets().report_contains(locator, view.pointer);
+                    locator.world_frame(
+                        world_visible,
+                        openmt2001::strategic_inputs::activity::WorldPointer {
+                            strategic: world_visible,
+                            occupied: world_occupied,
+                            inside_report,
+                            property: hovered.and_then(|hit| {
+                                self.assets.selection.blocks.get(hit.category).map(|b| b.id)
+                            }),
+                            list_category: locator
+                                .report_cache_category(menu.locator_assets(), view.pointer),
+                            clear_list_cache: locator.poll_info_visible(),
+                        },
+                    )?;
+                }
+                let input = view.strategic
+                    && view.adjustment.is_none()
+                    && !locator_options_visible
+                    && view.planning.is_none()
+                    && !view.mouse_buttons[1]
+                    && view
+                        .ui_graph
+                        .as_ref()
+                        .is_none_or(|graph| graph.input(camera_live::ui_graph::PanelId::C));
+                let point = input.then_some(view.pointer).flatten();
+                locator.pointer(menu.locator_assets(), point);
+                let tutorial_allowed = locator
+                    .tutorial_control_at(menu.locator_assets(), point)
+                    .is_some_and(|id| {
+                        view.live_status
                             .as_ref()
-                            .is_none_or(|graph| graph.input(camera_live::ui_graph::PanelId::C))
-                    {
-                        view.pointer
-                    } else {
-                        None
-                    },
-                );
+                            .is_some_and(|status| status.tutorial_enabled_controls.contains(&id))
+                    });
+                if input
+                    && view.mouse_buttons[0]
+                    && (!view.prompts.blocks_controls() || tutorial_allowed)
+                {
+                    locator.service_held(menu.locator_assets(), point);
+                } else if locator.pressed() {
+                    locator.cancel_press();
+                }
+            }
+            let tutorial_control = view
+                .locator
+                .as_mut()
+                .and_then(|l| l.take_tutorial_control());
+            if let Some(id) = tutorial_control
+                && view
+                    .live_status
+                    .as_ref()
+                    .is_some_and(|status| status.tutorial_enabled_controls.contains(&id))
+            {
+                view.send_tutorial_control(id);
             }
             if let Some(locator) = &mut view.locator {
                 locator.observe_animation_ticks(
@@ -197,6 +265,7 @@ impl Intro {
                 );
             }
             if view.strategic
+                && (view.ui_graph.is_some() || world_visible)
                 && let (Some(locator), Some(menu)) = (&mut view.locator, &self.menu)
                 && (view.ui_graph.is_some() || locator.dirty || locator.prepared.is_none())
             {
@@ -461,24 +530,6 @@ impl Intro {
                     view.utility_report.dirty = false;
                 }
             }
-            let picking = view.pick_policy();
-            let mode = picking.hover_mode();
-            let picking_disabled = mode == openmt2001::picking::HoverMode::Disabled;
-            let person_pool = mode.person_pool(view.strategic, self.camera_physical.left_shift());
-            let hovered = mode.update_hover(view.hovered, || {
-                view.scene_pointer()
-                    .filter(|_| !person_pool)
-                    .and_then(|point| {
-                        self.assets.selection.pick_with_policy(
-                            view.camera,
-                            &view.scene,
-                            point,
-                            view.selected,
-                            picking,
-                            view.strategic,
-                        )
-                    })
-            });
             // 4ba6b2 supplies UI occupancy to 4c2bdc. Native groups retain
             // the actual operand; the existing presentation uses its panel
             // regions until that graph is installed.
@@ -586,6 +637,10 @@ impl Intro {
                 mode,
                 ui_occupied,
             );
+            if view.ui_graph.is_none() {
+                camera_live::focus::update_player_hint(view, &self.assets, self.menu.as_ref())?;
+            }
+            // Caption dwell advances independently at the central tail (0x4ba9da).
             if view.ui_graph.is_some() {
                 camera_live::focus::present(
                     view,
@@ -605,9 +660,14 @@ impl Intro {
             }
             let world_state = view
                 .camera_focus
-                .world_caption()
-                .zip(view.world_caption_pointer(&self.assets.time_panel, self.menu.as_ref()))
-                .map(|(text, point)| (text.to_vec(), point.map(|v| v / 2)));
+                .inline_caption()
+                .zip(view.pointer)
+                .or_else(|| {
+                    view.camera_focus.world_caption().zip(
+                        view.world_caption_pointer(&self.assets.time_panel, self.menu.as_ref()),
+                    )
+                })
+                .map(|(text, point)| (text.to_vec(), crate::tooltip::pointer_anchor(point)));
             if world_state != view.world_tooltip_state {
                 view.world_tooltip = world_state
                     .as_ref()

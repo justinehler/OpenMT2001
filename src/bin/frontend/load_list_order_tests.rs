@@ -30,6 +30,7 @@ fn synthetic_load(root: &Path, profile: &Path, imports: &Path) -> Load {
         profile_root: profile.to_path_buf(),
         entries: Vec::new(),
         chosen: None,
+        unserviced_press: false,
         first: 0,
         description_first: 0,
         over_description: false,
@@ -150,7 +151,7 @@ fn accented_save_names_reach_the_list_and_delete_prompt_as_code_page_text() {
         .collect();
     load.strings = vec![vec![]; 0x661];
     load.strings[0] = row0.clone();
-    load.strings[0x660] = b"Delete %s?".iter().map(|b| b - 32).collect();
+    load.strings[0x660] = b"Erase %s?".iter().map(|b| b - 32).collect();
     load.open();
     // 494ac0 lists the stem like the Save list does: its code-page bytes
     // drawn through row 0, so the é is a glyph rather than `?`.
@@ -166,7 +167,7 @@ fn accented_save_names_reach_the_list_and_delete_prompt_as_code_page_text() {
     let dialog = load.generic_prompt().unwrap();
     assert_eq!(
         dialog.paragraphs(&load.strings).unwrap()[0],
-        glyphs(b"Delete Caf\xe9?")
+        glyphs(b"Erase Caf\xe9?")
     );
     fs::remove_dir_all(root).unwrap();
 }
@@ -194,11 +195,11 @@ fn both_load_scrollbars_follow_the_held_pointer_outside_the_track() {
         .collect();
     load.chosen = Some(0);
     for (index, bounds, maximum) in [
-        (0, LIST_SCROLL, 40 - load.list_layout.visible_rows()),
+        (0, LIST_SCROLL, 41 - load.list_layout.visible_rows()),
         (
             1,
             INFO_SCROLL,
-            load.info_rows() - load.info_layout.visible_rows(),
+            load.info_rows() + 1 - load.info_layout.visible_rows(),
         ),
     ] {
         assert!(maximum > 1);
@@ -252,4 +253,161 @@ fn both_load_scrollbars_follow_the_held_pointer_outside_the_track() {
         assert!(!load.drag_track(origin, [700., 700.]));
         assert_eq!((load.first, load.description_first), (0, 0));
     }
+}
+
+#[test]
+fn load_final_scroll_step_and_pointer_bins_include_the_empty_bottom_slot() {
+    let mut load = synthetic_load(
+        Path::new("unused"),
+        Path::new("unused"),
+        Path::new("unused"),
+    );
+    load.visible = true;
+    assert_eq!(load.list_layout.visible_rows(), 23);
+    for (rows, maximum) in [(0, 0), (22, 0), (23, 1), (24, 2), (40, 18)] {
+        load.entries = (0..rows)
+            .map(|i| Entry {
+                path: PathBuf::new(),
+                name: format!("Slot{i}"),
+                metadata: Err("synthetic row".into()),
+                modified: None,
+                writable_id: None,
+            })
+            .collect();
+        load.scroll(100);
+        assert_eq!(load.first, maximum);
+        if maximum > 0 {
+            assert_eq!(load.hit([40., 286.]), None);
+            assert_eq!(load.hit([40., 275.]), Some(3 + rows - 1));
+        }
+        load.scroll(-100);
+        assert_eq!(load.first, 0);
+        for _ in 0..maximum + 2 {
+            load.activate(3 + rows + 1);
+        }
+        assert_eq!(load.first, maximum);
+        let origin = Some(3 + rows + 2);
+        for y in 113..=364 {
+            load.drag_track(origin, [311., y as f32]);
+            let expected = (((y - 113) as usize * (maximum + 1)) / 251).min(maximum);
+            assert_eq!(load.first, expected, "rows={rows}, y={y}");
+        }
+    }
+}
+
+#[test]
+fn load_held_scroll_track_bevel_survives_pointer_leave_and_resets_on_release() {
+    let mut load = synthetic_load(
+        Path::new("unused"),
+        Path::new("unused"),
+        Path::new("unused"),
+    );
+    let tab = ui::synthetic_text_font(6, 10);
+    load.tab = tab.clone();
+    load.list_tab = tab.clone();
+    load.description_tab = tab.clone();
+    load.title_tab = tab;
+    load.fonts = vec![ui::Surface::solid(); 2];
+    load.list_fonts = load.fonts.clone();
+    load.description_fonts = load.fonts.clone();
+    load.title_fonts = load.fonts.clone();
+    load.slider_textures = vec![ui::Surface::solid(); 109];
+    load.strings = vec![Vec::new(); 0x700];
+    load.entries = (0..40)
+        .map(|i| Entry {
+            path: PathBuf::new(),
+            name: format!("Slot{i}"),
+            metadata: Err("synthetic row".into()),
+            modified: None,
+            writable_id: None,
+        })
+        .collect();
+    // Painting also visits the metadata fields and action buttons.
+    for bounds in &mut load.bounds {
+        if *bounds == [0.; 4] {
+            *bounds = [340., 287., 588., 310.];
+        }
+    }
+    for (i, part) in [22, 23, 24].into_iter().enumerate() {
+        let left = 340. + i as f32 * 80.;
+        load.bounds[part] = [left, 400., left + 70., 425.];
+    }
+    load.pointer_position = Some([700., 700.]);
+    let origin = Some(3 + load.entries.len() + 2);
+    for (pressed, origin, edges) in [
+        (true, origin, [0xff104790, 0xff90c0e0]),
+        (false, origin, [0xff90c0e0, 0xff104790]),
+        (true, None, [0xff90c0e0, 0xff104790]),
+    ] {
+        let surfaces = load.surfaces(None, pressed, origin, 255).unwrap();
+        let rects = crate::save_dialog::solid_rects(&surfaces[1]);
+        assert_eq!(rects[0].1, 0xcc183088);
+        assert_eq!(rects[1].1, 0xff1067cf);
+        assert!(rects[2..5].iter().all(|(_, c)| *c == edges[0]));
+        assert!(rects[5..8].iter().all(|(_, c)| *c == edges[1]));
+    }
+}
+
+#[test]
+fn held_load_rows_refresh_details_and_preserve_import_guards() {
+    let root = Path::new("unused");
+    let mut load = synthetic_load(root, root, root);
+    load.visible = true;
+    load.entries = (0..2)
+        .map(|row| Entry {
+            path: PathBuf::from(format!("{row}.sav")),
+            name: format!("Save {row}"),
+            metadata: Ok([300001 + row, row, 100, 0]),
+            modified: None,
+            writable_id: (row == 0).then(|| "0.sav".into()),
+        })
+        .collect();
+    let point = |row: usize| [30., 45. + row as f32 * 14.];
+    assert!(!load.generic_button_enabled(0));
+    assert!(!load.generic_button_enabled(2));
+    // The Menu's held service uses the live pointer, independently of the
+    // press origin. Every preview/action reads the same chosen row.
+    assert_eq!(load.hit(point(0)), Some(3));
+    assert!(load.held_pointer(Some(3), point(0)));
+    assert_eq!(load.chosen, Some(0));
+    assert!(load.generic_button_enabled(0) && load.generic_button_enabled(2));
+    // A click that ends before any held service still selects, only once.
+    load.chosen = None;
+    load.press();
+    assert!(load.release_unserviced(Some(3), point(0)));
+    assert_eq!(load.chosen, Some(0));
+    assert!(!load.release_unserviced(Some(3), point(1)));
+    // A serviced press is not sampled again at its release.
+    load.press();
+    load.held_pointer(Some(3), point(0));
+    assert!(!load.release_unserviced(Some(3), point(1)));
+    assert_eq!(load.chosen, Some(0));
+    load.description_first = 4;
+    load.message = Some("previous failure".into());
+    assert!(load.held_pointer(Some(3), point(1)));
+    assert_eq!(load.chosen, Some(1));
+    assert_eq!(
+        load.entries[load.chosen.unwrap()].metadata,
+        Ok([300002, 1, 100, 0])
+    );
+    assert_eq!(load.description_first, 0);
+    assert!(load.message.is_none());
+    assert!(load.generic_button_enabled(0));
+    assert!(!load.generic_button_enabled(2), "imports stay read-only");
+    assert!(!load.held_pointer(Some(3), [30., 326.]));
+    assert!(!load.held_pointer(Some(3), [-50., -50.]));
+    assert_eq!(load.chosen, Some(1));
+    load.busy = true;
+    assert!(!load.held_pointer(Some(3), point(0)));
+    load.busy = false;
+    load.delete_confirmation = Some("0.sav".into());
+    assert!(!load.held_pointer(Some(3), point(0)));
+    load.delete_confirmation = None;
+    // A retained scrollbar track cannot turn into row selection.
+    assert!(!load.held_pointer(Some(3 + load.entries.len() + 2), point(0)));
+    assert_eq!(load.chosen, Some(1));
+    load.activate(2);
+    assert!(load.delete_confirmation.is_none());
+    load.activate(0);
+    assert_eq!(load.request, Some(PathBuf::from("1.sav")));
 }

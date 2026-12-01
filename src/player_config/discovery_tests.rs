@@ -101,12 +101,12 @@ fn sources_needing_extraction_get_specific_next_steps() {
             .unwrap_err()
             .contains("ISO disc image")
     );
-    fs::create_dir(temp.path().join("Monopoly Tycoon")).unwrap();
-    fs::write(temp.path().join("Monopoly Tycoon/data1.cab"), b"synthetic").unwrap();
+    fs::create_dir(temp.path().join("monopoly tycoon")).unwrap();
+    fs::write(temp.path().join("monopoly tycoon/data1.cab"), b"synthetic").unwrap();
     let error = discover(temp.path(), None).unwrap_err();
     assert!(error.contains("InstallShield"));
     assert!(error.contains("without running an installer"));
-    fs::remove_dir_all(temp.path().join("Monopoly Tycoon")).unwrap();
+    fs::remove_dir_all(temp.path().join("monopoly tycoon")).unwrap();
     fs::create_dir(temp.path().join("Standard")).unwrap();
     assert!(
         discover(temp.path(), None)

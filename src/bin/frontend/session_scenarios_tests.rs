@@ -1520,8 +1520,8 @@ fn tutorial_eight(mode: crate::compatibility::Mode) {
         planning.mouse(false);
         planning.take_tutorial_control()
     };
-    // Supplied US prompt bodies2157..2159 request Bakery, Grocery Store,
-    // and Cafe. Stale Lua comments name different businesses.
+    // Supplied US prompt bodies2157..2159 each request one business.
+    // Stale Lua comments name different businesses.
     for (ordinal, (use_index, expected_business)) in
         [(1, 0u32), (12, 5), (4, 12)].into_iter().enumerate()
     {

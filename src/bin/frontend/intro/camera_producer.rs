@@ -972,6 +972,7 @@ fn stage_block(
     category: u32,
     selected: crate::selection::Hit,
     origin: BlockOrigin,
+    live_yaw: Option<f32>,
     view: &mut View,
     bank: &mut Bank,
     assets: &crate::selection::Assets,
@@ -986,6 +987,14 @@ fn stage_block(
         camera_values::BLOCK_CAMERA_HEIGHT.to_bits(),
         camera_values::BLOCK_CAMERA_RADIUS.to_bits(),
     )?;
+    // The original has one stored heading. Here the 50 Hz callback orbits the
+    // UI controls, so carry that heading in before 482580 reads it.
+    if let Some(yaw) = live_yaw {
+        bank.try_update_primary(|raw| {
+            raw[0x7c..0x80].copy_from_slice(&yaw.to_le_bytes());
+            Ok::<(), String>(())
+        })?;
+    }
     if origin == BlockOrigin::StrategicDoubleClick {
         bank.reset_yaw();
     }
@@ -1014,6 +1023,9 @@ impl Core {
         let mut bank = Bank::from_capture(self.capture()); // ephemeral transaction only
         let mut kind = None;
         let mut raw = RawCommit::Prefix;
+        // Script and raw cameras keep their heading in the owner instead.
+        let live_yaw = (self.legacy_callback_enabled(view.strategic) && !self.script_driven)
+            .then_some(view.active.controls.angle);
         match event {
             Event::FreeCamera => {
                 // 0x4ba8bf: seed from requested eye, then select built-in flight.
@@ -1051,7 +1063,9 @@ impl Core {
                 selected,
                 origin,
             } => {
-                stage_block(category, selected, origin, &mut view, &mut bank, assets)?;
+                stage_block(
+                    category, selected, origin, live_yaw, &mut view, &mut bank, assets,
+                )?;
                 kind = Some(12);
             }
             Event::Actor {
@@ -1094,6 +1108,7 @@ impl Core {
                             building: None,
                         },
                         BlockOrigin::Selection,
+                        live_yaw,
                         &mut view,
                         &mut bank,
                         assets,

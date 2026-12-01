@@ -1273,7 +1273,7 @@ fn slider_contains([l, t, r, b]: [f32; 4], [x, y]: [f32; 2]) -> bool {
 
 /// 0x4326d0: max(primary rows, secondary rows) - visible rows + 1,
 /// clamped to zero at 0x4327fe. Callers supply the actual row count; empty
-/// viewport slots are not list entries. The scroll offset has its own clamp.
+/// viewport slots are not list entries. Save/Load also use this input maximum.
 pub fn list_slider_extent(rows: usize, visible: usize) -> i32 {
     if rows < visible {
         0
@@ -1321,10 +1321,14 @@ impl Slider {
         surface.rect(handle, [if enabled { 0xff1067cf } else { 0xcc676767 }; 4]);
         // Native renderer mode0 submits these exact two line strips. The portable
         // Surface.line producer expands each segment to a one-pixel quad.
-        let colors = if enabled {
-            [0xff90c0e0, 0xff104790]
-        } else {
+        // 0x432360 sets the held flag for track input until release;
+        // 0x432a80 reverses the enabled handle's two edge strips then.
+        let colors = if !enabled {
             [0xb4505050, 0xb4909090]
+        } else if self.pressed.is_some_and(|p| slider_contains(track, p)) {
+            [0xff104790, 0xff90c0e0]
+        } else {
+            [0xff90c0e0, 0xff104790]
         };
         for (points, color) in slider_edges(handle).into_iter().zip(colors) {
             for segment in points.windows(2) {
@@ -1376,6 +1380,59 @@ impl Slider {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn scrollbar_handle_reverses_its_bevel_only_while_the_track_is_held() {
+        use super::*;
+        for vertical in [false, true] {
+            let bounds = if vertical {
+                [10., 20., 26., 220.]
+            } else {
+                [10., 20., 210., 36.]
+            };
+            let track = slider_track(bounds, vertical);
+            let center = [(track[0] + track[2]) / 2., (track[1] + track[3]) / 2.];
+            let arrow = [bounds[0] + 4., bounds[1] + 4.];
+            for extent in [0, 4] {
+                let mut slider = Slider {
+                    bounds,
+                    vertical,
+                    value: 0.,
+                    range: [0., extent as f32],
+                    pointer: Some([700., 700.]),
+                    pressed: None,
+                };
+                let mut idle = Surface::solid();
+                slider.paint_handle(&mut idle);
+                for pressed in [Some(center), Some(arrow), None] {
+                    slider.pressed = pressed;
+                    let mut surface = Surface::solid();
+                    slider.paint_handle(&mut surface);
+                    let rects = crate::save_dialog::solid_rects(&surface);
+                    let edges = if extent == 0 {
+                        [0xb4505050, 0xb4909090]
+                    } else if pressed == Some(center) {
+                        [0xff104790, 0xff90c0e0]
+                    } else {
+                        [0xff90c0e0, 0xff104790]
+                    };
+                    assert_eq!(
+                        rects[0].1,
+                        if extent == 0 { 0xcc676767 } else { 0xff1067cf }
+                    );
+                    assert!(rects[1..4].iter().all(|(_, c)| *c == edges[0]));
+                    assert!(rects[4..7].iter().all(|(_, c)| *c == edges[1]));
+                    let positions =
+                        |s: &Surface| s.vertices.iter().map(|v| [v[0], v[1]]).collect::<Vec<_>>();
+                    assert_eq!(positions(&surface), positions(&idle));
+                    if extent == 0 || pressed != Some(center) {
+                        assert_eq!(surface.vertices, idle.vertices);
+                        assert_eq!(surface.alpha, idle.alpha);
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn list_slider_extent_uses_actual_entries_including_the_native_boundary() {
         for rows in [0, 1, 2, 6, 20] {

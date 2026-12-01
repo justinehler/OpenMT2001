@@ -684,20 +684,12 @@ fn game_options_hitboxes_at_default_and_letterboxed_window_size() {
         .unwrap()
         .join("US/language/usa");
     let assets = crate::game_options::Assets::load(&index, &archive, installer, &language).unwrap();
-    let labels = assets
-        .labels()
-        .iter()
-        .map(|row| row.iter().copied().map(|b| b + 32).collect::<Vec<_>>())
-        .collect::<Vec<_>>();
-    assert_eq!(
-        labels,
-        [
-            b"CONTINUE".to_vec(),
-            b"SAVE GAME".to_vec(),
-            b"SETTINGS".to_vec(),
-            b"QUIT".to_vec()
-        ]
-    );
+    let packed =
+        openmt2001::packed_language::PackedLanguage::load(&language.join("tycoon")).unwrap();
+    for (label, id) in assets.labels().iter().zip([1678, 1680, 1679, 1682]) {
+        assert!(!label.is_empty());
+        assert_eq!(label.as_slice(), packed.row(id).unwrap(), "pause row {id}");
+    }
     let bounds = assets.bounds();
     assert_eq!(bounds[0], [79., 161.77893, 568., 195.77893]);
     let actions = [
@@ -779,22 +771,16 @@ fn settings_menu_hitboxes_at_default_and_letterboxed_window_size() {
         .join("US/language/usa");
     let assets =
         crate::settings_menu::Assets::load(&index, &archive, installer, &language).unwrap();
-    for (id, expected) in [
-        (1679, b"SETTINGS".as_slice()),
-        (1607, b"Sound"),
-        (1608, b"Graphics"),
-        (1609, b"Gameplay"),
-        (1610, b"Board"),
-        (1770, b"Credits"),
-        (1139, b"Reset to default"),
-        (1127, b"OK"),
-    ] {
-        let decoded = assets
-            .label_for_test(id)
-            .iter()
-            .map(|&b| b + 32)
-            .collect::<Vec<_>>();
-        assert_eq!(decoded, expected, "original Settings text ID {id}");
+    let packed =
+        openmt2001::packed_language::PackedLanguage::load(&language.join("tycoon")).unwrap();
+    for id in [1679, 1607, 1608, 1609, 1610, 1770, 1139, 1127] {
+        let label = assets.label_for_test(id);
+        assert!(!label.is_empty(), "original Settings text ID {id}");
+        assert_eq!(
+            label,
+            packed.row(id as u32).unwrap(),
+            "original Settings text ID {id}"
+        );
     }
     let page = crate::settings_menu::Page::Main;
     assert_eq!(

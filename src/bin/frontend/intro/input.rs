@@ -612,6 +612,13 @@ impl Intro {
                     view.mouse_buttons[0],
                     snapshot,
                 );
+                if view.stats_panel.take_click_cue()
+                    && let Err(error) = view
+                        .gameplay_sound_player
+                        .apply(crate::gameplay_sound::Operation::UiLightClick)
+                {
+                    eprintln!("Statistics held re-entry sound: {error}");
+                }
             }
             if view.secondary_enabled()
                 && matches!(
@@ -722,6 +729,7 @@ impl Intro {
                 }
             }
         }
+        self.sample_city_click(None);
         if let Err(error) = self.navigator_pointer_pass()
             && let Some(view) = &mut self.inspection
         {
@@ -831,6 +839,9 @@ impl Intro {
     }
     pub fn inspection_mouse(&mut self, button: winit::event::MouseButton, pressed: bool) {
         self.service_camera_turns();
+        if button == winit::event::MouseButton::Left {
+            self.sample_city_click(Some(pressed));
+        }
         self.inspection_mouse_inner(button, pressed);
         if let Err(error) = self.navigator_pointer_pass()
             && let Some(view) = &mut self.inspection
@@ -848,6 +859,12 @@ impl Intro {
     ) {
         if let Some(view) = &mut self.inspection {
             if button == winit::event::MouseButton::Left && !pressed {
+                // A held amount arrow repeats wherever the pointer goes, so
+                // end it here even if another panel takes this release.
+                view.utility_report.end_amount_repeat();
+                if let Some(adjustment) = &mut view.adjustment {
+                    adjustment.end_edit_repeat();
+                }
                 // Release retained indicators before another control can consume the edge.
                 let report_captured = view.utility_report.report_scroll.pressed.is_some();
                 if report_captured {
@@ -2075,6 +2092,19 @@ impl Intro {
                             .utility_report
                             .mouse_with_rights_admission(pressed, rights_enabled)
                         {
+                            if let Some(category) = view.utility_report.take_property_reselect()
+                                && let Some(index) = self
+                                    .assets
+                                    .selection
+                                    .blocks
+                                    .iter()
+                                    .position(|block| block.id == category)
+                            {
+                                // 404460 clears the old selection before
+                                // 4c3a20 -> 4c38d0 initializes the block camera.
+                                // Do not skip an already-selected block.
+                                view.focus_property_title(index, &self.assets.selection);
+                            }
                             let tutorial_after = view.utility_report.take_tutorial_control();
                             let camera_post = (tutorial_after == Some(6))
                                 .then(|| view.camera_control_post(6))
@@ -2492,6 +2522,7 @@ impl Intro {
     }
     pub(super) fn unfocus_inspection(inspection: Option<&mut Inspection>) {
         if let Some(view) = inspection {
+            view.city_click = Default::default();
             view.toolbar_input.cancel();
             view.utility_report.dirty |= view.utility_report.report_scroll.pressed.is_some()
                 || view.utility_report.report_scroll.hover.is_some();

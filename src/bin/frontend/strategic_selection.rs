@@ -1,4 +1,4 @@
-//! Original42a980 corner brackets. Timer phase stays parked in paused inspection.
+//! Original42a980 corner brackets, consuming D's admitted message counter.
 #[derive(Debug)]
 pub struct Brackets {
     pub rectangles: [[f32; 4]; 8],
@@ -32,6 +32,27 @@ pub fn brackets(point: [f32; 2], counter: i32) -> Brackets {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn bracket_phase_keeps_native_thresholds_and_render_reset() {
+        for (counter, visible, retained) in [
+            (0, true, 0),
+            (20, true, 20),
+            (21, false, 21),
+            (40, false, 40),
+            (41, false, 0),
+            (101, false, 0),
+        ] {
+            let bracket = brackets([100., 200.], counter);
+            assert_eq!(bracket.visible, visible);
+            assert_eq!(bracket.counter, retained);
+            assert_eq!(bracket.color >> 24 != 0, visible);
+        }
+        assert_eq!(
+            brackets([100., 200.], 0).rectangles[0],
+            [80., 180., 90., 185.]
+        );
+    }
+
     #[test]
     #[ignore = "private original strategic selection fixture"]
     fn matches_native_strategic_selection() {

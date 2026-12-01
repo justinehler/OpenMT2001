@@ -224,6 +224,8 @@ struct RuntimeSpan {
 #[derive(Clone)]
 pub struct InspectionBuilding {
     pub category: usize,
+    /// Position in the block linked list (0x445f50), independent of pool slot.
+    pub category_position: usize,
     pub saved_slot: Option<usize>,
     /// Live pool identity for freshly initialized records, distinct from a save.
     pub runtime_slot: Option<usize>,
@@ -969,6 +971,7 @@ fn assemble_with_style_internal(
             if ordinal < building_count {
                 inspection_buildings.push(InspectionBuilding {
                     category: building.block_id,
+                    category_position: ordinal,
                     saved_slot: saved_slots.get(ordinal).copied(),
                     runtime_slot: runtime_slots.get(ordinal).copied(),
                     lot: building.spec.lot,

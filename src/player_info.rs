@@ -303,8 +303,32 @@ impl State {
         }
         Ok(state)
     }
+    /// 0x411860 retains a page only while its marker matches the cached player.
+    /// Return the next roster slot and whether selection/scroll can be retained.
+    pub fn roster_selection(
+        &self,
+        records: &[[u8; 440]],
+        current: Option<usize>,
+    ) -> (Option<usize>, bool) {
+        let selected_slot = self.players.get(self.selected).copied();
+        // 0x411860 compares the selected page's marker with cached +b60.
+        // A surviving player displaced to another page falls back to page zero.
+        let active =
+            |records: &[[u8; 440]]| records.iter().map(|p| p[0xc] == 1).collect::<Vec<_>>();
+        let old_order = player_order(&active(&self.records), self.current);
+        let order = player_order(&active(records), current);
+        let retained = old_order
+            .iter()
+            .position(|p| Some(*p) == selected_slot)
+            .and_then(|page| order.get(page).copied())
+            .filter(|slot| Some(*slot) == selected_slot);
+        (
+            retained.or_else(|| order.first().copied()),
+            retained.is_some(),
+        )
+    }
     /// Refresh 412810's report from a retained session without resetting the
-    /// user's selected roster slot, period, or scroll position.
+    /// user's period, or selection/scroll while the page still matches its player.
     pub fn apply_snapshot(&mut self, snapshot: Snapshot) -> Result<bool, String> {
         if self.records == snapshot.records
             && self.current == snapshot.current
@@ -312,20 +336,15 @@ impl State {
         {
             return Ok(false);
         }
-        let selected_slot = self.players.get(self.selected).copied();
         let players = snapshot
             .records
             .iter()
             .enumerate()
             .filter_map(|(i, p)| (p[0xc] == 1).then_some(i))
             .collect::<Vec<_>>();
+        let (selected_slot, retained) = self.roster_selection(&snapshot.records, snapshot.current);
         let selected = selected_slot
             .and_then(|slot| players.iter().position(|&p| p == slot))
-            .or_else(|| {
-                snapshot
-                    .current
-                    .and_then(|slot| players.iter().position(|&p| p == slot))
-            })
             .unwrap_or(0);
         let rows = if let Some(&slot) = players.get(selected) {
             report(&snapshot.records[slot], self.today)?
@@ -338,9 +357,12 @@ impl State {
         self.players = players;
         self.selected = selected;
         self.rows = rows;
-        self.scroll = self
-            .scroll
-            .min(self.line_count().saturating_sub(self.visible_rows));
+        self.scroll = if !retained {
+            0
+        } else {
+            self.scroll
+                .min(self.line_count().saturating_sub(self.visible_rows))
+        };
         Ok(true)
     }
     pub fn set_visible_rows(&mut self, count: usize) {
@@ -442,6 +464,49 @@ mod tests {
         assert_eq!(state.players, vec![0]);
         assert_eq!(state.selected, 0);
         assert!(!state.today);
+    }
+    #[test]
+    fn displaced_player_page_resets_to_current_first_page_and_keeps_period() {
+        let mut records = vec![[0; 440]; 3];
+        for (i, record) in records.iter_mut().enumerate() {
+            record[0xc] = 1;
+            record[0x9c..0xa0].copy_from_slice(&((i + 1) as f32).to_le_bytes());
+        }
+        for current in [0, 2] {
+            let mut state = State::new(&records).unwrap();
+            state.current = Some(current);
+            state.selected = if current == 0 { 2 } else { 1 };
+            state.today = false;
+            state.refresh().unwrap();
+            state.scroll = 2;
+            let mut next = records.clone();
+            next[if current == 0 { 1 } else { 0 }][0xc] = 0;
+            state
+                .apply_snapshot(Snapshot {
+                    records: next.clone(),
+                    current: Some(current),
+                    current_roster_slot: Some(current as u8),
+                })
+                .unwrap();
+            assert_eq!(state.players[state.selected], current);
+            assert_eq!(state.rows, report(&next[current], false).unwrap());
+            assert!(!state.today);
+            assert_eq!(state.scroll, 0);
+        }
+        // A removal after the selected page leaves its identity in place.
+        let mut state = State::new(&records).unwrap();
+        state.current = Some(0);
+        state.selected = 1;
+        let mut next = records;
+        next[2][0xc] = 0;
+        state
+            .apply_snapshot(Snapshot {
+                records: next,
+                current: Some(0),
+                current_roster_slot: Some(0),
+            })
+            .unwrap();
+        assert_eq!(state.players[state.selected], 1);
     }
     #[test]
     fn runtime_snapshot_uses_authoritative_account_without_mutating_identity() {

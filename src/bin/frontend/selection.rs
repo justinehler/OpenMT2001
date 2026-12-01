@@ -1014,6 +1014,7 @@ mod tests {
         });
         scene.inspection_buildings = vec![InspectionBuilding {
             category: 0,
+            category_position: 0,
             saved_slot: Some(9),
             runtime_slot: Some(42),
             lot: [0; 4],
@@ -1128,6 +1129,7 @@ mod tests {
         scene.draws.push(draw);
         scene.inspection_buildings = vec![InspectionBuilding {
             category: 0,
+            category_position: 0,
             saved_slot: None,
             runtime_slot: Some(0),
             lot: [0; 4],

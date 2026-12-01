@@ -37,21 +37,6 @@ fn fixture(base: u32, data_rva: u32, offset: usize, copies: usize) -> Vec<u8> {
     let mut operand = 0x400;
     for copy in 0..copies {
         let start = offset + copy * 0x3000;
-        let tree = start + 0x100;
-        for i in 0..16 {
-            bytes[tree - 136 + i] = (i * 9 + 3) as u8;
-        }
-        for i in 0..9 {
-            put(&mut bytes, tree + i * 4, 0xff010300 + i as u32);
-        }
-        for i in 0..8 {
-            put(&mut bytes, tree + 36 + i * 4, (i as f32 * 0.23).to_bits());
-            put(
-                &mut bytes,
-                tree + 68 + i * 4,
-                (0.75 + i as f32 * 0.03).to_bits(),
-            );
-        }
         let material = start + 0x200;
         for i in 0..45 {
             bytes[material + i] = u8::from(i % 3 != 0);
@@ -60,29 +45,12 @@ fn fixture(base: u32, data_rva: u32, offset: usize, copies: usize) -> Vec<u8> {
         for i in 0..44 {
             put(&mut bytes, appearance + i * 4, (i * 3 + 2) as u32);
         }
-        let stars = start + 0x500;
-        for i in 0..584 {
-            let angle = i as f32 * 0.13;
-            for (j, v) in [angle.cos() * 7., angle.sin() * 7., 0., i as f32 * 0.01]
-                .into_iter()
-                .enumerate()
-            {
-                put(&mut bytes, stars + i * 16 + j * 4, v.to_bits());
-            }
-        }
         for at in [
-            tree,
-            tree + 36,
-            tree + 68,
             material,
             appearance,
             appearance + 44,
             appearance + 88,
             appearance + 132,
-            stars,
-            stars + 4,
-            stars + 12,
-            tree - 136,
         ] {
             if at == material {
                 bytes[operand..operand + 2].copy_from_slice(&[0x38, 0x99]);
@@ -105,10 +73,7 @@ fn moved_layouts_and_base_produce_identical_named_products() {
     let a = fixture(0x600000, 0x4000, 0x800, 1);
     let b = fixture(0xa00000, 0x9000, 0xc00, 1);
     let (a, b) = (store(&a), store(&b));
-    assert_eq!(a.get(TREES).unwrap(), b.get(TREES).unwrap());
-    assert_eq!(a.get(LIGHT_HALOS).unwrap(), b.get(LIGHT_HALOS).unwrap());
     assert_eq!(a.get(MATERIALS).unwrap(), b.get(MATERIALS).unwrap());
-    assert_eq!(a.get(STARS).unwrap(), b.get(STARS).unwrap());
     assert_eq!(
         a.get(APPEARANCE_MATERIALS).unwrap(),
         b.get(APPEARANCE_MATERIALS).unwrap()
@@ -121,13 +86,7 @@ fn a_fixture() -> Vec<u8> {
 fn duplicate_candidates_are_ambiguous_even_when_equal() {
     let bytes = fixture(0x600000, 0x4000, 0x800, 2);
     let data = store(&bytes);
-    for id in [
-        TREES.id(),
-        LIGHT_HALOS.id(),
-        MATERIALS.id(),
-        STARS.id(),
-        APPEARANCE_MATERIALS.id(),
-    ] {
+    for id in [MATERIALS.id(), APPEARANCE_MATERIALS.id()] {
         assert_eq!(
             data.info(&id).unwrap().availability,
             Availability::Unavailable(Absence::Ambiguous)
@@ -136,53 +95,14 @@ fn duplicate_candidates_are_ambiguous_even_when_equal() {
     assert!(data.require_city("invented city").is_ok());
 }
 #[test]
-fn nonfinite_tree_input_is_unavailable_and_does_not_select_a_guess() {
-    let mut bytes = a_fixture();
-    put(&mut bytes, 0x800 + 0x100 + 36, f32::NAN.to_bits());
-    assert!(store(&bytes).get(TREES).is_err());
-}
-#[test]
 fn references_must_agree_and_not_cross_sections() {
     let mut bytes = a_fixture();
-    put(&mut bytes, 0x404, 0);
-    assert!(store(&bytes).get(TREES).is_err());
+    put(&mut bytes, 0x402, 0);
+    assert!(store(&bytes).get(MATERIALS).is_err());
     let mut bytes = a_fixture();
-    put(&mut bytes, 0x400 + 8 * 4 + 2, 0x604000 + 0x3000 - 4);
-    assert!(store(&bytes).get(STARS).is_err());
+    put(&mut bytes, 0x406, 0x604000 + 0x3000 - 4);
+    assert!(store(&bytes).get(APPEARANCE_MATERIALS).is_err());
 }
-#[test]
-fn light_halos_need_their_own_code_reference_in_addition_to_adjacency() {
-    let mut bytes = a_fixture();
-    // The last operand the fixture emits is the halo thresholds.
-    put(&mut bytes, 0x400 + 11 * 4 + 2, 0);
-    let data = store(&bytes);
-    assert!(data.get(TREES).is_ok());
-    assert!(data.get(LIGHT_HALOS).is_err());
-}
-#[test]
-fn retained_consumers_use_the_named_product() {
-    let bytes = a_fixture();
-    let data = store(&bytes);
-    let image = PeImage::with_game_data(&bytes, &data).unwrap();
-    let tables = crate::trees::Tables::from_v14(&image).unwrap();
-    let slot = crate::trees::Slot {
-        position: [0.; 3],
-        scale: [1.; 3],
-    };
-    let variation = tables.variation(5, &slot).unwrap();
-    assert_eq!(
-        variation.scale[0].to_bits(),
-        data.get(TREES).unwrap().multipliers[5].to_bits()
-    );
-    assert!(!crate::sky::stars(&image).unwrap().is_empty());
-}
-/// File offset of the first coordinate store in each build's 004b5760.
-const FLASHING_ROUTINE_POINTS: [(&str, usize); 4] = [
-    ("EXE", 0xb57ed),
-    ("EXE_13", 0xb46ad),
-    ("EXE_12", 0xb1edd),
-    ("EXE_10", 0xb07ed),
-];
 fn verify_original(key: &str) {
     let bytes = std::fs::read(crate::fixtures::path(key)).unwrap();
     let image = PeImage::parse(&bytes).unwrap();
@@ -192,55 +112,21 @@ fn verify_original(key: &str) {
         .expect("oracle requires privately verified offset metadata");
     let data = image.game_data().unwrap();
     let at = |offset, len| &bytes[offset..offset + len];
-    assert!(data.get(TREES).unwrap() == &decode_trees(at(offsets[0], 100)).unwrap());
-    assert!(data.get(LIGHT_HALOS).unwrap().thresholds.as_slice() == at(offsets[0] - 136, 16));
-    // Independent read of the flashing lights' constants where each identified
-    // build stores them, against the shape search.
-    let routine = FLASHING_ROUTINE_POINTS
-        .iter()
-        .find(|(exe, _)| *exe == key)
-        .unwrap()
-        .1;
-    let number = |delta| float(at(routine + delta, 4));
-    let flashing = data.get(FLASHING_LIGHTS).unwrap();
-    let bits = |values: &[f32]| values.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
-    assert_eq!(
-        bits(flashing.placed.as_flattened()),
-        bits(&[0x04, 0x0c, 0x14, 0x32, 0x44, 0x4c].map(number))
-    );
-    assert_eq!(
-        bits(&[flashing.size, flashing.y_offset]),
-        bits(&[0x1be, 0x1b9].map(number))
-    );
-    // The landing-light draw is found by instruction shape in every build.
-    let landing = data.get(LANDING_LIGHTS).unwrap();
-    assert!(landing.size > 0. && landing.color >> 24 != 0);
-    assert!(data.get(STARS).unwrap() == &decode_stars(at(offsets[2], 584 * 16)).unwrap());
     assert!(
-        data.get(APPEARANCE_MATERIALS).unwrap() == &decode_appearance(at(offsets[3], 176)).unwrap()
+        data.get(APPEARANCE_MATERIALS).unwrap() == &decode_appearance(at(offsets[1], 176)).unwrap()
     );
-    if offsets[1] != 0 {
-        assert!(data.get(MATERIALS).unwrap() == &decode_materials(at(offsets[1], 45)).unwrap());
+    if offsets[0] != 0 {
+        assert!(data.get(MATERIALS).unwrap() == &decode_materials(at(offsets[0], 45)).unwrap());
     }
     // Also exercise discovery without whole-file identity fast paths.
     let mut discover = source;
     discover.known = None;
-    assert!(discover.trees().unwrap().0 == *data.get(TREES).unwrap());
-    let trees = discover.trees();
-    assert!(discover.halos(&trees).unwrap() == *data.get(LIGHT_HALOS).unwrap());
     assert!(
-        discover.locate(1, 45, &[0], decode_materials).unwrap().0 == *data.get(MATERIALS).unwrap()
+        discover.locate(0, 45, &[0], decode_materials).unwrap().0 == *data.get(MATERIALS).unwrap()
     );
     assert!(
         discover
-            .locate(2, 584 * 16, &[0, 4, 12], decode_stars)
-            .unwrap()
-            .0
-            == *data.get(STARS).unwrap()
-    );
-    assert!(
-        discover
-            .locate(3, 176, &[0, 44, 88, 132], decode_appearance)
+            .locate(1, 176, &[0, 44, 88, 132], decode_appearance)
             .unwrap()
             .0
             == *data.get(APPEARANCE_MATERIALS).unwrap()
@@ -268,13 +154,19 @@ fn v10_products_equal_own_source() {
     verify_original("EXE_10");
 }
 
+/// The supplied 1.4 executable and the file offset of its tree palette.
+fn original_14() -> (Vec<u8>, usize) {
+    (
+        std::fs::read(crate::fixtures::path("EXE")).unwrap(),
+        0x1455f0,
+    )
+}
 #[test]
 #[ignore = "requires supplied original 1.4 executable"]
 fn module_pulse_lights_equal_the_supplied_executable() {
-    let bytes = std::fs::read(crate::fixtures::path("EXE")).unwrap();
-    let image = PeImage::parse(&bytes).unwrap();
-    // The rows precede the 1.4 tree palette.
-    let start = Source::new(image.raw()).known.unwrap()[0] - 104;
+    let (bytes, trees) = original_14();
+    // The rows precede the tree palette.
+    let start = trees - 104;
     let lights = crate::gameplay_values::render::PULSE_LIGHTS;
     for (i, row) in lights.rows.iter().enumerate() {
         let own = &bytes[start + i * 24..start + (i + 1) * 24];
@@ -286,6 +178,66 @@ fn module_pulse_lights_equal_the_supplied_executable() {
             "row {i}"
         );
     }
+}
+#[test]
+#[ignore = "requires supplied original 1.4 executable"]
+fn module_trees_and_halos_equal_the_supplied_executable() {
+    let (bytes, start) = original_14();
+    let own = |at: usize| word(&bytes[start + at..]);
+    let trees = crate::gameplay_values::render::TREES;
+    for (i, color) in trees.colors.into_iter().enumerate() {
+        assert!(color == own(i * 4), "colour {i}");
+    }
+    for (i, angle) in trees.angles.iter().enumerate() {
+        assert!(angle.to_bits() == own(36 + i * 4), "angle {i}");
+    }
+    for (i, multiplier) in trees.multipliers.iter().enumerate() {
+        assert!(multiplier.to_bits() == own(68 + i * 4), "multiplier {i}");
+    }
+    let halos = crate::gameplay_values::render::LIGHT_HALOS;
+    assert!(halos.thresholds.as_slice() == &bytes[start - 136..start - 120]);
+}
+#[test]
+#[ignore = "requires supplied original 1.4 executable"]
+fn module_stars_equal_the_supplied_executable() {
+    let (bytes, _) = original_14();
+    let stars = crate::gameplay_values::render::STARS;
+    for (i, value) in stars.records.as_flattened().iter().enumerate() {
+        assert!(
+            value.to_bits() == word(&bytes[0x14cda8 + i * 4..]),
+            "entry {i}"
+        );
+    }
+}
+#[test]
+#[ignore = "requires supplied original 1.4 executable"]
+fn module_light_points_equal_the_supplied_executable() {
+    let (bytes, _) = original_14();
+    let number = |at: usize| word(&bytes[at..]);
+    // The constant coordinates 004b5760 stores for its third and fourth lights.
+    let flashing = crate::gameplay_values::render::FLASHING_LIGHTS;
+    let routine = 0xb57ed;
+    for (value, delta) in flashing
+        .placed
+        .as_flattened()
+        .iter()
+        .zip([0x04, 0x0c, 0x14, 0x32, 0x44, 0x4c])
+    {
+        assert!(value.to_bits() == number(routine + delta), "at {delta:#x}");
+    }
+    assert!(flashing.size.to_bits() == number(routine + 0x1be), "size");
+    assert!(
+        flashing.y_offset.to_bits() == number(routine + 0x1b9),
+        "height"
+    );
+    // The arguments 004b5930 pushes for the landing lights: two single bytes,
+    // sign extended, and two whole words.
+    let landing = crate::gameplay_values::render::LANDING_LIGHTS;
+    let byte = |at: usize| bytes[at] as i8 as u32;
+    assert!(landing.color == byte(0xb5965), "colour");
+    assert!(landing.size.to_bits() == number(0xb596c), "size");
+    assert!(landing.y_offset.to_bits() == number(0xb5967), "height");
+    assert!(landing.depth_offset.to_bits() == byte(0xb5962), "depth");
 }
 
 #[test]

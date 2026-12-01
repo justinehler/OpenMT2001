@@ -154,6 +154,7 @@ mod tests {
     fn building() -> InspectionBuilding {
         InspectionBuilding {
             category: 0,
+            category_position: 0,
             saved_slot: None,
             runtime_slot: Some(0),
             lot: [0; 4],

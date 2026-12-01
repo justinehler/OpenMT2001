@@ -4904,21 +4904,6 @@ fn original_fresh_city_renders_live_records() {
         .join("US/language/usa");
     let off = fs::read(language.join("tycoon.off")).unwrap();
     let names = character_names(&image, &language).unwrap();
-    assert_eq!(
-        names.iter().map(|name| name.as_slice()).collect::<Vec<_>>(),
-        [
-            b"Racecar".as_slice(),
-            b"Wheelbarrow",
-            b"Dog",
-            b"Cannon",
-            b"Top Hat",
-            b"Horse",
-            b"Iron",
-            b"Battleship",
-            b"Shoe",
-            b"Thimble"
-        ]
-    );
     let native_names = fs::read(openmt2001::fixtures::path("NATIVE_CHARACTER_NAMES")).unwrap();
     assert_eq!(
         names

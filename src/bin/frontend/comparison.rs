@@ -220,6 +220,19 @@ impl View {
                     && enabled_controls.is_none_or(|ids| ids.contains(&(76 + button as u32)))
             })
     }
+    pub fn click_target(&self, assets: &Assets, point: Option<[i32; 2]>) -> Option<usize> {
+        let point = point?;
+        assets
+            .button_at(&self.state, point)
+            .filter(|&button| button != 0 || self.toggle_visible())
+            .or_else(|| {
+                self.state
+                    .open
+                    .then(|| assets.player_at(self, point))
+                    .flatten()
+                    .map(|player| player + 3)
+            })
+    }
     /// 427210 uses the same open/close caption IDs as Main (41fae0).
     pub fn toggle_tooltip_at(&self, assets: &Assets, point: [i32; 2]) -> Option<u32> {
         (self.toggle_visible() && assets.button_at(&self.state, point) == Some(0))
@@ -926,16 +939,99 @@ impl Assets {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn yesterday_costs_header_wraps_after_6am_at_full_font_height() {
+    fn city_press_click_comparison_toggle_arrows_and_six_portraits() {
+        use super::*;
+        use crate::chat_panel;
+        let rect = |i: usize| [i as f32 * 20., 310., i as f32 * 20. + 10., 320.];
+        let mut regions = vec![[0.; 4]; 67];
+        for (i, index) in [57, 65, 66, 59, 60, 61, 62, 63, 64].into_iter().enumerate() {
+            regions[index] = rect(i);
+        }
+        let mut tga = vec![0; 18 + 384 * 177 * 4];
+        tga[2] = 2;
+        tga[12..14].copy_from_slice(&384u16.to_le_bytes());
+        tga[14..16].copy_from_slice(&177u16.to_le_bytes());
+        tga[16] = 32;
+        tga[17] = 8;
+        tga[18 + (177 - 97) * 384 * 4] = 64;
+        tga[18 + (177 - 97) * 384 * 4 + 4] = 192;
+        let assets = Assets {
+            base: Default::default(),
+            regions: [regions.clone(), regions],
+            generic: vec![],
+            fonts: vec![],
+            tab: vec![],
+            strings: vec![],
+            colors: [0; 10],
+            icons: [0; 10],
+            suncolors: openmt2001::lighting::SunColors::parse(&tga).unwrap(),
+            chat_portraits: [[0; 3]; 10],
+            chat_art: chat_panel::Art {
+                base: vec![],
+                body: 0,
+                layout: chat_panel::Layout {
+                    title: [0.; 4],
+                    backing: [0.; 4],
+                    to: [0.; 4],
+                    input: [0.; 4],
+                    all: [0.; 4],
+                    close: [0.; 4],
+                    icons: [[0.; 4]; 5],
+                },
+            },
+        };
+        let mut view = View::new(Data {
+            objective: 0,
+            rows: (0..6).map(|i| (i, [i as f32; 9])).collect(),
+        });
+        view.state.open = false;
+        let point = |i: usize| Some([i as i32 * 40 + 10, 630]);
+        assert_eq!(view.click_target(&assets, point(0)), Some(0));
+        assert_eq!(view.click_target(&assets, point(1)), None, "closed arrow");
+        assert_eq!(
+            view.click_target(&assets, point(3)),
+            None,
+            "closed portrait"
+        );
+        view.state.open = true;
+        assert_eq!(view.click_target(&assets, point(1)), Some(1));
+        assert_eq!(view.click_target(&assets, point(2)), Some(2));
+        let mut players = (3..9)
+            .map(|i| view.click_target(&assets, point(i)).unwrap())
+            .collect::<Vec<_>>();
+        players.sort_unstable();
+        assert_eq!(players, (3..9).collect::<Vec<_>>());
+        view.set_city_view(true);
+        assert_eq!(
+            view.click_target(&assets, point(0)),
+            None,
+            "City View hides toggle"
+        );
+        view.data.rows.clear();
+        assert_eq!(
+            view.click_target(&assets, point(3)),
+            None,
+            "missing portrait"
+        );
+        assert_eq!(
+            view.click_target(&assets, Some([370, 900])),
+            None,
+            "background"
+        );
+        assert_eq!(view.click_target(&assets, None), None);
+    }
+
+    #[test]
+    fn long_header_wraps_before_its_last_word_at_full_font_height() {
         use crate::ui::{self, Surface};
         let tab = ui::synthetic_text_font(6, 9);
         // 4269d9/4269e2: font3, style3, authored P_STATS label width.
         let bounds = [0., 0., 93.42059, 30.];
-        let text = b"Yesterday's 6am costs".map(|b| b - 32);
+        let text = b"Midwinter's 9pm tolls".map(|b| b - 32);
         let mut pages = [Surface::solid(), Surface::solid()];
         ui::text_widget_style3(&mut pages, &tab, &text, bounds, 0xffffffff).unwrap();
         let vertices = &pages[0].vertices;
-        let first = b"Yesterday's 6am".len();
+        let first = b"Midwinter's 9pm".len();
         assert_eq!(vertices.len(), (text.len() - 1) * 6);
         for (index, glyph) in vertices.as_chunks::<6>().0.iter().enumerate() {
             assert_eq!(glyph[0][1] - glyph[2][1], 9.);
@@ -1073,24 +1169,25 @@ mod tests {
             i32::from_le_bytes(assets.tab[w_height..w_height + 4].try_into().unwrap()),
             9
         );
-        let text = b"Yesterday's 6am costs".map(|b| b - 32);
+        let language = openmt2001::packed_language::PackedLanguage::load(
+            &openmt2001::fixtures::path("LANGUAGE").join("tycoon"),
+        )
+        .unwrap();
+        let text = language.row(1535).unwrap();
         let (offsets, copy) = openmt2001::prompt_queue::wrap_with_gap(
             &assets.tab,
-            &text,
+            text,
             (label[2] - label[0]).trunc() as i32,
             -1,
         )
         .unwrap();
         let rows: Vec<_> = offsets
             .windows(2)
-            .map(|r| {
-                copy[r[0]..r[1].saturating_sub(1).min(copy.len())]
-                    .iter()
-                    .map(|b| b + 32)
-                    .collect::<Vec<_>>()
-            })
+            .map(|r| &copy[r[0]..r[1].saturating_sub(1).min(copy.len())])
             .collect();
-        assert_eq!(rows, [b"Yesterday's 6am".to_vec(), b"costs".to_vec()]);
+        // The player's own title breaks before its last word.
+        let last_space = text.iter().rposition(|&glyph| glyph == 0).unwrap();
+        assert_eq!(rows, [&text[..last_space], &text[last_space + 1..]]);
         for vertex in mesh.parts[55].vertex_indices() {
             let normal = std::array::from_fn::<_, 3, _>(|axis| {
                 f32::from_le_bytes(

@@ -945,7 +945,7 @@ mod tests {
                 let mut bytes = vec![0; 0x650];
                 bytes[0x10] = if slot == 5 { 0 } else { 2 };
                 bytes[0x150..0x154].copy_from_slice(&slot.to_le_bytes());
-                bytes[0x158..0x15d].copy_from_slice(b"Horse");
+                bytes[0x158..0x15d].copy_from_slice(b"Mabel");
                 openmt2001::player_manager::Player {
                     reference: slot + 1,
                     bytes,
@@ -966,7 +966,7 @@ mod tests {
         let participants = snapshot(&players);
         assert!(update_seated(&mut poses, &participants).unwrap());
         assert_eq!(participants.len(), 6);
-        assert_eq!(participants[5].name, b"Horse");
+        assert_eq!(participants[5].name, b"Mabel");
         assert_eq!(participants[5].label.cash, -1237);
         assert_eq!(participants[5].label.status, Text::Empty);
         assert!(poses[13..].iter().all(|pose| pose.visible)); // all six chairs
