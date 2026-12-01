@@ -1,4 +1,5 @@
-//! The engine's own wording for text that only the player's executable holds.
+//! The engine's own wording for text that the player's files lack (lines held
+//! only by the executable, or language rows absent from older language banks).
 //!
 //! The player's copy is always preferred. These lines are used when the item
 //! cannot be read, so that its absence never fails loading and the player is
@@ -120,6 +121,44 @@ pub const CREDITS_NOTE: [&str; 3] = [
     "your game files.",
 ];
 
+/// Engine-written labels for canonical language rows absent from older banks
+/// (1.0 lacks 23, 24, 1586, 1767-1769 and 2226-2240; 1.2 lacks 2231-2240).
+/// The player's own row is always preferred when present.
+pub const ROW_LABELS: &[(u32, &str)] = &[
+    (23, "Demo"),
+    (24, "This is a demo."),
+    (1586, "Graphics options"),
+    (1767, "You have won."),
+    (1768, "You have lost."),
+    (1769, "You have completed the game."),
+    (2226, "Skirmish"),
+    (2227, "Sandbox"),
+    (2228, "New skirmish"),
+    (2229, "Sandbox"),
+    (2230, "No opponents and no goal. Build freely."),
+    (2231, "No objective"),
+    (
+        2232,
+        "The game has no win condition and runs until every player has quit.",
+    ),
+    (2233, "Could not join the session."),
+    (2234, "Joining the session..."),
+    (2235, "Join"),
+    (2236, "Map"),
+    (2237, "Choose a map"),
+    (2238, "No modifier"),
+    (2239, "Campaign"),
+    (2240, "Your scenarios"),
+];
+
+/// Engine-written label for a canonical language row absent from an older bank.
+pub fn label_for_row(id: u32) -> Option<&'static str> {
+    ROW_LABELS
+        .binary_search_by_key(&id, |&(row_id, _)| row_id)
+        .ok()
+        .map(|i| ROW_LABELS[i].1)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -202,6 +241,7 @@ mod tests {
         lines.extend(AUCTION_TIMER_LABELS_TEXT.map(<[u8]>::to_vec));
         lines.extend([VERSION_LABEL.to_vec(), DEFAULT_PLAYER_NAME.to_vec()]);
         lines.extend(CREDITS_NOTE.map(|line| line.as_bytes().to_vec()));
+        lines.extend(ROW_LABELS.iter().map(|&(_, text)| text.as_bytes().to_vec()));
         for line in &lines {
             assert!(!line.is_empty());
             assert!(line.iter().all(|byte| (32..127).contains(byte)));
@@ -209,5 +249,16 @@ mod tests {
         // The player record holds a name of at most 31 bytes.
         assert!(DEFAULT_PLAYER_NAME.len() < 32);
         assert_eq!(descriptor_caption(9), None);
+    }
+
+    #[test]
+    fn row_label_lookup_matches_sorted_table() {
+        assert!(ROW_LABELS.windows(2).all(|w| w[0].0 < w[1].0));
+        for &(id, expected) in ROW_LABELS {
+            assert_eq!(label_for_row(id), Some(expected));
+        }
+        for unlisted in [0, 1, 22, 25, 1585, 1587, 1766, 1770, 2225, 2241, 9999] {
+            assert_eq!(label_for_row(unlisted), None);
+        }
     }
 }
