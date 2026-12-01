@@ -2186,7 +2186,7 @@ fn supplied_save_advance_export_reload_continuation_inner() {
         let native_allocation_next = resumed.allocation_next;
         assert!(
             resumed
-                .restore_v2_extension_with_image(&save, &image)
+                .restore_v2_extension_with_image(&save, &image, crate::compatibility::Mode::Modern)
                 .unwrap()
                 .is_some()
         );

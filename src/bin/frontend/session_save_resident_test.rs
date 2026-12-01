@@ -256,7 +256,7 @@ fn engine_save_load_retains_resident_fixups_through_extension() {
                 .map(|r| *r.as_bytes())
                 .collect::<Vec<_>>();
             loaded
-                .restore_v2_extension_with_image(&save, &image)
+                .restore_v2_extension_with_image(&save, &image, crate::compatibility::Mode::Modern)
                 .unwrap();
             loaded
                 .repair_imported_resident_models(crate::compatibility::Mode::Modern, true)

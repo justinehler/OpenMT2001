@@ -377,7 +377,11 @@ fn session_load_keeps_native_room_reset_and_checkpoint_can_continue() {
             ] {
                 let mut loaded = Session::load_original(inputs(), policy(), &bytes).unwrap();
                 let continuation = loaded
-                    .restore_v2_extension_with_image(&save, &image)
+                    .restore_v2_extension_with_image(
+                        &save,
+                        &image,
+                        crate::compatibility::Mode::Modern,
+                    )
                     .unwrap()
                     .unwrap()
                     .auction

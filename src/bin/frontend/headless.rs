@@ -1098,7 +1098,7 @@ fn run_city(
                 Some(dispatch),
             )?;
             crate::process_dispatch::native_load_completed(&mut session)?;
-            let metadata = session.restore_v2_extension_with_image(&save, &image)?;
+            let metadata = session.restore_v2_extension_with_image(&save, &image, compatibility)?;
             if let Some(cameras) = &mut session.saved_cameras
                 && crate::save_menu::camera_records::prepare_engine(cameras, metadata.is_some())?
             {

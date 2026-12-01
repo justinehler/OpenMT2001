@@ -161,7 +161,9 @@ fn modern_overdue_terms_resume_real_tenants() {
         let saved = SaveFile::parse(&provenance).unwrap();
         assert!(matches!(extension::Extension::parse(&saved).unwrap().unwrap().version, 3 | 4));
         let mut source = Session::load_original(inputs(), policy(), &provenance).unwrap();
-        source.restore_v2_extension(&saved).unwrap();
+        source
+            .restore_v2_extension(&saved, crate::compatibility::Mode::Modern)
+            .unwrap();
         assert_eq!(source.world.clock.calendar[4], 1);
         assert_eq!(source.world.clock.hour(), 7);
         let current = source.roster.manager.players.iter().position(|p| p.reference == source.roster.status.current_player).unwrap();
@@ -220,7 +222,9 @@ fn modern_overdue_terms_resume_real_tenants() {
         let bytes = std::fs::read(slot).unwrap();
         let saved = SaveFile::parse(&bytes).unwrap();
         let mut resumed = Session::load_original(inputs(), policy(), &bytes).unwrap();
-        resumed.restore_v2_extension(&saved).unwrap();
+        resumed
+            .restore_v2_extension(&saved, crate::compatibility::Mode::Modern)
+            .unwrap();
         compare(&source, &resumed);
         assert_eq!(occupied(&resumed, business), 68, "load must not evict tenants early");
         assert_eq!(resumed.live_commands.snapshot().unwrap().len(), 1);

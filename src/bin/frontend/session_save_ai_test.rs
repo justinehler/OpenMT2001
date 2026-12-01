@@ -185,7 +185,7 @@ fn natural_ai_session_continues_after_host_save() {
             assert_ne!(demand, session.world.ai_demand.rows);
             assert_ne!(ownership, session.roster.ai_ownership.lists);
             resumed
-                .restore_v2_extension_with_image(&save, &image)
+                .restore_v2_extension_with_image(&save, &image, crate::compatibility::Mode::Modern)
                 .unwrap();
             assert_eq!(resumed.roster.profiles, profiles);
             assert_eq!(resumed.roster.category_counts, counts);

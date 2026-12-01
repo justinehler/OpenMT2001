@@ -222,7 +222,11 @@ fn player_allocation_roundtrip(fixture: Option<std::path::PathBuf>) {
                         .unwrap();
                         crate::process_dispatch::native_load_completed(&mut cold).unwrap();
                         let metadata = cold
-                            .restore_v2_extension_with_image(&saved, &image)
+                            .restore_v2_extension_with_image(
+                                &saved,
+                                &image,
+                                crate::compatibility::Mode::Modern,
+                            )
                             .unwrap()
                             .unwrap();
                         let mut loaded_host = crate::live_host::Host::new(camera.eye);

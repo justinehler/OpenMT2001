@@ -91,7 +91,11 @@ fn compare() {
         let mut session = Session::load_original(inputs(), policy(), bytes).unwrap();
         let save = SaveFile::parse(bytes).unwrap();
         session
-            .restore_v2_extension_with_image(&save, assets.image)
+            .restore_v2_extension_with_image(
+                &save,
+                assets.image,
+                crate::compatibility::Mode::Modern,
+            )
             .unwrap();
         session
     };

@@ -146,6 +146,17 @@ This is a documented-blocker difference. Strict mode behaves the same way:
 reproducing a crash would not show anything more about v1.4, so `--strict-v14`
 also stops cleanly with the same message at the same point.
 
+## Script countdown timers on load
+
+When the original game loads a save, it replays the level script and rebuilds
+its countdown timer queue, so every script countdown restarts in full. Engine
+saves also record the remaining time of pending script callbacks in a runtime
+extension (record 13) so Modern mode restores those saved remainders on load.
+Strict mode (`--strict-v14`) ignores the saved remainders and keeps the freshly
+rebuilt restart-in-full queue, matching the original load behavior. Saving is
+unchanged in both modes, and saves written by the original game already restart
+timers in full because they do not carry the extension record.
+
 
 ## Older content without executable translation
 
