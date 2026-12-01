@@ -107,7 +107,11 @@ impl World<'_> {
     fn loan_penalty(&self, p: &Player) -> Result<i32, String> {
         let n = self.remaining(p)?;
         Ok(if n > 0 {
-            profile::loan_multiplier(self.character(p)).wrapping_mul(50i32.wrapping_sub(n))
+            profile::loan_multiplier(self.character(p)).wrapping_mul(
+                crate::gameplay_values::ai_weights::AUCTION_VALUATION
+                    .loan_penalty_horizon
+                    .wrapping_sub(n),
+            )
         } else {
             0
         })
@@ -139,9 +143,10 @@ impl World<'_> {
         slot: u32,
         category: u32,
     ) -> Result<bool, String> {
+        let weight = crate::gameplay_values::ai_weights::AUCTION_VALUATION.business_cash_equivalent;
         let row = self.row(category)?;
         let own = self.cash(p)?.wrapping_add(
-            v::owned_businesses(slot, row, self.buildings, self.businesses)?.wrapping_mul(100),
+            v::owned_businesses(slot, row, self.buildings, self.businesses)?.wrapping_mul(weight),
         );
         for i in 0..6 {
             let Some(other) = self.player(p, i) else {
@@ -151,7 +156,7 @@ impl World<'_> {
                 continue;
             }
             let count = v::owned_businesses(i as u32, row, self.buildings, self.businesses)?;
-            if count > 0 && self.cash(other)?.wrapping_add(count.wrapping_mul(100)) > own {
+            if count > 0 && self.cash(other)?.wrapping_add(count.wrapping_mul(weight)) > own {
                 return Ok(false);
             }
         }
@@ -167,7 +172,8 @@ impl World<'_> {
     }
     fn investment_score(&self, p: &Player, category: u32, input: f32) -> Result<Sum, String> {
         let size = v::group_size(self.image, category)?;
-        let small = v::owned_area(p, self.row(category)?, self.buildings, self.businesses)? < 24;
+        let small = v::owned_area(p, self.row(category)?, self.buildings, self.businesses)?
+            < crate::gameplay_values::ai_weights::AUCTION_VALUATION.small_owned_area_threshold;
         let any = v::any_development(self.image, self.categories, self.buildings, self.businesses)?;
         let mut amount = self.investment(p, category)?;
         let scores = self.image.item(VALUATION_SCORES)?;
@@ -255,8 +261,13 @@ impl World<'_> {
         let remaining = self.remaining(p)?;
         let rank = self.cash_rank(p, slot)?;
         let reserve = profile::reserve(self.character(p));
+        use crate::gameplay_values::ai_weights::AUCTION_VALUATION as W;
         let reduction = if remaining > 0 {
-            reserve.wrapping_add(28i32.wrapping_sub(remaining).wrapping_mul(100))
+            reserve.wrapping_add(
+                W.ownership_loan_horizon
+                    .wrapping_sub(remaining)
+                    .wrapping_mul(W.ownership_loan_hourly_scale),
+            )
         } else {
             0
         };
@@ -273,7 +284,9 @@ impl World<'_> {
                 cost.add_f32(scores.ownership_cost_offset)?;
                 owned = owned.wrapping_sub(cost.ftol_low_word());
                 if owned <= 0 {
-                    owned.wrapping_mul(10).max(-60)
+                    owned
+                        .wrapping_mul(W.ownership_deficit_scale)
+                        .max(W.ownership_deficit_floor)
                 } else {
                     0
                 }
@@ -281,7 +294,7 @@ impl World<'_> {
                 initial
             }
         } else if !auction && !self.strongest_business_cash(p, slot, category)? {
-            -40
+            W.unowned_weaker_cash_penalty
         } else {
             0
         };
@@ -310,12 +323,13 @@ impl World<'_> {
         })
     }
     fn desired_budget(&self, p: &Player, category: u32) -> Result<Sum, String> {
+        use crate::gameplay_values::ai_weights::AUCTION_VALUATION as W;
         let half = self.value(category)?.ftol_low_word() / 2;
         let amount = self.investment(p, category)?;
         let mut extra = if amount.wrapping_mul(2) >= half {
-            half.wrapping_mul(4)
+            half.wrapping_mul(W.desired_budget_half_scale)
         } else {
-            amount.wrapping_mul(8)
+            amount.wrapping_mul(W.desired_budget_investment_scale)
         };
         extra = extra.max(profile::reserve(self.character(p)) / 2);
         let mut value = self.value(category)?;
@@ -323,12 +337,13 @@ impl World<'_> {
         Ok(value)
     }
     fn prestige_score(&self, p: &Player, category: u32, input: f32) -> Result<Sum, String> {
+        use crate::gameplay_values::ai_weights::AUCTION_VALUATION as W;
         let desired = profile::preferred_tier(self.character(p));
         let actual = Sum::from_f32(f32::from_bits(word(self.row(category)?, 0x84)))?
             .ftol_low_word()
-            .min(5);
+            .min(W.prestige_tier_cap);
         let difference = desired.wrapping_sub(actual).wrapping_abs();
-        let mut value = Sum::from_i32(2i32.wrapping_sub(difference));
+        let mut value = Sum::from_i32(W.prestige_match_base.wrapping_sub(difference));
         value.add_f32(input)?;
         Ok(Sum::from_i32(value.ftol_low_word()))
     }
@@ -357,7 +372,12 @@ impl World<'_> {
             result.add_f32(base)?;
             result.ftol_low_word()
         } else {
-            let ratio = required.wrapping_sub(cash).min(4000).wrapping_mul(100) / 6000;
+            let weights = crate::gameplay_values::ai_weights::AUCTION_VALUATION;
+            let ratio = required
+                .wrapping_sub(cash)
+                .min(weights.liquidity_shortage_cap)
+                .wrapping_mul(100)
+                / weights.liquidity_shortage_divisor;
             let mut reduction = Sum::from_i32(ratio);
             reduction.mul_f32(input)?;
             reduction.mul_f32(scores.liquidity_shortage_percent)?;
@@ -374,8 +394,9 @@ impl World<'_> {
         input: f32,
         resource: i32,
     ) -> Result<Sum, String> {
+        use crate::gameplay_values::ai_weights::AUCTION_VALUATION as W;
         let ids = v::category_group(self.image, category)?;
-        let mut shortest = 120i32;
+        let mut shortest = W.lease_shortest_sentinel;
         for id in ids {
             if id >= 0 {
                 let row = self.row(id as u32)?;
@@ -396,7 +417,7 @@ impl World<'_> {
         };
         let state = word(&p.bytes, 0x1e30);
         let mut deduction = 0;
-        if size <= 3 && shortest < 5 && matches!(state, 0 | 2) {
+        if size <= 3 && shortest < W.lease_urgency_cutoff && matches!(state, 0 | 2) {
             let scores = self.image.item(VALUATION_SCORES)?;
             let [one, two, three, four] = scores.lease_urgency;
             let urgency = match shortest {
@@ -667,4 +688,65 @@ fn matches_native_complete_valuation() {
         }
     }
     assert!(data.is_empty());
+}
+
+#[test]
+fn auction_valuation_scoring_uses_gameplay_value_weights() {
+    use crate::gameplay_values::ai_weights::AUCTION_VALUATION as W;
+    use crate::player_manager::put;
+
+    let mut bytes = [0u8; 128];
+    bytes[..2].copy_from_slice(b"MZ");
+    put(&mut bytes, 0x3c, 64);
+    bytes[64..68].copy_from_slice(b"PE\0\0");
+    bytes[68..70].copy_from_slice(&0x14cu16.to_le_bytes());
+    bytes[84..86].copy_from_slice(&32u16.to_le_bytes());
+    bytes[88..90].copy_from_slice(&0x10bu16.to_le_bytes());
+    let image = PeImage::parse(&bytes).unwrap();
+    let mut categories = [[0u8; 380]; 52];
+    put(&mut categories[0], 0x84, 9.0f32.to_bits()); // clamped to prestige_tier_cap
+    let buildings = vec![[0u8; 916]; 1];
+    let businesses = vec![[0u8; 544]; 1];
+    let catalog = crate::business_pool::BusinessCatalog::from_rows([[0; 116]; 45]);
+    let residents = ResidentAccounts {
+        active_count: 0,
+        nodes: vec![],
+        accounts: vec![],
+    };
+    let mut player = Player {
+        reference: 1,
+        bytes: vec![0; 0x1e50],
+        auxiliaries: vec![],
+    };
+    player.bytes[0x1bc] = 0;
+    put(&mut player.bytes, 0x150, 0); // character 0
+    let world = World {
+        image: &image,
+        categories: &categories,
+        buildings: &buildings,
+        businesses: &businesses,
+        catalog: &catalog,
+        railroad_income: &[0.0; 4],
+        loan_status: &[1, 0, 0, 0, 0, 0],
+        hour: 10,
+        residents: &residents,
+        commodity_active: &[false; 32],
+        before: &[],
+        after: &[],
+    };
+    // loan_penalty: remaining = 24 - 10 = 14 => loan_multiplier(0) * (loan_penalty_horizon - 14)
+    assert_eq!(
+        world.loan_penalty(&player).unwrap(),
+        profile::loan_multiplier(0) * (W.loan_penalty_horizon - 14)
+    );
+    // prestige_score: desired = preferred_tier(0), actual clamped to prestige_tier_cap
+    let desired = profile::preferred_tier(0);
+    let diff = (desired - W.prestige_tier_cap).abs();
+    assert_eq!(
+        world
+            .prestige_score(&player, 0, 10.0)
+            .unwrap()
+            .ftol_low_word(),
+        W.prestige_match_base - diff + 10
+    );
 }

@@ -133,12 +133,15 @@ pub fn score(player: &mut Player, id: u32, kind: u32, w: &World<'_>) -> Result<i
             Sum::from_f32(recent_income(b))?.ftol_low_word(),
         )
     };
+    use crate::gameplay_values::ai_weights::LIQUIDATION as W;
     let value_component = if value >= deficit {
-        700i32.wrapping_sub(value.wrapping_sub(deficit).min(500))
+        W.surplus_base
+            .wrapping_sub(value.wrapping_sub(deficit).min(W.surplus_excess_cap))
     } else {
-        200i32.wrapping_sub(deficit.wrapping_sub(value).min(200))
+        W.shortfall_base
+            .wrapping_sub(deficit.wrapping_sub(value).min(W.shortfall_penalty_cap))
     };
-    let mut total = value_component.wrapping_sub(income.clamp(-800, 800));
+    let mut total = value_component.wrapping_sub(income.clamp(-W.income_clamp, W.income_clamp));
     match kind {
         3 => {
             let category = word(&player.bytes, 0xb68) as i32;
@@ -160,19 +163,21 @@ pub fn score(player: &mut Player, id: u32, kind: u32, w: &World<'_>) -> Result<i
                 } else {
                     value
                 }
-                .min(200),
+                .min(W.house_value_cap),
             );
         }
         1 => {
             let hours = super::queries::trouble_hours(player, w.cash_statuses, w.developed.hour)?;
-            if w.auction_active || (1..8).contains(&hours) {
+            if w.auction_active || (1..W.trouble_hours_limit).contains(&hours) {
                 return Ok(0);
             }
             let property = word(&w.developed.categories[id as usize], 0x7c) as i32;
-            let component = if property < 10 {
+            let component = if property < W.property_rent_threshold {
                 all_rent(player, id, w)?
             } else if matches!(w.mode, 1 | 2) {
-                property.wrapping_neg().wrapping_mul(2)
+                property
+                    .wrapping_neg()
+                    .wrapping_mul(W.property_penalty_scale)
             } else {
                 0
             };
@@ -183,8 +188,8 @@ pub fn score(player: &mut Player, id: u32, kind: u32, w: &World<'_>) -> Result<i
             let b = &w.developed.businesses[id as usize];
             let business_kind = word(b, 4);
             let recent = Sum::from_f32(recent_income(b))?.ftol_low_word();
-            let mut penalty = if count < 6 {
-                i32::from(count) * 10 - 60
+            let mut penalty = if count < W.low_count_threshold {
+                i32::from(count) * W.low_count_step - W.low_count_offset
             } else {
                 0
             };
@@ -217,7 +222,7 @@ pub fn score(player: &mut Player, id: u32, kind: u32, w: &World<'_>) -> Result<i
                 signed_magic(recent, 0x99999999u32 as i32, 1)
             } else {
                 ai_developed_targets::owned_kind(player, business_kind, &w.developed)?
-                    .wrapping_mul(10)
+                    .wrapping_mul(W.owned_kind_weight)
                     .wrapping_sub(signed_magic(recent, 0x66666667, 2))
             });
             total = total.wrapping_add(penalty);
@@ -377,5 +382,112 @@ mod tests {
             }
         }
         assert!(r.0.is_empty());
+    }
+
+    #[test]
+    fn liquidation_score_uses_gameplay_value_weights() {
+        use crate::gameplay_values::ai_weights::LIQUIDATION as W;
+        use crate::player_manager::put;
+
+        let mut pe = [0u8; 128];
+        pe[..2].copy_from_slice(b"MZ");
+        put(&mut pe, 0x3c, 64);
+        pe[64..68].copy_from_slice(b"PE\0\0");
+        pe[68..70].copy_from_slice(&0x14cu16.to_le_bytes());
+        pe[84..86].copy_from_slice(&32u16.to_le_bytes());
+        pe[88..90].copy_from_slice(&0x10bu16.to_le_bytes());
+        let mut builder = crate::game_data::StoreBuilder::new(Default::default());
+        builder
+            .declare(
+                crate::game_data::economy::BUSINESS_VALUATION,
+                crate::game_data::SourceId(0),
+                0,
+                vec![],
+                vec![],
+            )
+            .unwrap();
+        builder
+            .insert(
+                crate::game_data::economy::BUSINESS_VALUATION,
+                crate::game_data::economy::BusinessValuation {
+                    profit_factor: 1.0,
+                    sale_scale: 1.0,
+                    prestige_scale: 1.0,
+                    prestige_offset: 0.0,
+                    age_scale: 1.0,
+                    monopoly_scale: 1.0,
+                    empty_value: 0.0,
+                    liquidation_cash_goal: 500.0,
+                },
+                false,
+            )
+            .unwrap();
+        let data = builder.finish().unwrap();
+        let image = crate::pe::PeImage::with_game_data(&pe, &data).unwrap();
+        let catalog = crate::business_pool::BusinessCatalog::from_rows([[0; 116]; 45]);
+        let residents = crate::economy::ResidentAccounts {
+            active_count: 0,
+            nodes: vec![],
+            accounts: vec![],
+        };
+        let mut businesses = vec![[0u8; 544]; 1];
+        // recent_income slot 3 (b[0x209] == 0 -> (0+3)&3 == 3 -> offset 0x58 + 12 = 0x64)
+        put(&mut businesses[0], 0x64, 1000.0f32.to_bits());
+        put(&mut businesses[0], 4, 2);
+        let buildings = vec![[0u8; 916]; 1];
+        let categories = [[0u8; 380]; 52];
+        let mut ownership = crate::ai_ownership::Storage::default();
+        ownership.lists.insert(7, vec![[0u8; 28]; 2]);
+        let w = World {
+            mode: 1,
+            cash_statuses: &[0; 6],
+            auction_active: false,
+            developed: ai_developed_targets::World {
+                image: &image,
+                profiles: &[],
+                hour: 10,
+                categories: &categories,
+                buildings: &buildings,
+                businesses: &businesses,
+                catalog: &catalog,
+                ownership: &ownership,
+                removed_business: Default::default(),
+                residents: &residents,
+                commodity_active: &[false; 32],
+            },
+        };
+        let mut player = Player {
+            reference: 1,
+            bytes: vec![0; 0x1e50],
+            auxiliaries: vec![],
+        };
+        put(&mut player.bytes, 4, 200.0f32.to_bits()); // deficit = 500 - 200 = 300
+        put(&mut player.bytes, 0xb3c, 7);
+        player.bytes[0xb44..0xb46].copy_from_slice(&2u16.to_le_bytes());
+
+        // value = 1000 >= deficit 300 => surplus_base - min(700, surplus_excess_cap)
+        // income = 1000 clamped to income_clamp
+        // kind 2: count = 2 < low_count_threshold => 2 * low_count_step - low_count_offset
+        // matches = 2 (both rows point to business 0) => owned_kind(2) * owned_kind_weight - (1000/10)
+        let got = score(&mut player, 0, 2, &w).unwrap();
+        let expected = (W.surplus_base - W.surplus_excess_cap) - W.income_clamp
+            + (2 * W.low_count_step - W.low_count_offset)
+            + (2 * W.owned_kind_weight - 100);
+        assert_eq!(got, expected);
+
+        // Shortfall path: cash = 0 (deficit = 500), business recent_income = 100 (value = 100 < 500)
+        put(&mut player.bytes, 4, 0.0f32.to_bits());
+        let mut businesses_low = vec![[0u8; 544]; 1];
+        put(&mut businesses_low[0], 0x64, 100.0f32.to_bits());
+        let w_low = World {
+            developed: ai_developed_targets::World {
+                businesses: &businesses_low,
+                ..w.developed
+            },
+            ..w
+        };
+        let got_house = score(&mut player, 0, 3, &w_low).unwrap();
+        let expected_house = (W.shortfall_base - W.shortfall_penalty_cap) - 100;
+        assert_eq!(got_house, expected_house);
     }
 }

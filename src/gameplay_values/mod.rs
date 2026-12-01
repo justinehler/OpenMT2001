@@ -11,6 +11,7 @@
 //! The game-data layer inserts each value under the item key of the same name,
 //! so code that needs one asks the store for it as for any other game data.
 pub mod ai;
+pub mod ai_weights;
 pub mod board_blocks;
 pub mod camera;
 pub mod cards;

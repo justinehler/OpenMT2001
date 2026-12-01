@@ -31,7 +31,12 @@ pub fn affordability(
     let mut deficit = Sum::from_f32(required)?;
     deficit.add(Sum::from_f32(cash)?.negated());
     let limits = image.item(VALUATION_LIMITS)?;
-    let reduction = deficit.ftol_low_word().min(1000).wrapping_mul(100) / 1000;
+    let weights = crate::gameplay_values::ai_weights::AUCTION_VALUATION;
+    let reduction = deficit
+        .ftol_low_word()
+        .min(weights.affordability_deficit_cap)
+        .wrapping_mul(100)
+        / weights.affordability_deficit_divisor;
     let mut reduction = Sum::from_i32(reduction);
     reduction.mul_f32(base)?;
     reduction.mul_f32(limits.reduction_percent)?;
@@ -61,14 +66,15 @@ pub fn final_budget(
     if group_limit < delta {
         return Ok(group_limit);
     }
+    let weights = crate::gameplay_values::ai_weights::AUCTION_VALUATION;
     let extra = group_limit
         .wrapping_sub(delta)
-        .min(5000i32.wrapping_sub(adjustment));
+        .min(weights.final_budget_extra_base.wrapping_sub(adjustment));
     if loan_active || state > 2 {
         return Ok(delta);
     }
     let limits = image.item(VALUATION_LIMITS)?;
-    let mut weight = Sum::from_i32(1000i32.wrapping_sub(adjustment));
+    let mut weight = Sum::from_i32(weights.final_budget_weight_base.wrapping_sub(adjustment));
     weight.mul_f32(limits.budget_weight)?;
     if state == 1 {
         weight.mul_f32(limits.first_state_scale)?;
@@ -140,4 +146,60 @@ fn matches_native_limits() {
         );
     }
     assert!(data.is_empty());
+}
+
+#[test]
+fn auction_valuation_limits_use_gameplay_value_weights() {
+    use crate::gameplay_values::ai_weights::AUCTION_VALUATION as W;
+
+    let mut bytes = [0u8; 128];
+    bytes[..2].copy_from_slice(b"MZ");
+    put(&mut bytes, 0x3c, 64);
+    bytes[64..68].copy_from_slice(b"PE\0\0");
+    bytes[68..70].copy_from_slice(&0x14cu16.to_le_bytes());
+    bytes[84..86].copy_from_slice(&32u16.to_le_bytes());
+    bytes[88..90].copy_from_slice(&0x10bu16.to_le_bytes());
+    let mut builder = crate::game_data::StoreBuilder::new(Default::default());
+    builder
+        .declare(
+            VALUATION_LIMITS,
+            crate::game_data::SourceId(0),
+            0,
+            vec![],
+            vec![],
+        )
+        .unwrap();
+    builder
+        .insert(
+            VALUATION_LIMITS,
+            crate::game_data::ai::ValuationLimits {
+                reduction_percent: 0.01,
+                reduced_floor: 1.0,
+                budget_weight: 0.001,
+                first_state_scale: 0.5,
+                second_state_scale: 0.25,
+                budget_cap_scale: 20.0,
+                final_percent: 0.01,
+            },
+            false,
+        )
+        .unwrap();
+    let data = builder.finish().unwrap();
+    let image = PeImage::with_game_data(&bytes, &data).unwrap();
+
+    // Character 8 has adjustment = 1000 => weight_base - adj == 0, extra cap = extra_base - adj.
+    // Character 3 has adjustment = -1000 => weight_base - adj == 2000 => weight = 2.0 (state 0).
+    let mut player = Player {
+        reference: 1,
+        bytes: vec![0; 0x1e50],
+        auxiliaries: vec![],
+    };
+    put(&mut player.bytes, 0x150, 3);
+    put(&mut player.bytes, 0x1e30, 0);
+    let adj = ai_profiles::adjustment(3);
+    let expected_extra = W.final_budget_extra_base - adj;
+    let weight = (W.final_budget_weight_base - adj) as f32 * 0.001;
+    let got = final_budget(&player, 20_000, 1000, false, &image).unwrap();
+    let expected = 1000 + (expected_extra as f32 * weight) as i32;
+    assert_eq!(got, expected);
 }

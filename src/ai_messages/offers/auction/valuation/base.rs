@@ -95,11 +95,12 @@ fn contest<P: Players>(
     }
     let own = own_income.wrapping_add(own_cash);
     let other_total = other_income.wrapping_add(other_cash);
+    let margin = crate::gameplay_values::ai_weights::AUCTION_VALUATION.contest_loan_cash_margin;
     let succeeds = own > other_total.wrapping_add(adjusted)
         || (!own_loan
             && other_loan
-            && own_cash > adjustment.wrapping_add(1000)
-            && own.wrapping_sub(adjustment.wrapping_add(1000)) > other_total);
+            && own_cash > adjustment.wrapping_add(margin)
+            && own.wrapping_sub(adjustment.wrapping_add(margin)) > other_total);
     let result = score(world.image, if succeeds { 2 } else { 8 }, size)?.ftol_low_word();
     if succeeds {
         set(world, slot, 0x1e30, 2)?;
@@ -138,11 +139,15 @@ pub fn evaluate<P: Players>(
     let adjustment = ai_profiles::adjustment(character);
     let reserve = ai_profiles::reserve(character);
     let (_, richest) = v::richest_other(slot, world.players);
+    let weights = crate::gameplay_values::ai_weights::AUCTION_VALUATION;
     let strong = auction
         || (money.wrapping_add(reserve) > richest
             && (!active_loan
-                || (money > adjustment.wrapping_add(2000)
-                    && money > richest.wrapping_add(adjustment).wrapping_add(1000))));
+                || (money > adjustment.wrapping_add(weights.strong_loan_cash_margin)
+                    && money
+                        > richest
+                            .wrapping_add(adjustment)
+                            .wrapping_add(weights.strong_loan_rival_margin))));
     let code = if leader == slot as i32 {
         match size {
             2 => {
@@ -281,4 +286,60 @@ fn matches_native_base() {
         );
     }
     assert!(data.is_empty());
+}
+
+#[test]
+fn auction_base_valuation_uses_gameplay_value_margins() {
+    use crate::gameplay_values::ai_weights::AUCTION_VALUATION as W;
+
+    let mut bytes = vec![0u8; 0x150000];
+    bytes[..2].copy_from_slice(b"MZ");
+    put(&mut bytes, 0x3c, 0x80);
+    bytes[0x80..0x84].copy_from_slice(b"PE\0\0");
+    bytes[0x84..0x86].copy_from_slice(&0x14cu16.to_le_bytes());
+    bytes[0x86..0x88].copy_from_slice(&1u16.to_le_bytes());
+    bytes[0x94..0x96].copy_from_slice(&32u16.to_le_bytes());
+    bytes[0x98..0x9a].copy_from_slice(&0x10bu16.to_le_bytes());
+    put(&mut bytes, 0xb4, 0x400000);
+    put(&mut bytes, 0xc8, 0x14f000);
+    put(&mut bytes, 0xcc, 0x1000);
+    // Group 0: categories 0 and 1 (size 2).
+    let group_off = 0x5397acusize - 0x400000 + 0x1000;
+    put(&mut bytes, group_off, 0);
+    put(&mut bytes, group_off + 4, 1);
+    put(&mut bytes, group_off + 8, u32::MAX);
+    put(&mut bytes, group_off + 12, u32::MAX);
+    let data = crate::game_data::testing::authored_ai(&bytes).unwrap();
+    let image = PeImage::with_game_data(&bytes, &data).unwrap();
+    let mut categories_raw = [[0u8; 380]; 52];
+    categories_raw[0][5] = 1; // owned by player 0
+    let buildings = vec![[0u8; 916]; 600];
+
+    // Character 8 has adjustment 1000 and reserve 0.
+    // With active loan and richest=0, strong requires cash > adjustment + strong_loan_cash_margin.
+    let adj = ai_profiles::adjustment(8);
+    let threshold = adj + W.strong_loan_cash_margin;
+    let strong_score = score(&image, 1, 2).unwrap().ftol_low_word() as f32;
+    let weak_score = score(&image, 9, 2).unwrap().ftol_low_word() as f32;
+    for (cash_amt, expected) in [(threshold, weak_score), (threshold + 1, strong_score)] {
+        let mut p0 = Player {
+            reference: 1,
+            bytes: vec![0; 0x1e50],
+            auxiliaries: vec![],
+        };
+        p0.bytes[0x10] = 1;
+        p0.bytes[0x1bc] = 0;
+        put(&mut p0.bytes, 0x150, 8);
+        put(&mut p0.bytes, 4, (cash_amt as f32).to_bits());
+        let mut players = vec![p0];
+        let mut world = World {
+            image: &image,
+            categories: &categories_raw,
+            buildings: &buildings,
+            players: &mut players,
+            loan_status: &[1, 0, 0, 0, 0, 0],
+        };
+        let got = evaluate(&mut world, 0, false, 0).unwrap().to_f32();
+        assert_eq!(got, expected, "cash {cash_amt}");
+    }
 }
