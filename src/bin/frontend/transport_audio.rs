@@ -1142,7 +1142,11 @@ fn road_motor_volume(distance: f32) -> i32 {
 
 fn road_motor_frequency(speed: f32) -> i32 {
     // 4af9bd..4af9d6 keeps each f32 multiplier on x87 until truncation.
-    (f64::from(speed) * f64::from(f32::from_bits(0x3f8e38e4)) * 11_025. + 22_050.).trunc() as i32
+    (f64::from(speed)
+        * f64::from(openmt2001::gameplay_values::behaviour::ROAD_MOTOR_SPEED_PITCH_SCALE)
+        * 11_025.
+        + 22_050.)
+        .trunc() as i32
 }
 
 #[cfg(test)]

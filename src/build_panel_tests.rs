@@ -1,5 +1,25 @@
 use super::*;
 #[test]
+fn grid_points_scales_axis_aligned_bounds_by_cell_scale() {
+    let mut bounds = [[0.0_f32; 3]; 8];
+    bounds[1] = [0.0, 0.0, 82.0];
+    bounds[4] = [82.0, 0.0, 0.0];
+    let points = grid_points(&bounds).unwrap();
+    let step = 82.0_f64 * f64::from(crate::gameplay_values::behaviour::BUILD_PANEL_GRID_CELL_SCALE);
+    let margin_x = (step * f64::from(0.6_f32)) as f32;
+    let margin_z = (f64::from(step as f32) * f64::from(0.6_f32)) as f32;
+    assert_eq!(points[0], [margin_x, 0.0, margin_z]);
+    assert_eq!(
+        points[63],
+        [
+            (step * 7.0 + f64::from(margin_x)) as f32,
+            0.0,
+            (f64::from(step as f32) * 7.0 + f64::from(margin_z)) as f32,
+        ]
+    );
+}
+
+#[test]
 fn hotel_admission_requires_a_player_landlord() {
     let members = [27, 23, 33, -1];
     let mut owners = [0; 52];

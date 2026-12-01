@@ -549,7 +549,7 @@ impl RoadVehicles<'_> {
             speed = 0.;
         }
         if speed > settings.maximum_speed {
-            speed = f32::from_bits(0x3f4ccccd);
+            speed = crate::gameplay_values::behaviour::ROAD_VEHICLE_SPEED_CLAMP;
         }
         if speed < settings.minimum_speed {
             speed = 0.;
@@ -782,6 +782,69 @@ impl RoadVehicles<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn advance_vehicle_clamps_overspeed_to_behaviour_cap() {
+        let mut records = [[0u8; 208]; 200];
+        let mut entries = [[0u8; 52]; 64];
+        let mut segments = [[0u8; 108]];
+        let mut nodes = [[0u8; 44]];
+        let mut lanes = [[0u8; 32]];
+        let roads = [[0u8; 44]];
+        let segment_base = 0x1000u32;
+        let node_base = 0x2000u32;
+        put(&mut segments[0], 0x58, 100.0f32.to_bits());
+        put(&mut segments[0], 0x60, node_base);
+        put(&mut records[0], 0xb4, segment_base);
+        put(&mut records[0], 0xb8, segment_base);
+        put(&mut records[0], 0x28, 1.5f32.to_bits());
+        let settings = ControllerSettings {
+            masks: [[0; 4]; 12],
+            reservations: [[0; 4]; 12],
+            unbounded: 1000.0,
+            end_offset: 0.0,
+            lookahead: 10.0,
+            entry_space: 0.0,
+            spacing: 1.0,
+            node_fraction: 0.5,
+            distance_scale: 1.0,
+            maximum_speed: 0.5,
+            response: 0.5,
+            acceleration: 1.0,
+            minimum_speed: 0.01,
+        };
+        let mut vehicles = RoadVehicles {
+            records: &mut records,
+            entries: &mut entries,
+            reference_base: 0x3000,
+        };
+        let mut graph = Graph {
+            segments: &mut segments,
+            segment_base,
+            nodes: &mut nodes,
+            node_base,
+        };
+        let mut crossings = Crossings {
+            lanes: &mut lanes,
+            lane_base: 0x4000,
+            roads: &roads,
+            road_base: 0x5000,
+        };
+        let mut counts = [0, 0];
+        vehicles
+            .advance_vehicle(
+                0,
+                &mut graph,
+                &mut crossings,
+                &settings,
+                &mut counts,
+                |_| unreachable!("route choice not reached outside lookahead"),
+            )
+            .unwrap();
+        let expected = crate::gameplay_values::behaviour::ROAD_VEHICLE_SPEED_CLAMP;
+        assert_eq!(float(&records[0], 0x28), expected);
+        assert_eq!(float(&records[0], 0x2c), expected);
+    }
 
     #[test]
     #[ignore = "requires original queue release and road geometry observations"]
