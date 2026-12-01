@@ -10,6 +10,10 @@
 //!
 //! The game-data layer inserts each value under the item key of the same name,
 //! so code that needs one asks the store for it as for any other game data.
+pub mod board_blocks;
+pub mod fireworks;
+pub mod models;
 pub mod render;
 pub mod residents;
+pub mod street;
 pub mod transport;
