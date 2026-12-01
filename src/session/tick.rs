@@ -841,7 +841,7 @@ impl Session<'_> {
                                             boundary(Event::Autosave(&mut request),clock)?;
                                         }
                                         CalendarEvent::Clock(crate::clock::Event::Rollover) => {
-                                            crate::ai_daily::advance(&mut self.roster.manager.players,&mut self.roster.ai_ownership)?;
+                                            crate::ai_daily::midnight(city.ai_demand.ready,&mut self.roster.manager.players,&mut self.roster.ai_ownership)?;
                                         }
                                         CalendarEvent::Hourly(hourly::Event::Script {
                                             name,
