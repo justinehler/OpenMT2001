@@ -1,5 +1,11 @@
 //! Parameters of city drawing and mouse picking.
-use crate::game_data::presentation::{PulseLights, PulseRow};
+use crate::game_data::presentation::{
+    FlashingLights, LandingLights, LightHalos, MarkerColors, OwnerColors, PulseLights, PulseRow,
+    StrategicGeometry, StrategicSelectors, Trees,
+};
+
+mod stars;
+pub use stars::STARS;
 
 /// The six faces of a picking box, each as four of its eight corners in the
 /// winding order the projected-box test culls by.
@@ -49,4 +55,85 @@ pub const PULSE_LIGHTS: PulseLights = PulseLights {
             size: 7,
         },
     ],
+};
+
+/// Primary colour (0xAARRGGBB) of each of the ten characters, used for their
+/// people and strategic map markers.
+pub const OWNER_COLORS: OwnerColors = OwnerColors {
+    primary: [
+        0xffbd0000, 0xff0d00f1, 0xfffd96b1, 0xff00a203, 0xfff17100, 0xff0094e8, 0xfffff201,
+        0xff9dffe5, 0xff733826, 0xffbe27b9,
+    ],
+};
+
+/// The three state colours (0xAARRGGBB) of people markers.
+pub const MARKER_COLORS: MarkerColors = MarkerColors {
+    states: [0xe6ff0000, 0xe60000ff, 0xe600ff00],
+};
+
+/// Foliage colours (0xAARRGGBB), and the turn in radians and size multiplier
+/// of each tree variation.
+pub const TREES: Trees = Trees {
+    colors: [
+        0xffb4c8c8, 0xffbed2d2, 0xffc8dcdc, 0xffd2e6e6, 0xffdcc8c8, 0xffe6d2d2, 0xfff0dcdc,
+        0xfffae6e6, 0xffffffff,
+    ],
+    angles: [
+        0.0, 1.1623893, 2.1991148, 3.4557521, 5.0265484, 4.2097344, 5.6548667, 3.0473452,
+    ],
+    multipliers: [1.0, 1.15, 0.87, 0.95, 1.11, 0.84, 1.07, 0.9],
+};
+
+/// Colour (0xAARRGGBB), half size, height offset and depth offset of the
+/// airport landing light points.
+pub const LANDING_LIGHTS: LandingLights = LandingLights {
+    color: 0xffffffff,
+    size: 2.0,
+    y_offset: 0.5,
+    depth_offset: 0.0,
+};
+
+/// Size and height offset of the flashing city lights, and the positions of
+/// the two the locator model does not place.
+pub const FLASHING_LIGHTS: FlashingLights = FlashingLights {
+    size: 5.0,
+    y_offset: 0.5,
+    placed: [[-219.1, 105.7, -394.5], [-1715.53, 136.6, 1110.13]],
+};
+
+/// The sixteen brightness thresholds of road light halos.
+pub const LIGHT_HALOS: LightHalos = LightHalos {
+    thresholds: [
+        10, 16, 32, 47, 64, 80, 96, 110, 127, 140, 155, 170, 192, 211, 230, 250,
+    ],
+};
+
+/// Corners and texture coordinates of the strategic map ground, and the scale
+/// and horizontal shift applied to the city on it.
+pub const STRATEGIC_GEOMETRY: StrategicGeometry = StrategicGeometry {
+    positions: [
+        [-40.600002, 0.3, -40.600002],
+        [-40.600002, 0.3, 40.600002],
+        [40.600002, 0.3, 40.600002],
+        [40.600002, 0.3, -40.600002],
+    ],
+    uvs: [[0.0, 7.0], [0.0, 0.0], [7.0, 0.0], [7.0, 7.0]],
+    scale: 0.527,
+    translation: [220.0, 30.0],
+};
+
+/// Listing order and count of the business and commodity selectors on the
+/// strategic map, and its four default colours (0xAARRGGBB).
+pub const STRATEGIC_SELECTORS: StrategicSelectors = StrategicSelectors {
+    business_order: [
+        41, 40, 42, 0, 19, 17, 27, 22, 1, 12, 20, 11, 37, 3, 2, 8, 14, 31, 32, 33, 15, 4, 39, 6, 5,
+        34, 30, 43, 16, 26, 44, 28, 10, 18, 9, 38, 23, 13, 35, 25, 7, 21, 36, 24, 29,
+    ],
+    commodity_order: [
+        18, 11, 3, 29, 19, 23, 4, 25, 5, 16, 9, 2, 1, 17, 28, 13, 6, 15, 0, 7, 12, 27, 10, 26, 14,
+        8, 24, 31, 21, 20, 30, 22,
+    ],
+    business_count: 45,
+    commodity_count: 32,
+    default_colors: [0xff777777, 0xff777777, 0x66777777, 0x66777777],
 };

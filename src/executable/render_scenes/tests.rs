@@ -1,94 +1,104 @@
 use super::*;
 use crate::executable::model_references::tests::Fixture;
 
-fn color_fixture(shift: usize) -> (Fixture, [u32; 10], [u32; 3]) {
+fn art_fixture(shift: usize) -> Fixture {
     let mut f = Fixture::new();
     f.cursor += shift;
     let table = 0x722000 + shift as u32;
-    let primary = std::array::from_fn(|i| 0xff000000 | ((31 + i as u32 * 17) << 8) | i as u32);
-    for (row, color) in primary.into_iter().enumerate() {
+    for row in 0..10 {
         let at = 0x11200 + shift + row * 40;
-        f.bytes[at..at + 4].copy_from_slice(&(300 + row as u32 * 7).to_le_bytes());
-        f.bytes[at + 8..at + 12].copy_from_slice(&color.to_le_bytes());
-        for (field, value) in [(12, 61 + row as u32 * 5), (16, 233 + row as u32 * 9)] {
+        let color = 0xff000000 | ((31 + row as u32 * 17) << 8) | row as u32;
+        for (field, value) in [
+            (0, 300 + row as u32 * 7),
+            (8, color),
+            (12, 61 + row as u32 * 5),
+            (16, 233 + row as u32 * 9),
+        ] {
             f.bytes[at + field..at + field + 4].copy_from_slice(&value.to_le_bytes());
         }
     }
     // Authored descriptor stride through LEA x5 and load scale 8.
     f.emit(&[0x8d, 0x0c, 0x9b, 0x8b, 0x34, 0xcd]);
     f.emit(&(table + 8).to_le_bytes());
-    let states = [0x12345678u32, 0x91abcdef, 0x87654321];
-    let palette = table + 0x400;
-    for (row, color) in states.into_iter().enumerate() {
-        let at = 0x11600 + shift + row * 4;
-        f.bytes[at..at + 4].copy_from_slice(&color.to_le_bytes());
-    }
-    for row in [0, 2, 2, 1, 0, 1, 2] {
-        f.emit(&[0x8b, 0x15]);
-        f.emit(&(palette + row * 4).to_le_bytes());
-        f.emit(&[0x89, 0x13]);
-    }
     f.emit(&[0xc3]);
-    (f, primary, states)
+    f
 }
-#[test]
-fn moved_character_and_marker_palettes_keep_source_bits() {
-    for shift in [0, 0x380] {
-        let (f, primary, states) = color_fixture(shift);
-        let raw = RawPe::parse(&f.bytes).unwrap();
-        assert_eq!(colors::owners(&raw).unwrap().primary, primary);
-        assert_eq!(colors::markers(&raw).unwrap().states, states);
-    }
-}
-#[test]
-fn unrelated_descriptor_or_sparse_colour_references_are_rejected() {
-    let (mut f, _, _) = color_fixture(0);
-    f.bytes[0x11200 + 8 + 3] = 0;
-    assert_eq!(
-        colors::owners(&RawPe::parse(&f.bytes).unwrap()).unwrap_err(),
-        Absence::Missing
-    );
-    f.bytes[0x20a..0x220].fill(0x90);
-    assert_eq!(
-        colors::markers(&RawPe::parse(&f.bytes).unwrap()).unwrap_err(),
-        Absence::Missing
-    );
-}
-#[test]
-#[ignore = "requires supplied executable versions"]
-fn original_colours_equal_each_builds_own_words() {
-    for (key, owner, marker) in [
-        ("EXE_10", 0x131b88, 0x1236d0),
-        ("EXE_12", 0x132a18, 0x1246b0),
-        ("EXE_13", 0x13fa48, 0x1316b0),
-        ("EXE", 0x141af0, 0x1336b0),
-    ] {
-        let bytes = std::fs::read(crate::fixtures::path(key)).unwrap();
-        let raw = RawPe::parse(&bytes).unwrap();
-        let primary = colors::owners(&raw).unwrap().primary;
-        let states = colors::markers(&raw).unwrap().states;
-        for (row, actual) in primary.into_iter().enumerate() {
-            assert!(
-                actual == word(&bytes, owner + row * 40).unwrap(),
-                "build {key}, character colour {row}"
-            );
-        }
-        for (row, actual) in states.into_iter().enumerate() {
-            assert!(
-                actual == word(&bytes, marker + row * 4).unwrap(),
-                "build {key}, marker colour {row}"
-            );
-        }
-    }
-}
-
 #[test]
 fn moved_character_art_follows_each_record() {
     for shift in [0, 0x380] {
-        let (f, _, _) = color_fixture(shift);
+        let f = art_fixture(shift);
         let art = colors::art(&RawPe::parse(&f.bytes).unwrap()).unwrap();
         assert_eq!(art.badges, std::array::from_fn(|i| 61 + i as u32 * 5));
         assert_eq!(art.portraits, std::array::from_fn(|i| 233 + i as u32 * 9));
+    }
+}
+#[test]
+fn unrelated_descriptor_references_are_rejected() {
+    let mut f = art_fixture(0);
+    f.bytes[0x11200 + 8 + 3] = 0;
+    assert_eq!(
+        colors::art(&RawPe::parse(&f.bytes).unwrap()).unwrap_err(),
+        Absence::Missing
+    );
+}
+#[test]
+#[ignore = "requires supplied original 1.4 executable"]
+fn module_character_colours_equal_the_supplied_executable() {
+    let bytes = std::fs::read(crate::fixtures::path("EXE")).unwrap();
+    let primary = crate::gameplay_values::render::OWNER_COLORS.primary;
+    for (row, color) in primary.into_iter().enumerate() {
+        assert!(
+            color == word(&bytes, 0x141af0 + row * 40).unwrap(),
+            "character colour {row}"
+        );
+    }
+    let states = crate::gameplay_values::render::MARKER_COLORS.states;
+    for (row, color) in states.into_iter().enumerate() {
+        assert!(
+            color == word(&bytes, 0x1336b0 + row * 4).unwrap(),
+            "marker colour {row}"
+        );
+    }
+}
+#[test]
+#[ignore = "requires supplied original 1.4 executable"]
+fn module_strategic_geometry_equals_the_supplied_executable() {
+    let bytes = std::fs::read(crate::fixtures::path("EXE")).unwrap();
+    let own = |at| word(&bytes, at).unwrap();
+    let geometry = crate::gameplay_values::render::STRATEGIC_GEOMETRY;
+    // Four points and their texture coordinates are adjacent.
+    let points = geometry.positions.as_flattened();
+    for (i, value) in points.iter().chain(geometry.uvs.as_flattened()).enumerate() {
+        assert!(value.to_bits() == own(0x139a58 + i * 4), "quad entry {i}");
+    }
+    assert!(geometry.scale.to_bits() == own(0x126600), "scale");
+    assert!(
+        geometry.translation[0].to_bits() == own(0x1265fc),
+        "X shift"
+    );
+    assert!(
+        geometry.translation[1].to_bits() == own(0x125094),
+        "Z shift"
+    );
+}
+#[test]
+#[ignore = "requires supplied original 1.4 executable"]
+fn module_strategic_selectors_equal_the_supplied_executable() {
+    let bytes = std::fs::read(crate::fixtures::path("EXE")).unwrap();
+    let selectors = crate::gameplay_values::render::STRATEGIC_SELECTORS;
+    for (values, start) in [
+        (&selectors.business_order[..], 0x13bdc4),
+        (&selectors.commodity_order[..], 0x13c218),
+        (&[selectors.business_count][..], 0x125c30),
+        (&[selectors.commodity_count][..], 0x125c54),
+        (&selectors.default_colors[..], 0x135920),
+    ] {
+        for (i, value) in values.iter().enumerate() {
+            assert!(
+                *value == word(&bytes, start + i * 4).unwrap(),
+                "entry {i} at {start:#x}"
+            );
+        }
     }
 }
 

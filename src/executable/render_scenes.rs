@@ -2,12 +2,10 @@
 use super::{instruction_shape::matches, raw_pe::RawPe, schema::UserVa};
 use crate::game_data::{Absence, Requirement, SourceId, StoreBuilder};
 use crate::gameplay_values;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 mod camera;
 mod captions;
 mod colors;
-mod selectors;
-mod strategic;
 
 pub(super) fn extract(raw: &RawPe<'_>, builder: &mut StoreBuilder) -> Result<(), String> {
     use crate::game_data::presentation::STRATEGIC_GEOMETRY;
@@ -22,10 +20,11 @@ pub(super) fn extract(raw: &RawPe<'_>, builder: &mut StoreBuilder) -> Result<(),
         vec![Requirement::Optional("Strategic selectors")],
         vec![],
     )?;
-    match selectors::locate(raw) {
-        Ok(value) => builder.insert(STRATEGIC_SELECTORS, value, false)?,
-        Err(reason) => builder.unavailable(STRATEGIC_SELECTORS, reason)?,
-    }
+    builder.insert(
+        STRATEGIC_SELECTORS,
+        gameplay_values::render::STRATEGIC_SELECTORS,
+        false,
+    )?;
     builder.declare(
         STRATEGIC_GEOMETRY,
         SourceId(0),
@@ -33,10 +32,11 @@ pub(super) fn extract(raw: &RawPe<'_>, builder: &mut StoreBuilder) -> Result<(),
         vec![Requirement::Optional("Strategic map and open ground")],
         vec![],
     )?;
-    match strategic::geometry(raw) {
-        Ok(value) => builder.insert(STRATEGIC_GEOMETRY, value, false)?,
-        Err(reason) => builder.unavailable(STRATEGIC_GEOMETRY, reason)?,
-    }
+    builder.insert(
+        STRATEGIC_GEOMETRY,
+        gameplay_values::render::STRATEGIC_GEOMETRY,
+        false,
+    )?;
     builder.declare(
         OWNER_COLORS,
         SourceId(0),
@@ -44,10 +44,7 @@ pub(super) fn extract(raw: &RawPe<'_>, builder: &mut StoreBuilder) -> Result<(),
         vec![Requirement::Optional("Character colours")],
         vec![],
     )?;
-    match colors::owners(raw) {
-        Ok(value) => builder.insert(OWNER_COLORS, value, false)?,
-        Err(reason) => builder.unavailable(OWNER_COLORS, reason)?,
-    }
+    builder.insert(OWNER_COLORS, gameplay_values::render::OWNER_COLORS, false)?;
     builder.declare(
         CHARACTER_ART,
         SourceId(0),
@@ -77,10 +74,7 @@ pub(super) fn extract(raw: &RawPe<'_>, builder: &mut StoreBuilder) -> Result<(),
         vec![Requirement::Optional("People markers")],
         vec![OWNER_COLORS.id()],
     )?;
-    match colors::markers(raw) {
-        Ok(value) => builder.insert(MARKER_COLORS, value, false)?,
-        Err(reason) => builder.unavailable(MARKER_COLORS, reason)?,
-    }
+    builder.insert(MARKER_COLORS, gameplay_values::render::MARKER_COLORS, false)?;
     builder.declare(
         PICKING_BOX_FACES,
         SourceId(0),
