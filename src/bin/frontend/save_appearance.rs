@@ -87,8 +87,24 @@ impl Assets {
         offsets: &[u8],
         text: &[u8],
     ) -> Result<Self, String> {
-        let packed = openmt2001::packed_language::PackedLanguage::parse(offsets, text.to_vec())?;
-        self.language_rows = packed.rows().into_iter().map(<[u8]>::to_vec).collect();
+        if !offsets.len().is_multiple_of(2) {
+            return Err("partial appearance language length".into());
+        }
+        let mut at = 0usize;
+        for row in offsets.chunks_exact(2) {
+            let end = at
+                .checked_add(usize::from(u16::from_le_bytes(row.try_into().unwrap())))
+                .ok_or("appearance language length overflow")?;
+            self.language_rows.push(
+                text.get(at..end)
+                    .ok_or("appearance language row leaves text")?
+                    .to_vec(),
+            );
+            at = end;
+        }
+        if at != text.len() {
+            return Err("appearance language lengths do not cover text".into());
+        }
         let label = self
             .language_rows
             .get(0x45c)
