@@ -322,7 +322,7 @@ impl Assets {
     }
 }
 /// The main panel's NAME row for a selected profile: 0x4956c0 formats
-/// language row 1604 ("NAME: %s") with the profile name (0x441150, 0x4e7fe0).
+/// language row 1604, a format with one text slot, with the profile name (0x441150, 0x4e7fe0).
 fn name_row_label(strings: &[Vec<u8>], name: &str) -> Vec<u8> {
     let format = strings.get(1604).map_or(&[][..], Vec::as_slice);
     let name = crate::ui::text_field::code_page(name);

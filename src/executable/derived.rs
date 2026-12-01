@@ -72,5 +72,7 @@ pub(crate) fn disc_auction_retry(raw: &RawPe<'_>) -> Result<Binding, ResolveErro
 #[cfg(test)]
 mod tests;
 
+mod disc;
+pub(crate) use disc::locate_disc_auction_retry;
 mod retry;
 pub(crate) use retry::float_auction_retry;

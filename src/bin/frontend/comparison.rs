@@ -576,7 +576,6 @@ impl Assets {
         let mut fonts = self.fonts.clone();
         let mut shapes = Surface::solid();
         let mut surfaces = Vec::new();
-        use crate::chat_panel::glyphs;
         // 452250/452370 draws oldest first, at the normal font size. The
         // newest origin is always (200, 460); long lines reach the screen edge.
         let first_y = 470. - 10. * chat.lines.len() as f32;
@@ -604,20 +603,14 @@ impl Assets {
             ui::text_widget_style4(
                 &mut fonts,
                 &self.tab,
-                self.strings
-                    .get(1481)
-                    .map(Vec::as_slice)
-                    .unwrap_or(&glyphs(b"Chat")),
+                self.strings.get(1481).map_or(&[][..], Vec::as_slice),
                 layout.title,
                 0xffffffff,
             )?;
             ui::text_widget_style3(
                 &mut fonts,
                 &self.tab,
-                self.strings
-                    .get(1482)
-                    .map(Vec::as_slice)
-                    .unwrap_or(&glyphs(b"To:")),
+                self.strings.get(1482).map_or(&[][..], Vec::as_slice),
                 layout.to,
                 0xffffffff,
             )?;

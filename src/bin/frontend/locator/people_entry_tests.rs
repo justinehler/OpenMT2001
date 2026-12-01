@@ -46,7 +46,15 @@ pub(super) fn synthetic_assets() -> Assets {
             header: [0.; 4],
         },
         city_header: std::array::from_fn(|_| 0.),
-        city_tab_heights: std::array::from_fn(|_| 0),
+        city_tab_sizes: [[0; 2]; 3],
+        city_button_sizes: [[0; 2]; 3],
+        city_modes: ui::MppModes {
+            buttons: [[0.; 4]; 6],
+            icons: [[0.; 4]; 4],
+            header: [0.; 4],
+        },
+        city_tab_size: [0; 2],
+        city_button_size: [0; 2],
         city_slider_widths: [16, 19, 25],
         people_selector: std::array::from_fn(|_| 0.),
         tab_backings: std::array::from_fn(|_| Surface::solid()),
@@ -90,6 +98,7 @@ pub(super) fn synthetic_assets() -> Assets {
     };
     assets.city_layout.buttons =
         std::array::from_fn(|i| [40. + i as f32 * 30., 30., 65. + i as f32 * 30., 45.]);
+    assets.city_modes.buttons = assets.city_layout.buttons;
     assets.bounds = [30., 20., 195., 300.];
     assets.people_selector = [35., 60., 190., 75.];
     assets.people_arrows = std::array::from_fn(|_| {
@@ -138,8 +147,8 @@ fn click(state: &mut Locator, assets: &Assets, scene: Option<&Scene>, point: [i3
 
 // Exercises the production hit test, press/release matching and page actions.
 fn entries(state: &mut Locator, assets: &Assets, scene: Option<&Scene>) {
-    let people = center(assets.city_layout.buttons[0]);
-    let prestige = center(assets.city_layout.buttons[1]);
+    let people = center(assets.city_modes.buttons[0]);
+    let prestige = center(assets.city_modes.buttons[1]);
     let next = center(assets.people_arrow_bounds(true));
     let previous = center(assets.people_arrow_bounds(false));
     assert_eq!(state.people_mode, 0);
@@ -313,6 +322,38 @@ fn strategic_report_cache_uses_pointer_row_after_refresh_not_clicked_flags() {
         state.report_cache_category(&assets, Some([20, (top * 2.) as i32])),
         Some(7)
     );
+}
+
+#[test]
+fn city_tab_icon_painter_replaces_loaded_geometry_at_each_resolution() {
+    let mut assets = synthetic_assets();
+    for display in [[1280, 960], [3840, 2160]] {
+        let size = ui::city_tab_dimensions([[25, 25], [31, 31], [39, 39]], display);
+        assets.city_modes = ui::mpp_modes([30., 29.6, 190., 300.], size).unwrap();
+        for index in 0..4 {
+            assets.city_tabs[index].vertices.clear();
+            assets.city_tabs[index].alpha.clear();
+            assets.city_tabs[index].quad(
+                [[30., 30.], [30., 55.], [55., 55.], [55., 30.]],
+                [[0., 0.], [0., 1.], [1., 1.], [1., 0.]],
+                [0xffffffff; 4],
+            );
+            let icon = assets.city_tab_icon(index);
+            assert_eq!(icon.vertices.len(), 6, "only the resized quad is painted");
+            assert_eq!(icon.alpha.len(), 6);
+            let [l, t, r, b] = assets.city_modes.icons[index];
+            assert!(
+                icon.vertices
+                    .iter()
+                    .all(|v| v[0] >= l && v[0] <= r && v[1] >= t && v[1] <= b)
+            );
+            assert_eq!(
+                assets.city_tabs[index].vertices.len(),
+                6,
+                "source remains reusable"
+            );
+        }
+    }
 }
 
 #[test]

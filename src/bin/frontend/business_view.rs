@@ -719,8 +719,8 @@ impl Assets {
 
                 if state.mode == 2 {
                     // 407f60 fills the same capital/lease rows as 408c50, then
-                    // 1413 Selling Price for the owner or 1414 Buy Out Cost for
-                    // a landlord's takeover. It never writes the description.
+                    // row 1413 (the sale price) for the owner or row 1414 for a
+                    // landlord's takeover. It never writes the description.
                     for (row, (label, value)) in self.value_rows(data)?.into_iter().enumerate() {
                         let y = self.bounds[1] + 3. + row as f32 * self.report_line_height as f32;
                         let rect = [

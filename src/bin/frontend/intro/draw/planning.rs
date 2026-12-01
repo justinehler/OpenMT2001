@@ -181,7 +181,7 @@ impl Intro {
                                         // 0x404eb0), and the original planner has no
                                         // caption for an occupied lot, a missing model
                                         // or an unaffordable build (Accept queues the
-                                        // "Not enough money" modal on the worker).
+                                        // insufficient-cash modal on the worker).
                                         if quote.preview.is_none() {
                                             eprintln!("Build planner: no building model matches");
                                         }

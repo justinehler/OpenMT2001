@@ -215,7 +215,7 @@ impl BuildInspection {
     }
     /// The planner's Accept stays live for an unaffordable build: 424600
     /// asks 48a6d0 only when it is clicked, and that check queues the
-    /// "Not enough money" modal instead of building.
+    /// insufficient-cash modal instead of building.
     pub fn acceptable(&self) -> bool {
         accept_live(
             self.category_locked,
