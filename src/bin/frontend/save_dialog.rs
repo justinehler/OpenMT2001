@@ -250,6 +250,15 @@ impl Assets {
         )
         .map_or(0, |(offsets, _)| offsets.len().saturating_sub(1))
     }
+    /// 0x4326d0/0x432600 use the same extra step for input and paint.
+    fn scroll_maximum(&self, view: &View, index: usize) -> usize {
+        let (rows, visible) = if index == 0 {
+            (view.slots.len(), self.list_layout.visible_rows())
+        } else {
+            (self.info_rows(view), self.info_layout.visible_rows())
+        };
+        ui::list_slider_extent(rows, visible) as usize
+    }
     pub fn prepare(
         &self,
         renderer: &Renderer,
@@ -329,12 +338,15 @@ impl Assets {
             .take(self.list_layout.visible_rows())
         {
             let row = self.list_layout.text_bounds(i - view.first);
-            if view.selected == Some(i) {
-                shapes.rect(
-                    self.list_layout.highlight(i - view.first),
-                    [openmt2001::frontend_list::SELECTED_COLOR; 4],
-                );
-            }
+            // 0x497a20 enables List_paint's (0x430b50) row hover pulse.
+            ui::list_highlight(
+                &mut shapes,
+                self.list_layout,
+                i - view.first,
+                view.selected == Some(i),
+                pointer.and_then(|p| self.list_hit(p, view.first, view.slots.len())) == Some(i),
+                view.ui_tick,
+            );
             ui::text_fit(
                 &mut font2,
                 &self.tab2,
@@ -413,25 +425,15 @@ impl Assets {
                 }
             }
         }
-        // 4326d0 subtracts capacity from the actual primary/secondary row
-        // counts, not from a count padded to capacity. Short lists clamp to
-        // extent zero: 432990/432a80 paint the grey full-track idle handle.
-        for (index, bounds, value, maximum, paint_extent) in [
-            (
-                0,
-                LIST_SCROLL,
-                view.first,
-                view.slots
-                    .len()
-                    .saturating_sub(self.list_layout.visible_rows()),
-                ui::list_slider_extent(view.slots.len(), self.list_layout.visible_rows()),
-            ),
+        // 4326d0 uses actual row counts and adds one to the overflow.
+        // Short lists retain the grey full-track idle handle.
+        for (index, bounds, value, maximum) in [
+            (0, LIST_SCROLL, view.first, self.scroll_maximum(view, 0)),
             (
                 1,
                 INFO_SCROLL,
                 view.info_first,
-                info_rows.saturating_sub(self.info_layout.visible_rows()),
-                ui::list_slider_extent(info_rows, self.info_layout.visible_rows()),
+                ui::list_slider_extent(info_rows, self.info_layout.visible_rows()) as usize,
             ),
         ] {
             ui::Slider {
@@ -449,7 +451,7 @@ impl Assets {
                 &mut slider_shapes,
                 &mut controls,
                 &self.slider_textures,
-                paint_extent,
+                maximum as i32,
             );
         }
         for button in [Button::SaveAs, Button::Save, Button::Back, Button::Delete] {
@@ -590,8 +592,9 @@ pub struct View {
     scroll_capture: Option<(usize, [f32; 2])>,
     pressed: Option<Button>,
     held: bool,
+    /// Where the current press began, until a held service sees it.
+    unserviced_press: Option<[f32; 2]>,
     cue_latch: Option<CueTarget>,
-    pressed_row: Option<usize>,
     modal: Option<Modal>,
     modal_pressed: Option<bool>,
     name: String,
@@ -703,7 +706,6 @@ impl View {
         self.pressed = None;
         self.held = false;
         self.cue_latch = None;
-        self.pressed_row = None;
         self.modal = None;
         self.modal_pressed = None;
         self.name.clear();
@@ -726,7 +728,6 @@ impl View {
         self.busy = false;
         self.held = false;
         self.cue_latch = None;
-        self.pressed_row = None;
         self.scroll_capture = None;
     }
     pub fn selected_name(&self) -> Option<&str> {
@@ -742,12 +743,8 @@ impl View {
         !self.busy && (!matches!(button, Button::Save | Button::Delete) || self.selected.is_some())
     }
     pub fn scroll(&mut self, assets: &Assets, delta: i32) {
-        self.first = (self.first as i32 + delta).clamp(
-            0,
-            self.slots
-                .len()
-                .saturating_sub(assets.list_layout.visible_rows()) as i32,
-        ) as usize;
+        self.first =
+            (self.first as i32 + delta).clamp(0, assets.scroll_maximum(self, 0) as i32) as usize;
     }
     /// Typed text for the Save As name (496250): filename-safe, 155 px.
     pub fn input(&mut self, assets: &Assets, text: &str) {
@@ -818,29 +815,34 @@ impl View {
         self.modal_pressed = None;
         Some(action)
     }
+    /// Service held list selection, or the retained scrollbar capture.
     /// Native 0x432360 held input samples the pointer (0x432260) and
     /// synchronizes the list (0x432600), including outside the captured track.
     pub fn drag(&mut self, assets: &Assets, pointer: Option<[f32; 2]>) -> bool {
+        self.unserviced_press = None;
         if !self.visible || !self.held || self.busy || self.modal.is_some() {
             return false;
         }
         let Some((index, origin)) = self.scroll_capture else {
-            return false;
+            // 0x431c90 event 5 selects each valid hovered row; 0x4981d0
+            // refreshes details/actions. Press and release leave it alone.
+            let Some(row) = pointer.and_then(|p| assets.list_hit(p, self.first, self.slots.len()))
+            else {
+                return false;
+            };
+            let changed =
+                self.selected != Some(row) || self.info_first != 0 || self.message.is_some();
+            self.selected = Some(row);
+            self.info_first = 0;
+            self.message = None;
+            return changed;
         };
         let track = ui::slider_track([LIST_SCROLL, INFO_SCROLL][index], true);
         if !inside(track, origin) {
             return false;
         }
         let Some(point) = pointer else { return false };
-        let maximum = if index == 0 {
-            self.slots
-                .len()
-                .saturating_sub(assets.list_layout.visible_rows())
-        } else {
-            assets
-                .info_rows(self)
-                .saturating_sub(assets.info_layout.visible_rows())
-        };
+        let maximum = assets.scroll_maximum(self, index);
         let next = ui::slider_selection(track, point[1], maximum as i32, true) as usize;
         let first = if index == 0 {
             &mut self.first
@@ -860,6 +862,12 @@ impl View {
         if !self.visible {
             return None;
         }
+        // A click that ends before any held service gets one before its
+        // release. The original drops it; a tap can deliver both edges at once.
+        if !pressed && let Some(origin) = self.unserviced_press.take() {
+            self.drag(assets, Some(origin));
+        }
+        self.unserviced_press = pointer.filter(|_| pressed);
         self.held = pressed;
         if !pressed {
             self.cue_latch = None;
@@ -867,7 +875,6 @@ impl View {
         if self.busy {
             if !pressed {
                 self.pressed = None;
-                self.pressed_row = None;
                 self.scroll_capture = None;
             }
             return None;
@@ -910,7 +917,6 @@ impl View {
             }) {
                 self.scroll_capture = Some((index, point));
                 self.pressed = None;
-                self.pressed_row = None;
                 self.drag(assets, pointer);
                 return None;
             }
@@ -921,15 +927,7 @@ impl View {
                 return None;
             }
             if let Some(point) = pointer.filter(|&point| inside(bounds, point)) {
-                let maximum = if index == 0 {
-                    self.slots
-                        .len()
-                        .saturating_sub(assets.list_layout.visible_rows())
-                } else {
-                    assets
-                        .info_rows(self)
-                        .saturating_sub(assets.info_layout.visible_rows())
-                };
+                let maximum = assets.scroll_maximum(self, index);
                 let current = if index == 0 {
                     self.first
                 } else {
@@ -962,8 +960,6 @@ impl View {
         if pressed {
             self.cue_latch = None;
             self.pressed = hit;
-            self.pressed_row =
-                pointer.and_then(|p| assets.list_hit(p, self.first, self.slots.len()));
             return None;
         }
         let activation = (hit == self.pressed).then_some(hit).flatten();
@@ -982,21 +978,30 @@ impl View {
                 }
                 _ => (),
             }
-        } else if let Some(i) = pointer
-            .and_then(|p| assets.list_hit(p, self.first, self.slots.len()))
-            .filter(|&i| self.pressed_row == Some(i))
-        {
-            self.selected = Some(i);
-            self.info_first = 0;
-            self.message = None;
         }
-        self.pressed_row = None;
         None
     }
     /// Native generic 443360 buttons sound on first held entry. Save list
     /// rows and slider tracks are separate, silent widget classes.
     pub fn pointer_click_cue(&mut self, assets: &Assets, pointer: Option<[f32; 2]>) -> bool {
-        if !self.visible || !self.held || self.busy || self.modal.is_some() {
+        if !self.visible || !self.held || self.busy {
+            self.cue_latch = None;
+            return false;
+        }
+        // Save As uses the same mode-3 confirm children (4960f0).
+        if self.modal == Some(Modal::Name) {
+            let target = pointer.and_then(|p| {
+                NAME_BUTTONS
+                    .into_iter()
+                    .enumerate()
+                    .find(|(i, b)| inside(*b, p) && self.name_button_enabled(*i == 0))
+                    .map(|(i, _)| CueTarget::Prompt(i))
+            });
+            let cue = target.is_some() && target != self.cue_latch;
+            self.cue_latch = target;
+            return cue;
+        }
+        if self.modal.is_some() {
             self.cue_latch = None;
             return false;
         }
@@ -1007,18 +1012,8 @@ impl View {
                 return Some(CueTarget::Button(button));
             }
             for (index, (bounds, maximum)) in [
-                (
-                    LIST_SCROLL,
-                    self.slots
-                        .len()
-                        .saturating_sub(assets.list_layout.visible_rows()),
-                ),
-                (
-                    INFO_SCROLL,
-                    assets
-                        .info_rows(self)
-                        .saturating_sub(assets.info_layout.visible_rows()),
-                ),
+                (LIST_SCROLL, assets.scroll_maximum(self, 0)),
+                (INFO_SCROLL, assets.scroll_maximum(self, 1)),
             ]
             .into_iter()
             .enumerate()
@@ -1080,6 +1075,10 @@ impl View {
 mod save_list_order_tests;
 
 #[cfg(test)]
+#[path = "save_scroll_tests.rs"]
+mod save_scroll_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     #[test]
@@ -1120,11 +1119,11 @@ mod tests {
             ..View::default()
         };
         for (index, bounds, maximum) in [
-            (0, LIST_SCROLL, 40 - assets.list_layout.visible_rows()),
+            (0, LIST_SCROLL, 41 - assets.list_layout.visible_rows()),
             (
                 1,
                 INFO_SCROLL,
-                assets.info_rows(&view) - assets.info_layout.visible_rows(),
+                assets.info_rows(&view) + 1 - assets.info_layout.visible_rows(),
             ),
         ] {
             assert!(maximum > 1);
@@ -1168,6 +1167,92 @@ mod tests {
             view.drag(&assets, Some([700., 700.]));
             assert_eq!((view.first, view.info_first), (0, 0));
             view.mouse(&assets, None, false);
+        }
+    }
+    #[test]
+    fn held_save_rows_select_silently_before_release_and_keep_drag_off_preview() {
+        let mut bounds = vec![[0.; 4]; 26];
+        bounds[23] = [110., 360., 200., 390.];
+        bounds[22] = [210., 360., 300., 390.];
+        let assets = Assets {
+            base: Vec::new(),
+            bounds,
+            list_layout: openmt2001::frontend_list::Layout::new([20., 40., 284., 302.], 12., 3.)
+                .unwrap(),
+            info_layout: openmt2001::frontend_list::Layout::new([338., 287., 588., 379.], 12., 3.)
+                .unwrap(),
+            font1: Vec::new(),
+            font2: Vec::new(),
+            font4: Vec::new(),
+            tab1: Vec::new(),
+            tab2: Vec::new(),
+            tab4: Vec::new(),
+            strings: Vec::new(),
+            level_text: openmt2001::level_text::LevelTextCatalog::default(),
+            slider_textures: Vec::new(),
+        };
+        let mut view = View {
+            visible: true,
+            slots: (0..2)
+                .map(|row| crate::save_menu::Slot {
+                    id: format!("{row}.sav"),
+                    name: format!("Save {row}"),
+                    modified: None,
+                    metadata: Ok([300001 + row, row, 100, 0]),
+                })
+                .collect(),
+            ..View::default()
+        };
+        let a = Some([30., 45.]);
+        let b = Some([30., 60.]);
+        assert!(!view.button_enabled(Button::Save));
+        assert!(!view.button_enabled(Button::Delete));
+        view.mouse(&assets, a, true);
+        assert_eq!(view.selected, None, "press is not a held pass");
+        assert!(view.drag(&assets, a));
+        assert_eq!(view.selected_name(), Some("Save 0"));
+        assert!(view.button_enabled(Button::Save) && view.button_enabled(Button::Delete));
+        assert!(!view.pointer_click_cue(&assets, a));
+        view.info_first = 4;
+        view.message = Some("previous failure".into());
+        assert!(view.drag(&assets, b));
+        assert_eq!(view.selected_name(), Some("Save 1"));
+        assert_eq!(
+            view.selected_slot().unwrap().metadata,
+            Ok([300002, 1, 100, 0])
+        );
+        assert_eq!(view.info_first, 0);
+        assert!(view.message.is_none());
+        assert!(!view.pointer_click_cue(&assets, b));
+        assert!(!view.drag(&assets, Some([30., 326.])));
+        assert!(!view.drag(&assets, None));
+        assert!(view.mouse(&assets, None, false).is_none());
+        assert!(!view.drag(&assets, a));
+        assert_eq!(view.selected_name(), Some("Save 1"));
+        // A click shorter than a held service still selects its row.
+        view.mouse(&assets, a, true);
+        view.mouse(&assets, a, false);
+        assert_eq!(view.selected_name(), Some("Save 0"));
+        // Release itself never samples the row beneath a serviced press.
+        view.mouse(&assets, b, true);
+        view.drag(&assets, b);
+        view.mouse(&assets, a, false);
+        assert_eq!(view.selected_name(), Some("Save 1"));
+        view.mouse(&assets, a, true);
+        view.busy = true;
+        assert!(!view.drag(&assets, a));
+        view.busy = false;
+        view.modal = Some(Modal::Overwrite);
+        assert!(!view.drag(&assets, a));
+        view.modal = None;
+        view.mouse(&assets, None, false);
+        for (point, expected) in [
+            ([150., 375.], Action::ExistingSlot("1.sav".into())),
+            ([250., 375.], Action::DeleteSlot("1.sav".into())),
+        ] {
+            view.mouse(&assets, Some(point), true);
+            view.mouse(&assets, Some(point), false);
+            assert_eq!(view.enter(), Some(expected));
         }
     }
     #[test]
@@ -1293,6 +1378,28 @@ mod tests {
         view.mouse(&assets, Some([50., 375.]), true);
         view.mouse(&assets, Some([50., 375.]), false);
         assert_eq!(view.modal, Some(Modal::Name));
+        for (i, b) in NAME_BUTTONS.into_iter().enumerate() {
+            let p = [(b[0] + b[2]) * 0.5, (b[1] + b[3]) * 0.5];
+            view.mouse(&assets, Some(p), true);
+            assert_eq!(
+                view.pointer_click_cue(&assets, Some(p)),
+                i == 1,
+                "empty Save is disabled"
+            );
+            view.mouse(&assets, None, false);
+        }
+        view.name = "valid".into();
+        for b in NAME_BUTTONS {
+            let p = [(b[0] + b[2]) * 0.5, (b[1] + b[3]) * 0.5];
+            view.mouse(&assets, Some(p), true);
+            assert!(view.pointer_click_cue(&assets, Some(p)));
+            assert!(!view.pointer_click_cue(&assets, Some(p)));
+            assert!(!view.pointer_click_cue(&assets, None));
+            assert!(view.pointer_click_cue(&assets, Some(p)));
+            view.mouse(&assets, None, false);
+            assert_eq!(view.modal, Some(Modal::Name));
+        }
+        view.name.clear();
         view.input(&assets, "test1-inprogressgame");
         assert_eq!(view.name, "test1-inprogressgame");
         assert!(view.mouse(&assets, Some([350., 250.]), true).is_none());
@@ -1315,11 +1422,9 @@ mod tests {
         assert_eq!(view.enter(), Some(Action::NewName("new-s\u{e9}ve".into())));
         view.mouse(&assets, Some([10., 10.]), true);
         view.mouse(&assets, Some([30., 45.]), false);
-        assert_eq!(
-            view.selected, None,
-            "release over row must follow a list press"
-        );
+        assert_eq!(view.selected, None, "release over a row does not select it");
         view.mouse(&assets, Some([30., 45.]), true);
+        view.drag(&assets, Some([30., 45.]));
         view.mouse(&assets, Some([30., 45.]), false);
         assert_eq!(view.selected, Some(0));
         view.mouse(&assets, Some([150., 375.]), true);
@@ -1526,7 +1631,7 @@ mod tests {
         }
         let mut strings = vec![Vec::new(); 2245];
         strings[2001] = openmt2001::level_text::ascii(
-            "There is no win condition. The game runs until all players have quit.",
+            "Quiet is on the lamplight. Few boat will cross the harbour till dawn.",
         );
         strings[2243] = openmt2001::level_text::ascii("$");
         let mut bounds = vec![[0., 0., 10., 10.]; 26];

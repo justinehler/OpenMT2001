@@ -218,7 +218,7 @@ fn original_auction_panel_resources() {
                 .unwrap()
                 .pavement_color,
             character: 2,
-            actor: b"Dog\0".to_vec(),
+            actor: b"Pip\0".to_vec(),
             price: 1250,
         };
         let maps = openmt2001::auction_panel::Maps {

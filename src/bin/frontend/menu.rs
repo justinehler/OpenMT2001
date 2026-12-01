@@ -4,7 +4,7 @@
 //! Textures currently use individual images rather than original packed pages;
 //! bitmap metrics are native-checked, but line rasterization is a GPU approximation.
 //! Unimplemented pending screens remain development UI; desktop Quit uses the shared modal.
-use crate::ui::Surface;
+use crate::ui::{self, Surface};
 use openmt2001::content_path::ContentPath as _;
 // The shared modal and the preferred-profile token sit below the menu (#99).
 pub(crate) use crate::{desktop_quit, modal_frame, preferred_token};
@@ -384,6 +384,7 @@ pub struct Menu {
     pub pressed: bool,
     pressed_origin: Option<usize>,
     light_click_target: Option<(u8, usize)>,
+    picker_input: PickerInput,
     pointer_position: Option<[f32; 2]>,
     pub pending: Option<usize>,
     desktop_quit: desktop_quit::Modal,
@@ -401,7 +402,8 @@ enum MenuCuePage {
     DesktopQuit,
     Profile,
     Single,
-    Other,
+    SingleMenu,
+    ProfileModal,
 }
 fn generic_cue_target(
     page: MenuCuePage,
@@ -420,7 +422,53 @@ fn generic_cue_target(
         MenuCuePage::DesktopQuit => selected.filter(|&i| i < 2 && enabled).map(|i| (5, i)),
         MenuCuePage::Profile => selected.filter(|&i| i < 4 && enabled).map(|i| (3, i)),
         MenuCuePage::Single => selected.filter(|&i| i < 4 && enabled).map(|i| (4, i)),
-        MenuCuePage::Other => None,
+        MenuCuePage::SingleMenu => selected.filter(|&i| i < 5).map(|i| (8, i)),
+        MenuCuePage::ProfileModal => selected.filter(|&i| i < 2 && enabled).map(|i| (9, i)),
+    }
+}
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum PickerControl {
+    Row,
+    Radio,
+    Repeat,
+}
+#[derive(Default)]
+pub(crate) struct PickerInput {
+    radio: Option<(u8, usize)>,
+    // Each original arrow owns its counter; leaving pauses it until re-entry.
+    repeats: Vec<((u8, usize), ui::ButtonRepeat)>,
+}
+impl PickerInput {
+    pub(crate) fn cancel(&mut self) {
+        self.radio = None;
+        self.repeats.clear();
+    }
+    pub(crate) fn sample(
+        &mut self,
+        target: Option<((u8, usize), PickerControl)>,
+        service: bool,
+    ) -> bool {
+        let previous = self.radio;
+        self.radio = target
+            .filter(|(_, kind)| *kind == PickerControl::Radio)
+            .map(|(key, _)| key);
+        let Some((key, kind)) = target else {
+            return false;
+        };
+        match kind {
+            PickerControl::Row => service,
+            PickerControl::Radio => previous != Some(key),
+            PickerControl::Repeat => {
+                if let Some((_, repeat)) = self.repeats.iter_mut().find(|(id, _)| *id == key) {
+                    service && repeat.held()
+                } else {
+                    let mut repeat = ui::ButtonRepeat::default();
+                    repeat.press();
+                    self.repeats.push((key, repeat));
+                    true
+                }
+            }
+        }
     }
 }
 fn held_entry_click(last: &mut Option<(u8, usize)>, target: Option<(u8, usize)>) -> bool {
@@ -545,6 +593,9 @@ impl Menu {
         if before_session {
             self.observe_ui_tick(self.ui_tick.wrapping_add(1));
         }
+        self.service_picker_controls(true);
+        self.skirmish.service_held();
+        self.multiplayer.service_held();
         self.skirmish.advance_highlight();
         self.multiplayer.advance_highlight();
         if !self.desktop_quit.active() && self.multiplayer.visible {
@@ -561,6 +612,14 @@ impl Menu {
         }
         if !self.desktop_quit.active() && self.profile.visible && self.profile.ui_event1(sample) {
             self.selected = None;
+            self.dirty = true;
+        }
+        if !self.desktop_quit.active()
+            && self.load.visible
+            && self.pressed
+            && let Some(point) = self.pointer_position
+            && self.load.held_pointer(self.pressed_origin, point)
+        {
             self.dirty = true;
         }
         if self.modal_fade.advance(self.frontend_modal_open()) {
@@ -601,6 +660,7 @@ impl Menu {
         self.pressed = false;
         self.pressed_origin = None;
         self.light_click_target = None;
+        self.picker_input.cancel();
     }
     pub fn settings_snapshot(&self) -> crate::profile_settings::Snapshot {
         crate::profile_settings::Snapshot {
@@ -779,6 +839,7 @@ impl Menu {
             pressed: false,
             pressed_origin: None,
             light_click_target: None,
+            picker_input: Default::default(),
             pointer_position: None,
             pending: None,
             desktop_quit: Default::default(),
@@ -849,7 +910,7 @@ impl Menu {
             return;
         }
         self.load.pointer(p);
-        if self.load.visible && self.pressed && self.load.drag_track(self.pressed_origin, p) {
+        if self.load.visible && self.pressed && self.load.held_pointer(self.pressed_origin, p) {
             self.dirty = true;
         }
         self.profile.pointer(p);
@@ -862,6 +923,51 @@ impl Menu {
         }
         self.select(self.hit(p), self.pressed);
         if self.profile.visible && self.profile.list_mouse(self.pressed, self.selected) {
+            self.dirty = true;
+        }
+        self.service_picker_controls(false);
+    }
+    fn picker_target(&self) -> Option<((u8, usize), PickerControl)> {
+        if self.pending.is_some()
+            || self.desktop_input_blocked()
+            || self.settings.page.is_some()
+            || self.multiplayer.visible
+            || self.skirmish.visible()
+            || self.load.visible
+        {
+            return None;
+        }
+        // Captured tracks keep ownership outside their rectangle (432360).
+        if self.pressed
+            && (self.profile.visible && self.profile.is_scroll_track(self.pressed_origin)
+                || self.single.visible && self.single.is_scroll_track(self.pressed_origin))
+        {
+            return None;
+        }
+        let i = self.pointer_position.and_then(|p| self.hit(p))?;
+        if self.profile.visible {
+            self.profile
+                .scroll_arrow(i)
+                .then_some(((6, i), PickerControl::Repeat))
+        } else if self.single.visible {
+            self.single.held_control(i).map(|kind| ((7, i), kind))
+        } else {
+            None
+        }
+    }
+    fn service_picker_controls(&mut self, service: bool) {
+        if !self.pressed {
+            self.picker_input.cancel();
+            return;
+        }
+        let target = self.picker_target();
+        if self.picker_input.sample(target, service) {
+            let ((page, i), _) = target.unwrap();
+            if page == 6 {
+                self.profile.activate(i);
+            } else {
+                self.single.activate(i);
+            }
             self.dirty = true;
         }
     }
@@ -882,8 +988,26 @@ impl Menu {
             );
             return held_entry_click(&mut self.light_click_target, target);
         }
-        if self.multiplayer.visible {
-            return false;
+        if self.multiplayer.visible || self.skirmish.visible() {
+            let target = self
+                .pointer_position
+                .and_then(|p| {
+                    if self.multiplayer.visible {
+                        self.multiplayer.click_target(p).map(|i| (10, i))
+                    } else {
+                        self.skirmish.click_target(p).map(|i| (11, i))
+                    }
+                })
+                .filter(|_| self.pressed && self.pending.is_none());
+            return held_entry_click(&mut self.light_click_target, target);
+        }
+        if self.profile.visible && self.profile.prompt_pending() {
+            let target = self
+                .pointer_position
+                .and_then(|p| self.hit(p))
+                .filter(|_| self.profile.prompt_controls().left_held())
+                .map(|i| (12, i));
+            return held_entry_click(&mut self.light_click_target, target);
         }
         if self.settings.page.is_some() {
             return self
@@ -897,27 +1021,40 @@ impl Menu {
                 MenuCuePage::Load
             }
         } else if self.profile.visible {
-            MenuCuePage::Profile
+            if self.profile.name.is_some() {
+                MenuCuePage::ProfileModal
+            } else {
+                MenuCuePage::Profile
+            }
         } else if self.single.visible {
             MenuCuePage::Single
         } else if self.single_mode {
-            MenuCuePage::Other
+            MenuCuePage::SingleMenu
         } else {
             MenuCuePage::Main
         };
         let enabled = self.selected.is_some_and(|i| match page {
             MenuCuePage::Load => self.load.generic_button_enabled(i),
             MenuCuePage::Profile => self.profile.generic_button_enabled(i),
+            MenuCuePage::ProfileModal => self.profile.modal_button_enabled(i),
             MenuCuePage::Single => self.single.generic_click_enabled(i),
             _ => false,
         });
-        let target = generic_cue_target(
-            page,
-            self.selected,
-            self.pressed,
-            self.pending.is_some(),
-            enabled,
-        );
+        let target = self
+            .picker_target()
+            .filter(|(_, kind)| {
+                *kind != PickerControl::Row && self.pressed && self.pending.is_none()
+            })
+            .map(|(key, _)| key)
+            .or_else(|| {
+                generic_cue_target(
+                    page,
+                    self.selected,
+                    self.pressed,
+                    self.pending.is_some(),
+                    enabled,
+                )
+            });
         held_entry_click(&mut self.light_click_target, target)
     }
     /// Bounded original button hover. Query the actual pointer, never keyboard selection.
@@ -1056,6 +1193,9 @@ impl Menu {
         self.sync_main_panel();
     }
     fn mouse_button_inner(&mut self, pressed: bool, participant_down: bool) {
+        if !pressed {
+            self.picker_input.cancel();
+        }
         if self.desktop_exit_requested {
             return;
         }
@@ -1124,6 +1264,15 @@ impl Menu {
             self.dirty = true;
         }
         if pressed {
+            self.load.press();
+        } else if self.load.visible
+            && self.pressed
+            && let Some(point) = self.pointer_position
+            && self.load.release_unserviced(self.pressed_origin, point)
+        {
+            self.dirty = true;
+        }
+        if pressed {
             self.pressed_origin = self.selected;
             if self.load.visible
                 && let Some(point) = self.pointer_position
@@ -1144,6 +1293,8 @@ impl Menu {
                 self.dirty = true;
             }
         } else if !profile_row
+            && self.picker_target().is_none()
+            && !(self.load.visible && self.load.is_list_row(self.selected))
             && release_activates_without_track(
                 self.pressed,
                 self.pressed_origin,
@@ -1156,6 +1307,7 @@ impl Menu {
             self.activate();
         }
         self.select(self.selected, pressed);
+        self.service_picker_controls(false);
     }
     pub fn activate(&mut self) {
         self.activate_inner();
@@ -1569,6 +1721,7 @@ impl Menu {
                     renderer,
                     self.selected,
                     self.pressed,
+                    self.pressed_origin,
                     self.modal_fade.alpha(),
                 )?);
                 self.dirty = false;
@@ -1828,6 +1981,29 @@ mod light_click_tests {
     };
 
     #[test]
+    fn picker_repeats_and_radios_cue_on_entry_without_release_activation() {
+        use super::{PickerControl, PickerInput};
+        let mut input = PickerInput::default();
+        let arrow = Some(((6, 17), PickerControl::Repeat));
+        let mut cue = None;
+        assert!(input.sample(arrow, false));
+        assert!(held_entry_click(&mut cue, arrow.map(|(key, _)| key)));
+        for _ in 1..=10 {
+            assert!(!input.sample(arrow, true));
+            assert!(!held_entry_click(&mut cue, arrow.map(|(key, _)| key)));
+        }
+        assert!(input.sample(arrow, true));
+        assert!(!input.sample(None, true));
+        assert!(!held_entry_click(&mut cue, None));
+        assert!(!input.sample(arrow, false));
+        assert!(held_entry_click(&mut cue, arrow.map(|(key, _)| key)));
+        assert!(input.sample(arrow, true));
+        input.cancel(); // release / focus loss adds nothing
+        assert!(!input.sample(None, true));
+        assert!(input.sample(arrow, false)); // next press resets delay
+    }
+
+    #[test]
     fn generic_button_first_held_entry_and_reentry_cue() {
         let button = generic_cue_target(MenuCuePage::Main, Some(4), true, false, false);
         let mut last = None;
@@ -1837,6 +2013,30 @@ mod light_click_tests {
         assert!(held_entry_click(&mut last, button));
         assert!(!held_entry_click(&mut last, None)); // release
         assert!(held_entry_click(&mut last, button)); // next press
+    }
+
+    #[test]
+    fn single_menu_and_registration_buttons_cue_without_release_activation() {
+        for (page, count) in [(MenuCuePage::SingleMenu, 5), (MenuCuePage::ProfileModal, 2)] {
+            for i in 0..count {
+                let mut last = None;
+                let target = generic_cue_target(page, Some(i), true, false, true);
+                assert!(held_entry_click(&mut last, target));
+                assert!(!held_entry_click(&mut last, target));
+                assert!(!held_entry_click(&mut last, None));
+                assert!(held_entry_click(&mut last, target));
+                assert!(!release_activates(true, Some(i), None));
+                assert!(!held_entry_click(&mut last, None));
+            }
+        }
+        assert_eq!(
+            generic_cue_target(MenuCuePage::ProfileModal, Some(0), true, false, false),
+            None
+        );
+        assert_eq!(
+            generic_cue_target(MenuCuePage::ProfileModal, Some(1), true, false, false),
+            None
+        );
     }
 
     #[test]
@@ -1861,7 +2061,6 @@ mod light_click_tests {
         assert_eq!(target(MenuCuePage::Single, Some(3), true), Some((4, 3))); // Character arrow
         assert_eq!(target(MenuCuePage::Single, Some(0), false), None); // loading
         assert_eq!(target(MenuCuePage::Single, Some(4), true), None); // radio/list
-        assert_eq!(target(MenuCuePage::Other, Some(0), false), None);
         assert_eq!(
             generic_cue_target(MenuCuePage::Main, Some(0), false, false, false),
             None
@@ -1903,6 +2102,97 @@ mod light_click_tests {
 
 #[cfg(test)]
 mod settings_route_tests {
+    #[test]
+    #[ignore = "requires original menu assets and scripts"]
+    fn original_load_hold_uses_the_menu_pointer_and_timer_routes() {
+        use super::*;
+        let read = |key| fs::read(openmt2001::fixtures::path(key)).unwrap();
+        let directory = read("ARCHIVE_DIR");
+        let archive = read("ARCHIVE_BIN");
+        let executable = read("EXE");
+        let index = ArchiveIndex::parse(&directory, archive.len() as u64).unwrap();
+        let parameter = openmt2001::fixtures::path("PARAMETERS");
+        let installer = parameter.parent().unwrap().parent().unwrap();
+        let exe = openmt2001::fixtures::path("EXE");
+        let language = exe
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join("US/language/usa");
+        let scripts = openmt2001::fixtures::path("SCRIPTS");
+        let scratch = openmt2001::fixtures::ScratchDirectory::new("LOAD_HOLD_ROUTE");
+        let root = &scratch.0;
+        let mut menu = Menu::new(
+            Assets::load(
+                &index,
+                &archive,
+                installer,
+                &language,
+                &scripts,
+                root.clone(),
+                root.join("imports"),
+                &executable,
+            )
+            .unwrap(),
+        );
+        menu.profile.store.names = vec!["Hold Player".into()];
+        menu.profile.store.current = Some(0);
+        menu.profile.visible = false;
+        let profile = crate::save_menu::selected_profile_root(root, "Hold Player".as_bytes());
+        let bytes = [0x2000u32, 16, 300001, 12, 100, 3, u32::MAX, 0]
+            .into_iter()
+            .flat_map(u32::to_le_bytes)
+            .collect::<Vec<_>>();
+        for name in ["A", "B"] {
+            crate::save_menu::write_target(
+                &profile,
+                &crate::save_menu::Target::NewName(name.into()),
+                &bytes,
+            )
+            .unwrap();
+        }
+        menu.selected = Some(4);
+        menu.activate();
+        assert!(menu.load.visible);
+        let point = |row: usize| {
+            (0..480)
+                .map(|y| [50., y as f32])
+                .find(|&point| menu.load.hit(point) == Some(3 + row))
+                .unwrap()
+        };
+        let (a, b) = (point(0), point(1));
+        let selected_path = |menu: &mut Menu| {
+            menu.load.activate(0);
+            menu.load.busy = false;
+            menu.load.request.take()
+        };
+        menu.pointer(a);
+        menu.mouse_button(true);
+        assert!(
+            !menu.load.generic_button_enabled(0),
+            "press waits for held service"
+        );
+        menu.desktop_ui_event1(desktop_quit::Sample::default(), true);
+        assert_eq!(selected_path(&mut menu), Some(profile.join("saves/A.sav")));
+        assert!(!menu.light_click_on_held_entry());
+        menu.pointer(b);
+        assert_eq!(selected_path(&mut menu), Some(profile.join("saves/B.sav")));
+        assert!(!menu.light_click_on_held_entry());
+        menu.pointer([-50., -50.]);
+        menu.mouse_button(false);
+        assert_eq!(selected_path(&mut menu), Some(profile.join("saves/B.sav")));
+        menu.pointer(a);
+        menu.desktop_ui_event1(desktop_quit::Sample::default(), true);
+        assert_eq!(selected_path(&mut menu), Some(profile.join("saves/B.sav")));
+        menu.mouse_button(true);
+        menu.mouse_button(false);
+        assert_eq!(
+            selected_path(&mut menu),
+            Some(profile.join("saves/A.sav")),
+            "a click shorter than a service still selects its row"
+        );
+    }
     #[test]
     #[ignore = "requires original menu/settings assets; OPENMT2001_SCRIPTS points to scripts root"]
     fn main_menu_settings_route_persists_selected_profile_for_launch() {

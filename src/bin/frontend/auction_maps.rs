@@ -296,9 +296,9 @@ mod tests {
         }
         let encoded = |text: &str| text.bytes().map(|b| b - 32).collect::<Vec<_>>();
         let mut strings = vec![encoded("Caption"); 2245];
-        strings[1549] = encoded("Your Bid...");
-        strings[1559] = encoded("Block Layout");
-        strings[1560] = encoded("Mini Map");
+        strings[1549] = encoded("My Offer...");
+        strings[1559] = encoded("Plot Diagram");
+        strings[1560] = encoded("Wee Plan");
         strings[1563] = encoded("%s");
         strings[1564] = encoded("%s %s");
         strings[2243] = encoded("$");

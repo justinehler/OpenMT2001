@@ -322,6 +322,139 @@ fn natural_ai_session_continues_after_host_save() {
 
 // Exercise the resident scoring path with two affordable offers. Only the
 // citywide rent callback varies; it reads the real restored business pools.
+/// A native load resets every computer player after the demand rebuild
+/// (0x4bbd20), which leaves 0x801dec clear, so midnight skips the daily pass
+/// (0x47f660). An original run of this save kept the opponent's finance-day
+/// word at zero and a notice cooldown unchanged across several midnights.
+#[test]
+#[ignore = "requires original v1.4 game assets and the retained computer-player save"]
+fn midnight_after_native_load_leaves_computer_players_unaged() {
+    std::thread::Builder::new()
+        .stack_size(32 * 1024 * 1024)
+        .spawn(|| {
+            use crate::fresh_city::{CommandAssets, Inputs, Policy};
+            let read = |key| std::fs::read(openmt2001::fixtures::path(key)).unwrap();
+            let exe = read("EXE");
+            let image = openmt2001::pe::PeImage::parse(&exe).unwrap();
+            let board = openmt2001::board::Board::from_v14(&image).unwrap();
+            let build = read("BUILD_FILE");
+            let file = openmt2001::build_file::BuildFile::parse(&build).unwrap();
+            let directory = read("ARCHIVE_DIR");
+            let archive = read("ARCHIVE_BIN");
+            let index =
+                openmt2001::archive::ArchiveIndex::parse(&directory, archive.len() as u64).unwrap();
+            let parameters = read("PARAMETERS");
+            let timetable = read("TIMETABLE");
+            let default = openmt2001::fixtures::path("DEFAULT_SETTINGS");
+            let scripts = default.parent().unwrap().parent().unwrap();
+            let era_styles = crate::fresh_city::load_era_styles(
+                openmt2001::fixtures::path("PARAMETERS").parent().unwrap(),
+            )
+            .unwrap();
+            let names = std::array::from_fn(|_| Vec::new());
+            let saved = read("PROFILE_TABLE_LOAD_SAVE");
+            let save = openmt2001::save::SaveFile::parse(&saved).unwrap();
+            let [id, _, _, difficulty] = save.level_metadata().unwrap();
+            let catalog = openmt2001::campaign_store::load_catalog(&image, scripts).unwrap();
+            let level = catalog.levels.get(catalog.find(id).unwrap()).unwrap();
+            let scenario = openmt2001::campaign_store::original_path(
+                scripts,
+                std::str::from_utf8(level.directory()).unwrap(),
+            )
+            .unwrap()
+            .unwrap();
+            let scenario = scenario.strip_prefix(scripts).unwrap().to_str().unwrap();
+            let inputs = Inputs {
+                tree_locators: None,
+                image: &image,
+                board: &board,
+                file: &file,
+                people: openmt2001::people::PeopleModels::load(&image, &index, &archive).unwrap(),
+                vehicle_models: openmt2001::traffic::road::models::Models::from_original(
+                    &image, &index, &archive,
+                )
+                .unwrap(),
+                transport_models: openmt2001::traffic::models::Models::from_original(
+                    &image, &index, &archive,
+                )
+                .unwrap(),
+                road_routes: read("ROAD_ROUTE_TABLE"),
+                scripts,
+                parameters: std::str::from_utf8(&parameters).unwrap(),
+                era_styles,
+                timetable: std::str::from_utf8(&timetable).unwrap(),
+                scenario,
+                difficulty: difficulty as i32,
+                selected_character: 4,
+                profile_name: b"Midnight fixture",
+                character_names: &names,
+            };
+            let policy = Policy {
+                seed: 0x12345678,
+                auxiliary_prior_bytes: [0; 284],
+            };
+            let assets = CommandAssets {
+                image: &image,
+                board: &board,
+                file: &file,
+            };
+            let mut session = Session::load_original(inputs, policy, &saved).unwrap();
+            assert_eq!(session.world.ai_demand.ready, 0);
+            let opponent = session
+                .roster
+                .manager
+                .players
+                .iter()
+                .position(|p| p.bytes[0x10] != 0 && word(&p.bytes, 0x154) == 1)
+                .expect("a live computer player");
+            // A pending notice cooldown on one block.
+            let cooldown = 0x1158 + 42 * 12;
+            put(
+                &mut session.roster.manager.players[opponent].bytes,
+                cooldown,
+                3,
+            );
+            let mut host = crate::live_host::Host::new([100., 120., 100.]);
+            host.running = true;
+            let mut midnight = |session: &mut Session<'_>| {
+                let state = |session: &Session<'_>| {
+                    let bytes = &session.roster.manager.players[opponent].bytes;
+                    let rows = usize::from(u16::from_le_bytes([bytes[0xb46], bytes[0xb47]]));
+                    let ages: Vec<_> = session.roster.ai_ownership.lists[&word(bytes, 0xb3c)]
+                        [..rows]
+                        .iter()
+                        .map(|row| word(row, 8))
+                        .collect();
+                    (word(bytes, 0xc98), word(bytes, cooldown), ages)
+                };
+                let next_normal_hour = (session.world.clock.timing[1] / 625 + 1) * 625;
+                session.world.clock.calendar[0] = 23;
+                session.world.clock.timing[1] = next_normal_hour - 1;
+                session.world.clock.timing[2] = 624;
+                session.world.clock.timing[3] = 14999;
+                let day = session.world.clock.calendar[4];
+                let before = state(session);
+                host.tick(session, &assets);
+                assert!(host.failure.is_none(), "{:?}", host.failure);
+                assert_eq!(session.world.clock.calendar[4], day + 1, "midnight reached");
+                (before, state(session))
+            };
+            let (before, after) = midnight(&mut session);
+            assert!(!before.2.is_empty(), "the opponent owns a business");
+            assert_eq!((before.0, before.1), (0, 3));
+            assert_eq!(after, before, "loaded game ran the daily pass");
+            // With the demand cache ready, as in a new game, the same midnight
+            // runs the pass.
+            session.world.ai_demand.ready = 1;
+            let (before, after) = midnight(&mut session);
+            assert_eq!((after.0, after.1), (before.0 + 1, before.1 - 1));
+            assert!(after.2.iter().zip(&before.2).all(|(a, b)| *a == b + 1));
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
 fn housing_preference(
     cache: &mut openmt2001::market::Cache,
     market: &openmt2001::market::Inputs<'_>,

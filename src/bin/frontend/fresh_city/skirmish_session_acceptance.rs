@@ -399,8 +399,10 @@ fn original_25_skirmish_maps_net1_startup_matrix() {
             let language = openmt2001::fixtures::path("EXE")
                 .parent().unwrap().parent().unwrap().join("US/language/usa");
             let names = character_names(&image, &language).unwrap();
-            assert_eq!(names[0].as_slice(), b"Racecar");
-            assert_eq!(names[1].as_slice(), b"Wheelbarrow");
+            let native_names = fs::read(openmt2001::fixtures::path("NATIVE_CHARACTER_NAMES")).unwrap();
+            for (name, native) in names.iter().take(2).zip(native_names.split(|&byte| byte == 0)) {
+                assert_eq!(name.as_slice(), native);
+            }
             let era_styles = load_era_styles(
                 Path::new(&openmt2001::fixtures::path("PARAMETERS")).parent().unwrap()).unwrap();
             let maps = crate::skirmish_maps::Catalog::discover(scripts).unwrap();

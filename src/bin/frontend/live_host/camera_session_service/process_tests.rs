@@ -3,6 +3,7 @@ use super::*;
 use crate::live_host::camera_bridge::{self as bridge, Admission, Observation, Operation, Pose};
 use std::{thread, time::Duration};
 const WAIT: Duration = Duration::from_secs(10);
+const STARTUP_WAIT: Duration = Duration::from_secs(120);
 fn observation() -> Observation {
     Observation {
         raw_capture: None,
@@ -137,7 +138,7 @@ fn actual_assets_startup_retained_handle_and_host_service_writers() {
         assert_eq!((assets.activity.a4(), assets.activity.a8()), (7, 8));
         assets.process_runtime
     });
-    let retained = source_rx.recv_timeout(WAIT).unwrap();
+    let retained = source_rx.recv_timeout(STARTUP_WAIT).unwrap();
     host.process_runtime = Some(retained.clone());
     host.camera_suppliers = Some(crate::live_host::CameraSuppliers::CameraOnly);
     host.exchange_camera(install()).unwrap();

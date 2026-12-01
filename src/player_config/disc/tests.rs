@@ -1,4 +1,5 @@
 use super::*;
+use crate::content_path::ContentPath;
 use md5::Md5;
 use std::collections::BTreeMap;
 
@@ -133,7 +134,7 @@ pub(crate) fn synthetic(root: &Path) -> BTreeMap<String, Vec<u8>> {
     put32(&mut header, 16, descriptor.len() as u32);
     header.extend(descriptor);
     header.extend(table);
-    let disc = root.join("Monopoly Tycoon");
+    let disc = root.join("monopoly tycoon");
     fs::create_dir_all(&disc).unwrap();
     fs::write(disc.join("data1.hdr"), header).unwrap();
     fs::write(disc.join("data1.cab"), volume).unwrap();
@@ -293,7 +294,7 @@ fn disc_folder_and_iso_detection_plan_extract_verify_and_save_config() {
     let originals = walk(&folder);
     let iso = scratch.0.join("disc.iso");
     synthetic_iso(&folder, &iso);
-    for source in [&folder, &folder.join("Monopoly Tycoon"), &iso] {
+    for source in [&folder, &folder.join("monopoly tycoon"), &iso] {
         let plan = plan(source);
         assert_eq!(
             plan.total_bytes,
@@ -394,7 +395,7 @@ fn no_space_invalid_sources_and_config_failure_never_publish() {
     );
     assert!(!output.exists());
     assert_eq!(fs::read(bad_config).unwrap(), b"unchanged");
-    fs::remove_file(folder.join("Monopoly Tycoon/max/archive.bin")).unwrap();
+    fs::remove_file(folder.join("monopoly tycoon/max/archive.bin")).unwrap();
     assert!(detect(&folder).err().unwrap().contains("Incomplete disc"));
     let iso = scratch.0.join("broken.iso");
     fs::write(&iso, b"not an ISO").unwrap();
@@ -419,7 +420,7 @@ fn source_symlinks_and_destination_aliases_cannot_modify_the_disc() {
         );
     }
     assert!(!folder.join("inside").exists());
-    let payload = folder.join("Monopoly Tycoon/max/archive.bin");
+    let payload = folder.join("monopoly tycoon/max/archive.bin");
     fs::remove_file(&payload).unwrap();
     std::os::unix::fs::symlink(scratch.0.join("unrelated"), &payload).unwrap();
     assert!(detect(&folder).is_err());
@@ -496,7 +497,7 @@ fn original_disc_folder_and_iso_match_every_preserved_engine_file() {
         for item in &plan.items {
             let original = match &item.input {
                 Input::Cabinet(_) => expected.join(&item.path),
-                Input::Loose(_) => disc.join("Monopoly Tycoon").join(&item.path),
+                Input::Loose(_) => disc.content_join("monopoly tycoon").join(&item.path),
             };
             assert_eq!(
                 hash(&root.join(&item.path)).unwrap(),

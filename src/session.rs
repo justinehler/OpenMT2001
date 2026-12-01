@@ -1250,13 +1250,23 @@ impl<'data> Session<'data> {
     ) -> Result<(), String> {
         scene.saved_business_catalog = Some(self.world.catalog.info.clone());
         scene.saved_commodity_rows = Some(self.world.commodities.rows);
+        // 0x4138b0 consumes 0x445f50's category append order, not pool order.
+        let chains = crate::building_pool::category_chains(
+            &self.world.categories,
+            &self.world.buildings,
+            0x591318,
+        )?;
         for building in &mut scene.inspection_buildings {
-            building.initialized_apartment = None;
-            building.initialized_business = None;
-            building.saved_owner_character = None;
             let slot = building
                 .runtime_slot
                 .ok_or("initialized building identity missing")?;
+            building.category_position = chains[building.category]
+                .iter()
+                .position(|&linked| linked == slot)
+                .ok_or("initialized building absent from category chain")?;
+            building.initialized_apartment = None;
+            building.initialized_business = None;
+            building.saved_owner_character = None;
             let record = &self.world.buildings[slot];
             if record[0x2d] != 0 {
                 let player = self

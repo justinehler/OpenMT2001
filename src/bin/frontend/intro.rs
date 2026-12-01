@@ -16,6 +16,8 @@ pub(crate) mod camera_live;
 mod camera_producer;
 #[path = "intro/citizen.rs"]
 mod citizen;
+#[path = "intro/city_click.rs"]
+mod city_click;
 #[path = "intro/city_keys.rs"]
 mod city_keys;
 #[path = "intro/city_ui.rs"]
@@ -1450,6 +1452,7 @@ struct Inspection {
     details_visible: bool,
     details_pressed: bool,
     toolbar_input: crate::locator::toolbar_collapse::Input,
+    city_click: city_click::Input,
     // Physical Right events delivered to inspection, sampled before routing.
     // Separate from camera/drag mouse_buttons, which modal handlers may swallow.
     toolbar_right_held: bool,
@@ -1733,6 +1736,10 @@ impl Intro {
     pub(crate) fn dialog_ui_event1(&mut self) -> Result<(), String> {
         self.navigator_pointer_pass()?;
         let active = !self.focus_pending() && self.loading.is_none();
+        if active && let Some(view) = self.inspection.as_mut().filter(|view| view.save_visible()) {
+            let pointer = view.pointer.map(|p| p.map(|v| v as f32 * 0.5));
+            view.save_dialog.drag(&self.assets.save_dialog, pointer);
+        }
         let Some(view) = self.inspection.as_mut().filter(|view| {
             active
                 && view._fresh_session.is_some()

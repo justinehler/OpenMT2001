@@ -105,7 +105,14 @@ fn capability_city(missing_art: bool) {
                 let scene = scratch.0.join("scene");
                 std::fs::create_dir_all(scene.join("BuildEditorModels")).unwrap();
                 for relative in ["archive.bin", "BuildEditorModels/BuildFile.dat"] {
-                    std::fs::hard_link(paths.scene.join(relative), scene.join(relative)).unwrap();
+                    let source = paths.scene.join(relative);
+                    let destination = scene.join(relative);
+                    #[cfg(unix)]
+                    std::os::unix::fs::symlink(&source, &destination).unwrap();
+                    #[cfg(not(unix))]
+                    std::fs::hard_link(&source, &destination)
+                        .or_else(|_| std::fs::copy(&source, &destination).map(drop))
+                        .unwrap();
                 }
                 let mut directory = std::fs::read(paths.scene.join("archive.DIR")).unwrap();
                 let archive = std::fs::metadata(paths.scene.join("archive.bin")).unwrap();
@@ -155,12 +162,16 @@ fn capability_city(missing_art: bool) {
             );
             assert!(!report.contains("\"state\":\"Malformed\""));
             assert!(!report.contains("\"state\":\"Ambiguous\""));
-            if !missing_art {
-                assert!(report.contains("\"dependency\":\"Flashing-light locator art\""));
-            }
-            if missing_art {
-                assert_eq!(report.matches("\"feature\":\"Ambient lights\"").count(), 1);
-            }
+            assert_eq!(
+                report.matches("\"feature\":\"Ambient lights\"").count(),
+                1,
+                "{report}"
+            );
+            assert_eq!(
+                report.contains("Flashing-light art unavailable"),
+                missing_art,
+                "{report}"
+            );
         })
         .unwrap()
         .join()

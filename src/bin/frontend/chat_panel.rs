@@ -146,7 +146,10 @@ impl Panel {
         self.pointer = point;
     }
     fn target(&self, layout: &Layout, chat: &View) -> Option<Target> {
-        let p = self.pointer?.map(|v| v as f32 * 0.5);
+        self.target_at(self.pointer, layout, chat)
+    }
+    fn target_at(&self, point: Option<[i32; 2]>, layout: &Layout, chat: &View) -> Option<Target> {
+        let p = point?.map(|v| v as f32 * 0.5);
         if inside(layout.all, p) {
             Some(Target::All)
         } else if inside(layout.close, p) {
@@ -159,6 +162,19 @@ impl Panel {
                 .find(|(bounds, _)| inside(**bounds, p))
                 .map(|(_, row)| Target::Recipient(row))
         }
+    }
+    pub fn click_target(
+        &self,
+        point: Option<[i32; 2]>,
+        layout: &Layout,
+        chat: &View,
+    ) -> Option<usize> {
+        self.target_at(point, layout, chat)
+            .map(|target| match target {
+                Target::Recipient(row) => row,
+                Target::All => 6,
+                Target::Cancel => 7,
+            })
     }
     /// Texture order is normal, held, hover (442c80).
     pub fn image_state(&self, target: Target, layout: &Layout, chat: &View) -> usize {
@@ -377,6 +393,11 @@ mod tests {
         };
         let mut panel = Panel::default();
         panel.recipients.all();
+        assert_eq!(panel.click_target(Some([40, 40]), &layout, &chat), Some(1));
+        assert_eq!(panel.click_target(Some([220, 40]), &layout, &chat), Some(6));
+        assert_eq!(panel.click_target(Some([280, 40]), &layout, &chat), Some(7));
+        assert_eq!(panel.click_target(Some([400, 400]), &layout, &chat), None);
+        assert_eq!(panel.click_target(None, &layout, &chat), None);
         panel.select_player(1, &chat);
         assert!(panel.open);
         assert_eq!(

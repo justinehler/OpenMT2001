@@ -776,7 +776,7 @@ fn original_tutorial_five_starts_with_disabled_building_rights() {
         assert_eq!(context.entry(), crate::build_panel::Entry::Message {
             text: 1202, show_rights_action: true,
         });
-        // Prompt2's "Building Rights button" is Strategic View's information
+        // Prompt2's rights button is Strategic View's information
         // toggle 26, not the property panel's Activate Rights child 91.
         assert!(crate::scenarios::live_tutorial(id),
             "Tutorial5 is available with the modern repair; these strict inputs retain the original defect");

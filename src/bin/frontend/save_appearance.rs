@@ -1386,7 +1386,7 @@ mod tests {
         };
         let building = SceneBuilding {
             spec: BuildingSpec {
-                block: "Retail".into(),
+                block: "Corner".into(),
                 lot: [0, 0, 2, 2],
                 height: 2,
                 kind: 0,
@@ -1625,7 +1625,7 @@ mod tests {
             })
             .unwrap();
             let mut labels = assets.refresh_labels(Some(b"ref"), 0x35e).unwrap();
-            labels.business = b"BAKERY".iter().map(|c| c - 32).collect();
+            labels.business = b"KIOSKS".iter().map(|c| c - 32).collect();
             labels.banner = Some(BannerSelection::refreshed(0, 0).unwrap());
             let (details, _) = restored_draws(
                 &BTreeMap::from([(0, (building, identity, 0))]),
@@ -1960,10 +1960,13 @@ mod tests {
                 .join("Standard/fonts/coppgoth23p.tab"),
         )
         .unwrap();
-        let business_value = b"Business Value"
-            .iter()
-            .map(|byte| byte - 32)
-            .collect::<Vec<_>>();
+        let business_value = openmt2001::packed_language::PackedLanguage::load(
+            &openmt2001::fixtures::path("LANGUAGE").join("tycoon"),
+        )
+        .unwrap()
+        .row(1118)
+        .unwrap()
+        .to_vec();
         let to_let = b"TO-LET".iter().map(|byte| byte - 32).collect::<Vec<_>>();
         let mut at = 48;
         let mut checked = 0;

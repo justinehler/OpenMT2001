@@ -94,7 +94,13 @@ mod tests {
                     let scene = scratch.0.join("scene");
                     std::fs::create_dir_all(scene.join("BuildEditorModels")).unwrap();
                     for relative in ["archive.bin", "BuildEditorModels/BuildFile.dat"] {
-                        std::fs::hard_link(paths.scene.join(relative), scene.join(relative))
+                        let source = paths.scene.join(relative);
+                        let destination = scene.join(relative);
+                        #[cfg(unix)]
+                        std::os::unix::fs::symlink(&source, &destination).unwrap();
+                        #[cfg(not(unix))]
+                        std::fs::hard_link(&source, &destination)
+                            .or_else(|_| std::fs::copy(&source, &destination).map(drop))
                             .unwrap();
                     }
                     let mut directory = std::fs::read(paths.scene.join("archive.DIR")).unwrap();

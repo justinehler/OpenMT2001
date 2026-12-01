@@ -33,6 +33,7 @@ fn mixed_case_save_rows_target_the_displayed_file_after_refresh() {
     };
     let click = |view: &mut View, point| {
         assert!(view.mouse(&assets, Some(point), true).is_none());
+        view.drag(&assets, Some(point)); // held service before release
         assert!(view.mouse(&assets, Some(point), false).is_none());
     };
     let mut view = View::default();
@@ -166,7 +167,7 @@ fn save_screen_returns_unselected_after_each_write() {
     let path = write_target(&root, &Target::NewName("charlie".into()), &bytes).unwrap();
     view.saved(Ok(path), &root);
     assert_eq!(names(&view), ["beta", "charlie", "delta"]);
-    assert_unselected(&view, "Save As");
+    assert_unselected(&view, "new name");
 
     // Save over the selected game.
     select(&mut view, "charlie");
@@ -176,7 +177,7 @@ fn save_screen_returns_unselected_after_each_write() {
     let path = write_target(&root, &Target::ExistingSlot("charlie.sav".into()), &bytes).unwrap();
     view.saved(Ok(path), &root);
     assert_eq!(names(&view), ["beta", "charlie", "delta"]);
-    assert_unselected(&view, "Save");
+    assert_unselected(&view, "rewrite");
 
     // Delete the selected game.
     select(&mut view, "beta");
@@ -184,7 +185,7 @@ fn save_screen_returns_unselected_after_each_write() {
     view.message = Some("Deleting...".into());
     view.deleted(delete_slot(&root, "beta.sav"), &root);
     assert_eq!(names(&view), ["charlie", "delta"]);
-    assert_unselected(&view, "Delete");
+    assert_unselected(&view, "removal");
 
     // A failure is still reported and keeps the selection for a retry.
     select(&mut view, "delta");

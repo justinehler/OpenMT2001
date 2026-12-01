@@ -6,14 +6,98 @@ pub use openmt2001::strategic_inputs::activity::{Activity, Page, Sample};
 
 #[derive(Clone, Default)]
 pub(super) struct View {
-    shared: Arc<Mutex<Activity>>,
+    pub(super) shared: Arc<Mutex<Activity>>,
     watched: bool,
+    pub(super) pointer: Option<[i32; 2]>,
+    pub(super) refreshed: bool,
     input: Option<Arc<strategic::Inputs>>,
 }
 
+impl Assets {
+    /// 0x43bc70 uses the full parent while open or moving and the named
+    /// closed strip otherwise. The modern panel switches frames immediately.
+    pub fn report_contains(&self, state: &Locator, pointer: Option<[i32; 2]>) -> bool {
+        pointer.is_some_and(|p| {
+            openmt2001::ui_mesh::parent_hit(
+                self.report_bounds[usize::from(!state.body_open())],
+                p.map(|v| v as f32 * 0.5),
+                [0.; 2],
+            )
+        })
+    }
+}
+
 impl Locator {
+    pub fn world_frame(
+        &mut self,
+        visible: bool,
+        pointer: openmt2001::strategic_inputs::activity::WorldPointer,
+    ) -> Result<(), String> {
+        let refreshed = std::mem::take(&mut self.activity.refreshed);
+        let report_admitted = visible && self.body_open();
+        let mut activity = self
+            .activity
+            .shared
+            .lock()
+            .map_err(|_| "C activity poisoned")?;
+        activity.world.visible = visible;
+        activity.world.pointer = pointer;
+        if refreshed && report_admitted {
+            activity.world.report_message();
+        }
+        let category = activity.world.category;
+        let bracket_visible = activity.world.messages <= 20;
+        if self.world_hover_category != category || self.bracket_visible != bracket_visible {
+            self.world_hover_category = category;
+            self.bracket_visible = bracket_visible;
+            self.dirty = true;
+        }
+        // 0x42a980 resets only when the brackets are actually rendered. A
+        // retained transparent surface still needs that reset after message 40.
+        self.dirty |= activity.world.messages > 40
+            && self.bracket_category().is_some_and(|id| {
+                self.prestige
+                    .as_ref()
+                    .is_some_and(|report| report.overlay_categories.contains(&id))
+            });
+        Ok(())
+    }
+
+    pub fn poll_info_visible(&self) -> bool {
+        self.poll_info
+    }
+
+    pub fn report_cache_category(
+        &self,
+        assets: &Assets,
+        pointer: Option<[i32; 2]>,
+    ) -> Option<usize> {
+        if !self.city_info || !(self.prestige_mode || self.ownership_mode) {
+            return None;
+        }
+        // 0x430a10 reads pointer Y, not the clicked-row flags. Horizontal
+        // admission belongs to C's parent rectangle (0x41193a).
+        let y = pointer?[1] as f32 * 0.5;
+        let top = assets.city_report_layout().list.bounds[1] + 3.;
+        let row = ((y - top) / report_text::ROW_PITCH).trunc() as i32;
+        let row = usize::try_from(row + self.ownership_scroll as i32).ok()?;
+        match navigator_report::city_rows(self).get(row) {
+            Some(navigator_report::CityRow::Block(category)) => Some(*category),
+            _ => None,
+        }
+    }
+
     pub fn activity_watched(&self) -> bool {
         self.activity.watched && self.strategic_state.is_none()
+    }
+
+    pub(super) fn bracket_category(&self) -> Option<usize> {
+        if self.activity_watched() {
+            self.world_hover_category
+        } else {
+            // Static asset previews have no worker/controller subscription.
+            self.poll_category
+        }
     }
 
     fn activity_page(&self) -> Page {
@@ -116,6 +200,7 @@ impl Locator {
         // 0x411945 refreshes cached selection, 0x411956 clears owned hover.
         // The normal pointer pass immediately re-hits the rebuilt controls.
         self.hover = None;
+        self.activity.refreshed = true;
         self.dirty = true;
         Ok(())
     }
@@ -177,6 +262,16 @@ impl Locator {
 mod tests {
     use super::*;
 
+    #[test]
+    fn static_previews_keep_selection_while_live_brackets_use_the_hover_cache() {
+        let mut locator = super::super::refresh_ui_tests::fresh();
+        locator.select_poll_category(Some(2));
+        locator.world_hover_category = Some(7);
+        assert_eq!(locator.bracket_category(), Some(2));
+        assert!(locator.activity_frame(false, &[]).unwrap().is_some());
+        assert_eq!(locator.bracket_category(), Some(7));
+    }
+
     fn sample(page: Page) -> Sample {
         let state = strategic::selector_boundary_tests::state_fixture(
             crate::compatibility::Mode::Modern,
@@ -192,6 +287,77 @@ mod tests {
     fn deliver(locator: &mut Locator, sample: Sample) {
         locator.activity.shared.lock().unwrap().update = Some(Ok(sample));
         locator.activity_frame(true, &[]).unwrap();
+    }
+
+    #[test]
+    fn strategic_world_clock_and_hover_survive_scene_replacement() {
+        let mut locator = super::super::refresh_ui_tests::fresh();
+        let pointer = openmt2001::strategic_inputs::activity::WorldPointer {
+            strategic: true,
+            property: Some(7),
+            ..Default::default()
+        };
+        locator.select_poll_category(Some(2));
+        locator.world_frame(true, pointer).unwrap();
+        assert!(locator.activity_frame(false, &[]).unwrap().is_some());
+        {
+            let mut activity = locator.activity.shared.lock().unwrap();
+            activity.world.controller(true);
+            activity.world.message(21);
+        }
+        locator.world_frame(true, pointer).unwrap();
+        assert_eq!(locator.world_hover_category, Some(7));
+        assert_eq!(locator.poll_category, Some(2));
+        assert!(!locator.bracket_visible);
+        locator.dirty = false;
+        locator.world_frame(true, pointer).unwrap();
+        assert!(!locator.dirty, "preparing a frame does not advance D");
+        locator.world_frame(false, pointer).unwrap();
+        locator.activity.shared.lock().unwrap().world.message(100);
+        locator.world_frame(true, pointer).unwrap();
+        assert_eq!(
+            locator.activity.shared.lock().unwrap().world.messages,
+            21,
+            "hidden primary HUD suppresses delivery and showing preserves the phase"
+        );
+        let mut replacement = super::super::refresh_ui_tests::fresh();
+        replacement
+            .retain_refresh_ui_from(&locator, [19; 2], &[], &[])
+            .unwrap();
+        assert_eq!(replacement.world_hover_category, Some(7));
+        assert_eq!(
+            replacement.activity.shared.lock().unwrap().world.messages,
+            21
+        );
+        assert!(Arc::ptr_eq(
+            &replacement.activity.shared,
+            &locator.activity.shared
+        ));
+        replacement
+            .activity
+            .shared
+            .lock()
+            .unwrap()
+            .world
+            .message(20);
+        replacement.world_frame(false, pointer).unwrap();
+        assert_eq!(
+            replacement.activity.shared.lock().unwrap().world.messages,
+            41
+        );
+        replacement.dirty = false;
+        replacement.world_frame(true, pointer).unwrap();
+        assert!(
+            !replacement.dirty,
+            "no eligible bracket row needs a render reset"
+        );
+        replacement.prestige = Some(crate::city_prestige::Prestige {
+            rows: vec![],
+            values: [0.; 52],
+            overlay_categories: vec![7],
+        });
+        replacement.world_frame(true, pointer).unwrap();
+        assert!(replacement.dirty, "message 41 must reach the render reset");
     }
 
     #[test]
