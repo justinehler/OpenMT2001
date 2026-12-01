@@ -135,7 +135,8 @@ pub fn history_age(player: &mut Player, profiles: &[[u8; 0x650]]) -> Result<u32,
     let cap = *profile
         .get(at)
         .ok_or("auction history difficulty leaves profile")?;
-    Ok(random(player) % (u32::from(cap) + 1) + 20)
+    Ok(random(player) % (u32::from(cap) + 1)
+        + crate::gameplay_values::ai_weights::AUCTION_OFFERS.history_age_base)
 }
 ///477db0's three conditional draws and speculative bid limit.
 pub fn retry(
@@ -172,14 +173,15 @@ pub fn retry(
             .item(crate::game_data::ai_behaviour::OFFER_PARAMETERS)?
             .retry_chance_scale,
     )?;
-    if (random(player) % 101) as i32 > chance.ftol_low_word() {
+    use crate::gameplay_values::ai_weights::AUCTION_OFFERS as W;
+    if (random(player) % W.retry_chance_modulus) as i32 > chance.ftol_low_word() {
         return Ok(0);
     }
-    let count = random(player) % 4;
+    let count = random(player) % W.retry_count_modulus;
     if count == 0 {
         return Ok(0);
     }
-    let factor = random(player) % 31 + 10;
+    let factor = random(player) % W.retry_factor_span + W.retry_factor_base;
     let category = categories
         .get(word(auction, 4) as usize)
         .ok_or("auction retry category unresolved")?;
@@ -194,7 +196,7 @@ pub fn retry(
     let mut total = value;
     total.add_f32(bonus.to_f32())?;
     let amount = total.ftol_low_word();
-    if (word(auction, 0x68) as i32).wrapping_add(50) > amount {
+    if (word(auction, 0x68) as i32).wrapping_add(W.retry_min_bid_increment) > amount {
         return Ok(0);
     }
     for (off, value) in [(0xccc, factor), (0xcc4, count), (0xcc8, amount as u32)] {
@@ -402,4 +404,21 @@ fn matches_native_inbox() {
         assert_eq!(identity, word(results, 0), "{case} identity");
     }
     assert_eq!(cursor, data.len());
+}
+
+#[test]
+fn auction_inbox_uses_gameplay_value_weights() {
+    use crate::gameplay_values::ai_weights::AUCTION_OFFERS as W;
+
+    let mut player = Player {
+        reference: 1,
+        bytes: vec![0; 0x1e50],
+        auxiliaries: vec![],
+    };
+    let profiles = vec![[0u8; 0x650]; 1];
+    // cap == 0 => history_age returns history_age_base
+    assert_eq!(
+        history_age(&mut player, &profiles).unwrap(),
+        W.history_age_base
+    );
 }
