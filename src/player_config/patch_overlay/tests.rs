@@ -1,5 +1,4 @@
 use super::*;
-use crate::content_path::ContentPath as _;
 
 fn inputs(root: &Path) -> GamePaths {
     let paths = super::super::discovery::tests::tree(root);
