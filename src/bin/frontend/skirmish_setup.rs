@@ -1833,4 +1833,107 @@ mod map_catalog_state_tests {
         s.set_map(Some(vec![]));
         assert!(s.maps.is_empty() && s.map.is_none());
     }
+    fn open_synthetic_setup() -> (Options, State) {
+        let options = Options::from_rules(vec![Default::default(); 7]).unwrap();
+        let mut catalog = Catalog::default();
+        catalog
+            .register(
+                openmt2001::level_catalog::Registration {
+                    id: 300001,
+                    directory: b"net1".to_vec(),
+                    labels: Labels::Literal {
+                        title: b"Scenario".to_vec(),
+                        description: vec![],
+                    },
+                    checksum: 0,
+                },
+                false,
+                true,
+            )
+            .unwrap();
+        let state = State::open(catalog, b"Player", None, &options, |_| Ok(6)).unwrap();
+        (options, state)
+    }
+    #[test]
+    fn hub_owned_catalog_without_multiplayer_folder_confirms_with_empty_lua() {
+        let scripts = tempfile::tempdir().unwrap();
+        std::fs::create_dir(scripts.path().join("MAPS")).unwrap();
+        let maps = openmt2001::skirmish_maps::Catalog::discover(scripts.path()).unwrap();
+        assert!(maps.hub_owned());
+        assert!(maps.names().is_empty());
+        let resolved = maps
+            .resolve_launch(scripts.path(), openmt2001::skirmish_maps::NO_OVERLAY)
+            .unwrap();
+        assert_eq!(
+            resolved.identity,
+            openmt2001::skirmish_maps::MapIdentity::LegacyEmpty
+        );
+        assert!(resolved.bytes.is_empty());
+
+        let (options, mut state) = open_synthetic_setup();
+        assert_eq!(state.confirm(), Outcome::None);
+        state.offer_maps(&maps).unwrap();
+        assert!(state.hub_maps);
+        assert!(state.maps.is_empty());
+        assert_eq!(state.map_selected, None);
+        let Outcome::Roster(handoff) = state
+            .activate(Action::Ok, &options, &mut |_| Ok(6))
+            .unwrap()
+        else {
+            panic!("expected hub-owned setup to confirm");
+        };
+        assert_eq!(
+            handoff.map,
+            openmt2001::skirmish_maps::NO_OVERLAY.as_bytes()
+        );
+    }
+    #[test]
+    fn catalog_with_multiplayer_folder_keeps_picker_selection_requirement() {
+        let scripts = tempfile::tempdir().unwrap();
+        let maps_dir = scripts.path().join("MAPS");
+        let picker_dir = maps_dir.join("Multiplayer");
+        std::fs::create_dir_all(&picker_dir).unwrap();
+
+        // An empty picker folder is not hub-owned and cannot confirm without a selected map.
+        let empty_picker = openmt2001::skirmish_maps::Catalog::discover(scripts.path()).unwrap();
+        assert!(!empty_picker.hub_owned());
+        assert!(empty_picker.names().is_empty());
+        let (options, mut state) = open_synthetic_setup();
+        state.offer_maps(&empty_picker).unwrap();
+        assert!(!state.hub_maps);
+        assert_eq!(
+            state
+                .activate(Action::Ok, &options, &mut |_| Ok(6))
+                .unwrap(),
+            Outcome::None
+        );
+
+        // Adding an invented map pair makes that map selectable and confirmable.
+        let body = b"-- invented skirmish map\n";
+        std::fs::write(picker_dir.join("tiny.lua"), body).unwrap();
+        std::fs::write(maps_dir.join("tiny.lua"), body).unwrap();
+        let maps = openmt2001::skirmish_maps::Catalog::discover(scripts.path()).unwrap();
+        assert!(!maps.hub_owned());
+        assert_eq!(maps.names(), ["tiny.lua"]);
+        state.offer_maps(&maps).unwrap();
+        assert!(!state.hub_maps);
+        assert_eq!(state.maps, vec![b"tiny.lua".to_vec()]);
+        assert_eq!(state.map_selected, Some(0));
+        let Outcome::Roster(handoff) = state
+            .activate(Action::Ok, &options, &mut |_| Ok(6))
+            .unwrap()
+        else {
+            panic!("expected picker-backed setup with selected map to confirm");
+        };
+        assert_eq!(handoff.map, b"tiny.lua");
+
+        // Clearing selection still refuses confirmation when picker-backed.
+        state.map_selected = None;
+        assert_eq!(
+            state
+                .activate(Action::Ok, &options, &mut |_| Ok(6))
+                .unwrap(),
+            Outcome::None
+        );
+    }
 }

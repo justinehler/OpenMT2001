@@ -811,10 +811,7 @@ mod older_content_tests {
         fs::write(f.0.join("Maps/older.lua"), b"map").unwrap();
         assert!(Catalog::discover(&f.0).unwrap().hub_owned());
         assert_eq!(local_checksum(&f.0, NO_OVERLAY).unwrap(), Some(0));
-        assert_eq!(
-            transfer_source(&f.0, NO_OVERLAY).unwrap(),
-            (vec![], false)
-        );
+        assert_eq!(transfer_source(&f.0, NO_OVERLAY).unwrap(), (vec![], false));
         for name in ["older.lua", "absent.lua", "../older.lua"] {
             assert!(local_checksum(&f.0, name).is_err(), "{name}");
             assert!(transfer_source(&f.0, name).is_err(), "{name}");
