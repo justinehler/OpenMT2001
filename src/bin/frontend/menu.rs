@@ -1958,7 +1958,7 @@ mod settings_route_tests {
         menu.profile.store.names = vec!["Hold Player".into()];
         menu.profile.store.current = Some(0);
         menu.profile.visible = false;
-        let profile = crate::save_menu::selected_profile_root(root, b"Hold Player");
+        let profile = crate::save_menu::selected_profile_root(root, "Hold Player".as_bytes());
         let bytes = [0x2000u32, 16, 300001, 12, 100, 3, u32::MAX, 0]
             .into_iter()
             .flat_map(u32::to_le_bytes)
