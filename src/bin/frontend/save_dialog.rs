@@ -819,10 +819,10 @@ impl View {
     /// Native 0x432360 held input samples the pointer (0x432260) and
     /// synchronizes the list (0x432600), including outside the captured track.
     pub fn drag(&mut self, assets: &Assets, pointer: Option<[f32; 2]>) -> bool {
+        self.unserviced_press = None;
         if !self.visible || !self.held || self.busy || self.modal.is_some() {
             return false;
         }
-        self.unserviced_press = None;
         let Some((index, origin)) = self.scroll_capture else {
             // 0x431c90 event 5 selects each valid hovered row; 0x4981d0
             // refreshes details/actions. Press and release leave it alone.
