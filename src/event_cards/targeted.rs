@@ -50,14 +50,15 @@ fn business_at(world: &World<'_>, target: i32) -> Result<Option<usize>, String> 
 fn promote(business: &mut [u8; 544], argument: u32) {
     put(business, 0x78, argument);
     business[0x74] = 24;
+    let tier = match argument {
+        1 => 0,
+        2 => 1,
+        _ => 2,
+    };
     put(
         business,
         0x7c,
-        match argument {
-            1 => 0x3f99999a,
-            2 => 0x3fcccccd,
-            _ => 0x40000000,
-        },
+        crate::gameplay_values::economy::PROMOTION_TIER_MULTIPLIERS[tier].to_bits(),
     );
 }
 fn chain(world: &World<'_>, target: i32) -> Result<Vec<usize>, String> {
@@ -552,5 +553,22 @@ mod tests {
             assert_eq!(trace, expected_trace, "calls kind{kind} variant{variant}");
         }
         assert!(r.0.is_empty());
+    }
+
+    #[test]
+    fn promote_writes_gameplay_value_tier_multipliers() {
+        use crate::gameplay_values::economy::PROMOTION_TIER_MULTIPLIERS;
+        for (argument, expected) in [
+            (1, PROMOTION_TIER_MULTIPLIERS[0]),
+            (2, PROMOTION_TIER_MULTIPLIERS[1]),
+            (3, PROMOTION_TIER_MULTIPLIERS[2]),
+            (0, PROMOTION_TIER_MULTIPLIERS[2]),
+        ] {
+            let mut business = [0; 544];
+            super::promote(&mut business, argument);
+            assert_eq!(word(&business, 0x78), argument);
+            assert_eq!(business[0x74], 24);
+            assert_eq!(word(&business, 0x7c), expected.to_bits());
+        }
     }
 }

@@ -10,7 +10,6 @@ use crate::process_image::Cells;
 mod construction;
 mod contexts;
 mod font_paths;
-mod font_selector;
 mod front_effects;
 mod front_end;
 mod interface;
@@ -307,10 +306,11 @@ pub(crate) fn extract_named(
         vec![Requirement::Optional("Font selector")],
         vec![],
     )?;
-    match font_selector::extract(image.raw()) {
-        Ok(value) => builder.insert(FONT_SELECTOR, value, false)?,
-        Err(reason) => builder.unavailable(FONT_SELECTOR, reason)?,
-    }
+    builder.insert(
+        FONT_SELECTOR,
+        crate::gameplay_values::process::FONT_SELECTOR,
+        false,
+    )?;
     font_paths::extract_named(image.raw(), builder)?;
     interface::extract_named(image.raw(), builder)?;
     front_effects::extract_named(image.raw(), builder)?;

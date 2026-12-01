@@ -484,7 +484,8 @@ impl HourlyEffects {
                 callback(HourlyCall::InitializeAuxiliary(index), self, inputs)?;
                 callback(HourlyCall::BindAuxiliary(index, 0x687550), self, inputs)?;
             }
-            if inputs.population >= 400 {
+            if inputs.population >= crate::gameplay_values::transport::AIRCRAFT_NOON_MIN_POPULATION
+            {
                 callback(secondary, self, inputs)?;
             }
             let draw = |state: &mut [u32; 3]| {
@@ -519,13 +520,16 @@ impl HourlyEffects {
                 put(row, 16, inputs.tick);
             }
         } else {
-            let spawn = match hour {
-                6 | 14 | 22 => inputs.population >= 200,
-                8 | 20 => inputs.population >= 800,
-                16 => inputs.population > 400,
-                10 | 18 => true,
-                _ => false,
-            };
+            let spawn = crate::gameplay_values::transport::AIRCRAFT_SPAWN_SCHEDULE
+                .iter()
+                .any(|rule| {
+                    rule.hour == hour
+                        && match rule.min_population {
+                            None => true,
+                            Some(limit) if rule.strictly_above => inputs.population > limit,
+                            Some(limit) => inputs.population >= limit,
+                        }
+                });
             if spawn {
                 callback(secondary, self, inputs)?;
             }
@@ -1318,5 +1322,58 @@ mod tests {
             }
         }
         assert_eq!(at, data.len());
+    }
+
+    #[test]
+    fn aircraft_spawn_schedule_matches_gameplay_values() {
+        use crate::gameplay_values::transport::{
+            AIRCRAFT_NOON_MIN_POPULATION, AIRCRAFT_SPAWN_SCHEDULE,
+        };
+        let spawned = |hour, population| {
+            let mut hourly = super::HourlyEffects {
+                auxiliaries: [[0; 300]; 2],
+                effects: [[0; 20]; 9],
+                random: [1, 1, 1],
+                tier: 0,
+                model_choice: 0,
+                variant: 0,
+                models: None,
+            };
+            let mut inputs = super::HourlyInputs {
+                era: 0,
+                hour,
+                population,
+                tick: 10,
+            };
+            let mut saw_secondary = false;
+            hourly
+                .advance(&mut inputs, |call, _, _| {
+                    if matches!(call, super::HourlyCall::Secondary(_, _)) {
+                        saw_secondary = true;
+                    }
+                    Ok(())
+                })
+                .unwrap();
+            saw_secondary
+        };
+        assert!(!spawned(12, AIRCRAFT_NOON_MIN_POPULATION - 1));
+        assert!(spawned(12, AIRCRAFT_NOON_MIN_POPULATION));
+        for rule in AIRCRAFT_SPAWN_SCHEDULE {
+            match rule.min_population {
+                None => {
+                    assert!(spawned(rule.hour, -10));
+                    assert!(spawned(rule.hour, 0));
+                }
+                Some(limit) if rule.strictly_above => {
+                    assert!(!spawned(rule.hour, limit));
+                    assert!(spawned(rule.hour, limit + 1));
+                }
+                Some(limit) => {
+                    assert!(!spawned(rule.hour, limit - 1));
+                    assert!(spawned(rule.hour, limit));
+                }
+            }
+        }
+        assert!(!spawned(3, 10_000));
     }
 }

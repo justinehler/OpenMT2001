@@ -211,7 +211,11 @@ fn moved_pe_produces_named_product_retained_after_source_is_dropped() {
             .any(|notice| notice.feature == "AI offer retry")
     );
     assert_eq!(
-        data.get(process::FONT_SELECTOR).unwrap_err().reason,
+        *data.get(process::FONT_SELECTOR).unwrap(),
+        crate::gameplay_values::process::FONT_SELECTOR
+    );
+    assert_eq!(
+        data.get(world::CATEGORY_CATALOG).unwrap_err().reason,
         Absence::Missing
     );
 }

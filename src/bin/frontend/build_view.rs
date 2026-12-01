@@ -4038,7 +4038,7 @@ mod plate_readout_tests {
             eye: [150., 140., 180.],
             target: [25., 0., 0.],
             up: [0., 1., 0.],
-            vertical_fov: 53.,
+            vertical_fov: openmt2001::gameplay_values::camera::CITY_VERTICAL_FOV,
         };
         let center = [40., 50.];
         let view = cpu::translated_scene_view(

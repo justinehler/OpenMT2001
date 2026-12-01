@@ -197,25 +197,30 @@ pub fn posts_from_roads(roads: &[[u8; 44]], segment_count: usize) -> Result<Vec<
 /// 0x44bc30: two red/green pairs rotated by the post's yaw. Cosine is stored
 /// as binary32 while sine stays extended, as in the original x87 sequence.
 fn light_points(position: [f32; 3], yaw: f32) -> [[f32; 3]; 4] {
+    let geometry = crate::gameplay_values::transport::TRAFFIC_LIGHT_LAMP_GEOMETRY;
     let radians = f64::from(yaw) * f64::from(0.017453292_f32);
     let cosine = f64::from(radians.cos() as f32);
     let sine = radians.sin();
     let [x, y, z] = position.map(f64::from);
-    let drop = f64::from(1.95_f32);
-    // First pair: offsets 15.92 / -1 at height 12.85.
-    let (a, b) = (f64::from(15.92_f32), -1.);
+    let drop = f64::from(geometry.lower_lamp_drop);
+    let (a, b) = (
+        f64::from(geometry.first_pair[0]),
+        f64::from(geometry.first_pair[1]),
+    );
     let offset_z = (sine * a + cosine * b) as f32;
     let first = [
         (cosine * a - sine * b + x) as f32,
-        (y + f64::from(12.85_f32)) as f32,
+        (y + f64::from(geometry.first_pair[2])) as f32,
         (f64::from(offset_z) + z) as f32,
     ];
-    // Second pair: offsets 25.143 / -1.242 at height 5.135.
-    let (c, d) = (f64::from(25.143_f32), f64::from(-1.242_f32));
+    let (c, d) = (
+        f64::from(geometry.second_pair[0]),
+        f64::from(geometry.second_pair[1]),
+    );
     let offset_x = (cosine * c - sine * d) as f32;
     let second = [
         (f64::from(offset_x) + x) as f32,
-        (y + f64::from(5.135_f32)) as f32,
+        (y + f64::from(geometry.second_pair[2])) as f32,
         (sine * c + cosine * d + z) as f32,
     ];
     let lower = |p: [f32; 3]| [p[0], (f64::from(p[1]) - drop) as f32, p[2]];
@@ -306,25 +311,67 @@ mod tests {
 
     #[test]
     fn light_points_rotate_two_pairs_with_the_post() {
+        let g = crate::gameplay_values::transport::TRAFFIC_LIGHT_LAMP_GEOMETRY;
         let posts = posts_from_roads(&[road(11, 15, [0., 0.])], 0).unwrap();
         let close = |a: [f32; 3], b: [f32; 3]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-4);
         let p = &posts[0];
-        assert!(close(p.lights[0], [3.92, 12.85, 11.]));
-        assert!(close(p.lights[1], [3.92, 10.9, 11.]));
-        assert!(close(p.lights[2], [13.143, 5.135, 10.758]));
-        assert!(close(p.lights[3], [13.143, 3.185, 10.758]));
+        let [px, _, pz] = p.position;
+        assert!(close(
+            p.lights[0],
+            [px + g.first_pair[0], g.first_pair[2], pz + g.first_pair[1]]
+        ));
+        assert!(close(
+            p.lights[1],
+            [
+                px + g.first_pair[0],
+                g.first_pair[2] - g.lower_lamp_drop,
+                pz + g.first_pair[1]
+            ]
+        ));
+        assert!(close(
+            p.lights[2],
+            [
+                px + g.second_pair[0],
+                g.second_pair[2],
+                pz + g.second_pair[1]
+            ]
+        ));
+        assert!(close(
+            p.lights[3],
+            [
+                px + g.second_pair[0],
+                g.second_pair[2] - g.lower_lamp_drop,
+                pz + g.second_pair[1]
+            ]
+        ));
         // Yaw 90 turns the arm from +X to +Z.
         let p = &posts[3];
-        assert!(close(p.lights[0], [-11., 12.85, 3.92]));
-        assert!(close(p.lights[2], [-10.758, 5.135, 13.143]));
+        let [px, _, pz] = p.position;
+        assert!(close(
+            p.lights[0],
+            [px - g.first_pair[1], g.first_pair[2], pz + g.first_pair[0]]
+        ));
+        assert!(close(
+            p.lights[2],
+            [
+                px - g.second_pair[1],
+                g.second_pair[2],
+                pz + g.second_pair[0]
+            ]
+        ));
     }
 
     #[test]
     fn post_mesh_arm_reaches_the_glow_points() {
+        let g = crate::gameplay_values::transport::TRAFFIC_LIGHT_LAMP_GEOMETRY;
         for post in posts_from_roads(&[road(11, 15, [0., 0.])], 0).unwrap() {
-            // 0x44bc30 places the first pair at object point (15.92, 12.85, -1);
+            // 0x44bc30 places the first pair at its object-space offsets;
             // .tm vertices reach the object matrix with Z negated.
-            let arm = post.mesh_pose().transform().position([15.92, 12.85, 1.]);
+            let arm = post.mesh_pose().transform().position([
+                g.first_pair[0],
+                g.first_pair[2],
+                -g.first_pair[1],
+            ]);
             for (actual, expected) in arm.into_iter().zip(post.lights[0]) {
                 assert!((actual - expected).abs() < 1e-4, "yaw {}", post.yaw);
             }

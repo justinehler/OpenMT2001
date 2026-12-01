@@ -1859,8 +1859,10 @@ impl Intro {
                             } else {
                                 view.building_camera = false;
                                 view.controls.center = self.assets.selection.center(hit.category);
-                                view.controls.height = 120.;
-                                view.controls.radius = 80.;
+                                view.controls.height =
+                                    openmt2001::gameplay_values::camera::BLOCK_CAMERA_HEIGHT;
+                                view.controls.radius =
+                                    openmt2001::gameplay_values::camera::BLOCK_CAMERA_RADIUS;
                             }
                         }
                         Err(error) => {
@@ -2493,8 +2495,10 @@ impl Intro {
                                 }
                                 view.building_camera = false;
                                 view.controls.center = self.assets.selection.center(index.category);
-                                view.controls.height = 120.;
-                                view.controls.radius = 80.;
+                                view.controls.height =
+                                    openmt2001::gameplay_values::camera::BLOCK_CAMERA_HEIGHT;
+                                view.controls.radius =
+                                    openmt2001::gameplay_values::camera::BLOCK_CAMERA_RADIUS;
                             }
                         }
                     }

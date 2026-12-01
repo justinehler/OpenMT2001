@@ -682,7 +682,7 @@ fn manual_and_autosave_resume_due_business_actions_once_in_saved_order() {
                     let mut expected = vec![-10., -30., -20., -40.];
                     let action_amount = match kind {
                         0x11 => 0.,
-                        0x12 => -3.,
+                        0x12 => -conversion_quote(3),
                         _ => 11.,
                     };
                     if action_amount != 0. {

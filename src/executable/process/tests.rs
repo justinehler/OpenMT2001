@@ -483,3 +483,36 @@ fn original_contexts_have_unique_references() {
         }
     }
 }
+
+#[test]
+fn named_startup_outlives_executable_and_keeps_owner_lifetime() {
+    use crate::game_data::process::{FONT_SELECTOR, STARTUP};
+    let bytes = crate::process_runtime::synthetic_loader();
+    let store = crate::executable::game_data::extract(
+        &crate::pe::PeImage::parse(&bytes).unwrap(),
+        Default::default(),
+    )
+    .unwrap();
+    drop(bytes);
+    let (handle, mut activity) =
+        crate::process_runtime::startup_from_data(&store, "-debugstuff").unwrap();
+    let alias = handle.clone();
+    handle.set_performance8b26cc(37).unwrap();
+    assert_eq!(alias.performance8b26cc().unwrap(), 37);
+    assert!(activity.take_frontend_startup().is_ok());
+    assert!(activity.take_frontend_startup().is_err());
+    assert!(store.get(STARTUP).is_ok());
+    assert_eq!(
+        store.get(FONT_SELECTOR).unwrap(),
+        &crate::gameplay_values::process::FONT_SELECTOR
+    );
+    let before = store.capabilities().snapshot();
+    assert_eq!(
+        before
+            .iter()
+            .filter(|row| row.feature == "Process startup" && row.degraded())
+            .count(),
+        1
+    );
+    assert!(store.require_city("unrelated_city").is_ok());
+}

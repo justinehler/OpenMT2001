@@ -1,11 +1,11 @@
-//! Structural extraction of AI behaviour inputs. Each input is found by the
-//! instructions around its use, so it follows the code of whichever build is
-//! supplied. Operands are read as data; nothing is executed.
+//! Structural extraction of AI behaviour script and plan inputs. Numeric
+//! behaviour parameters come from `gameplay_values::ai`.
 use super::{raw_pe::RawPe, schema::UserVa};
 use crate::game_data::{
     Absence, GameItem, ItemKey, Requirement, SourceId, StoreBuilder, ai_behaviour::*,
 };
-use std::collections::{BTreeMap, BTreeSet};
+use crate::gameplay_values;
+use std::collections::BTreeSet;
 
 mod sites;
 use sites::Id;
@@ -16,14 +16,12 @@ struct Pattern {
     at: usize,
     steps: &'static [&'static str],
 }
-/// One use of an input. `fallback` shapes are other uses of the same constant,
-/// tried only in builds that have no use at all matching `primary`.
+/// One use of an input.
 struct Site {
     id: Id,
     /// Offset of the absolute address within the `at` instruction.
     operand: usize,
     primary: &'static [Pattern],
-    fallback: &'static [Pattern],
 }
 
 type Result<T> = std::result::Result<T, Absence>;
@@ -32,10 +30,6 @@ const CODE_LIMIT: usize = 32 * 1024 * 1024;
 /// Records 47b240 can index: selectors -1 through 9, then actions -1 through 9.
 const RECORDS: usize = 11;
 const RECORD: usize = 264;
-/// The profile switches, in address order. The engine uses seven of them.
-const SWITCHES: usize = 9;
-const USED_SWITCHES: [usize; 7] = [0, 1, 2, 3, 4, 5, 7];
-const CHARACTERS: usize = 10;
 
 struct Compiled {
     first: u8,
@@ -112,38 +106,30 @@ fn code<'a>(raw: &'a RawPe<'_>) -> Result<Vec<(u32, &'a [u8])>> {
 /// Every operand each site's shapes name, found in one pass over the code.
 struct Scan {
     primary: Vec<BTreeSet<u32>>,
-    fallback: Vec<BTreeSet<u32>>,
 }
 impl Scan {
     fn new(code: &[(u32, &[u8])]) -> Self {
         let mut compiled = Vec::new();
         for (index, site) in sites::ALL.iter().enumerate() {
-            for (fallback, patterns) in [(false, site.primary), (true, site.fallback)] {
-                for pattern in patterns {
-                    compiled.push((index, fallback, compile(pattern, site.operand)));
-                }
+            for pattern in site.primary {
+                compiled.push((index, compile(pattern, site.operand)));
             }
         }
         let mut first: [Vec<usize>; 256] = std::array::from_fn(|_| Vec::new());
-        for (index, (_, _, pattern)) in compiled.iter().enumerate() {
+        for (index, (_, pattern)) in compiled.iter().enumerate() {
             first[usize::from(pattern.first)].push(index);
         }
         let mut scan = Self {
             primary: vec![BTreeSet::new(); sites::ALL.len()],
-            fallback: vec![BTreeSet::new(); sites::ALL.len()],
         };
         for (_, bytes) in code {
             for (at, byte) in bytes.iter().enumerate() {
                 for &index in &first[usize::from(*byte)] {
-                    let (site, fallback, pattern) = &compiled[index];
+                    let (site, pattern) = &compiled[index];
                     let Some(address) = pattern.operand_at(bytes, at) else {
                         continue;
                     };
-                    let found = if *fallback {
-                        &mut scan.fallback[*site]
-                    } else {
-                        &mut scan.primary[*site]
-                    };
+                    let found = &mut scan.primary[*site];
                     // Two addresses already make the site ambiguous.
                     if found.len() < 2 {
                         found.insert(address);
@@ -153,40 +139,25 @@ impl Scan {
         }
         scan
     }
-    /// The address a site names, and whether it took a fallback shape.
-    fn address(&self, id: Id) -> Result<(u32, bool)> {
+    fn address(&self, id: Id) -> Result<u32> {
         let index = sites::ALL
             .iter()
             .position(|site| site.id == id)
             .ok_or(Absence::Missing)?;
-        let (found, derived) = if self.primary[index].is_empty() {
-            (&self.fallback[index], true)
-        } else {
-            (&self.primary[index], false)
-        };
+        let found = &self.primary[index];
         match found.len() {
             0 => Err(Absence::Missing),
-            1 => found
-                .first()
-                .map(|&address| (address, derived))
-                .ok_or(Absence::Missing),
+            1 => found.first().copied().ok_or(Absence::Missing),
             _ => Err(Absence::Ambiguous),
         }
     }
 }
 
-/// Reads one item's inputs and remembers whether any used a fallback shape.
 struct Reader<'a, 'b> {
     raw: &'a RawPe<'b>,
     scan: &'a Scan,
-    derived: bool,
 }
 impl<'a> Reader<'a, '_> {
-    fn address(&mut self, id: Id) -> Result<u32> {
-        let (address, derived) = self.scan.address(id)?;
-        self.derived |= derived;
-        Ok(address)
-    }
     fn data(&self, address: u32, len: usize) -> Result<&'a [u8]> {
         let end = u64::from(address) + len as u64;
         let inside = self.raw.sections().iter().any(|section| {
@@ -202,37 +173,9 @@ impl<'a> Reader<'a, '_> {
             .at(UserVa(address), len)
             .map_err(|_| Absence::Malformed)
     }
-    fn float_at(&self, address: u32) -> Result<f32> {
-        let value = f32::from_le_bytes(
-            self.data(address, 4)?
-                .try_into()
-                .map_err(|_| Absence::Malformed)?,
-        );
-        value.is_finite().then_some(value).ok_or(Absence::Malformed)
-    }
-    fn float(&mut self, id: Id) -> Result<f32> {
-        let address = self.address(id)?;
-        self.float_at(address)
-    }
-    fn floats<const N: usize>(&mut self, ids: [Id; N]) -> Result<[f32; N]> {
-        let mut values = [0.0; N];
-        for (value, id) in values.iter_mut().zip(ids) {
-            *value = self.float(id)?;
-        }
-        Ok(values)
-    }
-    fn double(&mut self, id: Id) -> Result<f64> {
-        let address = self.address(id)?;
-        let value = f64::from_le_bytes(
-            self.data(address, 8)?
-                .try_into()
-                .map_err(|_| Absence::Malformed)?,
-        );
-        value.is_finite().then_some(value).ok_or(Absence::Malformed)
-    }
     /// A script name, read only through its terminator.
-    fn name(&mut self, id: Id) -> Result<String> {
-        let address = self.address(id)?;
+    fn name(&self, id: Id) -> Result<String> {
+        let address = self.scan.address(id)?;
         let mut name = String::new();
         for offset in 0..64 {
             let at = address.checked_add(offset).ok_or(Absence::Malformed)?;
@@ -246,8 +189,8 @@ impl<'a> Reader<'a, '_> {
     }
     /// The records around selector zero of 47b240's strategy table; the action
     /// table follows it directly.
-    fn records(&mut self) -> Result<PlanRecords> {
-        let zero = self.address(Id::PlanRecords)?;
+    fn records(&self) -> Result<PlanRecords> {
+        let zero = self.scan.address(Id::PlanRecords)?;
         let first = zero.checked_sub(RECORD as u32).ok_or(Absence::Malformed)?;
         let bytes = self.data(first, 2 * RECORDS * RECORD)?;
         let mut strategies = [[0; RECORD]; RECORDS];
@@ -270,80 +213,11 @@ impl<'a> Reader<'a, '_> {
     }
 }
 
-/// A profile routine: load the fallback constant, bound the character, jump
-/// through a table, and in each case replace the loaded constant.
-fn switch(reader: &Reader<'_, '_>, body: &[u8]) -> Option<Result<FactorRow>> {
-    // mov eax,[esp+4]; fld m32; cmp eax,CHARACTERS-1; ja; jmp [eax*4+table]
-    if body[..4] != [0x8b, 0x44, 0x24, 0x04]
-        || body[4..6] != [0xd9, 0x05]
-        || body[10..12] != [0x83, 0xf8]
-        || usize::from(body[12]) != CHARACTERS - 1
-        || body[13] != 0x77
-        || body[15..18] != [0xff, 0x24, 0x85]
-    {
-        return None;
-    }
-    let row = || {
-        let fallback = reader.float_at(word(body, 6).ok_or(Absence::Malformed)?)?;
-        let table = word(body, 18).ok_or(Absence::Malformed)?;
-        let mut characters = [0.0; CHARACTERS];
-        for (index, value) in (0u32..).zip(characters.iter_mut()) {
-            let entry = table.checked_add(index * 4).ok_or(Absence::Malformed)?;
-            let case = reader
-                .raw
-                .at(UserVa(entry), 4)
-                .ok()
-                .and_then(|bytes| word(bytes, 0))
-                .ok_or(Absence::Malformed)?;
-            // fstp st(0); fld m32
-            let case = reader
-                .raw
-                .at(UserVa(case), 8)
-                .map_err(|_| Absence::Malformed)?;
-            if case[..4] != [0xdd, 0xd8, 0xd9, 0x05] {
-                return Err(Absence::Malformed);
-            }
-            *value = reader.float_at(word(case, 4).ok_or(Absence::Malformed)?)?;
-        }
-        Ok(FactorRow {
-            fallback,
-            characters,
-        })
-    };
-    Some(row())
-}
-fn profile_factors(reader: &Reader<'_, '_>, code: &[(u32, &[u8])]) -> Result<ProfileFactors> {
-    let mut switches = BTreeMap::new();
-    for (base, bytes) in code {
-        for (at, body) in (0u32..).zip(bytes.windows(22)) {
-            if let Some(row) = switch(reader, body) {
-                switches.insert(base.wrapping_add(at), row);
-                if switches.len() > SWITCHES {
-                    return Err(Absence::Ambiguous);
-                }
-            }
-        }
-    }
-    if switches.len() != SWITCHES {
-        return Err(Absence::Missing);
-    }
-    let switches: Vec<_> = switches.into_values().collect();
-    let mut rows = [FactorRow {
-        fallback: 0.0,
-        characters: [0.0; CHARACTERS],
-    }; 7];
-    for (row, index) in rows.iter_mut().zip(USED_SWITCHES) {
-        *row = switches[index]?;
-    }
-    Ok(ProfileFactors { rows })
-}
-
 fn add<T: GameItem>(
     builder: &mut StoreBuilder,
     key: ItemKey<T>,
     feature: &'static str,
-    reader: &mut Reader<'_, '_>,
-    build: impl FnOnce(&mut Reader<'_, '_>) -> Result<T>,
+    value: Result<T>,
 ) -> std::result::Result<(), String> {
     builder.declare(
         key,
@@ -352,9 +226,8 @@ fn add<T: GameItem>(
         vec![Requirement::Optional(feature)],
         vec![],
     )?;
-    reader.derived = false;
-    match build(reader) {
-        Ok(value) => builder.insert(key, value, reader.derived),
+    match value {
+        Ok(value) => builder.insert(key, value, false),
         Err(reason) => builder.unavailable(key, reason),
     }
 }
@@ -364,105 +237,65 @@ pub(crate) fn register(
     builder: &mut StoreBuilder,
 ) -> std::result::Result<(), String> {
     let code = code(raw);
-    // An unreadable code section leaves every input absent.
+    // An unreadable code section leaves every extracted input absent.
     let code = code.as_deref().unwrap_or(&[]);
     let scan = Scan::new(code);
-    let reader = &mut Reader {
-        raw,
-        scan: &scan,
-        derived: false,
-    };
+    let reader = Reader { raw, scan: &scan };
     add(
         builder,
         CONTROLLER_PARAMETERS,
         "AI controller",
-        reader,
-        |r| {
-            Ok(ControllerParameters {
-                recovered_cash: r.float(Id::RecoveredCash)?,
-                viable_cash: r.float(Id::ViableCash)?,
-                card_cash: r.float(Id::CardCash)?,
-            })
-        },
+        Ok(gameplay_values::ai::CONTROLLER_PARAMETERS),
     )?;
-    add(builder, FINANCE_PARAMETERS, "AI finance", reader, |r| {
-        Ok(FinanceParameters {
-            liquidation_income_scale: r.float(Id::LiquidationIncome)?,
-            recovery_income_scale: r.float(Id::RecoveryIncome)?,
-            liquidation_trim: r.float(Id::LiquidationTrim)?,
-            performance_margin: r.float(Id::PerformanceMargin)?,
-        })
-    })?;
+    add(
+        builder,
+        FINANCE_PARAMETERS,
+        "AI finance",
+        Ok(gameplay_values::ai::FINANCE_PARAMETERS),
+    )?;
     add(
         builder,
         MAINTENANCE_PARAMETERS,
         "AI maintenance",
-        reader,
-        |r| {
-            Ok(MaintenanceParameters {
-                portfolio_land_scale: r.float(Id::PortfolioLand)?,
-                sale_chance_scale: r.float(Id::SaleChance)?,
-                removed_profit_factor: r.double(Id::RemovedProfit)?,
-                removed_value_scale: r.float(Id::RemovedValue)?,
-            })
-        },
+        Ok(gameplay_values::ai::MAINTENANCE_PARAMETERS),
     )?;
     add(
         builder,
         CONSTRUCTION_CHOICE,
         "AI construction choices",
-        reader,
-        |r| {
-            Ok(ConstructionChoice {
-                demand_divisor: r.float(Id::DemandDivisor)?,
-                cash_reserve: r.float(Id::CashReserve)?,
-                demolition_margin: r.float(Id::DemolitionMargin)?,
-                housing_cash: r.float(Id::HousingCash)?,
-                housing_budget_share: r.float(Id::HousingShare)?,
-                housing_budget_floor: r.float(Id::HousingFloor)?,
-                footprint_factors: r.floats([
-                    Id::Footprint0,
-                    Id::Footprint1,
-                    Id::Footprint2,
-                    Id::Footprint3,
-                ])?,
-                floor_factors: r.floats([Id::Floor0, Id::Floor1, Id::Floor2, Id::Floor3])?,
-            })
-        },
+        Ok(gameplay_values::ai::CONSTRUCTION_CHOICE),
     )?;
-    add(builder, OFFER_PARAMETERS, "AI offers", reader, |r| {
-        Ok(OfferParameters {
-            auction_cash: r.float(Id::AuctionCash)?,
-            auction_margin: r.float(Id::AuctionMargin)?,
-            retry_chance_scale: r.float(Id::RetryChance)?,
-            retry_premium_scale: r.float(Id::RetryPremium)?,
-            takeover_cash: r.float(Id::TakeoverCash)?,
-        })
-    })?;
-    add(builder, PROFILE_FACTORS, "AI profiles", reader, |r| {
-        profile_factors(r, code)
-    })?;
+    add(
+        builder,
+        OFFER_PARAMETERS,
+        "AI offers",
+        Ok(gameplay_values::ai::OFFER_PARAMETERS),
+    )?;
+    add(
+        builder,
+        PROFILE_FACTORS,
+        "AI profiles",
+        Ok(gameplay_values::ai::PROFILE_FACTORS),
+    )?;
     add(
         builder,
         STRATEGY_SCRIPTS,
         "AI strategy scripts",
-        reader,
-        |r| {
+        (|| {
             Ok(StrategyScripts {
                 names: [
-                    r.name(Id::IdleScript)?,
-                    r.name(Id::ModeThreeScript)?,
-                    r.name(Id::ModeFourScript)?,
+                    reader.name(Id::IdleScript)?,
+                    reader.name(Id::ModeThreeScript)?,
+                    reader.name(Id::ModeFourScript)?,
                 ],
             })
-        },
+        })(),
     )?;
     add(
         builder,
         PLAN_RECORDS,
         "AI strategy selection",
-        reader,
-        |r| r.records(),
+        reader.records(),
     )?;
     Ok(())
 }

@@ -65,7 +65,12 @@ pub fn initialize_block(
     category_id: u32,
     caller: BlockCaller,
 ) -> Result<(), String> {
-    let input = block(assets, category_id, 120f32.to_bits(), 80f32.to_bits())?;
+    let input = block(
+        assets,
+        category_id,
+        openmt2001::gameplay_values::camera::BLOCK_CAMERA_HEIGHT.to_bits(),
+        openmt2001::gameplay_values::camera::BLOCK_CAMERA_RADIUS.to_bits(),
+    )?;
     if matches!(caller, BlockCaller::StrategicDoubleClick) {
         owner.reset_yaw();
     }

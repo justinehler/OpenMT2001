@@ -7,6 +7,7 @@ use crate::{
         schema::{FileOffset, SourceSpan, UserVa},
     },
     game_data::{GameItem, ItemKey, players::*},
+    gameplay_values,
 };
 use sha2::{Digest, Sha256};
 
@@ -165,20 +166,11 @@ fn project(
     spans: [Result<SourceSpan, Absence>; 5],
 ) -> Result<(), String> {
     let bytes = |item: usize| source(raw, spans[item]?);
-    let float = |item| -> Result<f32, Absence> {
-        let b = bytes(item)?;
-        let value = f32::from_le_bytes(b.try_into().map_err(|_| Absence::Malformed)?);
-        if value.is_finite() {
-            Ok(value)
-        } else {
-            Err(Absence::Malformed)
-        }
-    };
     add(
         builder,
         INITIAL_CASH,
         "Initial player cash",
-        float(0).map(|amount| InitialCash { amount }),
+        Ok(gameplay_values::players::INITIAL_CASH),
     )?;
     add(
         builder,
@@ -196,7 +188,7 @@ fn project(
         builder,
         NOTIFICATION,
         "Player cash notifications",
-        float(2).map(|threshold| Notification { threshold }),
+        Ok(gameplay_values::players::NOTIFICATION),
     )?;
     add(
         builder,
@@ -215,14 +207,7 @@ fn project(
         builder,
         SAVE_COMPATIBILITY,
         "Session save compatibility",
-        (|| {
-            let b = bytes(4)?;
-            Ok(SaveCompatibility {
-                words: std::array::from_fn(|i| {
-                    u32::from_le_bytes([b[i * 4], b[i * 4 + 1], b[i * 4 + 2], b[i * 4 + 3]])
-                }),
-            })
-        })(),
+        Ok(gameplay_values::players::SAVE_COMPATIBILITY),
     )
 }
 pub(super) fn extract(raw: &RawPe<'_>, builder: &mut StoreBuilder) -> Result<(), String> {

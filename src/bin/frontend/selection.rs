@@ -835,7 +835,7 @@ mod tests {
             eye: [0., 100., 0.],
             target: [0., 100., 1.],
             up: [0., 1., 0.],
-            vertical_fov: 53.,
+            vertical_fov: openmt2001::gameplay_values::camera::CITY_VERTICAL_FOV,
         };
         for layout in [Stretch, Aspect] {
             let size = crate::frame_target::world_logical_size([1920, 1080], layout);
@@ -888,7 +888,7 @@ mod tests {
             eye: [0., 10., 0.],
             target: [0., 10., -1.],
             up: [0., 1., 0.],
-            vertical_fov: 53.,
+            vertical_fov: openmt2001::gameplay_values::camera::CITY_VERTICAL_FOV,
         };
         for (scale, far) in [(1., 3000.), (2., 6000.)] {
             let frustum =

@@ -273,20 +273,8 @@ impl Board {
                     while cell(x, y + h) == marker {
                         h += 1;
                     }
-                    let (size, kind, angle) = match (marker, w, h) {
-                        (b'.', 4, 5) => ([25., 82.], 2, 0.),
-                        (b'.', 6, 5) => ([37., 82.], 4, 0.),
-                        (b'.', 7, 3) => ([82., 25.], 1, 90.),
-                        (b'.', 7, 4) => ([82., 37.], 3, 90.),
-                        (b'.', 2, 5) => ([12., 82.], 6, 0.),
-                        (b'+', 4, 3) => ([25., 25.], 12, 0.),
-                        (b'+', 4, 4) => ([25., 37.], 13, 0.),
-                        (b'+', 6, 3) => ([37., 25.], 14, 90.),
-                        (b'+', 6, 4) => ([37., 37.], 15, 0.),
-                        (b'+', 2, 3) => ([12., 25.], 16, 0.),
-                        _ => {
-                            return Err(format!("unrecognized road rectangle at {x},{y}: {w}x{h}"));
-                        }
+                    let Some((size, kind, angle)) = road_piece(marker, w, h) else {
+                        return Err(format!("unrecognized road rectangle at {x},{y}: {w}x{h}"));
                     };
                     roads.push(Road {
                         grid: [x, y, w, h],
@@ -398,6 +386,20 @@ impl Board {
 /// Same N/E/S/W depth-first edge visitation as 00448bc0. Neighbors can be
 /// revisited through a different edge; a conventional node-visited BFS changes
 /// the native assignment order. All recovered dimensions are exact half-units.
+fn road_piece(marker: u8, w: usize, h: usize) -> Option<([f32; 2], u32, f32)> {
+    let intersection = match marker {
+        b'.' => false,
+        b'+' => true,
+        _ => return None,
+    };
+    crate::gameplay_values::world::ROAD_PIECES
+        .iter()
+        .find(|piece| {
+            piece.intersection == intersection && piece.grid_width == w && piece.grid_height == h
+        })
+        .map(|piece| (piece.size, piece.kind, piece.angle))
+}
+
 fn connect(roads: &mut [Road], index: usize) {
     let [x, y, w, h] = roads[index].grid.map(|v| v as i32);
     let probes = [
@@ -661,5 +663,19 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn road_pieces_match_gameplay_values() {
+        for piece in crate::gameplay_values::world::ROAD_PIECES {
+            let marker = if piece.intersection { b'+' } else { b'.' };
+            assert_eq!(
+                road_piece(marker, piece.grid_width, piece.grid_height),
+                Some((piece.size, piece.kind, piece.angle))
+            );
+        }
+        assert_eq!(road_piece(b'.', 1, 1), None);
+        assert_eq!(road_piece(b'+', 1, 1), None);
+        assert_eq!(road_piece(b'*', 4, 5), None);
     }
 }

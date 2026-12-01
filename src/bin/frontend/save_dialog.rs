@@ -1892,10 +1892,10 @@ mod tests {
             let map = read("OPENMT2001_INTRO_MAP");
             let exe = read("OPENMT2001_EXE");
             let camera = CameraSample {
-                eye: [26., 586., -695.],
-                target: [26., 463., -595.],
+                eye: openmt2001::gameplay_values::camera::WORLD_RESET_EYE,
+                target: openmt2001::gameplay_values::camera::WORLD_RESET_TARGET,
                 up: [0., 1., 0.],
-                vertical_fov: 45.,
+                vertical_fov: openmt2001::gameplay_values::camera::MENU_VERTICAL_FOV,
             };
             let scene = render_scene::assemble(Request {
                 build_file: &build_file,

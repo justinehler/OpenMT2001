@@ -11,11 +11,12 @@ fn pair(seed: u8, kind: u32) -> Capture {
     Capture::from_records([row(seed, kind), row(seed.wrapping_add(19), u32::MAX)])
 }
 fn sample() -> CameraSample {
+    use crate::gameplay_values::camera as camera_values;
     CameraSample {
-        eye: [26., 586., -695.],
-        target: [26., 463., -595.],
+        eye: camera_values::WORLD_RESET_EYE,
+        target: camera_values::WORLD_RESET_TARGET,
         up: [0., 1., 0.],
-        vertical_fov: 53.,
+        vertical_fov: camera_values::CITY_VERTICAL_FOV,
     }
 }
 
@@ -36,9 +37,9 @@ fn primary_projection_has_exact_pose_mask_and_keeps_all_return_bytes() {
             assert_eq!(after.records()[0][i], before.records()[0][i], "byte{i:x}");
         }
     }
-    let expected = [26f32, 586., -695.].map(f32::to_le_bytes);
+    let expected = crate::gameplay_values::camera::WORLD_RESET_EYE.map(f32::to_le_bytes);
     assert_eq!(&after.records()[0][0x4c..0x58], expected.as_flattened());
-    let expected_target = [26f32, 463., -595.].map(f32::to_le_bytes);
+    let expected_target = crate::gameplay_values::camera::WORLD_RESET_TARGET.map(f32::to_le_bytes);
     let expected_up = [0.25f32, 0.5, -0.75].map(f32::to_le_bytes);
     assert_eq!(
         &after.records()[0][0x58..0x64],
