@@ -39,6 +39,13 @@ impl Inspection {
         ) else {
             return false;
         };
+        if self.stats_panel.take_click_cue()
+            && let Err(error) = self
+                .gameplay_sound_player
+                .apply(crate::gameplay_sound::Operation::UiLightClick)
+        {
+            eprintln!("Statistics button sound: {error}");
+        }
         self.time_panel.cancel_input();
         self.time_pressed = None;
         self.auction_panel.cancel_press();

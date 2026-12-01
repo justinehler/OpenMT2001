@@ -978,7 +978,24 @@ impl View {
     /// Native generic 443360 buttons sound on first held entry. Save list
     /// rows and slider tracks are separate, silent widget classes.
     pub fn pointer_click_cue(&mut self, assets: &Assets, pointer: Option<[f32; 2]>) -> bool {
-        if !self.visible || !self.held || self.busy || self.modal.is_some() {
+        if !self.visible || !self.held || self.busy {
+            self.cue_latch = None;
+            return false;
+        }
+        // Save As uses the same mode-3 confirm children (4960f0).
+        if self.modal == Some(Modal::Name) {
+            let target = pointer.and_then(|p| {
+                NAME_BUTTONS
+                    .into_iter()
+                    .enumerate()
+                    .find(|(i, b)| inside(*b, p) && self.name_button_enabled(*i == 0))
+                    .map(|(i, _)| CueTarget::Prompt(i))
+            });
+            let cue = target.is_some() && target != self.cue_latch;
+            self.cue_latch = target;
+            return cue;
+        }
+        if self.modal.is_some() {
             self.cue_latch = None;
             return false;
         }
@@ -1269,6 +1286,28 @@ mod tests {
         view.mouse(&assets, Some([50., 375.]), true);
         view.mouse(&assets, Some([50., 375.]), false);
         assert_eq!(view.modal, Some(Modal::Name));
+        for (i, b) in NAME_BUTTONS.into_iter().enumerate() {
+            let p = [(b[0] + b[2]) * 0.5, (b[1] + b[3]) * 0.5];
+            view.mouse(&assets, Some(p), true);
+            assert_eq!(
+                view.pointer_click_cue(&assets, Some(p)),
+                i == 1,
+                "empty Save is disabled"
+            );
+            view.mouse(&assets, None, false);
+        }
+        view.name = "valid".into();
+        for b in NAME_BUTTONS {
+            let p = [(b[0] + b[2]) * 0.5, (b[1] + b[3]) * 0.5];
+            view.mouse(&assets, Some(p), true);
+            assert!(view.pointer_click_cue(&assets, Some(p)));
+            assert!(!view.pointer_click_cue(&assets, Some(p)));
+            assert!(!view.pointer_click_cue(&assets, None));
+            assert!(view.pointer_click_cue(&assets, Some(p)));
+            view.mouse(&assets, None, false);
+            assert_eq!(view.modal, Some(Modal::Name));
+        }
+        view.name.clear();
         view.input(&assets, "test1-inprogressgame");
         assert_eq!(view.name, "test1-inprogressgame");
         assert!(view.mouse(&assets, Some([350., 250.]), true).is_none());
