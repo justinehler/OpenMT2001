@@ -312,14 +312,16 @@ impl<'a> PeImage<'a> {
             resolver::{BindingSource, ResolveError, Resolver},
             schema::*,
         };
+        let derived = |binding: crate::executable::resolver::Binding| match binding.source {
+            BindingSource::Derived { bytes, .. } => <[u8; 4]>::try_from(bytes)
+                .map(|scalar| (f32::from_le_bytes(scalar), true))
+                .map_err(|_| ResolveError::Malformed("invalid auction scalar length".into())),
+            _ => Err(ResolveError::Malformed("auction scalar not derived".into())),
+        };
         if let View::Identity { raw, bytes } = &self.view
             && let Some(binding) = crate::executable::known::auction_retry(raw, bytes)?
-            && let BindingSource::Derived { bytes, .. } = binding.source
         {
-            let scalar: [u8; 4] = bytes
-                .try_into()
-                .map_err(|_| ResolveError::Malformed("invalid auction scalar length".into()))?;
-            return Ok((f32::from_le_bytes(scalar), true));
+            return derived(binding);
         }
         match &self.view {
             View::Resolved(data) => {
@@ -334,7 +336,15 @@ impl<'a> PeImage<'a> {
                 ))
             }
             View::Identity { raw, .. } => {
-                crate::executable::derived::float_auction_retry(raw).map(|value| (value, false))
+                use crate::executable::derived::{float_auction_retry, locate_disc_auction_retry};
+                match float_auction_retry(raw) {
+                    // No loan cash comparison at all: an unreviewed copy of
+                    // the disc build supplies the parameter from its cap.
+                    Err(ResolveError::Unresolved(_)) => {
+                        locate_disc_auction_retry(raw).and_then(derived)
+                    }
+                    other => other.map(|value| (value, false)),
+                }
             }
         }
     }
