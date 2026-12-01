@@ -24,6 +24,18 @@ use openmt2001::{
     texture::TextureSet,
 };
 use std::{fs, path::Path};
+
+/// 41e1e8..41e22c creates the clickable title child from AREA1's left,
+/// top and right and AREA2's bottom, independently of the colored backing.
+fn property_title_action_bounds(first: [f32; 4], second: [f32; 4]) -> [f32; 4] {
+    [first[0], first[1], first[2], second[3]]
+}
+
+fn property_title_control(bounds: [f32; 4], point: [f32; 2]) -> Option<u32> {
+    crate::cursor::control_hover(bounds, Some(point))
+        .then_some(crate::utility_report::PROPERTY_TITLE_CONTROL)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct OwnedRow {
     label: u32,
@@ -61,6 +73,7 @@ pub struct Assets {
     property_base: Vec<Surface>,
     welcome_body_bounds: [f32; 4],
     property_title_bounds: [f32; 4],
+    property_title_action_bounds: [f32; 4],
     property_title_text_bounds: [f32; 4],
     navigator_title_bounds: [f32; 4],
     property_title_icon: Surface,
@@ -356,6 +369,10 @@ impl Assets {
                 .ok_or_else(|| format!("property {name} missing"))
         };
         let navigator_title_bounds = navigator_report::title_bounds(
+            title_area("P_MAIN_TITLE_AREA1")?,
+            title_area("P_MAIN_TITLE_AREA2")?,
+        );
+        let property_title_action_bounds = property_title_action_bounds(
             title_area("P_MAIN_TITLE_AREA1")?,
             title_area("P_MAIN_TITLE_AREA2")?,
         );
@@ -662,6 +679,7 @@ impl Assets {
             property_base,
             welcome_body_bounds,
             property_title_bounds,
+            property_title_action_bounds,
             property_title_text_bounds,
             navigator_title_bounds,
             property_title_icon,
@@ -1020,6 +1038,12 @@ impl Assets {
         let hit = |[l, t, r, b]: [f32; 4]| {
             point[0] >= l && point[0] <= r && point[1] >= t && point[1] <= b
         };
+        // Parent title remains active over all property reports/submodes.
+        // 41fe6f..41fe8c routes this child directly to 404460, with no
+        // side-button or tutorial control event.
+        if let Some(control) = property_title_control(self.property_title_action_bounds, point) {
+            return Some(control);
+        }
         for (index, bounds) in self.property_side_bounds.iter().enumerate() {
             if hit(*bounds)
                 && report.side_controls(category, self.property_lease_available[category])[index]
@@ -5055,6 +5079,21 @@ mod tests {
     }
 
     #[test]
+    fn property_title_hit_uses_unshifted_two_line_child_rectangle() {
+        let bounds = property_title_action_bounds([30., 5., 180., 15.], [40., 15., 190., 29.]);
+        assert_eq!(bounds, [30., 5., 180., 29.]);
+        for point in [[31., 5.], [179., 29.], [100., 10.], [100., 24.]] {
+            assert_eq!(
+                property_title_control(bounds, point),
+                Some(crate::utility_report::PROPERTY_TITLE_CONTROL)
+            );
+        }
+        // Decorative backing/icon and caption inset do not shift the child.
+        for point in [[30., 10.], [180., 10.], [100., 4.], [100., 30.]] {
+            assert_eq!(property_title_control(bounds, point), None);
+        }
+    }
+    #[test]
     fn locator_list_retains_full_size_rows_green_heading_and_full_height_track() {
         let tab = ui::synthetic_text_font(7, 9);
         let mut pages = [Surface::solid(), Surface::solid()];
@@ -5545,6 +5584,19 @@ mod tests {
                 if !report.available(block.id) {
                     continue;
                 }
+                let mut title = crate::utility_report::View::default();
+                title.select(Some(block.id));
+                let [l, t, r, b] = assets.property_title_action_bounds;
+                assets.property_pointer(
+                    &mut title,
+                    Some([(l + r) as i32, (t + b) as i32]),
+                    &report,
+                    block.id,
+                );
+                assert!(title.mouse(true));
+                assert!(title.mouse(false));
+                assert_eq!(title.take_property_reselect(), Some(block.id));
+                assert_eq!(title.take_tutorial_control(), None);
                 let (_panel, bounds) = assets.block_panel(&renderer, &report, block.id).unwrap();
                 assert!(bounds[2] < 200.);
                 if report.categories[block.id].is_some() {
