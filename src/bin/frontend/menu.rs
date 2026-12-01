@@ -4,7 +4,7 @@
 //! Textures currently use individual images rather than original packed pages;
 //! bitmap metrics are native-checked, but line rasterization is a GPU approximation.
 //! Unimplemented pending screens remain development UI; desktop Quit uses the shared modal.
-use crate::ui::Surface;
+use crate::ui::{self, Surface};
 use openmt2001::content_path::ContentPath as _;
 // The shared modal and the preferred-profile token sit below the menu (#99).
 pub(crate) use crate::{desktop_quit, modal_frame, preferred_token};
@@ -384,6 +384,7 @@ pub struct Menu {
     pub pressed: bool,
     pressed_origin: Option<usize>,
     light_click_target: Option<(u8, usize)>,
+    picker_input: PickerInput,
     pointer_position: Option<[f32; 2]>,
     pub pending: Option<usize>,
     desktop_quit: desktop_quit::Modal,
@@ -421,6 +422,51 @@ fn generic_cue_target(
         MenuCuePage::Profile => selected.filter(|&i| i < 4 && enabled).map(|i| (3, i)),
         MenuCuePage::Single => selected.filter(|&i| i < 4 && enabled).map(|i| (4, i)),
         MenuCuePage::Other => None,
+    }
+}
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum PickerControl {
+    Row,
+    Radio,
+    Repeat,
+}
+#[derive(Default)]
+pub(crate) struct PickerInput {
+    radio: Option<(u8, usize)>,
+    // Each original arrow owns its counter; leaving pauses it until re-entry.
+    repeats: Vec<((u8, usize), ui::ButtonRepeat)>,
+}
+impl PickerInput {
+    pub(crate) fn cancel(&mut self) {
+        self.radio = None;
+        self.repeats.clear();
+    }
+    pub(crate) fn sample(
+        &mut self,
+        target: Option<((u8, usize), PickerControl)>,
+        service: bool,
+    ) -> bool {
+        let previous = self.radio;
+        self.radio = target
+            .filter(|(_, kind)| *kind == PickerControl::Radio)
+            .map(|(key, _)| key);
+        let Some((key, kind)) = target else {
+            return false;
+        };
+        match kind {
+            PickerControl::Row => service,
+            PickerControl::Radio => previous != Some(key),
+            PickerControl::Repeat => {
+                if let Some((_, repeat)) = self.repeats.iter_mut().find(|(id, _)| *id == key) {
+                    service && repeat.held()
+                } else {
+                    let mut repeat = ui::ButtonRepeat::default();
+                    repeat.press();
+                    self.repeats.push((key, repeat));
+                    true
+                }
+            }
+        }
     }
 }
 fn held_entry_click(last: &mut Option<(u8, usize)>, target: Option<(u8, usize)>) -> bool {
@@ -545,6 +591,7 @@ impl Menu {
         if before_session {
             self.observe_ui_tick(self.ui_tick.wrapping_add(1));
         }
+        self.service_picker_controls(true);
         self.skirmish.advance_highlight();
         self.multiplayer.advance_highlight();
         if !self.desktop_quit.active() && self.multiplayer.visible {
@@ -601,6 +648,7 @@ impl Menu {
         self.pressed = false;
         self.pressed_origin = None;
         self.light_click_target = None;
+        self.picker_input.cancel();
     }
     pub fn settings_snapshot(&self) -> crate::profile_settings::Snapshot {
         crate::profile_settings::Snapshot {
@@ -779,6 +827,7 @@ impl Menu {
             pressed: false,
             pressed_origin: None,
             light_click_target: None,
+            picker_input: Default::default(),
             pointer_position: None,
             pending: None,
             desktop_quit: Default::default(),
@@ -864,6 +913,51 @@ impl Menu {
         if self.profile.visible && self.profile.list_mouse(self.pressed, self.selected) {
             self.dirty = true;
         }
+        self.service_picker_controls(false);
+    }
+    fn picker_target(&self) -> Option<((u8, usize), PickerControl)> {
+        if self.pending.is_some()
+            || self.desktop_input_blocked()
+            || self.settings.page.is_some()
+            || self.multiplayer.visible
+            || self.skirmish.visible()
+            || self.load.visible
+        {
+            return None;
+        }
+        // Captured tracks keep ownership outside their rectangle (432360).
+        if self.pressed
+            && (self.profile.visible && self.profile.is_scroll_track(self.pressed_origin)
+                || self.single.visible && self.single.is_scroll_track(self.pressed_origin))
+        {
+            return None;
+        }
+        let i = self.pointer_position.and_then(|p| self.hit(p))?;
+        if self.profile.visible {
+            self.profile
+                .scroll_arrow(i)
+                .then_some(((6, i), PickerControl::Repeat))
+        } else if self.single.visible {
+            self.single.held_control(i).map(|kind| ((7, i), kind))
+        } else {
+            None
+        }
+    }
+    fn service_picker_controls(&mut self, service: bool) {
+        if !self.pressed {
+            self.picker_input.cancel();
+            return;
+        }
+        let target = self.picker_target();
+        if self.picker_input.sample(target, service) {
+            let ((page, i), _) = target.unwrap();
+            if page == 6 {
+                self.profile.activate(i);
+            } else {
+                self.single.activate(i);
+            }
+            self.dirty = true;
+        }
     }
     /// 443360 emits its light click on the first held entry and on a held
     /// leave/re-entry. The audio latch is separate from release activation.
@@ -911,13 +1005,21 @@ impl Menu {
             MenuCuePage::Single => self.single.generic_click_enabled(i),
             _ => false,
         });
-        let target = generic_cue_target(
-            page,
-            self.selected,
-            self.pressed,
-            self.pending.is_some(),
-            enabled,
-        );
+        let target = self
+            .picker_target()
+            .filter(|(_, kind)| {
+                *kind != PickerControl::Row && self.pressed && self.pending.is_none()
+            })
+            .map(|(key, _)| key)
+            .or_else(|| {
+                generic_cue_target(
+                    page,
+                    self.selected,
+                    self.pressed,
+                    self.pending.is_some(),
+                    enabled,
+                )
+            });
         held_entry_click(&mut self.light_click_target, target)
     }
     /// Bounded original button hover. Query the actual pointer, never keyboard selection.
@@ -1056,6 +1158,9 @@ impl Menu {
         self.sync_main_panel();
     }
     fn mouse_button_inner(&mut self, pressed: bool, participant_down: bool) {
+        if !pressed {
+            self.picker_input.cancel();
+        }
         if self.desktop_exit_requested {
             return;
         }
@@ -1144,6 +1249,7 @@ impl Menu {
                 self.dirty = true;
             }
         } else if !profile_row
+            && self.picker_target().is_none()
             && release_activates_without_track(
                 self.pressed,
                 self.pressed_origin,
@@ -1156,6 +1262,7 @@ impl Menu {
             self.activate();
         }
         self.select(self.selected, pressed);
+        self.service_picker_controls(false);
     }
     pub fn activate(&mut self) {
         self.activate_inner();
@@ -1827,6 +1934,29 @@ mod light_click_tests {
         MenuCuePage, generic_cue_target, held_entry_click, main_button_state, release_activates,
         release_activates_without_track,
     };
+
+    #[test]
+    fn picker_repeats_and_radios_cue_on_entry_without_release_activation() {
+        use super::{PickerControl, PickerInput};
+        let mut input = PickerInput::default();
+        let arrow = Some(((6, 17), PickerControl::Repeat));
+        let mut cue = None;
+        assert!(input.sample(arrow, false));
+        assert!(held_entry_click(&mut cue, arrow.map(|(key, _)| key)));
+        for _ in 1..=10 {
+            assert!(!input.sample(arrow, true));
+            assert!(!held_entry_click(&mut cue, arrow.map(|(key, _)| key)));
+        }
+        assert!(input.sample(arrow, true));
+        assert!(!input.sample(None, true));
+        assert!(!held_entry_click(&mut cue, None));
+        assert!(!input.sample(arrow, false));
+        assert!(held_entry_click(&mut cue, arrow.map(|(key, _)| key)));
+        assert!(input.sample(arrow, true));
+        input.cancel(); // release / focus loss adds nothing
+        assert!(!input.sample(None, true));
+        assert!(input.sample(arrow, false)); // next press resets delay
+    }
 
     #[test]
     fn generic_button_first_held_entry_and_reentry_cue() {

@@ -136,6 +136,316 @@ mod campaign_picker_tests {
         }
     }
 
+    fn held_sample(
+        panel: &mut SinglePlayer,
+        input: &mut crate::menu::PickerInput,
+        p: [f32; 2],
+        service: bool,
+    ) -> bool {
+        panel.pointer(p);
+        let target = panel
+            .hit(p)
+            .and_then(|i| panel.held_control(i).map(|kind| ((7, i), kind)));
+        let pulse = input.sample(target, service);
+        if pulse {
+            panel.activate(target.unwrap().0.1);
+        }
+        pulse
+    }
+
+    #[test]
+    #[ignore = "requires original menu assets; CPU pointer routing only"]
+    fn picker_menu_pointer_hold_drag_reentry_release_and_tracks() {
+        let scratch = Scratch::new();
+        fs::write(
+            scratch.0.join("profiles.txt"),
+            format!(
+                "OpenMT2001 profiles 1\n0\n{}\n",
+                (0..12)
+                    .map(|i| format!("Player{i}"))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            ),
+        )
+        .unwrap();
+        let read = |key| fs::read(openmt2001::fixtures::path(key)).unwrap();
+        let directory = read("ARCHIVE_DIR");
+        let archive = read("ARCHIVE_BIN");
+        let executable = read("EXE");
+        let index = ArchiveIndex::parse(&directory, archive.len() as u64).unwrap();
+        let parameter = openmt2001::fixtures::path("PARAMETERS");
+        let exe = openmt2001::fixtures::path("EXE");
+        let mut menu = crate::menu::Menu::new(
+            crate::menu::Assets::load(
+                &index,
+                &archive,
+                parameter.parent().unwrap().parent().unwrap(),
+                &exe.parent()
+                    .unwrap()
+                    .parent()
+                    .unwrap()
+                    .join("US/language/usa"),
+                &openmt2001::fixtures::path("SCRIPTS"),
+                scratch.0.clone(),
+                scratch.0.join("saves"),
+                &executable,
+            )
+            .unwrap(),
+        );
+        let tick = |menu: &mut crate::menu::Menu| menu.desktop_ui_event1(Default::default(), true);
+        menu.select(Some(0), false);
+        menu.activate();
+        let top_row = [210., 205.];
+        assert_eq!(menu.hit(top_row), Some(4));
+        let down = [448., 283.];
+        menu.pointer(down);
+        menu.mouse_button(true);
+        assert!(menu.light_click_on_held_entry());
+        assert_eq!(menu.hit(top_row), Some(5));
+        for _ in 1..=10 {
+            tick(&mut menu);
+        }
+        assert_eq!(menu.hit(top_row), Some(5));
+        tick(&mut menu);
+        assert_eq!(menu.hit(top_row), Some(6));
+        assert!(!menu.light_click_on_held_entry());
+        menu.pointer([-1.; 2]);
+        assert!(!menu.light_click_on_held_entry());
+        for _ in 0..20 {
+            tick(&mut menu);
+        }
+        assert_eq!(menu.hit(top_row), Some(6));
+        menu.pointer(down);
+        assert!(menu.light_click_on_held_entry());
+        tick(&mut menu);
+        assert_eq!(menu.hit(top_row), Some(7));
+        menu.mouse_button(false);
+        assert_eq!(menu.hit(top_row), Some(7));
+        menu.pointer([448., 240.]);
+        menu.mouse_button(true); // retain track even when dragging onto an arrow
+        menu.pointer(down);
+        assert!(!menu.light_click_on_held_entry()); // track still owns this drag
+        assert_eq!(menu.hit(top_row), Some(9));
+        menu.mouse_button(false);
+        assert_eq!(menu.hit(top_row), Some(9));
+        menu.select(Some(3), false);
+        menu.activate(); // close Player Selection
+
+        menu.single = custom_panel(&scratch);
+        menu.single
+            .custom
+            .as_mut()
+            .unwrap()
+            .rows
+            .extend((0..40).map(|_| custom::Row::Space));
+        menu.pointer([80., 117.]);
+        menu.mouse_button(true);
+        assert_eq!(menu.single.custom.as_ref().unwrap().selected, None);
+        menu.mouse_button(false); // a complete click between services is inert
+        assert_eq!(menu.single.custom.as_ref().unwrap().selected, None);
+        menu.mouse_button(true);
+        tick(&mut menu);
+        assert_eq!(menu.single.custom.as_ref().unwrap().selected, Some(0));
+        assert!(!menu.light_click_on_held_entry());
+        menu.pointer([80., 129.]);
+        assert_eq!(menu.single.custom.as_ref().unwrap().selected, Some(0));
+        tick(&mut menu);
+        assert_eq!(menu.single.custom.as_ref().unwrap().selected, Some(1));
+        menu.pointer([80., 105.]); // heading cannot change the choice
+        assert_eq!(menu.single.custom.as_ref().unwrap().selected, Some(1));
+        menu.pointer([-1.; 2]);
+        menu.mouse_button(false);
+        assert_eq!(menu.single.custom.as_ref().unwrap().selected, Some(1));
+        menu.pointer([310., 438.]);
+        menu.mouse_button(true);
+        assert!(menu.light_click_on_held_entry());
+        assert_eq!(menu.single.custom.as_ref().unwrap().first, 1);
+        for _ in 1..=10 {
+            tick(&mut menu);
+        }
+        assert_eq!(menu.single.custom.as_ref().unwrap().first, 1);
+        tick(&mut menu);
+        assert_eq!(menu.single.custom.as_ref().unwrap().first, 2);
+        menu.mouse_button(false);
+        assert_eq!(menu.single.custom.as_ref().unwrap().first, 2);
+        // Empty Custom radios retain their choice after leaving and releasing.
+        menu.single.custom.as_mut().unwrap().rows.clear();
+        menu.single.custom.as_mut().unwrap().selected = None;
+        menu.single.scenario.bounds[18] = [140., 50., 160., 70.];
+        menu.pointer([150., 60.]);
+        menu.mouse_button(true);
+        assert_eq!(menu.single.difficulty, 1);
+        assert!(menu.light_click_on_held_entry());
+        assert!(!menu.light_click_on_held_entry());
+        menu.pointer([-1.; 2]);
+        assert!(!menu.light_click_on_held_entry());
+        menu.pointer([150., 60.]);
+        assert!(menu.light_click_on_held_entry());
+        menu.pointer([-1.; 2]);
+        menu.mouse_button(false);
+        assert_eq!(menu.single.difficulty, 1);
+
+        menu.single.custom = None;
+        menu.single.tutorial_screen = true;
+        menu.single
+            .tutorial_panel
+            .bounds
+            .fill([700., 500., 710., 510.]);
+        menu.single.tutorial_panel.bounds[8] = [32., 97., 316., 445.];
+        menu.pointer([80., 105.]);
+        menu.mouse_button(true);
+        tick(&mut menu);
+        assert_eq!(menu.single.tutorial_index, Some(0));
+        menu.pointer([80., 117.]);
+        assert_eq!(menu.single.tutorial_index, Some(0));
+        tick(&mut menu);
+        assert_eq!(menu.single.tutorial_index, Some(1));
+        menu.pointer([-1.; 2]);
+        menu.mouse_button(false);
+        assert_eq!(menu.single.tutorial_index, Some(1));
+        menu.single.tutorial_screen = false;
+        menu.single.scenario_rows = vec![200001, 200003];
+        menu.pointer([80., 105.]);
+        menu.mouse_button(true);
+        tick(&mut menu);
+        assert_eq!(menu.single.scenario_id, Some(200001));
+        menu.pointer([80., 117.]);
+        assert_eq!(menu.single.scenario_id, Some(200001));
+        tick(&mut menu);
+        assert_eq!(menu.single.scenario_id, Some(200003));
+        menu.pointer([-1.; 2]);
+        menu.mouse_button(false);
+        assert_eq!(menu.single.scenario_id, Some(200003));
+        menu.single.catalog = Some(catalog(&[200001, 200003]));
+        menu.single.scenario.bounds[24] = [334., 202., 400., 214.];
+        menu.pointer([596., 388.]);
+        menu.mouse_button(true);
+        assert!(menu.light_click_on_held_entry());
+        assert_eq!(menu.single.description_first, 1);
+        menu.mouse_button(false);
+        assert_eq!(menu.single.description_first, 1); // release adds no step
+        menu.cancel_input();
+        assert!(menu.single.request.is_none()); // no OK activation during these holds
+    }
+
+    #[test]
+    fn held_picker_description_arrows_use_the_same_repeat_for_campaign_and_custom() {
+        let scratch = Scratch::new();
+        let mut panel = custom_panel(&scratch);
+        panel.scenario.bounds[24] = [334., 202., 400., 214.];
+        panel.activate(12);
+        for custom in [true, false] {
+            if !custom {
+                panel.custom = None;
+                panel.catalog = Some(catalog(&[200001]));
+                panel.scenario_rows = vec![200001];
+                panel.scenario_id = Some(200001);
+            }
+            panel.description_first = 0;
+            assert!(panel.scenario_description_limit() > 0);
+            let mut input = crate::menu::PickerInput::default();
+            assert!(held_sample(&mut panel, &mut input, [596., 388.], false));
+            assert_eq!(panel.description_first, 1);
+            for _ in 1..=10 {
+                assert!(!held_sample(&mut panel, &mut input, [596., 388.], true));
+            }
+            assert!(held_sample(&mut panel, &mut input, [596., 388.], true));
+            assert_eq!(
+                panel.description_first,
+                2.min(panel.scenario_description_limit())
+            );
+            input.cancel();
+        }
+    }
+
+    #[test]
+    fn held_picker_rows_follow_the_pointer_and_radios_latch_entry() {
+        let scratch = Scratch::new();
+        let mut panel = custom_panel(&scratch);
+        let mut input = crate::menu::PickerInput::default();
+        assert!(!held_sample(&mut panel, &mut input, [80., 105.], false)); // author
+        assert!(!held_sample(&mut panel, &mut input, [80., 117.], false));
+        assert_eq!(panel.custom.as_ref().unwrap().selected, None);
+        input.cancel(); // press/release without a phase-5 service selects nothing
+        assert_eq!(panel.custom.as_ref().unwrap().selected, None);
+        assert!(!held_sample(&mut panel, &mut input, [80., 117.], false));
+        assert!(held_sample(&mut panel, &mut input, [80., 117.], true));
+        assert_eq!(panel.custom.as_ref().unwrap().selected, Some(0));
+        assert!(held_sample(&mut panel, &mut input, [80., 129.], true));
+        assert_eq!(panel.custom.as_ref().unwrap().selected, Some(1));
+        assert!(!held_sample(&mut panel, &mut input, [-1.; 2], true));
+        input.cancel();
+        assert_eq!(panel.custom.as_ref().unwrap().selected, Some(1));
+
+        // Empty Custom still exposes all three difficulty triggers.
+        panel.custom.as_mut().unwrap().rows.clear();
+        panel.custom.as_mut().unwrap().selected = None;
+        for (i, part) in [19, 18, 17].into_iter().enumerate() {
+            panel.scenario.bounds[part] = [100. + 40. * i as f32, 50., 120. + 40. * i as f32, 70.];
+        }
+        assert!(held_sample(&mut panel, &mut input, [150., 60.], false));
+        assert_eq!(panel.difficulty, 1);
+        assert!(!held_sample(&mut panel, &mut input, [150., 60.], true));
+        assert!(!held_sample(&mut panel, &mut input, [-1.; 2], true));
+        assert_eq!(panel.difficulty, 1);
+        assert!(held_sample(&mut panel, &mut input, [150., 60.], false)); // re-entry
+        assert!(held_sample(&mut panel, &mut input, [190., 60.], false));
+        assert_eq!(panel.difficulty, 2);
+        input.cancel();
+        assert_eq!(panel.difficulty, 2);
+
+        panel.custom = None;
+        panel.scenario_rows = vec![200001, 200003];
+        for (p, id) in [([80., 105.], 200001), ([80., 117.], 200003)] {
+            assert!(held_sample(&mut panel, &mut input, p, true));
+            assert_eq!(panel.scenario_id, Some(id));
+        }
+        panel.tutorial_screen = true;
+        panel.tutorial_panel.bounds.fill([700., 500., 710., 510.]);
+        panel.tutorial_panel.bounds[8] = [32., 97., 316., 445.];
+        for (p, index) in [([80., 105.], 0), ([80., 117.], 1)] {
+            assert!(held_sample(&mut panel, &mut input, p, true));
+            assert_eq!(panel.tutorial_index, Some(index));
+        }
+        input.cancel();
+        assert_eq!(panel.tutorial_index, Some(1));
+        panel.busy = true;
+        assert!(!held_sample(&mut panel, &mut input, [80., 105.], true));
+        assert_eq!(panel.tutorial_index, Some(1));
+    }
+
+    #[test]
+    fn held_custom_overflow_arrows_pause_repeat_and_keep_independent_counts() {
+        let scratch = Scratch::new();
+        let mut panel = custom_panel(&scratch);
+        let custom = panel.custom.as_mut().unwrap();
+        custom.rows.extend((0..40).map(|_| custom::Row::Space));
+        let maximum = panel.custom_list_limit();
+        assert!(maximum > 3);
+        let mut input = crate::menu::PickerInput::default();
+        let down = [310., 438.];
+        let up = [310., 104.];
+        assert!(held_sample(&mut panel, &mut input, down, false));
+        assert_eq!(panel.custom.as_ref().unwrap().first, 1);
+        for _ in 1..=10 {
+            assert!(!held_sample(&mut panel, &mut input, down, true));
+        }
+        assert_eq!(panel.custom.as_ref().unwrap().first, 1);
+        assert!(!held_sample(&mut panel, &mut input, [-1.; 2], true));
+        assert!(held_sample(&mut panel, &mut input, up, false));
+        assert_eq!(panel.custom.as_ref().unwrap().first, 0);
+        assert!(!held_sample(&mut panel, &mut input, down, false)); // retained count
+        assert!(held_sample(&mut panel, &mut input, down, true));
+        assert_eq!(panel.custom.as_ref().unwrap().first, 1);
+        for _ in 0..100 {
+            held_sample(&mut panel, &mut input, down, true);
+        }
+        assert_eq!(panel.custom.as_ref().unwrap().first, maximum);
+        input.cancel();
+        assert!(held_sample(&mut panel, &mut input, up, false));
+        assert_eq!(panel.custom.as_ref().unwrap().first, maximum - 1);
+    }
+
     #[test]
     fn campaign_difficulty_cursor_is_hand_for_each_radio_including_selected() {
         let mut panel = panel();
@@ -2046,6 +2356,37 @@ impl SinglePlayer {
                 } else {
                     0
                 }
+        }
+    }
+    // 431c90 selects rows on every event5; 42f2b0 radios latch held entry.
+    // 431f50 creates mode4 scrollbar arrows, serviced by 443360.
+    pub(crate) fn held_control(&self, i: usize) -> Option<crate::menu::PickerControl> {
+        use crate::menu::PickerControl::{Radio, Repeat, Row};
+        if !self.visible || self.busy || self.character_screen || !self.keyboard_enabled(i) {
+            return None;
+        }
+        if self.tutorial_screen {
+            return (i >= 2 && i < self.count()).then_some(Row);
+        }
+        if (2..=4).contains(&i) {
+            return Some(Radio);
+        }
+        if let Some(custom) = &self.custom {
+            return match i {
+                5 | 6 if self.scenario_description_limit() > 0 => Some(Repeat),
+                8 | 9 if self.custom_list_limit() > 0 => Some(Repeat),
+                11.. if matches!(custom.rows.get(i - 11), Some(custom::Row::Level(_))) => Some(Row),
+                _ => None,
+            };
+        }
+        if (5..5 + self.scenario_rows.len()).contains(&i) {
+            Some(Row)
+        } else if self.scenario_description_limit() > 0
+            && (5 + self.scenario_rows.len()..7 + self.scenario_rows.len()).contains(&i)
+        {
+            Some(Repeat)
+        } else {
+            None
         }
     }
     /// The Scenario and Tutorial bottom children and the Character bottom
