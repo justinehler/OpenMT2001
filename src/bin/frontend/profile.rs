@@ -1883,8 +1883,49 @@ mod tests {
             })
             .collect::<Vec<_>>();
         for id in [0x663, 0x664, 0x665, 0x666, 0x467, 0x6cd, 0x6ce] {
-            assert_eq!(rows[id], strings()[id], "language ID {id:x}");
+            assert!(!rows[id].is_empty(), "language ID {id:x} is empty");
         }
+        let mut profile = profile(PathBuf::from("unused"));
+        profile.open_notice(super::Notice::Delete);
+        let delete = profile.generic_prompt().unwrap();
+        assert_eq!(
+            (
+                delete.title,
+                delete.body,
+                delete.buttons,
+                delete.button_count
+            ),
+            (0x663, 0x666, [0x664, 0x665], 2)
+        );
+        assert_eq!(delete.title_text(&rows).unwrap(), rows[0x663]);
+        let marker = [b'%' - 32, b's' - 32];
+        let at = rows[0x666]
+            .windows(2)
+            .position(|pair| pair == marker)
+            .expect("delete prompt row 0x666 missing %s placeholder");
+        let mut expected_delete = Vec::new();
+        expected_delete.extend_from_slice(&rows[0x666][..at]);
+        expected_delete.extend(openmt2001::prompt_format::map_text_lossy(b"Bob", &rows[0]));
+        expected_delete.extend_from_slice(&rows[0x666][at + 2..]);
+        assert_eq!(delete.paragraphs(&rows).unwrap(), vec![expected_delete]);
+        assert_ne!(rows[0x664], rows[0x665]);
+
+        profile.open_notice(super::Notice::Duplicate);
+        let duplicate = profile.generic_prompt().unwrap();
+        assert_eq!(
+            (
+                duplicate.title,
+                duplicate.body,
+                duplicate.buttons,
+                duplicate.button_count,
+            ),
+            (0x6cd, 0x6ce, [0x467, 0], 1)
+        );
+        assert_eq!(duplicate.title_text(&rows).unwrap(), rows[0x6cd]);
+        assert_eq!(
+            duplicate.paragraphs(&rows).unwrap(),
+            vec![rows[0x6ce].clone()]
+        );
     }
 
     #[test]

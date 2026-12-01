@@ -1568,13 +1568,23 @@ fn original_human_dialog_resources() {
         "{}",
         String::from_utf8(text[0].iter().map(|b| b + 32).collect()).unwrap()
     );
-    // The player's own offer sentence, with the name, price and street filled in.
+    // The player's own offer sentence, with the name, price and board street filled in.
+    let board = openmt2001::packed_language::PackedLanguage::load_board(
+        &installer.content_join("Standard/fonts/board/usa/tycoon"),
+    )
+    .unwrap();
+    let street = board
+        .row(category.checked_sub(2242).unwrap() + 1)
+        .unwrap()
+        .to_vec();
+    assert!(!street.is_empty());
+    assert_ne!(street.as_slice(), strings[category as usize]);
     let mut rest = strings[0x6b1];
     let mut expected = Vec::new();
     for (kind, value) in [
         (b's', b"ref".map(|b| b - 32).to_vec()),
         (b'd', b"1750".map(|b| b - 32).to_vec()),
-        (b'i', strings[category as usize].to_vec()),
+        (b'i', street),
     ] {
         let marker = [b'%' - 32, kind - 32];
         let at = rest.windows(2).position(|pair| pair == marker).unwrap();
