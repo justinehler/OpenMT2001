@@ -346,7 +346,10 @@ fn scenario_eight_special_property_income_measurement() {
                     "Scenario8 special property has no legal offer action");
             }
             let railroad_quotes = [4, 17, 43, 44].map(|category| special_quotes[&category]).iter().sum::<f32>();
-            let utility_quotes = [2, 35, 39, 42].map(|category| special_quotes[&category]).iter().sum::<f32>();
+            let utility_quotes = openmt2001::gameplay_values::board_blocks::UTILITY_BLOCKS
+                .map(|category| special_quotes[&category])
+                .iter()
+                .sum::<f32>();
             println!("Scenario8 special minimum rail quotes{railroad_quotes} utility quotes{utility_quotes} initial cash{}",
                 session.world.ledgers.players[0].cash);
             assert_eq!(session.population.properties.totals, [800.; 4],
@@ -692,7 +695,7 @@ fn run_scenario_eight_utility_income_auctions(
                 selected_character: 4, profile_name: b"Scenario8 Utility Measure", character_names: &names,
             }, Policy { seed: 0x12345678, auxiliary_prior_bytes: [0; 0x11c] }).unwrap();
             let assets = CommandAssets { image: &image, board: &board, file: &file };
-            let targets = [2usize, 35, 39, 42];
+            let targets = openmt2001::gameplay_values::board_blocks::UTILITY_BLOCKS;
             assert_eq!(session.world.ledgers.players[0].cash, 8000.);
             assert_eq!((session.world.objective.kind, session.world.objective.target), (3, 6000.));
             let mut host = crate::live_host::Host::new([0., 20., 0.]);

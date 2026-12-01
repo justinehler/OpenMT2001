@@ -44,7 +44,10 @@ pub(crate) fn quote(
         .row(business)
         .ok_or("AI construction quote business missing")?;
     let mut owners = [0; 4];
-    for (out, id) in owners.iter_mut().zip([2, 35, 39, 42]) {
+    for (out, id) in owners
+        .iter_mut()
+        .zip(crate::gameplay_values::board_blocks::UTILITY_BLOCKS)
+    {
         let owner = world.categories[id][5];
         if owner != 0 {
             *out = *world

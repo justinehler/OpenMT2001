@@ -78,9 +78,10 @@ pub fn utility_rebate(
     mut callback: impl FnMut(Call, &mut World<'_>, &mut Notice) -> Result<bool, String>,
 ) -> Result<bool, String> {
     let kind = kind as usize;
-    let category = *([39, 42, 35, 2]
+    let slot = *([2, 3, 1, 0]
         .get(kind)
         .ok_or("event utility kind outside table")?);
+    let category = crate::gameplay_values::board_blocks::UTILITY_BLOCKS[slot];
     let owner = world
         .categories
         .get(category)
@@ -90,7 +91,7 @@ pub fn utility_rebate(
     }
     // FCOM equality also sets C3 for unordered operands in the original.
     if amount == 0. || amount.is_nan() {
-        utilities.enabled[[2, 3, 1, 0][kind]] = false;
+        utilities.enabled[slot] = false;
         return Ok(true);
     }
     let mut counts = [0i32; 7];

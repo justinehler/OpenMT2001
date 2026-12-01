@@ -524,7 +524,8 @@ fn retained_save_host_roundtrip_and_delayed_terms() {
                 let category=if same_player { acquired.unwrap() } else {
                     chains.iter().enumerate().find(|(index,chain)|
                         chain.is_empty() && session.world.categories[*index][5]==0
-                            && ![2,35,39,42].contains(index)).unwrap().0
+                            && !openmt2001::gameplay_values::board_blocks::UTILITY_BLOCKS
+                                .contains(index)).unwrap().0
                 };
                 if acquired.is_none() { acquired=Some(category); }
                 let due=session.world.clock.timing[0];

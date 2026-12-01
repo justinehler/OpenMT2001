@@ -157,7 +157,10 @@ impl World<'_> {
             .ok_or("card utility catalog unresolved")?;
         let volume = Sum::from_i32(self.volume(b)?).to_f32();
         let mut parts = [Sum::default(); 4];
-        for (i, category) in [2, 35, 39, 42].into_iter().enumerate() {
+        for (i, category) in crate::gameplay_values::board_blocks::UTILITY_BLOCKS
+            .into_iter()
+            .enumerate()
+        {
             if p.bytes[0x178 + category] == 0 && self.utilities[i] != 0 {
                 parts[i] = ext(volume)?;
                 parts[i].mul_f32(float(info, 0x60 + 4 * i))?;

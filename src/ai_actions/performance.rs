@@ -124,7 +124,7 @@ pub fn refresh(
         settings: &settings,
     };
     let utilities = Utilities {
-        owners: [2, 35, 39, 42].map(|i| w.categories[i][5]),
+        owners: crate::gameplay_values::board_blocks::UTILITY_BLOCKS.map(|i| w.categories[i][5]),
         enabled: w.enabled,
         totals: [0.; 4],
     };
@@ -289,7 +289,7 @@ mod tests {
                 settings: &settings,
             };
             let utilities = Utilities {
-                owners: [2, 35, 39, 42].map(|i| owners[i]),
+                owners: crate::gameplay_values::board_blocks::UTILITY_BLOCKS.map(|i| owners[i]),
                 enabled,
                 totals: [0.; 4],
             };
