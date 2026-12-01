@@ -90,7 +90,8 @@ fn normalized(v: [f32; 3]) -> [f32; 3] {
 /// 004c4690's color for a normalized camera-relative direction.
 pub(crate) fn sky_color(direction: [f32; 3], sun: [f32; 3]) -> [i32; 3] {
     let y = f64::from(sun[1]);
-    let base = [183., 210., 270.].map(|k| ((y * k) as f32).round_ties_even() as i32);
+    let base = crate::gameplay_values::render::SKY_BASE_COLOR_FACTORS
+        .map(|k| ((y * f64::from(k)) as f32).round_ties_even() as i32);
     let mut stretched = direction;
     stretched[1] = (f64::from(stretched[1]) * 20.) as f32;
     let n = normalized(stretched).map(f64::from);
@@ -174,6 +175,21 @@ impl WaterPhase {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sky_color_uses_base_factors_for_overhead_sun() {
+        let factors = crate::gameplay_values::render::SKY_BASE_COLOR_FACTORS;
+        // With sun = (0, 1, 0), factor = 1 - y = 0 so the light term vanishes
+        // and only the clamped base RGB factors remain.
+        assert_eq!(
+            sky_color([1., 0., 0.], [0., 1., 0.]),
+            factors.map(|k| (k.round_ties_even() as i32).clamp(0, 255))
+        );
+        assert_eq!(
+            sky_color([1., 0., 0.], [0., 0.5, 0.]),
+            factors.map(|k| ((0.5_f64 * f64::from(k)) as f32).round_ties_even() as i32)
+        );
+    }
     #[test]
     #[ignore = "requires original sun-color image and native direction observations"]
     fn matches_native_sun_direction() {

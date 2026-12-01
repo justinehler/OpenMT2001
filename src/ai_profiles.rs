@@ -137,28 +137,28 @@ pub(crate) fn from_character(profiles: &[[u8; PROFILE]], character: usize) -> Op
 
 ///47ce10. Signed additive amount, including the original zero default.
 pub fn adjustment(character: u32) -> i32 {
-    [-650, 850, 450, -1000, 900, -400, 600, 250, 1000, -700]
+    crate::gameplay_values::ai::CHARACTER_ADJUSTMENTS
         .get(character as usize)
         .copied()
         .unwrap_or(0)
 }
 ///47d110. Original character preference used by candidate and auction scoring.
 pub fn preferred_tier(character: u32) -> i32 {
-    [2, 3, 3, 5, 1, 3, 4, 2, 1, 4]
+    crate::gameplay_values::ai::CHARACTER_PREFERRED_TIERS
         .get(character as usize)
         .copied()
         .unwrap_or(0)
 }
 ///47d170. Multiplier for the retained loan term query.
 pub fn loan_multiplier(character: u32) -> i32 {
-    [30, 50, 70, 90, 100, 50, 30, 20, 70, 100]
+    crate::gameplay_values::ai::CHARACTER_LOAN_MULTIPLIERS
         .get(character as usize)
         .copied()
         .unwrap_or(0)
 }
 ///47d250. Signed additive amount in the original budget calculations.
 pub fn reserve(character: u32) -> i32 {
-    [1650, 150, 550, 2000, 100, 1400, 400, 750, 0, 1700]
+    crate::gameplay_values::ai::CHARACTER_RESERVES
         .get(character as usize)
         .copied()
         .unwrap_or(0)
@@ -285,5 +285,24 @@ mod tests {
             with_counts(&profiles, &[1; 52 * 45]),
             std::borrow::Cow::Borrowed(_)
         ));
+    }
+
+    #[test]
+    fn character_tables_match_gameplay_values_and_default_to_zero() {
+        use crate::gameplay_values::ai::{
+            CHARACTER_ADJUSTMENTS, CHARACTER_LOAN_MULTIPLIERS, CHARACTER_PREFERRED_TIERS,
+            CHARACTER_RESERVES,
+        };
+        for character in 0..PROFILES {
+            let id = character as u32;
+            assert_eq!(adjustment(id), CHARACTER_ADJUSTMENTS[character]);
+            assert_eq!(preferred_tier(id), CHARACTER_PREFERRED_TIERS[character]);
+            assert_eq!(loan_multiplier(id), CHARACTER_LOAN_MULTIPLIERS[character]);
+            assert_eq!(reserve(id), CHARACTER_RESERVES[character]);
+        }
+        assert_eq!(adjustment(PROFILES as u32), 0);
+        assert_eq!(preferred_tier(PROFILES as u32), 0);
+        assert_eq!(loan_multiplier(PROFILES as u32), 0);
+        assert_eq!(reserve(PROFILES as u32), 0);
     }
 }

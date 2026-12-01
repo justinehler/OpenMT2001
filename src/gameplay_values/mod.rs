@@ -19,3 +19,4 @@ pub mod process;
 pub mod render;
 pub mod residents;
 pub mod transport;
+pub mod world;

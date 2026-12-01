@@ -133,16 +133,13 @@ fn construction_cost_words(
         .game_data()?
         .get(crate::game_data::economy::CONSTRUCTION_PARAMETERS)
         .map_err(|e| e.to_string())?;
-    let quality = match input.quality {
-        0 => 1_f32,
-        1 => 1.2_f32,
-        _ => 1.5_f32,
-    };
-    let installation_quality = parameters.quality[match input.quality {
+    let quality_index = match input.quality {
         0 => 0,
         1 => 1,
         _ => 2,
-    }];
+    };
+    let quality = crate::gameplay_values::economy::QUALITY_TIER_MULTIPLIERS[quality_index];
+    let installation_quality = parameters.quality[quality_index];
     use crate::x87::Sum;
     let precision = input.precision;
     let f = |value| Sum::from_f32(value);
@@ -378,6 +375,40 @@ mod tests {
         );
         building[4] = 2;
         assert_eq!(super::initial_rent(&building, 0., 0.5, &image).unwrap(), 0);
+    }
+
+    #[test]
+    fn construction_cost_scales_with_quality_tier_multipliers() {
+        let bytes = fixture();
+        let image = crate::pe::PeImage::parse(&bytes).unwrap();
+        let cost_for = |quality| {
+            super::construction_cost(
+                &super::ConstructionInputs {
+                    precision: crate::x87::Precision::Pc64,
+                    volume: 1,
+                    kind: 2,
+                    quality,
+                    category_value: 0.,
+                    hour: 6,
+                    discount: 0.,
+                    owner: 0,
+                    utility_owners: [0; 4],
+                    business: &[0; 0x74],
+                    products: &[],
+                },
+                &image,
+            )
+            .unwrap()
+        };
+        let low = cost_for(0).total;
+        assert!(low > 0);
+        for (tier, factor) in crate::gameplay_values::economy::QUALITY_TIER_MULTIPLIERS
+            .into_iter()
+            .enumerate()
+        {
+            let expected = (f64::from(low) * f64::from(factor)) as i32;
+            assert_eq!(cost_for(tier as i8).total, expected, "tier {tier}");
+        }
     }
 
     #[test]

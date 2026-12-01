@@ -1126,7 +1126,7 @@ impl Assets {
             surfaces.push(surface);
             if i < 3 {
                 let amount = ui::integer_money(
-                    [50, 100, 500][i],
+                    openmt2001::gameplay_values::economy::AUCTION_BID_INCREMENTS[i] as i32,
                     &self.strings[2243],
                     self.strings[2244].first() != Some(&0x4c),
                 );

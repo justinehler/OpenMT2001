@@ -144,14 +144,7 @@ pub fn set_floors(profile: &mut [u8; 0x650], arguments: [f64; 10]) {
 /// Original46b900 catalog. Both helper arguments are interpreted as bytes.
 /// Unsupported pairs return -1; the original also reports them to its logger.
 pub fn footprint_area(footprint: i32, floor: i32) -> i32 {
-    const AREAS: [[i32; 10]; 5] = [
-        [1, 2, 3, 4, 4, -1, -1, -1, -1, -1],
-        [2, 3, 4, 5, 4, 6, 8, -1, -1, -1],
-        [4, 6, 9, -1, -1, -1, -1, -1, -1, -1],
-        [6, 8, 10, 9, 12, 15, 16, -1, -1, -1],
-        [8, 10, 12, 9, 12, 15, 18, 16, 20, 24],
-    ];
-    AREAS
+    crate::gameplay_values::ai::FOOTPRINT_FLOOR_AREAS
         .get(footprint as u8 as usize)
         .and_then(|row| row.get(floor as u8 as usize))
         .copied()
@@ -235,6 +228,20 @@ mod tests {
             // Nothing links a player yet.
             assert_eq!(profile[..8], [0; 8]);
         }
+    }
+
+    #[test]
+    fn footprint_area_matches_gameplay_values_and_rejects_out_of_range() {
+        use crate::gameplay_values::ai::FOOTPRINT_FLOOR_AREAS;
+        for (footprint, row) in FOOTPRINT_FLOOR_AREAS.iter().enumerate() {
+            for (floor, &expected) in row.iter().enumerate() {
+                assert_eq!(footprint_area(footprint as i32, floor as i32), expected);
+            }
+            assert_eq!(footprint_area(footprint as i32, 10), -1);
+        }
+        assert_eq!(footprint_area(5, 0), -1);
+        // Byte truncation wraps 256 to 0.
+        assert_eq!(footprint_area(256, 0), FOOTPRINT_FLOOR_AREAS[0][0]);
     }
 
     #[test]

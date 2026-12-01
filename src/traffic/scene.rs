@@ -304,17 +304,19 @@ impl Scene {
         if crane_position.is_none() {
             return Ok(());
         }
+        self.advance_crane_sequence(callback)
+    }
+
+    fn advance_crane_sequence(
+        &mut self,
+        mut callback: impl FnMut(EnvironmentCall, &mut Self) -> Result<(), String>,
+    ) -> Result<(), String> {
         if self.environment.sequence_active == 1 {
             self.environment.sequence_tick = self.environment.sequence_tick.wrapping_add(1);
             // Native comparisons reload this global after each audio call.
-            for (at, cues) in [
-                (2, &[29][..]),
-                (300, &[31, 30][..]),
-                (800, &[29, 32][..]),
-                (1400, &[30, 31][..]),
-            ] {
-                if self.environment.sequence_tick == at {
-                    for &cue in cues {
+            for step in crate::gameplay_values::transport::HARBOUR_SOUND_CUE_TIMELINE {
+                if self.environment.sequence_tick == step.tick {
+                    for cue in step.cues.into_iter().flatten() {
                         callback(EnvironmentCall::Cue(cue), self)?;
                     }
                 }
@@ -473,4 +475,45 @@ impl Scene {
 /// (0 crate, 1 elephant, 2 shark) rolled with the noon ship by44f2a0.
 pub fn crane_cargo(cargo: u32) -> u32 {
     models::CRANE_CARGO.wrapping_add(cargo.wrapping_mul(16))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn harbour_sequence_cues_match_gameplay_values() {
+        use crate::gameplay_values::transport::HARBOUR_SOUND_CUE_TIMELINE;
+        let mut scene = Scene {
+            hourly: HourlyEffects {
+                tier: 0,
+                random: [0; 3],
+                model_choice: 0,
+                variant: 0,
+                auxiliaries: [[0; 300]; 2],
+                effects: [[0; 20]; 9],
+                models: Some([0; 4]),
+            },
+            aircraft: [[0; 304]; 8],
+            trains: [[0; 60]; 10],
+            train_motion: None,
+            environment: Environment::default(),
+            first_frame: false,
+        };
+        scene.environment.sequence_active = 1;
+        for step in HARBOUR_SOUND_CUE_TIMELINE {
+            scene.environment.sequence_tick = step.tick - 1;
+            let mut cues = Vec::new();
+            scene
+                .advance_crane_sequence(|call, _| {
+                    if let EnvironmentCall::Cue(cue) = call {
+                        cues.push(cue);
+                    }
+                    Ok(())
+                })
+                .unwrap();
+            let expected: Vec<u32> = step.cues.into_iter().flatten().collect();
+            assert_eq!(cues, expected, "tick {}", step.tick);
+        }
+    }
 }

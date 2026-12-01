@@ -35,45 +35,49 @@ fn select(file: &BuildFile<'_>, category: u8) -> Result<(usize, usize), String> 
 /// 004891f0 pairs model categories with board properties and places the raw
 /// profile at (property X - 35, .5, property Z + 35 + offset).
 pub fn buildings(board: &Board, file: &BuildFile<'_>) -> Result<Vec<SceneBuilding>, String> {
-    [
-        (2, 7, 0., 0x50),
-        (35, 8, 0., 0x50),
-        (42, 9, 0., 0x50),
-        (39, 10, 0., 0x50),
-        (31, 12, 40., 0x190),
-    ]
-    .into_iter()
-    .map(|(property, category, z_offset, variation)| {
-        let block = board
-            .blocks
-            .iter()
-            .find(|block| block.id == property)
-            .ok_or_else(|| format!("missing fixed city property {property}"))?;
-        let (index, model_variants) = select(file, category)?;
-        Ok(SceneBuilding {
-            spec: BuildingSpec {
-                block: block.name.clone(),
-                lot: [0, 0, 7, 7],
-                height: 1,
-                kind: FIXED_KIND,
-                variation,
-                quality: 0,
-                businesses: Vec::new(),
-            },
-            block_id: property,
-            center: [block.center[0], block.center[1] + z_offset],
-            selected: crate::build_file::ModelMatch {
-                index,
-                transposed: false,
-            },
-            model_variants,
-            angle: 0.,
-            mirror: false,
-            canonical_size: [7, 7],
-            layers: file.profile(index, 1)?,
+    buildings_for_blocks(&board.blocks, file)
+}
+
+fn buildings_for_blocks(
+    blocks: &[crate::board::Block],
+    file: &BuildFile<'_>,
+) -> Result<Vec<SceneBuilding>, String> {
+    crate::gameplay_values::world::FIXED_BUILDINGS
+        .into_iter()
+        .map(|row| {
+            let property = row.property;
+            let category = row.category;
+            let z_offset = row.z_offset;
+            let variation = row.variation;
+            let block = blocks
+                .iter()
+                .find(|block| block.id == property)
+                .ok_or_else(|| format!("missing fixed city property {property}"))?;
+            let (index, model_variants) = select(file, category)?;
+            Ok(SceneBuilding {
+                spec: BuildingSpec {
+                    block: block.name.clone(),
+                    lot: [0, 0, 7, 7],
+                    height: 1,
+                    kind: FIXED_KIND,
+                    variation,
+                    quality: 0,
+                    businesses: Vec::new(),
+                },
+                block_id: property,
+                center: [block.center[0], block.center[1] + z_offset],
+                selected: crate::build_file::ModelMatch {
+                    index,
+                    transposed: false,
+                },
+                model_variants,
+                angle: 0.,
+                mirror: false,
+                canonical_size: [7, 7],
+                layers: file.profile(index, 1)?,
+            })
         })
-    })
-    .collect()
+        .collect()
 }
 
 #[cfg(test)]
@@ -113,5 +117,42 @@ mod tests {
         // A square search's 20-match cap also applies to fixed structures.
         let repeated = models[28..56].repeat(21);
         assert_eq!(select(&model_file(&repeated), 7).unwrap(), (19, 20));
+    }
+
+    #[test]
+    fn fixed_buildings_match_gameplay_values() {
+        use crate::gameplay_values::world::FIXED_BUILDINGS;
+        let blocks: Vec<crate::board::Block> = FIXED_BUILDINGS
+            .iter()
+            .enumerate()
+            .map(|(i, row)| crate::board::Block {
+                id: row.property,
+                name: format!("Test Block {i}"),
+                text_id: 0,
+                kind: 0,
+                center: [10.0 * i as f32, 20.0 * i as f32],
+                size: [7.0, 7.0],
+                pavement_color: 0,
+                flags: 0,
+                street_sides: 0,
+            })
+            .collect();
+        let mut models = Vec::new();
+        for row in FIXED_BUILDINGS {
+            let mut entry = [0; 28];
+            entry[21..28].copy_from_slice(&[7, 7, 1, row.category, 1, 1, 1]);
+            models.extend(entry);
+        }
+        let placed = buildings_for_blocks(&blocks, &model_file(&models)).unwrap();
+        assert_eq!(placed.len(), FIXED_BUILDINGS.len());
+        for (i, (building, expected)) in placed.iter().zip(FIXED_BUILDINGS).enumerate() {
+            assert_eq!(building.block_id, expected.property);
+            assert_eq!(building.spec.variation, expected.variation);
+            assert_eq!(building.selected.index, i);
+            assert_eq!(
+                building.center,
+                [10.0 * i as f32, 20.0 * i as f32 + expected.z_offset]
+            );
+        }
     }
 }
