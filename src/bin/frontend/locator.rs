@@ -97,7 +97,11 @@ pub struct Assets {
     player_buttons: [[Surface; 4]; 10],
     pub city_layout: ui::MppModes,
     city_header: [f32; 4],
-    city_tab_heights: [u32; 3],
+    city_tab_sizes: [[u32; 2]; 3],
+    city_button_sizes: [[u32; 2]; 3],
+    city_modes: ui::MppModes,
+    city_tab_size: [u32; 2],
+    city_button_size: [u32; 2],
     city_slider_widths: [u32; 3],
     people_selector: [f32; 4],
     /// Generic images 13..=17, the tab-row backings of `ui::TabState`.
@@ -429,7 +433,8 @@ impl Assets {
             return Err("MPP button spacing texture differs from button size".into());
         }
         let city_layout = ui::mpp_modes(regions[9], [button.width, button.height])?;
-        let mut city_tab_heights = [generic.textures[195].height, 0, 0];
+        let mut city_tab_sizes = [[button.width, button.height], [0; 2], [0; 2]];
+        let mut city_button_sizes = city_tab_sizes;
         let mut city_slider_widths = [generic.textures[105].width, 0, 0];
         let mut offer_buttons =
             vec![[76, 78, 77].map(|i| Surface::from_cached_texture(&generic.textures[i]))];
@@ -448,11 +453,10 @@ impl Assets {
                 .get(105)
                 .ok_or("missing city scrollbar image")?
                 .width;
-            city_tab_heights[bank + 1] = textures
-                .textures
-                .get(195)
-                .ok_or("missing city tab image")?
-                .height;
+            let tab = textures.textures.get(195).ok_or("missing city tab image")?;
+            let button = textures.textures.get(13).ok_or("missing city tab button")?;
+            city_tab_sizes[bank + 1] = [tab.width, tab.height];
+            city_button_sizes[bank + 1] = [button.width, button.height];
         }
         //40a950/41f750: the informational list starts five pixels below
         //the named main window and reserves the indicator image's width.
@@ -725,7 +729,11 @@ impl Assets {
             .map_err(|e| e.to_string())?,
             currency_suffix: names.get(3).and_then(|s| s.first()).copied() != Some(0x4c),
             city_header: city_layout.header,
-            city_tab_heights,
+            city_tab_sizes,
+            city_button_sizes,
+            city_modes: ui::mpp_modes(regions[9], [button.width, button.height])?,
+            city_tab_size: [button.width, button.height],
+            city_button_size: [button.width, button.height],
             city_slider_widths,
             city_layout,
             people_selector,
@@ -798,10 +806,24 @@ impl Assets {
         if display.contains(&0) {
             return false;
         }
-        let header = ui::city_header(self.main_window, self.city_tab_heights, display);
-        let changed = self.city_header != header || self.display != display;
+        let size = ui::city_tab_dimensions(self.city_tab_sizes, display);
+        let button_size = ui::city_tab_dimensions(self.city_button_sizes, display);
+        let header = ui::city_header(
+            self.main_window,
+            self.city_tab_sizes.map(|size| size[1]),
+            display,
+        );
+        let mut changed = self.city_header != header || self.display != display;
         self.city_header = header;
         self.display = display;
+        if (size != self.city_tab_size || button_size != self.city_button_size)
+            && let Ok(modes) = ui::mpp_modes_with_spacing(self.main_window, size, button_size)
+        {
+            self.city_modes = modes;
+            self.city_tab_size = size;
+            self.city_button_size = button_size;
+            changed = true;
+        }
         let (bank, divisor) = ui::resolution_bank(display);
         let image = &self.offer_buttons[bank][0];
         // 405d72..405e4a and 406030..406105 use the active image bank,
@@ -1608,6 +1630,30 @@ impl Assets {
     /// The grey tab strip behind a tab row. The city panel's pages draw it
     /// with 0x412660; the block and building panels with 0x41f990, which also
     /// lays the translucent band under it.
+    fn city_tab_icon(&self, index: usize) -> Surface {
+        let mut icon = self.city_tabs[index].clone();
+        // Loaded icons already contain the original 640-bank quad. Replace
+        // its geometry when placing the icon in the current resolution bank.
+        icon.vertices.clear();
+        icon.alpha.clear();
+        let [l, t, r, b] = self.city_modes.icons[index];
+        icon.quad(
+            [[l, t], [l, b], [r, b], [r, t]],
+            [[0., 0.], [0., 1.], [1., 1.], [1., 0.]],
+            [0xffffffff; 4],
+        );
+        icon
+    }
+    fn city_tab_strip(&self, count: usize, selected: Option<usize>, band: bool) -> Vec<Surface> {
+        ui::tab_strip_surfaces_sized(
+            &self.strip_tabs,
+            self.main_window,
+            self.city_tab_size,
+            count,
+            selected,
+            band,
+        )
+    }
     fn tab_strip(&self, count: usize, selected: Option<usize>, band: bool) -> Vec<Surface> {
         ui::tab_strip_surfaces(&self.strip_tabs, self.main_window, count, selected, band)
     }
@@ -2909,7 +2955,7 @@ impl Assets {
                     } else {
                         0
                     };
-                    surfaces.extend(self.tab_strip(4, Some(raised), false));
+                    surfaces.extend(self.city_tab_strip(4, Some(raised), false));
                     for i in 0..4 {
                         if i == 2 && state.rights.is_none() {
                             continue;
@@ -2922,14 +2968,14 @@ impl Assets {
                             state.pressed == Some(action),
                             state.hover == Some(action),
                         ));
-                        let [l, t, r, b] = self.city_layout.buttons[i];
+                        let [l, t, r, b] = self.city_modes.buttons[i];
                         background.quad(
                             [[l, t], [l, b], [r, b], [r, t]],
                             [[0., 0.], [0., 1.], [1., 1.], [1., 0.]],
                             [0xffffffff; 4],
                         );
                         surfaces.push(background);
-                        surfaces.push(self.city_tabs[i].clone());
+                        surfaces.push(self.city_tab_icon(i));
                     }
                 }
             } else if state.body_open() && state.player_info {
@@ -2944,7 +2990,7 @@ impl Assets {
                     1
                 };
                 // 0x40fe50 page 2: three tabs.
-                surfaces.extend(self.tab_strip(3, Some(mode), false));
+                surfaces.extend(self.city_tab_strip(3, Some(mode), false));
                 for index in 0..3 {
                     let action = Action::Mode(index);
                     let mut background = self.tab_backing(ui::TabState::of(
@@ -2953,7 +2999,7 @@ impl Assets {
                         state.pressed == Some(action),
                         state.hover == Some(action),
                     ));
-                    let [l, t, r, b] = self.city_layout.buttons[index];
+                    let [l, t, r, b] = self.city_modes.buttons[index];
                     background.quad(
                         [[l, t], [l, b], [r, b], [r, t]],
                         [[0., 0.], [0., 1.], [1., 1.], [1., 0.]],
@@ -2961,7 +3007,7 @@ impl Assets {
                     );
                     surfaces.push(background);
                     let mut icon = self.locator_tabs[index].clone();
-                    let [l, t, r, b] = self.city_layout.icons[index];
+                    let [l, t, r, b] = self.city_modes.icons[index];
                     icon.quad(
                         [[l, t], [l, b], [r, b], [r, t]],
                         [[0., 0.], [0., 1.], [1., 1.], [1., 0.]],
@@ -3317,7 +3363,7 @@ impl Assets {
         let raised = ordered
             .iter()
             .position(|p| state.player.players.get(state.player.selected) == Some(p));
-        surfaces.extend(self.tab_strip(ordered.len(), raised, false));
+        surfaces.extend(self.city_tab_strip(ordered.len(), raised, false));
         for (position, player) in ordered.iter().enumerate() {
             let character = u32::from_le_bytes(
                 state.player.records[*player][0x14c..0x150]
@@ -3345,7 +3391,7 @@ impl Assets {
                 .ok_or("player character button")?[variant]
                 .clone();
             let rect = *self
-                .city_layout
+                .city_modes
                 .buttons
                 .get(position)
                 .ok_or("more than six active player buttons")?;
@@ -3563,7 +3609,7 @@ impl Assets {
                     return Action::PeopleStep(true);
                 }
             }
-            if let Some(action) = state.city_mode_at(&self.city_layout, p) {
+            if let Some(action) = state.city_mode_at(&self.city_modes, p) {
                 return action;
             }
         }
@@ -3573,7 +3619,7 @@ impl Assets {
         if state.player_info {
             for (position, player) in state.player_display_order().into_iter().enumerate() {
                 if self
-                    .city_layout
+                    .city_modes
                     .buttons
                     .get(position)
                     .is_some_and(|b| inside(p, *b))
@@ -3594,7 +3640,7 @@ impl Assets {
                 .unwrap_or(Action::None);
         }
         for index in 0..3 {
-            if inside(p, self.city_layout.buttons[index]) {
+            if inside(p, self.city_modes.buttons[index]) {
                 return Action::Mode(index);
             }
         }
@@ -7591,6 +7637,26 @@ mod main_title_tests {
         assert_eq!(assets.city_layout.header, property_header);
         assert!(assets.update_city_header([640, 480]));
         assert_eq!(assets.city_header, property_header);
+    }
+
+    #[test]
+    fn city_tab_hit_targets_follow_resolution_conversion() {
+        let mut state = refresh_ui_tests::fresh();
+        state.city_info = true;
+        state.open = true;
+        for display in [[1280, 960], [3840, 2160]] {
+            let size = ui::city_tab_dimensions([[25, 25], [31, 31], [39, 39]], display);
+            let layout = ui::mpp_modes([30., 29.6, 190., 300.], size).unwrap();
+            let [l, t, r, b] = layout.buttons[0];
+            assert_eq!(
+                state.city_mode_at(&layout, [(l + r) / 2., (t + b) / 2.]),
+                Some(Action::CityMode(0))
+            );
+            assert_eq!(
+                state.city_mode_at(&layout, [l + 1., layout.header[1] + 1.]),
+                None
+            );
+        }
     }
 
     fn glyph_extent(pages: &[Surface]) -> [f32; 4] {
