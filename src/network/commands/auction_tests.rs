@@ -1194,6 +1194,55 @@ fn hostile_client_auction_actions_do_not_change_or_end_the_host_game() {
     }
 }
 
+/// Issue 1295: a bid further above the price than any button reaches.
+#[test]
+fn a_bid_no_button_makes_is_ignored() {
+    let bytes = image_bytes();
+    let image = crate::game_data::test_support::session_image(&bytes).unwrap();
+    let board = crate::board::Board::from_v14(&image).unwrap();
+    let mut session = TestSession::new(&image, &board);
+    let (host, client, peer) = worker::tests::playing_pair(false);
+    let epoch = session.world.topology.epoch().serial();
+    let hb = host.bind_world(epoch).unwrap();
+    let cb = client.bind_world(epoch).unwrap();
+    let mut adapter = Adapter::new(hb, true, 0, vec![Some(0), Some(peer), None]).unwrap();
+    bidding_room(&mut session);
+    let price = |session: &TestSession| {
+        crate::player_manager::word(&session.world.city.auction.controller.record, 0x6c)
+    };
+    for (serial, amount, expected) in [(1, i32::MAX as u32, 500), (2, 1001, 500), (3, 1000, 1000)] {
+        client
+            .send_gameplay(
+                cb,
+                None,
+                Message::CommandRequest(Request::auction(
+                    serial,
+                    2,
+                    descriptor(0x1f, false, &[(20, 0), (24, 1), (28, amount)]),
+                    0,
+                )),
+            )
+            .unwrap();
+        worker::tests::gameplay_fence(&client, cb, &host);
+        let start = session.world.clock.timing[0];
+        adapter
+            .pump(
+                &host,
+                start,
+                &mut session.queue,
+                &mut session.world.city.categories,
+                Targets::default(),
+                &mut session.world.city.pause,
+                &mut session.tasks,
+            )
+            .unwrap();
+        for _ in 0..5 {
+            session.tick(&image, &board);
+        }
+        assert_eq!(price(&session), expected, "bid {amount}");
+    }
+}
+
 #[test]
 fn repeated_client_passes_and_withdrawals_rotate_on_every_peer() {
     let bytes = image_bytes();
