@@ -21,6 +21,7 @@ struct Headless {
     tooltip: Option<openmt2001::render::PreparedScene>,
     tooltip_state: Option<(u32, [i32; 2])>,
     icon_tooltip_dwell: crate::tooltip::IconDwell,
+    city_click: super::super::city_click::Input,
     // Fixture's process-lifetime resource, separate from retained World owners.
     pavement: Option<crate::selection::Assets>,
 }
@@ -38,6 +39,7 @@ impl Headless {
             tooltip: None,
             tooltip_state: None,
             icon_tooltip_dwell: Default::default(),
+            city_click: Default::default(),
             pavement: None,
         }
     }
@@ -54,6 +56,7 @@ impl Headless {
             tooltip: &mut self.tooltip,
             tooltip_state: &mut self.tooltip_state,
             icon_tooltip_dwell: &mut self.icon_tooltip_dwell,
+            city_click: &mut self.city_click,
         }
     }
 }
@@ -786,6 +789,23 @@ fn tooltip_dwell_and_visible_draw_survive_repeated_scene_refreshes() {
             }
         }
     }
+}
+
+#[test]
+fn city_press_click_latch_survives_a_scene_refresh_while_held() {
+    use super::super::city_click::Target;
+    let assets = business_adjustment::refresh_assets_fixture();
+    let mut retry = Retry::default();
+    let mut view = Headless::empty();
+    view.city_click.held = true;
+    assert!(view.city_click.sample(Some(Target::MainToggle)).is_some());
+    let mut next = Headless::empty();
+    let plan = prepare_refresh(&mut view, &mut next, &[], &[], &assets, &mut retry).unwrap();
+    commit(&mut view.owners(), &mut next.owners(), plan, &mut retry);
+    // The same control stays silent; leaving and re-entering clicks again.
+    assert!(next.city_click.sample(Some(Target::MainToggle)).is_none());
+    assert!(next.city_click.sample(None).is_none());
+    assert!(next.city_click.sample(Some(Target::MainToggle)).is_some());
 }
 
 #[test]

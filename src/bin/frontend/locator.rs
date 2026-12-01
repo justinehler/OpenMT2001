@@ -150,6 +150,7 @@ pub struct Assets {
     title_labels: [Vec<u8>; 52],
     board_currency: Vec<u8>,
     bounds: [f32; 4],
+    report_bounds: [[f32; 4]; 2],
     list: [f32; 4],
     scrollbar: [f32; 4],
     scrollbar_textures: [[Surface; 4]; 2],
@@ -803,6 +804,7 @@ impl Assets {
             commodity_order,
             memberships,
             bounds,
+            report_bounds: [openmt2001::ui_mesh::parent_bounds(&panel_mesh, 9)?, strip],
             list,
             scrollbar,
             scrollbar_textures: [105, 93].map(|first| {
@@ -2473,6 +2475,8 @@ impl Assets {
             people_mode: 0,
             polls: None,
             poll_category: None,
+            world_hover_category: None,
+            bracket_visible: true,
             poll_info: false,
             ownership: None,
             rights: None,
@@ -2503,6 +2507,7 @@ impl Assets {
             selected: None,
             scroll: 0,
             pressed: None,
+            list_input: ListInput::default(),
             hover: None,
             tutorial_activated: None,
             flash_tick: 0,
@@ -2517,7 +2522,11 @@ impl Assets {
         scene: &Scene,
     ) -> Result<PreparedScene, String> {
         {
-            let mut counter = 0;
+            let mut activity = state
+                .activity
+                .shared
+                .lock()
+                .map_err(|_| "C activity poisoned")?;
             self.prepare_graph(
                 renderer,
                 state,
@@ -2526,7 +2535,7 @@ impl Assets {
                 true,
                 None,
                 state.navigation_report_mode(),
-                &mut counter,
+                &mut activity.world.messages,
             )
         }
     }
@@ -2795,7 +2804,7 @@ impl Assets {
             labels.append(&mut surfaces);
             surfaces = labels;
         }
-        if let Some(id) = state.poll_category.filter(|_| d_body)
+        if let Some(id) = state.bracket_category().filter(|_| d_body)
             && state
                 .prestige
                 .as_ref()
@@ -3559,6 +3568,34 @@ impl Assets {
         let bounds = self.owned_list();
         report_text::Layout { bounds }.visible_rows()
     }
+    fn active_list(&self, state: &Locator) -> Option<(navigator_report::Layout, usize)> {
+        if state.city_info {
+            return (state.prestige_mode || state.ownership_mode).then(|| {
+                (
+                    self.city_report_layout(),
+                    navigator_report::city_rows(state).len(),
+                )
+            });
+        }
+        if state.poll_info {
+            return None;
+        }
+        if state.player_info {
+            return Some((self.finance_layout(), state.player.line_count()));
+        }
+        let (bounds, count) = if state.my_business {
+            (self.owned_list(), state.owned_rows.len())
+        } else {
+            (self.list, state.rows.len())
+        };
+        Some((
+            navigator_report::Layout {
+                list: report_text::Layout { bounds },
+                scrollbar: self.scrollbar,
+            },
+            count,
+        ))
+    }
     pub fn contains(&self, state: &Locator, p: [i32; 2]) -> bool {
         let p = p.map(|x| x as f32 * 0.5);
         state.city_people.is_some() && inside(p, [5.6, 53.6, 28.8, 76.8])
@@ -3672,6 +3709,87 @@ pub enum Action {
     Scroll(i32),
     ScrollTrack,
 }
+fn click_action(action: Action) -> Option<Action> {
+    (!matches!(
+        action,
+        Action::None | Action::Select(_) | Action::ScrollTrack
+    ))
+    .then_some(action)
+}
+
+#[test]
+fn city_press_click_locator_buttons_and_hyperlinks_exclude_plain_rows_and_tracks() {
+    for action in [
+        Action::Toggle,
+        Action::City,
+        Action::Player,
+        Action::Poll,
+        Action::CityMode(0),
+        Action::CityMode(1),
+        Action::CityMode(2),
+        Action::CityMode(3),
+        Action::Mode(0),
+        Action::Mode(1),
+        Action::Mode(2),
+        Action::PlayerSelect {
+            player: 5,
+            position: 2,
+        },
+        Action::PeopleStep(false),
+        Action::PeopleStep(true),
+        Action::PeriodStep(false),
+        Action::PeriodStep(true),
+        Action::OwnershipBlock(3),
+        Action::OwnedBusiness(7),
+        Action::Scroll(-1),
+        Action::Scroll(1),
+    ] {
+        assert_eq!(click_action(action), Some(action));
+    }
+    for action in [Action::None, Action::Select(3), Action::ScrollTrack] {
+        assert_eq!(click_action(action), None);
+    }
+}
+
+impl Action {
+    fn held_list(self) -> bool {
+        matches!(self, Self::Select(_) | Self::Scroll(_) | Self::ScrollTrack)
+    }
+}
+
+#[derive(Default, Clone, Copy)]
+struct ListInput {
+    down: bool,
+    arrow_services: [u32; 2],
+}
+impl ListInput {
+    fn mouse(&mut self, action: Action, down: bool) -> Option<Action> {
+        self.down = down;
+        self.arrow_services = [0; 2];
+        // 0x443360 mode4 pulses on press; rows (0x431c90) and tracks
+        // (0x432360) wait for phase5, the first held service.
+        if down && matches!(action, Action::Scroll(_)) {
+            self.service(action)
+        } else {
+            None
+        }
+    }
+    fn service(&mut self, action: Action) -> Option<Action> {
+        if !self.down {
+            return None;
+        }
+        match action {
+            Action::Scroll(delta) => {
+                let count = &mut self.arrow_services[usize::from(delta > 0)];
+                let pulse = *count == 0 || *count > 10;
+                *count = count.saturating_add(1);
+                pulse.then_some(action)
+            }
+            Action::Select(_) | Action::ScrollTrack => Some(action),
+            _ => None,
+        }
+    }
+}
 pub fn icon_tooltip(action: Action) -> Option<u32> {
     match action {
         Action::City => Some(1146),
@@ -3713,6 +3831,8 @@ pub struct Locator {
     people_mode: usize,
     polls: Option<[openmt2001::consumer_poll::Poll; 52]>,
     poll_category: Option<usize>,
+    world_hover_category: Option<usize>,
+    bracket_visible: bool,
     poll_info: bool,
     pub ownership: Option<crate::city_ownership::Ownership>,
     ownership_mode: bool,
@@ -3741,6 +3861,7 @@ pub struct Locator {
     selected: Option<u32>,
     scroll: usize,
     pressed: Option<Action>,
+    list_input: ListInput,
     hover: Option<Action>,
     tutorial_activated: Option<u32>,
     flash_tick: u32,
@@ -4028,7 +4149,9 @@ impl Locator {
         self.animation_tick = old.animation_tick;
         self.hover_tick = old.hover_tick;
         self.pending_category = None;
-        self.poll_category = None; // Recomputed from the remapped Inspection hit.
+        self.poll_category = old.poll_category;
+        self.world_hover_category = old.world_hover_category;
+        self.bracket_visible = old.bracket_visible;
         // 0x443360 keeps a child's armed latch until release or cancellation.
         // Snapshot replacement is not a mouse release. Scene indices are remapped
         // separately by retain_refresh_ui_from, never copied as identities.
@@ -4043,6 +4166,11 @@ impl Locator {
             }
             _ => self.valid_press(action, visible, owned_visible),
         });
+        self.list_input = if self.pressed.is_some() {
+            old.list_input
+        } else {
+            ListInput::default()
+        };
         self.hover = None;
         self.tutorial_activated = None;
         self.prepared = None;
@@ -4113,6 +4241,7 @@ impl Locator {
         enabled.then_some(action)
     }
 
+    #[cfg(test)]
     fn latch_action(&mut self, action: Action, down: bool) -> Option<Action> {
         if down {
             self.pressed = Some(action);
@@ -4142,6 +4271,10 @@ impl Locator {
     pub fn enabled_cursor_hover(&self, assets: &Assets, point: Option<[i32; 2]>) -> bool {
         point.is_some_and(|p| assets.hit(self, p) != Action::None)
     }
+    pub fn click_target(&self, assets: &Assets, point: Option<[i32; 2]>) -> Option<Action> {
+        point.and_then(|p| click_action(assets.hit(self, p)))
+    }
+
     pub fn city_mode_at(&self, layout: &ui::MppModes, point: [f32; 2]) -> Option<Action> {
         if !self.body_open() || !self.city_info {
             return None;
@@ -4274,6 +4407,7 @@ impl Locator {
                 && !self.owned_rows.iter().any(|r| r.building == Some(index))
             {
                 self.pressed = None;
+                self.list_input = ListInput::default();
             }
             self.dirty = true;
         }
@@ -4333,6 +4467,10 @@ impl Locator {
         }
     }
     pub fn pointer(&mut self, assets: &Assets, point: Option<[i32; 2]>) {
+        if self.activity.pointer != point && self.strategic_state.is_none() {
+            self.activity.pointer = point;
+            self.activity.refreshed = true;
+        }
         let hover = point.map(|p| assets.hit(self, p)).filter(|a| {
             matches!(
                 a,
@@ -4400,40 +4538,61 @@ impl Locator {
             .collect()
     }
     pub fn scroll(&mut self, assets: &Assets, delta: i32) {
-        if self.city_info && (self.prestige_mode || self.ownership_mode) {
-            let count = navigator_report::city_rows(self).len();
-            self.ownership_scroll = self
-                .ownership_scroll
-                .saturating_add_signed(delta as isize)
-                .min(assets.city_report_layout().maximum(count));
-            self.dirty = true;
+        if let Some((layout, count)) = assets.active_list(self) {
+            self.apply_list_action(&layout, count, Action::Scroll(delta), None);
+        }
+    }
+    fn apply_list_action(
+        &mut self,
+        layout: &navigator_report::Layout,
+        count: usize,
+        action: Action,
+        point: Option<[i32; 2]>,
+    ) {
+        if let Action::Select(kind) = action {
+            self.dirty |= self.selected != Some(kind);
+            self.selected = Some(kind);
+            self.tutorial_activated = tutorial_control(action);
             return;
         }
-        if self.city_info || self.poll_info {
-            return;
+        let offset = if self.city_info {
+            &mut self.ownership_scroll
+        } else if self.player_info {
+            &mut self.player.scroll
+        } else if self.my_business {
+            &mut self.owned_scroll
+        } else {
+            &mut self.scroll
+        };
+        let previous = *offset;
+        match action {
+            Action::Scroll(delta) => {
+                *offset = offset
+                    .saturating_add_signed(delta as isize)
+                    .min(layout.maximum(count));
+            }
+            Action::ScrollTrack => {
+                if let Some(point) = point {
+                    *offset = layout.selection(point[1] as f32 * 0.5, count);
+                }
+            }
+            _ => return,
         }
-        if self.player_info {
-            self.player.scroll = self
-                .player
-                .scroll
-                .saturating_add_signed(delta as isize)
-                .min(assets.finance_layout().maximum(self.player.line_count()));
-            self.dirty = true;
-            return;
+        self.dirty |= previous != *offset;
+    }
+    /// One phase5 input service, including when the pointer is stationary.
+    pub fn service_held(&mut self, assets: &Assets, point: Option<[i32; 2]>) {
+        // 432360 phase5 retains the pressed indicator even outside its bounds.
+        let action = if self.pressed == Some(Action::ScrollTrack) {
+            Action::ScrollTrack
+        } else {
+            point.map_or(Action::None, |p| assets.hit(self, p))
+        };
+        if let Some(action) = self.list_input.service(action)
+            && let Some((layout, count)) = assets.active_list(self)
+        {
+            self.apply_list_action(&layout, count, action, point);
         }
-        if self.my_business {
-            self.owned_scroll = self
-                .owned_scroll
-                .saturating_add_signed(delta as isize)
-                .min(self.owned_rows.len().saturating_sub(assets.owned_visible()));
-            self.dirty = true;
-            return;
-        }
-        self.scroll = self
-            .scroll
-            .saturating_add_signed(delta as isize)
-            .min(self.rows.len().saturating_sub(assets.visible()));
-        self.dirty = true;
     }
     /// Badge phase is 822d40; list hover phase is the separate 822d38 counter.
     pub fn observe_animation_ticks(&mut self, tick: u32, hover_tick: u32) {
@@ -4444,7 +4603,7 @@ impl Locator {
                 self.city_info && (self.rights_mode || self.prestige_mode || self.ownership_mode);
         }
     }
-    /// Match press/release target; disabled headers never activate or select the city underneath.
+    /// Lists use held input; other controls require matching press/release targets.
     pub fn mouse(
         &mut self,
         assets: &Assets,
@@ -4463,10 +4622,17 @@ impl Locator {
         pressed: bool,
     ) -> Option<usize> {
         self.tutorial_activated = None;
+        self.activity.refreshed |= self.strategic_state.is_none();
         self.pointer(assets, p);
         let action = p.map(|p| assets.hit(self, p)).unwrap_or(Action::None);
         self.dirty = true;
-        let action = self.latch_action(action, pressed)?;
+        let action = self.mouse_action(action, pressed)?;
+        if action.held_list() {
+            if let Some((layout, count)) = assets.active_list(self) {
+                self.apply_list_action(&layout, count, action, p);
+            }
+            return None;
+        }
         self.tutorial_activated = tutorial_event(action);
         match action {
             Action::OwnershipBlock(category) => {
@@ -4566,46 +4732,26 @@ impl Locator {
                     std::mem::swap(&mut self.scroll, &mut self.other_scroll);
                 }
             }
-            Action::Select(kind) => {
-                self.selected = Some(kind);
-            }
-            Action::Scroll(delta) => self.scroll(assets, delta),
-            Action::ScrollTrack => {
-                if let Some(point) = p {
-                    if self.city_info && (self.prestige_mode || self.ownership_mode) {
-                        self.ownership_scroll = assets.city_report_layout().selection(
-                            point[1] as f32 * 0.5,
-                            navigator_report::city_rows(self).len(),
-                        );
-                    } else if self.player_info {
-                        self.player.scroll = assets
-                            .finance_layout()
-                            .selection(point[1] as f32 * 0.5, self.player.line_count());
-                    } else if self.my_business {
-                        self.owned_scroll = ui::slider_selection(
-                            ui::slider_track(assets.scrollbar, true),
-                            point[1] as f32 * 0.5,
-                            self.owned_rows.len().saturating_sub(assets.owned_visible()) as i32,
-                            true,
-                        ) as usize;
-                    } else {
-                        self.scroll = ui::slider_selection(
-                            ui::slider_track(assets.scrollbar, true),
-                            point[1] as f32 * 0.5,
-                            self.rows.len().saturating_sub(assets.visible()) as i32,
-                            true,
-                        ) as usize;
-                    }
-                }
-            }
+            Action::Select(_) | Action::Scroll(_) | Action::ScrollTrack => unreachable!(),
             Action::None => (),
         }
         self.dirty = true;
         None
     }
+    fn mouse_action(&mut self, action: Action, pressed: bool) -> Option<Action> {
+        self.dirty |= pressed || self.pressed.is_some();
+        let list_action = self.list_input.mouse(action, pressed);
+        if pressed {
+            self.pressed = Some(action);
+            return list_action;
+        }
+        let captured = self.pressed.take();
+        (captured == Some(action) && !action.held_list()).then_some(action)
+    }
     pub fn cancel_press(&mut self) {
         self.dirty |= self.pressed.is_some() || self.hover.is_some();
         self.pressed = None;
+        self.list_input = ListInput::default();
         self.hover = None;
     }
     pub fn pressed(&self) -> bool {
@@ -4984,6 +5130,10 @@ fn type_list_layout([l, t, r, b]: [f32; 4], scroll_width: f32) -> ([f32; 4], [f3
         [x as f32, y as f32, (x + 16) as f32, (y + length) as f32],
     )
 }
+
+#[cfg(test)]
+#[path = "locator/list_input_tests.rs"]
+mod list_input_tests;
 
 #[cfg(test)]
 mod tests {
@@ -6289,6 +6439,7 @@ mod tests {
                 .line(apartment_row - state.scroll, false),
             );
             state.mouse(&assets, &scene, Some(apartment), true);
+            state.service_held(&assets, Some(apartment));
             state.mouse(&assets, &scene, Some(apartment), false);
             assert_eq!(state.selected, Some(42));
             let prepared = assets.prepare(&renderer, &state, &scene).unwrap();
@@ -6392,6 +6543,7 @@ mod tests {
                     + 8.) as i32,
             ];
             state.mouse(&assets, &scene, Some(point), true);
+            state.service_held(&assets, Some(point));
             state.mouse(&assets, &scene, Some(point), false);
             assert_eq!(state.selected, Some(id));
             let prepared = assets.prepare(&renderer, &state, &scene).unwrap();
@@ -6903,6 +7055,8 @@ pub mod refresh_ui_tests {
             people_mode: 0,
             polls: None,
             poll_category: None,
+            world_hover_category: None,
+            bracket_visible: true,
             poll_info: false,
             ownership: None,
             rights: None,
@@ -6933,6 +7087,7 @@ pub mod refresh_ui_tests {
             selected: None,
             scroll: 0,
             pressed: None,
+            list_input: ListInput::default(),
             hover: None,
             tutorial_activated: None,
             flash_tick: 0,

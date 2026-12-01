@@ -220,6 +220,19 @@ impl View {
                     && enabled_controls.is_none_or(|ids| ids.contains(&(76 + button as u32)))
             })
     }
+    pub fn click_target(&self, assets: &Assets, point: Option<[i32; 2]>) -> Option<usize> {
+        let point = point?;
+        assets
+            .button_at(&self.state, point)
+            .filter(|&button| button != 0 || self.toggle_visible())
+            .or_else(|| {
+                self.state
+                    .open
+                    .then(|| assets.player_at(self, point))
+                    .flatten()
+                    .map(|player| player + 3)
+            })
+    }
     /// 427210 uses the same open/close caption IDs as Main (41fae0).
     pub fn toggle_tooltip_at(&self, assets: &Assets, point: [i32; 2]) -> Option<u32> {
         (self.toggle_visible() && assets.button_at(&self.state, point) == Some(0))
@@ -932,6 +945,89 @@ impl Assets {
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn city_press_click_comparison_toggle_arrows_and_six_portraits() {
+        use super::*;
+        use crate::chat_panel;
+        let rect = |i: usize| [i as f32 * 20., 310., i as f32 * 20. + 10., 320.];
+        let mut regions = vec![[0.; 4]; 67];
+        for (i, index) in [57, 65, 66, 59, 60, 61, 62, 63, 64].into_iter().enumerate() {
+            regions[index] = rect(i);
+        }
+        let mut tga = vec![0; 18 + 384 * 177 * 4];
+        tga[2] = 2;
+        tga[12..14].copy_from_slice(&384u16.to_le_bytes());
+        tga[14..16].copy_from_slice(&177u16.to_le_bytes());
+        tga[16] = 32;
+        tga[17] = 8;
+        tga[18 + (177 - 97) * 384 * 4] = 64;
+        tga[18 + (177 - 97) * 384 * 4 + 4] = 192;
+        let assets = Assets {
+            base: Default::default(),
+            regions: [regions.clone(), regions],
+            generic: vec![],
+            fonts: vec![],
+            tab: vec![],
+            strings: vec![],
+            colors: [0; 10],
+            icons: [0; 10],
+            suncolors: openmt2001::lighting::SunColors::parse(&tga).unwrap(),
+            chat_portraits: [[0; 3]; 10],
+            chat_art: chat_panel::Art {
+                base: vec![],
+                body: 0,
+                layout: chat_panel::Layout {
+                    title: [0.; 4],
+                    backing: [0.; 4],
+                    to: [0.; 4],
+                    input: [0.; 4],
+                    all: [0.; 4],
+                    close: [0.; 4],
+                    icons: [[0.; 4]; 5],
+                },
+            },
+        };
+        let mut view = View::new(Data {
+            objective: 0,
+            rows: (0..6).map(|i| (i, [i as f32; 9])).collect(),
+        });
+        view.state.open = false;
+        let point = |i: usize| Some([i as i32 * 40 + 10, 630]);
+        assert_eq!(view.click_target(&assets, point(0)), Some(0));
+        assert_eq!(view.click_target(&assets, point(1)), None, "closed arrow");
+        assert_eq!(
+            view.click_target(&assets, point(3)),
+            None,
+            "closed portrait"
+        );
+        view.state.open = true;
+        assert_eq!(view.click_target(&assets, point(1)), Some(1));
+        assert_eq!(view.click_target(&assets, point(2)), Some(2));
+        let mut players = (3..9)
+            .map(|i| view.click_target(&assets, point(i)).unwrap())
+            .collect::<Vec<_>>();
+        players.sort_unstable();
+        assert_eq!(players, (3..9).collect::<Vec<_>>());
+        view.set_city_view(true);
+        assert_eq!(
+            view.click_target(&assets, point(0)),
+            None,
+            "City View hides toggle"
+        );
+        view.data.rows.clear();
+        assert_eq!(
+            view.click_target(&assets, point(3)),
+            None,
+            "missing portrait"
+        );
+        assert_eq!(
+            view.click_target(&assets, Some([370, 900])),
+            None,
+            "background"
+        );
+        assert_eq!(view.click_target(&assets, None), None);
+    }
+
     #[test]
     fn long_header_wraps_before_its_last_word_at_full_font_height() {
         use crate::ui::{self, Surface};

@@ -25,6 +25,13 @@ pub struct State {
     pub prepared: Option<PreparedScene>,
 }
 impl State {
+    pub fn click_target(&self, assets: &Assets, pointer: Option<[f32; 2]>) -> bool {
+        self.notice.is_some()
+            && pointer.is_some_and(|[x, y]| {
+                let [l, t, r, b] = assets.button_bounds(self.expanded);
+                x >= l && x <= r && y >= t && y <= b
+            })
+    }
     pub fn update(&mut self, notice: Option<Notice>) {
         if self.notice != notice {
             if self.notice.is_none() || notice.is_none() {
@@ -520,6 +527,52 @@ fn announcement_names_follow_selected_language() {
         seconds: None,
     };
     assert_eq!(assets.bid_text(&notice).unwrap()[4], 149);
+}
+
+#[cfg(test)]
+mod press_click_tests {
+    use super::*;
+    #[test]
+    fn city_press_click_announcement_only_when_visible_and_over_arrow() {
+        let layout = |button| Layout {
+            base: vec![],
+            backing: [0., 0., 100., 100.],
+            title: [0.; 4],
+            button,
+            timer: [0.; 4],
+            portrait: [0.; 4],
+            label: [0.; 4],
+            bid: [0.; 4],
+        };
+        let assets = Assets {
+            layouts: vec![layout([10., 10., 20., 20.]), layout([30., 10., 40., 20.])],
+            portraits: vec![],
+            buttons: std::array::from_fn(|_| Surface::solid()),
+            fonts: Default::default(),
+            tabs: Default::default(),
+            strings: vec![],
+            category_titles: [0; 52],
+        };
+        let mut state = State::default();
+        assert!(!state.click_target(&assets, Some([15., 15.])));
+        state.update(Some(Notice {
+            category: 3,
+            character: 0,
+            actor: [0; 96],
+            amount: 0,
+            seconds: None,
+        }));
+        assert!(state.click_target(&assets, Some([15., 15.])));
+        assert!(!state.click_target(&assets, Some([10., 50.])));
+        state.mouse(&assets, Some([15., 15.]), true);
+        assert!(!state.expanded);
+        state.mouse(&assets, Some([15., 15.]), false);
+        assert!(state.expanded);
+        assert!(state.click_target(&assets, Some([35., 15.])));
+        assert!(!state.click_target(&assets, Some([15., 15.])));
+        state.update(None);
+        assert!(!state.click_target(&assets, Some([15., 15.])));
+    }
 }
 
 #[test]

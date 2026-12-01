@@ -729,6 +729,7 @@ impl Intro {
                 }
             }
         }
+        self.sample_city_click(None);
         if let Err(error) = self.navigator_pointer_pass()
             && let Some(view) = &mut self.inspection
         {
@@ -838,6 +839,9 @@ impl Intro {
     }
     pub fn inspection_mouse(&mut self, button: winit::event::MouseButton, pressed: bool) {
         self.service_camera_turns();
+        if button == winit::event::MouseButton::Left {
+            self.sample_city_click(Some(pressed));
+        }
         self.inspection_mouse_inner(button, pressed);
         if let Err(error) = self.navigator_pointer_pass()
             && let Some(view) = &mut self.inspection
@@ -855,6 +859,12 @@ impl Intro {
     ) {
         if let Some(view) = &mut self.inspection {
             if button == winit::event::MouseButton::Left && !pressed {
+                // A held amount arrow repeats wherever the pointer goes, so
+                // end it here even if another panel takes this release.
+                view.utility_report.end_amount_repeat();
+                if let Some(adjustment) = &mut view.adjustment {
+                    adjustment.end_edit_repeat();
+                }
                 // Release retained indicators before another control can consume the edge.
                 let report_captured = view.utility_report.report_scroll.pressed.is_some();
                 if report_captured {
@@ -2508,6 +2518,7 @@ impl Intro {
     }
     pub(super) fn unfocus_inspection(inspection: Option<&mut Inspection>) {
         if let Some(view) = inspection {
+            view.city_click = Default::default();
             view.toolbar_input.cancel();
             view.utility_report.dirty |= view.utility_report.report_scroll.pressed.is_some()
                 || view.utility_report.report_scroll.hover.is_some();
