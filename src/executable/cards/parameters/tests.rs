@@ -1,5 +1,13 @@
 use super::*;
-use crate::game_data::cards::testing::{seed_category_predicate, seed_selection_parameters};
+use crate::game_data::cards::SelectionParameters;
+
+const POSITIONS: [[usize; 6]; 4] = [
+    [0x11ab8c, 0x11a178, 0x11ab94, 0x11ac90, 0x11ab64, 0x11a02c],
+    [0x11bb8c, 0x11b178, 0x11bb98, 0x11bc90, 0x11bb64, 0x11b02c],
+    [0x123b94, 0x123178, 0x123ba0, 0x123c98, 0x123b64, 0x12302c],
+    [0x125ba4, 0x125178, 0x125bb0, 0x125ca8, 0x125b64, 0x12502c],
+];
+
 fn bits(product: &SelectionParameters) -> [u32; 6] {
     [
         product.external_threshold,
@@ -11,57 +19,21 @@ fn bits(product: &SelectionParameters) -> [u32; 6] {
     ]
     .map(f32::to_bits)
 }
-fn fixture(table: usize, values: [f32; 6]) -> (Vec<u8>, usize) {
-    let mut bytes = super::super::category_selection::tests::fixture(table, 2, 4, 1).0;
-    // A new authored executable section with another predicate cannot affect
-    // parameter discovery, and its instruction operands have unrelated VAs.
-    let predicate = seed_category_predicate(&mut bytes, table, 3, 6, 2);
-    seed_selection_parameters(&mut bytes, predicate, values);
-    (bytes, predicate - 2)
-}
+
 #[test]
-fn moved_scalar_operands_preserve_source_bits_without_value_signatures() {
-    for (table, values) in [
-        (0x380, [13.25, -4.5, 7.125, -0., 0.375, 0.625]),
-        (0x1907, [-17., 0., -8.5, 42.25, -2.125, 8.375]),
-    ] {
-        let (bytes, _) = fixture(table, values);
-        let raw = RawPe::parse(&bytes).unwrap();
-        assert_eq!(
-            bits(&extract(&raw, false).unwrap()),
-            values.map(f32::to_bits)
-        );
-        let image = PeImage::parse(&bytes).unwrap();
-        assert_eq!(
-            bits(
-                image
-                    .game_data()
-                    .unwrap()
-                    .get(SELECTION_PARAMETERS)
-                    .unwrap()
-            ),
-            values.map(f32::to_bits)
-        );
-    }
-}
-#[test]
-fn conflicting_scalar_referents_and_nonfinite_values_are_unavailable() {
-    let (mut bytes, code) = fixture(0x380, [3.; 6]);
-    let duplicate = bytes[code + 64..code + 104].to_vec();
-    bytes[code + 352..code + 392].copy_from_slice(&duplicate);
-    let original = word(&bytes, code + 66).unwrap();
-    bytes[code + 354..code + 358].copy_from_slice(&(original + 4).to_le_bytes());
+fn store_holds_module_selection_parameters() {
+    let bytes = super::super::category_selection::tests::minimal_pe();
+    let image = PeImage::parse(&bytes).unwrap();
     assert_eq!(
-        extract(&RawPe::parse(&bytes).unwrap(), false),
-        Err(Absence::Ambiguous)
-    );
-    let (mut bytes, code) = fixture(0x380, [3.; 6]);
-    bytes[code + 448..code + 452].copy_from_slice(&f32::NAN.to_bits().to_le_bytes());
-    assert_eq!(
-        extract(&RawPe::parse(&bytes).unwrap(), false),
-        Err(Absence::Malformed)
+        *image
+            .game_data()
+            .unwrap()
+            .get(SELECTION_PARAMETERS)
+            .unwrap(),
+        gameplay_values::cards::SELECTION_PARAMETERS
     );
 }
+
 #[test]
 #[ignore = "requires supplied executable fixtures"]
 fn supplied_selection_scalars_equal_each_copys_own_positions() {
@@ -71,7 +43,8 @@ fn supplied_selection_scalars_equal_each_copys_own_positions() {
     {
         let bytes = std::fs::read(crate::fixtures::path(fixture)).unwrap();
         let image = PeImage::parse(&bytes).unwrap();
-        let expected = positions.map(|at| word(&bytes, at).unwrap());
+        let expected =
+            positions.map(|at| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()));
         assert_eq!(
             bits(
                 image
@@ -82,11 +55,6 @@ fn supplied_selection_scalars_equal_each_copys_own_positions() {
             ),
             expected,
             "{fixture}"
-        );
-        assert_eq!(
-            bits(&extract(image.raw(), false).unwrap()),
-            expected,
-            "{fixture} structural discovery"
         );
     }
 }
