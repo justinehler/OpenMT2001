@@ -1,4 +1,6 @@
 //! The night sky star catalogue.
+// Catalogue values are data; two of them happen to be close to pi.
+#![allow(clippy::approx_constant)]
 use crate::game_data::presentation::Stars;
 
 /// The 584 stars of the night sky: a position on one sphere (x, y, z) and a
