@@ -665,6 +665,10 @@ impl State {
         self.arrow_pressed = None;
         self.dirty = true;
     }
+    /// Stop a held arrow at release, wherever that release is routed.
+    pub fn end_edit_repeat(&mut self) {
+        self.edit_repeat.cancel();
+    }
     pub fn mouse(&mut self, down: bool) -> bool {
         if self.closing {
             return false;
@@ -729,10 +733,11 @@ impl State {
         }
         self.diagnostic = None;
     }
+    /// A held arrow stays the pointer target after the pointer leaves it
+    /// (0x43c8e0 with 0x443350), so it repeats until release.
     pub fn held_update(&mut self) {
         if !self.closing
             && self.edit_target.is_some()
-            && self.edit_pressed == self.edit_hover
             && self
                 .edit_pressed
                 .is_some_and(|action| self.edit_enabled(action))
@@ -2731,7 +2736,7 @@ mod tests {
     }
 
     #[test]
-    fn numeric_repeat_cancels_on_pointer_exit_focus_loss_and_loss_of_ownership() {
+    fn numeric_repeat_cancels_on_release_focus_loss_and_loss_of_ownership() {
         use crate::business_edit::Action;
         let mut assets = refresh_assets_fixture();
         assets.regions = vec![[0.; 4]; 30];
@@ -2748,7 +2753,7 @@ mod tests {
             state.mouse(true);
             assert!(state.take_edit_request().is_some());
             match cancel {
-                0 => state.pointer(&assets, None),
+                0 => state.end_edit_repeat(),
                 1 => state.cancel_press(),
                 _ => state.edit_target = None,
             }
@@ -2761,7 +2766,7 @@ mod tests {
     }
 
     #[test]
-    fn numeric_repeat_pauses_off_control_and_resumes_while_still_held() {
+    fn numeric_repeat_continues_off_control_until_release() {
         let mut state = retail_state_fixture();
         let action = crate::business_edit::Action::Stock {
             slot: 0,
@@ -2774,13 +2779,11 @@ mod tests {
         }
         assert_eq!(state.take_edit_request(), Some(action));
         state.edit_hover = None;
-        for _ in 0..20 {
-            state.held_update();
-        }
-        assert_eq!(state.take_edit_request(), None);
-        state.edit_hover = Some(action);
         state.held_update();
         assert_eq!(state.take_edit_request(), Some(action));
+        state.mouse(false);
+        state.held_update();
+        assert_eq!(state.take_edit_request(), None);
         state.cancel_press();
         state.held_update();
         assert_eq!(state.take_edit_request(), None);

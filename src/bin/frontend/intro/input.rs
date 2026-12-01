@@ -848,6 +848,12 @@ impl Intro {
     ) {
         if let Some(view) = &mut self.inspection {
             if button == winit::event::MouseButton::Left && !pressed {
+                // A held amount arrow repeats wherever the pointer goes, so
+                // end it here even if another panel takes this release.
+                view.utility_report.end_amount_repeat();
+                if let Some(adjustment) = &mut view.adjustment {
+                    adjustment.end_edit_repeat();
+                }
                 // Release retained indicators before another control can consume the edge.
                 let report_captured = view.utility_report.report_scroll.pressed.is_some();
                 if report_captured {
