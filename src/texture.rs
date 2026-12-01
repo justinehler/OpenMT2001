@@ -86,6 +86,18 @@ impl LoaderCache {
 }
 
 #[test]
+fn loader_pixels_boosts_saturation_on_midtone_texel() {
+    let image = TextureRecord {
+        header: [0; RECORD_WORDS],
+        width: 1,
+        height: 1,
+        texels: &[200, 100, 100, 255],
+    };
+    let actual = loader_pixels(&image);
+    assert_eq!(actual, vec![200, 60, 60, 255]);
+}
+
+#[test]
 fn cached_original_loader_preserves_pixels_and_detects_changed_source() {
     let mut cache = LoaderCache::default();
     let source = [34, 67, 91, 255, 255, 0, 100, 17];
@@ -256,8 +268,9 @@ pub fn loader_pixels(image: &TextureRecord<'_>) -> Vec<u8> {
             let h = f64::from(h) * 60.;
             if h < 0. { (h + 360.) as f32 } else { h as f32 }
         };
-        let saturation =
-            (f64::from(saturation) * f64::from(f32::from_bits(0x3fb33333))).min(1.) as f32;
+        let saturation = (f64::from(saturation)
+            * f64::from(crate::gameplay_values::behaviour::TEXTURE_LOADER_SATURATION_SCALE))
+        .min(1.) as f32;
         let rgb = if saturation == 0. {
             [value; 3]
         } else {

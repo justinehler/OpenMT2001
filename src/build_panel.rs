@@ -165,10 +165,10 @@ pub fn grid_points(bounds: &[[f32; 3]; 8]) -> Result<[[f32; 3]; 64], String> {
     for axis in 0..3 {
         u[axis] = Sum::from_f32(bounds[4][axis])?;
         u[axis].add(Sum::from_f32(bounds[0][axis])?.negated());
-        u[axis].mul_f32(f32::from_bits(0x3df9c190))?;
+        u[axis].mul_f32(crate::gameplay_values::behaviour::BUILD_PANEL_GRID_CELL_SCALE)?;
         v[axis] = Sum::from_f32(bounds[1][axis])?;
         v[axis].add(Sum::from_f32(bounds[0][axis])?.negated());
-        v[axis].mul_f32(f32::from_bits(0x3df9c190))?;
+        v[axis].mul_f32(crate::gameplay_values::behaviour::BUILD_PANEL_GRID_CELL_SCALE)?;
         if axis == 2 {
             v[axis] = Sum::from_f32(v[axis].to_f32())?;
         }
