@@ -187,7 +187,7 @@ fn ordinary_script_rng_continues_after_save_without_touching_other_streams() {
             let saved = crate::save::SaveFile::parse(&bytes).unwrap();
             let mut resumed = Session::load_original(inputs(), policy(), &bytes).unwrap();
             resumed
-                .restore_v2_extension_with_image(&saved, &image)
+                .restore_v2_extension_with_image(&saved, &image, crate::compatibility::Mode::Modern)
                 .unwrap()
                 .unwrap();
             assert_eq!(resumed.script_random_state, session.script_random_state);

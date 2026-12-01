@@ -3537,7 +3537,8 @@ fn original_construction_lifecycle_body() {
             let bytes = session.save_v2(&image, cameras, 1).unwrap();
             let save = openmt2001::save::SaveFile::parse(&bytes).unwrap();
             let mut cold = Session::load_original(inputs(), policy(), &bytes).unwrap();
-            cold.restore_v2_extension(&save).unwrap();
+            cold.restore_v2_extension(&save, crate::compatibility::Mode::Modern)
+                .unwrap();
             let rows = cold.live_commands.snapshot().unwrap();
             assert_eq!(rows.len(), pending_count);
             assert_eq!(

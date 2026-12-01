@@ -85,6 +85,9 @@ impl Session<'_> {
             {
                 outgoing_messages.push((route, *packet));
                 Ok(())
+            } else if !carried && let player_messages::Route::NetworkRecipient { slot } = route {
+                super::drop_offline_network_recipient(slot, packet);
+                Ok(())
             } else {
                 Err(route)
             }

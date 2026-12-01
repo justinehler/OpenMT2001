@@ -111,7 +111,12 @@ fn options_save_cold_load_retires_saved_pause_owners() {
                 crate::process_dispatch::native_load_completed(&mut cold).unwrap();
                 let load_pause = cold.world.pause.clone();
                 let load_timers = cold.hooks.timers.clone();
-                cold.restore_v2_extension_with_image(&save, &image).unwrap();
+                cold.restore_v2_extension_with_image(
+                    &save,
+                    &image,
+                    crate::compatibility::Mode::Modern,
+                )
+                .unwrap();
                 assert_eq!(cold.saved_cameras, Some(cameras));
                 assert_eq!(cold.world.pause, load_pause);
                 assert_eq!(cold.hooks.timers, load_timers);
@@ -195,7 +200,7 @@ fn retained_save_host_roundtrip_and_delayed_terms() {
             let loaded=std::fs::read(&path).unwrap();let save=SaveFile::parse(&loaded).unwrap();
             let mut resumed=Session::load_original(inputs(),policy(),&loaded).unwrap();
             let native_allocation_next = resumed.allocation_next;
-            let metadata=resumed.restore_v2_extension(&save).unwrap().unwrap();
+            let metadata=resumed.restore_v2_extension(&save, crate::compatibility::Mode::Modern).unwrap().unwrap();
             continuation_test::load_boundary(&mut session, &resumed, &assets, &save, native_allocation_next);
             assert_eq!(metadata.profile_filename.as_deref(),Some("536176652066697874757265.lua"));
             assert_eq!(resumed.world.clock,session.world.clock);
@@ -233,13 +238,13 @@ fn retained_save_host_roundtrip_and_delayed_terms() {
                         .contains("queue identity"),
                         "VERSION1 must not replace a different native queue");
                     let mut direct=Session::load_original(inputs(),policy(),&legacy).unwrap();
-                    assert!(direct.restore_v2_extension(&disagree).err().expect("tampered VERSION1 queue accepted")
+                    assert!(direct.restore_v2_extension(&disagree, crate::compatibility::Mode::Modern).err().expect("tampered VERSION1 queue accepted")
                         .contains("queue identity"),
                         "direct VERSION1 restoration must reject a different native queue");
                 }
                 let mut old=Session::load_original(inputs(),policy(),&legacy).unwrap();
                 assert_eq!(old.build_random_state,cold_build_state);
-                old.restore_v2_extension(&parsed).unwrap();
+                old.restore_v2_extension(&parsed, crate::compatibility::Mode::Modern).unwrap();
                 assert_eq!(old.build_random_state,if legacy_version==3 {session.build_random_state} else {cold_build_state});
                 assert_eq!(old.demolition_effects.count,0);
                 assert_eq!(old.demolition_effects.random,cold_dust_state);
@@ -290,7 +295,7 @@ fn retained_save_host_roundtrip_and_delayed_terms() {
             assert!(verified_modern_presentation_queue(&pending_save).unwrap().iter().all(|deferred| !deferred));
             resumed=Session::load_original(inputs(),policy(),&pending_bytes).unwrap();
             let native_allocation_next = resumed.allocation_next;
-            resumed.restore_v2_extension(&pending_save).unwrap();
+            resumed.restore_v2_extension(&pending_save, crate::compatibility::Mode::Modern).unwrap();
             continuation_test::load_boundary(&mut session, &resumed, &assets, &pending_save, native_allocation_next);
             resumed_host=crate::live_host::Host::new(camera.eye);resumed_host.running=true;
             assert_eq!(resumed.world.clock,session.world.clock);
@@ -320,7 +325,7 @@ fn retained_save_host_roundtrip_and_delayed_terms() {
             let bytes=std::fs::read(path).unwrap();let save=SaveFile::parse(&bytes).unwrap();
             resumed=Session::load_original(inputs(),policy(),&bytes).unwrap();
             let native_allocation_next = resumed.allocation_next;
-            resumed.restore_v2_extension(&save).unwrap();
+            resumed.restore_v2_extension(&save, crate::compatibility::Mode::Modern).unwrap();
             continuation_test::load_boundary(&mut session, &resumed, &assets, &save, native_allocation_next);
             assert!(!crate::intro::detail_model_at_unit_scale(&resumed.world.buildings[slot]),
                 "restored growth must retain the native pass3 admission gate");
@@ -355,7 +360,7 @@ fn retained_save_host_roundtrip_and_delayed_terms() {
                         assert!(verified_modern_presentation_queue(&open_save).unwrap().iter().all(|deferred| !deferred));
                         resumed=Session::load_original(inputs(),policy(),&open_bytes).unwrap();
                         let native_allocation_next = resumed.allocation_next;
-                        resumed.restore_v2_extension(&open_save).unwrap();
+                        resumed.restore_v2_extension(&open_save, crate::compatibility::Mode::Modern).unwrap();
                         continuation_test::load_boundary(&mut session, &resumed, &assets, &open_save, native_allocation_next);
                         resumed_host=crate::live_host::Host::new(camera.eye);resumed_host.running=true;
                         assert_eq!(queue_image(&resumed),queue_image(&session));
@@ -398,7 +403,7 @@ fn retained_save_host_roundtrip_and_delayed_terms() {
             let before_takeover=session.save_v2(&image,cameras,1).unwrap();
             let before_takeover_save=SaveFile::parse(&before_takeover).unwrap();
             let mut session=Session::load_original(inputs(),policy(),&before_takeover).unwrap();
-            session.restore_v2_extension(&before_takeover_save).unwrap();
+            session.restore_v2_extension(&before_takeover_save, crate::compatibility::Mode::Modern).unwrap();
             let mut host=crate::live_host::Host::new(camera.eye);host.running=true;
             let mut resumed;
             let mut resumed_host;
@@ -437,7 +442,7 @@ fn retained_save_host_roundtrip_and_delayed_terms() {
                 assert_eq!(loaded.cash,original.cash,"native preparation must not post takeover cash");
             }
             let native_allocation_next=resumed.allocation_next;
-            resumed.restore_v2_extension(&takeover_save).unwrap();
+            resumed.restore_v2_extension(&takeover_save, crate::compatibility::Mode::Modern).unwrap();
             continuation_test::load_boundary(&mut session,&resumed,&assets,&takeover_save,native_allocation_next);
             assert_eq!(resumed.world.ledgers.businesses,session.world.ledgers.businesses,
                 "native preparation must not consume the modern takeover");
@@ -485,7 +490,7 @@ fn retained_save_host_roundtrip_and_delayed_terms() {
             let save=SaveFile::parse(&loaded).unwrap();
             resumed=Session::load_original(inputs(),policy(),&loaded).unwrap();
             let native_allocation_next = resumed.allocation_next;
-            resumed.restore_v2_extension(&save).unwrap();
+            resumed.restore_v2_extension(&save, crate::compatibility::Mode::Modern).unwrap();
             continuation_test::load_boundary(&mut session, &resumed, &assets, &save, native_allocation_next);
             assert_eq!(resumed.world.ledgers.businesses,session.world.ledgers.businesses,
                 "loading must not execute the modern sale early");
@@ -539,7 +544,7 @@ fn retained_save_host_roundtrip_and_delayed_terms() {
                 let save=SaveFile::parse(&loaded).unwrap();
                 resumed=Session::load_original(inputs(),policy(),&loaded).unwrap();
                 let native_allocation_next = resumed.allocation_next;
-                resumed.restore_v2_extension(&save).unwrap();
+                resumed.restore_v2_extension(&save, crate::compatibility::Mode::Modern).unwrap();
                 continuation_test::load_boundary(&mut session, &resumed, &assets, &save, native_allocation_next);
                 for (left,right) in session.roster.manager.players.iter().zip(&resumed.roster.manager.players) {
                     assert_eq!(left.bytes,right.bytes,"load must not post cash early");
@@ -590,7 +595,7 @@ fn retained_save_host_roundtrip_and_delayed_terms() {
             assert_eq!(verified_modern_presentation_queue(&save).unwrap(),[true]);
             resumed=Session::load_original(inputs(),policy(),&bytes).unwrap();
             let native_allocation_next = resumed.allocation_next;
-            resumed.restore_v2_extension(&save).unwrap();
+            resumed.restore_v2_extension(&save, crate::compatibility::Mode::Modern).unwrap();
             continuation_test::load_boundary(&mut session, &resumed, &assets, &save, native_allocation_next);
             assert_eq!(resumed.world.categories[released_category][5],buyer,
                 "zero-price release must remain pending at load");
@@ -618,7 +623,7 @@ fn retained_save_host_roundtrip_and_delayed_terms() {
             assert_eq!(verified_modern_presentation_queue(&save).unwrap(),[true]);
             resumed=Session::load_original(inputs(),policy(),&bytes).unwrap();
             let native_allocation_next = resumed.allocation_next;
-            resumed.restore_v2_extension(&save).unwrap();
+            resumed.restore_v2_extension(&save, crate::compatibility::Mode::Modern).unwrap();
             continuation_test::load_boundary(&mut session, &resumed, &assets, &save, native_allocation_next);
             assert_eq!(word(&resumed.world.categories[ready_category],0x78),1,
                 "direct category expiry must remain pending at load");
@@ -653,7 +658,7 @@ fn retained_save_host_roundtrip_and_delayed_terms() {
             let mut due_resumed=Session::load_original(inputs(),policy(),&due_bytes).unwrap();
             assert_eq!(due_resumed.world.pending_world.to_bytes(),session.world.pending_world.to_bytes(),
                 "native preparation must not consume a modern demolition");
-            due_resumed.restore_v2_extension(&due_save).unwrap();
+            due_resumed.restore_v2_extension(&due_save, crate::compatibility::Mode::Modern).unwrap();
             assert_eq!(queue_image(&due_resumed),queue_image(&session));
             session.live_commands=retained;
             for _ in 0..150 {
@@ -670,7 +675,7 @@ fn retained_save_host_roundtrip_and_delayed_terms() {
             let loaded=std::fs::read(path).unwrap();let save=SaveFile::parse(&loaded).unwrap();
             resumed=Session::load_original(inputs(),policy(),&loaded).unwrap();
             let native_allocation_next = resumed.allocation_next;
-            resumed.restore_v2_extension_with_image(&save,&image).unwrap();
+            resumed.restore_v2_extension_with_image(&save, &image, crate::compatibility::Mode::Modern).unwrap();
             continuation_test::load_boundary(&mut session, &resumed, &assets, &save, native_allocation_next);
             assert_eq!(word(&resumed.world.buildings[slot],0x7c),effect as u32);
             assert_eq!(session.demolition_points,resumed.demolition_points);
@@ -705,7 +710,7 @@ fn retained_save_host_roundtrip_and_delayed_terms() {
             let bytes=session.save_v2(&image,cameras,1).unwrap();
             let save=SaveFile::parse(&bytes).unwrap();
             let mut after=Session::load_original(inputs(),policy(),&bytes).unwrap();
-            after.restore_v2_extension_with_image(&save,&image).unwrap();
+            after.restore_v2_extension_with_image(&save, &image, crate::compatibility::Mode::Modern).unwrap();
             assert_eq!(openmt2001::save::demolition::encode(&after.demolition_effects).unwrap(),retired);
             assert!(after.demolition_points.is_empty());
             // Original planning type2/business44 reaches the genuine linked
@@ -804,7 +809,7 @@ fn retained_save_host_roundtrip_and_delayed_terms() {
             assert_eq!(verified_modern_presentation_queue(&save).unwrap(),[true]);
             resumed=Session::load_original(inputs(),policy(),&loaded).unwrap();
             let native_allocation_next = resumed.allocation_next;
-            resumed.restore_v2_extension_with_image(&save,&image).unwrap();
+            resumed.restore_v2_extension_with_image(&save, &image, crate::compatibility::Mode::Modern).unwrap();
             continuation_test::load_boundary(&mut session, &resumed, &assets, &save, native_allocation_next);
             assert_eq!(session.world.ledgers.businesses,resumed.world.ledgers.businesses);
             for (left,right) in session.roster.manager.players.iter().zip(&resumed.roster.manager.players) {

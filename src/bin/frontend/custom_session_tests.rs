@@ -185,7 +185,7 @@ fn original_custom500000_cold_reload_continuation() {
             );
             let mut resumed = Session::load_original(inputs(), policy(), &bytes).unwrap();
             let metadata = resumed
-                .restore_v2_extension_with_image(&saved, &image)
+                .restore_v2_extension_with_image(&saved, &image, crate::compatibility::Mode::Modern)
                 .unwrap()
                 .unwrap();
             crate::session_save::continuation_test::opponent_load_boundary(
