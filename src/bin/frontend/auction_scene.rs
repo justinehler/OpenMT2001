@@ -28,34 +28,43 @@ pub fn initial_layout(characters: &[u32]) -> Result<Vec<Pose>, String> {
         flags,
         visible: true,
     };
-    let mut result = vec![row(0, [0.; 3], 9), row(1, [0., 2., 37.], 9)];
-    for position in [
-        [14., 0., -2.],
-        [14., 0., 22.],
-        [-14., 0., -2.],
-        [-14., 0., 22.],
-    ] {
+    use openmt2001::gameplay_values::scene as scene_values;
+    let mut result = vec![
+        row(0, scene_values::AUCTION_ROOM_ORIGIN, 9),
+        row(1, scene_values::AUCTION_PODIUM_POSITION, 9),
+    ];
+    for position in scene_values::AUCTION_SIDE_PROP_POSITIONS {
         result.push(row(2, position, 9));
     }
-    result.push(row(3, [0., 2., 37.], 0));
-    let mut x = ((characters.len() + 1) as f64 * f64::from(1.4_f32)) as f32;
+    result.push(row(3, scene_values::AUCTION_PODIUM_POSITION, 0));
+    let mut x =
+        ((characters.len() + 1) as f64 * f64::from(scene_values::AUCTION_SEAT_HALF_SPACING)) as f32;
     for &character in characters {
-        x = (f64::from(x) - f64::from(2.8_f32)) as f32;
+        x = (f64::from(x) - f64::from(scene_values::AUCTION_SEAT_SPACING)) as f32;
         result.push(Pose {
             model: 4 + character as usize,
-            position: [x, 0.2, 20.],
+            position: [
+                x,
+                scene_values::AUCTION_SEAT_Y,
+                scene_values::AUCTION_SEAT_Z,
+            ],
             yaw: 180.,
             frame: 1,
             flags: 0,
             visible: true,
         });
     }
-    let mut x = (-((characters.len() + 1) as f64) * f64::from(1.4_f32)) as f32;
+    let mut x = (-((characters.len() + 1) as f64)
+        * f64::from(scene_values::AUCTION_SEAT_HALF_SPACING)) as f32;
     for _ in characters {
-        x = (f64::from(x) + f64::from(2.8_f32)) as f32;
+        x = (f64::from(x) + f64::from(scene_values::AUCTION_SEAT_SPACING)) as f32;
         result.push(Pose {
             model: 3,
-            position: [x, 0.2, 20.],
+            position: [
+                x,
+                scene_values::AUCTION_SEAT_Y,
+                scene_values::AUCTION_SEAT_Z,
+            ],
             yaw: 180.,
             frame: 0,
             flags: 9,
@@ -90,17 +99,14 @@ pub fn result_layout(characters: (u32, u32)) -> Result<Vec<Pose>, String> {
     if characters.0 > 10 || characters.1 > 10 {
         return Err("Result actor character outside original roster".into());
     }
+    use openmt2001::gameplay_values::scene as scene_values;
     let mut poses = vec![Pose {
         model: if characters.0 == 10 {
             20
         } else {
             characters.0 as usize
         },
-        position: [
-            f32::from_bits(0xc256f7cf),
-            f32::from_bits(0x407fbe77),
-            f32::from_bits(0x423f9db2),
-        ],
+        position: scene_values::RESULT_WINNER_POSITION,
         yaw: 0.,
         frame: 0,
         flags: 8,
@@ -109,7 +115,7 @@ pub fn result_layout(characters: (u32, u32)) -> Result<Vec<Pose>, String> {
     if characters.1 != 10 {
         poses.push(Pose {
             model: 10 + characters.1 as usize,
-            position: [f32::from_bits(0xc256020c), 4., f32::from_bits(0x42338a3d)],
+            position: scene_values::RESULT_LOSER_POSITION,
             yaw: 0.,
             frame: 0,
             flags: 8,
@@ -540,7 +546,7 @@ impl Assets {
             openmt2001::lighting::Palette::new(u32::MAX, 0x3f3f3f, u32::MAX, 0, 1.)
         };
         let sun = result.map_or(
-            [f32::from_bits(0x3ee8a86d), f32::from_bits(0x3f641180), 0.],
+            openmt2001::gameplay_values::scene::AUCTION_LIGHT_DIRECTION,
             |(light, _)| light.direction,
         );
         let rgb = |color: u32| [16, 8, 0].map(|shift| ((color >> shift) & 255) as f32 / 255.);
@@ -659,16 +665,19 @@ impl MarkerTexture {
 }
 
 pub fn initial_camera() -> openmt2001::flyby::CameraSample {
-    let angle = f64::from(std::f32::consts::FRAC_PI_2);
+    use openmt2001::gameplay_values::camera as camera_values;
+    let angle = f64::from(camera_values::AUCTION_CAMERA_INITIAL_ANGLE);
+    let radius = f64::from(camera_values::AUCTION_CAMERA_RADIUS);
+    let center = camera_values::AUCTION_CAMERA_CENTER;
     openmt2001::flyby::CameraSample {
         eye: [
-            (angle.cos() * 10.) as f32,
-            10.,
-            (angle.sin() * 10. + 30.) as f32,
+            (angle.cos() * radius) as f32,
+            camera_values::AUCTION_CAMERA_HEIGHT,
+            (angle.sin() * radius + f64::from(center[2])) as f32,
         ],
-        target: [0., 5., 30.],
+        target: center,
         up: [0., 1., 0.],
-        vertical_fov: 35.,
+        vertical_fov: camera_values::AUCTION_CAMERA_VERTICAL_FOV,
     }
 }
 

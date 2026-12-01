@@ -10,10 +10,10 @@ use super::{
     font_paths::{locate, ntbs, single},
 };
 use crate::{
-    executable::{character_names, raw_pe::RawPe, schema::UserVa, text::TextKey},
+    executable::{raw_pe::RawPe, schema::UserVa},
     game_data::{Absence, GameItem, ItemKey, Requirement, SourceId, StoreBuilder, front_end::*},
+    gameplay_values,
     pe::PeImage,
-    skirmish::Rule,
 };
 
 mod names;
@@ -191,19 +191,21 @@ pub(super) fn extract_named(image: &PeImage<'_>, builder: &mut StoreBuilder) -> 
         builder,
         PANEL_COLORS,
         "Interface panel colors",
-        at(PALETTE).and_then(|address| panel_colors(raw, address)),
+        Ok(gameplay_values::process::PANEL_COLORS),
     )?;
     add(
         builder,
         OBJECTIVE_OPTIONS,
         "Skirmish objective settings",
-        at(OPTIONS).and_then(|address| objective_options(raw, address, &text_key(image))),
+        Ok(ObjectiveOptions {
+            rows: gameplay_values::process::OBJECTIVE_OPTIONS.to_vec(),
+        }),
     )?;
     add(
         builder,
         STRATEGIC_CAMERA,
         "Strategic view",
-        at(CAMERA).and_then(|address| camera(raw, address)),
+        Ok(gameplay_values::process::STRATEGIC_CAMERA),
     )?;
     add(
         builder,
@@ -221,7 +223,7 @@ pub(super) fn extract_named(image: &PeImage<'_>, builder: &mut StoreBuilder) -> 
         builder,
         CHARACTER_RECORDS,
         "Character portraits and colors",
-        character_records(raw, &text_key(image)),
+        Ok(gameplay_values::process::CHARACTER_RECORDS),
     )?;
     names::extract_named(raw, builder)
 }
@@ -245,70 +247,8 @@ fn add<T: GameItem>(
     }
 }
 
-/// A table's native language row as the canonical key; zero is never a label.
-fn text_key<'a>(image: &'a PeImage<'_>) -> impl Fn(u32) -> Result<u32, Absence> + 'a {
-    |native| {
-        (native != 0)
-            .then(|| image.canonical_text_id(native))
-            .filter(|&key| key < i32::MAX as u32)
-            .ok_or(Absence::Malformed)
-    }
-}
-
-fn word(bytes: &[u8], at: usize) -> u32 {
-    u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
-}
-
 fn read<'a>(raw: &'a RawPe<'_>, address: u32, len: usize) -> Result<&'a [u8], Absence> {
     raw.at(UserVa(address), len).map_err(|_| Absence::Malformed)
-}
-
-fn panel_colors(raw: &RawPe<'_>, address: u32) -> Result<PanelColors, Absence> {
-    let bytes = read(raw, address, 72)?;
-    Ok(PanelColors {
-        colors: std::array::from_fn(|i| word(bytes, i * 4)),
-    })
-}
-
-fn objective_options(
-    raw: &RawPe<'_>,
-    address: u32,
-    label: &dyn Fn(u32) -> Result<u32, Absence>,
-) -> Result<ObjectiveOptions, Absence> {
-    let row = |index: usize| -> Result<Rule, Absence> {
-        let address = address
-            .checked_add((index * OPTION_ROW) as u32)
-            .ok_or(Absence::Malformed)?;
-        let bytes = read(raw, address, OPTION_ROW)?;
-        let rule = Rule {
-            kind: word(bytes, 0) as i32,
-            label: label(word(bytes, 4))?,
-            minimum: word(bytes, 8),
-            maximum: word(bytes, 12),
-            step: word(bytes, 16),
-            initial: word(bytes, 20),
-        };
-        (rule.minimum <= rule.maximum)
-            .then_some(rule)
-            .ok_or(Absence::Malformed)
-    };
-    let mut rows = (0..OPTION_ROWS).map(row).collect::<Result<Vec<_>, _>>()?;
-    let kinds: BTreeSet<_> = rows.iter().map(|rule| rule.kind).collect();
-    if kinds.len() != OPTION_ROWS || kinds.contains(&0) {
-        return Err(Absence::Malformed);
-    }
-    // The following record belongs to the table only if it is the row for the
-    // kind without a modifier; otherwise it is unrelated data.
-    rows.extend(row(OPTION_ROWS).ok().filter(|rule| rule.kind == 0));
-    Ok(ObjectiveOptions { rows })
-}
-
-fn camera(raw: &RawPe<'_>, address: u32) -> Result<StrategicCamera, Absence> {
-    let eye_offset = f32::from_bits(word(read(raw, address, 4)?, 0));
-    eye_offset
-        .is_finite()
-        .then_some(StrategicCamera { eye_offset })
-        .ok_or(Absence::Malformed)
 }
 
 fn notice(
@@ -334,37 +274,6 @@ fn notice(
         text.push(byte);
     }
     Err(Absence::Malformed)
-}
-
-fn character_records(
-    raw: &RawPe<'_>,
-    label: &dyn Fn(u32) -> Result<u32, Absence>,
-) -> Result<CharacterRecords, Absence> {
-    let table = character_names::table(raw).map_err(|error| {
-        if error.contains("ambiguous") {
-            Absence::Ambiguous
-        } else {
-            Absence::Missing
-        }
-    })?;
-    let rows = table
-        .as_chunks::<40>()
-        .0
-        .iter()
-        .map(|row| {
-            Ok(CharacterRecord {
-                name: TextKey(label(word(row, 0))?),
-                description: TextKey(label(word(row, 4))?),
-                color: word(row, 8),
-                token: word(row, 16),
-                portrait: word(row, 20),
-                buttons: [word(row, 24), word(row, 28), word(row, 32)],
-            })
-        })
-        .collect::<Result<Vec<_>, Absence>>()?;
-    Ok(CharacterRecords {
-        rows: rows.try_into().map_err(|_| Absence::Malformed)?,
-    })
 }
 
 #[cfg(test)]

@@ -81,7 +81,12 @@ fn fresh_controls() -> Controls {
 fn cold_pair() -> Capture {
     let mut rows = [[0xa7; 196], [0x5b; 196]];
     for (index, kind, eye, target) in [
-        (0, 4u32, [-220f32, 1050., -30.], [-300., 5., -30.]),
+        (
+            0,
+            4u32,
+            openmt2001::gameplay_values::camera::STRATEGIC_VIEW_EYE,
+            [-300., 5., -30.],
+        ),
         (1, 12u32, [100., 120., 0.], [20., 5., 0.]),
     ] {
         rows[index][..4].copy_from_slice(&kind.to_le_bytes());
@@ -181,7 +186,7 @@ fn worker_source_attachment_manual_save_warm_refresh_and_retirement() {
         eye: [100., 120., 0.],
         target: [20., 5., 0.],
         up: [0., 1., 0.],
-        vertical_fov: 53.,
+        vertical_fov: openmt2001::gameplay_values::camera::CITY_VERTICAL_FOV,
     };
     run.producer.as_mut().unwrap().commit(moved, 0).unwrap();
     let expected = run.producer.as_ref().unwrap().capture();
@@ -650,10 +655,8 @@ fn shared_ui_scene_locator_adjustment_hyperlink_tutorial_and_navigator_keep_save
                     .unwrap();
                 assert_eq!(read_pair(&saved), producer.capture());
                 let strategic = CameraSample {
-                    eye: [-220., 1050., -30.1],
-                    target: [-220., 0., -30.],
-                    up: [0., 1., 0.],
-                    vertical_fov: 45.,
+                    vertical_fov: openmt2001::gameplay_values::camera::MENU_VERTICAL_FOV,
+                    ..crate::navigation::strategic_camera(0.1)
                 };
                 complete_local(
                     &session,
@@ -1377,10 +1380,8 @@ fn shared_plan_standalone_city_view_save_compass_tutorial2_order_and_unknown_ret
             let image = openmt2001::pe::PeImage::parse(&inputs.executable).unwrap();
             let root = crate::save_menu::selected_profile_root(&scratch.0, b"Choose view");
             let strategic = CameraSample {
-                eye: [-220., 1050., -30.1],
-                target: [-220., 0., -30.],
-                up: [0., 1., 0.],
-                vertical_fov: 45.,
+                vertical_fov: openmt2001::gameplay_values::camera::MENU_VERTICAL_FOV,
+                ..crate::navigation::strategic_camera(0.1)
             };
             let secondary = producer.capture().records()[1];
             complete_local(
@@ -1657,10 +1658,8 @@ fn shared_tutorial_posts_retirement_waits_for_joined_cleanup_before_actual_new_w
         normal_return: initial.normal_return,
     };
     let strategic = CameraSample {
-        eye: [-220., 1050., -30.1],
-        target: [-220., 0., -30.],
-        up: [0., 1., 0.],
-        vertical_fov: 45.,
+        vertical_fov: openmt2001::gameplay_values::camera::MENU_VERTICAL_FOV,
+        ..crate::navigation::strategic_camera(0.1)
     };
     let turn = Turn {
         epoch,
@@ -1840,10 +1839,8 @@ fn real_post_callback_error_keeps_committed_camera_and_continues_without_retry()
         .unwrap()
         .unwrap();
     let strategic = CameraSample {
-        eye: [-220., 1050., -30.1],
-        target: [-220., 0., -30.],
-        up: [0., 1., 0.],
-        vertical_fov: 45.,
+        vertical_fov: openmt2001::gameplay_values::camera::MENU_VERTICAL_FOV,
+        ..crate::navigation::strategic_camera(0.1)
     };
     camera_producer::complete_with_posts(
         &mut producer,

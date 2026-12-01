@@ -1,5 +1,5 @@
 use super::{AngularTrig, Primary, Result};
-use crate::x87::Sum;
+use crate::{gameplay_values::camera as camera_values, x87::Sum};
 
 /// Live operands of 0x4819c0 / 0x481a90, supplied from one resident read.
 #[derive(Clone, Copy, Debug)]
@@ -15,8 +15,12 @@ impl Primary {
         self.raw[..4].copy_from_slice(&(if first_person { 10_u32 } else { 9 }).to_le_bytes());
         self.raw[0x70..0x73].copy_from_slice(if first_person { &[0, 0, 0] } else { &[1, 1, 0] });
         if !first_person {
-            self.store(0x38, Sum::from_f32(7.)?)?;
-            self.raw[0x74..0x78].copy_from_slice(&10_i32.to_le_bytes());
+            self.store(
+                0x38,
+                Sum::from_f32(camera_values::RESIDENT_FOLLOW_INIT_HEIGHT)?,
+            )?;
+            self.raw[0x74..0x78]
+                .copy_from_slice(&camera_values::RESIDENT_FOLLOW_SMOOTHING_TICKS.to_le_bytes());
         }
         for (axis, value) in [0_f32, 1., 0.].into_iter().enumerate() {
             self.store(0x64 + axis * 4, Sum::from_f32(value)?)?;
@@ -33,24 +37,24 @@ impl Primary {
         let (eye, target) = match next.word(0) {
             10 => {
                 let mut height = Sum::from_f32(input.position[1])?;
-                height.add_f32(3.)?;
+                height.add_f32(camera_values::RESIDENT_FIRST_PERSON_EYE_OFFSET_Y)?;
                 let eye = [input.position[0], height.to_f32(), input.position[2]];
                 let mut angle = Sum::from_f32(input.heading)?;
                 angle.mul_f32(f32::from_bits(0x3c8efa35))?;
                 let angle = angle.negated();
                 let mut x = trig.sine(angle)?;
-                x.mul_f32(100.)?;
+                x.mul_f32(camera_values::RESIDENT_FIRST_PERSON_LOOK_DISTANCE)?;
                 let mut target_x = Sum::from_f32(input.position[0])?;
                 target_x.add(x.negated());
                 let mut z = trig.cosine(angle)?;
-                z.mul_f32(100.)?;
+                z.mul_f32(camera_values::RESIDENT_FIRST_PERSON_LOOK_DISTANCE)?;
                 let mut target_z = Sum::from_f32(input.position[2])?;
                 target_z.add(z.negated());
                 (eye, [target_x.to_f32(), eye[1], target_z.to_f32()])
             }
             9 => {
                 // 0x481a90 uses the resident's local X/Z and category center,
-                // not an orbit behind the rendered actor. Minimum vector35.
+                // not an orbit behind the rendered actor.
                 let [x, z] = input.local_xz;
                 if ![x, z]
                     .into_iter()
@@ -61,22 +65,24 @@ impl Primary {
                 }
                 let mut length = Sum::from_f32(x)?;
                 length.mul_f32(x)?;
-                length.add_f32(4.)?;
+                let target_y = camera_values::RESIDENT_THIRD_PERSON_TARGET_Y;
+                length.add_f32(target_y * target_y)?;
                 let mut square_z = Sum::from_f32(z)?;
                 square_z.mul_f32(z)?;
                 length.add(square_z);
                 let length = length.sqrt()?;
-                let mut target = [x, 2., z];
-                if length.compare(Sum::from_i32(35)) == std::cmp::Ordering::Less {
+                let mut target = [x, target_y, z];
+                let min_radius = camera_values::RESIDENT_THIRD_PERSON_MIN_RADIUS;
+                if length.compare(Sum::from_f32(min_radius)?) == std::cmp::Ordering::Less {
                     // 0x4e2b20 retains the reciprocal, stores each normalized
-                    // component to f32, then 0x481b23 scales those stores by35.
+                    // component to f32, then 0x481b23 scales those stores by min_radius.
                     let mut reciprocal = Sum::from_i32(1);
                     reciprocal.div(length)?;
                     for value in &mut target {
                         let mut normalized = reciprocal;
                         normalized.mul_f32(*value)?;
                         let mut scaled = Sum::from_f32(normalized.to_f32())?;
-                        scaled.mul_f32(35.)?;
+                        scaled.mul_f32(min_radius)?;
                         *value = scaled.to_f32();
                     }
                 }
@@ -93,9 +99,12 @@ impl Primary {
                     eye[axis] = value.to_f32();
                 }
                 let mut height = Sum::from_f32(target[1])?;
-                height.add_f32(35.)?;
+                height.add_f32(camera_values::RESIDENT_THIRD_PERSON_EYE_OFFSET_Y)?;
                 eye[1] = height.to_f32();
-                next.store(0x78, Sum::from_f32(30.)?)?;
+                next.store(
+                    0x78,
+                    Sum::from_f32(camera_values::RESIDENT_THIRD_PERSON_THRESHOLD)?,
+                )?;
                 (eye, target)
             }
             _ => return Err("resident follow requires camera9/10"),

@@ -67,22 +67,13 @@ fn fixture(moved: bool) -> Fixture {
     }
 }
 
-type Products = (
-    Result<PanelColors, Absence>,
-    Result<ObjectiveOptions, Absence>,
-    Result<StrategicCamera, Absence>,
-    Result<Notice, Absence>,
-    Result<Notice, Absence>,
-);
+type Products = (Result<Notice, Absence>, Result<Notice, Absence>);
 
 fn discover(bytes: &[u8], anchors: &[Anchor]) -> Products {
     let raw = RawPe::parse(bytes).unwrap();
     let fields = locate::<7>(&raw, FIELDS, anchors, None).unwrap();
     let at = |index: usize| single(&fields[index]);
     (
-        at(PALETTE).and_then(|address| panel_colors(&raw, address)),
-        at(OPTIONS).and_then(|address| objective_options(&raw, address, &|row| Ok(row + 100))),
-        at(CAMERA).and_then(|address| camera(&raw, address)),
         notice(&raw, at(MISSING_TITLE), at(MISSING_BODY)),
         notice(&raw, at(INCOMPATIBLE_TITLE), at(INCOMPATIBLE_BODY)),
     )
@@ -94,31 +85,30 @@ fn moved_fields_are_read_where_the_code_points() {
     let moved = fixture(true);
     let products = discover(&moved.bytes, &original.anchors);
     assert_eq!(products, discover(&original.bytes, &original.anchors));
-    let (palette, options, camera, missing, incompatible) = products;
-    assert_eq!(palette.unwrap().colors, colors());
-    let rows = options.unwrap().rows;
-    assert_eq!(rows.len(), 7);
-    assert_eq!((rows[1].kind, rows[1].label, rows[1].initial), (6, 146, 18));
-    assert_eq!(camera.unwrap().eye_offset, 2.5);
+    let (missing, incompatible) = products;
     assert_eq!(missing.unwrap().body, b"authored %d\nsecond line");
     assert_eq!(incompatible.unwrap().title, b"other heading");
-}
-
-#[test]
-fn a_table_without_the_last_row_has_six_and_bad_rows_are_unavailable() {
-    let Fixture {
-        mut bytes,
-        anchors,
-        positions,
-    } = fixture(false);
-    let row = |index: usize| positions[OPTIONS] + (index * OPTION_ROW) as u32;
-    // Unrelated data follows the table in a version without the last row.
-    put(&mut bytes, row(6), b"unrelated text follows..\0");
-    assert_eq!(discover(&bytes, &anchors).1.unwrap().rows.len(), 6);
-    put(&mut bytes, row(5), &option_row(3));
-    assert_eq!(discover(&bytes, &anchors).1, Err(Absence::Malformed));
-    put(&mut bytes, row(5), &words(&[2, 42, 9, 1, 2, 3]));
-    assert_eq!(discover(&bytes, &anchors).1, Err(Absence::Malformed));
+    let store = crate::executable::game_data::extract(
+        &PeImage::parse(&original.bytes).unwrap(),
+        Default::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        store.get(PANEL_COLORS).unwrap(),
+        &gameplay_values::process::PANEL_COLORS
+    );
+    assert_eq!(
+        store.get(OBJECTIVE_OPTIONS).unwrap().rows,
+        gameplay_values::process::OBJECTIVE_OPTIONS
+    );
+    assert_eq!(
+        store.get(STRATEGIC_CAMERA).unwrap(),
+        &gameplay_values::process::STRATEGIC_CAMERA
+    );
+    assert_eq!(
+        store.get(CHARACTER_RECORDS).unwrap(),
+        &gameplay_values::process::CHARACTER_RECORDS
+    );
 }
 
 #[test]
@@ -129,8 +119,8 @@ fn a_missing_reference_leaves_only_its_own_product_unavailable() {
     for anchor in anchors.iter().filter(|anchor| anchor.root == MISSING_BODY) {
         put(&mut bytes, anchor.operand, &[0; 4]);
     }
-    let (palette, _, _, missing, incompatible) = discover(&bytes, &anchors);
-    assert!(palette.is_ok() && incompatible.is_ok());
+    let (missing, incompatible) = discover(&bytes, &anchors);
+    assert!(incompatible.is_ok());
     assert_eq!(missing, Err(Absence::Missing));
 }
 
@@ -165,40 +155,22 @@ fn original(name: &str, build: usize) {
     }
     let image = PeImage::parse(&bytes).unwrap();
     let store = crate::executable::game_data::extract(&image, Default::default()).unwrap();
-    let word_at =
-        |address| u32::from_le_bytes(raw.at(UserVa(address), 4).unwrap().try_into().unwrap());
-    let colors = store.get(PANEL_COLORS).unwrap();
-    for (i, color) in colors.colors.iter().enumerate() {
-        assert_eq!(*color, word_at(positions[PALETTE] + i as u32 * 4));
-    }
     assert_eq!(
-        store.get(STRATEGIC_CAMERA).unwrap().eye_offset.to_bits(),
-        word_at(positions[CAMERA])
+        store.get(PANEL_COLORS).unwrap(),
+        &gameplay_values::process::PANEL_COLORS
     );
-    let options = store.get(OBJECTIVE_OPTIONS).unwrap();
-    for (i, rule) in options.rows.iter().enumerate() {
-        let address = positions[OPTIONS] + (i * OPTION_ROW) as u32;
-        let own = [
-            rule.kind as u32,
-            rule.minimum,
-            rule.maximum,
-            rule.step,
-            rule.initial,
-        ];
-        for (at, value) in [0, 8, 12, 16, 20].into_iter().zip(own) {
-            assert_eq!(value, word_at(address + at));
-        }
-        assert_eq!(rule.label, image.canonical_text_id(word_at(address + 4)));
-    }
-    let table = character_names::table(&raw).unwrap();
-    let art = store.get(CHARACTER_RECORDS).unwrap();
-    for (row, own) in art.rows.iter().zip(table.as_chunks::<40>().0) {
-        assert_eq!(row.name.0, image.canonical_text_id(word(own, 0)));
-        assert_eq!(row.description.0, image.canonical_text_id(word(own, 4)));
-        let values = [row.color, row.token, row.portrait];
-        assert_eq!(values, [word(own, 8), word(own, 16), word(own, 20)]);
-        assert_eq!(row.buttons, [word(own, 24), word(own, 28), word(own, 32)]);
-    }
+    assert_eq!(
+        store.get(STRATEGIC_CAMERA).unwrap(),
+        &gameplay_values::process::STRATEGIC_CAMERA
+    );
+    assert_eq!(
+        store.get(OBJECTIVE_OPTIONS).unwrap().rows,
+        gameplay_values::process::OBJECTIVE_OPTIONS
+    );
+    assert_eq!(
+        store.get(CHARACTER_RECORDS).unwrap(),
+        &gameplay_values::process::CHARACTER_RECORDS
+    );
     let text = |address| {
         let mut bytes = Vec::new();
         for offset in 0.. {
@@ -233,15 +205,6 @@ fn original(name: &str, build: usize) {
         Default::default(),
     )
     .unwrap();
-    assert_eq!(colors, latest.get(PANEL_COLORS).unwrap());
-    assert_eq!(art, latest.get(CHARACTER_RECORDS).unwrap());
-    assert_eq!(
-        store.get(STRATEGIC_CAMERA).unwrap(),
-        latest.get(STRATEGIC_CAMERA).unwrap()
-    );
-    let newest = &latest.get(OBJECTIVE_OPTIONS).unwrap().rows;
-    assert_eq!(options.rows, newest[..options.rows.len()]);
-    assert_eq!(options.rows.len(), if build < 2 { 7 } else { 6 });
     for key in [
         AUCTION_EFFECT_NAMES,
         ERA_MUSIC_NAMES,

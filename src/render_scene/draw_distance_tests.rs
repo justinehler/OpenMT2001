@@ -75,7 +75,7 @@ fn camera() -> crate::flyby::CameraSample {
         eye: [0., 10., 0.],
         target: [0., 10., -1.],
         up: [0., 1., 0.],
-        vertical_fov: 53.,
+        vertical_fov: crate::gameplay_values::camera::CITY_VERTICAL_FOV,
     }
 }
 

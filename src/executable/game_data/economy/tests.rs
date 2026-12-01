@@ -27,27 +27,6 @@ fn fixture(shift: u32) -> Vec<u8> {
     ] {
         put(&mut bytes, at, value);
     }
-    for (index, address) in [
-        0x52502c, 0x525034, 0x525098, 0x5250a0, 0x525b10, 0x5251e8, 0x525084, 0x525214, 0x52524c,
-        0x52508c, 0x525b60, 0x525210, 0x52aef0, 0x525020, 0x525088, 0x525080, 0x52507c, 0x525048,
-        0x525c50, 0x5250e0, 0x525af4, 0x525040, 0x525058,
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        put(
-            &mut bytes,
-            0x200 + (address - 0x525000) as usize,
-            (index as f32 + 17.125).to_bits(),
-        );
-    }
-    for (index, address) in [0x525b00, 0x525b08, 0x525c40, 0x525c38, 0x5267e0, 0x5250e8]
-        .into_iter()
-        .enumerate()
-    {
-        let at = 0x200 + (address - 0x525000) as usize;
-        bytes[at..at + 8].copy_from_slice(&(index as f64 + 23.0625).to_le_bytes());
-    }
     for (index, name) in [b"CEDAR".as_slice(), b"BIRCH", b"WILLOW"]
         .into_iter()
         .enumerate()
@@ -63,7 +42,6 @@ fn fixture(shift: u32) -> Vec<u8> {
         let at = 0x200 + 0x15960 + row * 116;
         bytes[at..at + 116].fill(row as u8 + 7);
     }
-    put(&mut bytes, 0x200 + 0x1cc7c, 311);
     bytes[0x200 + 0x19db8..0x200 + 0x19db8 + 6].copy_from_slice(b"MAPLE\0");
     bytes[0x200 + 0x1aa18..0x200 + 0x1aa18 + 264].fill(0x39);
     bytes[0x200 + 0x1b570..0x200 + 0x1b570 + 264].fill(0x63);
@@ -100,61 +78,62 @@ fn fixture(shift: u32) -> Vec<u8> {
     }
     bytes
 }
+
 #[test]
-fn moved_layout_preserves_named_scalars_tables_and_rows() {
+fn moved_layout_preserves_named_tables_and_module_scalars() {
     for shift in [0x38000, 0x1c0000] {
         let bytes = fixture(shift);
         let image = PeImage::parse(&bytes).unwrap();
         let data = image.game_data().unwrap();
-        let p = data.get(CONSTRUCTION_PARAMETERS).unwrap();
-        assert_eq!(p.volume_scale.to_bits(), 24.0625f64.to_bits());
-        assert_eq!(p.category_scale.to_bits(), 17.125f32.to_bits());
         assert_eq!(
-            p.quality.map(f32::to_bits),
-            [
-                18.125f32.to_bits(),
-                21.125f32.to_bits(),
-                22.125f32.to_bits()
-            ]
-        );
-        assert_eq!(p.rent_unit.to_bits(), 25.0625f64.to_bits());
-        assert_eq!(
-            data.get(BUSINESS_INITIALIZATION)
-                .unwrap()
-                .price_bias
-                .to_bits(),
-            26.0625f64.to_bits()
+            *data.get(CONSTRUCTION_PARAMETERS).unwrap(),
+            gameplay_values::economy::CONSTRUCTION_PARAMETERS
         );
         assert_eq!(
-            data.get(BUSINESS_CONVERSION)
-                .unwrap()
-                .percentage_scale
-                .to_bits(),
-            27.0625f64.to_bits()
+            *data.get(PLACEMENT_PARAMETERS).unwrap(),
+            gameplay_values::economy::PLACEMENT_PARAMETERS
         );
-        assert_eq!(data.get(CONSTRUCTION_ALLOWANCE).unwrap().amount, 311);
         assert_eq!(
-            data.get(DEMOLITION_PARAMETERS)
-                .unwrap()
-                .point_size
-                .to_bits(),
-            28.125f32.to_bits()
+            *data.get(BUSINESS_INITIALIZATION).unwrap(),
+            gameplay_values::economy::BUSINESS_INITIALIZATION
+        );
+        assert_eq!(
+            *data.get(BUSINESS_CONVERSION).unwrap(),
+            gameplay_values::economy::BUSINESS_CONVERSION
+        );
+        assert_eq!(
+            *data.get(CONSTRUCTION_ALLOWANCE).unwrap(),
+            gameplay_values::economy::CONSTRUCTION_ALLOWANCE
+        );
+        assert_eq!(
+            *data.get(DEMOLITION_PARAMETERS).unwrap(),
+            gameplay_values::economy::DEMOLITION_PARAMETERS
+        );
+        assert_eq!(
+            *data.get(BUSINESS_VALUATION).unwrap(),
+            gameplay_values::economy::BUSINESS_VALUATION
+        );
+        assert_eq!(
+            *data.get(REPORT_GRAPH_PARAMETERS).unwrap(),
+            gameplay_values::economy::REPORT_GRAPH_PARAMETERS
+        );
+        assert_eq!(
+            *data.get(PROPERTY_VOLUME).unwrap(),
+            gameplay_values::economy::PROPERTY_VOLUME
+        );
+        assert_eq!(
+            *data.get(PROPERTY_RELEASE).unwrap(),
+            gameplay_values::economy::PROPERTY_RELEASE
         );
         let defaults = data.get(BUILDING_DEFAULTS).unwrap();
         assert_eq!(defaults.names[1], b"BIRCH");
         assert_eq!(defaults.rows[2], [81, 82, 83]);
-        assert_eq!(
-            data.get(PLACEMENT_PARAMETERS)
-                .unwrap()
-                .origin_shift
-                .to_bits(),
-            19.125f32.to_bits()
-        );
         let mut expected = [51; 116];
         expected[4..12].fill(0);
         assert_eq!(data.get(BUSINESS_DEFINITIONS).unwrap().rows[44], expected);
     }
 }
+
 #[test]
 fn conflicting_sources_are_ambiguous_even_when_values_equal() {
     let mut bytes = fixture(0x38000);
@@ -171,69 +150,6 @@ fn conflicting_sources_are_ambiguous_even_when_values_equal() {
             .reason,
         Absence::Ambiguous
     );
-}
-#[test]
-fn absent_optional_dust_keeps_an_empty_effect_pool_usable() {
-    let report = crate::executable::notice::Report::default();
-    let _scope = report.enter();
-    let mut bytes = fixture(0x38000);
-    let code = 0x1d200;
-    bytes[code..].fill(0x90);
-    let image = PeImage::parse(&bytes).unwrap();
-    let data = image.game_data().unwrap();
-    assert_eq!(
-        data.get(CONSTRUCTION_PARAMETERS).unwrap_err().reason,
-        Absence::Missing
-    );
-    assert!(data.require_city("unrelated city").is_ok());
-    let mut pool = crate::demolition_effect::Manager::new(91);
-    for _ in 0..32 {
-        let slot = pool.create_with_data([0, 0, 0, 0, 0, 7], &image).unwrap();
-        assert_eq!(slot, u32::MAX);
-        pool.release(slot).unwrap();
-    }
-    assert_eq!(pool.count, 0);
-    assert!(!pool.allocated());
-    pool.advance(&image).unwrap();
-    assert!(pool.points(&image).unwrap().is_empty());
-    pool.advance(&image).unwrap();
-    assert_eq!(
-        report
-            .notices()
-            .iter()
-            .filter(|n| n.feature == "demolition dust")
-            .count(),
-        1
-    );
-}
-#[test]
-fn source_float_bits_survive_without_numeric_defaults() {
-    let mut bytes = fixture(0x38000);
-    put(&mut bytes, 0x22c, f32::NAN.to_bits());
-    let image = PeImage::parse(&bytes).unwrap();
-    assert_eq!(
-        image
-            .game_data()
-            .unwrap()
-            .get(CONSTRUCTION_PARAMETERS)
-            .unwrap()
-            .category_scale
-            .to_bits(),
-        f32::NAN.to_bits()
-    );
-    assert_eq!(
-        image
-            .game_data()
-            .unwrap()
-            .get(DEMOLITION_PARAMETERS)
-            .unwrap_err()
-            .reason,
-        Absence::Malformed
-    );
-    let mut pool = crate::demolition_effect::Manager::new(91);
-    assert_eq!(pool.create_with_data([0; 6], &image).unwrap(), u32::MAX);
-    pool.advance(&image).unwrap();
-    assert!(pool.points(&image).unwrap().is_empty());
 }
 
 fn oracle<'a>(bytes: &'a [u8], raw: &RawPe<'_>, older: bool, address: u32, len: usize) -> &'a [u8] {
@@ -255,6 +171,7 @@ fn oracle<'a>(bytes: &'a [u8], raw: &RawPe<'_>, older: bool, address: u32, len: 
     }
     panic!("missing independent metadata for {address:x}/{len}");
 }
+
 #[test]
 #[ignore = "requires supplied 1.4 and genuine 1.3 executables; compares their own source cells"]
 fn original_economy_products_equal_each_executables_own_data() {
@@ -390,17 +307,21 @@ fn moved_report_valuation_and_reset_products_reach_consumers() {
         let bytes = fixture(shift);
         let image = PeImage::parse(&bytes).unwrap();
         let data = image.game_data().unwrap();
-        let p = data.get(BUSINESS_VALUATION).unwrap();
-        assert_eq!(p.profit_factor, 28.0625);
-        assert_eq!(p.sale_scale, 35.125);
-        let graph = data.get(REPORT_GRAPH_PARAMETERS).unwrap();
-        assert_eq!(graph.left, 30.125);
-        assert_eq!(graph.top, 31.125);
-        assert_eq!(graph.padding, 34.125);
+        let valuation = gameplay_values::economy::BUSINESS_VALUATION;
+        let graph = gameplay_values::economy::REPORT_GRAPH_PARAMETERS;
+        assert_eq!(*data.get(BUSINESS_VALUATION).unwrap(), valuation);
+        assert_eq!(*data.get(REPORT_GRAPH_PARAMETERS).unwrap(), graph);
         let result =
             crate::business_report::graph(&[0; 544], [0, 0], [10., 20., 400., 300.], &image)
                 .unwrap();
-        assert_eq!(result.rect[..3], [40., 51., 366.]);
+        assert_eq!(
+            result.rect[..3],
+            [
+                (10. + graph.left).trunc(),
+                (20. + graph.top).trunc(),
+                (400. - 10. - graph.width_inset).trunc(),
+            ]
+        );
         let mut business = [0; 544];
         business[0x20..0x24].copy_from_slice(&2f32.to_le_bytes());
         let base = crate::ai_actions::liquidation_score::business_base_value(
@@ -409,7 +330,7 @@ fn moved_report_valuation_and_reset_products_reach_consumers() {
             &image,
         )
         .unwrap();
-        assert_eq!(base.to_f64(), 56.125);
+        assert_eq!(base.to_f64(), 2.0 * valuation.profit_factor);
         let reset = data
             .get(crate::game_data::player::AI_RESET_TEMPLATES)
             .unwrap();
@@ -438,6 +359,7 @@ fn moved_report_valuation_and_reset_products_reach_consumers() {
         assert_eq!(&player.bytes[0x1048..0x1150], &[0x63; 264]);
     }
 }
+
 #[test]
 #[ignore = "requires supplied 1.4 and genuine 1.3 executables; compares their own source cells"]
 fn original_residual_products_equal_each_executables_own_data() {
@@ -503,32 +425,6 @@ fn original_residual_products_equal_each_executables_own_data() {
 }
 
 #[test]
-fn ambiguous_valuation_disables_only_its_named_feature() {
-    let shift = 0x38000;
-    let mut bytes = fixture(shift);
-    // Add a second authored capital-value site with a different source cell.
-    let code_start = 0x1d200;
-    let at = (code_start..bytes.len() - 18)
-        .find(|&at| bytes[at..at + 3] == [0xd9, 0x42, 0x20])
-        .unwrap();
-    let mut duplicate = bytes[at..at + 18].to_vec();
-    put(&mut duplicate, 5, 0x5250f0 + shift);
-    bytes.extend(duplicate);
-    let length = (bytes.len() - code_start) as u32;
-    put(&mut bytes, 0x1a8, length);
-    put(&mut bytes, 0x1b0, length);
-    let image = PeImage::parse(&bytes).unwrap();
-    let data = image.game_data().unwrap();
-    assert_eq!(
-        data.get(BUSINESS_VALUATION).unwrap_err().reason,
-        Absence::Ambiguous
-    );
-    assert!(data.get(REPORT_GRAPH_PARAMETERS).is_ok());
-    assert!(data.get(PROPERTY_VOLUME).is_ok());
-    assert!(data.require_city("unrelated city").is_ok());
-}
-
-#[test]
 fn missing_reset_template_reports_once_without_inventing_a_record() {
     let mut bytes = fixture(0x38000);
     let at = (0x1d200..bytes.len() - 12)
@@ -556,30 +452,4 @@ fn missing_reset_template_reports_once_without_inventing_a_record() {
         1
     );
     assert!(data.get(BUSINESS_VALUATION).is_ok());
-}
-
-#[test]
-fn malformed_graph_input_reports_once_without_hiding_other_products() {
-    let mut bytes = fixture(0x38000);
-    put(&mut bytes, 0x200 + 0x48, f32::NAN.to_bits());
-    let report = crate::executable::notice::Report::default();
-    let _scope = report.enter();
-    let image = PeImage::parse(&bytes).unwrap();
-    let data = image.game_data().unwrap();
-    for _ in 0..3 {
-        assert_eq!(
-            data.get(REPORT_GRAPH_PARAMETERS).unwrap_err().reason,
-            Absence::Malformed
-        );
-    }
-    assert_eq!(
-        report
-            .notices()
-            .iter()
-            .filter(|n| n.feature == "business report graph")
-            .count(),
-        1
-    );
-    assert!(data.get(BUSINESS_VALUATION).is_ok());
-    assert!(data.get(PROPERTY_VOLUME).is_ok());
 }

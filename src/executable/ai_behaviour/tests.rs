@@ -52,47 +52,7 @@ impl Fixture {
         self.code.extend_from_slice(&[0xcc; 3]);
     }
     fn site(&mut self, site: &Site, address: u32) {
-        let pattern = &site.primary[0];
-        let start = self.code.len();
-        self.emit(pattern, site.operand, address);
-        // The removed business's two multiplies are two instructions apart,
-        // so one stretch of code serves both.
-        if site.id == Id::RemovedProfit {
-            let value = self.store(&scalar(Id::RemovedValue).to_le_bytes());
-            let before: usize = pattern.steps[..pattern.at + 2]
-                .iter()
-                .map(|step| step.len() / 2)
-                .sum();
-            put(&mut self.code, start + before + site.operand, value);
-        }
-    }
-    /// A profile routine returning `fallback` or one value per character.
-    fn switch(&mut self, fallback: f32, values: [f32; CHARACTERS]) {
-        let fallback = self.store(&fallback.to_le_bytes());
-        let values: Vec<_> = values
-            .iter()
-            .map(|value| self.store(&value.to_le_bytes()))
-            .collect();
-        let start = self.code.len();
-        let address = |at: usize| BASE + TEXT_RVA + at as u32;
-        self.code
-            .extend_from_slice(&[0x8b, 0x44, 0x24, 0x04, 0xd9, 0x05]);
-        self.code.extend_from_slice(&fallback.to_le_bytes());
-        self.code
-            .extend_from_slice(&[0x83, 0xf8, CHARACTERS as u8 - 1, 0x77, self.filler]);
-        self.code.extend_from_slice(&[0xff, 0x24, 0x85]);
-        let table = start + 22;
-        self.code.extend_from_slice(&address(table).to_le_bytes());
-        let cases = table + CHARACTERS * 4;
-        for index in 0..CHARACTERS {
-            self.code
-                .extend_from_slice(&address(cases + index * 9).to_le_bytes());
-        }
-        for value in values {
-            self.code.extend_from_slice(&[0xdd, 0xd8, 0xd9, 0x05]);
-            self.code.extend_from_slice(&value.to_le_bytes());
-            self.code.push(0xc3);
-        }
+        self.emit(&site.primary[0], site.operand, address);
     }
     fn finish(&self) -> Vec<u8> {
         assert!(self.code.len() <= TEXT_SIZE && self.data.len() <= DATA_SIZE);
@@ -126,7 +86,6 @@ impl Fixture {
 #[derive(Clone, Copy, PartialEq)]
 enum Use {
     Primary,
-    Fallback,
     Absent,
     /// A second use naming the same input.
     Repeated,
@@ -134,16 +93,10 @@ enum Use {
     Conflicting,
 }
 
-/// Every site's authored float is its position in `sites::ALL`, offset.
-fn scalar(id: Id) -> f32 {
-    10.25 + sites::ALL.iter().position(|site| site.id == id).unwrap() as f32
-}
-
-fn fixture(filler: u8, shift: usize, uses: impl Fn(Id) -> Use, switches: usize) -> Vec<u8> {
+fn fixture(filler: u8, shift: usize, uses: impl Fn(Id) -> Use) -> Vec<u8> {
     let mut fixture = Fixture::new(filler, shift);
     for site in sites::ALL {
-        let input = |fixture: &mut Fixture, offset: u32| match site.id {
-            Id::RemovedProfit => fixture.store(&(f64::from(scalar(site.id)) + 0.5).to_le_bytes()),
+        let input = |fixture: &mut Fixture| match site.id {
             Id::IdleScript => fixture.store(b"AUTHORED_REST\0"),
             Id::ModeThreeScript => fixture.store(b"AUTHORED_THREE\0"),
             Id::ModeFourScript => fixture.store(b"AUTHORED_FOUR\0"),
@@ -155,32 +108,21 @@ fn fixture(filler: u8, shift: usize, uses: impl Fn(Id) -> Use, switches: usize) 
                 }
                 fixture.store(&records) + RECORD as u32
             }
-            _ => fixture.store(&(scalar(site.id) + offset as f32).to_le_bytes()),
         };
-        let address = input(&mut fixture, 0);
+        let address = input(&mut fixture);
         match uses(site.id) {
             Use::Absent => {}
-            // Emitted with the profit multiply.
-            Use::Primary if site.id == Id::RemovedValue => {}
             Use::Primary => fixture.site(site, address),
-            // The auction gate's other use is the controller's own comparison,
-            // already emitted for it.
-            Use::Fallback if site.id == Id::AuctionCash => {}
-            Use::Fallback => fixture.emit(&site.fallback[0], site.operand, address),
             Use::Repeated => {
                 fixture.site(site, address);
                 fixture.site(site, address);
             }
             Use::Conflicting => {
                 fixture.site(site, address);
-                let other = input(&mut fixture, 100);
+                let other = input(&mut fixture);
                 fixture.site(site, other);
             }
         }
-    }
-    for routine in 0..switches {
-        let first = 100.0 * routine as f32;
-        fixture.switch(first + 50.0, std::array::from_fn(|i| first + i as f32));
     }
     fixture.finish()
 }
@@ -197,45 +139,34 @@ fn absence<T: GameItem>(data: &GameDataStore, key: ItemKey<T>) -> Option<Absence
 }
 
 #[test]
-fn extracts_every_behaviour_input_from_moved_layouts() {
+fn extracts_scripts_and_records_from_moved_layouts_with_module_parameters() {
     for (filler, shift) in [(0x00, 0), (0x5a, 0x150)] {
-        let data = extract(&fixture(filler, shift, |_| Use::Primary, SWITCHES));
+        let data = extract(&fixture(filler, shift, |_| Use::Primary));
         assert_eq!(unavailable(&data), []);
-        let controller = data.get(CONTROLLER_PARAMETERS).unwrap();
-        assert_eq!(controller.recovered_cash, scalar(Id::RecoveredCash));
-        assert_eq!(controller.viable_cash, scalar(Id::ViableCash));
-        assert_eq!(controller.card_cash, scalar(Id::CardCash));
-        let finance = data.get(FINANCE_PARAMETERS).unwrap();
-        assert_eq!(finance.performance_margin, scalar(Id::PerformanceMargin));
-        assert_eq!(finance.recovery_income_scale, scalar(Id::RecoveryIncome));
-        let maintenance = data.get(MAINTENANCE_PARAMETERS).unwrap();
-        assert_eq!(maintenance.removed_value_scale, scalar(Id::RemovedValue));
         assert_eq!(
-            maintenance.removed_profit_factor,
-            f64::from(scalar(Id::RemovedProfit)) + 0.5
-        );
-        let choice = data.get(CONSTRUCTION_CHOICE).unwrap();
-        assert_eq!(
-            choice.footprint_factors,
-            [
-                Id::Footprint0,
-                Id::Footprint1,
-                Id::Footprint2,
-                Id::Footprint3
-            ]
-            .map(scalar)
+            *data.get(CONTROLLER_PARAMETERS).unwrap(),
+            gameplay_values::ai::CONTROLLER_PARAMETERS
         );
         assert_eq!(
-            choice.floor_factors,
-            [Id::Floor0, Id::Floor1, Id::Floor2, Id::Floor3].map(scalar)
+            *data.get(FINANCE_PARAMETERS).unwrap(),
+            gameplay_values::ai::FINANCE_PARAMETERS
         );
-        let offers = data.get(OFFER_PARAMETERS).unwrap();
-        assert_eq!(offers.auction_cash, scalar(Id::AuctionCash));
-        assert_eq!(offers.takeover_cash, scalar(Id::TakeoverCash));
-        let profiles = data.get(PROFILE_FACTORS).unwrap();
-        // The seventh engine routine is the eighth switch.
-        assert_eq!(profiles.factor(ProfileFactor::F47d360, 3), 703.0);
-        assert_eq!(profiles.factor(ProfileFactor::F47ce90, 99), 50.0);
+        assert_eq!(
+            *data.get(MAINTENANCE_PARAMETERS).unwrap(),
+            gameplay_values::ai::MAINTENANCE_PARAMETERS
+        );
+        assert_eq!(
+            *data.get(CONSTRUCTION_CHOICE).unwrap(),
+            gameplay_values::ai::CONSTRUCTION_CHOICE
+        );
+        assert_eq!(
+            *data.get(OFFER_PARAMETERS).unwrap(),
+            gameplay_values::ai::OFFER_PARAMETERS
+        );
+        assert_eq!(
+            *data.get(PROFILE_FACTORS).unwrap(),
+            gameplay_values::ai::PROFILE_FACTORS
+        );
         let scripts = data.get(STRATEGY_SCRIPTS).unwrap();
         assert_eq!(scripts.name(StrategyScript::Idle), "AUTHORED_REST");
         assert_eq!(scripts.name(StrategyScript::ModeFour), "AUTHORED_FOUR");
@@ -270,61 +201,15 @@ fn unavailable(data: &GameDataStore) -> Vec<(&'static str, Availability)> {
 
 #[test]
 fn repeated_uses_agree_and_conflicting_uses_are_ambiguous() {
-    let data = extract(&fixture(
-        0x21,
-        8,
-        |id| match id {
-            Id::ViableCash => Use::Repeated,
-            Id::SaleChance => Use::Conflicting,
-            Id::DemandDivisor => Use::Absent,
-            _ => Use::Primary,
-        },
-        SWITCHES,
-    ));
-    assert!(data.get(CONTROLLER_PARAMETERS).is_ok());
-    assert_eq!(
-        absence(&data, MAINTENANCE_PARAMETERS),
-        Some(Absence::Ambiguous)
-    );
-    assert_eq!(absence(&data, CONSTRUCTION_CHOICE), Some(Absence::Missing));
+    let data = extract(&fixture(0x21, 8, |id| match id {
+        Id::IdleScript => Use::Repeated,
+        Id::ModeThreeScript => Use::Conflicting,
+        Id::PlanRecords => Use::Absent,
+        _ => Use::Primary,
+    }));
+    assert_eq!(absence(&data, STRATEGY_SCRIPTS), Some(Absence::Ambiguous));
+    assert_eq!(absence(&data, PLAN_RECORDS), Some(Absence::Missing));
     assert!(data.get(OFFER_PARAMETERS).is_ok());
-}
-
-#[test]
-fn builds_without_a_use_take_the_constant_from_its_other_use() {
-    let data = extract(&fixture(
-        0x44,
-        16,
-        |id| match id {
-            Id::AuctionCash | Id::RetryChance | Id::RetryPremium => Use::Fallback,
-            _ => Use::Primary,
-        },
-        SWITCHES,
-    ));
-    let offers = data.get(OFFER_PARAMETERS).unwrap();
-    assert_eq!(offers.auction_cash, scalar(Id::RecoveredCash));
-    assert_eq!(offers.retry_chance_scale, scalar(Id::RetryChance));
-    assert_eq!(offers.retry_premium_scale, scalar(Id::RetryPremium));
-    assert_eq!(
-        data.info(&OFFER_PARAMETERS.id()).unwrap().availability,
-        Availability::Derived
-    );
-    assert_eq!(
-        data.info(&FINANCE_PARAMETERS.id()).unwrap().availability,
-        Availability::Resolved
-    );
-}
-
-#[test]
-fn profile_routines_must_all_be_present() {
-    for (switches, reason) in [
-        (SWITCHES - 1, Absence::Missing),
-        (SWITCHES + 1, Absence::Ambiguous),
-    ] {
-        let data = extract(&fixture(0, 0, |_| Use::Primary, switches));
-        assert_eq!(absence(&data, PROFILE_FACTORS), Some(reason));
-        assert!(data.get(CONTROLLER_PARAMETERS).is_ok());
-    }
 }
 
 /// Every behaviour item as text; floats print their shortest exact form.
@@ -373,15 +258,10 @@ fn genuine_releases_hold_the_same_behaviour_items() {
     for version in ["v10", "v12", "v13"] {
         let data = extract(&read(version));
         for (index, (item, expected)) in items(&data).iter().zip(&retail).enumerate() {
-            assert!(item == expected, "{version}: item {index} differs from 1.4");
+            assert!(
+                item == expected,
+                "{version} behaviour item {index} differs from 1.4"
+            );
         }
-        // Controller decisions also need valuation's items from the same copy.
-        let bytes = read(version);
-        let image = crate::pe::PeImage::parse(&bytes).unwrap();
-        assert!(
-            available(image.game_data().unwrap()),
-            "{version}: AI decisions would stay off"
-        );
-        println!("{version}: eight items equal to 1.4's");
     }
 }

@@ -279,15 +279,16 @@ mod menu_identity_test {
 
 #[test]
 fn normal_city_entry_keeps_native_pose_with_53_degree_projection() {
+    use openmt2001::gameplay_values::camera as camera_values;
     let (sample, controls) = fresh_city_camera();
-    assert_eq!(sample.eye, [26., 586., -695.]);
-    assert_eq!(sample.target, [26., 463., -595.]);
+    assert_eq!(sample.eye, camera_values::WORLD_RESET_EYE);
+    assert_eq!(sample.target, camera_values::WORLD_RESET_TARGET);
     assert_eq!(sample.up, [0., 1., 0.]);
-    assert_eq!(sample.vertical_fov, 53.);
-    assert_eq!(controls.center, [51., 463., -595.]);
-    assert_eq!(controls.height, 586.);
-    assert_eq!(controls.radius, 100.);
-    assert_eq!(controls.angle, -std::f32::consts::FRAC_PI_2);
+    assert_eq!(sample.vertical_fov, camera_values::CITY_VERTICAL_FOV);
+    assert_eq!(controls.center, camera_values::FRESH_CITY_BLOCK_CENTER);
+    assert_eq!(controls.height, camera_values::FRESH_CITY_BLOCK_HEIGHT);
+    assert_eq!(controls.radius, camera_values::FRESH_CITY_BLOCK_RADIUS);
+    assert_eq!(controls.angle, camera_values::FRESH_CITY_BLOCK_ANGLE);
 }
 
 #[test]
@@ -1210,11 +1211,19 @@ fn verify_menu_vertex_upload_phase(phase: u32) {
     let build_file = read("OPENMT2001_BUILD_FILE");
     let suncols = read("OPENMT2001_SUNCOLS");
     let map = read("OPENMT2001_INTRO_MAP");
-    let camera = CameraSample {
-        eye: [-53., 30., 74.],
-        target: [-53., 5., 44.],
-        up: [0., 1., 0.],
-        vertical_fov: 45.,
+    let camera = {
+        use openmt2001::gameplay_values::camera as camera_values;
+        let [cx, cz] = camera_values::MENU_ORBIT_CENTER_XZ;
+        CameraSample {
+            eye: [
+                cx,
+                camera_values::MENU_ORBIT_EYE_HEIGHT,
+                cz + camera_values::MENU_ORBIT_RADIUS,
+            ],
+            target: [cx, camera_values::MENU_ORBIT_TARGET_HEIGHT, cz],
+            up: [0., 1., 0.],
+            vertical_fov: camera_values::MENU_VERTICAL_FOV,
+        }
     };
     let mut scene = render_scene::assemble(Request {
         build_file: &build_file,
@@ -1466,11 +1475,19 @@ fn menu_batch_camera_upload_matches_individual_updates() {
     let build_file = read("OPENMT2001_BUILD_FILE");
     let suncols = read("OPENMT2001_SUNCOLS");
     let map = read("OPENMT2001_INTRO_MAP");
-    let camera = CameraSample {
-        eye: [-53., 30., 74.],
-        target: [-53., 5., 44.],
-        up: [0., 1., 0.],
-        vertical_fov: 45.,
+    let camera = {
+        use openmt2001::gameplay_values::camera as camera_values;
+        let [cx, cz] = camera_values::MENU_ORBIT_CENTER_XZ;
+        CameraSample {
+            eye: [
+                cx,
+                camera_values::MENU_ORBIT_EYE_HEIGHT,
+                cz + camera_values::MENU_ORBIT_RADIUS,
+            ],
+            target: [cx, camera_values::MENU_ORBIT_TARGET_HEIGHT, cz],
+            up: [0., 1., 0.],
+            vertical_fov: camera_values::MENU_VERTICAL_FOV,
+        }
     };
     let mut scene = render_scene::assemble(Request {
         build_file: &build_file,
@@ -1703,11 +1720,19 @@ fn capture_mr_monopoly_in_intro_city() {
     let actor_draws = actors
         .draws(&crate::auction_scene::result_layout((10, 10)).unwrap())
         .unwrap();
-    let camera = CameraSample {
-        eye: [-53., 30., 74.],
-        target: [-53., 5., 44.],
-        up: [0., 1., 0.],
-        vertical_fov: 45.,
+    let camera = {
+        use openmt2001::gameplay_values::camera as camera_values;
+        let [cx, cz] = camera_values::MENU_ORBIT_CENTER_XZ;
+        CameraSample {
+            eye: [
+                cx,
+                camera_values::MENU_ORBIT_EYE_HEIGHT,
+                cz + camera_values::MENU_ORBIT_RADIUS,
+            ],
+            target: [cx, camera_values::MENU_ORBIT_TARGET_HEIGHT, cz],
+            up: [0., 1., 0.],
+            vertical_fov: camera_values::MENU_VERTICAL_FOV,
+        }
     };
     let mut scene = render_scene::assemble(Request {
         build_file: &build_file,

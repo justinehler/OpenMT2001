@@ -6,6 +6,7 @@ use crate::executable::{
 };
 use crate::{
     game_data::{Absence, GameItem, ItemKey, Requirement, SourceId, StoreBuilder, economy::*},
+    gameplay_values,
     pe::PeImage,
 };
 use sha2::{Digest, Sha256};
@@ -78,22 +79,6 @@ impl<'a, 'b> Source<'a, 'b> {
             .at(UserVa(native), len)
             .map_err(|_| Absence::Malformed)
     }
-    fn f32(&self, at: u32) -> Result<f32, Absence> {
-        let value = f32::from_le_bytes(
-            self.bytes(at, 4)?
-                .try_into()
-                .map_err(|_| Absence::Malformed)?,
-        );
-        Ok(value)
-    }
-    fn f64(&self, at: u32) -> Result<f64, Absence> {
-        let value = f64::from_le_bytes(
-            self.bytes(at, 8)?
-                .try_into()
-                .map_err(|_| Absence::Malformed)?,
-        );
-        Ok(value)
-    }
 }
 fn add<T: GameItem>(
     builder: &mut StoreBuilder,
@@ -119,20 +104,7 @@ pub(super) fn extract(image: &PeImage<'_>, builder: &mut StoreBuilder) -> Result
         builder,
         CONSTRUCTION_PARAMETERS,
         "building construction and rent",
-        (|| {
-            Ok(ConstructionParameters {
-                volume_scale: source.f64(0x525b08)?,
-                volume_bias: source.f64(0x525b00)?,
-                category_scale: source.f32(0x52502c)?,
-                category_bias: source.f32(0x525034)?,
-                quality: [
-                    source.f32(0x525034)?,
-                    source.f32(0x525b10)?,
-                    source.f32(0x5251e8)?,
-                ],
-                rent_unit: source.f64(0x525c40)?,
-            })
-        })(),
+        Ok(gameplay_values::economy::CONSTRUCTION_PARAMETERS),
     )?;
     add(
         builder,
@@ -167,53 +139,25 @@ pub(super) fn extract(image: &PeImage<'_>, builder: &mut StoreBuilder) -> Result
         builder,
         PLACEMENT_PARAMETERS,
         "building placement",
-        (|| {
-            Ok(PlacementParameters {
-                origin_shift: source.f32(0x525098)?,
-                grid_scale: source.f32(0x5250a0)?,
-                midpoint_scale: source.f32(0x52502c)?,
-            })
-        })(),
+        Ok(gameplay_values::economy::PLACEMENT_PARAMETERS),
     )?;
     add(
         builder,
         BUSINESS_INITIALIZATION,
         "business initialization",
-        (|| {
-            Ok(BusinessInitialization {
-                rent_multiplier: source.f32(0x525214)?,
-                special_rent_multiplier: source.f32(0x525084)?,
-                price_bias: source.f64(0x525c38)?,
-                price_scale: source.f32(0x5250a0)?,
-                price_inverse_scale: source.f32(0x52524c)?,
-            })
-        })(),
+        Ok(gameplay_values::economy::BUSINESS_INITIALIZATION),
     )?;
     add(
         builder,
         BUSINESS_CONVERSION,
         "business script conversion",
-        (|| {
-            Ok(BusinessConversion {
-                percentage_scale: source.f64(0x5267e0)?,
-            })
-        })(),
+        Ok(gameplay_values::economy::BUSINESS_CONVERSION),
     )?;
     add(
         builder,
         CONSTRUCTION_ALLOWANCE,
         "construction allowance",
-        (|| {
-            Ok(ConstructionAllowance {
-                amount: i32::from_le_bytes(
-                    source
-                        .bytes(0x541c7c, 4)?
-                        .try_into()
-                        .map_err(|_| Absence::Malformed)?,
-                ),
-                discount: source.f32(0x53be78)?,
-            })
-        })(),
+        Ok(gameplay_values::economy::CONSTRUCTION_ALLOWANCE),
     )?;
     add(
         builder,
@@ -237,31 +181,7 @@ pub(super) fn extract(image: &PeImage<'_>, builder: &mut StoreBuilder) -> Result
         builder,
         DEMOLITION_PARAMETERS,
         "demolition dust",
-        (|| {
-            let parameters = DemolitionParameters {
-                random_scale: source.f32(0x52aef0)?,
-                velocity_center: source.f32(0x52502c)?,
-                drift: source.f32(0x52508c)?,
-                rise: source.f32(0x525b60)?,
-                point_size: source.f32(0x525210)?,
-            };
-            // Dust is optional; invalid motion inputs must disable it before
-            // the live x87 update can propagate a failure into city ticking.
-            if [
-                parameters.random_scale,
-                parameters.velocity_center,
-                parameters.drift,
-                parameters.rise,
-                parameters.point_size,
-            ]
-            .into_iter()
-            .all(f32::is_finite)
-            {
-                Ok(parameters)
-            } else {
-                Err(Absence::Malformed)
-            }
-        })(),
+        Ok(gameplay_values::economy::DEMOLITION_PARAMETERS),
     )?;
     residual::extract(&source, builder)?;
     Ok(())

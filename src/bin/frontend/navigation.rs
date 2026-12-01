@@ -10,7 +10,7 @@ use openmt2001::{
 
 // Gameplay reset4b9d40 loads53 degrees (545acc). Strategic entry4b5509
 // changes the pose/mode but retains that renderer projection.
-pub const STRATEGIC_VERTICAL_FOV: f32 = 53.;
+pub const STRATEGIC_VERTICAL_FOV: f32 = openmt2001::gameplay_values::camera::CITY_VERTICAL_FOV;
 pub struct Navigation {
     pub bounds: [f32; 4],
     pub camera: CameraSample,
@@ -251,11 +251,13 @@ fn prepare_icons(
         })
         .collect()
 }
-pub(crate) fn strategic_camera(eye_offset: f32) -> CameraSample {
+pub fn strategic_camera(eye_offset: f32) -> CameraSample {
+    use openmt2001::gameplay_values::camera as camera_values;
+    let [x, y, z] = camera_values::STRATEGIC_VIEW_EYE;
     // Original4b5509 supplies these coordinates to4e0260; mode4 callback is no-op.
     CameraSample {
-        eye: [-220., 1050., (-30f64 - f64::from(eye_offset)) as f32],
-        target: [-220., 0., -30.],
+        eye: [x, y, (f64::from(z) - f64::from(eye_offset)) as f32],
+        target: camera_values::STRATEGIC_VIEW_TARGET,
         up: [0., 1., 0.],
         vertical_fov: STRATEGIC_VERTICAL_FOV,
     }
@@ -263,11 +265,12 @@ pub(crate) fn strategic_camera(eye_offset: f32) -> CameraSample {
 /// Original4c3c13..4c3c35 strategic category entry; center is the retained
 /// category translation plus the original pavement model center.
 pub fn block_entry(center: [f32; 3]) -> openmt2001::camera::BlockCamera {
+    use openmt2001::gameplay_values::camera as camera_values;
     openmt2001::camera::BlockCamera {
         center,
-        angle: f32::from_bits(0xbfc90fdb),
-        height: 120.,
-        radius: 80.,
+        angle: camera_values::BLOCK_CAMERA_INITIAL_ANGLE,
+        height: camera_values::BLOCK_CAMERA_HEIGHT,
+        radius: camera_values::BLOCK_CAMERA_RADIUS,
     }
 }
 
@@ -319,12 +322,13 @@ pub fn building_entry_with_options(
     auto_rotate: bool,
 ) -> Option<(openmt2001::camera::BlockCamera, f32)> {
     if !auto_rotate {
+        use openmt2001::gameplay_values::camera as camera_values;
         return Some((
             openmt2001::camera::BlockCamera {
                 center: category_model_center,
                 angle,
-                height: 90.,
-                radius: 75.,
+                height: camera_values::BUILDING_CAMERA_MANUAL_HEIGHT,
+                radius: camera_values::BUILDING_CAMERA_MANUAL_RADIUS,
             },
             angle,
         ));
@@ -374,16 +378,17 @@ pub fn building_entry_with_options(
     } else if difference < -f64::from(pi) {
         target = (f64::from(target) - f64::from(tau)) as f32;
     }
+    use openmt2001::gameplay_values::camera as camera_values;
     Some((
         openmt2001::camera::BlockCamera {
             center: [
                 (f64::from(category[0]) - f64::from(x)) as f32,
-                20.,
+                camera_values::BUILDING_CAMERA_AUTO_CENTER_Y,
                 (f64::from(category[1]) - f64::from(z)) as f32,
             ],
             angle,
-            height: 70.,
-            radius: 45.,
+            height: camera_values::BUILDING_CAMERA_AUTO_HEIGHT,
+            radius: camera_values::BUILDING_CAMERA_AUTO_RADIUS,
         },
         target,
     ))
@@ -578,11 +583,13 @@ mod tests {
     }
     #[test]
     fn strategic_camera_retains_gameplay_projection_at_both_window_sizes() {
+        use openmt2001::gameplay_values::camera as camera_values;
         let sample = super::strategic_camera(0.1);
-        assert_eq!(sample.eye, [-220., 1050., -30.1]);
-        assert_eq!(sample.target, [-220., 0., -30.]);
+        let [sx, sy, sz] = camera_values::STRATEGIC_VIEW_EYE;
+        assert_eq!(sample.eye, [sx, sy, (f64::from(sz) - 0.1) as f32]);
+        assert_eq!(sample.target, camera_values::STRATEGIC_VIEW_TARGET);
         assert_eq!(sample.up, [0., 1., 0.]);
-        assert_eq!(sample.vertical_fov, 53.);
+        assert_eq!(sample.vertical_fov, camera_values::CITY_VERTICAL_FOV);
         let [near, far] = openmt2001::camera::city_clip(sample.eye[1]).unwrap();
         for [width, height] in [[800, 600], [1024, 768]] {
             let projection = openmt2001::camera::projection(
@@ -661,8 +668,8 @@ mod tests {
             let mut c = openmt2001::camera::BlockCamera {
                 center: std::array::from_fn(|i| f(at + 4 + i * 4)),
                 angle: f(at + 16),
-                height: 120.,
-                radius: 80.,
+                height: openmt2001::gameplay_values::camera::BLOCK_CAMERA_HEIGHT,
+                radius: openmt2001::gameplay_values::camera::BLOCK_CAMERA_RADIUS,
             };
             let mut goal = (f64::from(c.angle) + 0.5) as f32;
             let delta = [w(at + 20) as i32, w(at + 24) as i32];

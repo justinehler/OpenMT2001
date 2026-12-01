@@ -11,10 +11,10 @@ fn original_city_halos_follow_clock_camera_and_option() {
     let suncols = read("SUNCOLS");
     let map = read("MAP");
     let camera = crate::flyby::CameraSample {
-        eye: [26., 586., -695.],
-        target: [26., 463., -595.],
+        eye: crate::gameplay_values::camera::WORLD_RESET_EYE,
+        target: crate::gameplay_values::camera::WORLD_RESET_TARGET,
         up: [0., 1., 0.],
-        vertical_fov: 53.,
+        vertical_fov: crate::gameplay_values::camera::CITY_VERTICAL_FOV,
     };
     let mut scene = assemble(Request {
         build_file: &build,
@@ -95,7 +95,7 @@ fn original_city_halos_follow_clock_camera_and_option() {
         .vertices
         .clone();
     let turned = crate::flyby::CameraSample {
-        eye: [100., 586., -695.],
+        eye: [100., camera.eye[1], camera.eye[2]],
         ..camera
     };
     scene.reframe(turned).unwrap();
@@ -128,7 +128,7 @@ fn original_city_landing_lights_follow_only_detail_and_survive_missing_art() {
         eye: [target[0], target[1] + 900., target[2] - 700.],
         target,
         up: [0., 1., 0.],
-        vertical_fov: 53.,
+        vertical_fov: crate::gameplay_values::camera::CITY_VERTICAL_FOV,
     };
     let city = |directory: &[u8]| {
         assemble(Request {
@@ -217,7 +217,7 @@ fn original_city_pools_follow_close_camera_and_night_option() {
         eye: [lamp.position[0], 40., lamp.position[2] - 70.],
         target: [lamp.position[0], 0., lamp.position[2]],
         up: [0., 1., 0.],
-        vertical_fov: 53.,
+        vertical_fov: crate::gameplay_values::camera::CITY_VERTICAL_FOV,
     };
     let count = |scene: &Scene| {
         scene

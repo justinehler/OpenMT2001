@@ -378,11 +378,12 @@ impl Primary {
     /// 483610 followed by the parameter exchange at 464b46. The owner selects
     /// kind 16 separately, through the ordinary set-kind boundary.
     pub fn initialize_auction(&mut self) {
+        use crate::gameplay_values::camera as camera_values;
         for (at, word) in [
-            (0x7c, std::f32::consts::FRAC_PI_2.to_bits()),
-            (0x38, 10f32.to_bits()),
-            (0x74, 1),
-            (0xb0, 0.0005f32.to_bits()),
+            (0x7c, camera_values::AUCTION_CAMERA_INITIAL_ANGLE.to_bits()),
+            (0x38, camera_values::AUCTION_CAMERA_HEIGHT.to_bits()),
+            (0x74, camera_values::AUCTION_CAMERA_SMOOTHING_TICKS),
+            (0xb0, camera_values::AUCTION_CAMERA_YAW_STEP.to_bits()),
             (0xa8, 1),
         ] {
             self.raw[at..at + 4].copy_from_slice(&word.to_le_bytes());
@@ -392,10 +393,11 @@ impl Primary {
     /// 483680 consumes the room globals initialized by 483610. Unlike kind 15,
     /// this callback does not advance yaw. Common processing/sampling follows.
     pub fn auction_orbit(&mut self, trig: &mut impl AngularTrig) -> Result<()> {
+        use crate::gameplay_values::camera as camera_values;
         if self.word(0) != 16 {
             return Err("auction callback requires kind16");
         }
-        let center = [0f32, 5., 30.];
+        let center = camera_values::AUCTION_CAMERA_CENTER;
         for (axis, value) in center.into_iter().enumerate() {
             self.raw[0x40 + axis * 4..0x44 + axis * 4].copy_from_slice(&value.to_le_bytes());
         }
@@ -405,7 +407,7 @@ impl Primary {
             } else {
                 trig.cosine(self.ext(0x7c)?)?
             };
-            value.mul_f32(10.)?;
+            value.mul_f32(camera_values::AUCTION_CAMERA_RADIUS)?;
             value.add(Sum::from_f32(center[axis])?);
             self.store(at, value)?;
         }
@@ -415,6 +417,7 @@ impl Primary {
     /// Automatic branch of 483750. Script 4d9df6 always enables auto-rotate.
     /// Centre/radius belong to the process menu globals, outside the saved bank.
     pub fn script_orbit(&mut self, center: [u32; 3], trig: &mut impl AngularTrig) -> Result<()> {
+        use crate::gameplay_values::camera as camera_values;
         for (axis, word) in center.into_iter().enumerate() {
             self.raw[0x40 + axis * 4..0x44 + axis * 4].copy_from_slice(&word.to_le_bytes());
         }
@@ -424,7 +427,7 @@ impl Primary {
             } else {
                 trig.cosine(self.ext(0x7c)?)?
             };
-            value.mul_f32(50.)?;
+            value.mul_f32(camera_values::SCRIPT_ORBIT_RADIUS)?;
             value.add(Sum::from_f32(f32::from_bits(center[axis]))?);
             self.store(at, value)?;
         }
@@ -445,7 +448,7 @@ impl Primary {
         if self.word(0) == 11 || self.word(0xa8) != 2 {
             let mut eye = trig.cosine(self.ext(0x7c)?)?;
             eye.mul(if self.word(0) == 11 {
-                Sum::from_i32(100)
+                Sum::from_i32(crate::gameplay_values::camera::SCRIPT_DISTRICT_RADIUS)
             } else {
                 self.ext(0xb0)?
             });

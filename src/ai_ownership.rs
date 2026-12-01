@@ -391,11 +391,13 @@ fn initialize_slot(
 
 /// PC53 observations of004453b0 followed by004708a0. Live gameplay uses PC64.
 pub fn entry_value(building: &[u8; 64], prestige: f32, base_cost: i32, denominator: f32) -> i32 {
-    let factor = match building[0x2c] as i8 {
-        0 => 1.,
-        1 => f64::from(1.2f32),
-        _ => 1.5,
+    let quality_index = match building[0x2c] as i8 {
+        0 => 0,
+        1 => 1,
+        _ => 2,
     };
+    let factor =
+        f64::from(crate::gameplay_values::economy::QUALITY_TIER_MULTIPLIERS[quality_index]);
     let volume = (i32::from(building[7]) - i32::from(building[5]) + 1)
         .wrapping_mul(i32::from(building[6]) - i32::from(building[4]) + 1)
         .wrapping_mul(i32::from(building[8]));
@@ -428,11 +430,13 @@ pub fn entry_value_extended(
     location.add_f32(1.0).unwrap();
     size.mul(location);
     size.mul(Sum::from_i32(base_cost));
-    size.mul_f32(match building[0x2c] as i8 {
-        0 => 1.0,
-        1 => 1.2,
-        _ => 1.5,
-    })
+    size.mul_f32(
+        crate::gameplay_values::economy::QUALITY_TIER_MULTIPLIERS[match building[0x2c] as i8 {
+            0 => 0,
+            1 => 1,
+            _ => 2,
+        }],
+    )
     .unwrap();
     size.div_f32(denominator).unwrap();
     size.ftol_low_word()
@@ -650,6 +654,24 @@ mod tests {
             }
         }
         assert_eq!(at, bytes.len());
+    }
+
+    #[test]
+    fn entry_value_scales_with_quality_tier_multipliers() {
+        for (tier, factor) in crate::gameplay_values::economy::QUALITY_TIER_MULTIPLIERS
+            .into_iter()
+            .enumerate()
+        {
+            let mut building = [0; 64];
+            building[6] = 1;
+            building[7] = 0;
+            building[8] = 1;
+            building[0x2c] = tier as u8;
+            // volume = 2, size = 2.0, location = 1.0, base_cost = 1000, denom = 1.0
+            let expected = (2.0 * 1000.0 * f64::from(factor)) as i32;
+            assert_eq!(entry_value(&building, 0.0, 1000, 1.0), expected);
+            assert_eq!(entry_value_extended(&building, 0.0, 1000, 1.0), expected);
+        }
     }
 
     #[test]

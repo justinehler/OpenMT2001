@@ -86,20 +86,23 @@ fn moved_player_contexts_supply_typed_items_without_payload_signatures() {
         let image = crate::pe::PeImage::with_game_data(&bytes, &data).unwrap();
         assert_eq!(
             image.initial_player_cash().unwrap().to_bits(),
-            12345.5f32.to_bits()
+            gameplay_values::players::INITIAL_CASH.amount.to_bits()
         );
         assert_eq!(
             image.default_player_name().unwrap(),
             Some(b"Example".as_slice())
         );
-        assert_eq!(image.player_notification_threshold().unwrap(), Some(-13.75));
+        assert_eq!(
+            image.player_notification_threshold().unwrap(),
+            Some(gameplay_values::players::NOTIFICATION.threshold)
+        );
         assert_eq!(
             image.player_appearance().unwrap(),
             Some([70, 71, 72, 73, 74, 75])
         );
         assert_eq!(
-            image.session_save_compatibility().unwrap().as_slice(),
-            &bytes[offsets[4]..offsets[4] + 40]
+            image.session_save_compatibility().unwrap(),
+            gameplay_values::players::SAVE_COMPATIBILITY.encode()
         );
     }
 }
@@ -127,14 +130,23 @@ fn missing_optional_player_inputs_remain_absent_with_one_notice() {
     let data = builder.finish().unwrap();
     let image = crate::pe::PeImage::with_game_data(&bytes, &data).unwrap();
     for _ in 0..3 {
-        assert_eq!(image.player_notification_threshold().unwrap(), None);
         assert_eq!(image.player_appearance().unwrap(), None);
         assert_eq!(image.default_player_name().unwrap(), None);
     }
-    assert!(image.initial_player_cash().is_err());
-    assert!(image.session_save_compatibility().is_err());
-    // The engine names an unnamed player itself, so that one raises no notice.
-    assert_eq!(data.capabilities().notices().len(), 4);
+    assert_eq!(
+        image.initial_player_cash().unwrap().to_bits(),
+        gameplay_values::players::INITIAL_CASH.amount.to_bits()
+    );
+    assert_eq!(
+        image.player_notification_threshold().unwrap(),
+        Some(gameplay_values::players::NOTIFICATION.threshold)
+    );
+    assert_eq!(
+        image.session_save_compatibility().unwrap(),
+        gameplay_values::players::SAVE_COMPATIBILITY.encode()
+    );
+    // The engine names an unnamed player itself, so only missing appearance notices.
+    assert_eq!(data.capabilities().notices().len(), 1);
 }
 #[test]
 #[ignore = "requires supplied original executable"]
@@ -199,9 +211,14 @@ fn source_player_inputs_equal_own_positions_with_forced_discovery() {
 #[test]
 fn missing_notification_keeps_player_tick_and_cash_snapshot_live() {
     let (bytes, _, _) = fixture(0x700000, 0);
-    let raw = RawPe::parse(&bytes).unwrap();
     let mut builder = StoreBuilder::new(crate::executable::notice::Report::default());
-    project(&raw, &mut builder, [Err(Absence::Missing); 5]).unwrap();
+    add(
+        &mut builder,
+        NOTIFICATION,
+        "Player cash notifications",
+        Err(Absence::Missing),
+    )
+    .unwrap();
     let data = builder.finish().unwrap();
     let image = crate::pe::PeImage::with_game_data(&bytes, &data).unwrap();
     let mut manager = crate::player_manager::Manager::initialize([0; 40]);

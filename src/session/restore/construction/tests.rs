@@ -269,9 +269,15 @@ fn business_image_bytes() -> Vec<u8> {
     for (address, value) in [(0x525034, 1f32), (0x525af4, 1.), (0x5251e8, 1.)] {
         put(&mut bytes, address - 0x400000 + 0x200, value.to_bits());
     }
-    bytes[0x525b08 - 0x400000 + 0x200..0x525b10 - 0x400000 + 0x200]
-        .copy_from_slice(&1f64.to_le_bytes());
     bytes
+}
+
+fn conversion_quote(cost: i32) -> f32 {
+    let params = crate::gameplay_values::economy::CONSTRUCTION_PARAMETERS;
+    ((params.volume_scale + params.volume_bias)
+        * f64::from(params.category_bias)
+        * f64::from(cost)
+        * f64::from(params.quality[0])) as f32
 }
 
 fn convert(kind: u32) -> Command {
@@ -284,11 +290,14 @@ fn convert(kind: u32) -> Command {
 
 #[test]
 fn native_load_converts_once_in_saved_order_around_construction() {
-    let bytes = business_image_bytes();
+    let bytes = image_bytes();
     let named = crate::game_data::test_support::session_defaults_for_image(
         &crate::pe::PeImage::parse(&bytes).unwrap(),
     );
     let image = crate::pe::PeImage::with_game_data(&bytes, &named).unwrap();
+    let quote_42 = conversion_quote(3);
+    let quote_43 = conversion_quote(7);
+    let expected_cash = 9900. - quote_42 - quote_43;
     for (reverse, domain, outer) in [
         (false, ClockDomain::Total, 100),
         (true, ClockDomain::Total, 100),
@@ -322,12 +331,12 @@ fn native_load_converts_once_in_saved_order_around_construction() {
         assert_eq!(
             amounts,
             if reverse {
-                vec![-7., -10., -30., -20., -40., -3.]
+                vec![-quote_43, -10., -30., -20., -40., -quote_42]
             } else {
-                vec![-3., -10., -30., -20., -40., -7.]
+                vec![-quote_42, -10., -30., -20., -40., -quote_43]
             }
         );
-        assert_eq!(world.ledgers.players[0].cash, 9890.);
+        assert_eq!(world.ledgers.players[0].cash, expected_cash);
         let business = crate::player_manager::word(&world.buildings[0], 0x1c) as usize;
         assert_eq!(
             crate::player_manager::word(&world.ledgers.businesses[business], 4),
@@ -342,7 +351,7 @@ fn native_load_converts_once_in_saved_order_around_construction() {
         queue
             .drain(&mut [101, 81], |_| panic!("conversion ran twice"))
             .unwrap();
-        assert_eq!(world.ledgers.players[0].cash, 9890.);
+        assert_eq!(world.ledgers.players[0].cash, expected_cash);
     }
 }
 

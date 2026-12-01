@@ -672,7 +672,7 @@ mod tests {
                 eye: [0., 17., 0.],
                 target: [0., 17., -100.],
                 up: [0., 1., 0.],
-                vertical_fov: 53.,
+                vertical_fov: crate::gameplay_values::camera::CITY_VERTICAL_FOV,
             },
             viewport: [640., 480.],
         };
@@ -755,7 +755,7 @@ mod tests {
                 eye: [0., 17., 0.],
                 target: [0., 17., -100.],
                 up: [0., 1., 0.],
-                vertical_fov: 53.,
+                vertical_fov: crate::gameplay_values::camera::CITY_VERTICAL_FOV,
             },
             viewport: [640., 480.],
         };
@@ -820,7 +820,7 @@ mod tests {
                 eye: [0., 10., 0.],
                 target: [0., 10., 1.],
                 up: [0., 1., 0.],
-                vertical_fov: 53.,
+                vertical_fov: crate::gameplay_values::camera::CITY_VERTICAL_FOV,
             },
             viewport: [640., 480.],
         };
@@ -897,7 +897,7 @@ mod tests {
             eye: [0., 10., 0.],
             target: [0., 10., 1.],
             up: [0., 1., 0.],
-            vertical_fov: 53.,
+            vertical_fov: crate::gameplay_values::camera::CITY_VERTICAL_FOV,
         };
         let mut draws = (0..3)
             .map(|i| {

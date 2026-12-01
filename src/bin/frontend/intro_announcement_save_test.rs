@@ -64,7 +64,7 @@ fn menu_loaded_announcement_keeps_whole_seconds_and_room_deadline() {
                 let mut cameras = cameras;
                 if prior == 3 {
                     let strategic = CameraSample {
-                        eye: [-220., 1050., -30.],
+                        eye: openmt2001::gameplay_values::camera::STRATEGIC_VIEW_EYE,
                         target: [-300., 5., -30.],
                         ..camera
                     };

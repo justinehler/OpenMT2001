@@ -1232,7 +1232,6 @@ fn event_cards_loopback_apply_once_at_125_with_identical_ledgers_targets_and_rng
         time::{Duration, Instant},
     };
     let mut bytes = image_bytes();
-    put(&mut bytes, 0x134200 + 0x200, 2f32.to_bits());
     // Invented cards: collect from rivals, promotion, a debit, and an AI credit.
     for (card, class, amount, effect) in [(0, 0, 7, 1), (1, 2, 2, 6), (2, 0, 3, 7), (3, 0, 5, 0)] {
         let at = 0x134208 + 0x200 + card * 20;
@@ -1452,6 +1451,7 @@ fn event_cards_loopback_apply_once_at_125_with_identical_ledgers_targets_and_rng
         session.tick(&image, &board);
         assert_eq!(session.world.clock.timing[0], 125);
         assert_eq!(session.applied, [0x1a; 4]);
+        let scale = crate::gameplay_values::cards::AMOUNTS.scale;
         assert_eq!(
             session
                 .world
@@ -1460,7 +1460,11 @@ fn event_cards_loopback_apply_once_at_125_with_identical_ledgers_targets_and_rng
                 .iter()
                 .map(|p| p.cash)
                 .collect::<Vec<_>>(),
-            [10028., 9980., 9996.]
+            [
+                10000. + 14. * scale,
+                10000. - 10. * scale,
+                10000. - 2. * scale
+            ]
         );
         assert_eq!(session.world.ledgers.businesses[0][0x74], 24);
         assert_eq!(
@@ -1538,11 +1542,6 @@ fn event_cards_loopback_apply_once_at_125_with_identical_ledgers_targets_and_rng
 
 fn business_family_applies_once_at_125(kind: u8) {
     let mut bytes = image_bytes();
-    if kind == 0x12 {
-        bytes[0x125b00 + 0x200..0x125b08 + 0x200].copy_from_slice(&20f64.to_le_bytes());
-        bytes[0x125b08 + 0x200..0x125b10 + 0x200].copy_from_slice(&3f64.to_le_bytes());
-        put(&mut bytes, 0x125034 + 0x200, 1f32.to_bits());
-    }
     if kind == 0x13 {
         put(&mut bytes, 0x125c50 + 0x200, 0.5f32.to_bits());
     }
@@ -1786,7 +1785,12 @@ fn business_family_applies_once_at_125(kind: u8) {
             assert_eq!(session.population.business_counts.age, 100);
         }
         if kind == 0x12 {
-            assert_eq!(session.world.ledgers.players[1].cash, 9260.); // 300 transfers + 440 conversion quote
+            let params = crate::gameplay_values::economy::CONSTRUCTION_PARAMETERS;
+            let quote = ((8. * params.volume_scale + params.volume_bias)
+                * f64::from(params.category_bias)
+                * 10.
+                * f64::from(params.quality[0])) as f32;
+            assert_eq!(session.world.ledgers.players[1].cash, 9700. - quote); // 300 transfers + conversion quote
             let linked = player_manager::word(&session.world.buildings[0], 0x1c) as usize;
             assert_eq!(
                 player_manager::word(&session.world.ledgers.businesses[linked], 4),

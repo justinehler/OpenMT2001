@@ -559,7 +559,7 @@ impl Owner {
         self.bank.restore_primary(raw);
     }
     pub fn enter_strategic_fields(&mut self) -> Result<(), String> {
-        self.immediate([-220f32, 1050., -30.].map(f32::to_bits))?;
+        self.immediate(openmt2001::gameplay_values::camera::STRATEGIC_VIEW_EYE.map(f32::to_bits))?;
         self.set_kind(4);
         Ok(())
     }

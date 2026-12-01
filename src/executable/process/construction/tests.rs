@@ -95,16 +95,11 @@ impl Fixture {
     fn products(
         &self,
         fields: &Candidates,
-    ) -> (
-        Result<PanelModels, Absence>,
-        Result<PanelLayout, Absence>,
-        Result<PropertyPanel, Absence>,
-    ) {
+    ) -> (Result<PanelModels, Absence>, Result<PanelLayout, Absence>) {
         let image = PeImage::parse(&self.bytes).unwrap();
         (
             panel_models(image.raw(), fields),
             panel_layout(&image, fields),
-            property_panel(&image, fields),
         )
     }
 }
@@ -113,12 +108,11 @@ impl Fixture {
 fn moved_blocks_give_the_same_authored_products() {
     let first = Fixture::new(0);
     let moved = Fixture::new(0x40);
-    let (models, layout, property) = first.products(&first.candidates());
-    let (moved_models, moved_layout, moved_property) = moved.products(&moved.candidates());
+    let (models, layout) = first.products(&first.candidates());
+    let (moved_models, moved_layout) = moved.products(&moved.candidates());
     assert_eq!(models, moved_models);
     assert_eq!(layout, moved_layout);
-    assert_eq!(property, moved_property);
-    let (models, layout, property) = (models.unwrap(), layout.unwrap(), property.unwrap());
+    let (models, layout) = (models.unwrap(), layout.unwrap());
     assert_eq!(models.primary[4], models.primary[12]);
     assert_eq!(layout.metrics.text_inset, 0.25);
     assert_eq!(layout.metrics.info_scale, 3.5);
@@ -127,10 +121,15 @@ fn moved_blocks_give_the_same_authored_products() {
     assert_eq!(layout.modes[1].button, 17);
     assert_eq!(layout.modes[1].caption, 18);
     assert_eq!(layout.names.navigator_back, b"back");
-    assert_eq!(property.row_labels, [100, 101, 102]);
-    assert_eq!(property.info[4].caption, 118);
-    assert_eq!(property.category_titles, [200, 201, 202, 203, 204]);
-    assert_eq!(property.other_categories, [34, 35, 36, 37]);
+    let store = crate::executable::game_data::extract(
+        &PeImage::parse(&first.bytes).unwrap(),
+        Default::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        store.get(PROPERTY_PANEL).unwrap(),
+        &gameplay_values::process::PROPERTY_PANEL
+    );
 }
 
 #[test]
@@ -138,11 +137,9 @@ fn missing_ambiguous_and_malformed_blocks_stay_unavailable() {
     let fixture = Fixture::new(0);
     let mut fields = fixture.candidates();
     fields[ASSETS].clear();
-    fields[TABLES].insert(fixture.starts[TABLES] + 4);
-    let (models, layout, property) = fixture.products(&fields);
+    let (models, layout) = fixture.products(&fields);
     assert_eq!(models, Err(Absence::Missing));
     assert!(layout.is_ok(), "an unrelated block stays local");
-    assert_eq!(property, Err(Absence::Ambiguous));
 
     // A name pool pointing at something other than model names.
     let mut fields = fixture.candidates();
@@ -166,7 +163,6 @@ fn original(name: &str) {
         (
             panel_models(image.raw(), &fields).unwrap(),
             panel_layout(&image, &fields).unwrap(),
-            property_panel(&image, &fields).unwrap(),
         )
     };
     let expected = products(&latest, true);
@@ -177,7 +173,10 @@ fn original(name: &str) {
             .unwrap();
     assert_eq!(store.get(PANEL_MODELS).unwrap(), &expected.0);
     assert_eq!(store.get(PANEL_LAYOUT).unwrap(), &expected.1);
-    assert_eq!(store.get(PROPERTY_PANEL).unwrap(), &expected.2);
+    assert_eq!(
+        store.get(PROPERTY_PANEL).unwrap(),
+        &gameplay_values::process::PROPERTY_PANEL
+    );
 }
 
 #[test]

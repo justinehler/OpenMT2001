@@ -57,6 +57,10 @@ pub const PULSE_LIGHTS: PulseLights = PulseLights {
     ],
 };
 
+/// RGB scaling factors applied to the sun elevation when computing the base
+/// sky reflection colour on water surfaces.
+pub const SKY_BASE_COLOR_FACTORS: [f32; 3] = [183.0, 210.0, 270.0];
+
 /// Primary colour (0xAARRGGBB) of each of the ten characters, used for their
 /// people and strategic map markers.
 pub const OWNER_COLORS: OwnerColors = OwnerColors {

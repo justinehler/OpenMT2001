@@ -475,8 +475,16 @@ mod tests {
             self.take(n)
         }
     }
-    /// A one-section PE image holding only the category colour table: category
-    /// 3 is an ordinary street, every other category is unused (colour 0).
+    fn unblocked_category() -> usize {
+        crate::gameplay_values::cards::CATEGORY_SELECTION
+            .blocked
+            .iter()
+            .position(|&blocked| !blocked)
+            .expect("gameplay_values::cards::CATEGORY_SELECTION has an unblocked category")
+    }
+    /// A one-section PE image holding only the category colour table: the
+    /// chosen unblocked category is an ordinary street, every other category
+    /// is unused (colour 0).
     fn street_image() -> Vec<u8> {
         let mut bytes = vec![0; 0x150000];
         bytes[..2].copy_from_slice(b"MZ");
@@ -489,19 +497,13 @@ mod tests {
         put(&mut bytes, 0xb4, 0x400000);
         put(&mut bytes, 0xc8, 0x14f000);
         put(&mut bytes, 0xcc, 0x1000);
-        bytes[0x5385a4 + 3 * 88 - 0x400000 + 0x1000] = 1;
+        let cat = unblocked_category();
+        bytes[0x5385a4 + cat * 88 - 0x400000 + 0x1000] = 1;
         let table = 0x5385a0 - 0x400000 + 0x1000;
         crate::executable::world::testing::write_catalogs(&mut bytes, table, table + 52 * 88);
         for i in 0..52 {
-            bytes[table + i * 88 + 4] = u8::from(i == 3);
+            bytes[table + i * 88 + 4] = u8::from(i == cat);
         }
-        let predicate =
-            crate::game_data::cards::testing::seed_category_predicate(&mut bytes, table, 3, 6, 2);
-        crate::game_data::cards::testing::seed_selection_parameters(
-            &mut bytes,
-            predicate,
-            [21., 34., 55., -3., 0.375, 0.625],
-        );
         bytes
     }
 
@@ -518,7 +520,8 @@ mod tests {
         /// Business 0 is a city business on building 0. Businesses 1.. belong
         /// to player slot 1 (owner byte 2), each on the building of the same
         /// index, with the given prior-period values. All are stocked day
-        /// businesses (catalog +0x5c < 18) on one chain in category 3.
+        /// businesses (catalog +0x5c < 18) on one chain in an unblocked
+        /// category from `gameplay_values::cards::CATEGORY_SELECTION`.
         fn new(priors: &[f32]) -> Self {
             let count = priors.len() + 1;
             let mut buildings = vec![[0; 0x394]; count];
@@ -540,7 +543,7 @@ mod tests {
                 put(b, 0x64, prior.to_bits());
             }
             let mut categories = vec![[0; 0x17c]; 52];
-            put(&mut categories[3], 0x15c, 0x591318);
+            put(&mut categories[unblocked_category()], 0x15c, 0x591318);
             Self {
                 buildings,
                 businesses,
@@ -640,11 +643,41 @@ mod tests {
 
     #[test]
     fn missing_selection_parameters_leave_player_rng_and_target_untouched() {
-        let mut bytes = street_image();
-        let raw = crate::executable::raw_pe::RawPe::parse(&bytes).unwrap();
-        let code = raw.sections().last().unwrap().raw.offset.0;
-        bytes[code + 64] = 0;
-        let image = PeImage::parse(&bytes).unwrap();
+        use crate::game_data::{
+            Absence, Requirement, SourceId, StoreBuilder,
+            cards::{CATEGORY_SELECTION, SELECTION_PARAMETERS},
+        };
+        let bytes = street_image();
+        let mut builder = StoreBuilder::new(crate::executable::notice::Report::default());
+        builder
+            .declare(
+                CATEGORY_SELECTION,
+                SourceId(0),
+                0,
+                vec![Requirement::Optional("Event card targeting")],
+                vec![],
+            )
+            .unwrap();
+        builder
+            .insert(
+                CATEGORY_SELECTION,
+                crate::gameplay_values::cards::CATEGORY_SELECTION,
+                false,
+            )
+            .unwrap();
+        builder
+            .declare(
+                SELECTION_PARAMETERS,
+                SourceId(0),
+                0,
+                vec![Requirement::Optional("Event card targeting")],
+                vec![],
+            )
+            .unwrap();
+        builder
+            .unavailable(SELECTION_PARAMETERS, Absence::Missing)
+            .unwrap();
+        let image = PeImage::with_test_game_data(&bytes, builder.finish().unwrap()).unwrap();
         let street = Street::new(&[100., 200., 300.]);
         let world = street.world(-1);
         let mut player = holder(0x1234_5678);
