@@ -271,6 +271,17 @@ pub fn block_entry(center: [f32; 3]) -> openmt2001::camera::BlockCamera {
     }
 }
 
+/// 482580 reinitializes the block center and 120/80 framing without writing yaw.
+pub fn block_reselection(
+    current: openmt2001::camera::BlockCamera,
+    center: [f32; 3],
+) -> openmt2001::camera::BlockCamera {
+    openmt2001::camera::BlockCamera {
+        angle: current.angle,
+        ..block_entry(center)
+    }
+}
+
 /// Original481cb0, default smart-camera branch (startup4c192a).
 /// Inputs use category origin, building center, and the first category-relative entrance.
 pub fn building_entry(
@@ -540,6 +551,31 @@ fn double_click_settings() -> (u32, [i32; 2]) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn property_title_retains_orbit_after_legacy_pan_and_zoom() {
+        let mut controls = super::block_entry([120., 0., -80.]);
+        let mut pose = controls.tick([false; 4]);
+        for _ in 0..6 {
+            controls
+                .right_drag(&mut pose, [14, -20], 50, false, false, false)
+                .unwrap();
+        }
+        controls.tick([true, false, false, true]);
+        let angle = controls.angle;
+        let center = [-90., 2., 140.];
+        let mut restored = super::block_reselection(controls, center);
+        assert_eq!(restored.center, center);
+        assert_eq!((restored.height, restored.radius), (120., 80.));
+        assert_eq!(restored.angle.to_bits(), angle.to_bits());
+        let (eye, target) = restored.tick([false; 4]);
+        for (actual, expected) in [
+            ((eye[0] - target[0]) / 80., angle.cos()),
+            ((eye[2] - target[2]) / 80., angle.sin()),
+        ] {
+            assert!((actual - expected).abs() < 0.00001);
+        }
+        assert_ne!(restored.angle, super::block_entry(center).angle);
+    }
     #[test]
     fn strategic_camera_retains_gameplay_projection_at_both_window_sizes() {
         let sample = super::strategic_camera(0.1);

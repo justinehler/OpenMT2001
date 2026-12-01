@@ -6,6 +6,7 @@ pub(super) fn synthetic_assets() -> Assets {
         property_base: Vec::new(),
         welcome_body_bounds: std::array::from_fn(|_| 0.),
         property_title_bounds: std::array::from_fn(|_| 0.),
+        property_title_action_bounds: std::array::from_fn(|_| 0.),
         property_title_text_bounds: std::array::from_fn(|_| 0.),
         navigator_title_bounds: std::array::from_fn(|_| 0.),
         property_title_icon: Surface::solid(),
