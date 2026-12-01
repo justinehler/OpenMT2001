@@ -1733,6 +1733,10 @@ impl Intro {
     pub(crate) fn dialog_ui_event1(&mut self) -> Result<(), String> {
         self.navigator_pointer_pass()?;
         let active = !self.focus_pending() && self.loading.is_none();
+        if active && let Some(view) = self.inspection.as_mut().filter(|view| view.save_visible()) {
+            let pointer = view.pointer.map(|p| p.map(|v| v as f32 * 0.5));
+            view.save_dialog.drag(&self.assets.save_dialog, pointer);
+        }
         let Some(view) = self.inspection.as_mut().filter(|view| {
             active
                 && view._fresh_session.is_some()

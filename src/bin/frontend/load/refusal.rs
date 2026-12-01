@@ -217,6 +217,7 @@ mod tests {
             profile_root: PathBuf::new(),
             entries: vec![Entry::read(path, String::new(), None, None)],
             chosen: Some(0),
+            unserviced_press: false,
             first: 0,
             description_first: 0,
             over_description: false,
