@@ -1890,20 +1890,17 @@ mod map_catalog_state_tests {
 
 #[cfg(test)]
 pub(crate) fn held_fixture() -> (SetupPanel, State) {
-    let mut pe = vec![0u8; 0x200 + 7 * 24];
-    pe[..2].copy_from_slice(b"MZ");
-    pe[0x3c..0x40].copy_from_slice(&0x40u32.to_le_bytes());
-    pe[0x40..0x44].copy_from_slice(b"PE\0\0");
-    for (at, word) in [(0x44, 0x14cu16), (0x46, 1), (0x54, 32), (0x58, 0x10b)] {
-        pe[at..at + 2].copy_from_slice(&word.to_le_bytes());
-    }
-    for (at, word) in [(0x74, skirmish::OPTION_BASE), (0x88, 7 * 24), (0x8c, 0x200)] {
-        pe[at..at + 4].copy_from_slice(&word.to_le_bytes());
-    }
-    for (i, word) in [3u32, 1884, 100, 10000, 100, 1000].into_iter().enumerate() {
-        pe[0x200 + i * 4..0x204 + i * 4].copy_from_slice(&word.to_le_bytes());
-    }
-    let mut panel = SetupPanel::inert(Options::from_pe(&PeImage::parse(&pe).unwrap()).unwrap());
+    // One synthetic Profit-style option followed by six empty rows.
+    let mut rules = vec![openmt2001::skirmish::Rule::default(); 7];
+    rules[0] = openmt2001::skirmish::Rule {
+        kind: 3,
+        label: 1884,
+        minimum: 100,
+        maximum: 10000,
+        step: 100,
+        initial: 1000,
+    };
+    let mut panel = SetupPanel::inert(Options::from_rules(rules).unwrap());
     panel.fonts = (0..4)
         .map(|_| Typeface {
             pages: vec![],
