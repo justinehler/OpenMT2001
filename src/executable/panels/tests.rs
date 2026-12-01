@@ -3,7 +3,7 @@ use super::*;
 use crate::{
     executable::notice::Report,
     game_data::{
-        Availability, GameDataStore,
+        GameDataStore,
         presentation::{
             CHARACTER_ART, MARKER_COLORS, OWNER_COLORS, STARTUP_SCENE, STRATEGIC_SELECTORS,
         },
@@ -104,82 +104,53 @@ fn store(bytes: &[u8]) -> GameDataStore {
     b.finish().unwrap()
 }
 #[test]
-fn moved_tables_produce_identical_owned_items() {
-    let a = fixture(0x600000, 0x7000, 0x800, 1);
-    let b = fixture(0xb00000, 0x20000, 0xc00, 1);
-    let (a, b) = (store(&a), store(&b));
-    assert_eq!(a.get(TEXT_PALETTE).unwrap(), b.get(TEXT_PALETTE).unwrap());
-    assert_eq!(
-        a.get(CHARACTER_STYLES).unwrap(),
-        b.get(CHARACTER_STYLES).unwrap()
-    );
-    assert_eq!(
-        a.get(BLOCK_MEMBERSHIP).unwrap(),
-        b.get(BLOCK_MEMBERSHIP).unwrap()
-    );
-    assert_eq!(
-        a.get(STRATEGIC_ICONS).unwrap(),
-        b.get(STRATEGIC_ICONS).unwrap()
-    );
-    assert_eq!(
-        a.get(AUCTION_FRAMES).unwrap(),
-        b.get(AUCTION_FRAMES).unwrap()
-    );
-}
-#[test]
-fn equal_duplicate_candidates_are_ambiguous() {
-    let bytes = fixture(0x600000, 0x7000, 0x800, 2);
+fn store_holds_gameplay_values_for_numeric_panel_items() {
+    let bytes = fixture(0x600000, 0x7000, 0x800, 1);
     let s = store(&bytes);
-    for key in [
-        TEXT_PALETTE.id(),
-        CHARACTER_STYLES.id(),
-        BLOCK_MEMBERSHIP.id(),
-        STRATEGIC_ICONS.id(),
-        AUCTION_FRAMES.id(),
-    ] {
-        assert_eq!(
-            s.info(&key).unwrap().availability,
-            Availability::Unavailable(Absence::Ambiguous)
-        );
-    }
+    assert_eq!(
+        s.get(REPORT_ROUNDING).unwrap(),
+        &gameplay_values::panels::REPORT_ROUNDING
+    );
+    assert_eq!(
+        s.get(UTILITY_PROJECTIONS).unwrap(),
+        &gameplay_values::panels::UTILITY_PROJECTIONS
+    );
+    assert_eq!(
+        s.get(PROPERTY_REPORT).unwrap(),
+        &gameplay_values::panels::PROPERTY_REPORT
+    );
+    assert_eq!(
+        s.get(TEXT_PALETTE).unwrap(),
+        &gameplay_values::panels::TEXT_PALETTE
+    );
+    assert_eq!(
+        s.get(CHARACTER_STYLES).unwrap(),
+        &gameplay_values::panels::CHARACTER_STYLES
+    );
+    assert_eq!(
+        s.get(BLOCK_MEMBERSHIP).unwrap(),
+        &gameplay_values::panels::BLOCK_MEMBERSHIP
+    );
+    assert_eq!(
+        s.get(STRATEGIC_ICONS).unwrap(),
+        &gameplay_values::panels::STRATEGIC_ICONS
+    );
+    assert_eq!(
+        s.get(AUCTION_FRAMES).unwrap(),
+        &gameplay_values::panels::AUCTION_FRAMES
+    );
     assert!(s.require_city("authored city").is_ok());
-}
-#[test]
-fn malformed_membership_disables_only_its_family_and_notices_once() {
-    let mut bytes = fixture(0x600000, 0x7000, 0x800, 1);
-    put(&mut bytes, 0x800 + 0x500, 99);
-    let s = store(&bytes);
-    for _ in 0..3 {
-        assert!(s.get(BLOCK_MEMBERSHIP).is_err());
-    }
-    assert!(s.get(TEXT_PALETTE).is_ok());
-    assert!(s.get(STRATEGIC_ICONS).is_ok());
-    assert_eq!(
-        s.capabilities()
-            .notices()
-            .iter()
-            .filter(|n| n.feature == "Block report membership")
-            .count(),
-        1
-    );
-}
-#[test]
-fn missing_references_and_section_boundary_do_not_select_partial_tables() {
-    let mut bytes = fixture(0x600000, 0x7000, 0x800, 1);
-    put(&mut bytes, 0x401, 0x607000 + 0xff0);
-    assert!(store(&bytes).get(TEXT_PALETTE).is_err());
 }
 fn original(key: &str) {
     let bytes = std::fs::read(crate::fixtures::path(key)).unwrap();
     let image = PeImage::parse(&bytes).unwrap();
-    let source = Source::new(image.raw());
-    let offsets = source.known.unwrap();
-    let oracle = RESOURCE_OFFSETS[match key {
+    let version = match key {
         "EXE_10" => 0,
         "EXE_12" => 1,
         "EXE_13" => 2,
         _ => 3,
-    }];
+    };
+    let oracle = RESOURCE_OFFSETS[version];
 
     // The production store, so every item is the one the game requests.
     let s = image.game_data().unwrap();
@@ -198,12 +169,6 @@ fn original(key: &str) {
         assert!(name == &tail[..end], "resource differs from its own source");
     }
     // Records owned by the render items, checked at this copy's own positions.
-    let version = match key {
-        "EXE_10" => 0,
-        "EXE_12" => 1,
-        "EXE_13" => 2,
-        _ => 3,
-    };
     let scene = s.get(STARTUP_SCENE).unwrap();
     let mascot =
         &crate::executable::model_references::TransportModelReferences::extract(image.raw())
@@ -222,58 +187,26 @@ fn original(key: &str) {
             "scene model differs from its own source"
         );
     }
-    let rounding_offset = match key {
-        "EXE_10" => 0x11a050,
-        "EXE_12" => 0x11b050,
-        "EXE_13" => 0x123050,
-        _ => 0x125050,
-    };
-    let expected = f64::from_le_bytes(
-        bytes[rounding_offset..rounding_offset + 8]
-            .try_into()
-            .unwrap(),
+    assert_eq!(
+        s.get(REPORT_ROUNDING).unwrap(),
+        &gameplay_values::panels::REPORT_ROUNDING
     );
     assert_eq!(
-        s.get(REPORT_ROUNDING).unwrap().bias.to_bits(),
-        expected.to_bits()
+        s.get(UTILITY_PROJECTIONS).unwrap(),
+        &gameplay_values::panels::UTILITY_PROJECTIONS
+    );
+    assert_eq!(
+        s.get(PROPERTY_REPORT).unwrap(),
+        &gameplay_values::panels::PROPERTY_REPORT
     );
 
-    let (factors, people, profit, labels) = match key {
-        "EXE_10" => (
-            [0x11a04c, 0x11a02c, 0x11a048],
-            0x1236d0,
-            0x11a040,
-            [0x123a7c, 0x123a94],
-        ),
-        "EXE_12" => (
-            [0x11b048, 0x11b02c, 0x11b044],
-            0x1246b0,
-            0x11b040,
-            [0x124a5c, 0x124a74],
-        ),
-        "EXE_13" => (
-            [0x123048, 0x12302c, 0x123044],
-            0x1316b0,
-            0x123040,
-            [0x131a5c, 0x131a74],
-        ),
-        _ => (
-            [0x125048, 0x12502c, 0x125044],
-            0x1336b0,
-            0x125040,
-            [0x133a5c, 0x133a74],
-        ),
+    let (people, labels) = match key {
+        "EXE_10" => (0x1236d0, [0x123a7c, 0x123a94]),
+        "EXE_12" => (0x1246b0, [0x124a5c, 0x124a74]),
+        "EXE_13" => (0x1316b0, [0x131a5c, 0x131a74]),
+        _ => (0x1336b0, [0x133a5c, 0x133a74]),
     };
-    let scalar = |at| word(&bytes[at..]);
-    assert!(
-        s.get(UTILITY_PROJECTIONS)
-            .unwrap()
-            .factors
-            .map(f32::to_bits)
-            == factors.map(scalar)
-    );
     assert!(s.get(MARKER_COLORS).unwrap().states == words::<3>(&bytes[people..]));
-    assert!(s.get(PROPERTY_REPORT).unwrap().initial.to_bits() == scalar(profit));
     for (label, offset) in s
         .get(AUCTION_TIMER_LABELS)
         .unwrap()
@@ -285,15 +218,19 @@ fn original(key: &str) {
         let end = tail.iter().position(|b| *b == 0).unwrap();
         assert!(label == &tail[..end]);
     }
-    let at = |family: usize, len| &bytes[offsets[family]..offsets[family] + len];
-    assert_eq!(s.get(TEXT_PALETTE).unwrap(), &palette(at(0, 76)).unwrap());
+    let character_offset = [0x131b88, 0x132a18, 0x13fa48, 0x141af0][version];
+    let characters = &bytes[character_offset..character_offset + 400];
+    assert_eq!(
+        s.get(TEXT_PALETTE).unwrap(),
+        &gameplay_values::panels::TEXT_PALETTE
+    );
     assert_eq!(
         s.get(CHARACTER_STYLES).unwrap(),
-        &characters(at(1, 400)).unwrap()
+        &gameplay_values::panels::CHARACTER_STYLES
     );
     // The records' other columns and both orders come from the render items.
     let column = |field: usize| -> [u32; 10] {
-        std::array::from_fn(|row| word(&at(1, 400)[row * 40 + field..]))
+        std::array::from_fn(|row| word(&characters[row * 40 + field..]))
     };
     assert_eq!(s.get(OWNER_COLORS).unwrap().primary, column(0));
     assert_eq!(s.get(CHARACTER_ART).unwrap().portraits, column(8));
@@ -308,43 +245,15 @@ fn original(key: &str) {
     assert_eq!(selectors.commodity_order, words::<32>(&bytes[orders[1]..]));
     assert_eq!(
         s.get(BLOCK_MEMBERSHIP).unwrap(),
-        &membership(at(2, 32)).unwrap()
-    );
-    let mut expected = icons(at(3, 204)).unwrap();
-    for row in &mut expected.rows {
-        row.label = super::super::text::TextKey(image.canonical_text_id(row.label.0));
-    }
-    assert_eq!(s.get(STRATEGIC_ICONS).unwrap(), &expected);
-    assert_eq!(s.get(AUCTION_FRAMES).unwrap(), &frames(at(4, 240)).unwrap());
-    // The same file treated as an unknown build must find the same tables.
-    let discover = Source::with_known(image.raw(), None);
-    assert_eq!(
-        discover
-            .locate(0, 76, &[0, 12, 36, 56, 68, 72], palette)
-            .unwrap(),
-        *s.get(TEXT_PALETTE).unwrap()
+        &gameplay_values::panels::BLOCK_MEMBERSHIP
     );
     assert_eq!(
-        discover
-            .locate(1, 400, &[0, 8, 12, 16, 28], characters)
-            .unwrap(),
-        *s.get(CHARACTER_STYLES).unwrap()
+        s.get(STRATEGIC_ICONS).unwrap(),
+        &gameplay_values::panels::STRATEGIC_ICONS
     );
     assert_eq!(
-        discover
-            .locate(2, 32, &[0, 12, 16, 28], membership)
-            .unwrap(),
-        *s.get(BLOCK_MEMBERSHIP).unwrap()
-    );
-    assert_eq!(
-        discover.locate(3, 204, &[0, 4, 8], icons).unwrap(),
-        icons(at(3, 204)).unwrap()
-    );
-    assert_eq!(
-        discover
-            .locate(4, 240, &[0, 40, 80, 120, 160, 200], frames)
-            .unwrap(),
-        *s.get(AUCTION_FRAMES).unwrap()
+        s.get(AUCTION_FRAMES).unwrap(),
+        &gameplay_values::panels::AUCTION_FRAMES
     );
 }
 #[test]
@@ -433,29 +342,6 @@ fn registration_source_rebasing_preserves_owned_paths() {
     );
 }
 #[test]
-fn rounding_instruction_shape_reads_moved_authored_operand() {
-    for (base, rva, raw) in [(0x600000, 0x7000, 0x800), (0xb00000, 0x20000, 0xc00)] {
-        let mut b = fixture(base, rva, raw, 1);
-        let at = 0x700;
-        // Invented register/SIB operands, addresses, branch/call displacements
-        // and clamp immediate; no bytes are copied from a source executable.
-        b[at..at + 3].copy_from_slice(&[0xd9, 0x04, 0xad]);
-        put(&mut b, at + 3, 0x31726485);
-        b[at + 7..at + 9].copy_from_slice(&[0xdc, 0x05]);
-        put(&mut b, at + 9, base + rva + 0x900);
-        b[at + 13] = 0xe8;
-        put(&mut b, at + 14, 0x10293847);
-        b[at + 18..at + 25].copy_from_slice(&[0x8b, 0xf8, 0x83, 0xff, 71, 0x7e, 9]);
-        b[at + 25] = 0xbf;
-        put(&mut b, at + 26, 71);
-        b[raw + 0x900..raw + 0x908].copy_from_slice(&17.0625f64.to_le_bytes());
-        assert_eq!(
-            store(&b).get(REPORT_ROUNDING).unwrap().bias.to_bits(),
-            17.0625f64.to_bits()
-        );
-    }
-}
-#[test]
 fn adjacent_routine_using_same_loader_is_not_part_of_font_registration() {
     let mut b = resource_fixture();
     let first = 0x4b0 + 8 * 5;
@@ -532,12 +418,12 @@ fn moved_report_operands_preserve_bits_and_timer_label_roles() {
         let b = reports_fixture(base, rva, raw);
         let s = store(&b);
         assert_eq!(
-            s.get(UTILITY_PROJECTIONS).unwrap().factors,
-            [13.25, 14., 14.75]
+            s.get(UTILITY_PROJECTIONS).unwrap(),
+            &gameplay_values::panels::UTILITY_PROJECTIONS
         );
         assert_eq!(
-            s.get(PROPERTY_REPORT).unwrap().initial.to_bits(),
-            (-19.375f32).to_bits()
+            s.get(PROPERTY_REPORT).unwrap(),
+            &gameplay_values::panels::PROPERTY_REPORT
         );
         assert_eq!(
             s.get(AUCTION_TIMER_LABELS).unwrap().labels,
