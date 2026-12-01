@@ -235,7 +235,10 @@ fn integer(value: f32) -> i32 {
 fn sky_color(direction: [f32; 3], sun: [f32; 3]) -> Result<[i32; 3], &'static str> {
     let y = sun[1];
     let mut base = [0; 3];
-    for (out, factor) in base.iter_mut().zip([183., 210., 270.]) {
+    for (out, factor) in base
+        .iter_mut()
+        .zip(crate::gameplay_values::render::SKY_BASE_COLOR_FACTORS)
+    {
         let mut value = Sum::from_f32(y)?;
         value.mul_f32(factor)?;
         *out = integer(value.to_f32());
@@ -401,5 +404,18 @@ mod tests {
             Route::Fallback
         );
         assert_eq!(RouteFacts::new(true, false, true, 2).route(), Route::First);
+    }
+
+    #[test]
+    fn multitexture_sky_color_uses_base_factors() {
+        let factors = crate::gameplay_values::render::SKY_BASE_COLOR_FACTORS;
+        assert_eq!(
+            sky_color([1., 0., 0.], [0., 1., 0.]).unwrap(),
+            factors.map(|k| (k.round_ties_even() as i32).clamp(0, 255))
+        );
+        assert_eq!(
+            sky_color([1., 0., 0.], [0., 0.5, 0.]).unwrap(),
+            factors.map(|k| (0.5_f32 * k).round_ties_even() as i32)
+        );
     }
 }

@@ -14,3 +14,4 @@ pub mod ai;
 pub mod render;
 pub mod residents;
 pub mod transport;
+pub mod world;
