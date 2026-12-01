@@ -13,7 +13,12 @@ pub(super) fn row(seed: u8, kind: u32, eye: [f32; 3], target: [f32; 3]) -> RawRe
 }
 pub(super) fn pair() -> Capture {
     Capture::from_records([
-        row(11, 4, [-220., 1050., -30.], [-300., 5., -30.]),
+        row(
+            11,
+            4,
+            openmt2001::gameplay_values::camera::STRATEGIC_VIEW_EYE,
+            [-300., 5., -30.],
+        ),
         row(79, 12, [100., 120., 0.], [20., 5., 0.]),
     ])
 }
@@ -43,7 +48,7 @@ fn primary_projection_validates_all_operands_and_changes_only_literal_nine_words
         eye: [-0., 26., 586.],
         target: [3., -4., 5.],
         up: [0., 0., 1.],
-        vertical_fov: 53.,
+        vertical_fov: openmt2001::gameplay_values::camera::CITY_VERTICAL_FOV,
     };
     core.project(sample).unwrap();
     let after = core.capture();
@@ -87,8 +92,14 @@ fn primary_projection_validates_all_operands_and_changes_only_literal_nine_words
 fn cold_kind4_first_return_preserves_full_secondary_and_next_callback_pose() {
     let original = pair();
     let initial = Initial::prepare(Some(original), Some(3), fresh()).unwrap();
-    assert_eq!(initial.active.camera.vertical_fov, 53.);
-    assert_eq!(initial.active.camera.eye, [-220., 1050., -30.]);
+    assert_eq!(
+        initial.active.camera.vertical_fov,
+        openmt2001::gameplay_values::camera::CITY_VERTICAL_FOV
+    );
+    assert_eq!(
+        initial.active.camera.eye,
+        openmt2001::gameplay_values::camera::STRATEGIC_VIEW_EYE
+    );
     let mut core = core(original);
     let next = core
         .navigate(initial.active, None, initial.active.camera)
@@ -139,16 +150,17 @@ fn entry_copies_entire_current_primary_and_return_never_runs_kind_setter() {
     assert_eq!(entry.records()[1], normal.records()[0]);
     assert_eq!(core.kind(), 4);
     // Literal independent native store oracles; sampled/current bytes are not a callback.
+    let [sx, sy, sz] = openmt2001::gameplay_values::camera::STRATEGIC_VIEW_EYE.map(f32::to_bits);
     assert_eq!(
         &entry.records()[0][0x34..0x40],
-        &[0xc35c0000u32, 0x44834000, 0xc1f0cccd]
+        &[sx, sy, 0xc1f0cccd]
             .into_iter()
             .flat_map(u32::to_le_bytes)
             .collect::<Vec<_>>()
     );
     assert_eq!(
         &entry.records()[0][0x40..0x4c],
-        &[0xc35c0000u32, 0, 0xc1f00000]
+        &[sx, 0, sz]
             .into_iter()
             .flat_map(u32::to_le_bytes)
             .collect::<Vec<_>>()
@@ -280,9 +292,9 @@ fn separate_world_reset_stores_preserve_process_secondary_and_intervening_yaw() 
     assert_eq!(&after.records()[0][0x7c..0x80], &0.75f32.to_le_bytes());
     assert_eq!(
         &after.records()[0][0x34..0x40],
-        &[0x41d00000u32, 0x44128000, 0xc42dc000]
+        &openmt2001::gameplay_values::camera::WORLD_RESET_EYE
             .into_iter()
-            .flat_map(u32::to_le_bytes)
+            .flat_map(f32::to_le_bytes)
             .collect::<Vec<_>>()
     );
 }
@@ -485,11 +497,15 @@ fn fresh_mode6_keeps_start_camera_outside_block_pan_bounds() {
         }
         core.project(active.camera).unwrap();
     }
-    assert_eq!(active.camera.eye, [26., 586., -695.]);
-    assert_eq!(active.camera.target, [26., 463., -595.]);
+    use openmt2001::gameplay_values::camera as camera_values;
+    assert_eq!(active.camera.eye, camera_values::WORLD_RESET_EYE);
+    assert_eq!(active.camera.target, camera_values::WORLD_RESET_TARGET);
     assert_eq!(active.camera.up, [0., 1., 0.]);
-    assert_eq!(active.camera.vertical_fov, 53.);
-    assert_eq!(active.controls.center, [51., 463., -595.]);
+    assert_eq!(active.camera.vertical_fov, camera_values::CITY_VERTICAL_FOV);
+    assert_eq!(
+        active.controls.center,
+        camera_values::FRESH_CITY_BLOCK_CENTER
+    );
     assert!(active.same_pose(&core.capture().records()[0]));
     // A subsequent block/district selection still admits normal controls.
     for kind in [12, 13] {
@@ -907,11 +923,10 @@ fn city_view_notice_click_leaves_city_view_for_the_hidden_rows_block() {
 
     // Enter City View from the compass button and from the choose-view
     // transaction (scripts and the Escape menu).
+    let strategic = crate::navigation::strategic_camera(0.1);
     let strategic = CameraSample {
-        eye: [-220., 1050., -30.1],
-        target: [-220., 0., -30.],
-        up: [0., 1., 0.],
-        vertical_fov: 45.,
+        vertical_fov: openmt2001::gameplay_values::camera::MENU_VERTICAL_FOV,
+        ..strategic
     };
     for entry in [
         Event::Compass { strategic },

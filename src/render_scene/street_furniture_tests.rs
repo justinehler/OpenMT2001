@@ -166,7 +166,7 @@ fn original_street_furniture_reaches_city_draws_and_options() {
                         eye: [mesh.origin[0], 2., mesh.origin[2] - depth],
                         target: [mesh.origin[0], 2., mesh.origin[2] - depth + 1.],
                         up: [0., 1., 0.],
-                        vertical_fov: 53.,
+                        vertical_fov: crate::gameplay_values::camera::CITY_VERTICAL_FOV,
                     };
                     scene.reframe(sample).unwrap();
                     let expected = visible && (kind != Kind::Bench || detail > 0);
@@ -362,7 +362,7 @@ fn original_junction_traffic_lights_reach_city_draws_era_models_and_glows() {
             eye: [post.position[0], 10., post.position[2] - depth],
             target: [post.position[0], 10., post.position[2] - depth + 1.],
             up: [0., 1., 0.],
-            vertical_fov: 53.,
+            vertical_fov: crate::gameplay_values::camera::CITY_VERTICAL_FOV,
         };
         scene.reframe(camera).unwrap();
         assert_eq!(

@@ -5661,8 +5661,8 @@ mod tests {
                     let mut controls = openmt2001::camera::BlockCamera {
                         center: [center[0], 0., center[1]],
                         angle: -std::f32::consts::FRAC_PI_2,
-                        height: 120.,
-                        radius: 80.,
+                        height: openmt2001::gameplay_values::camera::BLOCK_CAMERA_HEIGHT,
+                        radius: openmt2001::gameplay_values::camera::BLOCK_CAMERA_RADIUS,
                     };
                     let (eye, target) = controls.tick([false; 4]);
                     let property = assemble(Request {
