@@ -195,6 +195,26 @@ impl PackedLanguage {
         *self = Self::test_rows(rows);
     }
     #[cfg(any(test, feature = "test-support"))]
+    pub fn load_with_offset_runs(
+        path: &Path,
+        keys: usize,
+        runs: &[(u32, u32, u32)],
+    ) -> Result<Self, String> {
+        let read = |extension| {
+            let named = path.with_extension(extension);
+            let p = match (named.parent(), named.file_name()) {
+                (Some(folder), Some(name)) => folder.content_join(name),
+                _ => named,
+            };
+            fs::read(&p).map_err(|e| format!("{}: {e}", p.display()))
+        };
+        let off = read("off")?;
+        let bin = read("bin")?;
+        let namespace = TextNamespace::from_offset_runs(keys, &off, &bin, runs)?;
+        Self::parse_with_namespace(&off, bin, namespace)
+            .map_err(|e| format!("{}: {e}", path.display()))
+    }
+    #[cfg(any(test, feature = "test-support"))]
     pub fn test_byte(&mut self, at: usize, value: u8) {
         self.bytes[at] = value;
     }
@@ -555,5 +575,53 @@ mod older_content_tests {
         assert!(base.overlay(0, &short).is_err());
         assert!(base.overlay(99, &short).is_err());
         assert!(PackedLanguage::parse(&[2, 0], vec![0]).is_err());
+    }
+
+    #[test]
+    fn load_with_offset_runs_resolves_deleted_rows_and_preserves_identity() {
+        let write_bank = |dir: &Path, rows: &[Vec<u8>]| {
+            let off: Vec<u8> = rows
+                .iter()
+                .flat_map(|r| u16::try_from(r.len()).unwrap().to_le_bytes())
+                .collect();
+            fs::write(dir.join("tycoon.off"), off).unwrap();
+            fs::write(dir.join("tycoon.bin"), rows.concat()).unwrap();
+        };
+
+        let alphabet: Vec<u8> = (0..95).collect();
+        let shifted_dir = tempfile::tempdir().unwrap();
+        let mut shifted_rows = vec![alphabet.clone()];
+        shifted_rows.extend((1..1685).map(|i| format!("shifted-native-{i}").into_bytes()));
+        write_bank(shifted_dir.path(), &shifted_rows);
+
+        // Simulate 3 deleted rows at canonical 10..13 so canonical 1678..=1682
+        // map to native 1675..=1679.
+        let shifted = PackedLanguage::load_with_offset_runs(
+            &shifted_dir.path().join("tycoon"),
+            1688,
+            &[(0, 0, 10), (13, 10, 1675)],
+        )
+        .unwrap();
+        let projected = shifted.rows();
+        for (canonical, native) in [(1678, 1675), (1680, 1677), (1679, 1676), (1682, 1679)] {
+            let expected = format!("shifted-native-{native}").into_bytes();
+            assert_eq!(shifted.row(canonical).unwrap(), expected);
+            assert_eq!(projected[canonical as usize], expected);
+        }
+        assert_eq!(shifted.row(10).unwrap(), neutral_label(&alphabet));
+        assert_eq!(shifted.row(12).unwrap(), neutral_label(&alphabet));
+
+        let identity_dir = tempfile::tempdir().unwrap();
+        let mut identity_rows = vec![alphabet];
+        identity_rows.extend((1..1688).map(|i| format!("identity-row-{i}").into_bytes()));
+        write_bank(identity_dir.path(), &identity_rows);
+
+        let identity = PackedLanguage::load(&identity_dir.path().join("tycoon")).unwrap();
+        let identity_projected = identity.rows();
+        for id in [1678, 1680, 1679, 1682] {
+            let expected = format!("identity-row-{id}").into_bytes();
+            assert_eq!(identity.row(id).unwrap(), expected);
+            assert_eq!(identity_projected[id as usize], expected);
+        }
     }
 }

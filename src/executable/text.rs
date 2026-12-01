@@ -141,6 +141,26 @@ impl TextNamespace {
         Ok(())
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn from_offset_runs(
+        keys: usize,
+        off: &[u8],
+        bin: &[u8],
+        runs: &[(u32, u32, u32)],
+    ) -> Result<Self, String> {
+        let offset_runs: Vec<_> = runs
+            .iter()
+            .map(|&(canonical, native, count)| super::text_banks::OffsetRun {
+                canonical,
+                native,
+                count,
+            })
+            .collect();
+        let mut result = Self::unresolved(keys, off, bin);
+        result.bind_offsets(&offset_runs)?;
+        Ok(result)
+    }
+
     pub(crate) fn for_bank(off: &[u8], bin: &[u8], rows: usize) -> Self {
         if let Some(runs) = super::text_banks::offset_runs(off, bin) {
             let mut result = Self::unresolved(UI_TEXT_KEYS, off, bin);
