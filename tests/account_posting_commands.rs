@@ -27,15 +27,15 @@ fn image_bytes() -> Vec<u8> {
     put(&mut bytes, 0xc8, 0x15000);
     put(&mut bytes, 0xf4, 0x200 + 0x15000);
     bytes.extend(code);
-    for address in [0x525c50, 0x525af4] {
-        put(&mut bytes, 0x200 + (address - 0x525000), 1f32.to_bits());
-    }
+    put(&mut bytes, 0x200 + (0x525af4 - 0x525000), 1f32.to_bits());
     bytes
 }
 
 #[test]
 fn sale_post_is_synchronous_before_owner_transfer_and_propagates_feedback_failure() {
+    let sale_scale = openmt2001::gameplay_values::economy::BUSINESS_VALUATION.sale_scale;
     for amount in [250f32, 0., -25.] {
+        let expected = amount * sale_scale;
         let bytes = image_bytes();
         let image = PeImage::parse(&bytes).unwrap();
         let mut businesses = [[0; 544]];
@@ -74,12 +74,18 @@ fn sale_post_is_synchronous_before_owner_transfer_and_propagates_feedback_failur
                 };
                 observed.push(posting);
                 assert_eq!(world.businesses[0][10], 1);
-                assert_eq!(world.players[0].cash, 1000. + amount);
+                assert_eq!(world.players[0].cash, 1000. + expected);
                 Err("feedback unavailable".into())
             },
         );
         assert_eq!(result, Err("feedback unavailable".into()));
-        assert_eq!(observed, [AccountPosting { player: 0, amount }]);
+        assert_eq!(
+            observed,
+            [AccountPosting {
+                player: 0,
+                amount: expected
+            }]
+        );
         assert_eq!(businesses[0][10], 1);
     }
 }
