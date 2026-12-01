@@ -18,6 +18,18 @@ pub mod scenarios;
 pub mod tick;
 mod tutorial_announcement;
 
+/// Drop a player message addressed to a remote network slot when this session
+/// has no network connection, logging once per process.
+pub(super) fn drop_offline_network_recipient(slot: usize, packet: &crate::player_messages::Packet) {
+    static LOGGED: std::sync::Once = std::sync::Once::new();
+    let kind = u32::from_le_bytes([packet[4], packet[5], packet[6], packet[7]]);
+    LOGGED.call_once(|| {
+        eprintln!(
+            "Dropping undeliverable offline player message for network recipient slot {slot} (kind {kind}); no network connection is active."
+        );
+    });
+}
+
 /// Original4a6830 AI names resolve the descriptor's localized string ID.
 pub fn character_names(
     image: &crate::pe::PeImage<'_>,
@@ -666,6 +678,13 @@ impl<'data> Session<'data> {
                 outbox.push((route, packet));
                 Ok(())
             }
+            live_commands::Event::PlayerMessageRoute {
+                route: player_messages::Route::NetworkRecipient { slot },
+                packet,
+            } if !carried => {
+                drop_offline_network_recipient(slot, &packet);
+                Ok(())
+            }
             other => event(other),
         };
         let current = self.roster.status.current_player;
@@ -812,6 +831,16 @@ impl<'data> Session<'data> {
                 self.world.clock.timing[0],
             );
         }
+        let mut event = |call: crate::live_commands::Event| match call {
+            crate::live_commands::Event::PlayerMessageRoute {
+                route: crate::player_messages::Route::NetworkRecipient { slot },
+                packet,
+            } => {
+                drop_offline_network_recipient(slot, &packet);
+                Ok(0)
+            }
+            other => event(other),
+        };
         if self.tutorial_state != 1 {
             let mut messages = crate::player_messages::Context {
                 arena: crate::player_messages::Arena {
@@ -910,6 +939,17 @@ impl<'data> Session<'data> {
         use crate::{
             building_geometry::{BuildingGeometry, RegisteredModel},
             live_commands,
+        };
+        let offline = self.connected.is_none();
+        let mut event = |call: live_commands::Event| match call {
+            live_commands::Event::PlayerMessageRoute {
+                route: crate::player_messages::Route::NetworkRecipient { slot },
+                packet,
+            } if offline => {
+                drop_offline_network_recipient(slot, &packet);
+                Ok(())
+            }
+            other => event(other),
         };
         let procedural = std::cell::RefCell::new(crate::map_script::procedural::Context {
             random: &mut self.procedural_random_state,
