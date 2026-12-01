@@ -420,6 +420,11 @@ impl StoreBuilder {
                     .or_insert_with(|| (Vec::new(), State::Resolved));
                 row.0.push(format!("{id}: {:?}", entry.info.availability));
                 if let Availability::Unavailable(reason) = entry.info.availability {
+                    // The engine words these itself: report them, but do not
+                    // raise a player notice.
+                    if crate::engine_wording::covers(*id) {
+                        continue;
+                    }
                     row.1 = match reason {
                         Absence::Ambiguous => State::Ambiguous,
                         Absence::Malformed | Absence::UnsupportedSchema | Absence::Uncatalogued => {

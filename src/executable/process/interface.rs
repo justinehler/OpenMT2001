@@ -140,7 +140,11 @@ fn text_literals(raw: &RawPe<'_>, fields: &Candidates) -> Result<TextLiterals, A
         .at(crate::executable::schema::UserVa(position(fields, 2)?), 16)
         .map_err(|_| Absence::Malformed)?;
     Ok(TextLiterals {
-        version: ntbs(raw, position(fields, 0)?)?,
+        // An unreadable label does not take the rest of the item with it; the
+        // front end words an empty one itself.
+        version: position(fields, 0)
+            .and_then(|at| ntbs(raw, at))
+            .unwrap_or_default(),
         space: ntbs(raw, position(fields, 1)?)?,
         colors: std::array::from_fn(|i| {
             u32::from_le_bytes(words[i * 4..i * 4 + 4].try_into().unwrap())

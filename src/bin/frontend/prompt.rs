@@ -852,13 +852,7 @@ fn load_warning_strings(
 ) -> Result<std::collections::BTreeMap<u32, Vec<u8>>, String> {
     use openmt2001::network::synchronization::sample::{Field, WARNING_TITLE};
     let alphabet = strings.first().ok_or("prompt language map missing")?;
-    let own = MultiplayerWarnings {
-        title: b"Warning".to_vec(),
-        differences: std::array::from_fn(|_| {
-            b"The games in this session no longer match.".to_vec()
-        }),
-        late_command: b"A command arrived late.".to_vec(),
-    };
+    let own = openmt2001::engine_wording::multiplayer_warnings();
     let texts = texts.unwrap_or(&own);
     Field::ALL
         .into_iter()
@@ -905,7 +899,18 @@ mod synchronization_warning_tests {
         // Without the literals every queued warning still has words to show.
         let own = load_warning_strings(None, &[&alphabet]).unwrap();
         assert_eq!(own.len(), 9);
-        assert!(own.values().all(|text| !text.is_empty()));
+        let wording = openmt2001::engine_wording::multiplayer_warnings();
+        for (id, text) in Field::ALL
+            .into_iter()
+            .map(Field::message_id)
+            .zip(&wording.differences)
+        {
+            assert_eq!(own[&id], literal_glyphs(text, &alphabet).unwrap());
+        }
+        assert_eq!(
+            own[&WARNING_TITLE],
+            literal_glyphs(&wording.title, &alphabet).unwrap()
+        );
         assert!(load_warning_strings(None, &[]).is_err());
     }
 }
