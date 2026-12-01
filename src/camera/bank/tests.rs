@@ -132,9 +132,8 @@ fn strategic_capture_activity_return_and_recapture_keep_secondary_independent() 
     assert_eq!(owner.secondary(), &p, "capture all bytes before setters");
     assert_eq!(dirty, 1);
     assert_eq!(owner.primary_kind(), 4);
-    let expected = [
-        0xc35c0000, 0x44834000, 0xc1f0cccd, 0xc35c0000, 0, 0xc1f00000,
-    ];
+    let [sx, sy, sz] = crate::gameplay_values::camera::STRATEGIC_VIEW_EYE.map(f32::to_bits);
+    let expected = [sx, sy, 0xc1f0cccd, sx, 0, sz];
     for (i, value) in expected.into_iter().enumerate() {
         assert_eq!(word(owner.primary(), 0x34 + i * 4), value);
     }
@@ -196,14 +195,18 @@ fn process_initialization_is_partial_and_cold_zero_is_only_a_starting_allocation
     let effects = cold.initialize_process(50, 2, &mut dirty).unwrap();
     let mut expected = [0; RECORD_BYTES];
     // Independent conditional-cold table: all other words remain loader zero.
+    let load_eye = crate::gameplay_values::camera::LOAD_TARGET_EYE.map(f32::to_bits);
     for (at, value) in [
-        (0x38, 0x40c00000),
-        (0x3c, 0xc1200000),
+        (0x38, load_eye[1]),
+        (0x3c, load_eye[2]),
         (0x68, 0x3f800000),
         (0x74, 10),
         (0x7c, 0x3fc90fdb),
         (0x9c, 50),
-        (0xa0, 0x42c80000),
+        (
+            0xa0,
+            crate::gameplay_values::camera::INIT_HEIGHT_LIMIT.to_bits(),
+        ),
         (0xa4, 0x43480000),
         (0xa8, 2),
     ] {
@@ -266,8 +269,15 @@ fn warm_world_reset_preserves_flags_current_sample_opaque_and_secondary() {
     owner.set_world_reset_final_fields(&mut dirty);
     assert_eq!(owner.primary_kind(), 6);
     assert_eq!(dirty, 1);
+    let reset_eye = crate::gameplay_values::camera::WORLD_RESET_EYE.map(f32::to_bits);
+    let reset_target = crate::gameplay_values::camera::WORLD_RESET_TARGET.map(f32::to_bits);
     let expected = [
-        0x41d00000, 0x44128000, 0xc42dc000, 0x41d00000, 0x43e78000, 0xc414c000,
+        reset_eye[0],
+        reset_eye[1],
+        reset_eye[2],
+        reset_target[0],
+        reset_target[1],
+        reset_target[2],
     ];
     for (i, value) in expected.into_iter().enumerate() {
         assert_eq!(word(owner.primary(), 0x34 + i * 4), value);

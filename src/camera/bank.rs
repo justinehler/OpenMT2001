@@ -1,7 +1,7 @@
 //! Process-lifetime raw camera storage. Both records retain all 196 bytes,
 //! including unknown fields and modes unsupported by numeric camera cores.
 //! Callers own UI effects, mode dispatch, input, common processing and sampling.
-use crate::x87::Sum;
+use crate::{gameplay_values::camera as camera_values, x87::Sum};
 
 mod selected_actor;
 pub use selected_actor::SelectedActorInput;
@@ -164,10 +164,10 @@ impl Bank {
         let scale_80_over_width = divide(80)?;
         put(&mut self.records[0], 0xa8, parameter);
         self.set_kind(0, external_kind_dirty);
-        self.set_target_words([0, 0x40c00000, 0xc1200000]);
+        self.set_target_words(camera_values::LOAD_TARGET_EYE.map(f32::to_bits));
         let raw = &mut self.records[0];
         put(raw, 0x9c, width as u32);
-        put(raw, 0xa0, 0x42c80000);
+        put(raw, 0xa0, camera_values::INIT_HEIGHT_LIMIT.to_bits());
         put(raw, 0xa4, scale);
         *external_kind_dirty = 0;
         Ok(InitializationEffects {
@@ -187,8 +187,12 @@ impl Bank {
     pub fn set_world_reset_final_fields(&mut self, external_kind_dirty: &mut u8) {
         self.set_kind(6, external_kind_dirty);
         let raw = &mut self.records[0];
-        triple(raw, 0x34, [0x41d00000, 0x44128000, 0xc42dc000]);
-        triple(raw, 0x40, [0x41d00000, 0x43e78000, 0xc414c000]);
+        triple(raw, 0x34, camera_values::WORLD_RESET_EYE.map(f32::to_bits));
+        triple(
+            raw,
+            0x40,
+            camera_values::WORLD_RESET_TARGET.map(f32::to_bits),
+        );
     }
     /// Isolated 004baf10 transaction at the raw-kind read AFTER the caller's
     /// primary UI-clear callback. Other UI effects and selection restoration
@@ -204,7 +208,7 @@ impl Bank {
         } else {
             self.records[1] = self.records[0];
             // UI mode3's ordered camera setters, 004b5509 onward.
-            self.set_immediate_words([0xc35c0000, 0x44834000, 0xc1f00000])
+            self.set_immediate_words(camera_values::STRATEGIC_VIEW_EYE.map(f32::to_bits))
                 .expect("strategic Z is finite");
             self.set_kind(4, external_kind_dirty);
             StrategicTransition::Entered
