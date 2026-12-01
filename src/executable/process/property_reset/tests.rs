@@ -1,102 +1,15 @@
 use super::*;
 use crate::{executable::process, pe::PeImage};
 
-/// Block position inside the authored data section.
-const PLACE: u32 = 0x100;
-const SECTION: usize = 0x1000;
-
-/// Authored values only: every number here is invented.
-fn authored(shift: u32) -> (Vec<u8>, Vec<std::collections::BTreeSet<u32>>) {
-    let (mut bytes, _, bindings) = process::tests::fixture_fields(false, false, &[(0, 4)]);
-    let data_offset = bytes.len() - 64;
-    bytes.resize(data_offset + SECTION, 0);
-    bytes[0x178 + 40 + 16..0x178 + 40 + 20].copy_from_slice(&(SECTION as u32).to_le_bytes());
-    // The helper put its one field a stride into the data section.
-    let start = bindings[0].native.0 - 1024 + PLACE + shift;
-    for index in 0..12 {
-        let offset = RawPe::parse(&bytes)
-            .unwrap()
-            .file_offset(UserVa(start + index * 4), 4)
-            .unwrap()
-            .0;
-        bytes[offset..offset + 4].copy_from_slice(&(index as f32 + 0.5).to_bits().to_le_bytes());
-    }
-    (bytes, vec![[start].into()])
-}
-
 #[test]
-fn moved_blocks_give_the_same_authored_products() {
-    for shift in [0, 0x40] {
-        let (bytes, fields) = authored(shift);
-        let image = PeImage::parse(&bytes).unwrap();
-        assert_eq!(
-            property_reset(image.raw(), &fields).unwrap().transform,
-            std::array::from_fn(|i| (i as f32 + 0.5).to_bits())
-        );
-    }
-}
-
-#[test]
-fn missing_ambiguous_and_malformed_blocks_stay_unavailable() {
-    let (mut bytes, fields) = authored(0);
+fn store_holds_gameplay_value_for_property_reset() {
+    let (bytes, _, _) = process::tests::fixture_fields(false, false, &[(0, 4)]);
     let image = PeImage::parse(&bytes).unwrap();
-    let start = *fields[0].first().unwrap();
+    let store = crate::executable::game_data::extract(&image, Default::default()).unwrap();
     assert_eq!(
-        property_reset(image.raw(), &[Default::default()]),
-        Err(Absence::Missing)
+        store.get(PROPERTY_RESET).unwrap(),
+        &gameplay_values::process::PROPERTY_RESET
     );
-    assert_eq!(
-        property_reset(image.raw(), &[[start, start + 4].into()]),
-        Err(Absence::Ambiguous)
-    );
-    // A transform that is not finite.
-    let offset = image.raw().file_offset(UserVa(start), 4).unwrap().0;
-    bytes[offset..offset + 4].copy_from_slice(&f32::NAN.to_bits().to_le_bytes());
-    let image = PeImage::parse(&bytes).unwrap();
-    assert_eq!(
-        property_reset(image.raw(), &fields),
-        Err(Absence::Malformed)
-    );
-}
-
-/// One supplied file: the reviewed positions and the code contexts alone give
-/// the same products, and they equal the 1.4 file's.
-fn original(name: &str) {
-    let bytes = std::fs::read(crate::fixtures::path(name)).unwrap();
-    let latest = std::fs::read(crate::fixtures::path("EXE")).unwrap();
-    let products = |bytes: &[u8], known: bool| {
-        let image = PeImage::parse(bytes).unwrap();
-        let fields = locate(image.raw(), FIELDS, ANCHORS, known.then_some(KNOWN)).unwrap();
-        property_reset(image.raw(), &fields).unwrap()
-    };
-    let expected = products(&latest, true);
-    assert_eq!(products(&bytes, true), expected);
-    assert_eq!(products(&bytes, false), expected);
-    let store =
-        crate::executable::game_data::extract(&PeImage::parse(&bytes).unwrap(), Default::default())
-            .unwrap();
-    assert_eq!(store.get(PROPERTY_RESET).unwrap(), &expected);
-}
-
-#[test]
-#[ignore = "requires supplied 1.4 executable"]
-fn original_v14_property_reset() {
-    original("EXE");
-}
-#[test]
-#[ignore = "requires supplied 1.3 and 1.4 executables"]
-fn original_v13_property_reset() {
-    original("EXE_13");
-}
-#[test]
-#[ignore = "requires supplied 1.0 and 1.4 executables"]
-fn original_v10_property_reset() {
-    original("EXE_10");
-}
-#[test]
-#[ignore = "requires supplied 1.2 and 1.4 executables"]
-fn original_v12_property_reset() {
-    original("EXE_12");
 }
 
 /// On 1.4 each item the live interface captures use equals what they previously

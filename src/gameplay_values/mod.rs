@@ -12,6 +12,7 @@
 //! so code that needs one asks the store for it as for any other game data.
 pub mod panels;
 pub mod players;
+pub mod process;
 pub mod render;
 pub mod residents;
 pub mod transport;
