@@ -60,14 +60,15 @@ mod tests {
             at = end;
         }
         assert_eq!(at, glyphs.len());
-        assert_eq!(
-            selected,
-            [
-                b"9OU\x07VE\x007ON".to_vec(),
-                b"9OU\x07VE\x00,OST".to_vec(),
-                b"9OU\x07VE\x00COMPLETED\x00THE\x00GAME\x0e".to_vec(),
-            ]
-        );
+        let packed =
+            openmt2001::packed_language::PackedLanguage::load(&language.join("tycoon")).unwrap();
+        assert_eq!(selected.len(), 3);
+        for (id, row) in (1767..).zip(&selected) {
+            assert!(!row.is_empty(), "result row {id}");
+            assert_eq!(packed.row(id).unwrap(), row, "result row {id}");
+        }
+        assert_ne!(selected[0], selected[1]);
+        assert_ne!(selected[1], selected[2]);
     }
 
     #[test]

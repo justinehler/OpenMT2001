@@ -11,32 +11,29 @@ use crate::gameplay_values;
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeSet, sync::OnceLock};
 
-mod flashing;
-mod landing;
-
 // Whole-file identities and offsets only. Zero means no verified fast path.
-const KNOWN: [(&str, [usize; 4]); 4] = [
+const KNOWN: [(&str, [usize; 2]); 4] = [
     (
         "3547d55e1cd6fe608b7d155b9a3283534204a134668c73013215abf2e35b1a95",
-        [0x135398, 0x135de8, 0x13c9c0, 0x12a0d8],
+        [0x135de8, 0x12a0d8],
     ),
     (
         "c92fb2c76bd5318540a58b748b574f97db99e1361b9889be326b1c7dd8f7d55d",
-        [0x1362b0, 0x136cc4, 0x13d8a0, 0x12b0f8],
+        [0x136cc4, 0x12b0f8],
     ),
     (
         "91bb79b697c9c8b4a06145c655ffc54a300952f600674886252215128d6c2928",
-        [0x143400, 0x143e68, 0x14abb0, 0x138128],
+        [0x143e68, 0x138128],
     ),
     (
         "1401be713210eec37f2eddfedb49afb358cc252a566c6bb0e0d6a64e1c7d4e2b",
-        [0x1455f0, 0x14605c, 0x14cda8, 0x13a1d0],
+        [0x14605c, 0x13a1d0],
     ),
 ];
 
 struct Source<'a> {
     raw: &'a RawPe<'a>,
-    known: Option<[usize; 4]>,
+    known: Option<[usize; 2]>,
     references: OnceLock<References>,
 }
 #[derive(Default)]
@@ -112,7 +109,7 @@ impl<'a> Source<'a> {
         let references = self.references();
         let mut found = None;
         for &address in &references.addresses {
-            if family == 1 && !references.byte_comparisons.contains(&address) {
+            if family == 0 && !references.byte_comparisons.contains(&address) {
                 continue;
             }
             if !refs.iter().all(|delta| {
@@ -145,62 +142,6 @@ impl<'a> Source<'a> {
         }
         found.ok_or(Absence::Missing)
     }
-    fn trees(&self) -> Result<(Trees, usize), Absence> {
-        // 47e370/4b6370 reference the palette and both variation arrays.
-        self.locate(0, 100, &[0, 36, 68], |bytes| {
-            let trees = decode_trees(bytes)?;
-            // Foliage colors are opaque ARGB; variation angles are radians
-            // and scales are positive. These domains reject unrelated tables.
-            (trees.colors.iter().all(|c| c >> 24 == u32::from(u8::MAX))
-                && trees
-                    .angles
-                    .iter()
-                    .all(|v| v.abs() <= std::f32::consts::TAU && (*v == 0. || v.is_normal()))
-                && trees.multipliers.iter().all(|v| *v > 0. && v.is_normal()))
-            .then_some(trees)
-        })
-    }
-    fn related(&self, offset: usize, len: usize, fields: &[u32]) -> Result<&[u8], Absence> {
-        let span = SourceSpan {
-            offset: FileOffset(offset),
-            len,
-        };
-        if !self.raw.contains_source(span) {
-            return Err(Absence::Malformed);
-        }
-        if self.known.is_none() {
-            let section = self
-                .raw
-                .sections()
-                .iter()
-                .find(|s| offset >= s.raw.offset.0 && offset + len <= s.raw.offset.0 + s.raw.len)
-                .ok_or(Absence::Missing)?;
-            let address = u64::from(self.raw.base().0)
-                + u64::from(section.rva)
-                + (offset - section.raw.offset.0) as u64;
-            let address = u32::try_from(address).map_err(|_| Absence::Malformed)?;
-            if !fields.iter().all(|field| {
-                address
-                    .checked_add(*field)
-                    .is_some_and(|at| self.references().addresses.contains(&at))
-            }) {
-                return Err(Absence::Missing);
-            }
-        }
-        self.raw.file_at(span).map_err(|_| Absence::Malformed)
-    }
-    fn halos(&self, trees: &Result<(Trees, usize), Absence>) -> Result<LightHalos, Absence> {
-        let offset = trees
-            .as_ref()
-            .map_err(|e| *e)?
-            .1
-            .checked_sub(136)
-            .ok_or(Absence::Malformed)?;
-        let bytes = self.related(offset, 16, &[0])?;
-        Ok(LightHalos {
-            thresholds: bytes.try_into().map_err(|_| Absence::Malformed)?,
-        })
-    }
 }
 /// CMP r/m8,r8 or CMP r8,r/m8. Register fields, SIB operands and complete
 /// displacements are wildcarded; only the addressing form controls decoding.
@@ -221,22 +162,6 @@ fn byte_comparison_reference(bytes: &[u8]) -> Option<u32> {
 fn word(bytes: &[u8]) -> u32 {
     u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])
 }
-fn float(bytes: &[u8]) -> f32 {
-    f32::from_bits(word(bytes))
-}
-fn decode_trees(bytes: &[u8]) -> Option<Trees> {
-    let colors = std::array::from_fn(|i| word(&bytes[i * 4..]));
-    let angles = std::array::from_fn(|i| float(&bytes[36 + i * 4..]));
-    let multipliers = std::array::from_fn(|i| float(&bytes[68 + i * 4..]));
-    if !angles.iter().chain(&multipliers).all(|v| v.is_finite()) {
-        return None;
-    }
-    Some(Trees {
-        colors,
-        angles,
-        multipliers,
-    })
-}
 fn decode_materials(bytes: &[u8]) -> Option<Materials> {
     // 488050's 45 groups each register sixteen textures; retained consumer
     // validation requires 480 registered facade textures.
@@ -246,23 +171,6 @@ fn decode_materials(bytes: &[u8]) -> Option<Materials> {
     Some(Materials {
         available: std::array::from_fn(|i| bytes[i] != 0),
     })
-}
-fn decode_stars(bytes: &[u8]) -> Option<Stars> {
-    let records: [[f32; 4]; 584] =
-        std::array::from_fn(|i| std::array::from_fn(|j| float(&bytes[i * 16 + j * 4..])));
-    if !records.iter().flatten().all(|v| v.is_finite()) {
-        return None;
-    }
-    // Catalogue positions occupy one sphere. Compare rows to each other,
-    // allowing rounding; no source radius or brightness is embedded.
-    let norm = |r: &[f32; 4]| r[..3].iter().map(|v| f64::from(*v).powi(2)).sum::<f64>();
-    let first = norm(&records[0]);
-    if first <= f64::from(f32::MIN_POSITIVE)
-        || !records.iter().all(|r| (norm(r) / first - 1.).abs() < 0.001)
-    {
-        return None;
-    }
-    Some(Stars { records })
 }
 fn decode_appearance(bytes: &[u8]) -> Option<AppearanceMaterials> {
     let table = |at| std::array::from_fn(|i| word(&bytes[at + i * 4..]));
@@ -308,51 +216,45 @@ fn insert<T: GameItem>(
 }
 pub(super) fn extract(raw: &RawPe<'_>, builder: &mut StoreBuilder) -> Result<(), String> {
     let source = Source::new(raw);
-    let trees = source.trees();
+    use gameplay_values::render as values;
     insert(
         builder,
         PULSE_LIGHTS,
         "Pulse lights",
-        Ok(gameplay_values::render::PULSE_LIGHTS),
+        Ok(values::PULSE_LIGHTS),
     )?;
-    let halos = source.halos(&trees);
-    insert(builder, LIGHT_HALOS, "Road light halos", halos)?;
-    insert(builder, TREES, "Trees", trees.map(|(v, _)| v))?;
-    let pass = landing::discover(raw);
+    insert(
+        builder,
+        LIGHT_HALOS,
+        "Road light halos",
+        Ok(values::LIGHT_HALOS),
+    )?;
+    insert(builder, TREES, "Trees", Ok(values::TREES))?;
     insert(
         builder,
         FLASHING_LIGHTS,
         "Ambient lights",
-        pass.as_ref()
-            .map_err(|e| *e)
-            .and_then(|pass| pass.flashing.clone().ok_or(Absence::Missing)),
+        Ok(values::FLASHING_LIGHTS),
     )?;
     insert(
         builder,
         LANDING_LIGHTS,
         "Landing lights",
-        pass.map(|pass| pass.landing),
+        Ok(values::LANDING_LIGHTS),
     )?;
     insert(
         builder,
         MATERIALS,
         "Building materials",
-        source.locate(1, 45, &[0], decode_materials).map(|(v, _)| v),
+        source.locate(0, 45, &[0], decode_materials).map(|(v, _)| v),
     )?;
-    insert(
-        builder,
-        STARS,
-        "Stars",
-        source
-            .locate(2, 584 * 16, &[0, 4, 12], decode_stars)
-            .map(|(v, _)| v),
-    )?;
+    insert(builder, STARS, "Stars", Ok(values::STARS))?;
     insert(
         builder,
         APPEARANCE_MATERIALS,
         "Appearance materials",
         source
-            .locate(3, 176, &[0, 44, 88, 132], decode_appearance)
+            .locate(1, 176, &[0, 44, 88, 132], decode_appearance)
             .map(|(v, _)| v),
     )
 }

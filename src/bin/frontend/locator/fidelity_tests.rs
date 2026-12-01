@@ -85,7 +85,7 @@ fn lease_pill_uses_active_bank_art_and_integer_logical_dimensions() {
             &mut caption,
             &assets.offer_button_tab,
             assets.offer_button_bounds,
-            &encoded("SELL LEASE"),
+            &encoded("VEND CLAIM"),
             report_text::Align::Middle,
             0xffffffff,
         )
@@ -134,10 +134,10 @@ fn city_list_reserves_the_original_resolution_scrollbar_width() {
 #[test]
 fn locator_and_poll_captions_are_centred_and_white() {
     for (label, bounds, middle) in [
-        ("LOCATOR", [32., 7., 187., 21.], true),
-        ("COMMISSION POLL", [32., 7., 187., 21.], true),
-        ("Select a block to poll.", [32., 32., 187., 48.], false),
-        ("HEMPSTEAD HARBOR", [32., 23., 187., 35.], false),
+        ("SEEKER!", [32., 7., 187., 21.], true),
+        ("MAGISTRATE VOTE", [32., 7., 187., 21.], true),
+        ("Choose a field to vote.", [32., 32., 187., 48.], false),
+        ("BRACKWELL QUARRY", [32., 23., 187., 35.], false),
     ] {
         let mut pages = vec![Surface::solid()];
         if middle {
@@ -168,7 +168,7 @@ fn locate_rows_use_large_font_green_headers_and_white_items() {
     let mut palette = [0xffffffff; 18];
     palette[17] = 0xff28813a;
     palette[16] = 0xffeeffff;
-    for label in ["Accommodation", "Day Businesses", "PARK PLACE"] {
+    for label in ["Lodging Houses", "Morning Trades", "HERON WALK"] {
         let mut pages = vec![Surface::solid()];
         let mut solid = Surface::solid();
         paint_locate_row(
@@ -195,7 +195,7 @@ fn locate_rows_use_large_font_green_headers_and_white_items() {
         &mut solid,
         &layout,
         1,
-        &encoded("Bakery"),
+        &encoded("Kiosk"),
         false,
         false,
         &palette,
@@ -263,6 +263,7 @@ fn building(kind: u32, slot: usize, apartment: bool) -> InspectionBuilding {
     record[0x210..0x214].copy_from_slice(&(slot as u32 + 1000).to_le_bytes());
     InspectionBuilding {
         category: slot % 52,
+        category_position: 0,
         saved_slot: Some(slot),
         runtime_slot: Some(slot),
         lot: [0; 4],
@@ -519,4 +520,93 @@ fn capture_locator_and_poll_fidelity() {
     state.polls = Some(openmt2001::consumer_poll::Poll::from_save(&save).unwrap());
     state.poll_category = Some(41);
     capture(&state, "poll-block");
+}
+
+#[test]
+fn owned_rows_follow_block_chain_after_pool_slot_reuse_and_reload() {
+    let mut state = refresh_ui_tests::fresh();
+    state.player.current = Some(0);
+    state.owned_eligible[0] = true;
+    let mut catalog = [[0; 0x74]; 45];
+    catalog[4][8..12].copy_from_slice(&104u32.to_le_bytes());
+    catalog[5][8..12].copy_from_slice(&105u32.to_le_bytes());
+    state.catalog = Some(BusinessCatalog::from_rows(catalog));
+    let mut rebuilt = building(4, 0, false);
+    let mut survivor = building(5, 1, false);
+    for b in [&mut rebuilt, &mut survivor] {
+        b.category = 0;
+        b.initialized_business.as_mut().unwrap().record[0xa] = 1;
+    }
+    rebuilt.category_position = 1;
+    survivor.category_position = 0;
+    let live = [rebuilt.clone(), survivor.clone()];
+    state.refresh_owned_buildings(&live);
+    let actual = |state: &Locator, buildings: &[InspectionBuilding]| {
+        state
+            .owned_rows
+            .iter()
+            .filter_map(|r| {
+                r.building
+                    .map(|i| (r.label, buildings[i].saved_slot.unwrap()))
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(actual(&state, &live), [(105, 1), (104, 0)]);
+    // SaveFile::buildings publishes the saved category ID list in chain order.
+    // Replacing scene indices after load must keep labels and targets together.
+    let mut saved = [survivor, rebuilt];
+    for (position, b) in saved.iter_mut().enumerate() {
+        b.runtime_slot = None;
+        b.category_position = position;
+        b.saved_business = b.initialized_business.take();
+    }
+    state.refresh_owned_buildings(&saved);
+    assert_eq!(actual(&state, &saved), [(105, 1), (104, 0)]);
+    assert_eq!(state.owned_rows[1].building, Some(0));
+    assert_eq!(state.owned_rows[2].building, Some(1));
+}
+
+#[test]
+fn portrait_names_use_source_assignment_order_for_actual_button_actions() {
+    let mut state = refresh_ui_tests::fresh();
+    let mut records = vec![[0; 440]; 4];
+    for (record, name) in records
+        .iter_mut()
+        .zip([b"Alice".as_slice(), b"Gone", b"Carol", b"Dave"])
+    {
+        record[0xc] = 1;
+        record[0x154..0x154 + name.len()].copy_from_slice(name);
+    }
+    records[1][0xc] = 0;
+    state.player = crate::player_info::State::new(&records).unwrap();
+    state.player.current = Some(2);
+    assert_eq!(state.player_display_order(), [2, 0, 3]);
+    for (position, player, name) in [
+        (0, 2, b"Alice".as_slice()),
+        (1, 0, b"Carol"),
+        (2, 3, b"Dave"),
+    ] {
+        assert_eq!(
+            state.player_hint(Action::PlayerSelect { player, position }),
+            Some((position, name))
+        );
+    }
+    // The name setter accepts any nonzero flag, whereas portrait eligibility is 1.
+    state.player.records[1][0xc] = 2;
+    assert_eq!(
+        state.player_hint(Action::PlayerSelect {
+            player: 0,
+            position: 1
+        }),
+        Some((1, b"Gone".as_slice()))
+    );
+    assert_eq!(state.player_hint(Action::Player), None);
+    state.player.records[1][0xc] = 0;
+    assert_eq!(
+        state.player_hint(Action::PlayerSelect {
+            player: 0,
+            position: 3
+        }),
+        None
+    );
 }

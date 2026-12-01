@@ -1296,14 +1296,18 @@ fn client_lost_mid_game_is_removed_at_the_same_tick_and_the_host_plays_on() {
                 const DEPARTED: usize = 1;
                 const CATEGORY: usize = 7;
                 let owner = sessions[DEPARTED].roster.manager.players[DEPARTED].bytes[0x1bc] + 1;
-                // The departing human first buys a property through the
-                // connected command path.
-                sessions[DEPARTED]
+                // The departing human first gains a property through the
+                // connected command path: the authority's scheduled transfer.
+                let mut transfer = [0; 52];
+                transfer[4..8].copy_from_slice(&0x16u32.to_le_bytes());
+                transfer[16] = 1;
+                transfer[20..24].copy_from_slice(&500u32.to_le_bytes());
+                transfer[24..26].copy_from_slice(&(CATEGORY as u16).to_le_bytes());
+                transfer[26] = owner;
+                sessions[0]
                     .submit_command(
-                        Command::PropertyTransfer {
-                            category: CATEGORY as i16,
-                            owner,
-                            amount: 500,
+                        Command::Auction {
+                            descriptor: transfer,
                         },
                         assets,
                         |_| Ok(()),

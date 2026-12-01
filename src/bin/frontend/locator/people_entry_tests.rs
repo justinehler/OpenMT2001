@@ -6,6 +6,7 @@ pub(super) fn synthetic_assets() -> Assets {
         property_base: Vec::new(),
         welcome_body_bounds: std::array::from_fn(|_| 0.),
         property_title_bounds: std::array::from_fn(|_| 0.),
+        property_title_action_bounds: std::array::from_fn(|_| 0.),
         property_title_text_bounds: std::array::from_fn(|_| 0.),
         navigator_title_bounds: std::array::from_fn(|_| 0.),
         property_title_icon: Surface::solid(),
@@ -90,6 +91,7 @@ pub(super) fn synthetic_assets() -> Assets {
         title_labels: std::array::from_fn(|_| Vec::new()),
         board_currency: Vec::new(),
         bounds: std::array::from_fn(|_| 0.),
+        report_bounds: [[0.; 4]; 2],
         list: std::array::from_fn(|_| 0.),
         scrollbar: std::array::from_fn(|_| 0.),
         scrollbar_textures: std::array::from_fn(|_| std::array::from_fn(|_| Surface::solid())),
@@ -108,6 +110,25 @@ pub(super) fn synthetic_assets() -> Assets {
         })
     });
     assets
+}
+
+#[test]
+fn strategic_cache_uses_parent_rectangle_including_closed_strip_and_strict_x_edges() {
+    let mut assets = synthetic_assets();
+    assets.report_bounds = [[5., 5., 200., 300.], [5., 50., 30., 150.]];
+    let mut state = super::refresh_ui_tests::fresh();
+    assert!(assets.report_contains(&state, Some([40, 200])));
+    assert!(!assets.report_contains(&state, Some([200, 200])));
+    assert!(!assets.report_contains(&state, Some([10, 200])));
+    assert!(!assets.report_contains(&state, Some([60, 200])));
+    assert!(assets.report_contains(&state, Some([40, 100])));
+    assert!(assets.report_contains(&state, Some([40, 300])));
+    assert!(!assets.report_contains(&state, None));
+    state.open = true;
+    assert!(assets.report_contains(&state, Some([200, 200])));
+    assert!(!assets.report_contains(&state, Some([400, 200])));
+    state.open = false;
+    assert!(!assets.report_contains(&state, Some([200, 200])));
 }
 
 fn center(b: [f32; 4]) -> [i32; 2] {
@@ -268,6 +289,38 @@ fn people_entry_original_assets_pointer_routes_and_report_reset() {
         markers
             .iter()
             .all(|m| m.colors[state.people_mode] == m.colors[0])
+    );
+}
+
+#[test]
+fn strategic_report_cache_uses_pointer_row_after_refresh_not_clicked_flags() {
+    let assets = synthetic_assets();
+    let mut state = super::refresh_ui_tests::fresh();
+    state.open = true;
+    state.city_info = true;
+    state.prestige_mode = true;
+    state.prestige = Some(crate::city_prestige::Prestige {
+        rows: vec![
+            crate::city_prestige::Row::Grade(5),
+            crate::city_prestige::Row::Block(7),
+        ],
+        values: [0.; 52],
+        overlay_categories: vec![7],
+    });
+    state.city_selection[0] = Some(9);
+    let top = assets.city_report_layout().list.bounds[1] + 3.;
+    let row = Some([20, ((top + report_text::ROW_PITCH + 1.) * 2.) as i32]);
+    assert_eq!(state.report_cache_category(&assets, row), Some(7));
+    state.city_selection[0] = None;
+    assert_eq!(state.report_cache_category(&assets, row), Some(7));
+    assert_eq!(
+        state.report_cache_category(&assets, Some([20, (top * 2.) as i32])),
+        None
+    );
+    state.ownership_scroll = 1;
+    assert_eq!(
+        state.report_cache_category(&assets, Some([20, (top * 2.) as i32])),
+        Some(7)
     );
 }
 

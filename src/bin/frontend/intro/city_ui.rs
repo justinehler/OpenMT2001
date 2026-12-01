@@ -125,6 +125,7 @@ mod tests {
                 MouseRoute::Statistics(None) if pressed => {}
                 _ => panic!("Ok must close only on release"),
             }
+            assert_eq!(panel.take_click_cue(), pressed);
             assert!(!layers.hud_visible(), "retain capture until worker closes");
         }
         assert!(closed);

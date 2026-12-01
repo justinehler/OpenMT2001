@@ -1,0 +1,7 @@
+# The faulty client of `tools/mp-hostile --cases terms-max`: the relay turns
+# the prices and rent these arrows send into the largest finite number.
+#   tools/mp-hostile GAME --out DIR --cases terms-max --ticks 30000 --timeout 600
+1300 build 11 0
+2200 build 13 42
+5200 price 11 0 +1
+5300 rent 13 +1

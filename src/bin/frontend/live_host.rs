@@ -3621,6 +3621,7 @@ impl Host {
         }
         self.navigator_pointer_passes(session, assets)?;
         let mode = self.interface_mode();
+        self.strategic_interface(mode == 0, self.policy.scheduler.iterations)?;
         //465490 switches GUI8b1050 to1 before any auction widget is shown.
         //Normal GUI0/2/3 share the other manager. Hidden Time widgets do not
         //receive428dc0, and their Chance caches survive subsequent city loads.
@@ -3999,7 +4000,7 @@ impl Host {
                     return;
                 }
             };
-        // Colour-only presentation uses the original registered 10 Hz row.
+        // The controller row drives hover colour and the strategic hover cache.
         // Keep original indices/order and stop on unsupported structural
         // edits rather than silently dropping/reidentifying task registrations.
         let identities: Vec<[u8; 4]> = session
@@ -4046,11 +4047,13 @@ impl Host {
                 Err(camera_bridge::RequestError::Retired)
             } else {
                 match address {
-                    // 4ba4d0 updates only the retained descriptor colour.
+                    // 4ba4d0 updates the retained descriptor colour and the
+                    // strategic hover category; one registration serves both.
                     0x4ba4d0 => {
                         if let Some(process) = &self.process_runtime {
                             hover_colour_timer::tick(&self.hover_colour, |cell| process.byte(cell));
                         }
+                        self.strategic_controller();
                         Ok(())
                     }
                     // 4baa10 delivers event11 every two seconds, independent
@@ -4517,9 +4520,9 @@ mod tests {
         assert_eq!(saved.advance(1), 1);
     }
     #[test]
-    fn insufficient_cash_refusal_queues_the_not_enough_money_modal() {
-        // 48a6d0: Blake's portrait 0x12e, title 0x6b6 "Not enough money",
-        // body 0x6c2, one Ok (0x59b), and 43be20 ends a local scheduler batch.
+    fn insufficient_cash_refusal_queues_the_refusal_modal() {
+        // 48a6d0: Blake's portrait 0x12e, title 0x6b6, body 0x6c2, one
+        // confirm button (0x59b), and 43be20 ends a local scheduler batch.
         let mut host = Host::new([0.; 3]);
         host.policy.scheduler.iterations = 4;
         host.refuse_insufficient_cash().unwrap();

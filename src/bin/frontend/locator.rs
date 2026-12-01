@@ -24,6 +24,18 @@ use openmt2001::{
     texture::TextureSet,
 };
 use std::{fs, path::Path};
+
+/// 41e1e8..41e22c creates the clickable title child from AREA1's left,
+/// top and right and AREA2's bottom, independently of the colored backing.
+fn property_title_action_bounds(first: [f32; 4], second: [f32; 4]) -> [f32; 4] {
+    [first[0], first[1], first[2], second[3]]
+}
+
+fn property_title_control(bounds: [f32; 4], point: [f32; 2]) -> Option<u32> {
+    crate::cursor::control_hover(bounds, Some(point))
+        .then_some(crate::utility_report::PROPERTY_TITLE_CONTROL)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct OwnedRow {
     label: u32,
@@ -61,6 +73,7 @@ pub struct Assets {
     property_base: Vec<Surface>,
     welcome_body_bounds: [f32; 4],
     property_title_bounds: [f32; 4],
+    property_title_action_bounds: [f32; 4],
     property_title_text_bounds: [f32; 4],
     navigator_title_bounds: [f32; 4],
     property_title_icon: Surface,
@@ -141,6 +154,7 @@ pub struct Assets {
     title_labels: [Vec<u8>; 52],
     board_currency: Vec<u8>,
     bounds: [f32; 4],
+    report_bounds: [[f32; 4]; 2],
     list: [f32; 4],
     scrollbar: [f32; 4],
     scrollbar_textures: [[Surface; 4]; 2],
@@ -360,6 +374,10 @@ impl Assets {
                 .ok_or_else(|| format!("property {name} missing"))
         };
         let navigator_title_bounds = navigator_report::title_bounds(
+            title_area("P_MAIN_TITLE_AREA1")?,
+            title_area("P_MAIN_TITLE_AREA2")?,
+        );
+        let property_title_action_bounds = property_title_action_bounds(
             title_area("P_MAIN_TITLE_AREA1")?,
             title_area("P_MAIN_TITLE_AREA2")?,
         );
@@ -666,6 +684,7 @@ impl Assets {
             property_base,
             welcome_body_bounds,
             property_title_bounds,
+            property_title_action_bounds,
             property_title_text_bounds,
             navigator_title_bounds,
             property_title_icon,
@@ -793,6 +812,7 @@ impl Assets {
             commodity_order,
             memberships,
             bounds,
+            report_bounds: [openmt2001::ui_mesh::parent_bounds(&panel_mesh, 9)?, strip],
             list,
             scrollbar,
             scrollbar_textures: [105, 93].map(|first| {
@@ -1042,6 +1062,12 @@ impl Assets {
         let hit = |[l, t, r, b]: [f32; 4]| {
             point[0] >= l && point[0] <= r && point[1] >= t && point[1] <= b
         };
+        // Parent title remains active over all property reports/submodes.
+        // 41fe6f..41fe8c routes this child directly to 404460, with no
+        // side-button or tutorial control event.
+        if let Some(control) = property_title_control(self.property_title_action_bounds, point) {
+            return Some(control);
+        }
         for (index, bounds) in self.property_side_bounds.iter().enumerate() {
             if hit(*bounds)
                 && report.side_controls(category, self.property_lease_available[category])[index]
@@ -2495,6 +2521,8 @@ impl Assets {
             people_mode: 0,
             polls: None,
             poll_category: None,
+            world_hover_category: None,
+            bracket_visible: true,
             poll_info: false,
             ownership: None,
             rights: None,
@@ -2525,6 +2553,7 @@ impl Assets {
             selected: None,
             scroll: 0,
             pressed: None,
+            list_input: ListInput::default(),
             hover: None,
             tutorial_activated: None,
             flash_tick: 0,
@@ -2539,7 +2568,11 @@ impl Assets {
         scene: &Scene,
     ) -> Result<PreparedScene, String> {
         {
-            let mut counter = 0;
+            let mut activity = state
+                .activity
+                .shared
+                .lock()
+                .map_err(|_| "C activity poisoned")?;
             self.prepare_graph(
                 renderer,
                 state,
@@ -2548,7 +2581,7 @@ impl Assets {
                 true,
                 None,
                 state.navigation_report_mode(),
-                &mut counter,
+                &mut activity.world.messages,
             )
         }
     }
@@ -2817,7 +2850,7 @@ impl Assets {
             labels.append(&mut surfaces);
             surfaces = labels;
         }
-        if let Some(id) = state.poll_category.filter(|_| d_body)
+        if let Some(id) = state.bracket_category().filter(|_| d_body)
             && state
                 .prestige
                 .as_ref()
@@ -3581,6 +3614,34 @@ impl Assets {
         let bounds = self.owned_list();
         report_text::Layout { bounds }.visible_rows()
     }
+    fn active_list(&self, state: &Locator) -> Option<(navigator_report::Layout, usize)> {
+        if state.city_info {
+            return (state.prestige_mode || state.ownership_mode).then(|| {
+                (
+                    self.city_report_layout(),
+                    navigator_report::city_rows(state).len(),
+                )
+            });
+        }
+        if state.poll_info {
+            return None;
+        }
+        if state.player_info {
+            return Some((self.finance_layout(), state.player.line_count()));
+        }
+        let (bounds, count) = if state.my_business {
+            (self.owned_list(), state.owned_rows.len())
+        } else {
+            (self.list, state.rows.len())
+        };
+        Some((
+            navigator_report::Layout {
+                list: report_text::Layout { bounds },
+                scrollbar: self.scrollbar,
+            },
+            count,
+        ))
+    }
     pub fn contains(&self, state: &Locator, p: [i32; 2]) -> bool {
         let p = p.map(|x| x as f32 * 0.5);
         state.city_people.is_some() && inside(p, [5.6, 53.6, 28.8, 76.8])
@@ -3694,6 +3755,87 @@ pub enum Action {
     Scroll(i32),
     ScrollTrack,
 }
+fn click_action(action: Action) -> Option<Action> {
+    (!matches!(
+        action,
+        Action::None | Action::Select(_) | Action::ScrollTrack
+    ))
+    .then_some(action)
+}
+
+#[test]
+fn city_press_click_locator_buttons_and_hyperlinks_exclude_plain_rows_and_tracks() {
+    for action in [
+        Action::Toggle,
+        Action::City,
+        Action::Player,
+        Action::Poll,
+        Action::CityMode(0),
+        Action::CityMode(1),
+        Action::CityMode(2),
+        Action::CityMode(3),
+        Action::Mode(0),
+        Action::Mode(1),
+        Action::Mode(2),
+        Action::PlayerSelect {
+            player: 5,
+            position: 2,
+        },
+        Action::PeopleStep(false),
+        Action::PeopleStep(true),
+        Action::PeriodStep(false),
+        Action::PeriodStep(true),
+        Action::OwnershipBlock(3),
+        Action::OwnedBusiness(7),
+        Action::Scroll(-1),
+        Action::Scroll(1),
+    ] {
+        assert_eq!(click_action(action), Some(action));
+    }
+    for action in [Action::None, Action::Select(3), Action::ScrollTrack] {
+        assert_eq!(click_action(action), None);
+    }
+}
+
+impl Action {
+    fn held_list(self) -> bool {
+        matches!(self, Self::Select(_) | Self::Scroll(_) | Self::ScrollTrack)
+    }
+}
+
+#[derive(Default, Clone, Copy)]
+struct ListInput {
+    down: bool,
+    arrow_services: [u32; 2],
+}
+impl ListInput {
+    fn mouse(&mut self, action: Action, down: bool) -> Option<Action> {
+        self.down = down;
+        self.arrow_services = [0; 2];
+        // 0x443360 mode4 pulses on press; rows (0x431c90) and tracks
+        // (0x432360) wait for phase5, the first held service.
+        if down && matches!(action, Action::Scroll(_)) {
+            self.service(action)
+        } else {
+            None
+        }
+    }
+    fn service(&mut self, action: Action) -> Option<Action> {
+        if !self.down {
+            return None;
+        }
+        match action {
+            Action::Scroll(delta) => {
+                let count = &mut self.arrow_services[usize::from(delta > 0)];
+                let pulse = *count == 0 || *count > 10;
+                *count = count.saturating_add(1);
+                pulse.then_some(action)
+            }
+            Action::Select(_) | Action::ScrollTrack => Some(action),
+            _ => None,
+        }
+    }
+}
 pub fn icon_tooltip(action: Action) -> Option<u32> {
     match action {
         Action::City => Some(1146),
@@ -3735,6 +3877,8 @@ pub struct Locator {
     people_mode: usize,
     polls: Option<[openmt2001::consumer_poll::Poll; 52]>,
     poll_category: Option<usize>,
+    world_hover_category: Option<usize>,
+    bracket_visible: bool,
     poll_info: bool,
     pub ownership: Option<crate::city_ownership::Ownership>,
     ownership_mode: bool,
@@ -3763,6 +3907,7 @@ pub struct Locator {
     selected: Option<u32>,
     scroll: usize,
     pressed: Option<Action>,
+    list_input: ListInput,
     hover: Option<Action>,
     tutorial_activated: Option<u32>,
     flash_tick: u32,
@@ -3936,18 +4081,12 @@ impl Locator {
     ) -> Result<(), String> {
         self.activity = old.activity.clone();
         self.flash_tick = old.flash_tick;
-        // Resolve the financial roster slot, never the old roster position.
-        let selected = old
-            .player
-            .players
-            .get(old.player.selected)
-            .and_then(|slot| self.player.players.iter().position(|p| p == slot))
-            .or_else(|| {
-                self.player
-                    .players
-                    .iter()
-                    .position(|p| Some(*p) == self.player.current)
-            })
+        let (slot, retained) = old.player.roster_selection(
+            &self.player.records,
+            self.player.current.or(old.player.current),
+        );
+        let selected = slot
+            .and_then(|slot| self.player.players.iter().position(|&p| p == slot))
             .unwrap_or(0);
         self.player.rows = self
             .player
@@ -3958,11 +4097,15 @@ impl Locator {
             .unwrap_or_default();
         self.player.selected = selected;
         self.player.today = old.player.today;
-        self.player.scroll = old.player.scroll.min(
-            self.player
-                .line_count()
-                .saturating_sub(self.player.visible_rows),
-        );
+        self.player.scroll = if retained {
+            old.player.scroll.min(
+                self.player
+                    .line_count()
+                    .saturating_sub(self.player.visible_rows),
+            )
+        } else {
+            0
+        };
 
         self.open = old.open;
         self.city_info = old.city_info && self.city_people.is_some();
@@ -4052,7 +4195,9 @@ impl Locator {
         self.animation_tick = old.animation_tick;
         self.hover_tick = old.hover_tick;
         self.pending_category = None;
-        self.poll_category = None; // Recomputed from the remapped Inspection hit.
+        self.poll_category = old.poll_category;
+        self.world_hover_category = old.world_hover_category;
+        self.bracket_visible = old.bracket_visible;
         // 0x443360 keeps a child's armed latch until release or cancellation.
         // Snapshot replacement is not a mouse release. Scene indices are remapped
         // separately by retain_refresh_ui_from, never copied as identities.
@@ -4067,6 +4212,11 @@ impl Locator {
             }
             _ => self.valid_press(action, visible, owned_visible),
         });
+        self.list_input = if self.pressed.is_some() {
+            old.list_input
+        } else {
+            ListInput::default()
+        };
         self.hover = None;
         self.tutorial_activated = None;
         self.prepared = None;
@@ -4137,6 +4287,7 @@ impl Locator {
         enabled.then_some(action)
     }
 
+    #[cfg(test)]
     fn latch_action(&mut self, action: Action, down: bool) -> Option<Action> {
         if down {
             self.pressed = Some(action);
@@ -4166,6 +4317,10 @@ impl Locator {
     pub fn enabled_cursor_hover(&self, assets: &Assets, point: Option<[i32; 2]>) -> bool {
         point.is_some_and(|p| assets.hit(self, p) != Action::None)
     }
+    pub fn click_target(&self, assets: &Assets, point: Option<[i32; 2]>) -> Option<Action> {
+        point.and_then(|p| click_action(assets.hit(self, p)))
+    }
+
     pub fn city_mode_at(&self, layout: &ui::MppModes, point: [f32; 2]) -> Option<Action> {
         if !self.body_open() || !self.city_info {
             return None;
@@ -4187,6 +4342,25 @@ impl Locator {
     pub fn icon_tooltip_at(&self, assets: &Assets, point: [i32; 2]) -> Option<u32> {
         icon_tooltip(assets.hit(self, point))
     }
+    pub fn player_hint_at(&self, assets: &Assets, point: [i32; 2]) -> Option<(usize, &[u8])> {
+        self.player_hint(assets.hit(self, point))
+    }
+    fn player_hint(&self, action: Action) -> Option<(usize, &[u8])> {
+        let Action::PlayerSelect { position, .. } = action else {
+            return None;
+        };
+        // 0x410823..41083a assigns names to consecutive actual buttons in
+        // active roster order, independently of 0x40f1d0's current-first portraits.
+        let record = self
+            .player
+            .records
+            .iter()
+            .filter(|p| p[0xc] != 0)
+            .nth(position)?;
+        let name = &record[0x154..];
+        let end = name.iter().position(|&b| b == 0)?;
+        (end != 0).then_some((position, &name[..end]))
+    }
     pub fn tutorial_control_at(&self, assets: &Assets, p: Option<[i32; 2]>) -> Option<u32> {
         p.and_then(|point| tutorial_control(assets.hit(self, point)))
     }
@@ -4199,17 +4373,23 @@ impl Locator {
         if self.strategic_state.is_some() {
             return;
         } //owned rows update in the synchronous native callback
-        if self.refresh_activity_owned(&scene.inspection_buildings) {
+        self.refresh_owned_buildings(&scene.inspection_buildings);
+    }
+    fn refresh_owned_buildings(&mut self, buildings: &[InspectionBuilding]) {
+        if self.refresh_activity_owned(buildings) {
             return;
         }
         let mut rows = Vec::new();
+        // 0x4138b0 follows building+44, even after a lower pool slot is reused.
+        let mut ordered: Vec<_> = buildings.iter().enumerate().collect();
+        ordered.sort_by_key(|(_, building)| building.category_position);
         if let Some(current) = self.player.current {
             for category in 0..52 {
                 if !self.owned_eligible[category] {
                     continue;
                 }
                 let mut group = Vec::new();
-                for (index, building) in scene.inspection_buildings.iter().enumerate() {
+                for &(index, building) in &ordered {
                     if building.category != category {
                         continue;
                     }
@@ -4273,6 +4453,7 @@ impl Locator {
                 && !self.owned_rows.iter().any(|r| r.building == Some(index))
             {
                 self.pressed = None;
+                self.list_input = ListInput::default();
             }
             self.dirty = true;
         }
@@ -4332,6 +4513,10 @@ impl Locator {
         }
     }
     pub fn pointer(&mut self, assets: &Assets, point: Option<[i32; 2]>) {
+        if self.activity.pointer != point && self.strategic_state.is_none() {
+            self.activity.pointer = point;
+            self.activity.refreshed = true;
+        }
         let hover = point.map(|p| assets.hit(self, p)).filter(|a| {
             matches!(
                 a,
@@ -4399,40 +4584,61 @@ impl Locator {
             .collect()
     }
     pub fn scroll(&mut self, assets: &Assets, delta: i32) {
-        if self.city_info && (self.prestige_mode || self.ownership_mode) {
-            let count = navigator_report::city_rows(self).len();
-            self.ownership_scroll = self
-                .ownership_scroll
-                .saturating_add_signed(delta as isize)
-                .min(assets.city_report_layout().maximum(count));
-            self.dirty = true;
+        if let Some((layout, count)) = assets.active_list(self) {
+            self.apply_list_action(&layout, count, Action::Scroll(delta), None);
+        }
+    }
+    fn apply_list_action(
+        &mut self,
+        layout: &navigator_report::Layout,
+        count: usize,
+        action: Action,
+        point: Option<[i32; 2]>,
+    ) {
+        if let Action::Select(kind) = action {
+            self.dirty |= self.selected != Some(kind);
+            self.selected = Some(kind);
+            self.tutorial_activated = tutorial_control(action);
             return;
         }
-        if self.city_info || self.poll_info {
-            return;
+        let offset = if self.city_info {
+            &mut self.ownership_scroll
+        } else if self.player_info {
+            &mut self.player.scroll
+        } else if self.my_business {
+            &mut self.owned_scroll
+        } else {
+            &mut self.scroll
+        };
+        let previous = *offset;
+        match action {
+            Action::Scroll(delta) => {
+                *offset = offset
+                    .saturating_add_signed(delta as isize)
+                    .min(layout.maximum(count));
+            }
+            Action::ScrollTrack => {
+                if let Some(point) = point {
+                    *offset = layout.selection(point[1] as f32 * 0.5, count);
+                }
+            }
+            _ => return,
         }
-        if self.player_info {
-            self.player.scroll = self
-                .player
-                .scroll
-                .saturating_add_signed(delta as isize)
-                .min(assets.finance_layout().maximum(self.player.line_count()));
-            self.dirty = true;
-            return;
+        self.dirty |= previous != *offset;
+    }
+    /// One phase5 input service, including when the pointer is stationary.
+    pub fn service_held(&mut self, assets: &Assets, point: Option<[i32; 2]>) {
+        // 432360 phase5 retains the pressed indicator even outside its bounds.
+        let action = if self.pressed == Some(Action::ScrollTrack) {
+            Action::ScrollTrack
+        } else {
+            point.map_or(Action::None, |p| assets.hit(self, p))
+        };
+        if let Some(action) = self.list_input.service(action)
+            && let Some((layout, count)) = assets.active_list(self)
+        {
+            self.apply_list_action(&layout, count, action, point);
         }
-        if self.my_business {
-            self.owned_scroll = self
-                .owned_scroll
-                .saturating_add_signed(delta as isize)
-                .min(self.owned_rows.len().saturating_sub(assets.owned_visible()));
-            self.dirty = true;
-            return;
-        }
-        self.scroll = self
-            .scroll
-            .saturating_add_signed(delta as isize)
-            .min(self.rows.len().saturating_sub(assets.visible()));
-        self.dirty = true;
     }
     /// Badge phase is 822d40; list hover phase is the separate 822d38 counter.
     pub fn observe_animation_ticks(&mut self, tick: u32, hover_tick: u32) {
@@ -4443,7 +4649,7 @@ impl Locator {
                 self.city_info && (self.rights_mode || self.prestige_mode || self.ownership_mode);
         }
     }
-    /// Match press/release target; disabled headers never activate or select the city underneath.
+    /// Lists use held input; other controls require matching press/release targets.
     pub fn mouse(
         &mut self,
         assets: &Assets,
@@ -4462,10 +4668,17 @@ impl Locator {
         pressed: bool,
     ) -> Option<usize> {
         self.tutorial_activated = None;
+        self.activity.refreshed |= self.strategic_state.is_none();
         self.pointer(assets, p);
         let action = p.map(|p| assets.hit(self, p)).unwrap_or(Action::None);
         self.dirty = true;
-        let action = self.latch_action(action, pressed)?;
+        let action = self.mouse_action(action, pressed)?;
+        if action.held_list() {
+            if let Some((layout, count)) = assets.active_list(self) {
+                self.apply_list_action(&layout, count, action, p);
+            }
+            return None;
+        }
         self.tutorial_activated = tutorial_event(action);
         match action {
             Action::OwnershipBlock(category) => {
@@ -4565,46 +4778,26 @@ impl Locator {
                     std::mem::swap(&mut self.scroll, &mut self.other_scroll);
                 }
             }
-            Action::Select(kind) => {
-                self.selected = Some(kind);
-            }
-            Action::Scroll(delta) => self.scroll(assets, delta),
-            Action::ScrollTrack => {
-                if let Some(point) = p {
-                    if self.city_info && (self.prestige_mode || self.ownership_mode) {
-                        self.ownership_scroll = assets.city_report_layout().selection(
-                            point[1] as f32 * 0.5,
-                            navigator_report::city_rows(self).len(),
-                        );
-                    } else if self.player_info {
-                        self.player.scroll = assets
-                            .finance_layout()
-                            .selection(point[1] as f32 * 0.5, self.player.line_count());
-                    } else if self.my_business {
-                        self.owned_scroll = ui::slider_selection(
-                            ui::slider_track(assets.scrollbar, true),
-                            point[1] as f32 * 0.5,
-                            self.owned_rows.len().saturating_sub(assets.owned_visible()) as i32,
-                            true,
-                        ) as usize;
-                    } else {
-                        self.scroll = ui::slider_selection(
-                            ui::slider_track(assets.scrollbar, true),
-                            point[1] as f32 * 0.5,
-                            self.rows.len().saturating_sub(assets.visible()) as i32,
-                            true,
-                        ) as usize;
-                    }
-                }
-            }
+            Action::Select(_) | Action::Scroll(_) | Action::ScrollTrack => unreachable!(),
             Action::None => (),
         }
         self.dirty = true;
         None
     }
+    fn mouse_action(&mut self, action: Action, pressed: bool) -> Option<Action> {
+        self.dirty |= pressed || self.pressed.is_some();
+        let list_action = self.list_input.mouse(action, pressed);
+        if pressed {
+            self.pressed = Some(action);
+            return list_action;
+        }
+        let captured = self.pressed.take();
+        (captured == Some(action) && !action.held_list()).then_some(action)
+    }
     pub fn cancel_press(&mut self) {
         self.dirty |= self.pressed.is_some() || self.hover.is_some();
         self.pressed = None;
+        self.list_input = ListInput::default();
         self.hover = None;
     }
     pub fn pressed(&self) -> bool {
@@ -4985,6 +5178,10 @@ fn type_list_layout([l, t, r, b]: [f32; 4], scroll_width: f32) -> ([f32; 4], [f3
 }
 
 #[cfg(test)]
+#[path = "locator/list_input_tests.rs"]
+mod list_input_tests;
+
+#[cfg(test)]
 mod tests {
     #[test]
     fn block_report_columns_and_accent_phases_match_original() {
@@ -5078,6 +5275,21 @@ mod tests {
     }
 
     #[test]
+    fn property_title_hit_uses_unshifted_two_line_child_rectangle() {
+        let bounds = property_title_action_bounds([30., 5., 180., 15.], [40., 15., 190., 29.]);
+        assert_eq!(bounds, [30., 5., 180., 29.]);
+        for point in [[31., 5.], [179., 29.], [100., 10.], [100., 24.]] {
+            assert_eq!(
+                property_title_control(bounds, point),
+                Some(crate::utility_report::PROPERTY_TITLE_CONTROL)
+            );
+        }
+        // Decorative backing/icon and caption inset do not shift the child.
+        for point in [[30., 10.], [180., 10.], [100., 4.], [100., 30.]] {
+            assert_eq!(property_title_control(bounds, point), None);
+        }
+    }
+    #[test]
     fn locator_list_retains_full_size_rows_green_heading_and_full_height_track() {
         let tab = ui::synthetic_text_font(7, 9);
         let mut pages = [Surface::solid(), Surface::solid()];
@@ -5170,6 +5382,7 @@ mod tests {
         });
         InspectionBuilding {
             category: 0,
+            category_position: 0,
             saved_slot: None,
             runtime_slot: Some(slot),
             lot,
@@ -5567,6 +5780,19 @@ mod tests {
                 if !report.available(block.id) {
                     continue;
                 }
+                let mut title = crate::utility_report::View::default();
+                title.select(Some(block.id));
+                let [l, t, r, b] = assets.property_title_action_bounds;
+                assets.property_pointer(
+                    &mut title,
+                    Some([(l + r) as i32, (t + b) as i32]),
+                    &report,
+                    block.id,
+                );
+                assert!(title.mouse(true));
+                assert!(title.mouse(false));
+                assert_eq!(title.take_property_reselect(), Some(block.id));
+                assert_eq!(title.take_tutorial_control(), None);
                 let (_panel, bounds) = assets.block_panel(&renderer, &report, block.id).unwrap();
                 assert!(bounds[2] < 200.);
                 if report.categories[block.id].is_some() {
@@ -6259,6 +6485,7 @@ mod tests {
                 .line(apartment_row - state.scroll, false),
             );
             state.mouse(&assets, &scene, Some(apartment), true);
+            state.service_held(&assets, Some(apartment));
             state.mouse(&assets, &scene, Some(apartment), false);
             assert_eq!(state.selected, Some(42));
             let prepared = assets.prepare(&renderer, &state, &scene).unwrap();
@@ -6362,6 +6589,7 @@ mod tests {
                     + 8.) as i32,
             ];
             state.mouse(&assets, &scene, Some(point), true);
+            state.service_held(&assets, Some(point));
             state.mouse(&assets, &scene, Some(point), false);
             assert_eq!(state.selected, Some(id));
             let prepared = assets.prepare(&renderer, &state, &scene).unwrap();
@@ -6427,6 +6655,8 @@ mod tests {
                 for (i, player) in synthetic.iter_mut().enumerate() {
                     player[0xc] = 1;
                     player[0x14c..0x150].copy_from_slice(&(i as u32).to_le_bytes());
+                    player[0x154..].fill(0);
+                    player[0x154] = b'A' + i as u8;
                 }
                 let old_player = std::mem::replace(
                     &mut state.player,
@@ -6439,6 +6669,10 @@ mod tests {
                 for (position, slot) in [2, 0, 1].into_iter().enumerate() {
                     let b = assets.city_layout.buttons[position];
                     let point = [(b[0] + b[2]) as i32, (b[1] + b[3]) as i32];
+                    assert_eq!(
+                        state.player_hint_at(&assets, point),
+                        Some((position, &[b'A' + position as u8][..]))
+                    );
                     state.mouse(&assets, &scene, Some(point), true);
                     state.mouse(&assets, &scene, Some(point), false);
                     assert_eq!(state.player.players[state.player.selected], slot);
@@ -6867,6 +7101,8 @@ pub mod refresh_ui_tests {
             people_mode: 0,
             polls: None,
             poll_category: None,
+            world_hover_category: None,
+            bracket_visible: true,
             poll_info: false,
             ownership: None,
             rights: None,
@@ -6897,6 +7133,7 @@ pub mod refresh_ui_tests {
             selected: None,
             scroll: 0,
             pressed: None,
+            list_input: ListInput::default(),
             hover: None,
             tutorial_activated: None,
             flash_tick: 0,
@@ -7250,6 +7487,30 @@ pub mod refresh_ui_tests {
         assert_eq!((empty.player.selected, empty.player.scroll), (0, 0));
     }
     #[test]
+    fn scene_refresh_resets_displaced_financial_page_before_next_status() {
+        let mut records = [[0; 440]; 3];
+        for record in &mut records {
+            record[0xc] = 1;
+        }
+        let mut old = fresh();
+        old.player = crate::player_info::State::new(&records).unwrap();
+        old.player.current = Some(0);
+        old.player.selected = 2;
+        old.player.today = false;
+        old.player_info = true;
+        records[1][0xc] = 0;
+        let mut new = fresh();
+        new.player = crate::player_info::State::new(&records).unwrap();
+        new.retain_ui_choices(&old, 19, 19).unwrap();
+        assert_eq!(new.player.players[new.player.selected], 0);
+        assert!(!new.player.today);
+        assert_eq!(
+            new.player.rows,
+            crate::player_info::report(&records[0], false).unwrap()
+        );
+        assert_eq!(new.player.scroll, 0);
+    }
+    #[test]
     fn missing_categories_reset_scroll_and_page_capabilities() {
         use crate::city_prestige::{Prestige, Row as P};
         let prestige = |rows| Prestige {
@@ -7570,14 +7831,11 @@ mod main_title_tests {
             .windows(2)
             .map(|r| &wrapped[r[0]..r[1] - 1])
             .collect::<Vec<_>>();
-        let encode = |s: &str| s.bytes().map(|b| b - 32).collect::<Vec<_>>();
         assert_eq!(
-            rows,
-            [
-                encode("You do not currently own"),
-                encode("any businesses.")
-            ]
+            rows.iter().map(|row| row.len()).collect::<Vec<_>>(),
+            [24, 15]
         );
+        assert_eq!(&rows.join(&0), text);
         let output = assets.locate_list(&state).unwrap();
         let glyphs = output[3..]
             .iter()
@@ -7698,10 +7956,10 @@ mod main_title_tests {
             assert!(l >= left && r <= right, "{id}: {l}..{r}");
             assert!(((l + r) - (left + right)).abs() <= 2., "{id}: {l}..{r}");
         }
-        // The original v1.4 at 640x480 draws "PEOPLE" with lit pixels at about
+        // The original v1.4 at 640x480 draws row 1442 with lit pixels at about
         // x 90..125 and y 62..67, in the same rows as the block title.
         assert_eq!(title(1442), [88.5, 60.5, 129.5, 69.5]);
-        // The original v1.4 at 640x480 draws "BLOCK INFORMATION" with lit
+        // The original v1.4 at 640x480 draws row 28 with lit
         // pixels at x 52..167 and y 62..68 (about 82..270 at 1024x768). Its
         // glyph cells, one pixel wider on each side, cover x 51..168, y 61..69.
         assert_eq!(title(28), [50.5, 60.5, 168.5, 69.5]);
@@ -7727,7 +7985,7 @@ mod main_title_tests {
         };
         let page = report_text::LeasePage::new(assets.bounds);
         let font3 = |bounds, id, align| draw(&assets.fonts, &assets.tab, bounds, id, align);
-        // Original v1.4 at 1024x768 (Baltic, Sell Lease): the navy bar covers
+        // Original v1.4 at 1024x768 (a held lease): the navy bar covers
         // about x 84..266, y 162..180, with $325.00 inside it.
         assert_eq!(
             page.backing.map(|v| v * 1.6),
@@ -7735,19 +7993,19 @@ mod main_title_tests {
         );
         let amount = font3(page.amount, None, report_text::Align::Centre);
         assert_eq!(amount, (1, [86.5, 101.5, 132.5, 112.5]));
-        // Block owned by / Guide Price: large font3 rows at the panel's left.
+        // Owner and guide price: large font3 rows at the panel's left.
         assert_eq!(
             font3(page.labels[0].0, Some(54), page.labels[0].1),
             (1, [35.5, 41.5, 122.5, 53.5])
         );
         assert_eq!(page.labels[1].0[1] - page.labels[0].0[1], 12.);
-        // Selling Price is centred in the panel, directly above the bar.
+        // The price heading is centred in the panel, directly above the bar.
         let (rows, heading) = font3(page.labels[2].0, Some(57), page.labels[2].1);
         assert_eq!((rows, heading), (1, [75.5, 85.5, 143.5, 97.5]));
         let [l, _, r, _] = assets.bounds;
         assert!(((heading[0] + heading[2]) - (l + r)).abs() <= 1.);
         assert!(heading[3] <= page.backing[1]);
-        // SELL LEASE: font2, centred in both directions on the button.
+        // The button caption: font2, centred in both directions.
         assert_eq!(
             draw(
                 &assets.offer_button_fonts,

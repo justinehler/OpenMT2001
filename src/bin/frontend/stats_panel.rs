@@ -37,6 +37,8 @@ pub struct View {
     hover: Option<usize>,
     pressed: Option<usize>,
     down: bool,
+    cue_latch: Option<usize>,
+    click_pending: bool,
     dirty: bool,
 }
 impl View {
@@ -45,7 +47,12 @@ impl View {
         //but334 retains the down latch used by the eventual release.
         self.pressed.filter(|index| self.hover == Some(*index))
     }
+    pub fn take_click_cue(&mut self) -> bool {
+        std::mem::take(&mut self.click_pending)
+    }
     pub fn cancel_input(&mut self) {
+        self.cue_latch = None;
+        self.click_pending = false;
         self.dirty |= self.down || self.pressed.is_some() || self.hover.is_some();
         self.down = false;
         self.pressed = None;
@@ -63,6 +70,8 @@ impl View {
             self.hover = None;
             self.pressed = None;
             self.down = false;
+            self.cue_latch = None;
+            self.click_pending = false;
             return Ok(());
         };
         if self.prepared.is_none() || self.snapshot.as_ref() != Some(snapshot) || self.dirty {
@@ -84,6 +93,11 @@ impl View {
         let hit = point.and_then(|point| assets.button_at(point, snapshot));
         self.dirty |= self.hover != hit;
         self.hover = hit;
+        // All graph children use mode 3 (49cf20/49d0b0); 443360
+        // requests audio on held entry independently of armed release.
+        let target = hit.filter(|_| down);
+        self.click_pending |= target.is_some() && target != self.cue_latch;
+        self.cue_latch = target;
         let was_down = self.down;
         self.down = down;
         if down {
@@ -1619,5 +1633,54 @@ mod mesh_culling_tests {
             );
         }
         // No input/session/profile mutation or original runtime was performed.
+    }
+}
+
+#[cfg(test)]
+mod held_cue_tests {
+    use super::*;
+    #[test]
+    fn all_mode3_graph_controls_cue_and_cancel_without_activation() {
+        let mut assets = Assets::input_test_assets();
+        for i in 0..9 {
+            let name = match i {
+                0 => "STATS_OK_BUTTON".into(),
+                1 => "STATS_LEFT_CHANGER".into(),
+                2 => "STATS_RIGHT_CHANGER".into(),
+                _ => format!("STATS_TOKEN_ICON{}", i - 2),
+            };
+            assets.regions.retain(|(n, _)| *n != name);
+            assets.regions.push((
+                name,
+                [60. + i as f32 * 50., 100., 100. + i as f32 * 50., 130.],
+            ));
+        }
+        let snapshot = Snapshot {
+            state: State::show(0, true, 6).unwrap(),
+            players: (0..6)
+                .map(|i| Player {
+                    character: i,
+                    name: vec![],
+                })
+                .collect(),
+            history: vec![],
+            years_per_day: 1,
+        };
+        for i in 0..9 {
+            let mut view = View::default();
+            let p = Some([80. + i as f32 * 50., 115.]);
+            for (point, down, cue) in [
+                (p, true, true),
+                (p, true, false),
+                (None, true, false),
+                (p, true, true),
+                (None, false, false),
+            ] {
+                assert_eq!(view.pointer(&assets, point, down, &snapshot), None);
+                assert_eq!(view.take_click_cue(), cue);
+            }
+            assert_eq!(view.pointer(&assets, p, true, &snapshot), None);
+            assert_eq!(view.pointer(&assets, p, false, &snapshot), Some(action(i)));
+        }
     }
 }

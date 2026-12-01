@@ -451,6 +451,14 @@ impl Profile {
                 }
         }
     }
+    // 4985f0 constructs the vertical scrollbar; 431f50 gives its arrows mode4.
+    pub fn scroll_arrow(&self, i: usize) -> bool {
+        self.visible
+            && self.name.is_none()
+            && self.notice.is_none()
+            && self.store.names.len() > self.assets.list_layout.visible_rows()
+            && (4 + self.store.names.len()..6 + self.store.names.len()).contains(&i)
+    }
     /// The four LOGIN_SELECT action children are generic 43ed20 buttons.
     /// Selected-player actions carry the same disabled admission as their art.
     pub fn generic_button_enabled(&self, i: usize) -> bool {
@@ -460,7 +468,7 @@ impl Profile {
             i,
         )
     }
-    fn modal_button_enabled(&self, i: usize) -> bool {
+    pub fn modal_button_enabled(&self, i: usize) -> bool {
         match i {
             0 => self.name.as_ref().is_none_or(|name| valid_name(name)),
             1 => !self.first_registration,
@@ -1549,15 +1557,15 @@ mod tests {
         let mut strings = vec![vec![]; 0x6cf];
         strings[0] = ui::text_field::synthetic_font().1;
         for (id, text) in [
-            (0x663, "Delete Profile"),
+            (0x663, "Forget Persona"),
             (0x664, "Yes"),
             (0x665, "No"),
-            (0x666, "Do you want to delete profile %s?"),
+            (0x666, "Shall we now forget persona %s?"),
             (0x467, "OK"),
-            (0x6cd, "Warning"),
+            (0x6cd, "Caution"),
             (
                 0x6ce,
-                "A profile with this name already exists. Please use a different name or delete the other profile.",
+                "That persona name is taken already. Choose another one or take the earlier persona off the list.",
             ),
         ] {
             strings[id] = text.bytes().map(|b| b - 32).collect();
@@ -1595,6 +1603,30 @@ mod tests {
             "release over another row keeps Alice"
         );
     }
+    #[test]
+    fn scroll_arrows_require_overflow_and_exclude_rows_tracks_and_modals() {
+        let scratch = Scratch::new();
+        let mut profile = profile(scratch.0.clone());
+        assert!(!profile.scroll_arrow(6));
+        profile.store.names = (0..12).map(|i| format!("Player{i}")).collect();
+        for (p, i) in [([448., 204.], 16), ([448., 283.], 17)] {
+            assert_eq!(profile.hit(p), Some(i));
+            assert!(profile.scroll_arrow(i));
+        }
+        for i in [0, 4, 15, 18] {
+            assert!(!profile.scroll_arrow(i));
+        }
+        profile.scroll(100);
+        assert_eq!(profile.first, 5);
+        profile.scroll(-100);
+        assert_eq!(profile.first, 0);
+        profile.name = Some(String::new());
+        assert!(!profile.scroll_arrow(16));
+        profile.name = None;
+        profile.open_notice(super::Notice::Delete);
+        assert!(!profile.scroll_arrow(17));
+    }
+
     #[test]
     fn profile_list_mouse_excludes_buttons_scrollbar_and_modals() {
         let mut profile = profile(PathBuf::from("unused"));
@@ -1653,7 +1685,7 @@ mod tests {
     fn delete_prompt_shows_an_accented_name_through_row_0() {
         assert_eq!(
             delete_prompt_text("Ren\u{e9}e"),
-            "Do you want to delete profile Ren\u{e9}e?"
+            "Shall we now forget persona Ren\u{e9}e?"
         );
     }
     #[test]
@@ -1664,7 +1696,7 @@ mod tests {
         assert_eq!(name.len(), 129, "two UTF-8 bytes, one code-page byte");
         assert_eq!(
             delete_prompt_text(&name),
-            format!("Do you want to delete profile {name}?")
+            format!("Shall we now forget persona {name}?")
         );
     }
     #[test]
@@ -1694,10 +1726,10 @@ mod tests {
         profile.activate(0);
         assert!(profile.error.is_none());
         let dialog = profile.generic_prompt().unwrap();
-        assert_eq!(text(&dialog.title_text(&strings).unwrap()), "Warning");
+        assert_eq!(text(&dialog.title_text(&strings).unwrap()), "Caution");
         assert_eq!(
             text(&dialog.paragraphs(&strings).unwrap()[0]),
-            "A profile with this name already exists. Please use a different name or delete the other profile."
+            "That persona name is taken already. Choose another one or take the earlier persona off the list."
         );
         assert_eq!(
             (dialog.buttons, dialog.button_count, dialog.timeout),
@@ -1793,11 +1825,11 @@ mod tests {
         let dialog = profile.generic_prompt().unwrap();
         assert_eq!(
             text(&dialog.title_text(&strings()).unwrap()),
-            "Delete Profile"
+            "Forget Persona"
         );
         assert_eq!(
             text(&dialog.paragraphs(&strings()).unwrap()[0]),
-            "Do you want to delete profile Bob?"
+            "Shall we now forget persona Bob?"
         );
         assert_eq!(
             (dialog.buttons, dialog.button_count, dialog.timeout),
@@ -1851,8 +1883,49 @@ mod tests {
             })
             .collect::<Vec<_>>();
         for id in [0x663, 0x664, 0x665, 0x666, 0x467, 0x6cd, 0x6ce] {
-            assert_eq!(rows[id], strings()[id], "language ID {id:x}");
+            assert!(!rows[id].is_empty(), "language ID {id:x} is empty");
         }
+        let mut profile = profile(PathBuf::from("unused"));
+        profile.open_notice(super::Notice::Delete);
+        let delete = profile.generic_prompt().unwrap();
+        assert_eq!(
+            (
+                delete.title,
+                delete.body,
+                delete.buttons,
+                delete.button_count
+            ),
+            (0x663, 0x666, [0x664, 0x665], 2)
+        );
+        assert_eq!(delete.title_text(&rows).unwrap(), rows[0x663]);
+        let marker = [b'%' - 32, b's' - 32];
+        let at = rows[0x666]
+            .windows(2)
+            .position(|pair| pair == marker)
+            .expect("delete prompt row 0x666 missing %s placeholder");
+        let mut expected_delete = Vec::new();
+        expected_delete.extend_from_slice(&rows[0x666][..at]);
+        expected_delete.extend(openmt2001::prompt_format::map_text_lossy(b"Bob", &rows[0]));
+        expected_delete.extend_from_slice(&rows[0x666][at + 2..]);
+        assert_eq!(delete.paragraphs(&rows).unwrap(), vec![expected_delete]);
+        assert_ne!(rows[0x664], rows[0x665]);
+
+        profile.open_notice(super::Notice::Duplicate);
+        let duplicate = profile.generic_prompt().unwrap();
+        assert_eq!(
+            (
+                duplicate.title,
+                duplicate.body,
+                duplicate.buttons,
+                duplicate.button_count,
+            ),
+            (0x6cd, 0x6ce, [0x467, 0], 1)
+        );
+        assert_eq!(duplicate.title_text(&rows).unwrap(), rows[0x6cd]);
+        assert_eq!(
+            duplicate.paragraphs(&rows).unwrap(),
+            vec![rows[0x6ce].clone()]
+        );
     }
 
     #[test]

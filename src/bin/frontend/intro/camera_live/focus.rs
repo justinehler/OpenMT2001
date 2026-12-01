@@ -20,6 +20,7 @@ pub enum ChildKey {
     MainTab(usize),
     ComparisonToggle,
     Locator(u32),
+    LocatorPortrait(usize),
     Compass,
     Card,
     Time(crate::time_panel::Button),
@@ -40,6 +41,7 @@ pub struct Focus {
     text: Option<u32>,
     world: Option<(crate::tooltip::world::Target, Vec<u8>)>,
     world_clock: Option<u64>,
+    inline: Option<Vec<u8>>,
 }
 impl Focus {
     /// 43e0a0 resets text and ticks. A retained UI child takes precedence over
@@ -48,7 +50,7 @@ impl Focus {
         self.dwell = 0;
         self.text = None;
         if let Some(child) = self.child {
-            self.text = Some(child.identifier);
+            self.text = (child.identifier != 0).then_some(child.identifier);
         } else if self.world.is_some() {
             // 43e0a0's related-business/inline primary, already formatted.
         } else if let Some(primary) = self.primary {
@@ -65,6 +67,7 @@ impl Focus {
         }
         self.visible = true;
         self.world = None;
+        self.inline = None;
         self.primary = Some(Primary {
             category,
             identifier,
@@ -99,6 +102,7 @@ impl Focus {
         if target.is_some() {
             self.primary = None;
             self.child = None;
+            self.inline = None;
             self.visible = true;
         }
         self.world = target;
@@ -164,6 +168,7 @@ impl Focus {
             return Ok(());
         }
         self.visible = true;
+        self.inline = None;
         self.child = Some(Child { key, identifier });
         self.refresh();
         if force1 {
@@ -171,16 +176,38 @@ impl Focus {
         }
         Ok(())
     }
+    /// 0x43e750/43e0a0: a control's literal name takes the inline text path.
+    fn show_inline_child(&mut self, key: ChildKey, glyphs: Vec<u8>) {
+        if self.child.is_some_and(|c| c.key == key) && self.inline.as_ref() == Some(&glyphs) {
+            return;
+        }
+        self.visible = true;
+        self.child = Some(Child { key, identifier: 0 });
+        self.inline = Some(glyphs);
+        self.refresh();
+    }
+    fn show_player_hint(&mut self, position: usize, name: &[u8], language: &[u8]) {
+        // Peer bytes absent from a short alphabet must not fail the draw caller.
+        let glyphs = openmt2001::prompt_format::map_text_lossy(name, language);
+        self.show_inline_child(ChildKey::LocatorPortrait(position), glyphs);
+    }
+    pub(crate) fn inline_caption(&self) -> Option<&[u8]> {
+        (self.visible && self.dwell > 25 && self.child.is_some())
+            .then_some(self.inline.as_deref())
+            .flatten()
+    }
     ///43e310 with actual F node identifier0/empty text; unlike a nonempty
     ///secondary this disables the label even if the primary is retained.
     pub(crate) fn show_empty_panel_child(&mut self) {
         self.visible = false;
         self.child = None;
+        self.inline = None;
         self.refresh();
     }
     ///43e390's conditional refresh preserves a primary category caption.
     pub fn clear_child(&mut self) {
         if self.child.take().is_some() {
+            self.inline = None;
             if self.primary.is_none() && self.world.is_none() {
                 self.visible = false;
             }
@@ -277,7 +304,7 @@ pub fn present(
     };
     match child {
         Some((key, id)) => view.camera_focus.show_child(key, id, false)?,
-        None => view.camera_focus.clear_child(),
+        None => update_player_hint(view, assets, menu)?,
     }
     if let Some(identifier) = view.camera_focus.text {
         assets.tooltip.measure_focus_identifier(identifier)?;
@@ -297,9 +324,76 @@ pub fn present(
     Ok(())
 }
 
+/// Actual portrait hit regions supply inline names; use the shared focus clock.
+pub(in crate::intro) fn update_player_hint(
+    view: &mut Inspection,
+    assets: &Assets,
+    menu: Option<&crate::menu::Menu>,
+) -> Result<(), String> {
+    let hint = (view.strategic
+        && view.city_layers().hud_visible()
+        && view
+            .live_status
+            .as_ref()
+            .is_none_or(|s| s.market_share.is_none() && !s.tutorial_controls.all_disabled)
+        && !view.options_visible()
+        && !view.save_visible()
+        && !view.settings_visible()
+        && view.prompts.request().is_none()
+        && view.adjustment.is_none()
+        && view.planning.is_none()
+        && !view.auction_visible()
+        && !view.chat_panel.open
+        && view
+            .ui_graph
+            .as_ref()
+            .is_none_or(|g| g.input(super::ui_graph::PanelId::C)))
+    .then(|| {
+        let point = view.pointer?;
+        let locator = view.locator.as_ref()?;
+        locator.player_hint_at(menu?.locator_assets(), point)
+    })
+    .flatten();
+    let was_inline = view.camera_focus.inline.is_some();
+    if let Some((position, name)) = hint {
+        view.camera_focus
+            .show_player_hint(position, name, assets.ui_text.fonts().language.row(0)?);
+    } else {
+        view.camera_focus.clear_child();
+    }
+    if was_inline || view.camera_focus.inline.is_some() {
+        view.tooltip = None;
+        view.tooltip_state = None;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod panel_tests {
     use super::{ChildKey, Focus};
+
+    #[test]
+    fn portrait_focus_caller_tolerates_unmapped_peer_bytes_and_keeps_tokens_literal() {
+        for (language, expected) in [
+            ((0..95).collect::<Vec<u8>>(), vec![33, 5, 83]),
+            ((0..224).collect(), vec![33, 223, 5, 83]),
+        ] {
+            let mut focus = Focus::default();
+            for _ in 0..25 {
+                focus.show_player_hint(2, b"A\xff%s", &language);
+                focus.advance();
+                assert_eq!(focus.inline_caption(), None);
+            }
+            focus.show_player_hint(2, b"A\xff%s", &language);
+            focus.advance();
+            assert_eq!(focus.inline_caption(), Some(expected.as_slice()));
+            // The real publication caller preserves dwell on an unchanged hit.
+            focus.show_player_hint(2, b"A\xff%s", &language);
+            assert_eq!(focus.inline_caption(), Some(expected.as_slice()));
+            focus.clear_child();
+            assert_eq!(focus.inline_caption(), None);
+        }
+    }
 
     fn world_target(building: Option<usize>) -> crate::tooltip::world::Target {
         crate::selection::Hit {
@@ -319,7 +413,7 @@ mod panel_tests {
                     0,
                     strategic,
                     || Ok(Some(target)),
-                    |_| Ok(Some(b"Bakery".to_vec())),
+                    |_| Ok(Some(b"Kiosk".to_vec())),
                 )
                 .unwrap();
             for _ in 0..26 {
@@ -335,7 +429,7 @@ mod panel_tests {
                     )
                     .unwrap();
                 assert_eq!(focus.world_target(), Some(target));
-                assert_eq!(focus.world_caption(), Some(b"Bakery".as_slice()));
+                assert_eq!(focus.world_caption(), Some(b"Kiosk".as_slice()));
                 focus.advance();
             }
             // Returning to the same related building must not restart dwell.
@@ -347,7 +441,7 @@ mod panel_tests {
                     |_| panic!("same identity"),
                 )
                 .unwrap();
-            assert_eq!(focus.world_caption(), Some(b"Bakery".as_slice()));
+            assert_eq!(focus.world_caption(), Some(b"Kiosk".as_slice()));
             // A real city miss still clears the primary.
             focus
                 .update_world(0, strategic, || Ok(None), |_| Ok(None))
@@ -361,7 +455,7 @@ mod panel_tests {
     fn occupied_ui_leaves_child_and_related_building_untouched() {
         let mut focus = Focus::default();
         let target = world_target(Some(0));
-        focus.show_world(Some((target, b"Bakery".to_vec())), true);
+        focus.show_world(Some((target, b"Kiosk".to_vec())), true);
         focus.show_child(ChildKey::MainToggle, 2, true).unwrap();
         focus
             .update_world(1, false, || Ok(None), |_| Ok(None))
@@ -372,14 +466,14 @@ mod panel_tests {
         for _ in 0..26 {
             focus.advance();
         }
-        assert_eq!(focus.world_caption(), Some(b"Bakery".as_slice()));
+        assert_eq!(focus.world_caption(), Some(b"Kiosk".as_slice()));
         // Changing the related building resets normal dwell.
         focus
             .update_world(
                 0,
                 false,
                 || Ok(Some(world_target(Some(1)))),
-                |_| Ok(Some(b"Shop".to_vec())),
+                |_| Ok(Some(b"Stall".to_vec())),
             )
             .unwrap();
         assert_eq!(focus.world_caption(), None);
@@ -401,7 +495,7 @@ mod panel_tests {
                 activity.presentation4c2bdc(),
                 false,
                 || Ok(Some(world_target(None))),
-                |_| Ok(Some(b"Property".to_vec())),
+                |_| Ok(Some(b"Plot".to_vec())),
             )
             .unwrap();
         assert_eq!(focus.world_target(), Some(world_target(None)));
@@ -438,6 +532,33 @@ mod panel_tests {
     }
 
     #[test]
+    fn portrait_inline_names_wait_26_updates_and_reset_on_button_change() {
+        let mut focus = Focus::default();
+        let first = ChildKey::LocatorPortrait(0);
+        focus.show_inline_child(first, b"Alice".to_vec());
+        for _ in 0..25 {
+            focus.advance();
+            focus.show_inline_child(first, b"Alice".to_vec());
+            assert_eq!(focus.inline_caption(), None);
+        }
+        focus.advance();
+        assert_eq!(focus.inline_caption(), Some(b"Alice".as_slice()));
+        assert_eq!(focus.caption(), None);
+        focus.show_inline_child(ChildKey::LocatorPortrait(1), b"Alice".to_vec());
+        assert_eq!(focus.inline_caption(), None);
+        for _ in 0..26 {
+            focus.advance();
+        }
+        assert_eq!(focus.inline_caption(), Some(b"Alice".as_slice()));
+        focus
+            .show_child(ChildKey::Locator(1146), 1146, false)
+            .unwrap();
+        assert_eq!(focus.inline_caption(), None);
+        focus.show_inline_child(first, b"Carol".to_vec());
+        focus.clear_child();
+        assert_eq!(focus.inline_caption(), None);
+    }
+    #[test]
     fn saved_city_world_dwell_counts_interface_updates_between_renders() {
         let mut focus = Focus::default();
         let target = || {
@@ -447,7 +568,7 @@ mod panel_tests {
                     building: None,
                 }
                 .into(),
-                b"PARK PLACE".to_vec(),
+                b"HERON WALK".to_vec(),
             ))
         };
         focus.show_world(target(), false);
@@ -477,7 +598,7 @@ mod panel_tests {
             category: 0,
             building: Some(0),
         };
-        let target = || Some((hit.into(), b"ref: Bakery".to_vec()));
+        let target = || Some((hit.into(), b"ref: Kiosk".to_vec()));
         focus.show_world(target(), false);
         for _ in 0..25 {
             focus.show_world(target(), false);
@@ -485,7 +606,7 @@ mod panel_tests {
             assert_eq!(focus.world_caption(), None);
         }
         focus.advance();
-        assert_eq!(focus.world_caption(), Some(b"ref: Bakery".as_slice()));
+        assert_eq!(focus.world_caption(), Some(b"ref: Kiosk".as_slice()));
         focus.show_child(ChildKey::MainToggle, 1, false).unwrap();
         assert_eq!(focus.world_caption(), None);
         focus.clear_child();
@@ -501,7 +622,7 @@ mod panel_tests {
                     ..hit
                 }
                 .into(),
-                b"PARK PLACE".to_vec(),
+                b"HERON WALK".to_vec(),
             )),
             false,
         );

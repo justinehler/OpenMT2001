@@ -20,6 +20,18 @@ pub struct Input {
     entry_pressed: bool,
 }
 impl Input {
+    pub fn click_target(
+        assets: &Assets,
+        panel: Option<Panel>,
+        entry: Entry,
+        pointer: Option<[f32; 2]>,
+    ) -> Option<usize> {
+        if let Some(panel) = panel {
+            (0..4).find(|&i| panel.buttons[i] && pointer.is_some_and(|p| hit(assets.buttons[i], p)))
+        } else {
+            (entry.can_open() && pointer.is_some_and(|p| hit(assets.entry, p))).then_some(4)
+        }
+    }
     pub fn captured(&self) -> bool {
         self.pressed.is_some() || self.entry_pressed
     }
@@ -321,6 +333,66 @@ impl Assets {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn city_press_click_card_enabled_buttons_and_entry_only() {
+        use super::*;
+        let assets = Assets {
+            main: [0., 0., 200., 200.],
+            base: vec![],
+            textures: vec![],
+            fonts: Default::default(),
+            tabs: Default::default(),
+            strings: vec![],
+            title: [0.; 4],
+            body: [0.; 4],
+            portrait: [0.; 4],
+            entry: [100., 10., 110., 20.],
+            buttons: std::array::from_fn(|i| [i as f32 * 20., 10., i as f32 * 20. + 10., 20.]),
+        };
+        let entry = Entry {
+            enabled: true,
+            mode: 1,
+            target: false,
+        };
+        let mut panel = Panel {
+            card: 0,
+            body: 0,
+            amount: None,
+            buttons: [true; 4],
+        };
+        for i in 0..4 {
+            let p = Some([i as f32 * 20. + 5., 15.]);
+            assert_eq!(Input::click_target(&assets, Some(panel), entry, p), Some(i));
+            panel.buttons[i] = false;
+            assert_eq!(Input::click_target(&assets, Some(panel), entry, p), None);
+            panel.buttons[i] = true;
+            let mut input = Input::default();
+            assert!(input.mouse(&assets, Some(panel), entry, p, true).is_none());
+            assert!(
+                input
+                    .mouse(&assets, Some(panel), entry, None, false)
+                    .is_none(),
+                "drag off cancels action"
+            );
+        }
+        let p = Some([105., 15.]);
+        assert_eq!(Input::click_target(&assets, None, entry, p), Some(4));
+        assert_eq!(
+            Input::click_target(&assets, None, Entry::default(), p),
+            None
+        );
+        assert_eq!(
+            Input::click_target(&assets, Some(panel), entry, p),
+            None,
+            "entry hidden by card"
+        );
+        assert_eq!(
+            Input::click_target(&assets, Some(panel), entry, Some([50., 100.])),
+            None,
+            "background"
+        );
+    }
+
     use super::*;
     use openmt2001::{pe::PeImage, player_manager::Player};
     #[test]
@@ -355,7 +427,7 @@ mod tests {
         rows[1] = encoded(text);
         rows[2243] = encoded(b"$");
         rows[2244] = vec![b'L'];
-        rows[2247 + 21 * 4] = encoded(b"Electric Company");
+        rows[2247 + 21 * 4] = encoded(b"Lantern Workshop");
         rows
     }
     fn panel(amount: Option<f32>) -> Panel {
@@ -368,15 +440,15 @@ mod tests {
     }
     #[test]
     fn body_resolves_block_and_preserves_amount_and_currency_layout() {
-        let mut rows = text_rows(b"Owner of %b21: %s.");
+        let mut rows = text_rows(b"Keeper of %b21: %s.");
         assert_eq!(
             body_text(&rows, panel(Some(10.125))).unwrap(),
-            encoded(b"Owner of Electric Company: $10.13.")
+            encoded(b"Keeper of Lantern Workshop: $10.13.")
         );
         rows[2244] = vec![b'R'];
         assert_eq!(
             body_text(&rows, panel(Some(10.125))).unwrap(),
-            encoded(b"Owner of Electric Company: 10.13$.")
+            encoded(b"Keeper of Lantern Workshop: 10.13$.")
         );
     }
     #[test]
@@ -395,8 +467,8 @@ mod tests {
             );
         }
         assert_eq!(
-            body_text(&text_rows(b"Owner of %b21."), panel(None)).unwrap(),
-            encoded(b"Owner of Electric Company.")
+            body_text(&text_rows(b"Keeper of %b21."), panel(None)).unwrap(),
+            encoded(b"Keeper of Lantern Workshop.")
         );
     }
     #[test]

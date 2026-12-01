@@ -73,6 +73,8 @@ pub struct Load {
     profile_root: PathBuf,
     entries: Vec<Entry>,
     chosen: Option<usize>,
+    /// The current press has had no held service yet.
+    unserviced_press: bool,
     first: usize,
     description_first: usize,
     over_description: bool,
@@ -209,6 +211,7 @@ impl Load {
             profile_root: profile_root.join("profiles").join("_unselected"),
             entries: vec![],
             chosen: None,
+            unserviced_press: false,
             first: 0,
             description_first: 0,
             over_description: false,
@@ -447,24 +450,26 @@ impl Load {
             })
             .map_or(0, |(offsets, _)| offsets.len().saturating_sub(1))
     }
+    /// 0x4326d0/0x432600 retain the final viewport with an empty bottom row.
+    fn scroll_maximum(&self, index: usize) -> usize {
+        let (rows, visible) = if index == 0 {
+            (self.entries.len(), self.list_layout.visible_rows())
+        } else {
+            (self.info_rows(), self.info_layout.visible_rows())
+        };
+        ui::list_slider_extent(rows, visible) as usize
+    }
     pub fn scroll(&mut self, delta: i32) {
         if self.prompt_pending() {
             return;
         }
         if self.over_description {
-            self.description_first = (self.description_first as i32 + delta).clamp(
-                0,
-                self.info_rows()
-                    .saturating_sub(self.info_layout.visible_rows()) as i32,
-            ) as usize;
+            self.description_first = (self.description_first as i32 + delta)
+                .clamp(0, self.scroll_maximum(1) as i32)
+                as usize;
             return;
         }
-        self.first = (self.first as i32 + delta).clamp(
-            0,
-            self.entries
-                .len()
-                .saturating_sub(self.list_layout.visible_rows()) as i32,
-        ) as usize;
+        self.first = (self.first as i32 + delta).clamp(0, self.scroll_maximum(0) as i32) as usize;
     }
     pub fn is_scroll_track(&self, origin: Option<usize>) -> bool {
         origin.is_some_and(|i| i == 3 + self.entries.len() + 2 || i == 3 + self.entries.len() + 5)
@@ -477,14 +482,7 @@ impl Load {
             return false;
         }
         let index = usize::from(origin == Some(3 + self.entries.len() + 5));
-        let maximum = if index == 0 {
-            self.entries
-                .len()
-                .saturating_sub(self.list_layout.visible_rows())
-        } else {
-            self.info_rows()
-                .saturating_sub(self.info_layout.visible_rows())
-        };
+        let maximum = self.scroll_maximum(index);
         let next = ui::slider_selection(
             ui::slider_track([LIST_SCROLL, INFO_SCROLL][index], true),
             p[1],
@@ -499,6 +497,40 @@ impl Load {
         let changed = *first != next;
         *first = next;
         changed
+    }
+    /// 0x431c90 event 5 selects the current valid row and sends 0x1c to
+    /// 0x4950f0. Event 4/6 (press/release) does not change that selection.
+    pub fn held_pointer(&mut self, origin: Option<usize>, p: [f32; 2]) -> bool {
+        self.unserviced_press = false;
+        if !self.visible || self.busy || self.prompt_pending() {
+            return false;
+        }
+        if self.is_scroll_track(origin) {
+            return self.drag_track(origin, p);
+        }
+        let Some(row) = self.hit(p).and_then(|i| i.checked_sub(3)) else {
+            return false;
+        };
+        if row >= self.entries.len() {
+            return false;
+        }
+        let changed =
+            self.chosen != Some(row) || self.description_first != 0 || self.message.is_some();
+        self.chosen = Some(row);
+        self.description_first = 0;
+        self.message = None;
+        changed
+    }
+    pub fn press(&mut self) {
+        self.unserviced_press = true;
+    }
+    /// A click that ends before any held service gets one before its release.
+    /// The original drops it; a tap can deliver both edges at once.
+    pub fn release_unserviced(&mut self, origin: Option<usize>, p: [f32; 2]) -> bool {
+        std::mem::take(&mut self.unserviced_press) && self.held_pointer(origin, p)
+    }
+    pub fn is_list_row(&self, hit: Option<usize>) -> bool {
+        hit.is_some_and(|i| i >= 3 && i < 3 + self.entries.len())
     }
     pub fn pointer(&mut self, p: [f32; 2]) {
         self.pointer_position = Some(p);
@@ -569,14 +601,7 @@ impl Load {
             if control < 6 {
                 let (index, part) = (control / 3, control % 3);
                 let bounds = [LIST_SCROLL, INFO_SCROLL][index];
-                let maximum = if index == 0 {
-                    self.entries
-                        .len()
-                        .saturating_sub(self.list_layout.visible_rows())
-                } else {
-                    self.info_rows()
-                        .saturating_sub(self.info_layout.visible_rows())
-                };
+                let maximum = self.scroll_maximum(index);
                 let current = if index == 0 {
                     self.first
                 } else {
@@ -639,9 +664,10 @@ impl Load {
         renderer: &Renderer,
         selected: Option<usize>,
         pressed: bool,
+        pressed_origin: Option<usize>,
         panel_alpha: u8,
     ) -> Result<PreparedScene, String> {
-        let surfaces = self.surfaces(selected, pressed, panel_alpha)?;
+        let surfaces = self.surfaces(selected, pressed, pressed_origin, panel_alpha)?;
         renderer.prepare(
             &surfaces.iter().map(Surface::draw).collect::<Vec<_>>(),
             [
@@ -671,6 +697,7 @@ impl Load {
         &self,
         selected: Option<usize>,
         pressed: bool,
+        pressed_origin: Option<usize>,
         panel_alpha: u8,
     ) -> Result<Vec<Surface>, String> {
         let mut shapes = Surface::solid();
@@ -823,35 +850,36 @@ impl Load {
             }
         }
         for (index, bounds, value, maximum) in [
-            (
-                0,
-                LIST_SCROLL,
-                self.first,
-                self.entries
-                    .len()
-                    .saturating_sub(self.list_layout.visible_rows()),
-            ),
+            (0, LIST_SCROLL, self.first, self.scroll_maximum(0)),
             (
                 1,
                 INFO_SCROLL,
                 self.description_first,
-                self.info_rows()
-                    .saturating_sub(self.info_layout.visible_rows()),
+                self.scroll_maximum(1),
             ),
         ] {
+            // Keep the native 0x432360 held track state even if the pointer
+            // leaves it. Arrow children do not press the handle bevel.
+            let track = ui::slider_track(bounds, true);
+            let held_track =
+                pressed && pressed_origin == Some(3 + self.entries.len() + index * 3 + 2);
             let slider = ui::Slider {
                 bounds,
                 vertical: true,
                 value: value as f32,
                 range: [0., maximum as f32],
                 pointer: self.pointer_position,
-                pressed: (pressed
-                    && selected.is_some_and(|i| {
-                        i >= 3 + self.entries.len() + index * 3
-                            && i < 3 + self.entries.len() + index * 3 + 3
-                    }))
-                .then_some(self.pointer_position)
-                .flatten(),
+                pressed: if held_track {
+                    Some([(track[0] + track[2]) / 2., (track[1] + track[3]) / 2.])
+                } else {
+                    (pressed
+                        && selected.is_some_and(|i| {
+                            i >= 3 + self.entries.len() + index * 3
+                                && i < 3 + self.entries.len() + index * 3 + 2
+                        }))
+                    .then_some(self.pointer_position)
+                    .flatten()
+                },
             };
             let (rows, visible) = if index == 1 {
                 (self.info_rows(), self.info_layout.visible_rows())
@@ -1133,6 +1161,7 @@ mod tests {
             profile_root: root.clone(),
             entries: Vec::new(),
             chosen: None,
+            unserviced_press: false,
             first: 0,
             description_first: 0,
             over_description: false,
@@ -1446,7 +1475,7 @@ mod tests {
             animated: true,
         })
         .unwrap();
-        let panel = load.draw(&renderer, None, false, 255).unwrap();
+        let panel = load.draw(&renderer, None, false, None, 255).unwrap();
         crate::capture_test::capture_scene_overlays(
             &renderer,
             &scene,
@@ -1456,7 +1485,7 @@ mod tests {
         load.chosen = load.entries.iter().position(|entry| entry.path == original);
         // 494d70: green caption bars with the navy value band under each,
         // and mint captions (#391).
-        let surfaces = load.surfaces(None, false, 255).unwrap();
+        let surfaces = load.surfaces(None, false, None, 255).unwrap();
         let rects = crate::save_dialog::solid_rects(&surfaces[load.base.len()]);
         let mut fields = Vec::new();
         for part in [12, 14, 16, 18, 20] {
@@ -1479,7 +1508,7 @@ mod tests {
             );
         }
         assert_eq!(fields, ORIGINAL_LOAD_FIELDS);
-        let panel = load.draw(&renderer, None, false, 255).unwrap();
+        let panel = load.draw(&renderer, None, false, None, 255).unwrap();
         crate::capture_test::capture_scene_overlays(
             &renderer,
             &scene,
@@ -1500,7 +1529,7 @@ mod tests {
         assert!(load.chosen.is_some());
         load.activate(2);
         assert!(load.delete_confirmation.is_some());
-        let panel = load.draw(&renderer, None, false, 125).unwrap();
+        let panel = load.draw(&renderer, None, false, None, 125).unwrap();
         let dialog = load.delete_prompt().unwrap();
         assert_eq!(dialog.portrait, crate::human_dialog::NO_PORTRAIT);
         let prompt = prompt_assets
