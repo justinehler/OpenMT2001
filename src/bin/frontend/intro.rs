@@ -62,23 +62,24 @@ mod construction_scaffold;
 mod content_notice;
 
 // Normal city reset004b9d40 loads53.0 from00545acc into renderer slot14.
-const NORMAL_CITY_VERTICAL_FOV: f32 = 53.;
+const NORMAL_CITY_VERTICAL_FOV: f32 = openmt2001::gameplay_values::camera::CITY_VERTICAL_FOV;
 
 fn fresh_city_camera() -> (CameraSample, openmt2001::camera::BlockCamera) {
+    use openmt2001::gameplay_values::camera as camera_values;
     // Normal4b9fa0->4b9d40 selects mode6 and writes4b9e5f..91. Mode6
     // has no pose callback at4e02d0, so it retains these exact floats.
     (
         CameraSample {
-            eye: [26., 586., -695.],
-            target: [26., 463., -595.],
+            eye: camera_values::WORLD_RESET_EYE,
+            target: camera_values::WORLD_RESET_TARGET,
             up: [0., 1., 0.],
             vertical_fov: NORMAL_CITY_VERTICAL_FOV,
         },
         openmt2001::camera::BlockCamera {
-            center: [51., 463., -595.],
-            angle: -std::f32::consts::FRAC_PI_2,
-            height: 586.,
-            radius: 100.,
+            center: camera_values::FRESH_CITY_BLOCK_CENTER,
+            angle: camera_values::FRESH_CITY_BLOCK_ANGLE,
+            height: camera_values::FRESH_CITY_BLOCK_HEIGHT,
+            radius: camera_values::FRESH_CITY_BLOCK_RADIUS,
         },
     )
 }
@@ -1563,29 +1564,35 @@ struct MenuCamera {
 }
 impl MenuCamera {
     fn new(flyby: CameraSample) -> Self {
+        use openmt2001::gameplay_values::camera as camera_values;
         Self {
             eye_start: flyby.eye,
             target_start: flyby.target,
             eye_endpoint: flyby.eye,
             target_endpoint: flyby.target,
-            angle: std::f32::consts::FRAC_PI_2,
-            target_height: 5.,
+            angle: camera_values::MENU_ORBIT_INITIAL_ANGLE,
+            target_height: camera_values::MENU_ORBIT_TARGET_HEIGHT,
             tick: 0,
         }
     }
     fn step(&mut self) {
+        use openmt2001::gameplay_values::camera as camera_values;
         let angle = f64::from(self.angle);
+        let [center_x, center_z] = camera_values::MENU_ORBIT_CENTER_XZ;
+        let radius = f64::from(camera_values::MENU_ORBIT_RADIUS);
         self.eye_endpoint = [
-            (-53. + angle.cos() * 30.) as f32,
-            30.,
-            (44. + angle.sin() * 30.) as f32,
+            (f64::from(center_x) + angle.cos() * radius) as f32,
+            camera_values::MENU_ORBIT_EYE_HEIGHT,
+            (f64::from(center_z) + angle.sin() * radius) as f32,
         ];
-        self.target_endpoint = [-53., self.target_height, 44.];
-        self.angle = (angle + f64::from(f32::from_bits(0x3a03126f))) as f32;
+        self.target_endpoint = [center_x, self.target_height, center_z];
+        self.angle = (angle + f64::from(camera_values::MENU_ORBIT_YAW_STEP)) as f32;
         let advance = |start: &mut [f32; 3], endpoint: [f32; 3]| {
             for (current, desired) in start.iter_mut().zip(endpoint) {
-                *current =
-                    (f64::from(*current) + (f64::from(desired) - f64::from(*current)) / 10.) as f32;
+                *current = (f64::from(*current)
+                    + (f64::from(desired) - f64::from(*current))
+                        / camera_values::MENU_ORBIT_FOLLOW_DIVISOR)
+                    as f32;
             }
         };
         advance(&mut self.eye_start, self.eye_endpoint);
@@ -1593,21 +1600,22 @@ impl MenuCamera {
         self.tick += 1;
     }
     fn sample(&mut self, tick: usize, phase: f32) -> CameraSample {
+        use openmt2001::gameplay_values::camera as camera_values;
         while self.tick < tick {
             self.step();
         }
         let interpolate = |start: [f32; 3], endpoint: [f32; 3]| {
             std::array::from_fn(|axis| {
                 (f64::from(start[axis])
-                    + (f64::from(endpoint[axis]) - f64::from(start[axis])) * f64::from(phase) / 10.)
-                    as f32
+                    + (f64::from(endpoint[axis]) - f64::from(start[axis])) * f64::from(phase)
+                        / camera_values::MENU_ORBIT_FOLLOW_DIVISOR) as f32
             })
         };
         CameraSample {
             eye: interpolate(self.eye_start, self.eye_endpoint),
             target: interpolate(self.target_start, self.target_endpoint),
             up: [0., 1., 0.],
-            vertical_fov: 45.,
+            vertical_fov: camera_values::MENU_VERTICAL_FOV,
         }
     }
 }

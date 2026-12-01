@@ -499,8 +499,13 @@ impl Producer {
                 .map_err(str::to_owned)?;
             rows[0] = *state.raw();
         } else if !first_person && let Some(category) = snapshot.indoor_category {
-            let input =
-                camera_live::selection::block(assets, category, 120f32.to_bits(), 80f32.to_bits())?;
+            use openmt2001::gameplay_values::camera as camera_values;
+            let input = camera_live::selection::block(
+                assets,
+                category,
+                camera_values::BLOCK_CAMERA_HEIGHT.to_bits(),
+                camera_values::BLOCK_CAMERA_RADIUS.to_bits(),
+            )?;
             rows[0] = openmt2001::camera::primary::Primary::initialize_block_words(
                 rows[0],
                 input,
@@ -974,7 +979,13 @@ fn stage_block(
     if assets.blocks.get(selected.category).map(|b| b.id as u32) != Some(category) {
         return Err("Camera block UI/category identity changed".into());
     }
-    let input = camera_live::selection::block(assets, category, 120f32.to_bits(), 80f32.to_bits())?;
+    use openmt2001::gameplay_values::camera as camera_values;
+    let input = camera_live::selection::block(
+        assets,
+        category,
+        camera_values::BLOCK_CAMERA_HEIGHT.to_bits(),
+        camera_values::BLOCK_CAMERA_RADIUS.to_bits(),
+    )?;
     if origin == BlockOrigin::StrategicDoubleClick {
         bank.reset_yaw();
     }
@@ -1123,8 +1134,10 @@ impl Core {
                     }
                     bank.restore(Capture::from_records(rows));
                     bank.restore_secondary(*bank.primary());
-                    bank.set_immediate_words([-220f32, 1050., -30.].map(f32::to_bits))
-                        .map_err(str::to_owned)?;
+                    bank.set_immediate_words(
+                        openmt2001::gameplay_values::camera::STRATEGIC_VIEW_EYE.map(f32::to_bits),
+                    )
+                    .map_err(str::to_owned)?;
                     kind = Some(4);
                     view.normal_return = Some(view.active);
                     view.active.camera = strategic;
@@ -1133,6 +1146,7 @@ impl Core {
                 }
             }
             Event::ScriptDistrict { center, .. } | Event::ScriptOrbit { center } => {
+                use openmt2001::gameplay_values::camera as camera_values;
                 let orbit = matches!(event, Event::ScriptOrbit { .. });
                 let district = if let Event::ScriptDistrict { district, .. } = event {
                     district
@@ -1144,19 +1158,33 @@ impl Core {
                         row[at..at + 4].copy_from_slice(&value.to_le_bytes())
                     };
                     if orbit || self.kind() != 11 {
-                        put(0x7c, if orbit { 0x3fc90fdb } else { 0xbfc90fdb });
+                        put(
+                            0x7c,
+                            if orbit {
+                                camera_values::SCRIPT_ORBIT_INITIAL_ANGLE.to_bits()
+                            } else {
+                                camera_values::SCRIPT_DISTRICT_INITIAL_ANGLE.to_bits()
+                            },
+                        );
                     }
                     put(
                         0x38,
                         if orbit {
-                            100f32.to_bits()
+                            camera_values::SCRIPT_ORBIT_HEIGHT.to_bits()
                         } else {
-                            200f32.to_bits()
+                            camera_values::SCRIPT_DISTRICT_HEIGHT.to_bits()
                         },
                     );
-                    put(0x74, if orbit { 10 } else { 20 });
+                    put(
+                        0x74,
+                        if orbit {
+                            camera_values::SCRIPT_ORBIT_SMOOTHING_TICKS
+                        } else {
+                            camera_values::SCRIPT_DISTRICT_SMOOTHING_TICKS
+                        },
+                    );
                     if orbit {
-                        put(0xb0, 0.005f32.to_bits());
+                        put(0xb0, camera_values::SCRIPT_ORBIT_YAW_STEP.to_bits());
                     } else {
                         for (axis, word) in center.into_iter().enumerate() {
                             put(0xb4 + axis * 4, word);
@@ -1177,8 +1205,10 @@ impl Core {
                 valid_pose(strategic)?;
                 //4da030->4b5370(3): no primary->secondary copy.
                 raw = RawCommit::EnterPlan;
-                bank.set_immediate_words([-220f32, 1050., -30.].map(f32::to_bits))
-                    .map_err(str::to_owned)?;
+                bank.set_immediate_words(
+                    openmt2001::gameplay_values::camera::STRATEGIC_VIEW_EYE.map(f32::to_bits),
+                )
+                .map_err(str::to_owned)?;
                 kind = Some(4);
                 view.active.camera = strategic;
                 view.active.selected = None;

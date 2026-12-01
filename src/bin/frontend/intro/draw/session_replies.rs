@@ -528,7 +528,8 @@ pub(in crate::intro) fn apply_end_effects(
                         .performance_nonzero()
                         .map_err(|e| e.to_string())?
                     {
-                        orbit.target_height = 15.;
+                        orbit.target_height =
+                            openmt2001::gameplay_values::camera::MENU_ORBIT_RETURN_TARGET_HEIGHT;
                     }
                     *menu_camera = Some(orbit);
                     *started = Instant::now();
