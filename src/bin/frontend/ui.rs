@@ -16,6 +16,9 @@ pub struct ButtonRepeat {
     count: u8,
 }
 impl ButtonRepeat {
+    pub fn active(&self) -> bool {
+        self.count != 0
+    }
     pub fn press(&mut self) {
         self.count = 1;
     }

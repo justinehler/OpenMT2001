@@ -111,3 +111,100 @@ fn save_hover_pulses_on_unselected_rows_and_selection_keeps_its_color() {
     assert!(rects[2..5].iter().all(|(_, c)| *c == 0xff90c0e0));
     assert!(rects[5..8].iter().all(|(_, c)| *c == 0xff104790));
 }
+
+#[test]
+fn save_held_scroll_arrows_repeat_pause_clamp_and_stay_inert_without_overflow() {
+    let assets = synthetic_assets();
+    let arrows = ui::slider_arrows(LIST_SCROLL, true);
+    let center = |b: [f32; 4]| [(b[0] + b[2]) / 2., (b[1] + b[3]) / 2.];
+    let up = center(arrows[0]);
+    let down = center(arrows[1]);
+    let off = [400., 200.];
+
+    let mut view = view(30);
+    let maximum = assets.scroll_maximum(&view, 0);
+    assert_eq!(maximum, 10);
+
+    // Press steps immediately (count 0 -> 1).
+    view.mouse(&assets, Some(down), true);
+    assert_eq!(view.first, 1);
+    // Pointer move while staying on the arrow does not advance repeat ticks.
+    assert!(!view.drag(&assets, Some(down)));
+    assert_eq!(view.first, 1);
+    // Counts 1..=4 produce no step.
+    for _ in 1..=4 {
+        assert!(!view.service_held(&assets, Some(down)));
+        assert_eq!(view.first, 1);
+    }
+    // Moving off the arrow pauses the counter without resetting it.
+    for _ in 0..5 {
+        assert!(!view.service_held(&assets, Some(off)));
+        assert_eq!(view.first, 1);
+    }
+    // Re-entering the arrow on pointer move does not pulse or skip ticks.
+    assert!(!view.drag(&assets, Some(down)));
+    assert_eq!(view.first, 1);
+    // Remaining skipped counts 5..=10 produce no step.
+    for _ in 5..=10 {
+        assert!(!view.service_held(&assets, Some(down)));
+        assert_eq!(view.first, 1);
+    }
+    // After count 10, every service tick steps by one.
+    assert!(view.service_held(&assets, Some(down)));
+    assert_eq!(view.first, 2);
+    assert!(view.service_held(&assets, Some(down)));
+    assert_eq!(view.first, 3);
+    // Pausing after the delay resumes immediately on the next service tick.
+    assert!(!view.service_held(&assets, Some(off)));
+    assert_eq!(view.first, 3);
+    assert!(view.service_held(&assets, Some(down)));
+    assert_eq!(view.first, 4);
+    // Release does not add an extra step and clears the repeat counter.
+    view.mouse(&assets, Some(down), false);
+    assert_eq!(view.first, 4);
+
+    // Next press resets the delay, then repeats until clamping at the bottom.
+    view.mouse(&assets, Some(down), true);
+    assert_eq!(view.first, 5);
+    for _ in 1..=10 {
+        assert!(!view.service_held(&assets, Some(down)));
+    }
+    assert_eq!(view.first, 5);
+    for expected in 6..=maximum {
+        assert!(view.service_held(&assets, Some(down)));
+        assert_eq!(view.first, expected);
+    }
+    assert!(!view.service_held(&assets, Some(down)));
+    assert_eq!(view.first, maximum);
+    view.mouse(&assets, Some(down), false);
+    assert_eq!(view.first, maximum);
+
+    // Up arrow steps on press, skips 1..=10, repeats, and clamps at 0.
+    view.mouse(&assets, Some(up), true);
+    assert_eq!(view.first, maximum - 1);
+    for _ in 1..=10 {
+        assert!(!view.service_held(&assets, Some(up)));
+    }
+    assert_eq!(view.first, maximum - 1);
+    for expected in (0..maximum - 1).rev() {
+        assert!(view.service_held(&assets, Some(up)));
+        assert_eq!(view.first, expected);
+    }
+    assert!(!view.service_held(&assets, Some(up)));
+    assert_eq!(view.first, 0);
+    view.mouse(&assets, Some(up), false);
+    assert_eq!(view.first, 0);
+
+    // A non-scrolling list keeps both arrows inactive.
+    let mut short = self::view(5);
+    assert_eq!(assets.scroll_maximum(&short, 0), 0);
+    for arrow in [down, up] {
+        short.mouse(&assets, Some(arrow), true);
+        assert_eq!(short.first, 0);
+        for _ in 0..15 {
+            assert!(!short.service_held(&assets, Some(arrow)));
+        }
+        short.mouse(&assets, Some(arrow), false);
+        assert_eq!(short.first, 0);
+    }
+}

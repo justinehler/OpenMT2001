@@ -590,6 +590,8 @@ pub struct View {
     first: usize,
     info_first: usize,
     scroll_capture: Option<(usize, [f32; 2])>,
+    /// Mode 4 (443360) repeat state for `[list, info]` scrollbar `[up, down]` arrows.
+    arrow_repeats: [[ui::ButtonRepeat; 2]; 2],
     pressed: Option<Button>,
     held: bool,
     /// Where the current press began, until a held service sees it.
@@ -652,6 +654,7 @@ impl View {
         self.held = pressed;
         if !pressed {
             self.cue_latch = None;
+            self.clear_arrow_repeats();
         }
         let hit = pointer.and_then(|point| {
             buttons
@@ -703,6 +706,7 @@ impl View {
         self.first = 0;
         self.info_first = 0;
         self.scroll_capture = None;
+        self.clear_arrow_repeats();
         self.pressed = None;
         self.held = false;
         self.cue_latch = None;
@@ -729,6 +733,7 @@ impl View {
         self.held = false;
         self.cue_latch = None;
         self.scroll_capture = None;
+        self.clear_arrow_repeats();
     }
     pub fn selected_name(&self) -> Option<&str> {
         self.selected_slot().map(|s| s.name.as_str())
@@ -815,42 +820,124 @@ impl View {
         self.modal_pressed = None;
         Some(action)
     }
-    /// Service held list selection, or the retained scrollbar capture.
-    /// Native 0x432360 held input samples the pointer (0x432260) and
-    /// synchronizes the list (0x432600), including outside the captured track.
-    pub fn drag(&mut self, assets: &Assets, pointer: Option<[f32; 2]>) -> bool {
-        self.unserviced_press = None;
-        if !self.visible || !self.held || self.busy || self.modal.is_some() {
-            return false;
+    fn clear_arrow_repeats(&mut self) {
+        for pair in &mut self.arrow_repeats {
+            for repeat in pair {
+                repeat.cancel();
+            }
         }
-        let Some((index, origin)) = self.scroll_capture else {
-            // 0x431c90 event 5 selects each valid hovered row; 0x4981d0
-            // refreshes details/actions. Press and release leave it alone.
-            let Some(row) = pointer.and_then(|p| assets.list_hit(p, self.first, self.slots.len()))
-            else {
-                return false;
-            };
-            let changed =
-                self.selected != Some(row) || self.info_first != 0 || self.message.is_some();
-            self.selected = Some(row);
-            self.info_first = 0;
-            self.message = None;
-            return changed;
-        };
-        let track = ui::slider_track([LIST_SCROLL, INFO_SCROLL][index], true);
-        if !inside(track, origin) {
-            return false;
+    }
+    fn scroll_arrow_hit(
+        &self,
+        assets: &Assets,
+        pointer: Option<[f32; 2]>,
+    ) -> Option<(usize, usize)> {
+        let point = pointer?;
+        for (index, bounds) in [LIST_SCROLL, INFO_SCROLL].into_iter().enumerate() {
+            if assets.scroll_maximum(self, index) == 0 {
+                continue;
+            }
+            let arrows = ui::slider_arrows(bounds, true);
+            if inside(arrows[0], point) {
+                return Some((index, 0));
+            }
+            if inside(arrows[1], point) {
+                return Some((index, 1));
+            }
         }
-        let Some(point) = pointer else { return false };
+        None
+    }
+    fn step_scroll_arrow(&mut self, assets: &Assets, index: usize, part: usize) -> bool {
         let maximum = assets.scroll_maximum(self, index);
-        let next = ui::slider_selection(track, point[1], maximum as i32, true) as usize;
         let first = if index == 0 {
             &mut self.first
         } else {
             &mut self.info_first
         };
+        let next = if part == 0 {
+            first.saturating_sub(1)
+        } else {
+            first.saturating_add(1).min(maximum)
+        };
         let changed = *first != next;
         *first = next;
+        changed
+    }
+    fn sample_arrow_repeat(
+        &mut self,
+        assets: &Assets,
+        pointer: Option<[f32; 2]>,
+        service: bool,
+    ) -> bool {
+        if !self.visible || !self.held || self.busy || self.modal.is_some() {
+            return false;
+        }
+        if self.scroll_capture.is_some_and(|(index, origin)| {
+            inside(
+                ui::slider_track([LIST_SCROLL, INFO_SCROLL][index], true),
+                origin,
+            )
+        }) {
+            return false;
+        }
+        let Some((index, part)) = self.scroll_arrow_hit(assets, pointer) else {
+            return false;
+        };
+        let repeat = &mut self.arrow_repeats[index][part];
+        let pulse = if repeat.active() {
+            service && repeat.held()
+        } else {
+            repeat.press();
+            true
+        };
+        pulse && self.step_scroll_arrow(assets, index, part)
+    }
+    /// Service held list selection, arrow entry, or the retained scrollbar capture.
+    /// Native 0x432360 held input samples the pointer (0x432260) and
+    /// synchronizes the list (0x432600), including outside the captured track.
+    pub fn drag(&mut self, assets: &Assets, pointer: Option<[f32; 2]>) -> bool {
+        self.drag_inner(assets, pointer, false)
+    }
+    /// 50 Hz UI service tick (0x443360): advances held scroll-arrow repeat
+    /// counters alongside held track/row input.
+    pub fn service_held(&mut self, assets: &Assets, pointer: Option<[f32; 2]>) -> bool {
+        self.drag_inner(assets, pointer, true)
+    }
+    fn drag_inner(&mut self, assets: &Assets, pointer: Option<[f32; 2]>, service: bool) -> bool {
+        self.unserviced_press = None;
+        if !self.visible || !self.held || self.busy || self.modal.is_some() {
+            return false;
+        }
+        if let Some((index, origin)) = self.scroll_capture {
+            let track = ui::slider_track([LIST_SCROLL, INFO_SCROLL][index], true);
+            if inside(track, origin) {
+                let Some(point) = pointer else { return false };
+                let maximum = assets.scroll_maximum(self, index);
+                let next = ui::slider_selection(track, point[1], maximum as i32, true) as usize;
+                let first = if index == 0 {
+                    &mut self.first
+                } else {
+                    &mut self.info_first
+                };
+                let changed = *first != next;
+                *first = next;
+                return changed;
+            }
+            return self.sample_arrow_repeat(assets, pointer, service);
+        }
+        if self.scroll_arrow_hit(assets, pointer).is_some() {
+            return self.sample_arrow_repeat(assets, pointer, service);
+        }
+        // 0x431c90 event 5 selects each valid hovered row; 0x4981d0
+        // refreshes details/actions. Press and release leave it alone.
+        let Some(row) = pointer.and_then(|p| assets.list_hit(p, self.first, self.slots.len()))
+        else {
+            return false;
+        };
+        let changed = self.selected != Some(row) || self.info_first != 0 || self.message.is_some();
+        self.selected = Some(row);
+        self.info_first = 0;
+        self.message = None;
         changed
     }
     pub fn mouse(
@@ -871,6 +958,7 @@ impl View {
         self.held = pressed;
         if !pressed {
             self.cue_latch = None;
+            self.clear_arrow_repeats();
         }
         if self.busy {
             if !pressed {
@@ -920,40 +1008,9 @@ impl View {
                 self.drag(assets, pointer);
                 return None;
             }
-        } else if let Some((index, origin)) = self.scroll_capture.take() {
-            let bounds = [LIST_SCROLL, INFO_SCROLL][index];
-            // Native event 6 only ends the press; keep the last held sample.
-            if inside(ui::slider_track(bounds, true), origin) {
-                return None;
-            }
-            if let Some(point) = pointer.filter(|&point| inside(bounds, point)) {
-                let maximum = assets.scroll_maximum(self, index);
-                let current = if index == 0 {
-                    self.first
-                } else {
-                    self.info_first
-                };
-                let arrows = ui::slider_arrows(bounds, true);
-                let selected = if inside(arrows[0], point) {
-                    current.saturating_sub(1)
-                } else if inside(arrows[1], point) {
-                    current.saturating_add(1).min(maximum)
-                } else if inside(ui::slider_track(bounds, true), point) {
-                    ui::slider_selection(
-                        ui::slider_track(bounds, true),
-                        point[1],
-                        maximum as i32,
-                        true,
-                    ) as usize
-                } else {
-                    current
-                };
-                if index == 0 {
-                    self.first = selected;
-                } else {
-                    self.info_first = selected;
-                }
-            }
+        } else if self.scroll_capture.take().is_some() {
+            // Native event 6 only ends the press; track and mode-4 arrows are
+            // serviced on press and held ticks, never on release.
             return None;
         }
         let hit = pointer.and_then(|p| assets.hit(p));
