@@ -1569,6 +1569,7 @@ impl Menu {
                     renderer,
                     self.selected,
                     self.pressed,
+                    self.pressed_origin,
                     self.modal_fade.alpha(),
                 )?);
                 self.dirty = false;
