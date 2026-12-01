@@ -1,5 +1,19 @@
 //! Original470af0 daily AI bookkeeping, including46afa0 and467190.
 use crate::player_manager::{Player, put, word};
+/// Midnight (0x47f630, 0x47f660) runs the daily pass only while the demand
+/// cache is ready (0x801dec). A computer player reset clears that byte, and a
+/// load resets every computer player after the cache is rebuilt, so in a loaded
+/// game business ages, finance ages and notice cooldowns stay as they are.
+pub fn midnight(
+    demand_ready: u8,
+    players: &mut [Player],
+    ownership: &mut crate::ai_ownership::Storage,
+) -> Result<(), String> {
+    if demand_ready == 0 {
+        return Ok(());
+    }
+    advance(players, ownership)
+}
 pub fn advance(
     players: &mut [Player],
     ownership: &mut crate::ai_ownership::Storage,
@@ -41,6 +55,29 @@ pub fn advance(
         }
     }
     Ok(())
+}
+#[test]
+fn midnight_pass_waits_for_the_demand_cache() {
+    let mut bytes = vec![0; 0x1e50];
+    bytes[0x10] = 1;
+    put(&mut bytes, 0x154, 1);
+    put(&mut bytes, 0x1158, 5);
+    let mut players = [Player {
+        reference: 0x1000,
+        bytes,
+        auxiliaries: vec![],
+    }];
+    let mut ownership = crate::ai_ownership::Storage::default();
+    let state = |players: &[Player]| {
+        (
+            word(&players[0].bytes, 0xc98),
+            word(&players[0].bytes, 0x1158),
+        )
+    };
+    midnight(0, &mut players, &mut ownership).unwrap();
+    assert_eq!(state(&players), (0, 5));
+    midnight(1, &mut players, &mut ownership).unwrap();
+    assert_eq!(state(&players), (1, 4));
 }
 #[test]
 #[ignore = "requires complete original470af0 daily observations"]
