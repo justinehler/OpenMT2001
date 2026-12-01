@@ -147,6 +147,7 @@ impl Intro {
                             .is_some_and(|p| menu.locator_assets().contains(locator, p))
                     })
                 });
+            let locator_options_visible = view.options_visible();
             if let (Some(locator), Some(menu)) = (&mut view.locator, &self.menu) {
                 if let Some(session) = &view._fresh_session
                     && let Some(activity) = locator.activity_frame(
@@ -172,20 +173,44 @@ impl Intro {
                         .get(hit.category)
                         .map(|block| block.id)
                 }));
-                locator.pointer(
-                    menu.locator_assets(),
-                    if view.strategic
-                        && view.adjustment.is_none()
-                        && view
-                            .ui_graph
+                let input = view.strategic
+                    && view.adjustment.is_none()
+                    && !locator_options_visible
+                    && view.planning.is_none()
+                    && !view.mouse_buttons[1]
+                    && view
+                        .ui_graph
+                        .as_ref()
+                        .is_none_or(|graph| graph.input(camera_live::ui_graph::PanelId::C));
+                let point = input.then_some(view.pointer).flatten();
+                locator.pointer(menu.locator_assets(), point);
+                let tutorial_allowed = locator
+                    .tutorial_control_at(menu.locator_assets(), point)
+                    .is_some_and(|id| {
+                        view.live_status
                             .as_ref()
-                            .is_none_or(|graph| graph.input(camera_live::ui_graph::PanelId::C))
-                    {
-                        view.pointer
-                    } else {
-                        None
-                    },
-                );
+                            .is_some_and(|status| status.tutorial_enabled_controls.contains(&id))
+                    });
+                if input
+                    && view.mouse_buttons[0]
+                    && (!view.prompts.blocks_controls() || tutorial_allowed)
+                {
+                    locator.service_held(menu.locator_assets(), point);
+                } else if locator.pressed() {
+                    locator.cancel_press();
+                }
+            }
+            let tutorial_control = view
+                .locator
+                .as_mut()
+                .and_then(|l| l.take_tutorial_control());
+            if let Some(id) = tutorial_control
+                && view
+                    .live_status
+                    .as_ref()
+                    .is_some_and(|status| status.tutorial_enabled_controls.contains(&id))
+            {
+                view.send_tutorial_control(id);
             }
             if let Some(locator) = &mut view.locator {
                 locator.observe_animation_ticks(
