@@ -423,7 +423,7 @@ pub fn double_backed_text_sign_geometry(
     Ok(geometry)
 }
 
-/// Original 456440 builds the tall Business Value sign with one centered
+/// Original 456440 builds the tall valuation sign with one centered
 /// font4 glyph per line. 457520 draws the front, 457550 also reverses the
 /// frame, and 457580 adds the rotated back text. The font metrics and f32
 /// stores follow the bounded v1.4 4561f0/4e7f10 replay.
@@ -1066,8 +1066,8 @@ impl Adapter {
                     0x0101_0104 => (true, false),
                     _ => (true, true),
                 };
-                // 485200 selects localized Business Value for the 0x10000
-                // text bit and static TO-LET for 0x20000 before 4846f0.
+                // 485200 selects the localized valuation caption for the 0x10000
+                // text bit and the static vacancy caption for 0x20000 before 4846f0.
                 let static_label = b"TO-LET".iter().map(|&byte| byte - 32).collect::<Vec<_>>();
                 let glyphs = if let Some(labels) = labels {
                     if template.descriptor & 0x0002_0000 != 0 {

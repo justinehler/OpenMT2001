@@ -266,7 +266,7 @@ fn retail_header_text(
     for (column, id) in RETAIL_HEADERS.into_iter().enumerate() {
         let text = strings.get(id).ok_or("adjustment header language ID")?;
         // 417830 configures style 4 and applies the whole named rectangle.
-        // An artificial inset narrows Stock I Have enough to wrap its last word.
+        // An artificial inset narrows the held-stock title enough to wrap its last word.
         ui::text_widget_style4(fonts, tab, text, regions[8 + column], 0xffffffff)?;
     }
     Ok(())
