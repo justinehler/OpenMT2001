@@ -431,7 +431,7 @@ mod tests {
                 total: [0.; 4],
                 projections: [[0.; 4]; 4],
             },
-            utility_categories: [2, 35, 39, 42],
+            utility_categories: openmt2001::gameplay_values::board_blocks::UTILITY_BLOCKS,
             railroad_categories: stations,
             railroads: None,
             owners,

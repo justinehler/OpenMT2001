@@ -253,7 +253,8 @@ impl Population {
                 self.refresh_city(city, board)?;
                 let buildings = building_prefixes(city);
                 let owners = self.shopping.categories.map(|category| category.owner);
-                utilities.owners = [2, 35, 39, 42].map(|i| owners[i]);
+                utilities.owners =
+                    crate::gameplay_values::board_blocks::UTILITY_BLOCKS.map(|i| owners[i]);
                 let business =
                     crate::economy::BusinessDaySettings::from_catalog(&city.catalog.info);
                 let parameters = crate::economy::BusinessDayInputs {
@@ -277,7 +278,8 @@ impl Population {
                 // Ownership can change in an earlier callback in this hour.
                 self.refresh_city(city, board)?;
                 let owners = self.shopping.categories.map(|category| category.owner);
-                utilities.owners = [2, 35, 39, 42].map(|i| owners[i]);
+                utilities.owners =
+                    crate::gameplay_values::board_blocks::UTILITY_BLOCKS.map(|i| owners[i]);
                 self.properties.owners = [4, 17, 43, 44].map(|i| owners[i]);
                 postings.extend(city.settings.selected_income().pay_owners(
                     utilities,

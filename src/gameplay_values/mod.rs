@@ -11,14 +11,18 @@
 //! The game-data layer inserts each value under the item key of the same name,
 //! so code that needs one asks the store for it as for any other game data.
 pub mod ai;
+pub mod board_blocks;
 pub mod camera;
 pub mod cards;
 pub mod economy;
+pub mod fireworks;
+pub mod models;
 pub mod panels;
 pub mod players;
 pub mod process;
 pub mod render;
 pub mod residents;
 pub mod scene;
+pub mod street;
 pub mod transport;
 pub mod world;
