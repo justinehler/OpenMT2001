@@ -20,23 +20,6 @@ impl crate::building_pool::GeometryBinding for Geometry {
     }
 }
 
-fn image() -> Vec<u8> {
-    let mut bytes = image_bytes();
-    // Synthetic PE constants for rent, retail prices and housing rent.
-    for (address, value) in [
-        (0x52502c, 0.5f32),
-        (0x525034, 1.),
-        (0x525b10, 1.),
-        (0x5250a0, 10.),
-        (0x52524c, 0.1),
-        (0x525084, 12.),
-        (0x525214, 6.),
-    ] {
-        put(&mut bytes, address - 0x400000 + 0x200, value.to_bits());
-    }
-    bytes
-}
-
 fn world(
     image: &crate::pe::PeImage<'_>,
 ) -> (crate::level_startup::World, crate::level_startup::Roster) {
@@ -231,10 +214,19 @@ fn restore(
 
 #[test]
 fn openings_and_construction_restore_once_in_saved_order_with_live_stock_cash_and_appearance() {
-    let bytes = image();
+    let bytes = image_bytes();
     let image = crate::game_data::test_support::session_image(&bytes).unwrap();
     for reverse in [false, true] {
         let (mut world, mut roster) = world(&image);
+        let discount = crate::gameplay_values::economy::CONSTRUCTION_ALLOWANCE.discount;
+        let retail_rent = f32::from(
+            crate::building_binding::initial_rent(&world.buildings[0], 0., discount, &image)
+                .unwrap(),
+        );
+        let housing_rent = f32::from(
+            crate::building_binding::initial_rent(&world.buildings[1], 0., discount, &image)
+                .unwrap(),
+        );
         let (first, last) = if reverse {
             (housing(), retail())
         } else {
@@ -275,11 +267,12 @@ fn openings_and_construction_restore_once_in_saved_order_with_live_stock_cash_an
             (-48f32).to_bits()
         );
         assert_eq!(crate::player_manager::word(retail, 0x1c4), 4.5f32.to_bits());
-        assert_eq!(world.ledgers.players[0].cash, 9870.);
-        assert_eq!(world.ledgers.players[1].cash, 10016.);
+        let expected_p0_cash = 9900. - 48. + housing_rent;
+        assert_eq!(world.ledgers.players[0].cash, expected_p0_cash);
+        assert_eq!(world.ledgers.players[1].cash, 10000. + retail_rent);
         assert_eq!(
             crate::player_manager::word(&roster.manager.players[0].bytes, 4),
-            9870f32.to_bits()
+            expected_p0_cash.to_bits()
         );
         assert_eq!(
             result
@@ -289,9 +282,9 @@ fn openings_and_construction_restore_once_in_saved_order_with_live_stock_cash_an
                 .map(|p| p.amount)
                 .collect::<Vec<_>>(),
             if reverse {
-                vec![18., -10., -30., -20., -40., -48.]
+                vec![housing_rent, -10., -30., -20., -40., -48.]
             } else {
-                vec![-48., -10., -30., -20., -40., 18.]
+                vec![-48., -10., -30., -20., -40., housing_rent]
             }
         );
         assert_eq!(
@@ -341,7 +334,7 @@ fn openings_and_construction_restore_once_in_saved_order_with_live_stock_cash_an
 
 #[test]
 fn openings_preserve_future_deadlines_and_readmission() {
-    let bytes = image();
+    let bytes = image_bytes();
     let image = crate::game_data::test_support::session_image(&bytes).unwrap();
     for (domain, outer, inner, expected_domain, expected_due) in [
         (ClockDomain::Total, 101, 90, ClockDomain::Total, 101),
@@ -367,7 +360,7 @@ fn openings_preserve_future_deadlines_and_readmission() {
 
 #[test]
 fn opening_reports_the_unverified_renderer_identity() {
-    let bytes = image();
+    let bytes = image_bytes();
     let image = crate::game_data::test_support::session_image(&bytes).unwrap();
     let (mut world, mut roster) = world(&image);
     let bytes = save(
