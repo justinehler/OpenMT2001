@@ -678,10 +678,14 @@ pub fn spotlight_draw(
     poses: &[Pose],
     spotlights: &[openmt2001::auction_spotlights::Spotlight],
 ) -> Result<OwnedDraw, String> {
+    use openmt2001::gameplay_values::street;
     let mut draw = OwnedDraw::texture_page(SurfaceMode::StaticLit, 1, 1, vec![255; 4].into());
     draw.mipmaps = false;
     draw.specular = None;
     let mut alphas = Vec::new();
+    let segments = street::AUCTION_SPOTLIGHT_SEGMENTS;
+    let radius = street::AUCTION_SPOTLIGHT_RADIUS;
+    let height = street::AUCTION_SPOTLIGHT_HEIGHT;
     for light in spotlights {
         let seat = poses
             .get(7 + light.participant)
@@ -690,16 +694,16 @@ pub fn spotlight_draw(
         let ring = |segment: usize| {
             let angle = (segment + 1) as f64 * f64::from(0.19634955_f32);
             [
-                x + (angle.cos() * f64::from(1.6_f32)) as f32,
+                x + (angle.cos() * f64::from(radius)) as f32,
                 0.,
-                seat.position[2] + (angle.sin() * f64::from(1.6_f32)) as f32,
+                seat.position[2] + (angle.sin() * f64::from(radius)) as f32,
             ]
         };
-        for segment in 0..32 {
+        for segment in 0..segments {
             for (position, alpha) in [
-                ([x, 8., seat.position[2]], light.tip_alpha),
+                ([x, height, seat.position[2]], light.tip_alpha),
                 (ring(segment), light.rim_alpha),
-                (ring((segment + 1) % 32), light.rim_alpha),
+                (ring((segment + 1) % segments), light.rim_alpha),
             ] {
                 draw.vertices
                     .push([position[0], position[1], position[2], 1., 1., 1., 0., 0.]);
@@ -728,22 +732,47 @@ fn spotlight_geometry_uses_controller_seats_and_vertex_alpha() {
     record[20] = 1;
     record[0x50..0x54].copy_from_slice(&u32::MAX.to_le_bytes());
     record[0x58..0x5c].copy_from_slice(&1u32.to_le_bytes());
+    use openmt2001::gameplay_values::street;
     let lights = openmt2001::auction_spotlights::from_record(&record, 3, 31, (-1.25_f32).to_bits());
     let draw = spotlight_draw(&poses, &lights).unwrap();
+    let cone_vertices = street::AUCTION_SPOTLIGHT_SEGMENTS * 3;
     assert_eq!(draw.mode, SurfaceMode::StaticLit);
-    assert_eq!(draw.vertices.len(), 192);
+    assert_eq!(draw.vertices.len(), cone_vertices * 2);
     let alpha = draw.diffuse_alpha.as_ref().unwrap();
-    assert_eq!(&draw.vertices[0][..3], &[poses[7].position[0], 8., 20.]);
-    assert_eq!(&draw.vertices[96][..3], &[-1.25, 8., 20.]);
-    assert_eq!(&alpha[..3], &[80, 5, 5]);
-    assert_eq!(&alpha[96..99], &[255, 5, 5]);
+    assert_eq!(
+        &draw.vertices[0][..3],
+        &[poses[7].position[0], street::AUCTION_SPOTLIGHT_HEIGHT, 20.]
+    );
+    assert_eq!(
+        &draw.vertices[cone_vertices][..3],
+        &[-1.25, street::AUCTION_SPOTLIGHT_HEIGHT, 20.]
+    );
+    assert_eq!(
+        &alpha[..3],
+        &[
+            street::AUCTION_SPOTLIGHT_IDLE_TIP_ALPHA,
+            street::AUCTION_SPOTLIGHT_IDLE_RIM_ALPHA,
+            street::AUCTION_SPOTLIGHT_IDLE_RIM_ALPHA,
+        ]
+    );
+    assert_eq!(
+        &alpha[cone_vertices..cone_vertices + 3],
+        &[
+            street::AUCTION_SPOTLIGHT_ACTIVE_TIP_ALPHA as u8,
+            street::AUCTION_SPOTLIGHT_ACTIVE_RIM_ALPHA as u8,
+            street::AUCTION_SPOTLIGHT_ACTIVE_RIM_ALPHA as u8,
+        ]
+    );
     for triangle in draw.vertices.as_chunks::<3>().0 {
         assert_eq!(triangle[1][1], 0.);
         assert_eq!(triangle[2][1], 0.);
     }
     record[20] = 0;
     let lights = openmt2001::auction_spotlights::from_record(&record, 3, 31, (-1.25_f32).to_bits());
-    assert_eq!(spotlight_draw(&poses, &lights).unwrap().vertices.len(), 96);
+    assert_eq!(
+        spotlight_draw(&poses, &lights).unwrap().vertices.len(),
+        cone_vertices
+    );
 }
 
 #[cfg(test)]
