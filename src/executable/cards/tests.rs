@@ -4,6 +4,7 @@ use crate::{
         Absence,
         cards::{AMOUNTS, RECORDS, TEXT},
     },
+    gameplay_values,
     pe::PeImage,
 };
 fn put(bytes: &mut [u8], at: usize, value: u32) {
@@ -29,7 +30,6 @@ fn fixture(table: usize) -> Vec<u8> {
         put(&mut bytes, at, value);
     }
     crate::game_data::cards::seed_fixture(&mut bytes, table);
-    put(&mut bytes, table - 8, 2.75f32.to_bits());
     for i in 0..80 {
         let row = table + i * 20;
         put(&mut bytes, row + 4, 3000 + i as u32 * 3);
@@ -41,7 +41,7 @@ fn fixture(table: usize) -> Vec<u8> {
     bytes
 }
 #[test]
-fn moved_table_preserves_every_row_field_and_binds_its_own_scale() {
+fn moved_table_preserves_every_row_field_and_module_scale() {
     for table in [0x248, 0xd70, 0x23a0] {
         let bytes = fixture(table);
         let image = PeImage::parse(&bytes).unwrap();
@@ -60,67 +60,11 @@ fn moved_table_preserves_every_row_field_and_binds_its_own_scale() {
             );
         }
         assert_eq!(
-            store.get(AMOUNTS).unwrap().scale.to_bits(),
-            2.75f32.to_bits()
+            *store.get(AMOUNTS).unwrap(),
+            gameplay_values::cards::AMOUNTS
         );
         assert!(crate::event_cards::lifecycle::card(&image, 83).is_err());
     }
-}
-#[test]
-fn discovered_scale_preserves_zero_and_signed_finite_source_bits() {
-    for scale in [0f32, -2.25, 17.125] {
-        let mut bytes = fixture(0x400);
-        put(&mut bytes, 0x3f8, scale.to_bits());
-        let image = PeImage::parse(&bytes).unwrap();
-        assert_eq!(
-            image
-                .game_data()
-                .unwrap()
-                .get(AMOUNTS)
-                .unwrap()
-                .scale
-                .to_bits(),
-            scale.to_bits()
-        );
-    }
-}
-#[test]
-fn scale_follows_the_instruction_relationship_instead_of_table_adjacency() {
-    let mut bytes = fixture(0x400);
-    let code = RawPe::parse(&bytes)
-        .unwrap()
-        .sections()
-        .last()
-        .unwrap()
-        .raw
-        .offset
-        .0;
-    let actual_scale = 0x1800;
-    put(&mut bytes, actual_scale, (-7.125f32).to_bits());
-    put(
-        &mut bytes,
-        code + 9,
-        0x700000 + 0x8000 + (actual_scale - 0x200) as u32,
-    );
-    let image = PeImage::parse(&bytes).unwrap();
-    assert_eq!(
-        image
-            .game_data()
-            .unwrap()
-            .get(AMOUNTS)
-            .unwrap()
-            .scale
-            .to_bits(),
-        (-7.125f32).to_bits()
-    );
-    let second = bytes[code..code + 13].to_vec();
-    bytes[code + 16..code + 29].copy_from_slice(&second);
-    put(&mut bytes, code + 16 + 9, 0x700000 + 0x8000 + 0x1000);
-    let image = PeImage::parse(&bytes).unwrap();
-    assert_eq!(
-        image.game_data().unwrap().get(AMOUNTS).unwrap_err().reason,
-        Absence::Ambiguous
-    );
 }
 #[test]
 fn notice_variants_translate_native_rows_before_canonical_lookup() {

@@ -80,8 +80,9 @@ pub fn extract(
         SourceId(0),
         0,
         vec![Requirement::Optional("Event cards")],
-        vec![RECORDS.id()],
+        vec![],
     )?;
+    builder.insert(AMOUNTS, crate::gameplay_values::cards::AMOUNTS, false)?;
     builder.declare(
         TEXT,
         SourceId(0),
@@ -90,7 +91,7 @@ pub fn extract(
         vec![RECORDS.id()],
     )?;
     match super::cards::records(image.raw(), true) {
-        Ok((records, position)) => {
+        Ok((records, _)) => {
             let text = CardTextBindings {
                 rows: records.rows.each_ref().map(|row| {
                     let label = |variant| {
@@ -111,14 +112,9 @@ pub fn extract(
             };
             builder.insert(TEXT, text, false)?;
             builder.insert(RECORDS, records, false)?;
-            match super::cards::amounts(image.raw(), position) {
-                Ok(amounts) => builder.insert(AMOUNTS, amounts, false)?,
-                Err(reason) => builder.unavailable(AMOUNTS, reason)?,
-            }
         }
         Err(reason) => {
             builder.unavailable(RECORDS, reason)?;
-            builder.unavailable(AMOUNTS, Absence::DependencyMissing)?;
             builder.unavailable(TEXT, Absence::DependencyMissing)?;
         }
     }
