@@ -26,8 +26,8 @@ fn check_list_and_hud_suffixes(language: &PackedLanguage) {
 #[test]
 fn spanish_save_and_load_suffixes_stay_fixed_while_hud_is_localized() {
     let mut rows = vec![vec![]; 1376];
-    rows[1374] = ascii("a.m.");
-    rows[1375] = ascii("p.m.");
+    rows[1374] = ascii("q.q.");
+    rows[1375] = ascii("z.z.");
     check_list_and_hud_suffixes(&PackedLanguage::test_rows(rows));
 }
 

@@ -85,7 +85,7 @@ fn lease_pill_uses_active_bank_art_and_integer_logical_dimensions() {
             &mut caption,
             &assets.offer_button_tab,
             assets.offer_button_bounds,
-            &encoded("SELL LEASE"),
+            &encoded("VEND CLAIM"),
             report_text::Align::Middle,
             0xffffffff,
         )
@@ -134,10 +134,10 @@ fn city_list_reserves_the_original_resolution_scrollbar_width() {
 #[test]
 fn locator_and_poll_captions_are_centred_and_white() {
     for (label, bounds, middle) in [
-        ("LOCATOR", [32., 7., 187., 21.], true),
-        ("COMMISSION POLL", [32., 7., 187., 21.], true),
-        ("Select a block to poll.", [32., 32., 187., 48.], false),
-        ("HEMPSTEAD HARBOR", [32., 23., 187., 35.], false),
+        ("SEEKER!", [32., 7., 187., 21.], true),
+        ("MAGISTRATE VOTE", [32., 7., 187., 21.], true),
+        ("Choose a field to vote.", [32., 32., 187., 48.], false),
+        ("BRACKWELL QUARRY", [32., 23., 187., 35.], false),
     ] {
         let mut pages = vec![Surface::solid()];
         if middle {
@@ -168,7 +168,7 @@ fn locate_rows_use_large_font_green_headers_and_white_items() {
     let mut palette = [0xffffffff; 18];
     palette[17] = 0xff28813a;
     palette[16] = 0xffeeffff;
-    for label in ["Accommodation", "Day Businesses", "PARK PLACE"] {
+    for label in ["Lodging Houses", "Morning Trades", "HERON WALK"] {
         let mut pages = vec![Surface::solid()];
         let mut solid = Surface::solid();
         paint_locate_row(
@@ -195,7 +195,7 @@ fn locate_rows_use_large_font_green_headers_and_white_items() {
         &mut solid,
         &layout,
         1,
-        &encoded("Bakery"),
+        &encoded("Kiosk"),
         false,
         false,
         &palette,

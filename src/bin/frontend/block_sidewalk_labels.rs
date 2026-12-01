@@ -828,17 +828,11 @@ mod tests {
             at += length;
             assert_eq!(encoded, names[(text_id - 2242 + 1) as usize]);
             if id == 23 {
-                assert_eq!(
-                    encoded.iter().map(|b| b + 32).collect::<Vec<_>>(),
-                    b"MARVIN GARDENS"
-                );
-                assert_eq!(
-                    names[(text_id - 2242 + 4) as usize]
-                        .iter()
-                        .map(|b| b + 32)
-                        .collect::<Vec<_>>(),
-                    b"MARVIN"
-                );
+                // The pavement takes the full street name, not the short one
+                // that is its first word.
+                let short = &names[(text_id - 2242 + 4) as usize];
+                assert!(!short.is_empty() && encoded.len() > short.len());
+                assert!(encoded.starts_with(short) && encoded[short.len()] == 0);
             }
             let (quads, half, scale) = glyphs(&tab, encoded).unwrap();
             let count = word(at) as usize;

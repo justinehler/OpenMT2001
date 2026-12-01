@@ -659,8 +659,8 @@ mod tests {
         let pages = [Surface::solid(), Surface::solid()];
         let tab = font(4, 9);
         let mut strings = vec![Vec::new(); 2244];
-        strings[43] = encoded("%d Star");
-        strings[19] = encoded("No blocks owned");
+        strings[43] = encoded("%d Moon");
+        strings[19] = encoded("Nil plots held.");
         let mut palette = [0xffffffff; 18];
         palette[3] = 0xff288be1;
         palette[9] = 0x996ed1e1;
@@ -1144,7 +1144,7 @@ mod tests {
     fn navigator_title_uses_centered_full_size_title_widget() {
         let bounds = title_bounds([30., 5., 190., 15.], [30., 15., 190., 29.]);
         assert_eq!(bounds, [38., 5., 198., 29.]);
-        for text in [b"CITY INFORMATION".as_slice(), b"PLAYER INFO.".as_slice()] {
+        for text in [b"HERON QUAY NOTES".as_slice(), b"KITE LEDGER.".as_slice()] {
             let text = text.iter().map(|b| b - 32).collect::<Vec<_>>();
             let pages = paint_title(
                 &[Surface::solid(), Surface::solid()],

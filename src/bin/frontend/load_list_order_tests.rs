@@ -150,7 +150,7 @@ fn accented_save_names_reach_the_list_and_delete_prompt_as_code_page_text() {
         .collect();
     load.strings = vec![vec![]; 0x661];
     load.strings[0] = row0.clone();
-    load.strings[0x660] = b"Delete %s?".iter().map(|b| b - 32).collect();
+    load.strings[0x660] = b"Erase %s?".iter().map(|b| b - 32).collect();
     load.open();
     // 494ac0 lists the stem like the Save list does: its code-page bytes
     // drawn through row 0, so the é is a glyph rather than `?`.
@@ -166,7 +166,7 @@ fn accented_save_names_reach_the_list_and_delete_prompt_as_code_page_text() {
     let dialog = load.generic_prompt().unwrap();
     assert_eq!(
         dialog.paragraphs(&load.strings).unwrap()[0],
-        glyphs(b"Delete Caf\xe9?")
+        glyphs(b"Erase Caf\xe9?")
     );
     fs::remove_dir_all(root).unwrap();
 }

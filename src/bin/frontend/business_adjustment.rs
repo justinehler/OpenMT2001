@@ -2032,7 +2032,7 @@ mod tests {
         let mut assets = refresh_assets_fixture();
         assets.tab = ui::synthetic_text_font(7, 10);
         assets.strings = vec![Vec::new(); 2245];
-        assets.strings[1427] = b"Housing".iter().map(|b| b - 32).collect();
+        assets.strings[1427] = b"Lodgers".iter().map(|b| b - 32).collect();
         assets.strings[2243] = vec![b'$' - 32];
         assets.strings[2244] = vec![0x4c];
         assets.apartment_regions = vec![[0.; 4]; 18];
@@ -2060,7 +2060,7 @@ mod tests {
                 apartment.toggle(1);
             }
             let expected = [
-                "Housing",
+                "Lodgers",
                 "$18.00",
                 if previous { "16/45" } else { "17/45" },
                 if previous { "$288.00" } else { "$306.00" },
@@ -2149,13 +2149,13 @@ mod tests {
     fn header_strings() -> Vec<Vec<u8>> {
         let mut strings = vec![Vec::new(); 1476];
         for (id, text) in RETAIL_HEADERS.into_iter().zip([
-            "Commodity",
-            "Cost Per Item",
-            "Selling Price",
-            "Yesterday's Sales",
-            "Stock I Want",
-            "Stock I Have",
-            "Today's Sales",
+            "Substance",
+            "Fees For Each",
+            "Offered Worth",
+            "Midwinter's Total",
+            "Crate A Goal",
+            "Crate A Held",
+            "Tonight Total",
         ]) {
             strings[id] = text.bytes().map(|b| b - 32).collect();
         }
@@ -2283,7 +2283,7 @@ mod tests {
             [56, 242, 355, 504, 638, 770, 886, 1016]
         );
         let mut tab = ui::synthetic_text_font(7, 10);
-        // Spaces advance four units; Stock I Have needs 68 units, so the
+        // Spaces advance four units; the held-stock title needs 68 units, so the
         // previous four-unit inset fails while the 71-unit region fits it.
         tab[36..40].copy_from_slice(&5i32.to_le_bytes());
         check_header_lines(&tab, &header_strings(), &regions);
@@ -3425,7 +3425,7 @@ mod tests {
         assets.apartment_regions[20] = [200., 100., 260., 124.];
         assets.tab = ui::synthetic_text_font(4, 8);
         assets.strings = vec![vec![]; APPLY_LABEL + 1];
-        assets.strings[APPLY_LABEL] = b"Apply".iter().map(|b| b - 32).collect();
+        assets.strings[APPLY_LABEL] = b"Enact".iter().map(|b| b - 32).collect();
         assets.apply_buttons = APPLY_TEXTURES
             .map(|id| {
                 let mut s = Surface::solid();

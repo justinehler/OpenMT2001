@@ -1549,15 +1549,15 @@ mod tests {
         let mut strings = vec![vec![]; 0x6cf];
         strings[0] = ui::text_field::synthetic_font().1;
         for (id, text) in [
-            (0x663, "Delete Profile"),
+            (0x663, "Forget Persona"),
             (0x664, "Yes"),
             (0x665, "No"),
-            (0x666, "Do you want to delete profile %s?"),
+            (0x666, "Shall we now forget persona %s?"),
             (0x467, "OK"),
-            (0x6cd, "Warning"),
+            (0x6cd, "Caution"),
             (
                 0x6ce,
-                "A profile with this name already exists. Please use a different name or delete the other profile.",
+                "That persona name is taken already. Choose another one or take the earlier persona off the list.",
             ),
         ] {
             strings[id] = text.bytes().map(|b| b - 32).collect();
@@ -1653,7 +1653,7 @@ mod tests {
     fn delete_prompt_shows_an_accented_name_through_row_0() {
         assert_eq!(
             delete_prompt_text("Ren\u{e9}e"),
-            "Do you want to delete profile Ren\u{e9}e?"
+            "Shall we now forget persona Ren\u{e9}e?"
         );
     }
     #[test]
@@ -1664,7 +1664,7 @@ mod tests {
         assert_eq!(name.len(), 129, "two UTF-8 bytes, one code-page byte");
         assert_eq!(
             delete_prompt_text(&name),
-            format!("Do you want to delete profile {name}?")
+            format!("Shall we now forget persona {name}?")
         );
     }
     #[test]
@@ -1694,10 +1694,10 @@ mod tests {
         profile.activate(0);
         assert!(profile.error.is_none());
         let dialog = profile.generic_prompt().unwrap();
-        assert_eq!(text(&dialog.title_text(&strings).unwrap()), "Warning");
+        assert_eq!(text(&dialog.title_text(&strings).unwrap()), "Caution");
         assert_eq!(
             text(&dialog.paragraphs(&strings).unwrap()[0]),
-            "A profile with this name already exists. Please use a different name or delete the other profile."
+            "That persona name is taken already. Choose another one or take the earlier persona off the list."
         );
         assert_eq!(
             (dialog.buttons, dialog.button_count, dialog.timeout),
@@ -1793,11 +1793,11 @@ mod tests {
         let dialog = profile.generic_prompt().unwrap();
         assert_eq!(
             text(&dialog.title_text(&strings()).unwrap()),
-            "Delete Profile"
+            "Forget Persona"
         );
         assert_eq!(
             text(&dialog.paragraphs(&strings()).unwrap()[0]),
-            "Do you want to delete profile Bob?"
+            "Shall we now forget persona Bob?"
         );
         assert_eq!(
             (dialog.buttons, dialog.button_count, dialog.timeout),

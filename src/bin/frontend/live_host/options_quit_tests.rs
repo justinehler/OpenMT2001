@@ -113,18 +113,11 @@ fn original_live_options_quit_no_keeps_city_and_yes_returns_to_picker() {
                     prompts.frontend_prompt_surfaces(&menu.quit_prompt).unwrap();
                     let request = menu.quit_prompt.request().unwrap();
                     assert_eq!((request.title, request.body), (1763, 1764));
-                    let decode = |id: u32| {
-                        strings[id as usize]
-                            .iter()
-                            .map(|b| b + 32)
-                            .collect::<Vec<_>>()
-                    };
-                    assert_eq!(decode(request.title), b"QUIT GAME");
-                    assert_eq!(decode(request.body), b"Do you want to quit this game?");
-                    assert_eq!(
-                        request.dialog.unwrap().buttons.map(decode),
-                        [b"Yes".to_vec(), b"No".to_vec()]
-                    );
+                    let buttons = request.dialog.unwrap().buttons;
+                    assert_eq!(buttons, [1636, 1637]);
+                    for id in [request.title, request.body].into_iter().chain(buttons) {
+                        assert!(!strings[id as usize].is_empty(), "quit prompt row {id}");
+                    }
                     // Click through the shifted button geometry the city uses.
                     let buttons = prompts.frontend_dialog_buttons(2);
                     let [l, t, r, b] = buttons[button];

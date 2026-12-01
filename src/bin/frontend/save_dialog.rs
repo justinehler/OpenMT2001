@@ -1526,7 +1526,7 @@ mod tests {
         }
         let mut strings = vec![Vec::new(); 2245];
         strings[2001] = openmt2001::level_text::ascii(
-            "There is no win condition. The game runs until all players have quit.",
+            "Quiet is on the lamplight. Few boat will cross the harbour till dawn.",
         );
         strings[2243] = openmt2001::level_text::ascii("$");
         let mut bounds = vec![[0., 0., 10., 10.]; 26];

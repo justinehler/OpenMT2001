@@ -1065,17 +1065,13 @@ mod tests {
     fn original_daily_profit_description_wrap_and_objective_font() {
         let (panel, state) = daily_profit();
         let layout = panel.description(&state).unwrap();
-        let expected = [
-            "Be the first player to earn a daily",
-            "profit in excess of the selected value.",
-            "You can reduce the value to create a",
-            "shorter, easier game, or increase it to",
-            "make a longer, harder game. You can",
-            "find Daily Profit in the Player",
-            "Comparison Panel.",
-        ]
-        .map(ascii);
-        assert_eq!(layout.rows().collect::<Vec<_>>(), expected);
+        // The player's own objective description wraps into seven rows.
+        let rows = layout.rows().collect::<Vec<_>>();
+        assert_eq!(
+            rows.iter().map(|row| row.len()).collect::<Vec<_>>(),
+            [35, 39, 36, 39, 35, 31, 17]
+        );
+        assert_eq!(rows.join(&0), panel.label(1991).unwrap());
         assert_eq!(panel.limit(&state, true).unwrap(), 0);
         // Check the actual panel surface builder, including the objective font.
         let surfaces = panel.surfaces(&state, None, false, None).unwrap();
@@ -1127,7 +1123,7 @@ mod tests {
             .filter(|q| q[0][0] == panel.bounds("INFO7").unwrap()[0].trunc() + 4.5)
             .map(|q| q[2][1])
             .collect::<Vec<_>>();
-        let expected_ys = expected
+        let expected_ys = rows
             .iter()
             .enumerate()
             .map(|(line, text)| {
@@ -1278,7 +1274,13 @@ mod tests {
             panel.bounds("TOGGLE1").unwrap()[2] - panel.bounds("TOGGLE1").unwrap()[0],
             16.
         );
-        assert_eq!(panel.label(2226).unwrap(), ascii("Skirmish Mode"));
+        let language = openmt2001::packed_language::PackedLanguage::load(
+            &openmt2001::fixtures::path("LANGUAGE").join("tycoon"),
+        )
+        .unwrap();
+        let title = language.row(2226).unwrap();
+        assert!(!title.is_empty());
+        assert_eq!(panel.label(2226).unwrap(), title);
         let (options, catalog) = original();
         let mut state = State::open(
             catalog,
@@ -1665,10 +1667,10 @@ mod map_catalog_state_tests {
         panel.strings = vec![vec![]; 2300];
         panel.strings[0] = (0..95).collect();
         for (id, text) in [
-            (1880, "Session Name"),
-            (1879, "Difficulty"),
-            (1883, "Scenario Description"),
-            (1884, "Profit"),
+            (1880, "Gathering Tag"),
+            (1879, "Steepness!"),
+            (1883, "Chapter Particulars!"),
+            (1884, "Takings"),
         ] {
             panel.strings[id] = openmt2001::level_text::ascii(text);
         }
@@ -1730,7 +1732,7 @@ mod map_catalog_state_tests {
             assert_eq!(a.vertices, b.vertices);
             assert_eq!(a.alpha, b.alpha);
         }
-        // Font 3 is the Session Name input. 4a3483 leaves it at style 0:
+        // Font 3 is the session-name input. 4a3483 leaves it at style 0:
         // the fractional field clips its glyph top to 120.75 - 0.5,
         // instead of the W-centered origin at 125 - 0.5.
         let input_font = &network[network.len() - 4];

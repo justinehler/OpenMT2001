@@ -7524,14 +7524,11 @@ mod main_title_tests {
             .windows(2)
             .map(|r| &wrapped[r[0]..r[1] - 1])
             .collect::<Vec<_>>();
-        let encode = |s: &str| s.bytes().map(|b| b - 32).collect::<Vec<_>>();
         assert_eq!(
-            rows,
-            [
-                encode("You do not currently own"),
-                encode("any businesses.")
-            ]
+            rows.iter().map(|row| row.len()).collect::<Vec<_>>(),
+            [24, 15]
         );
+        assert_eq!(&rows.join(&0), text);
         let output = assets.locate_list(&state).unwrap();
         let glyphs = output[3..]
             .iter()
@@ -7632,10 +7629,10 @@ mod main_title_tests {
             assert!(l >= left && r <= right, "{id}: {l}..{r}");
             assert!(((l + r) - (left + right)).abs() <= 2., "{id}: {l}..{r}");
         }
-        // The original v1.4 at 640x480 draws "PEOPLE" with lit pixels at about
+        // The original v1.4 at 640x480 draws row 1442 with lit pixels at about
         // x 90..125 and y 62..67, in the same rows as the block title.
         assert_eq!(title(1442), [88.5, 60.5, 129.5, 69.5]);
-        // The original v1.4 at 640x480 draws "BLOCK INFORMATION" with lit
+        // The original v1.4 at 640x480 draws row 28 with lit
         // pixels at x 52..167 and y 62..68 (about 82..270 at 1024x768). Its
         // glyph cells, one pixel wider on each side, cover x 51..168, y 61..69.
         assert_eq!(title(28), [50.5, 60.5, 168.5, 69.5]);
@@ -7661,7 +7658,7 @@ mod main_title_tests {
         };
         let page = report_text::LeasePage::new(assets.bounds);
         let font3 = |bounds, id, align| draw(&assets.fonts, &assets.tab, bounds, id, align);
-        // Original v1.4 at 1024x768 (Baltic, Sell Lease): the navy bar covers
+        // Original v1.4 at 1024x768 (a held lease): the navy bar covers
         // about x 84..266, y 162..180, with $325.00 inside it.
         assert_eq!(
             page.backing.map(|v| v * 1.6),
@@ -7669,19 +7666,19 @@ mod main_title_tests {
         );
         let amount = font3(page.amount, None, report_text::Align::Centre);
         assert_eq!(amount, (1, [86.5, 101.5, 132.5, 112.5]));
-        // Block owned by / Guide Price: large font3 rows at the panel's left.
+        // Owner and guide price: large font3 rows at the panel's left.
         assert_eq!(
             font3(page.labels[0].0, Some(54), page.labels[0].1),
             (1, [35.5, 41.5, 122.5, 53.5])
         );
         assert_eq!(page.labels[1].0[1] - page.labels[0].0[1], 12.);
-        // Selling Price is centred in the panel, directly above the bar.
+        // The price heading is centred in the panel, directly above the bar.
         let (rows, heading) = font3(page.labels[2].0, Some(57), page.labels[2].1);
         assert_eq!((rows, heading), (1, [75.5, 85.5, 143.5, 97.5]));
         let [l, _, r, _] = assets.bounds;
         assert!(((heading[0] + heading[2]) - (l + r)).abs() <= 1.);
         assert!(heading[3] <= page.backing[1]);
-        // SELL LEASE: font2, centred in both directions on the button.
+        // The button caption: font2, centred in both directions.
         assert_eq!(
             draw(
                 &assets.offer_button_fonts,

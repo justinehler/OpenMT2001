@@ -487,7 +487,7 @@ fn announcement_names_follow_selected_language() {
             b"Andr\xe9".as_slice(),
             [ascii("Andr").unwrap(), vec![137]].concat(),
         ),
-        (b"Dog".as_slice(), ascii("Dog").unwrap()),
+        (b"Pip".as_slice(), ascii("Pip").unwrap()),
         (b"A%s%i<B<N".as_slice(), ascii("A%s%i<B<N").unwrap()),
     ] {
         let mut actor = [0; 96];

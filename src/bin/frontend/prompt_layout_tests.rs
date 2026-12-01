@@ -132,13 +132,9 @@ fn original_portrait_layout_and_tutorial_one_three_lines() {
     );
     let [x, y] = assets.arrow_origin();
     near([x, y, x, y], [384.52905, 218.96716, 384.52905, 218.96716]);
-    let expected = [
-        "Welcome to Monopoly Tycoon's tutorials. In this first one, you",
-        "will be introduced to the buttons and panels you will need to",
-        "play the game.",
-    ];
-    let text: Vec<_> = expected.join(" ").bytes().map(|b| b - 32).collect();
-    let body_id = assets.strings.iter().position(|row| row == &text).unwrap();
+    // The first tutorial message fills three rows of the player's own text.
+    let text = assets.strings[2017].clone();
+    let body_id = 2017;
     let rows = text_rows(
         &assets.tabs[0],
         &assets.strings[0],
@@ -147,11 +143,11 @@ fn original_portrait_layout_and_tutorial_one_three_lines() {
         4,
     )
     .unwrap();
-    let decoded: Vec<_> = rows
-        .iter()
-        .map(|r| String::from_utf8(r.iter().map(|b| b + 32).collect()).unwrap())
-        .collect();
-    assert_eq!(decoded, expected);
+    assert_eq!(
+        rows.iter().map(|row| row.len()).collect::<Vec<_>>(),
+        [62, 61, 14]
+    );
+    assert_eq!(rows.join(&0), text);
     let quads = text_quads(
         &assets.tabs[0],
         &assets.strings[0],
