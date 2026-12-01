@@ -107,7 +107,7 @@ fn command_modal_speed(event: &live_commands::Event, scheduler: &mut scheduler::
                 ..
             })
     ) {
-        // AI "Card Used" notices enter the same modal as scenario prompts
+        // AI card-use notices enter the same modal as scenario prompts
         // (0x41c88f -> 0x43be20 -> 0x429b50 -> 0x481910).
         scheduler.modal_activated();
     }

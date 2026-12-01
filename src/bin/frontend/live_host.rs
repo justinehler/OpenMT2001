@@ -1502,8 +1502,8 @@ impl Host {
         }
         Ok(())
     }
-    /// Queue 48a6d0's refusal modal: Blake's portrait, "Not enough money",
-    /// one Ok button. Outside network play its 43be20 also ends the current
+    /// Queue 48a6d0's refusal modal: Blake's portrait, the insufficient-cash
+    /// title, one confirm button. Outside network play its 43be20 also ends the current
     /// scheduler batch, as for a property offer.
     pub fn refuse_insufficient_cash(&mut self) -> Result<(), String> {
         for &(address, args) in &openmt2001::construction::INSUFFICIENT_CASH_CALLS {
@@ -3625,7 +3625,7 @@ impl Host {
         //Normal GUI0/2/3 share the other manager. Hidden Time widgets do not
         //receive428dc0, and their Chance caches survive subsequent city loads.
         for _ in 0..self.policy.scheduler.iterations {
-            // 0x4207d0 ages the rival activity list, not modal "Card Used" notices.
+            // 0x4207d0 ages the rival activity list, not the modal card-use notices.
             self.notices.tick();
             self.market_share.interface_tick();
             // 43c8e0 delivers event1 to Comparison in the primary UI manager.
