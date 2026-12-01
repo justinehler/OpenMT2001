@@ -162,15 +162,9 @@ impl Assets {
             .map_err(|e| e.to_string())?;
         let tab4 = fs::read(installer.content_join("Standard/fonts/coppgoth23p.tab"))
             .map_err(|e| e.to_string())?;
-        let off = fs::read(language.content_join("tycoon.off")).map_err(|e| e.to_string())?;
-        let bin = fs::read(language.content_join("tycoon.bin")).map_err(|e| e.to_string())?;
-        let mut cursor = 0usize;
-        let mut rows = Vec::new();
-        for length in off.chunks_exact(2) {
-            let end = cursor + u16::from_le_bytes(length.try_into().unwrap()) as usize;
-            rows.push(bin.get(cursor..end).ok_or("Save Game language row range")?);
-            cursor = end;
-        }
+        let packed =
+            openmt2001::packed_language::PackedLanguage::load(&language.content_join("tycoon"))?;
+        let rows = packed.rows();
         let strings = crate::tooltip::localized_strings(installer, &rows)?;
         for id in [
             0x597, 0x598, 0x59a, 0x59c, 0x59f, 0x64c, 0x64d, 0x64f, 0x653, 0x65a, 0x65b, 0x65e,

@@ -41,6 +41,28 @@ pub enum Button {
 
 pub use openmt2001::human_dialog::quit::city as quit_dialog;
 
+const LABEL_IDS: [usize; 4] = [1678, 1680, 1679, 1682];
+
+fn labels_from_packed(
+    installer: &Path,
+    packed: &openmt2001::packed_language::PackedLanguage,
+) -> Result<[Vec<u8>; 4], String> {
+    let rows = packed.rows();
+    let localized = crate::tooltip::localized_strings(installer, &rows)?;
+    // Native in-game menu strings: Continue, Save Game, Settings, Quit.
+    LABEL_IDS
+        .map(|i| {
+            localized
+                .get(i)
+                .cloned()
+                .ok_or("original in-game Options label missing".to_owned())
+        })
+        .into_iter()
+        .collect::<Result<Vec<_>, _>>()?
+        .try_into()
+        .map_err(|_| "original in-game Options label count".to_owned())
+}
+
 pub struct Assets {
     base: Vec<Surface>,
     fonts: Vec<Surface>,
@@ -166,31 +188,9 @@ impl Assets {
             .collect();
         let tab = fs::read(installer.content_join("Standard/fonts/coppgoth23p.tab"))
             .map_err(|e| e.to_string())?;
-        let off = fs::read(language.content_join("tycoon.off")).map_err(|e| e.to_string())?;
-        let bin = fs::read(language.content_join("tycoon.bin")).map_err(|e| e.to_string())?;
-        let mut cursor = 0usize;
-        let mut rows = Vec::new();
-        for length in off.chunks_exact(2) {
-            let end = cursor + u16::from_le_bytes(length.try_into().unwrap()) as usize;
-            rows.push(
-                bin.get(cursor..end)
-                    .ok_or("options language row outside data")?,
-            );
-            cursor = end;
-        }
-        let localized = crate::tooltip::localized_strings(installer, &rows)?;
-        // Native in-game menu strings: Continue, Save Game, Settings, Quit.
-        let labels = [1678, 1680, 1679, 1682]
-            .map(|i| {
-                localized
-                    .get(i)
-                    .cloned()
-                    .ok_or("original in-game Options label missing".to_owned())
-            })
-            .into_iter()
-            .collect::<Result<Vec<_>, _>>()?
-            .try_into()
-            .map_err(|_| "original in-game Options label count")?;
+        let packed =
+            openmt2001::packed_language::PackedLanguage::load(&language.content_join("tycoon"))?;
+        let labels = labels_from_packed(installer, &packed)?;
         Ok(Self {
             base,
             fonts,
@@ -789,5 +789,71 @@ mod mesh_culling_tests {
         let underlay = renderer.prepare(&[checker.draw()], VIEW, None).unwrap();
         let path = std::env::var("OPENMT2001_OPTIONS_CAPTURE_PATH").unwrap();
         crate::capture_test::capture_overlay(&renderer, &underlay, &panel, &path);
+    }
+
+    #[test]
+    fn options_labels_resolve_canonical_ids_on_shifted_and_identity_banks() {
+        let write_bank = |dir: &Path, rows: &[Vec<u8>]| {
+            fs::create_dir_all(dir).unwrap();
+            let off: Vec<u8> = rows
+                .iter()
+                .flat_map(|r| u16::try_from(r.len()).unwrap().to_le_bytes())
+                .collect();
+            fs::write(dir.join("tycoon.off"), off).unwrap();
+            fs::write(dir.join("tycoon.bin"), rows.concat()).unwrap();
+        };
+
+        let root = std::env::temp_dir().join(format!(
+            "openmt2001-game-options-lang-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let alphabet: Vec<u8> = (0..95).collect();
+        let board_dir = root.join("Standard/fonts/board/usa");
+        write_bank(&board_dir, &[alphabet.clone(), b"board-row-1".to_vec()]);
+
+        // Shifted bank: 3 deleted rows at canonical 10..13, so canonical
+        // 1678, 1680, 1679, 1682 map to native 1675, 1677, 1676, 1679.
+        let shifted_dir = root.join("shifted");
+        let mut shifted_rows = vec![alphabet.clone()];
+        shifted_rows.extend((1..2247).map(|i| format!("shifted-native-{i}").into_bytes()));
+        write_bank(&shifted_dir, &shifted_rows);
+        let shifted = openmt2001::packed_language::PackedLanguage::load_with_offset_runs(
+            &shifted_dir.join("tycoon"),
+            2250,
+            &[(0, 0, 10), (13, 10, 2237)],
+        )
+        .unwrap();
+        let shifted_labels = super::labels_from_packed(&root, &shifted).unwrap();
+        assert_eq!(
+            shifted_labels,
+            [
+                b"shifted-native-1675".to_vec(),
+                b"shifted-native-1677".to_vec(),
+                b"shifted-native-1676".to_vec(),
+                b"shifted-native-1679".to_vec(),
+            ]
+        );
+
+        // Identity bank: canonical IDs resolve unchanged.
+        let identity_dir = root.join("identity");
+        let mut identity_rows = vec![alphabet];
+        identity_rows.extend((1..2250).map(|i| format!("identity-row-{i}").into_bytes()));
+        write_bank(&identity_dir, &identity_rows);
+        let identity =
+            openmt2001::packed_language::PackedLanguage::load(&identity_dir.join("tycoon"))
+                .unwrap();
+        let identity_labels = super::labels_from_packed(&root, &identity).unwrap();
+        assert_eq!(
+            identity_labels,
+            [
+                b"identity-row-1678".to_vec(),
+                b"identity-row-1680".to_vec(),
+                b"identity-row-1679".to_vec(),
+                b"identity-row-1682".to_vec(),
+            ]
+        );
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

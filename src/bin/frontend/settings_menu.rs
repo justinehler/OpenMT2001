@@ -370,18 +370,9 @@ impl Assets {
             .map_err(|e| e.to_string())?;
         let tab3 = fs::read(installer.content_join("Standard/fonts/tahoma10bldnoantip.tab"))
             .map_err(|e| e.to_string())?;
-        let off = fs::read(language.content_join("tycoon.off")).map_err(|e| e.to_string())?;
-        let bin = fs::read(language.content_join("tycoon.bin")).map_err(|e| e.to_string())?;
-        let mut cursor = 0usize;
-        let mut rows = Vec::new();
-        for bytes in off.as_chunks::<2>().0 {
-            let end = cursor + u16::from_le_bytes(*bytes) as usize;
-            rows.push(
-                bin.get(cursor..end)
-                    .ok_or("settings language row outside data")?,
-            );
-            cursor = end;
-        }
+        let packed =
+            openmt2001::packed_language::PackedLanguage::load(&language.content_join("tycoon"))?;
+        let rows = packed.rows();
         let strings = crate::tooltip::localized_strings(installer, &rows)?;
         for id in [
             1679, 1607, 1608, 1609, 1610, 1770, 1139, 1435, 1129, 1130, 1663, 1586, 1583, 1664,
