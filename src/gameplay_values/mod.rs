@@ -13,6 +13,9 @@
 pub mod ai;
 pub mod cards;
 pub mod economy;
+pub mod panels;
+pub mod players;
+pub mod process;
 pub mod render;
 pub mod residents;
 pub mod transport;

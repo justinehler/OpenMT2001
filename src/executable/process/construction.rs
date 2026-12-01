@@ -13,10 +13,11 @@ use crate::{
     game_data::{
         Absence, Requirement, SourceId, StoreBuilder,
         interface::{
-            PANEL_LAYOUT, PANEL_MODELS, PROPERTY_PANEL, PanelInfo, PanelLayout, PanelMetrics,
-            PanelMode, PanelModels, PanelNames, PanelRegion, PropertyPanel,
+            PANEL_LAYOUT, PANEL_MODELS, PROPERTY_PANEL, PanelLayout, PanelMetrics, PanelMode,
+            PanelModels, PanelNames, PanelRegion,
         },
     },
+    gameplay_values,
     pe::PeImage,
 };
 
@@ -308,42 +309,6 @@ fn panel_layout(image: &PeImage<'_>, fields: &Candidates) -> Result<PanelLayout,
     })
 }
 
-fn property_panel(image: &PeImage<'_>, fields: &Candidates) -> Result<PropertyPanel, Absence> {
-    let raw = image.raw();
-    let tables = Block::new(raw, fields, TABLES)?;
-    let names = Block::new(raw, fields, NAMES)?;
-    let categories = Block::new(raw, fields, CATEGORIES)?;
-    fn texts<const N: usize>(
-        image: &PeImage<'_>,
-        mut words: [u32; N],
-    ) -> Result<[u32; N], Absence> {
-        for word in &mut words {
-            *word = text(image, *word)?;
-        }
-        Ok(words)
-    }
-    let mut info = [PanelInfo {
-        image: 0,
-        caption: 0,
-    }; 5];
-    for (index, info) in (0..).zip(&mut info) {
-        let [image_index, caption] = tables.words(0x24 + index * 8)?;
-        *info = PanelInfo {
-            image: image_index,
-            caption: text(image, caption)?,
-        };
-    }
-    Ok(PropertyPanel {
-        row_labels: texts(image, tables.words(0)?)?,
-        mode_captions: texts(image, tables.words(0xc)?)?,
-        mode_images: tables.words(0x18)?,
-        info,
-        category_titles: texts(image, names.words(0x1594)?)?,
-        utility_categories: categories.words(0)?,
-        other_categories: categories.words(16)?,
-    })
-}
-
 pub(super) fn extract_named(image: &PeImage<'_>, builder: &mut StoreBuilder) -> Result<(), String> {
     let optional = |feature| vec![Requirement::Optional(feature)];
     builder.declare(
@@ -377,10 +342,11 @@ pub(super) fn extract_named(image: &PeImage<'_>, builder: &mut StoreBuilder) -> 
         Ok(value) => builder.insert(PANEL_LAYOUT, value, false)?,
         Err(reason) => builder.unavailable(PANEL_LAYOUT, reason)?,
     }
-    match fields.and_then(|fields| property_panel(image, fields)) {
-        Ok(value) => builder.insert(PROPERTY_PANEL, value, false)?,
-        Err(reason) => builder.unavailable(PROPERTY_PANEL, reason)?,
-    }
+    builder.insert(
+        PROPERTY_PANEL,
+        gameplay_values::process::PROPERTY_PANEL,
+        false,
+    )?;
     Ok(())
 }
 #[cfg(test)]
