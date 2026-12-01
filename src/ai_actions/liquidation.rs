@@ -151,4 +151,49 @@ mod tests {
         }
         assert!(r.0.is_empty());
     }
+
+    fn row(score: u32, kind: u32, id: u32) -> [u8; 12] {
+        let mut bytes = [0; 12];
+        put(&mut bytes, 0, score);
+        put(&mut bytes, 4, kind);
+        put(&mut bytes, 8, id);
+        bytes
+    }
+
+    #[test]
+    fn remove_treats_offer_history_overwritten_list_as_empty() {
+        let mut player = Player {
+            reference: 0x1001_0000,
+            bytes: vec![0; 0x1e50],
+            auxiliaries: vec![],
+        };
+        player.bytes[0x1bc] = 3;
+        put(&mut player.bytes, 0x13e8, 500.0f32.to_bits());
+        put(&mut player.bytes, 0x13ec, 25);
+        let before = player.bytes.clone();
+        let mut records = BTreeMap::new();
+
+        remove(&mut player, 0x2000_8000, &mut records).unwrap();
+        assert_eq!(player.bytes, before);
+        assert!(records.is_empty());
+    }
+
+    #[test]
+    fn remove_deletes_matching_entry_from_real_allocated_list() {
+        let mut player = Player {
+            reference: 0x1001_0000,
+            bytes: vec![0; 0x1e50],
+            auxiliaries: vec![],
+        };
+        let base = 0x2000_0000;
+        put(&mut player.bytes, 0x13e8, base);
+        put(&mut player.bytes, 0x13ec, 2);
+        put(&mut player.bytes, 0x13f0, 2);
+        let mut records = BTreeMap::from([(base, row(40, 1, 5)), (base + 12, row(20, 2, 9))]);
+
+        remove(&mut player, base, &mut records).unwrap();
+        assert_eq!(word(&player.bytes, 0x13ec), 1);
+        assert_eq!(records[&base], row(0, 0, u32::MAX));
+        assert_eq!(records[&(base + 12)], row(20, 2, 9));
+    }
 }

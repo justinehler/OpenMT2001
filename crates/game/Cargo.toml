@@ -34,6 +34,7 @@ windows-sys = { version = "0.61", optional = true, features = ["Win32_Foundation
 [dev-dependencies]
 openmt-frontend = { path = "../frontend", features = ["test-support"] }
 openmt-headless = { path = "../headless", features = ["test-support"] }
+tempfile = "3"
 
 [features]
 lua4 = ["openmt2001/lua4", "openmt-frontend/lua4"]

@@ -603,18 +603,7 @@ impl Session<'_> {
         let outbox = std::cell::RefCell::new(Vec::new());
         let carried = self.connected.is_some();
         let mut boundary = |event: Event<'_>, clock: &crate::clock::Clock| {
-            if carried
-                && let Event::Command(live_commands::Event::PlayerMessageRoute {
-                    route:
-                        route @ (crate::player_messages::Route::NetworkSend
-                        | crate::player_messages::Route::NetworkRecipient { .. }),
-                    packet,
-                }) = event
-            {
-                outbox.borrow_mut().push((route, packet));
-                return Ok(0);
-            }
-            boundary(event, clock)
+            dispatch_boundary_event(carried, &outbox, event, clock, &mut boundary)
         };
         //481718..481736 keeps the level script countdown active in auction
         //mode when the retained selected level object's+85c byte is nonzero.
@@ -1703,6 +1692,44 @@ impl Session<'_> {
     }
 }
 
+fn dispatch_boundary_event(
+    carried: bool,
+    outbox: &std::cell::RefCell<
+        Vec<(
+            crate::player_messages::Route,
+            crate::player_messages::Packet,
+        )>,
+    >,
+    event: Event<'_>,
+    clock: &crate::clock::Clock,
+    boundary: &mut impl FnMut(Event<'_>, &crate::clock::Clock) -> Result<u32, String>,
+) -> Result<u32, String> {
+    if carried {
+        if let Event::Command(live_commands::Event::PlayerMessageRoute {
+            route:
+                route @ (crate::player_messages::Route::NetworkSend
+                | crate::player_messages::Route::NetworkRecipient { .. }),
+            packet,
+        }) = event
+        {
+            outbox.borrow_mut().push((route, packet));
+            return Ok(0);
+        }
+    } else if let Event::Command(live_commands::Event::PlayerMessageRoute {
+        route: crate::player_messages::Route::NetworkRecipient { slot },
+        packet,
+    })
+    | Event::Ai(crate::ai_runtime::Call::MessageRoute {
+        route: crate::player_messages::Route::NetworkRecipient { slot },
+        packet,
+    }) = event
+    {
+        super::drop_offline_network_recipient(slot, &packet);
+        return Ok(0);
+    }
+    boundary(event, clock)
+}
+
 #[cfg(test)]
 mod modal_speed_tests {
     use super::*;
@@ -1791,5 +1818,63 @@ mod modal_speed_tests {
             );
             assert_eq!(controls.iterations, 1);
         }
+    }
+
+    #[test]
+    fn offline_boundary_drops_network_recipient_routes_without_error() {
+        let clock = crate::clock::Clock {
+            calendar: [0; 5],
+            timing: [0; 6],
+        };
+        let mut packet = [0u8; 48];
+        packet[4..8].copy_from_slice(&99u32.to_le_bytes());
+        packet[0x15] = 3;
+        let outbox = std::cell::RefCell::new(Vec::new());
+        let mut reject = |other: Event<'_>, _: &crate::clock::Clock| {
+            Err(format!("Live session requires {other:?}"))
+        };
+
+        let command_route = Event::Command(live_commands::Event::PlayerMessageRoute {
+            route: crate::player_messages::Route::NetworkRecipient { slot: 3 },
+            packet,
+        });
+        assert_eq!(
+            dispatch_boundary_event(false, &outbox, command_route, &clock, &mut reject),
+            Ok(0)
+        );
+
+        let ai_route = Event::Ai(crate::ai_runtime::Call::MessageRoute {
+            route: crate::player_messages::Route::NetworkRecipient { slot: 3 },
+            packet,
+        });
+        assert_eq!(
+            dispatch_boundary_event(false, &outbox, ai_route, &clock, &mut reject),
+            Ok(0)
+        );
+        assert!(outbox.borrow().is_empty());
+
+        let broadcast_route = Event::Command(live_commands::Event::PlayerMessageRoute {
+            route: crate::player_messages::Route::Broadcast,
+            packet,
+        });
+        assert!(
+            dispatch_boundary_event(false, &outbox, broadcast_route, &clock, &mut reject).is_err()
+        );
+
+        let connected_route = Event::Command(live_commands::Event::PlayerMessageRoute {
+            route: crate::player_messages::Route::NetworkRecipient { slot: 3 },
+            packet,
+        });
+        assert_eq!(
+            dispatch_boundary_event(true, &outbox, connected_route, &clock, &mut reject),
+            Ok(0)
+        );
+        assert_eq!(
+            outbox.borrow().as_slice(),
+            &[(
+                crate::player_messages::Route::NetworkRecipient { slot: 3 },
+                packet
+            )]
+        );
     }
 }

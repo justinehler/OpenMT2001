@@ -32,8 +32,8 @@ pub fn lost_to_offer_history(player: &Player, records: &BTreeMap<u32, [u8; 12]>)
         REPORTED.call_once(|| {
             eprintln!(
                 "AI player {}'s sell list was overwritten by an offer-history entry with no \
-                 partner (category 42). The original game crashes at the list's next use; \
-                 continuing with the list treated as empty.",
+                 partner (category 42; pointer 0x{base:08x}, count {age}). The original game \
+                 crashes at the list's next use; continuing with the list treated as empty.",
                 player.bytes[0x1bc]
             );
         });
@@ -62,7 +62,7 @@ fn rows(
 }
 pub fn sort(player: &Player, records: &mut BTreeMap<u32, [u8; 12]>) -> Result<(), String> {
     let count = word(&player.bytes, 0x13ec) as i32;
-    if count <= 0 {
+    if count <= 0 || lost_to_offer_history(player, records) {
         return Ok(());
     }
     let mut rows = rows(player, records, count as usize)?;
@@ -89,6 +89,9 @@ pub fn append(
     let Some(proposal) = proposal else {
         return Ok(());
     };
+    if lost_to_offer_history(player, records) {
+        return Ok(());
+    }
     sort(player, records)?;
     let count = word(&player.bytes, 0x13ec) as i32;
     let capacity = word(&player.bytes, 0x13f0) as i32;
@@ -248,5 +251,62 @@ mod tests {
             assert_eq!(records, after.1, "case{i} rows");
         }
         assert!(r.0.is_empty());
+    }
+
+    fn row(score: u32, kind: u32, id: u32) -> [u8; 12] {
+        let mut bytes = [0; 12];
+        put(&mut bytes, 0, score);
+        put(&mut bytes, 4, kind);
+        put(&mut bytes, 8, id);
+        bytes
+    }
+
+    #[test]
+    fn sort_and_append_treat_offer_history_overwritten_list_as_empty() {
+        let mut player = Player {
+            reference: 0x1001_0000,
+            bytes: vec![0; 0x1e50],
+            auxiliaries: vec![],
+        };
+        player.bytes[0x1bc] = 2;
+        put(&mut player.bytes, 0x13e8, 500.0f32.to_bits());
+        put(&mut player.bytes, 0x13ec, 25);
+        let before = player.bytes.clone();
+        let mut records = BTreeMap::new();
+
+        sort(&player, &mut records).unwrap();
+        assert_eq!(player.bytes, before);
+        assert!(records.is_empty());
+
+        append(&mut player, Some(row(99, 1, 4)), &mut records, |_, _, _| {
+            Err("unexpected allocation".into())
+        })
+        .unwrap();
+        assert_eq!(player.bytes, before);
+        assert!(records.is_empty());
+    }
+
+    #[test]
+    fn sort_orders_real_allocated_list_by_descending_score() {
+        let mut player = Player {
+            reference: 0x1001_0000,
+            bytes: vec![0; 0x1e50],
+            auxiliaries: vec![],
+        };
+        let base = 0x2000_0000;
+        put(&mut player.bytes, 0x13e8, base);
+        put(&mut player.bytes, 0x13ec, 3);
+        put(&mut player.bytes, 0x13f0, 3);
+        let mut records = BTreeMap::from([
+            (base, row(10, 1, 1)),
+            (base + 12, row(30, 2, 2)),
+            (base + 24, row(20, 1, 3)),
+        ]);
+
+        sort(&player, &mut records).unwrap();
+        assert_eq!(
+            [records[&base], records[&(base + 12)], records[&(base + 24)],],
+            [row(30, 2, 2), row(20, 1, 3), row(10, 1, 1)]
+        );
     }
 }

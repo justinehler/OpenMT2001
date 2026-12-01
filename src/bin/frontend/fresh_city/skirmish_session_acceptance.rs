@@ -769,7 +769,7 @@ fn skirmish_map_cold_reload_continuation(map: &'static str) {
             assert_eq!(save.session_option_word().unwrap(), 1);
             let mut resumed = Session::load_original(inputs(), policy(), &bytes).unwrap();
             resumed
-                .restore_v2_extension_with_image(&save, &image)
+                .restore_v2_extension_with_image(&save, &image, crate::compatibility::Mode::Modern)
                 .unwrap();
             crate::session_save::continuation_test::opponent_load_boundary(
                 &mut session,

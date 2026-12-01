@@ -336,6 +336,13 @@ impl Session<'_> {
                                     outgoing.push(dispatch);
                                     Ok(())
                                 }
+                                property_offer::Dispatch::External {
+                                    route: player_messages::Route::NetworkRecipient { slot },
+                                    packet,
+                                } if connected.is_none() => {
+                                    super::drop_offline_network_recipient(slot, &packet);
+                                    Ok(())
+                                }
                                 property_offer::Dispatch::Queue { descriptor, .. } => self
                                     .live_commands
                                     .submit_with_delay(

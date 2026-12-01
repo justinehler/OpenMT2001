@@ -9,6 +9,9 @@ use std::{
 
 pub const MAX_MAPS: usize = 256;
 pub const MAX_BASENAME: usize = 255;
+/// The map name that adds nothing to the level. It is the only launch on
+/// content without a map picker, where each network hub runs its own map.
+pub const NO_OVERLAY: &str = "empty.lua";
 /// Modern bounded input policy, not a recovered original byte limit.
 pub const MAX_SOURCE_LEN: u32 = 1024 * 1024;
 const V6_HEADER: usize = 28;
@@ -169,6 +172,30 @@ fn read_launch(maps: &Path, name: &str) -> Result<Vec<u8>, String> {
     }
     Ok(bytes)
 }
+/// This content's map picker, `MAPS/Multiplayer`. Versions before 1.4 have
+/// none: their network hubs choose the city's map themselves.
+fn picker_folder(scripts: &Path) -> Result<Option<PathBuf>, String> {
+    metadata(scripts, true)?;
+    let root = scripts.canonicalize().map_err(|e| e.to_string())?;
+    let Some(maps) = find(&root, "MAPS")? else {
+        return Ok(None);
+    };
+    let Some(picker) = find(&maps, "Multiplayer")? else {
+        return Ok(None);
+    };
+    metadata(&picker, true)?;
+    Ok(Some(picker))
+}
+/// Content without a picker can only play [`NO_OVERLAY`]; it has no other
+/// map to load, send or receive.
+fn hub_map_only(name: &str) -> Result<(), String> {
+    if name == NO_OVERLAY {
+        return Ok(());
+    }
+    Err(format!(
+        "this game version has no multiplayer maps, so it cannot load {name}"
+    ))
+}
 /// Refuses any map name that is not one plain `.lua` file name: no path
 /// separators, no leading dot (so no `..`), no drive or device names.
 pub fn check_name(name: &str) -> Result<(), String> {
@@ -177,9 +204,14 @@ pub fn check_name(name: &str) -> Result<(), String> {
 /// The checksum of this player's copy of a multiplayer map, as the original
 /// computes it before joining (0x48d850), or `None` when the copy is missing.
 /// The launch copy `MAPS/<name>` is what is summed and later loaded, as in the
-/// original; a map is present only when the picker also lists it.
+/// original; a map is present only when the picker also lists it. Content
+/// without a picker adds no map, which sums to zero.
 pub fn local_checksum(scripts: &Path, name: &str) -> Result<Option<u32>, String> {
     basename(name)?;
+    if picker_folder(scripts)?.is_none() {
+        hub_map_only(name)?;
+        return Ok(Some(crate::network::map_transfer::checksum(&[])));
+    }
     let maps = maps_root(scripts)?;
     let picker = child(&maps, "Multiplayer", true)?;
     if find(&picker, name)?.is_none() || find(&maps, name)?.is_none() {
@@ -199,9 +231,14 @@ pub fn local_checksum(scripts: &Path, name: &str) -> Result<Option<u32>, String>
 /// The bytes the authority sends for a map request: its own
 /// `MAPS/Multiplayer/<name>`, or `MAPS/Multiplayer/empty.lua` when that is
 /// missing (0x450870). The flag reports the fallback, which the original
-/// announces with an error notice.
+/// announces with an error notice. Content without a picker sends the empty
+/// map it plays.
 pub fn transfer_source(scripts: &Path, name: &str) -> Result<(Vec<u8>, bool), String> {
     basename(name)?;
+    if picker_folder(scripts)?.is_none() {
+        hub_map_only(name)?;
+        return Ok((vec![], false));
+    }
     let maps = maps_root(scripts)?;
     let picker = child(&maps, "Multiplayer", true)?;
     match find(&picker, name)? {
@@ -304,14 +341,7 @@ impl Catalog {
     /// Dedicated flat class only. Portable ASCII case-folded sort + raw tie-break
     /// is a modern deterministic choice, not original FindFirstFile order.
     pub fn discover(scripts: &Path) -> Result<Self, String> {
-        metadata(scripts, true)?;
-        let root = scripts.canonicalize().map_err(|e| e.to_string())?;
-        let maps = find(&root, "MAPS")?;
-        let picker = match maps.as_ref() {
-            Some(maps) => find(maps, "Multiplayer")?,
-            None => None,
-        };
-        let Some(picker) = picker else {
+        let Some(picker) = picker_folder(scripts)? else {
             crate::content_notice::once(
                 crate::content_notice::Feature::Maps,
                 "Map selector unavailable in this content set; older network hubs use their own maps.",
@@ -321,7 +351,6 @@ impl Catalog {
                 hub_owned: true,
             });
         };
-        metadata(&picker, true)?;
         let maps = maps_root(scripts)?;
         let mut names = Vec::<String>::new();
         for entry in fs::read_dir(&picker).map_err(|e| e.to_string())? {
@@ -376,13 +405,17 @@ impl Catalog {
     /// An empty selector admits only the historical no-overlay launch. The
     /// selected older hub remains responsible for constructing its own map.
     pub fn resolve_launch(&self, scripts: &Path, name: &str) -> Result<ResolvedMap, String> {
-        if self.hub_owned && name == "empty.lua" {
+        if self.hub_owned && name == NO_OVERLAY {
             return Ok(ResolvedMap {
                 identity: MapIdentity::LegacyEmpty,
                 bytes: vec![],
             });
         }
         self.resolve(scripts, name)
+    }
+    /// Whether this content has no map picker, so each level sets its own map.
+    pub fn hub_owned(&self) -> bool {
+        self.hub_owned
     }
     pub fn names(&self) -> &[String] {
         &self.names
@@ -771,6 +804,46 @@ mod tests {
 #[cfg(test)]
 mod older_content_tests {
     use super::*;
+    #[test]
+    fn content_without_a_picker_hosts_and_joins_only_the_hub_map() {
+        let f = tests::Fixture::new();
+        fs::remove_dir(f.0.join("Maps/Multiplayer")).unwrap();
+        fs::write(f.0.join("Maps/older.lua"), b"map").unwrap();
+        assert!(Catalog::discover(&f.0).unwrap().hub_owned());
+        assert_eq!(local_checksum(&f.0, NO_OVERLAY).unwrap(), Some(0));
+        assert_eq!(transfer_source(&f.0, NO_OVERLAY).unwrap(), (vec![], false));
+        for name in ["older.lua", "absent.lua", "../older.lua"] {
+            assert!(local_checksum(&f.0, name).is_err(), "{name}");
+            assert!(transfer_source(&f.0, name).is_err(), "{name}");
+        }
+        // A picker, even an empty one, is not hub-owned content.
+        let f = tests::Fixture::new();
+        assert!(!Catalog::discover(&f.0).unwrap().hub_owned());
+        assert_eq!(local_checksum(&f.0, NO_OVERLAY).unwrap(), None);
+    }
+    #[test]
+    #[ignore = "requires original scripts of versions 1.0, 1.2, 1.3 and 1.4"]
+    fn every_version_launches_a_map_choice_the_setup_screen_offers() {
+        for root in ["V10", "V12", "V13"] {
+            let install = crate::fixtures::path(&format!("OLDER_CONTENT_{root}_ROOT"));
+            let scripts = find(&install, "scripts").unwrap().unwrap();
+            let catalog = Catalog::discover(&scripts).unwrap();
+            assert!(catalog.hub_owned(), "{root}");
+            assert!(catalog.names().is_empty(), "{root}");
+            let map = catalog.resolve_launch(&scripts, NO_OVERLAY).unwrap();
+            assert_eq!(map.identity, MapIdentity::LegacyEmpty, "{root}");
+            assert_eq!(local_checksum(&scripts, NO_OVERLAY).unwrap(), Some(0));
+        }
+        let scripts = crate::fixtures::path("SCRIPTS");
+        let catalog = Catalog::discover(&scripts).unwrap();
+        assert!(!catalog.hub_owned());
+        assert_eq!(catalog.names().len(), 25);
+        let default = &catalog.names()[catalog.default_index().unwrap()];
+        assert_eq!(default, NO_OVERLAY);
+        let map = catalog.resolve_launch(&scripts, default).unwrap();
+        assert_eq!(map.identity, MapIdentity::LegacyEmpty);
+        assert_eq!(local_checksum(&scripts, default).unwrap(), Some(0));
+    }
     #[test]
     fn older_content_missing_picker_and_missing_pair_are_local() {
         let f = tests::Fixture::new();

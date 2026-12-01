@@ -49,12 +49,15 @@ pub(super) fn encode(
 
 /// Tutorial extensions intentionally omit progress. Native load has already
 /// restarted Level before restoring world records, so keep its new queue.
+/// StrictV14 also ignores saved callback remainders to match native
+/// restart-in-full.
 pub(super) fn restore_session(
     bytes: &[u8],
     events: &mut Events,
     level: &mut Runtime,
     ai: &mut Runtime,
     tutorial: bool,
+    mode: crate::compatibility::Mode,
 ) -> Result<(), String> {
     if tutorial {
         let mut input = Input::new(bytes);
@@ -62,8 +65,10 @@ pub(super) fn restore_session(
             return Err("Tutorial save contains script callback progress".into());
         }
         input.end()
-    } else {
+    } else if mode == crate::compatibility::Mode::Modern {
         restore(bytes, events, level, ai)
+    } else {
+        Ok(())
     }
 }
 
@@ -163,21 +168,122 @@ mod tests {
         };
         events.append(entry);
         let bytes = encode(&events, &mut level, &mut ai, true).unwrap();
-        restore_session(&bytes, &mut events, &mut level, &mut ai, true).unwrap();
+        restore_session(
+            &bytes,
+            &mut events,
+            &mut level,
+            &mut ai,
+            true,
+            crate::compatibility::Mode::Modern,
+        )
+        .unwrap();
         assert_eq!(events.pending(), vec![entry]);
         level
             .call_reference(reference, 17, &mut |_, _| Ok(None))
             .unwrap();
         assert_eq!(level.number("seen").unwrap(), Some(17.));
         for invalid in [vec![], vec![0; 3], vec![0; 5], 1u32.to_le_bytes().to_vec()] {
-            assert!(restore_session(&invalid, &mut events, &mut level, &mut ai, true).is_err());
+            assert!(
+                restore_session(
+                    &invalid,
+                    &mut events,
+                    &mut level,
+                    &mut ai,
+                    true,
+                    crate::compatibility::Mode::Modern,
+                )
+                .is_err()
+            );
             assert_eq!(events.pending(), vec![entry]);
         }
-        restore_session(&bytes, &mut events, &mut level, &mut ai, false).unwrap();
+        restore_session(
+            &bytes,
+            &mut events,
+            &mut level,
+            &mut ai,
+            false,
+            crate::compatibility::Mode::Modern,
+        )
+        .unwrap();
         assert!(
             events.pending().is_empty(),
             "ordinary extensions replace the startup queue"
         );
+    }
+
+    #[test]
+    fn compatibility_mode_controls_saved_timer_remainder_restore() {
+        let mut level = Runtime::new().unwrap();
+        let mut ai = Runtime::new().unwrap();
+        level
+            .execute(
+                "synthetic timer",
+                b"function EVENT_TimerCheck(a) seen=a end",
+                &mut |_, _| Ok(None),
+            )
+            .unwrap();
+        let mut saved_events = Events::default();
+        let saved_ref = level
+            .reference_function("EVENT_TimerCheck")
+            .unwrap()
+            .unwrap();
+        saved_events.append(Event {
+            reference: saved_ref,
+            remaining: 3,
+            argument: 11,
+        });
+        let bytes = encode(&saved_events, &mut level, &mut ai, false).unwrap();
+
+        let mut modern_events = Events::default();
+        let modern_full = Event {
+            reference: level
+                .reference_function("EVENT_TimerCheck")
+                .unwrap()
+                .unwrap(),
+            remaining: 10,
+            argument: 11,
+        };
+        modern_events.append(modern_full);
+        restore_session(
+            &bytes,
+            &mut modern_events,
+            &mut level,
+            &mut ai,
+            false,
+            crate::compatibility::Mode::Modern,
+        )
+        .unwrap();
+        let modern_restored: Vec<_> = modern_events
+            .pending_owned()
+            .into_iter()
+            .map(|(owner, e)| (owner, e.remaining, e.argument))
+            .collect();
+        assert_eq!(modern_restored, [(Owner::Level, 3, 11)]);
+
+        let mut strict_events = Events::default();
+        let strict_full = Event {
+            reference: level
+                .reference_function("EVENT_TimerCheck")
+                .unwrap()
+                .unwrap(),
+            remaining: 10,
+            argument: 11,
+        };
+        strict_events.append(strict_full);
+        restore_session(
+            &bytes,
+            &mut strict_events,
+            &mut level,
+            &mut ai,
+            false,
+            crate::compatibility::Mode::StrictV14,
+        )
+        .unwrap();
+        assert_eq!(strict_events.pending(), vec![strict_full]);
+        level
+            .call_reference(strict_full.reference, 11, &mut |_, _| Ok(None))
+            .unwrap();
+        assert_eq!(level.number("seen").unwrap(), Some(11.));
     }
 
     #[test]
