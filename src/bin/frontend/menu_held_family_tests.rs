@@ -375,3 +375,47 @@ fn profile_imports_follow_the_active_profile_while_global_imports_stay_shared() 
         assert!(trial.join("Trial.sav").exists() && spare.join("Spare.sav").exists());
     }
 }
+
+#[test]
+fn campaign_scroll_frontier_keeps_the_final_empty_viewport_slot() {
+    let scratch = tempfile::tempdir().unwrap();
+    for fitting in [false, true] {
+        let mut menu = Menu::routing_test_fixture(scratch.path());
+        menu.profile.visible = false;
+        menu.single = crate::singleplayer::SinglePlayer::campaign_extent_test_fixture();
+        let (_, mut total, visible) = menu.single.campaign_extent_test_layout();
+        if fitting {
+            total = visible;
+            menu.single.campaign_extent_test_rows(total);
+        }
+        menu.pointer([80., 105.]);
+        menu.scroll(i32::MAX);
+        let maximum = total - visible + 1;
+        assert_eq!(
+            menu.single.campaign_extent_test_layout().0,
+            maximum,
+            "rich lists include the final empty slot"
+        );
+        let bottom = [80., 105. + (visible - 1) as f32 * 12.];
+        assert_eq!(
+            menu.single.hit(bottom),
+            None,
+            "the last viewport has an empty bottom slot"
+        );
+        menu.scroll(-1);
+        assert_eq!(
+            menu.single.hit(bottom),
+            Some(5 + total - 1),
+            "one step above the end fills that slot"
+        );
+        menu.pointer([310., 429.]);
+        menu.mouse_button(true);
+        tick(&mut menu);
+        menu.mouse_button(false);
+        assert_eq!(
+            menu.single.campaign_extent_test_layout().0,
+            maximum,
+            "track and wheel share the native maximum"
+        );
+    }
+}
