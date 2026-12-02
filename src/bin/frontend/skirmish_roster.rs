@@ -69,6 +69,9 @@ pub struct State {
     setup: skirmish_setup::Handoff,
     profile_name: Vec<u8>,
     pub name_focused: bool,
+    pub chat_focused: bool,
+    pub chat_input: Vec<u8>,
+    chat: openmt2001::network::chat_ring::Ring,
 }
 impl State {
     pub fn open(setup: skirmish_setup::Handoff, roster: Roster) -> Result<Self, String> {
@@ -93,7 +96,48 @@ impl State {
             roster,
             setup,
             name_focused: false,
+            chat_focused: true,
+            chat_input: Vec::new(),
+            chat: openmt2001::network::chat_ring::Ring::construct452040(
+                [[0; openmt2001::network::chat_ring::SLOT_BYTES];
+                    openmt2001::network::chat_ring::SLOTS],
+            ),
         })
+    }
+    /// Resolve sender identity at draw time, as the shared native message ring does.
+    pub fn chat_lines(&self) -> Vec<openmt2001::network::chat::Line> {
+        let mut lines = Vec::new();
+        let mut index = self.chat.head();
+        while index != self.chat.tail() {
+            let bytes = &self.chat.slots()[index as usize];
+            index = (index + 1) % openmt2001::network::chat_ring::SLOTS as i32;
+            let row = u32::from_le_bytes(bytes[260..264].try_into().unwrap()) as usize;
+            let Some(player) = self.roster.slots().get(row) else {
+                continue;
+            };
+            let end = bytes[..256].iter().position(|&b| b == 0).unwrap_or(256);
+            let mut text = player.name.clone();
+            text.extend_from_slice(b": ");
+            text.extend_from_slice(&bytes[..end]);
+            lines.push(openmt2001::network::chat::Line {
+                row,
+                token: player.token.map_or(-1, |token| token as i8),
+                text,
+            });
+        }
+        lines
+    }
+    pub fn focus_chat(&mut self) {
+        self.chat_focused = self.visible;
+        self.name_focused = false;
+    }
+    pub fn submit_chat(&mut self) -> Result<(), String> {
+        if !self.visible || self.busy || !self.chat_focused || self.chat_input.is_empty() {
+            return Ok(());
+        }
+        let mut text = std::mem::take(&mut self.chat_input);
+        text.push(0);
+        self.chat.append452070(0, &text)
     }
     pub fn enabled(&self, id: usize) -> bool {
         self.visible
@@ -109,13 +153,23 @@ impl State {
     }
     pub fn focus_name(&mut self) {
         self.name_focused = self.visible;
+        self.chat_focused = false;
     }
     pub fn text(
         &mut self,
         text: &str,
         measure: impl FnMut(&[u8]) -> Result<i32, String>,
     ) -> Result<(), String> {
-        if self.visible && self.name_focused {
+        if self.visible && self.chat_focused {
+            use openmt2001::gameplay_values::panels::{LOBBY_CHAT_MAX_BYTES, LOBBY_CHAT_MAX_WIDTH};
+            crate::chat_panel::append_text(
+                &mut self.chat_input,
+                text,
+                LOBBY_CHAT_MAX_BYTES,
+                LOBBY_CHAT_MAX_WIDTH,
+                measure,
+            );
+        } else if self.visible && self.name_focused {
             let mut name = self.roster.slots()[0].name.clone();
             // 49f8c0 configures font 3, 31 bytes and an inclusive 80-pixel limit.
             crate::chat_panel::append_text(&mut name, text, 31, 80, measure);
@@ -124,7 +178,9 @@ impl State {
         Ok(())
     }
     pub fn backspace(&mut self) -> Result<(), String> {
-        if self.visible && self.name_focused {
+        if self.visible && self.chat_focused {
+            self.chat_input.pop();
+        } else if self.visible && self.name_focused {
             let mut name = self.roster.slots()[0].name.clone();
             name.pop();
             self.roster.rename(0, &name)?;
@@ -196,8 +252,8 @@ pub struct RosterPanel {
 }
 /// Shared original roster art, with route-specific controls and per-row records.
 pub struct Presentation<'a> {
-    /// Connected lobby chat: the retained lines and the current input text.
-    pub chat: Option<(&'a openmt2001::network::chat::View, &'a [u8])>,
+    /// Shared local/connected lobby history and the current input text.
+    pub chat: Option<(&'a [openmt2001::network::chat::Line], &'a [u8])>,
     /// None for offline Skirmish; network authority determines the ready caption.
     pub network_host: Option<bool>,
     pub visible: bool,
@@ -505,6 +561,7 @@ impl RosterPanel {
         encode: impl FnMut(&[u8]) -> Result<Vec<u8>, String>,
         panel_alpha: u8,
     ) -> Result<PreparedScene, String> {
+        let chat = state.chat_lines();
         self.draw_rows(
             renderer,
             selected,
@@ -512,7 +569,7 @@ impl RosterPanel {
             metadata,
             encode,
             Presentation {
-                chat: None,
+                chat: Some((&chat, &state.chat_input)),
                 network_host: None,
                 visible: state.visible,
                 rows: state.roster.slots(),
@@ -520,7 +577,7 @@ impl RosterPanel {
                 start_enabled: state.roster.start_enabled(),
                 local_row: 0,
                 name_focused: state.name_focused,
-                chat_focused: false,
+                chat_focused: state.chat_focused,
                 closed: [false; 6],
             },
             panel_alpha,
@@ -749,27 +806,25 @@ impl RosterPanel {
             )?;
             let chat_input = self.bounds("CHAT_TYPEAREA")?;
             shapes.rect(chat_input, [0xff1f2f70; 4]);
-            if view.network_host.is_some() {
-                // 4a0ff0 creates the lobby's active, left-aligned chat input.
-                ui::text_entry(
-                    &mut pages[0],
-                    &mut shapes,
+            // 4a0ff0 creates the lobby's active, left-aligned chat input.
+            ui::text_entry(
+                &mut pages[0],
+                &mut shapes,
+                &self.fonts[0].tab,
+                &ui::supported_text(
                     &self.fonts[0].tab,
-                    &ui::supported_text(
-                        &self.fonts[0].tab,
-                        &encode(view.chat.map_or(&[], |(_, input)| input))?,
-                    )?,
-                    chat_input,
-                    false,
-                    view.chat_focused,
-                    self.ui_tick,
-                )?;
-            }
+                    &encode(view.chat.map_or(&[], |(_, input)| input))?,
+                )?,
+                chat_input,
+                false,
+                view.chat_focused,
+                self.ui_tick,
+            )?;
             if let Some((chat, _)) = view.chat {
                 // Lines stack upward from the input bar in the sender's colour.
                 let area = self.bounds("CHAT_BACKING")?;
                 let mut bottom = chat_input[1] - 2.;
-                for line in chat.lines.iter().rev() {
+                for line in chat.iter().rev() {
                     let top = bottom - 14.;
                     if top < area[1] {
                         break;
@@ -1068,7 +1123,7 @@ mod tests {
                         [&[], &[]],
                         |raw| Ok(openmt2001::prompt_format::map_text_lossy(raw, &map)),
                         Presentation {
-                            chat: Some((&chat, &[])),
+                            chat: Some((&chat.lines, &[])),
                             network_host: Some(false),
                             visible: true,
                             rows: &rows,
@@ -1436,15 +1491,16 @@ mod tests {
                 assert_eq!(actual.len(), if phase == 2 { 6 } else { 0 });
             }
         }
-        // The offline renderer keeps its passive chat input and AI token controls.
+        // Native offline chat keeps its focused editor and the AI token controls.
         let mut offline =
             Roster::new(b"Host", 0, std::array::from_fn(|_| b"AI".to_vec()), [0; 6]).unwrap();
         offline.toggle_ai(1).unwrap();
         let out = surfaces(&panel, offline.slots(), true, 0);
         assert!(
-            !out[0]
+            out[0]
                 .alpha
-                .contains(&openmt2001::frontend_list::pulse_alpha(panel.ui_tick))
+                .contains(&openmt2001::frontend_list::pulse_alpha(panel.ui_tick)),
+            "the offline editor paints its focused caret too"
         );
         for id in 0..4 {
             let b = panel.action_bounds(id).unwrap();
