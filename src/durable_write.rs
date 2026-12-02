@@ -4,6 +4,8 @@
 //! would let two processes lock different inodes. The kernel releases it after
 //! a crash, so the next writer can unlink the one stale staging name safely.
 pub mod source_paths;
+#[cfg(windows)]
+mod windows;
 
 use std::{
     fs::{self, File, OpenOptions, TryLockError},
@@ -30,6 +32,9 @@ pub fn sync_directory(directory: &Path) -> io::Result<()> {
             result => return result,
         }
     }
+    // std cannot portably flush a Windows directory handle. File publication
+    // uses a write-through move and flushes the new file below; directory
+    // creation/deletion remains best effort on that platform.
     #[cfg(not(unix))]
     let _ = directory;
     Ok(())
@@ -166,6 +171,12 @@ impl PreparedWrite {
             .take()
             .ok_or_else(|| io::Error::other("Staging file already closed"))?
             .into_temp_path();
+        #[cfg(windows)]
+        step(
+            "publish staging file",
+            windows::publish(&temporary, &self.destination, replace),
+        )?;
+        #[cfg(not(windows))]
         if replace {
             temporary.persist(&self.destination)
         } else {
@@ -177,6 +188,15 @@ impl PreparedWrite {
                 format!("publish staging file: {}", error.error),
             )
         })?;
+        #[cfg(windows)]
+        step(
+            "File published, but storage durability could not be confirmed",
+            OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&self.destination)
+                .and_then(|file| file.sync_all()),
+        )?;
         sync_directory(
             self.destination
                 .parent()
