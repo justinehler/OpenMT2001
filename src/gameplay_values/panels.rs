@@ -222,3 +222,21 @@ pub const POLL_HEADING_HEIGHT: f32 = 10.;
 /// Font manager spacing and baseline used by strategic label widgets.
 pub const STRATEGIC_LABEL_GAP: i32 = -1;
 pub const STRATEGIC_LABEL_BASELINE: i32 = 0;
+
+/// World-overlay label bounds and category admission at panel construction.
+pub const WORLD_FRAME_BOUNDS: [f32; 4] = [0., 0., 1., 1.];
+pub const WORLD_LABEL_BOUNDS: [f32; 4] = [0., 0., 200., 40.];
+pub const WORLD_ALWAYS_LABEL_CATEGORY: usize = 41;
+pub const WORLD_LAST_LABEL_TITLE: i32 = 45;
+pub const WORLD_MARKER_IMAGE: u32 = 91;
+/// Property icon positions, indexed by the number of icons in the group.
+pub const WORLD_ICON_POSITIONS: [&[[f32; 2]]; 6] = [
+    &[],
+    &[[0., 0.]],
+    &[[-8., 0.], [8., 0.]],
+    &[[-13., 0.], [13., 0.], [0., 0.]],
+    &[[-8., -8.], [8., -8.], [8., 8.], [-8., 8.]],
+    &[[-8., -8.], [8., -8.], [-13., 8.], [13., 8.], [0., 8.]],
+];
+pub const WORLD_UNOWNED_COLOR: u32 = 0xff808080;
+pub const WORLD_CLEAR_COLOR: u32 = 0xffffffff;

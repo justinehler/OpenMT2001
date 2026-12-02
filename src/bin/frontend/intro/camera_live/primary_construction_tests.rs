@@ -1,0 +1,250 @@
+use super::super::super::case_zero_text::fixtures as test_support;
+use super::super::tests as primitive;
+use super::*;
+
+fn catalog() -> (Arc<ConstructionData>, Vec<CpuModel>) {
+    let mut data = (*primitive::data()).clone();
+    let mut models = Vec::new();
+    for entry in registration::PRIMARY {
+        if let registration::Descriptor::Model(ordinal) = entry.descriptor {
+            let path = format!("invented/panel-{ordinal}.tm");
+            data.models.primary[ordinal as usize] = path.as_bytes().to_vec();
+            let mut model = primitive::model(2);
+            model.source.panel = entry.id;
+            model.source.path = path;
+            models.push(model);
+        }
+    }
+    (Arc::new(data), models)
+}
+fn input() -> ReportInputs {
+    let mut input = ReportInputs {
+        buildings: std::array::from_fn(|_| ui_graph::Building {
+            active: 0,
+            owner_color: None,
+        }),
+        properties: std::array::from_fn(|_| ui_graph::Property {
+            active: 0,
+            excluded: 0,
+            title: i32::MAX,
+        }),
+        titles: vec![6, 9, 12],
+    };
+    input.properties[2] = ui_graph::Property {
+        active: 1,
+        excluded: 0,
+        title: 1,
+    };
+    input.properties[7] = ui_graph::Property {
+        active: 1,
+        excluded: 0,
+        title: 2,
+    };
+    input.buildings[3] = ui_graph::Building {
+        active: 1,
+        owner_color: Some(0x11223344),
+    };
+    input.buildings[4] = ui_graph::Building {
+        active: 1,
+        owner_color: None,
+    };
+    input
+}
+fn primary() -> Primary {
+    let (data, models) = catalog();
+    Primary::new(data, models).unwrap()
+}
+#[test]
+fn descriptors_precede_layout_and_registration_with_owned_text_children() {
+    let mut p = primary();
+    let mut fonts = test_support::fonts();
+    p.construct_world(&input(), [0xabcdef; 600], &mut fonts)
+        .unwrap();
+    assert_eq!(p.phase(), Phase::AwaitingVoting);
+    let expected = std::iter::once(Event::Group)
+        .chain((0..16).map(Event::Descriptor))
+        .chain([
+            Event::WorldConstructor,
+            Event::Bind,
+            Event::DescriptorReset,
+            Event::Label(0),
+            Event::Label(1),
+            Event::LayoutReturned,
+            Event::Bound,
+            Event::Registered,
+            Event::Count,
+        ])
+        .collect::<Vec<_>>();
+    assert_eq!(p.events(), expected);
+    let world = p.world().unwrap();
+    assert!(world.descriptor.reference.is_none());
+    assert_eq!(world.panel.independent, 1);
+    assert_eq!(
+        (
+            world.panel.requested,
+            world.panel.moving,
+            world.panel.frame_count
+        ),
+        (0, 0, 1)
+    );
+    assert_eq!(
+        world.panel.children,
+        world.labels.iter().map(|l| l.id).collect::<Vec<_>>()
+    );
+    assert_eq!(
+        world
+            .labels
+            .iter()
+            .map(|l| l.row.category)
+            .collect::<Vec<_>>(),
+        [2, 7]
+    );
+    for label in &world.labels {
+        assert_eq!(label.text.font, 0);
+        assert_eq!(label.text.group.count, 1);
+        assert_eq!(label.text.group.row(0).unwrap(), [1]);
+        assert!(label.x.iter().all(Option::is_none));
+    }
+    assert_eq!(p.group().unwrap().links.head, Some(PanelId::D));
+    assert_eq!(p.group().unwrap().links.tail, Some(PanelId::D));
+    assert_eq!(p.group().unwrap().links.len(), 1);
+    assert_eq!(p.builder.cells.word(D + 0x37c).unwrap(), 0); // no fake modern pointer
+    assert_eq!(
+        p.builder.panels[&D].descriptor,
+        Some(DescriptorIdentity::EmbeddedD)
+    );
+    assert!(p.require_complete().is_err());
+    let events = p.events().to_vec();
+    assert!(p.construct_world(&input(), [0; 600], &mut fonts).is_err());
+    assert_eq!(p.events(), events);
+}
+#[test]
+fn visibility_reuses_children_and_orders_show_before_message_and_hide_cleanup() {
+    let mut p = primary();
+    let mut fonts = test_support::fonts();
+    let input = input();
+    p.construct_world(&input, [0xabcdef; 600], &mut fonts)
+        .unwrap();
+    let owners: Vec<_> = p
+        .world()
+        .unwrap()
+        .labels
+        .iter()
+        .map(|l| &**l as *const Label)
+        .collect();
+    p.phase11_world(0).unwrap();
+    assert_eq!(p.world().unwrap().messages, 0);
+    p.show_world(&input, &mut fonts, 0).unwrap();
+    assert_eq!(
+        &p.events()[p.events().len() - 2..],
+        [Event::Show, Event::Message]
+    );
+    assert_eq!(p.world().unwrap().colors[3], 0x11223344);
+    assert_eq!(p.world().unwrap().colors[4], values::WORLD_UNOWNED_COLOR);
+    assert_eq!(p.world().unwrap().colors[5], 0xabcdef);
+    p.show_world(&input, &mut fonts, 0).unwrap();
+    assert_eq!(p.world().unwrap().messages, 1);
+    p.group.as_mut().unwrap().selected = Some(p.world().unwrap().labels[0].id);
+    p.hide_world(&input).unwrap();
+    assert_eq!(p.world().unwrap().colors[3], values::WORLD_CLEAR_COLOR);
+    assert_eq!(p.world().unwrap().colors[5], 0xabcdef);
+    assert_eq!(p.group().unwrap().selected, None);
+    p.show_world(&input, &mut fonts, 0).unwrap();
+    assert_eq!(p.world().unwrap().messages, 2);
+    assert_eq!(
+        owners,
+        p.world()
+            .unwrap()
+            .labels
+            .iter()
+            .map(|l| &**l as *const Label)
+            .collect::<Vec<_>>()
+    );
+}
+#[test]
+fn incomplete_or_duplicate_catalog_is_rejected() {
+    let (data, mut models) = catalog();
+    models.pop();
+    assert!(
+        Primary::new(data, models)
+            .err()
+            .unwrap()
+            .contains("complete")
+    );
+    let (data, mut models) = catalog();
+    let mut duplicate = primitive::model(2);
+    duplicate.source.path = models[0].source.path.clone();
+    duplicate.source.panel = models[0].source.panel;
+    models.push(duplicate);
+    assert!(Primary::new(data, models).err().unwrap().contains("unique"));
+}
+#[test]
+fn failed_text_layout_retains_child_and_never_registers_or_replays() {
+    let mut p = primary();
+    let mut input = input();
+    input.titles[1] = u32::MAX - 1;
+    let mut fonts = test_support::fonts();
+    assert!(p.construct_world(&input, [0; 600], &mut fonts).is_err());
+    assert_eq!(p.phase(), Phase::Failed);
+    assert_eq!(p.world().unwrap().labels.len(), 1);
+    assert!(p.group().is_none());
+    assert!(!p.events().contains(&Event::Registered));
+    assert!(p.construct_world(&input, [0; 600], &mut fonts).is_err());
+    assert!(p.show_world(&input, &mut fonts, 0).is_err());
+}
+#[test]
+fn refresh_cannot_invent_new_label_owners() {
+    let mut p = primary();
+    let mut input = input();
+    let mut fonts = test_support::fonts();
+    p.construct_world(&input, [0; 600], &mut fonts).unwrap();
+    input.properties[8] = ui_graph::Property {
+        active: 1,
+        excluded: 0,
+        title: 0,
+    };
+    assert!(
+        p.show_world(&input, &mut fonts, 0)
+            .unwrap_err()
+            .contains("owners")
+    );
+    assert_eq!(p.world().unwrap().panel.requested, 0);
+}
+
+#[test]
+fn refresh_retains_row_identity_and_capacity_while_reset_preserves_message_counter() {
+    let mut p = primary();
+    let mut fonts = test_support::fonts();
+    let mut input = input();
+    p.construct_world(&input, [0x123456; 600], &mut fonts)
+        .unwrap();
+    input.properties[2].title = 0;
+    input.properties[7].active = 0;
+    p.show_world(&input, &mut fonts, 1).unwrap();
+    assert_eq!(p.world().unwrap().row_count, 1);
+    assert_eq!(p.world().unwrap().labels.len(), 2);
+    assert_eq!(p.world().unwrap().labels[0].row.title, 1);
+    assert_eq!(p.world().unwrap().messages, 0);
+    p.phase11_world(0).unwrap();
+    p.reset_world().unwrap();
+    assert_eq!(p.world().unwrap().messages, 1);
+    assert_eq!(
+        (p.world().unwrap().mode, p.world().unwrap().show_rows),
+        (0, 1)
+    );
+    assert_eq!(p.world().unwrap().colors[3], 0x11223344);
+}
+#[test]
+fn failed_refresh_keeps_reached_effects_and_refuses_callback_replay() {
+    let mut p = primary();
+    let mut fonts = test_support::fonts();
+    let mut input = input();
+    p.construct_world(&input, [0; 600], &mut fonts).unwrap();
+    input.titles[1] = u32::MAX - 1;
+    assert!(p.show_world(&input, &mut fonts, 0).is_err());
+    assert_eq!(p.phase(), Phase::Failed);
+    assert_eq!(p.world().unwrap().panel.requested, 1);
+    assert_eq!(p.world().unwrap().messages, 0);
+    assert_eq!(p.world().unwrap().colors[3], 0x11223344);
+    assert!(p.show_world(&input, &mut fonts, 0).is_err());
+}

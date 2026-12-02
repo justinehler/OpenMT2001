@@ -751,3 +751,6 @@ impl Primitives {
             .set_word(address, value)
     }
 }
+
+#[path = "primary_construction.rs"]
+pub(crate) mod primary_construction;

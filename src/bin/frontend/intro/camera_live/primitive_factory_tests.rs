@@ -16,7 +16,7 @@ fn half(b: &mut [u8], i: usize, v: u16) {
     b[i..i + 2].copy_from_slice(&v.to_le_bytes())
 }
 /// Authored named inputs; only the consumed fields carry values.
-fn data() -> Arc<ConstructionData> {
+pub(super) fn data() -> Arc<ConstructionData> {
     let name = |text: &str| text.as_bytes().to_vec();
     let mut primary = std::array::from_fn(|_| Vec::new());
     primary[0] = name("authored/navigator.tm");
@@ -88,7 +88,7 @@ fn wire(frames: u16) -> Vec<u8> {
     }
     b
 }
-fn model(frames: u16) -> CpuModel {
+pub(super) fn model(frames: u16) -> CpuModel {
     let bytes = wire(frames);
     let mesh = CachedMesh::parse(&bytes).unwrap();
     let mut metadata = [0; 13];
