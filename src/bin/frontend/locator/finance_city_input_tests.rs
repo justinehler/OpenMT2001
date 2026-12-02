@@ -30,6 +30,7 @@ fn fixture() -> (Assets, Locator, Scene) {
         .set_visible_rows(assets.finance_layout().list.visible_rows());
     state.player_info = true;
     state.open = true;
+    state.city_visible_rows = assets.city_report_layout().list.visible_rows();
     (assets, state, Scene::routing_test_fixture())
 }
 fn center([l, t, r, b]: [f32; 4]) -> [i32; 2] {
@@ -175,15 +176,15 @@ fn wheel_follows_the_current_list_target_without_a_click_and_respects_right_over
     let list = center(assets.city_report_layout().list.bounds);
     route(&mut state, &assets, list).pointer();
     route(&mut state, &assets, list).wheel(2);
-    assert_eq!(state.ownership_scroll, 2);
+    assert_eq!(state.city_scroll(), 2);
     route(&mut state, &assets, center(assets.city_modes.buttons[0])).wheel(1);
-    assert_eq!(state.ownership_scroll, 2);
+    assert_eq!(state.city_scroll(), 2);
     route(&mut state, &assets, [1000, 800]).wheel(1);
-    assert_eq!(state.ownership_scroll, 2);
+    assert_eq!(state.city_scroll(), 2);
     let mut input = route(&mut state, &assets, list);
     input.right_held = true;
     input.wheel(1);
-    assert_eq!(state.ownership_scroll, 2);
+    assert_eq!(state.city_scroll(), 2);
 }
 
 fn ledger_record() -> [u8; 440] {
@@ -263,5 +264,97 @@ fn finance_selections_retain_scroll_and_clamp_a_shorter_report() {
     assert_eq!(
         state.player.scroll, 3,
         "reopening finance uses the same list"
+    );
+}
+
+fn prestige_report(count: usize) -> crate::city_prestige::Prestige {
+    crate::city_prestige::Prestige {
+        rows: (0..count).map(crate::city_prestige::Row::Block).collect(),
+        values: [0.; 52],
+        overlay_categories: vec![],
+    }
+}
+fn ownership_report(count: usize) -> crate::city_ownership::Ownership {
+    crate::city_ownership::Ownership {
+        groups: vec![(0..count).collect()],
+        badges: [crate::ownership_badges::Badge {
+            character: None,
+            remaining: 0,
+        }; 52],
+    }
+}
+
+#[test]
+fn city_pages_keep_independent_scroll_positions_and_clamp_hidden_lists() {
+    let (assets, mut state, scene) = fixture();
+    state.attach_people(crate::city_people::Report {
+        initialized: true,
+        markers: vec![],
+        rows: vec![],
+    });
+    state.attach_prestige(Some(prestige_report(40)));
+    state.attach_ownership(Some(ownership_report(35)));
+    let list = center(assets.city_report_layout().list.bounds);
+    let select = |state: &mut Locator, page: usize| {
+        click(
+            state,
+            &assets,
+            &scene,
+            center(assets.city_modes.buttons[page]),
+        );
+    };
+    select(&mut state, 1);
+    route(&mut state, &assets, list).wheel(4);
+    assert_eq!(state.city_scroll(), 4);
+    select(&mut state, 3);
+    assert_eq!(state.city_scroll(), 0);
+    route(&mut state, &assets, list).wheel(7);
+    select(&mut state, 0);
+    select(&mut state, 1);
+    assert_eq!(state.city_scroll(), 4);
+    select(&mut state, 1);
+    assert_eq!(
+        state.city_scroll(),
+        4,
+        "reselecting a list retains its position"
+    );
+    select(&mut state, 3);
+    assert_eq!(state.city_scroll(), 7);
+    select(&mut state, 0);
+    state.attach_prestige(Some(prestige_report(state.city_visible_rows + 2)));
+    state.attach_ownership(Some(ownership_report(1)));
+    select(&mut state, 1);
+    assert_eq!(
+        state.city_scroll(),
+        2,
+        "hidden prestige list clamps when shorter"
+    );
+    select(&mut state, 3);
+    assert_eq!(
+        state.city_scroll(),
+        0,
+        "hidden ownership list clamps when shorter"
+    );
+
+    state.attach_prestige(Some(prestige_report(40)));
+    state.attach_ownership(Some(ownership_report(35)));
+    select(&mut state, 1);
+    route(&mut state, &assets, list).wheel(3);
+    select(&mut state, 3);
+    route(&mut state, &assets, list).wheel(6);
+    select(&mut state, 0);
+    let (_, mut next, _) = fixture();
+    next.city_people = state.city_people.clone();
+    next.prestige = state.prestige.clone();
+    next.ownership = state.ownership.clone();
+    next.retain_refresh_ui_from(&state, [19; 2], &[], &[])
+        .unwrap();
+    select(&mut next, 1);
+    assert_eq!(next.city_scroll(), 5);
+    select(&mut next, 3);
+    assert_eq!(
+        next.city_scroll(),
+        6,
+        "scene replacement retains both hidden lists"
     );
 }

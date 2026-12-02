@@ -172,7 +172,7 @@ fn entries(state: &mut Locator, assets: &Assets, scene: Option<&Scene>) {
     assert_eq!(state.people_mode, 0, "return from Player Information");
     click(state, assets, scene, next);
     click(state, assets, scene, [32, 130]);
-    assert!(!state.open);
+    assert!(state.open, "the active side tab leaves the body visible");
     click(state, assets, scene, [32, 130]);
     assert!(state.open);
     assert_eq!(
@@ -320,7 +320,7 @@ fn strategic_report_cache_uses_pointer_row_after_refresh_not_clicked_flags() {
         state.report_cache_category(&assets, Some([20, (top * 2.) as i32])),
         None
     );
-    state.ownership_scroll = 1;
+    *state.city_scroll_mut() = 1;
     assert_eq!(
         state.report_cache_category(&assets, Some([20, (top * 2.) as i32])),
         Some(7)

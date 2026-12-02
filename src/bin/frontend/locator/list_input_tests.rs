@@ -20,7 +20,7 @@ fn press(state: &mut Locator, layout: &navigator_report::Layout, action: Action)
 }
 fn offset(state: &Locator) -> usize {
     if state.city_info {
-        state.ownership_scroll
+        state.city_scroll()
     } else if state.player_info {
         state.player.scroll
     } else if state.my_business {
