@@ -78,11 +78,16 @@ ditto -c -k --keepParent "$app" "$scratch/notarize.zip"
 submit_status=0
 xcrun notarytool submit "$scratch/notarize.zip" --key "$scratch/AuthKey.p8" \
   --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER_ID" \
-  --wait --timeout 20m --output-format json > "$scratch/result.json" || submit_status=$?
+  --wait --timeout 75m --output-format json > "$scratch/result.json" || submit_status=$?
 if ! python3 - "$scratch/result.json" "$submit_status" <<'PY'
 import json, sys
-with open(sys.argv[1]) as stream:
-    result = json.load(stream)
+try:
+    with open(sys.argv[1]) as stream:
+        result = json.load(stream)
+except (ValueError, OSError):
+    # No JSON result: the wait timed out or the submission failed; the notarytool message is in the log above.
+    print('notarytool returned no result (wait timed out or submission failed).', file=sys.stderr)
+    sys.exit(1)
 sys.exit(0 if result.get('status') == 'Accepted' and sys.argv[2] == '0' else 1)
 PY
 then

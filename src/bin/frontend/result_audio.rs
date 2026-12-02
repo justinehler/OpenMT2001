@@ -36,18 +36,15 @@ fn decode(ffmpeg: &Path, path: &Path) -> Result<Vec<f32>, String> {
         use std::os::windows::process::CommandExt;
         command.creation_flags(0x08000000);
     }
-    let output = command
-        .output()
-        .map_err(|error| format!("{}: {error}", path.display()))?;
-    if !output.status.success() || output.stdout.is_empty() || output.stdout.len() % 8 != 0 {
-        return Err(format!(
-            "{}: result music decode failed: {}",
-            path.display(),
-            String::from_utf8_lossy(&output.stderr)
-        ));
+    let output = openmt2001::media_decoder::capture(
+        &mut command,
+        std::time::Duration::from_secs(15),
+        128 * 1024 * 1024,
+    )?;
+    if output.is_empty() || output.len() % 8 != 0 {
+        return Err("Incomplete decoded music samples".into());
     }
     Ok(output
-        .stdout
         .chunks_exact(4)
         .map(|bytes| f32::from_le_bytes(bytes.try_into().unwrap()))
         .collect())
@@ -56,9 +53,16 @@ fn decode(ffmpeg: &Path, path: &Path) -> Result<Vec<f32>, String> {
 impl Assets {
     pub fn load(image: &PeImage<'_>, installer: &Path, ffmpeg: &Path) -> Result<Self, String> {
         let directory = installer.content_join("Standard/sound/music");
+        let report = openmt2001::executable::notice::Report::current();
         Ok(Self {
-            winner: decode(ffmpeg, &directory.content_join(filename(image, 0x541d0c)?))?,
-            loser: decode(ffmpeg, &directory.content_join(filename(image, 0x541cdc)?))?,
+            winner: openmt2001::media_decoder::optional_audio(
+                &report,
+                decode(ffmpeg, &directory.content_join(filename(image, 0x541d0c)?)),
+            ),
+            loser: openmt2001::media_decoder::optional_audio(
+                &report,
+                decode(ffmpeg, &directory.content_join(filename(image, 0x541cdc)?)),
+            ),
         })
     }
 
@@ -102,7 +106,9 @@ impl Playback {
             return Ok(());
         }
         if let Some(samples) = self.pending.take() {
-            if let Some(mixer) = bus.combined_mixer() {
+            if !samples.is_empty()
+                && let Some(mixer) = bus.combined_mixer()
+            {
                 // SharedAudio already applies the music gain. Bypass the Bus
                 // master just as era music does, so it is not applied twice.
                 self.music = Some(connect_managed(&samples, mixer, &self.audio)?);
@@ -279,13 +285,26 @@ mod focus_tests {
             audio.apply(Action::Suspend, guards);
             let (mixer, mut output) = rodio::mixer::mixer(2, 44100);
             mixer.add(rodio::source::Zero::new(2, 44100));
-            let song = connect_managed(&vec![sample; 262144], &mixer, &audio).unwrap();
+            // A distinct opening catches a restart on resume even if the
+            // same Sink and queue are retained. All PCM here is invented.
+            let mut samples = vec![sample; 262144];
+            samples[..4096].fill(-sample);
+            let song = connect_managed(&samples, &mixer, &audio).unwrap();
+            assert!(audio.music_paused());
+            assert_eq!(audio.music_level(), 0);
+            assert_eq!(song.source_level(), 0);
+            assert_eq!(song.volume(), 0.);
+            assert!(!song.is_paused(), "newly loaded members run while muted");
             let first: Vec<_> = output.by_ref().take(8192).collect();
+            assert_eq!(first.len(), 8192);
             assert!(first.iter().all(|sample| *sample == 0.));
-            assert!(song.is_paused());
-            assert_eq!(song.get_pos(), std::time::Duration::ZERO);
+            let suspended_position = song.get_pos();
+            assert!(suspended_position > std::time::Duration::ZERO);
             let identity = &*song as *const rodio::Sink;
             audio.apply(Action::Resume, guards);
+            assert_eq!(song.get_pos(), suspended_position, "resume must not seek");
+            assert_eq!(song.source_level(), 75);
+            assert!(!song.is_paused());
             let expected = if sample == 0.5 {
                 0.192517415
             } else {
@@ -305,16 +324,21 @@ mod focus_tests {
             assert_eq!(&*song as *const rodio::Sink, identity);
             assert_eq!(song.len(), 1);
             let position = song.get_pos();
+            assert!(position > suspended_position);
             audio.apply(Action::Suspend, guards);
-            for _ in 0..8192 {
-                output.next();
-            }
+            assert!(song.is_paused(), "retained members still pause");
+            let paused: Vec<_> = output.by_ref().take(8192).collect();
+            assert!(paused[4096..].iter().all(|sample| *sample == 0.));
             let paused_position = song.get_pos();
             assert!(paused_position >= position);
-            for _ in 0..8192 {
-                output.next();
-            }
+            assert!(output.by_ref().take(8192).all(|sample| sample == 0.));
             assert_eq!(song.get_pos(), paused_position);
+            song.stop();
+            assert!(output.by_ref().take(8192).all(|sample| sample == 0.));
+            assert!(song.empty());
+            audio.apply(Action::Resume, guards);
+            assert!(output.by_ref().take(8192).all(|sample| sample == 0.));
+            assert!(song.empty(), "resume must not revive a stopped member");
             drop(song);
             audio.apply(Action::Resume, guards);
             let retired: Vec<_> = output.by_ref().take(8192).collect();

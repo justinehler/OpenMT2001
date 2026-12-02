@@ -14,7 +14,7 @@ use openmt2001::{
     mesh::CachedMesh,
     pe::PeImage,
     render::SurfaceMode,
-    render_scene::OwnedDraw,
+    render_scene::{ModelDetailLighting, OwnedDraw},
     save::appearance::RendererTemplate,
     scene::SceneBuilding,
     scene_assets,
@@ -29,6 +29,9 @@ pub struct DrawSpan {
     pub vertices: std::ops::Range<usize>,
     pub pivot_y: f32,
 }
+
+/// Snapshot pages, visibility spans and retained model-lighting inputs.
+pub type LitDraws = (Vec<OwnedDraw>, Vec<DrawSpan>, Vec<ModelDetailLighting>);
 
 struct Source {
     descriptors: &'static [u32],
@@ -321,14 +324,30 @@ impl Resources {
         suncols: &[u8],
         hour: u32,
     ) -> Result<(Vec<OwnedDraw>, Vec<DrawSpan>), String> {
+        let (draws, spans, _) = self.draws_with_lighting(instances, suncols, hour)?;
+        Ok((draws, spans))
+    }
+
+    pub fn draws_with_lighting(
+        &self,
+        instances: &[(&SceneBuilding, &RendererTemplate)],
+        suncols: &[u8],
+        hour: u32,
+    ) -> Result<LitDraws, String> {
         if instances.is_empty() {
-            return Ok((Vec::new(), Vec::new()));
+            return Ok((Vec::new(), Vec::new(), Vec::new()));
         }
         let light = SunColors::parse(suncols)?.sample(hour, 0)?;
         let palette = Palette::new(light.diffuse, light.ambient, light.diffuse, 0, light.scale);
         let rgb = |value: u32| [16, 8, 0].map(|shift| ((value >> shift) & 255) as f32 / 255.);
         let mut draws = self.surfaces.clone();
+        let category_base = draws.len();
+        draws.extend(self.surfaces.iter().cloned().map(|mut draw| {
+            draw.mode = SurfaceMode::StaticCutout;
+            draw
+        }));
         let mut spans = Vec::new();
+        let mut lighting = Vec::new();
         for &(building, row) in instances {
             let model = self
                 .descriptor_models
@@ -358,14 +377,16 @@ impl Resources {
             let sunlight = crate::people_scene::sunlight(native_matrix, light.direction);
             // 004b7bbf submits fixed utility details directly, without the
             // category pass's Y lift or its distance/detail visibility gate.
-            let y_offset = if building.spec.kind == openmt2001::city_structures::FIXED_KIND {
+            let fixed = building.spec.kind == openmt2001::city_structures::FIXED_KIND;
+            let y_offset = if fixed {
                 0.
             } else {
                 crate::category_distance::PASS3_Y_OFFSET
             };
             for part in &model.parts {
+                let page = part.page + if fixed { 0 } else { category_base };
                 let draw = draws
-                    .get_mut(part.page)
+                    .get_mut(page)
                     .ok_or("static part page leaves original atlas")?;
                 let start = draw.vertices.len();
                 for (vertex, &normal) in part.vertices.iter().zip(&part.normals) {
@@ -385,9 +406,16 @@ impl Resources {
                     draw.specular.as_mut().unwrap().push(rgb(shades[1]));
                 }
                 if draw.vertices.len() > start {
+                    lighting.push(ModelDetailLighting {
+                        draw: page,
+                        start,
+                        normals: part.normals.clone(),
+                        matrix: native_matrix,
+                        view_specular: fixed,
+                    });
                     spans.push((
                         building.block_id,
-                        part.page,
+                        page,
                         start..draw.vertices.len(),
                         pose.w_axis.y + y_offset,
                     ));
@@ -405,6 +433,11 @@ impl Resources {
             .enumerate()
             .map(|(draw, (page, _))| (*page, draw))
             .collect::<BTreeMap<_, _>>();
+        for inputs in &mut lighting {
+            inputs.draw = *page_to_draw
+                .get(&inputs.draw)
+                .ok_or("static lighting page has no draw")?;
+        }
         let spans = spans
             .into_iter()
             .map(|(category, page, vertices, pivot_y)| {
@@ -418,7 +451,11 @@ impl Resources {
                 })
             })
             .collect::<Result<Vec<_>, String>>()?;
-        Ok((indexed.into_iter().map(|(_, draw)| draw).collect(), spans))
+        Ok((
+            indexed.into_iter().map(|(_, draw)| draw).collect(),
+            spans,
+            lighting,
+        ))
     }
 }
 
@@ -430,6 +467,73 @@ mod tests {
         save::appearance,
         scene::{BuildingSpec, SceneBuilding},
     };
+
+    #[test]
+    fn ordinary_static_rows_use_the_category_cutout_state() {
+        let mut suncols = vec![0; 18 + 384 * 177 * 4];
+        suncols[2] = 2;
+        suncols[12..14].copy_from_slice(&384_u16.to_le_bytes());
+        suncols[14..16].copy_from_slice(&177_u16.to_le_bytes());
+        suncols[16..18].copy_from_slice(&[32, 8]);
+        let marker = 18 + (177 - 97) * 384 * 4;
+        suncols[marker + 37 * 4] = 64;
+        suncols[marker + 297 * 4] = 192;
+        let resources = Resources {
+            surfaces: vec![OwnedDraw::texture_page(
+                SurfaceMode::StaticOpaque,
+                1,
+                1,
+                std::sync::Arc::from([31, 67, 99, 0]),
+            )],
+            models: vec![object_scene::Model {
+                flags: 0,
+                locators: Vec::new(),
+                parts: vec![object_scene::Part {
+                    page: 0,
+                    vertices: vec![[0., 0., 0., 1., 1., 1., 0., 0.]; 3],
+                    normals: vec![[0., 0., 1.]; 3],
+                }],
+            }],
+            descriptor_models: BTreeMap::from([(0xa100_0001, 0)]),
+        };
+        let mut building = SceneBuilding {
+            spec: BuildingSpec {
+                block: "Invented roof".into(),
+                lot: [0, 0, 1, 1],
+                height: 2,
+                kind: 0,
+                variation: 0,
+                quality: 0,
+                businesses: Vec::new(),
+            },
+            block_id: 0,
+            center: [11., 29.],
+            selected: ModelMatch {
+                index: 0,
+                transposed: false,
+            },
+            model_variants: 1,
+            angle: 0.,
+            mirror: false,
+            canonical_size: [1, 1],
+            layers: Vec::new(),
+        };
+        let mut row = RendererTemplate {
+            detail_slot: 0,
+            descriptor: 0xa100_0001,
+            row: [0; 52],
+        };
+        for at in [24, 28, 32] {
+            row.row[at..at + 4].copy_from_slice(&1_f32.to_le_bytes());
+        }
+        let ordinary = resources.draws(&[(&building, &row)], &suncols, 9).unwrap();
+        assert_eq!(ordinary.len(), 1);
+        assert_eq!(ordinary[0].mode, SurfaceMode::StaticCutout);
+        building.spec.kind = openmt2001::city_structures::FIXED_KIND;
+        let fixed = resources.draws(&[(&building, &row)], &suncols, 9).unwrap();
+        assert_eq!(fixed.len(), 1);
+        assert_eq!(fixed[0].mode, SurfaceMode::StaticOpaque);
+    }
 
     #[test]
     fn roof_selectors_use_retained_names_and_optional_absence() {

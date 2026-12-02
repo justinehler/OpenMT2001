@@ -76,8 +76,6 @@ impl Host {
                             self.tutorial_enabled_controls.remove(&6);
                         }
                     }
-                } else {
-                    return Err("Tutorial control identifier changed".into());
                 }
             }
             _ => (),

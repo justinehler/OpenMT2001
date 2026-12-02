@@ -249,6 +249,14 @@ pub const PROPERTY_AMOUNT_DISABLED_IMAGE: usize = 121;
 pub const RESIDENT_NAME_HEIGHT: f32 = 7.;
 pub const RESIDENT_NAME_LINE_STEP: f32 = 10.;
 
+pub const LOBBY_CHAT_MAX_BYTES: usize = 50;
+pub const LOBBY_CHAT_MAX_WIDTH: i32 = 250;
+
+pub const RESIDENT_MONETARY_HEADING: u32 = 0x4a1;
+
+pub const SAVE_NAME_BACKDROP: u32 = 0xaa000000;
+pub const SAVE_NAME_INPUT_FILL: u32 = 0xff002896;
+
 /// Caption identifiers installed by 0x407970 from 0x5332b8.
 pub const BUSINESS_MODE_CAPTION_IDS: [u32; 6] = [31, 60, 90, 86, 89, 61];
 /// Caption identifiers of the two information choices at 0x5332ac/0x5332b4.

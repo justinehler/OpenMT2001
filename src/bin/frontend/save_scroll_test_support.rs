@@ -40,3 +40,15 @@ pub fn view(rows: usize) -> View {
 pub fn first(view: &View) -> usize {
     view.first
 }
+
+/// An invented selected save with a pending destructive-action prompt.
+pub fn confirmation(delete: bool) -> View {
+    let mut view = view(1);
+    view.selected = Some(0);
+    view.modal = Some(if delete {
+        Modal::Delete
+    } else {
+        Modal::Overwrite
+    });
+    view
+}

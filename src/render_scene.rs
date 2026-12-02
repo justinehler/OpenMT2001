@@ -747,11 +747,62 @@ fn assemble_with_style_internal(
     let mut runtime_spans = Vec::<RuntimeSpan>::new();
     let mut lighting_spans = Vec::<CityLightingSpan>::new();
     let mut fallback_texture = None;
+    let mut railing_family = None;
+    let mut landscape_family = None;
+    let mut landscape_roof_family = None;
     let mut category_model_heights = BTreeMap::<usize, f32>::new();
     let mut inspection_buildings = Vec::new();
     for (ordinal, (profile, variation, building)) in inputs.into_iter().enumerate() {
-        let layers = geometry::prepare(&profile);
-        let selection = materials.as_ref().map(|m| m.select(variation));
+        let kind = building.as_ref().map_or(0, |b| b.spec.kind);
+        let landscape = kind == 2;
+        let layers = geometry::prepare_building(&profile, kind);
+        if landscape && materials.is_some() && landscape_family.is_none() {
+            let archive = archive.unwrap();
+            let index = ArchiveIndex::parse(directory.unwrap(), archive.len() as u64)
+                .map_err(|error| error.to_string())?;
+            let entry = index
+                .find("gamedata2/landscapetextures/textures.gtd")
+                .ok_or("missing landscape texture collection")?;
+            let textures = TextureSet::parse(
+                &archive[entry.offset as usize..(entry.offset + entry.length) as usize],
+            )
+            .map_err(|error| error.to_string())?;
+            // Separate facade and roof batches even when they share an image:
+            // only the facade carries secondary UVs and its environment state.
+            landscape_family = Some(sets.len() + 1);
+            sets.push(textures.clone());
+            landscape_roof_family = Some(sets.len() + 1);
+            sets.push(textures);
+        }
+        if materials.is_some()
+            && railing_family.is_none()
+            && layers.iter().any(|layer| {
+                layer.flags == 1
+                    && layer.kind & 0x60 == 0
+                    && layer.points.windows(2).any(|edge| edge[0].edge > 0)
+            })
+        {
+            let archive = archive.unwrap();
+            let index = ArchiveIndex::parse(directory.unwrap(), archive.len() as u64)
+                .map_err(|error| error.to_string())?;
+            let entry = index
+                .find("gamedata2/railingtextures/textures.gtd")
+                .ok_or("missing lower-wall texture collection")?;
+            railing_family = Some(sets.len() + 1);
+            sets.push(
+                TextureSet::parse(
+                    &archive[entry.offset as usize..(entry.offset + entry.length) as usize],
+                )
+                .map_err(|error| error.to_string())?,
+            );
+        }
+        let selection = materials.as_ref().map(|m| {
+            if landscape {
+                crate::material::MaterialSelection::landscape(variation)
+            } else {
+                m.select(variation)
+            }
+        });
         let base = selection.as_ref().and_then(|s| s.facade_base);
         if selection.is_some() && base.is_none() && fallback_texture.is_none() {
             let image = PeImage::parse(executable.unwrap())?;
@@ -895,7 +946,9 @@ fn assemble_with_style_internal(
             triangles.extend([[0, 1, 3], [0, 3, 2]].map(|t| t.map(|i| i + quad as u32 * 4)));
         }
         for (material, triangles) in facade_parts {
-            let key = if let Some(base) = base {
+            let key = if landscape && let Some(family) = landscape_family {
+                (family, base.unwrap() + material % 16)
+            } else if let Some(base) = base {
                 (1, base + material)
             } else if selection.is_some() {
                 (1, fallback_texture.unwrap())
@@ -915,13 +968,33 @@ fn assemble_with_style_internal(
                 },
             )?;
         }
-        let roof = roof::mesh(&layers);
-        for (triangles, pitched) in [
-            (&roof.triangles[..roof.pitched_triangle_start], false),
-            (&roof.triangles[roof.pitched_triangle_start..], true),
+        let roof = roof::mesh_with_split_materials(&layers, landscape);
+        for (triangles, pitched, secondary) in [
+            (
+                &roof.triangles[..roof.secondary_triangle_count],
+                false,
+                true,
+            ),
+            (
+                &roof.triangles[roof.secondary_triangle_count..roof.pitched_triangle_start],
+                false,
+                false,
+            ),
+            (&roof.triangles[roof.pitched_triangle_start..], true, false),
         ] {
             let key = selection.as_ref().map_or((0, 0), |s| {
-                (2, if pitched { s.pitched_roof } else { s.flat_roof })
+                if landscape && !pitched {
+                    (
+                        landscape_roof_family.unwrap(),
+                        if secondary {
+                            crate::gameplay_values::render::LANDSCAPE_SECOND_ROOF
+                        } else {
+                            s.flat_roof
+                        },
+                    )
+                } else {
+                    (2, if pitched { s.pitched_roof } else { s.flat_roof })
+                }
             });
             emit(
                 &roof.positions,
@@ -934,6 +1007,20 @@ fn assemble_with_style_internal(
                 } else {
                     [0.38, 0.32, 0.29]
                 },
+            )?;
+        }
+        let lower = geometry::lower_wall_mesh(
+            &layers,
+            railing_family.map_or(usize::MAX, |family| sets[family - 1].textures.len()),
+        );
+        for (&material, triangles) in &lower.parts {
+            emit(
+                &lower.positions,
+                &lower.uvs,
+                None,
+                triangles,
+                railing_family.map_or((0, 0), |family| (family, material)),
+                [1.; 3],
             )?;
         }
         if let Some(building) = &building {
@@ -950,6 +1037,7 @@ fn assemble_with_style_internal(
                 .iter()
                 .chain(&roof.positions)
                 .chain(&ground.positions)
+                .chain(&lower.positions)
                 .flat_map(|p| {
                     building
                         .local_position(*p)
@@ -1460,7 +1548,12 @@ fn assemble_with_style_internal(
     let mut maximum = Vec3::splat(f32::NEG_INFINITY);
     for (&(family, _), vertices) in &batches {
         // Frame buildings and block ground; distant landscape still renders.
-        if scene_mode && family > 3 {
+        if scene_mode
+            && family > 3
+            && Some(family) != landscape_family
+            && Some(family) != landscape_roof_family
+            && Some(family) != railing_family
+        {
             continue;
         }
         for v in vertices {
@@ -1785,7 +1878,9 @@ fn assemble_with_style_internal(
                 .ok_or("material exceeds original texture collection")?;
             (texture.width, texture.height, texture.texels)
         };
-        let secondary = if family == 1 {
+        let secondary = if family == 1
+            || Some(family) == landscape_family && facade_uvs.contains_key(&(family, index))
+        {
             facade_material.map(|m| {
                 let texture = if m.texture == 0 && m.camera_coordinates {
                     cached_daylight_secondary
@@ -1813,13 +1908,18 @@ fn assemble_with_style_internal(
             secondary,
             // 004c10f0 registers these square GTD images with dedicated-page flag1.
             mipmaps: (1..=3).contains(&family)
+                || Some(family) == landscape_family
+                || Some(family) == landscape_roof_family
+                || Some(family) == railing_family
                 || fallback_family == Some(family)
                 || scenery_page.is_some()
                 || (family > 3
                     && !water_families.contains(&family)
                     && dedicated_scenery_mipmaps(&sets[family - 1].textures[texture_index])),
             specular: specular_batches.get(&(family, index)).map(Vec::as_slice),
-            mode: if fallback_family == Some(family) {
+            mode: if Some(family) == railing_family {
+                SurfaceMode::StaticCutout
+            } else if fallback_family == Some(family) {
                 SurfaceMode::WaterFallback
             } else if water_families.contains(&family) {
                 SurfaceMode::WaterBase
@@ -1955,8 +2055,8 @@ fn assemble_with_style_internal(
         SurfaceMode::WaterFallback | SurfaceMode::WaterFirst => 5,
         SurfaceMode::WaterQuality => 6,
         SurfaceMode::Diagnostic | SurfaceMode::StaticOpaque => 7,
-        SurfaceMode::StaticLit | SurfaceMode::LandlordMedallion => 8,
-        SurfaceMode::FacadeBlend => 9,
+        SurfaceMode::StaticLit | SurfaceMode::StaticCutout | SurfaceMode::LandlordMedallion => 8,
+        SurfaceMode::FacadeBlend | SurfaceMode::FacadeOpaque => 9,
         SurfaceMode::TreeFoliage => 10,
         SurfaceMode::ResultParticles
         | SurfaceMode::ResultFireworks
@@ -2051,6 +2151,7 @@ fn assemble_with_style_internal(
                 (index, crate::sky::CloudMotion::default(), coordinates)
             });
         Some(Animation {
+            effects_enabled: true,
             draw_distance_scale: 1.,
             original_fog: fog,
             fog_enabled: true,
@@ -2273,6 +2374,11 @@ enum CityLightingInputs {
         color: u32,
         count: usize,
     },
+    ModelNormals {
+        normals: Vec<[f32; 3]>,
+        matrix: [[f32; 3]; 4],
+        view_specular: bool,
+    },
 }
 /// Normals of a generated appearance surface, in its descriptor's model space.
 pub struct DetailLighting {
@@ -2295,6 +2401,31 @@ impl DetailLighting {
     }
 }
 
+/// Model-space inputs retained for a static detail or scaffold material span.
+pub struct ModelDetailLighting {
+    pub draw: usize,
+    pub start: usize,
+    pub normals: Vec<[f32; 3]>,
+    pub matrix: [[f32; 3]; 4],
+    pub view_specular: bool,
+}
+
+impl ModelDetailLighting {
+    fn into_span(self) -> CityLightingSpan {
+        CityLightingSpan {
+            key: (0, 0),
+            draw: self.draw,
+            start: self.start,
+            inputs: CityLightingInputs::ModelNormals {
+                normals: self.normals,
+                matrix: self.matrix,
+                view_specular: self.view_specular,
+            },
+            runtime: None,
+        }
+    }
+}
+
 #[derive(Clone)]
 struct CityLightingSpan {
     key: (usize, usize),
@@ -2310,11 +2441,20 @@ struct FacadeImage {
     rgba: Arc<[u8]>,
 }
 
-fn relight_city(
+fn model_light_direction(matrix: &[[f32; 3]; 4], direction: [f32; 3]) -> [f32; 3] {
+    std::array::from_fn(|i| {
+        (f64::from(direction[2]) * f64::from(matrix[i][2])
+            + (f64::from(direction[1]) * f64::from(matrix[i][1])
+                + f64::from(direction[0]) * f64::from(matrix[i][0]))) as f32
+    })
+}
+
+fn relight_city<'a>(
     draws: &mut [OwnedDraw],
-    spans: &[CityLightingSpan],
+    spans: impl IntoIterator<Item = &'a CityLightingSpan>,
     palette: &crate::lighting::Palette,
     sun: [f32; 3],
+    eye: [f32; 3],
 ) -> Result<Vec<usize>, String> {
     let unpack = |color: u32| [16, 8, 0].map(|shift| ((color >> shift) & 255) as f32 / 255.);
     // Compute and validate every affected span before changing any city colors.
@@ -2325,13 +2465,18 @@ fn relight_city(
             .ok_or("retained lighting draw missing")?;
         if !matches!(
             draw.mode,
-            SurfaceMode::StaticLit | SurfaceMode::StaticOpaque | SurfaceMode::FacadeBlend
+            SurfaceMode::StaticLit
+                | SurfaceMode::StaticCutout
+                | SurfaceMode::StaticOpaque
+                | SurfaceMode::FacadeBlend
+                | SurfaceMode::FacadeOpaque
         ) {
             return Err("retained lighting leaves ordinary city material".into());
         }
         let count = match &span.inputs {
             CityLightingInputs::Normals(normals)
-            | CityLightingInputs::OrientedNormals { normals, .. } => normals.len(),
+            | CityLightingInputs::OrientedNormals { normals, .. }
+            | CityLightingInputs::ModelNormals { normals, .. } => normals.len(),
             CityLightingInputs::Constant { color, count } => {
                 // Preserve the source-selected constant branch, including its
                 // sentinel distinction; no normal or material is fabricated.
@@ -2355,17 +2500,46 @@ fn relight_city(
         specular
             .get(span.start..end)
             .ok_or("retained lighting specular span leaves draw")?;
-        let (normals, direction) = match &span.inputs {
+        let (normals, direction, static_detail, half) = match &span.inputs {
             CityLightingInputs::Normals(normals) => (
                 normals,
                 span.runtime.map_or(sun, |(_, pose)| pose.sunlight(sun)),
+                false,
+                None,
             ),
-            CityLightingInputs::OrientedNormals { normals, pose } => (normals, pose.sunlight(sun)),
+            CityLightingInputs::OrientedNormals { normals, pose } => {
+                (normals, pose.sunlight(sun), false, None)
+            }
+            CityLightingInputs::ModelNormals {
+                normals,
+                matrix,
+                view_specular,
+            } => {
+                let direction = model_light_direction(matrix, sun);
+                let half = if *view_specular {
+                    let eye = crate::lighting::eye_direction(eye, matrix[3])?;
+                    Some(crate::lighting::specular_half_vector(
+                        direction,
+                        model_light_direction(matrix, eye),
+                    ))
+                } else {
+                    None
+                };
+                (normals, direction, true, half)
+            }
             CityLightingInputs::Constant { .. } => continue,
         };
         let colors = normals
             .iter()
-            .map(|&normal| palette.shade_static(normal, direction))
+            .map(|&normal| {
+                if let Some(half) = half {
+                    palette.shade_specular(normal, direction, half)
+                } else if static_detail {
+                    palette.shade_static_detail(normal, direction)
+                } else {
+                    palette.shade_static(normal, direction)
+                }
+            })
             .collect::<Result<Vec<_>, _>>()?;
         pending.push((span.draw, span.start, colors));
     }
@@ -2393,8 +2567,8 @@ fn relight_facades(
     if state.facades.is_empty() {
         return Ok(Vec::new());
     }
-    // Preserve b53's explicit enabled day/night route. Device capability
-    // selection is a separate input contract, not inferred from modern support.
+    // Keep the secondary candidate current while mode 2 is selected. The
+    // opaque pipeline ignores that image until the shared switch is enabled.
     let material = FacadeMaterial::select(diffuse, true, true)
         .ok_or("retained facade selector has no enabled material")?;
     let variant = match (material.texture, material.camera_coordinates) {
@@ -2412,8 +2586,10 @@ fn relight_facades(
             .secondary
             .as_ref()
             .ok_or("retained facade secondary missing")?;
-        if draw.mode != SurfaceMode::FacadeBlend
-            || inputs.len() != draw.vertices.len()
+        if !matches!(
+            draw.mode,
+            SurfaceMode::FacadeBlend | SurfaceMode::FacadeOpaque
+        ) || inputs.len() != draw.vertices.len()
             || secondary.uv.len() != inputs.len()
         {
             return Err("retained facade topology changed".into());
@@ -2421,6 +2597,11 @@ fn relight_facades(
     }
     let mut changed = Vec::new();
     for (index, inputs) in &state.facades {
+        draws[*index].mode = if state.effects_enabled {
+            SurfaceMode::FacadeBlend
+        } else {
+            SurfaceMode::FacadeOpaque
+        };
         let secondary = draws[*index].secondary.as_mut().unwrap();
         secondary.width = image.width;
         secondary.height = image.height;
@@ -2437,6 +2618,7 @@ fn relight_facades(
 
 #[derive(Clone)]
 struct Animation {
+    effects_enabled: bool,
     draw_distance_scale: f32,
     original_fog: Option<crate::render::EyeFog>,
     fog_enabled: bool,
@@ -2458,6 +2640,15 @@ struct Animation {
 }
 
 impl Scene {
+    /// Remove generated draws that follow every retained city draw, together
+    /// with the daylight spans that refer to them (capture comparisons).
+    #[doc(hidden)]
+    pub fn remove_trailing_draws(&mut self, range: std::ops::Range<usize>) {
+        self.draws.drain(range.clone());
+        if let Some(state) = &mut self.animation {
+            state.lighting.retain(|span| !range.contains(&span.draw));
+        }
+    }
     /// Shade newly appended generated details at the current scene time and
     /// retain their model normals for every subsequent daylight sample.
     pub fn retain_detail_lighting(&mut self, details: Vec<DetailLighting>) -> Result<(), String> {
@@ -2487,9 +2678,67 @@ impl Scene {
             .into_iter()
             .map(DetailLighting::into_span)
             .collect::<Vec<_>>();
-        relight_city(&mut self.draws, &spans, &palette, light.direction)?;
+        relight_city(
+            &mut self.draws,
+            &spans,
+            &palette,
+            light.direction,
+            state.camera,
+        )?;
         state.lighting.extend(spans);
         Ok(())
+    }
+
+    /// Shade new static model spans at the retained clock and keep their full
+    /// object basis, including scale, for daylight and utility-view updates.
+    pub fn retain_model_detail_lighting(
+        &mut self,
+        details: Vec<ModelDetailLighting>,
+    ) -> Result<(), String> {
+        if details.is_empty() {
+            return Ok(());
+        }
+        let state = self
+            .animation
+            .as_mut()
+            .ok_or("model lighting requires animated scene")?;
+        let (phase, counter) = state
+            .daylight_time
+            .ok_or("model lighting requires scene time")?;
+        let light = state
+            .suncolors
+            .as_ref()
+            .ok_or("model lighting requires sun colors")?
+            .sample(phase, counter)?;
+        let palette = crate::lighting::Palette::new(
+            light.diffuse,
+            light.ambient,
+            light.diffuse,
+            0,
+            light.scale,
+        );
+        let spans = details
+            .into_iter()
+            .map(ModelDetailLighting::into_span)
+            .collect::<Vec<_>>();
+        relight_city(
+            &mut self.draws,
+            &spans,
+            &palette,
+            light.direction,
+            state.camera,
+        )?;
+        state.lighting.extend(spans);
+        Ok(())
+    }
+
+    /// Original normal-city point pass, then dust, then final lamp volumes/points.
+    pub fn city_light_passes(&self) -> crate::render::CityLightPasses {
+        self.halos
+            .as_ref()
+            .map_or_else(crate::render::CityLightPasses::default, |layer| {
+                layer.draw_passes()
+            })
     }
 
     /// The user's Halos preference gates both static night-light collectors.
@@ -2695,22 +2944,56 @@ impl Scene {
         }
         Ok(changed)
     }
-    /// 004c5370: modern devices validate both original water materials.
-    /// Keep the alternate draws resident so option changes need only vertex uploads.
+    /// Shared presentation switch (0045a1e0/0045a210/0045a240), with
+    /// resident water routes and cloud geometry for immediate option changes.
     pub fn apply_water_options(&mut self, enabled: bool, detail: u8) -> Result<Vec<usize>, String> {
         let route = RouteFacts::modern(enabled, i32::from(detail)).route();
+        if let Some(state) = &mut self.animation {
+            state.effects_enabled = enabled;
+        }
+        let cloud_count = self
+            .draws
+            .iter()
+            .find(|draw| draw.mode == SurfaceMode::Sky)
+            .map(|draw| draw.active_vertices.unwrap_or(draw.vertices.len()));
         let mut changed = Vec::new();
         for (index, draw) in self.draws.iter_mut().enumerate() {
             let visible = match draw.mode {
                 SurfaceMode::WaterFallback => route == Route::Fallback,
                 SurfaceMode::WaterFirst => route != Route::Fallback,
                 SurfaceMode::WaterQuality => route == Route::FirstAndQuality,
+                SurfaceMode::Clouds => enabled,
+                SurfaceMode::FacadeBlend | SurfaceMode::FacadeOpaque => {
+                    let mode = if enabled {
+                        SurfaceMode::FacadeBlend
+                    } else {
+                        SurfaceMode::FacadeOpaque
+                    };
+                    if draw.mode != mode {
+                        draw.mode = mode;
+                        changed.push(index);
+                    }
+                    continue;
+                }
                 _ => continue,
             };
-            let count = if visible { draw.vertices.len() } else { 0 };
+            let count = if visible {
+                if draw.mode == SurfaceMode::Clouds {
+                    cloud_count
+                        .unwrap_or(draw.vertices.len())
+                        .min(draw.vertices.len())
+                } else {
+                    draw.vertices.len()
+                }
+            } else {
+                0
+            };
             if draw.active_vertices.unwrap_or(draw.vertices.len()) != count {
                 draw.active_vertices = Some(count);
-                if visible && let Some(state) = &mut self.animation {
+                if visible
+                    && draw.mode != SurfaceMode::Clouds
+                    && let Some(state) = &mut self.animation
+                {
                     let tick = state.environment_tick;
                     // Rendering resumes this pass at the current environment tick.
                     let camera = state.camera;
@@ -2937,7 +3220,8 @@ impl Scene {
             0,
             light.scale,
         );
-        let mut changed = relight_city(&mut self.draws, &state.lighting, &palette, sun)?;
+        let mut changed =
+            relight_city(&mut self.draws, &state.lighting, &palette, sun, camera.eye)?;
         if let Some(layer) = &mut self.halos {
             layer.threshold = light.night_threshold;
             layer.camera = camera;
@@ -3111,6 +3395,7 @@ impl Scene {
         let (Some(state), Some(prior)) = (&mut self.animation, &previous.animation) else {
             return Ok(());
         };
+        state.effects_enabled = prior.effects_enabled;
         state.water = prior.water;
         state.multitexture = prior.multitexture;
         state.environment_tick = prior.environment_tick;
@@ -3135,6 +3420,27 @@ impl Scene {
             {
                 vertex[6..8].copy_from_slice(&value[..2]);
                 *uv = [value[2], value[3]];
+            }
+        }
+        if !state.effects_enabled {
+            for draw in self
+                .draws
+                .iter_mut()
+                .filter(|draw| draw.mode == SurfaceMode::Clouds)
+            {
+                draw.active_vertices = Some(0);
+            }
+        }
+        for draw in &mut self.draws {
+            if matches!(
+                draw.mode,
+                SurfaceMode::FacadeBlend | SurfaceMode::FacadeOpaque
+            ) {
+                draw.mode = if state.effects_enabled {
+                    SurfaceMode::FacadeBlend
+                } else {
+                    SurfaceMode::FacadeOpaque
+                };
             }
         }
         Ok(())
@@ -3169,6 +3475,40 @@ impl Scene {
         let sky_camera =
             (Mat4::from_cols_array(&projection) * Mat4::from_cols_array(&sky_view)).to_cols_array();
         let mut changed = Vec::new();
+        state.camera = sample.eye;
+        let view_dependent = |span: &CityLightingSpan| {
+            matches!(
+                span.inputs,
+                CityLightingInputs::ModelNormals {
+                    view_specular: true,
+                    ..
+                }
+            )
+        };
+        if state.lighting.iter().any(view_dependent) {
+            let (phase, counter) = state
+                .daylight_time
+                .ok_or("model lighting requires scene time")?;
+            let light = state
+                .suncolors
+                .as_ref()
+                .ok_or("model lighting requires sun colors")?
+                .sample(phase, counter)?;
+            let palette = crate::lighting::Palette::new(
+                light.diffuse,
+                light.ambient,
+                light.diffuse,
+                0,
+                light.scale,
+            );
+            changed.extend(relight_city(
+                &mut self.draws,
+                state.lighting.iter().filter(|span| view_dependent(span)),
+                &palette,
+                light.direction,
+                sample.eye,
+            )?);
+        }
         for (index, inputs) in &state.facades {
             let uv = &mut self.draws[*index].secondary.as_mut().unwrap().uv;
             for (out, &(position, original_uv)) in uv.iter_mut().zip(inputs) {
@@ -3202,6 +3542,8 @@ impl Scene {
                         } else {
                             draw.vertices.len()
                         }
+                    } else if draw.mode == SurfaceMode::Clouds && !state.effects_enabled {
+                        0
                     } else {
                         strips * 384
                     };
@@ -3675,6 +4017,104 @@ mod tests {
                     );
                 }
                 assert!(count > 0, "fixture must submit actual facade geometry");
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires player-supplied landscape texture collection"]
+    fn landscape_preview_uses_dedicated_materials_at_day_and_night() {
+        // Invented two-layer profile and placement, with player-supplied images.
+        use crate::build_file::{BuildingLayer, ModelMatch, OutlinePoint};
+        let read = |key| std::fs::read(crate::fixtures::path(key)).unwrap();
+        let executable = read("EXE");
+        let directory = read("ARCHIVE_DIR");
+        let archive = read("ARCHIVE_BIN");
+        let build_file = read("BUILD_FILE");
+        let suncols = read("SUNCOLS");
+        let layer = |extent, base, height| BuildingLayer {
+            base,
+            height,
+            repetitions: 1,
+            kind: 1,
+            surface: 1,
+            repeat_weight: 1,
+            flags: 0,
+            parameters: [0; 2],
+            outline: [
+                [0., 0.],
+                [extent, 0.],
+                [extent, extent],
+                [0., extent],
+                [0., 0.],
+            ]
+            .map(|position| OutlinePoint {
+                position,
+                attributes: [1, 0],
+            })
+            .to_vec(),
+        };
+        let building = SceneBuilding {
+            spec: scene::BuildingSpec {
+                block: "Invented garden".into(),
+                lot: [0, 0, 3, 3],
+                height: 3,
+                kind: 2,
+                variation: 0xabcd_1234,
+                quality: 0,
+                businesses: Vec::new(),
+            },
+            block_id: 0,
+            center: [17., 23.],
+            selected: ModelMatch {
+                index: 0,
+                transposed: false,
+            },
+            model_variants: 1,
+            angle: 0.,
+            mirror: false,
+            canonical_size: [3, 3],
+            layers: vec![layer(3., 0., 3.), layer(2., 3., 2.)],
+        };
+        let index = ArchiveIndex::parse(&directory, archive.len() as u64).unwrap();
+        let entry = index
+            .find("gamedata2/landscapetextures/textures.gtd")
+            .unwrap();
+        let textures = TextureSet::parse(
+            &archive[entry.offset as usize..(entry.offset + entry.length) as usize],
+        )
+        .unwrap();
+        for phase in [9, 21] {
+            let scene = assemble(Request {
+                build_file: &build_file,
+                source: Source::Preview(building.clone()),
+                original: Some(OriginalAssets {
+                    executable: &executable,
+                    directory: &directory,
+                    archive: &archive,
+                }),
+                suncols: Some(&suncols),
+                phase: Some(phase),
+                camera: None,
+                width: 640,
+                height: 480,
+                animated: true,
+            })
+            .unwrap();
+            let facade = scene
+                .draws
+                .iter()
+                .find(|draw| draw.mode == SurfaceMode::FacadeBlend && !draw.vertices.is_empty())
+                .unwrap();
+            assert_eq!(facade.rgba.as_ref(), textures.textures[1].texels);
+            assert!(facade.vertices.iter().all(|vertex| vertex[1] <= 3.5));
+            for row in [
+                crate::gameplay_values::render::LANDSCAPE_FLAT_ROOF,
+                crate::gameplay_values::render::LANDSCAPE_SECOND_ROOF,
+            ] {
+                assert!(scene.draws.iter().any(|draw| draw.secondary.is_none()
+                    && !draw.vertices.is_empty()
+                    && draw.rgba.as_ref() == textures.textures[row].texels));
             }
         }
     }
@@ -4485,6 +4925,7 @@ mod temporal_city_lighting_regressions {
             vertex_count: 6,
             diagnostics: Vec::new(),
             animation: Some(Animation {
+                effects_enabled: true,
                 draw_distance_scale: 1.,
                 original_fog: None,
                 fog_enabled: false,
@@ -4525,6 +4966,54 @@ mod temporal_city_lighting_regressions {
                 pose,
             }])
             .unwrap();
+        scene.draws.extend([page(), page()]);
+        scene.animation.as_mut().unwrap().camera = camera().eye;
+        let light = colors.sample(8, 0).unwrap();
+        let eye = crate::lighting::eye_direction(camera().eye, [0.; 3]).unwrap();
+        let shiny_normal = crate::lighting::specular_half_vector(light.direction, eye);
+        let matrix = [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.], [0.; 3]];
+        scene
+            .retain_model_detail_lighting(vec![
+                ModelDetailLighting {
+                    draw: 2,
+                    start: 0,
+                    normals: vec![[0., 1., 0.]; 3],
+                    matrix,
+                    view_specular: false,
+                },
+                ModelDetailLighting {
+                    draw: 3,
+                    start: 0,
+                    normals: vec![shiny_normal; 3],
+                    matrix,
+                    view_specular: true,
+                },
+            ])
+            .unwrap();
+        assert_ne!(
+            &scene.draws[2].vertices[0][3..6],
+            &[1.; 3],
+            "new static details must be shaded immediately"
+        );
+        let static_before = scene.draws[2].vertices.clone();
+        scene.advance_daylight(8, 512, camera()).unwrap();
+        assert_ne!(
+            scene.draws[2].vertices, static_before,
+            "static details must change within the hour"
+        );
+        scene.advance_daylight(8, 0, camera()).unwrap();
+        let shine = scene.draws[3].specular.clone();
+        let moved = crate::flyby::CameraSample {
+            eye: [-600., 400., -600.],
+            ..camera()
+        };
+        scene.reframe(moved).unwrap();
+        assert_ne!(
+            scene.draws[3].specular, shine,
+            "utility highlights must follow the camera at the same clock sample"
+        );
+        scene.reframe(camera()).unwrap();
+        assert_eq!(scene.draws[3].specular, shine);
         let first_day = scene.draws[1].vertices.clone();
         for time in [(8, 0), (21, 0), (21, 37), (8, 0)] {
             let changed = scene.advance_daylight(time.0, time.1, camera()).unwrap();
@@ -4702,7 +5191,9 @@ mod temporal_city_lighting_regressions {
             for span in &state.lighting {
                 let draw = &scene.draws[span.draw];
                 match &span.inputs {
-                    CityLightingInputs::Normals(_) | CityLightingInputs::OrientedNormals { .. } => {
+                    CityLightingInputs::Normals(_)
+                    | CityLightingInputs::OrientedNormals { .. }
+                    | CityLightingInputs::ModelNormals { .. } => {
                         assert!(changed.contains(&span.draw))
                     }
                     CityLightingInputs::Constant { count, .. } => {
@@ -4929,8 +5420,54 @@ mod road_era_tests;
 #[path = "render_scene/draw_distance_tests.rs"]
 mod draw_distance_tests;
 
+#[cfg(test)]
+#[path = "render_scene/effects_tests.rs"]
+mod effects_tests;
+
+#[cfg(test)]
+#[path = "render_scene/facade_effects_tests.rs"]
+mod facade_effects_tests;
+
 #[cfg(any(test, feature = "test-support"))]
 impl Scene {
+    /// Empty animated scene for CPU lighting and retained-layer regressions.
+    pub fn lighting_test_fixture(
+        colors: crate::lighting::SunColors,
+        phase: u32,
+        counter: u32,
+        camera: crate::flyby::CameraSample,
+    ) -> Result<Self, String> {
+        let mut scene = Self::routing_test_fixture();
+        scene.world_size = [640., 480.];
+        scene.animation = Some(Animation {
+            effects_enabled: true,
+            draw_distance_scale: 1.,
+            original_fog: None,
+            fog_enabled: false,
+            width: 640,
+            height: 480,
+            facades: Vec::new(),
+            facade_material: None,
+            facade_images: None,
+            lighting: Vec::new(),
+            water_meshes: Vec::new(),
+            water: crate::water::WaterPhase {
+                previous_tick: 0,
+                phase: 0.,
+            },
+            multitexture: Phases::fresh(),
+            camera: camera.eye,
+            environment_tick: 0,
+            sky: None,
+            suncolors: Some(Arc::new(colors)),
+            daylight_time: None,
+            clouds: None,
+        });
+        scene.advance_daylight(phase, counter, camera)?;
+        scene.reframe(camera)?;
+        Ok(scene)
+    }
+
     pub fn routing_test_fixture() -> Self {
         Self {
             draws: Default::default(),

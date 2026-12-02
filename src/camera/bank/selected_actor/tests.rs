@@ -188,6 +188,7 @@ fn retained_original_building_setups_and_callback_sequences() {
                 [0, 0]
             };
             let i = Mode13Input {
+                district_keys: [false; 4],
                 enable_translation: true,
                 enable_keyboard: true,
                 enable_zoom: true,

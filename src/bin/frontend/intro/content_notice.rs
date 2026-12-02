@@ -299,6 +299,7 @@ mod tests {
                 use openmt2001::fixtures::{ScratchDirectory, path};
                 let scratch = ScratchDirectory::new("CAPABILITY_V14");
                 let mut paths = super::super::Paths {
+                    offline_seed: Some(0),
                     compatibility: crate::compatibility::Mode::StrictV14,
                     installer: path("INSTALLER"),
                     ffmpeg: openmt2001::fixtures::ffmpeg(),
@@ -348,5 +349,25 @@ mod tests {
             .unwrap()
             .join()
             .unwrap();
+    }
+}
+
+#[cfg(test)]
+mod decoder_notice_tests {
+    use super::*;
+    #[test]
+    fn missing_decoder_recovery_reaches_the_banner_once() {
+        let report = Report::default();
+        openmt2001::media_decoder::optional_audio(&report, Err("blocked decoder".into()));
+        let overlay = Overlay::default();
+        let lines = overlay.lines(&report, 0, None).unwrap();
+        assert!(lines[0].contains("Movies or compressed music skipped"));
+        assert!(lines[1].contains("FFmpeg"));
+        assert!(lines[2].contains("Re-extract"));
+        assert!(lines[2].contains("Windows"));
+        assert!(lines[2].contains("macOS"));
+        assert!(overlay.lines(&report, 8, None).is_none());
+        openmt2001::media_decoder::optional_audio(&report, Err("still blocked".into()));
+        assert!(overlay.lines(&report, 9, None).is_none());
     }
 }

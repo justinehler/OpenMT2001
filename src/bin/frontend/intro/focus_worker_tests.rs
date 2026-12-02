@@ -23,6 +23,7 @@ fn inputs(profile_root: PathBuf) -> Arc<SceneInputs> {
     let style = crate::block_sidewalk_labels::load_style(&image, &installer).unwrap();
     let names = crate::fresh_city::character_names(&image, &language).unwrap();
     Arc::new(SceneInputs {
+        offline_seed: Some(0),
         game_data: test_game_data(&executable),
         capabilities: openmt2001::executable::notice::Report::current(),
         process_runtime: None,

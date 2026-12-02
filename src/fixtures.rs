@@ -29,6 +29,8 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+pub mod setup_media;
+
 const PREFIX: &str = "OPENMT2001_";
 const ROOT_VARIABLE: &str = "OPENMT2001_FIXTURES";
 const MANIFEST: &str = "manifest.toml";

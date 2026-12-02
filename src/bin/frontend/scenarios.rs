@@ -6,6 +6,8 @@ pub struct Scenario {
     pub token: &'static str,
     pub map: Option<&'static str>,
 }
+// The Tutorial picker uses this fixed list only as a fallback without records.
+// Runtime registrations from the player's own files supply its ordinary rows.
 pub const TUTORIALS: [Scenario; 13] = [
     tutorial(0, "TUTORIAL1"),
     tutorial(1, "TUTORIAL2"),

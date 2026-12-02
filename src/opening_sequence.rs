@@ -70,6 +70,17 @@ impl Controller {
             self.advance();
         }
     }
+    /// A sequence without logos waits in phase0 while the shared bar/closing
+    /// clock runs. A later SetLogos resumes the ordinary presentation phases.
+    pub fn advance_without_logos_to(&mut self, tick: usize) {
+        while self.tick < tick && !self.ended {
+            self.tick += 1;
+            self.advance();
+            if !self.closing {
+                self.phase(0);
+            }
+        }
+    }
     fn phase(&mut self, phase: u8) {
         self.phase = phase;
         self.phase_ticks = 0;

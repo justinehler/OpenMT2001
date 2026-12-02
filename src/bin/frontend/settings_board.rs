@@ -192,17 +192,33 @@ impl View {
     ) {
         let ticks = self.ui_tick.wrapping_sub(self.board_arrow_tick);
         self.board_arrow_tick = self.ui_tick;
-        if self.page != Some(Page::Board) || !self.button_down || !self.board_arrow_repeat.active()
-        {
+        if self.page != Some(Page::Board) || !self.button_down {
             return;
         }
-        let over_arrow = pointer.is_some_and(|point| {
-            matches!(
-                self.board_hit(assets, point),
-                Some(Button::BoardUp | Button::BoardDown)
-            )
-        });
-        for _ in 0..ticks {
+        let arrow = pointer
+            .and_then(|point| self.board_hit(assets, point))
+            .filter(|hit| matches!(hit, Button::BoardUp | Button::BoardDown));
+        let mut remaining = ticks;
+        // 0x43c8e0 may first dispatch phase 5 after a press outside controls.
+        // Acquire only on an owed UI sample, without displacing a captured child.
+        if !self.board_arrow_repeat.active() {
+            if ticks == 0 || self.pressed.is_some() || arrow.is_none() {
+                return;
+            }
+            self.pressed = arrow;
+            self.board_arrow_repeat.press();
+            self.scroll_boards(
+                assets,
+                if arrow == Some(Button::BoardUp) {
+                    1
+                } else {
+                    -1
+                },
+            );
+            remaining -= 1;
+        }
+        let over_arrow = arrow.is_some();
+        for _ in 0..remaining {
             if self.board_arrow_repeat.held() && over_arrow {
                 self.scroll_boards(
                     assets,
@@ -303,6 +319,42 @@ mod tests {
             [270., 370., 360., 400.],
         ];
         assets
+    }
+
+    #[test]
+    fn board_arrow_acquires_an_existing_hold_only_on_a_ui_tick() {
+        let assets = list_assets();
+        let mut view = View {
+            page: Some(Page::Board),
+            ..View::default()
+        };
+        let mut levels = Levels::default();
+        let down = Some(center(
+            crate::ui::slider_arrows(assets.board_scroll_bounds(), true)[1],
+        ));
+        view.mouse(&assets, None, true, &mut levels);
+        view.drag(&assets, down, &mut levels);
+        assert_eq!(view.board_scroll, 0, "motion alone cannot acquire an arrow");
+        view.mouse(&assets, down, false, &mut levels);
+        view.observe_ui_tick(1);
+        view.drag(&assets, down, &mut levels);
+        assert_eq!(view.board_scroll, 0, "unserviced tap is inert");
+        view.mouse(&assets, None, true, &mut levels);
+        view.drag(&assets, down, &mut levels);
+        view.observe_ui_tick(2);
+        view.drag(&assets, down, &mut levels);
+        assert_eq!(view.board_scroll, 1, "first held entry pulses");
+        let pause = u32::from(openmt2001::gameplay_values::panels::BUTTON_REPEAT_PAUSE_TICKS);
+        view.observe_ui_tick(2 + pause);
+        view.drag(&assets, down, &mut levels);
+        assert_eq!(view.board_scroll, 1);
+        view.observe_ui_tick(3 + pause);
+        view.drag(&assets, down, &mut levels);
+        assert_eq!(
+            view.board_scroll, 2,
+            "captured entry starts the ordinary repeat delay"
+        );
+        view.mouse(&assets, None, false, &mut levels);
     }
 
     #[test]

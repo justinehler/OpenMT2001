@@ -360,6 +360,7 @@ fn shared_text_real_intro_asset_load_retains_process_resource_and_default_ret() 
     let profile_scratch = openmt2001::fixtures::ScratchDirectory::new("TEXT_PROFILE");
     let save_scratch = openmt2001::fixtures::ScratchDirectory::new("TEXT_SAVES");
     let paths = crate::intro::Paths {
+        offline_seed: Some(0),
         compatibility: crate::compatibility::Mode::StrictV14,
         installer: path("OPENMT2001_INSTALLER"),
         ffmpeg: path("OPENMT2001_FFMPEG"),

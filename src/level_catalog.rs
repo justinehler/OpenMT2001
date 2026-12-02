@@ -73,11 +73,37 @@ pub struct Registration {
     ///48d320 sums unsigned bytes of the directory's Lua files, wrapping32-bit.
     pub checksum: i32,
 }
-#[derive(Clone, Debug, Default)]
+#[cfg(feature = "lua4")]
+#[derive(Clone, Debug)]
+pub(crate) struct ProgressSnapshot {
+    pub path: std::path::PathBuf,
+    pub attempts: std::collections::BTreeMap<u32, u32>,
+    pub existed: bool,
+}
+#[derive(Debug, Default)]
 pub struct Catalog {
     pub levels: Vec<Level>,
     pub selected: Option<usize>,
     pub difficulty: u32,
+    // Host bookkeeping is cloned per session, never shared across instances.
+    #[cfg(feature = "lua4")]
+    pub(crate) progress_snapshot: std::sync::RwLock<Option<ProgressSnapshot>>,
+}
+impl Clone for Catalog {
+    fn clone(&self) -> Self {
+        Self {
+            levels: self.levels.clone(),
+            selected: self.selected,
+            difficulty: self.difficulty,
+            #[cfg(feature = "lua4")]
+            progress_snapshot: std::sync::RwLock::new(
+                self.progress_snapshot
+                    .read()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clone(),
+            ),
+        }
+    }
 }
 fn string_into(to: &mut [u8], from: &[u8]) -> Result<(), String> {
     let from = &from[..from.iter().position(|&b| b == 0).unwrap_or(from.len())];
@@ -162,6 +188,13 @@ impl Catalog {
     }
     ///48dab0, before a profile's SetLevelInfo records are applied.
     pub fn reset_progress(&mut self) {
+        #[cfg(feature = "lua4")]
+        {
+            *self
+                .progress_snapshot
+                .get_mut()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        }
         for level in &mut self.levels {
             for at in [0x864, 0x860, 0x868, 0x86c] {
                 put(&mut level.bytes, at, 0);
@@ -376,6 +409,7 @@ mod tests {
                     .collect(),
                 selected: w(4).checked_sub(1).map(|i| i as usize),
                 difficulty: w(8),
+                ..Default::default()
             }
         };
         for case in 0..word(12) {

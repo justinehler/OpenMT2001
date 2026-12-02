@@ -62,6 +62,20 @@ pub struct MaterialSelection {
     pub random_state: u32,
 }
 
+impl MaterialSelection {
+    /// 00488230 seeds the facade generator without drawing ordinary roof choices.
+    pub fn landscape(variation: u32) -> Self {
+        use crate::gameplay_values::render as values;
+        Self {
+            facade_base: Some(values::LANDSCAPE_FACADE_BASE),
+            flat_roof: values::LANDSCAPE_FLAT_ROOF,
+            pitched_roof: values::LANDSCAPE_PITCHED_ROOF,
+            ground: 0,
+            random_state: variation & 0xffff,
+        }
+    }
+}
+
 impl BuildingMaterials {
     pub fn from_v14(executable: &[u8]) -> Result<Self, String> {
         let image = PeImage::parse(executable)?;
@@ -104,6 +118,20 @@ impl BuildingMaterials {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn landscape_materials_preserve_the_unadvanced_variation_seed() {
+        let first = MaterialSelection::landscape(0x8bad_3521);
+        let next = MaterialSelection::landscape(0x1234_3521);
+        assert_eq!(first, next);
+        assert_eq!(first.random_state, 0x3521);
+        assert_ne!(
+            first.random_state,
+            BuildingMaterials { slots: [None; 720] }
+                .select(0x3521)
+                .random_state
+        );
+    }
+
     #[test]
     #[ignore = "requires original two-texture facade vertex observations"]
     fn matches_native_facade_coordinates() {

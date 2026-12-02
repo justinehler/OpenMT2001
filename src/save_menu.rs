@@ -69,6 +69,9 @@ pub fn matching_legacy_paths(
             return Err("Legacy V2 save directory escapes its profile root".into());
         }
     }
+    // Old releases wrote here; a successful scoped save cannot reclaim a
+    // crash remnant in this different directory. Never clean import inputs.
+    let _ = crate::durable_write::cleanup_stale_staging(&directory);
     let entries = match fs::read_dir(&directory) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -277,6 +280,9 @@ pub fn list_slots(profile_root: &Path) -> Result<Vec<Slot>, String> {
     if !canonical.starts_with(&root) {
         return Err("V2 save directory escapes its profile root".into());
     }
+    // Both Save and Load panels enumerate here, including after a restart.
+    // A busy or unwritable directory must remain readable; cleanup is optional.
+    let _ = crate::durable_write::cleanup_stale_staging(&canonical);
     let mut slots = Vec::new();
     for entry in fs::read_dir(&canonical).map_err(|e| format!("List V2 saves: {e}"))? {
         let entry = entry.map_err(|e| format!("List V2 saves: {e}"))?;

@@ -95,6 +95,13 @@ impl Input {
             return Ok(());
         }
         let target = point.map(|p| panel.hit(state, p)).transpose()?.flatten();
+        if self.track.is_none()
+            && self
+                .picker
+                .retain_button(target.is_some_and(Action::release_button), press || service)
+        {
+            return Ok(());
+        }
         if service && !self.picker.captured() && self.track.is_none() {
             self.track = target.filter(|a| {
                 matches!(
@@ -127,7 +134,7 @@ impl Input {
             };
             Some(((0, action.cue_id().unwrap_or(20)), kind))
         });
-        if self.picker.sample_target(held, service).is_some() {
+        if self.picker.sample_target(held, service, press).is_some() {
             let action = self.button.or(target).unwrap();
             if held.is_some_and(|(_, kind)| {
                 matches!(kind, PickerControl::Repeat | PickerControl::ScrollArrow(_))

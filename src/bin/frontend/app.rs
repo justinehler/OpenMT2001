@@ -5,7 +5,10 @@ use openmt2001::stall::SenderExt;
 use std::{
     path::{Path, PathBuf},
     process::Command,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 use winit::{
@@ -17,6 +20,8 @@ use winit::{
 };
 type Error = Box<dyn std::error::Error>;
 const FRAME_INTERVAL: Duration = Duration::from_nanos(1_000_000_000 / 60);
+#[path = "app/boot_input.rs"]
+mod boot_input;
 #[cfg(test)]
 #[path = "app/ffmpeg_decode_tests.rs"]
 mod ffmpeg_decode_tests;
@@ -107,6 +112,21 @@ pub(crate) fn route_menu_left(menu: &mut crate::menu::Menu, pressed: bool, fresh
         false
     }
 }
+fn source_load_failure(error: impl std::fmt::Display, offer_repair: bool) -> String {
+    let recovery = if offer_repair {
+        openmt2001::player_config::config_path()
+            .and_then(|path| openmt2001::player_config::request_source_repair(&path))
+            .map(|()| "Setup will open the next time you start OpenMT2001.".to_owned())
+            .unwrap_or_else(|failure| {
+                format!("{failure}. Start OpenMT2001 with --setup to choose your files again.")
+            })
+    } else {
+        "Start OpenMT2001 with --setup to choose your files again.".into()
+    };
+    format!(
+        "OpenMT2001 could not load the selected game files: {error}. Re-copy the named file from your original game, or choose another complete source. {recovery}"
+    )
+}
 struct Pixels {
     width: u32,
     height: u32,
@@ -119,6 +139,7 @@ struct Assets {
     deepred: Pixels,
     warning: Pixels,
     loading: Pixels,
+    decoder_notice: Option<String>,
 }
 fn command(ffmpeg: &Path, movie: &Path, args: &[&str]) -> Result<Vec<u8>, Error> {
     let mut command = Command::new(ffmpeg);
@@ -132,40 +153,38 @@ fn command(ffmpeg: &Path, movie: &Path, args: &[&str]) -> Result<Vec<u8>, Error>
         use std::os::windows::process::CommandExt;
         command.creation_flags(0x08000000); // helper has no visible console
     }
-    let output = command.output()?;
-    if !output.status.success() {
-        return Err(format!(
-            "Media decode failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        )
-        .into());
-    }
-    Ok(output.stdout)
+    openmt2001::media_decoder::capture(&mut command, Duration::from_secs(15), 256 * 1024 * 1024)
+        .map_err(Into::into)
 }
 fn load_intro_music(
     ffmpeg: PathBuf,
     path: PathBuf,
+    cancel: Arc<AtomicBool>,
 ) -> std::sync::mpsc::Receiver<Result<Vec<f32>, String>> {
     let (sender, receiver) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let decoded = crate::transport_audio::original_case_path(&path)
-            .and_then(|path| {
-                command(
-                    &ffmpeg,
-                    &path,
-                    &["-vn", "-ac", "2", "-ar", "44100", "-f", "f32le"],
-                )
-                .map_err(|error| error.to_string())
-            })
-            .and_then(|bytes| {
-                if bytes.is_empty() || !bytes.len().is_multiple_of(8) {
-                    return Err("Incomplete original intro music samples".to_owned());
-                }
-                Ok(bytes
-                    .chunks_exact(4)
-                    .map(|sample| f32::from_le_bytes(sample.try_into().unwrap()))
-                    .collect())
-            });
+        let decoded = openmt2001::media_decoder::cancellable(cancel, || {
+            crate::transport_audio::original_case_path(&path)
+                .and_then(|path| {
+                    command(
+                        &ffmpeg,
+                        &path,
+                        &["-vn", "-ac", "2", "-ar", "44100", "-f", "f32le"],
+                    )
+                    .map_err(|error| error.to_string())
+                })
+                .and_then(|bytes| {
+                    if bytes.is_empty() || !bytes.len().is_multiple_of(8) {
+                        return Err("Incomplete original intro music samples".to_owned());
+                    }
+                    Ok(bytes
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .map(|sample| f32::from_le_bytes(*sample))
+                        .collect())
+                })
+        });
         let _ = sender.stall_send(decoded, openmt2001::stall_site!("channel send"));
     });
     receiver
@@ -178,42 +197,78 @@ fn image(path: PathBuf) -> Result<Pixels, Error> {
         bytes: image.into_raw(),
     })
 }
+type Splash = (Vec<u8>, Vec<f32>);
+fn decode_splash(root: &Path, ffmpeg: &Path) -> Result<Splash, Error> {
+    let path = root.content_join("Standard/infogrames.mpg");
+    let movie = command(
+        ffmpeg,
+        &path,
+        &[
+            "-an",
+            "-vf",
+            "scale=320:240,fps=25",
+            "-pix_fmt",
+            "rgba",
+            "-f",
+            "rawvideo",
+        ],
+    )?;
+    if movie.is_empty() || !movie.len().is_multiple_of(320 * 240 * 4) {
+        return Err("Incomplete movie frames".into());
+    }
+    let audio = command(
+        ffmpeg,
+        &path,
+        &["-vn", "-ac", "2", "-ar", "44100", "-f", "f32le"],
+    )?;
+    if !audio.len().is_multiple_of(8) {
+        return Err("Incomplete movie audio".into());
+    }
+    Ok((
+        movie,
+        audio
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|bytes| f32::from_le_bytes(*bytes))
+            .collect(),
+    ))
+}
+struct SplashLoading {
+    receiver: std::sync::mpsc::Receiver<Result<Splash, String>>,
+    cancel: Arc<AtomicBool>,
+}
+impl SplashLoading {
+    fn start(root: PathBuf, ffmpeg: PathBuf) -> Result<Self, String> {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let worker_cancel = cancel.clone();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::Builder::new()
+            .name("openmt-publisher-movie".into())
+            .spawn(move || {
+                let decoded = openmt2001::media_decoder::cancellable(worker_cancel, || {
+                    openmt2001::player_startup::check_ffmpeg(&ffmpeg).map_err(|e| e.to_string())?;
+                    decode_splash(&root, &ffmpeg).map_err(|e| e.to_string())
+                });
+                let _ = sender.send(decoded);
+            })
+            .map_err(|e| e.to_string())?;
+        Ok(Self { receiver, cancel })
+    }
+}
+impl Drop for SplashLoading {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+        // Give the decoder's bounded poll time to terminate/reap its child.
+        let _ = self.receiver.recv_timeout(Duration::from_secs(2));
+    }
+}
 impl Assets {
-    fn load(root: &Path, language: &Path, ffmpeg: &Path, skip_splash: bool) -> Result<Self, Error> {
-        let (movie, audio) = if skip_splash {
-            (Vec::new(), Vec::new())
-        } else {
-            let movie_path = root.content_join("Standard/infogrames.mpg");
-            let movie = command(
-                ffmpeg,
-                &movie_path,
-                &[
-                    "-an",
-                    "-vf",
-                    "scale=320:240,fps=25",
-                    "-pix_fmt",
-                    "rgba",
-                    "-f",
-                    "rawvideo",
-                ],
-            )?;
-            if movie.is_empty() || !movie.len().is_multiple_of(320 * 240 * 4) {
-                return Err("Incomplete original movie frames".into());
-            }
-            let audio = command(
-                ffmpeg,
-                &movie_path,
-                &["-vn", "-ac", "2", "-ar", "44100", "-f", "f32le"],
-            )?;
-            let audio = audio
-                .chunks_exact(4)
-                .map(|b| f32::from_le_bytes(b.try_into().unwrap()))
-                .collect();
-            (movie, audio)
-        };
+    fn load(root: &Path, language: &Path) -> Result<Self, Error> {
         Ok(Self {
-            movie,
-            audio,
+            movie: Vec::new(),
+            audio: Vec::new(),
+            decoder_notice: None,
             ui_light_click: crate::gameplay_sound::pcm16(
                 &root.content_join("Standard/sound/high/spot_any_ui_lightclick.wav"),
             )?,
@@ -233,6 +288,9 @@ impl Assets {
 }
 struct App {
     intro_loading: std::sync::mpsc::Receiver<Result<crate::intro::Assets, String>>,
+    intro_worker_done: std::sync::mpsc::Receiver<()>,
+    decoder_cancel: Arc<AtomicBool>,
+    splash_loading: Option<SplashLoading>,
     intro: Option<crate::intro::Intro>,
     cursors: Option<crate::cursor::Cursors>,
     cursor_mode: Option<crate::cursor::Presentation>,
@@ -259,6 +317,7 @@ struct App {
     intro_music_path: PathBuf,
     intro_music_decoder: PathBuf,
     failure: Option<String>,
+    repair_source_on_failure: bool,
     physical_input_diagnostics: physical_input::Diagnostics,
     exit_after: Option<Duration>,
     /// Initial physical window size (`--window-size`); `None` keeps the
@@ -305,12 +364,23 @@ impl FrameProfile {
         }
     }
 }
+impl Drop for App {
+    fn drop(&mut self) {
+        self.decoder_cancel.store(true, Ordering::Relaxed);
+        self.splash_loading.take();
+        if let Some(loading) = self.intro_music_loading.take() {
+            let _ = loading.recv_timeout(Duration::from_secs(2));
+        }
+        let _ = self.intro_worker_done.recv_timeout(Duration::from_secs(2));
+    }
+}
 impl App {
     fn deliver_menu_event1(&mut self, before_session: bool) -> Result<(), String> {
         // Sample on each delivery: a catch-up batch must consume a physical
         // edge only once, while held state remains available on later ticks.
         let sample = self.desktop_keys.sample();
         if let Some(intro) = &mut self.intro {
+            intro.save_ui_event1(sample);
             intro.dialog_ui_event1()?;
             if let Some(menu) = &mut intro.menu {
                 menu.desktop_ui_event1(sample, before_session);
@@ -398,6 +468,7 @@ impl App {
             self.intro_music_loading = Some(load_intro_music(
                 self.intro_music_decoder.clone(),
                 self.intro_music_path.clone(),
+                self.decoder_cancel.clone(),
             ));
             self.intro_music_attempted = true;
         }
@@ -433,11 +504,23 @@ impl App {
                 self.intro_music_loading = None;
                 self.intro_music_token = None;
                 eprintln!("Intro music unavailable: {error}");
+                if let Some(intro) = &self.intro {
+                    openmt2001::media_decoder::record_unavailable(
+                        &intro.capabilities(),
+                        "FFmpeg or the selected music could not be decoded.",
+                    );
+                }
             }
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                 self.intro_music_loading = None;
                 self.intro_music_token = None;
                 eprintln!("Intro music decoder disconnected");
+                if let Some(intro) = &self.intro {
+                    openmt2001::media_decoder::record_unavailable(
+                        &intro.capabilities(),
+                        "The optional music decoder stopped.",
+                    );
+                }
             }
             Err(std::sync::mpsc::TryRecvError::Empty) => {}
         }
@@ -475,13 +558,50 @@ impl App {
             |line| eprintln!("{line}"),
         )
     }
-    fn advance(&mut self) {
+    /// Return immediately while the movie worker is pending; the caller draws
+    /// the loading image and keeps close/skip input active.
+    fn poll_splash(&mut self) -> bool {
+        let Some(loading) = &self.splash_loading else {
+            return false;
+        };
+        let decoded = match loading.receiver.try_recv() {
+            Ok(decoded) => decoded,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return true,
+            Err(error) => Err(error.to_string()),
+        };
+        self.splash_loading.take();
+        match decoded {
+            Ok((movie, audio)) => {
+                self.assets.movie = movie;
+                self.assets.audio = audio;
+                self.since = Instant::now();
+                self.update_movie_audio();
+            }
+            Err(error) => {
+                eprintln!("Publisher movie skipped: {error}");
+                self.assets.decoder_notice =
+                    Some("FFmpeg is missing, blocked or could not decode this media.".into());
+                self.menu_onload = true;
+                self.stage = 3;
+                self.since = Instant::now();
+            }
+        }
+        false
+    }
+    fn advance(&mut self, event: boot_input::Event) {
+        let next = boot_input::next(self.stage, event);
+        if next == self.stage {
+            return;
+        }
+        if self.stage == 0 {
+            self.splash_loading.take();
+        }
         if self.stage == 0
             && let Some(sink) = &self.movie_sink
         {
             sink.stop();
         }
-        self.stage = (self.stage + 1).min(3);
+        self.stage = next;
         self.since = Instant::now();
         eprintln!(
             "Boot stage: {}",
@@ -846,11 +966,7 @@ impl App {
                                 event_loop.exit();
                             }
                         }
-                        Key::Named(NamedKey::Escape | NamedKey::Space | NamedKey::Enter)
-                            if self.stage == 0 =>
-                        {
-                            self.advance()
-                        }
+                        Key::Named(key) => self.advance(boot_input::Event::Key(key)),
                         _ => (),
                     }
                 }
@@ -919,10 +1035,23 @@ impl App {
                 }
             }
             WindowEvent::RedrawRequested => {
+                if self.stage == 0 && self.poll_splash() {
+                    let image = &self.assets.loading;
+                    if let Some(presenter) = &mut self.presenter
+                        && let Err(error) = presenter.draw(image.width, image.height, &image.bytes)
+                    {
+                        self.failure = Some(error.to_string());
+                        event_loop.exit();
+                    }
+                    return;
+                }
                 if self.stage == 3 {
                     if self.intro.is_none() {
                         match self.intro_loading.try_recv() {
                             Ok(Ok(mut assets)) => {
+                                if let Some(reason) = self.assets.decoder_notice.take() {
+                                    assets.record_decoder_issue(&reason);
+                                }
                                 self.cursors = assets.hardware_cursors.take().map(|images| {
                                     crate::cursor::Cursors::new(
                                         images,
@@ -982,13 +1111,15 @@ impl App {
                                 }
                             }
                             Ok(Err(e)) => {
-                                self.failure = Some(e);
+                                self.failure =
+                                    Some(source_load_failure(e, self.repair_source_on_failure));
                                 event_loop.exit();
                                 return;
                             }
                             Err(std::sync::mpsc::TryRecvError::Empty) => (),
                             Err(e) => {
-                                self.failure = Some(e.to_string());
+                                self.failure =
+                                    Some(source_load_failure(e, self.repair_source_on_failure));
                                 event_loop.exit();
                                 return;
                             }
@@ -1104,7 +1235,7 @@ impl App {
                 let movie_frames = self.assets.movie.len() / (320 * 240 * 4);
                 let duration = [movie_frames as f64 / 25., 3., 6., f64::INFINITY][self.stage];
                 if elapsed >= duration {
-                    self.advance();
+                    self.advance(boot_input::Event::Completed);
                 }
                 let (width, height, pixels) = if self.stage == 0 {
                     let frame =
@@ -1228,6 +1359,7 @@ pub(crate) struct Options {
     profile_root: PathBuf,
     explicit_profile: bool,
     compatibility: crate::compatibility::Mode,
+    offline_seed: Option<u32>,
     skip_splash: bool,
     menu_onload: bool,
     exit_after: Option<Duration>,
@@ -1240,7 +1372,7 @@ pub(crate) struct Options {
     multiplayer_launch: crate::multiplayer_launch::Options,
 }
 
-pub(crate) const HELP: &str = "OpenMT2001 native frontend milestone\n--version, -V (print engine version and build commit, then exit)\n--install-desktop-entry / --uninstall-desktop-entry (Linux: add/remove the applications menu entry)\n--preset <original|enhanced> (temporary render preset override)\n--render <key=value> (repeatable; includes frame_layout=stretch|pillarbox|aspect; applied after preset, in order)\n--no-3d (original NO3D fallback sound presentation)\n--strict-v14 (disable documented blocker fixes; default uses modern compatibility)\n--source-options <native options> (DEBUGSTUFF / TESTMODE source parser)\n--setup (choose a game source again; save setup when using --source)\n--source <game-folder|disc-folder|disc.iso> (prepare supplied files without dialogs)\n--patch <your-patch.exe> (read payload into private overlay; never run)\n--data-dir <private-directory> (extraction destination)\n--locale <language-code> (select a detected language, for example usa)\n--non-interactive (prepare/validate and exit without opening the game)\n--assets <extracted-installer-directory>\n--ffmpeg <decoder-executable> (or OPENMT2001_FFMPEG)\n--exit-after <seconds> (smoke check)\n--window-mode <windowed|borderless> (temporary window mode)\nSettings/Options: F10 opens engine settings; changes apply after restarting.\n--window-size <WIDTHxHEIGHT> (initial physical window size; captures under Xvfb should start at their target size instead of resizing the window)\nEscape/Space/Enter skips the publisher movie. Escape closes during loading; Escape/Space/Enter opens the menu during the intro.\n--scene-root <original-max-directory>\n--executable <mc.exe>\n--intro-map <intromap.lua>\n--intro-quality <low|medium|high> (default: live process performance, no cap; explicit low=0, medium=1, high=2 cap)\n--skip-splash (intro smoke check)\n-host [-sessionname <name>] (open New Network Session)\n-join <IP> (probe and open Network Game with Host disabled)\n-port <1..65535> (GUI network port; default 2310)\n--menu (direct menu smoke check)\n--language <patched-language-directory>\n--save-dir <directory-containing-original-saves> (default V2-profile-directory/saves)\n--profile-dir <V2-profile-directory> (default per-user application data)\nNAME: creates/selects V2 player profiles; names take Windows-1252 characters up to the width of the name box, except \" * / : < > ? \\ |. Backspace edits; Return commits.\nMenu: mouse only, like the original. Quit: physical main Return confirms Yes; Backspace selects No. LOAD GAME restores original saves into a live retained city and its saved view; arrows pan, PgUp/PgDn change height, Escape returns. Scroll over scenario information to read more. SINGLE PLAYER launches supported unlocked campaign scenarios, Bonus, and Sandbox with difficulty/character setup; campaign results update V2 progression. Win/Lose/Complete result hubs use the retained city and original end callback; credits text uses original records. Winner/loser music uses original source assets. Water and clouds advance with the live logic clock.";
+pub(crate) const HELP: &str = "OpenMT2001 native frontend milestone\n--version, -V (print engine version and build commit, then exit)\n--install-desktop-entry / --uninstall-desktop-entry (Linux: add/remove the applications menu entry)\n--preset <original|enhanced> (temporary render preset override)\n--render <key=value> (repeatable; includes frame_layout=stretch|pillarbox|aspect; applied after preset, in order)\n--no-3d (original NO3D fallback sound presentation)\n--seed <u32|0xhex> (repeatable offline fresh starts; network hosts choose their shared seed)\n--strict-v14 (disable documented blocker fixes; default uses modern compatibility)\n--source-options <native options> (DEBUGSTUFF / TESTMODE source parser)\n--setup (choose a game source again; save setup when using --source)\n--source <game-folder|disc-folder|disc.iso> (prepare supplied files without dialogs)\n--patch <your-patch.exe> (read payload into private overlay; never run)\n--data-dir <private-directory> (extraction destination)\n--locale <language-code> (select a detected language, for example usa)\n--non-interactive (prepare/validate and exit without opening the game)\n--assets <extracted-installer-directory>\n--ffmpeg <decoder-executable> (or OPENMT2001_FFMPEG)\n--exit-after <seconds> (smoke check)\n--window-mode <windowed|borderless> (temporary window mode)\nSettings/Options: F10 opens engine settings; changes apply after restarting.\n--window-size <WIDTHxHEIGHT> (initial physical window size; captures under Xvfb should start at their target size instead of resizing the window)\nEscape closes during loading; Escape/Space/Enter opens the menu during the intro.\n--scene-root <original-max-directory>\n--executable <mc.exe>\n--intro-map <intromap.lua>\n--intro-quality <low|medium|high> (default: live process performance, no cap; explicit low=0, medium=1, high=2 cap)\n--skip-splash (intro smoke check)\n-host [-sessionname <name>] (open New Network Session)\n-join <IP> (probe and open Network Game with Host disabled)\n-port <1..65535> (GUI network port; default 2310)\n--menu (direct menu smoke check)\n--language <patched-language-directory>\n--save-dir <directory-containing-original-saves> (default V2-profile-directory/saves)\n--profile-dir <V2-profile-directory> (default per-user application data)\nNAME: creates/selects V2 player profiles; names take Windows-1252 characters up to the width of the name box, except \" * / : < > ? \\ |. Backspace edits; Return commits.\nMenu: mouse only, like the original. Quit: physical main Return confirms Yes; Backspace selects No. LOAD GAME restores original saves into a live retained city and its saved view; arrows pan, PgUp/PgDn change height, Escape returns. Scroll over scenario information to read more. SINGLE PLAYER launches supported unlocked campaign scenarios, Bonus, and Sandbox with difficulty/character setup; campaign results update V2 progression. Win/Lose/Complete result hubs use the retained city and original end callback; credits text uses original records. Winner/loser music uses original source assets. Water and clouds advance with the live logic clock.";
 
 /// Parse without opening logs, game files, setup dialogs or an event loop.
 pub(crate) fn parse_args(args: impl Iterator<Item = String>) -> Result<CommandLine, Error> {
@@ -1252,6 +1384,7 @@ pub(crate) fn parse_args(args: impl Iterator<Item = String>) -> Result<CommandLi
     let mut save_root = None;
     let mut profile_root = crate::profile::default_directory();
     let mut explicit_profile = false;
+    let mut offline_seed = None;
     let mut compatibility = crate::compatibility::Mode::default();
     let mut skip_splash = false;
     let mut menu_onload = false;
@@ -1320,6 +1453,16 @@ pub(crate) fn parse_args(args: impl Iterator<Item = String>) -> Result<CommandLi
                 render_overrides.push(args.next().ok_or("--render requires key=value")?);
             }
             "--no-3d" => spatial_audio = false,
+            "--seed" => {
+                let value = args
+                    .next()
+                    .ok_or("--seed requires a u32 decimal or 0x hex value")?;
+                offline_seed = Some(if let Some(hex) = value.strip_prefix("0x") {
+                    u32::from_str_radix(hex, 16)?
+                } else {
+                    value.parse::<u32>()?
+                });
+            }
             "--strict-v14" => compatibility = crate::compatibility::Mode::StrictV14,
             "--skip-splash" => skip_splash = true,
             "--menu" => {
@@ -1393,6 +1536,7 @@ pub(crate) fn parse_args(args: impl Iterator<Item = String>) -> Result<CommandLi
         profile_root,
         explicit_profile,
         compatibility,
+        offline_seed,
         skip_splash,
         menu_onload,
         exit_after,
@@ -1423,6 +1567,7 @@ pub fn run(
         profile_root,
         explicit_profile,
         compatibility,
+        offline_seed,
         skip_splash,
         menu_onload,
         exit_after,
@@ -1482,13 +1627,32 @@ pub fn run(
         &intro_map,
         &language,
     )?;
+    let repair_source_on_failure = launch.show_fatal_dialog() && path_overrides.is_empty();
     let ffmpeg = openmt2001::ffmpeg_path::resolve(ffmpeg);
-    openmt2001::player_startup::check_ffmpeg(&ffmpeg)?;
-    let assets = Assets::load(&root, &language, &ffmpeg, skip_splash)?;
+    let mut assets = Assets::load(&root, &language)
+        .map_err(|error| source_load_failure(error, repair_source_on_failure))?;
+    let splash_loading = if skip_splash {
+        None
+    } else {
+        match SplashLoading::start(root.clone(), ffmpeg.clone()) {
+            Ok(loading) => Some(loading),
+            Err(error) => {
+                eprintln!("Publisher movie skipped: {error}");
+                assets.decoder_notice = Some("The movie decoder helper could not start.".into());
+                None
+            }
+        }
+    };
+    let skip_splash = skip_splash || splash_loading.is_none();
+    let menu_onload = menu_onload || assets.decoder_notice.is_some();
+    let decoder_cancel = Arc::new(AtomicBool::new(false));
+    let worker_cancel = decoder_cancel.clone();
+    let (done_sender, intro_worker_done) = std::sync::mpsc::channel();
     let music_path = root.content_join("Standard/sound/music/music_intro.wma");
     let music_decoder = ffmpeg.clone();
     let (intro_sender, intro_loading) = std::sync::mpsc::channel();
     let paths = crate::intro::Paths {
+        offline_seed,
         compatibility,
         installer: root,
         ffmpeg,
@@ -1501,19 +1665,25 @@ pub fn run(
         profile_root,
     };
     std::thread::spawn(move || {
-        let _ = intro_sender.stall_send(
-            crate::intro::Assets::load_with_source_options(paths, &source_options).map(
-                |mut assets| {
-                    assets.set_spatial_audio(spatial_audio);
-                    assets
-                },
-            ),
-            openmt2001::stall_site!("channel send"),
-        );
+        openmt2001::media_decoder::cancellable(worker_cancel, || {
+            let _ = intro_sender.stall_send(
+                crate::intro::Assets::load_with_source_options(paths, &source_options).map(
+                    |mut assets| {
+                        assets.set_spatial_audio(spatial_audio);
+                        assets
+                    },
+                ),
+                openmt2001::stall_site!("channel send"),
+            );
+        });
+        let _ = done_sender.send(());
     });
     let now = Instant::now();
     let mut app = App {
         intro_loading,
+        intro_worker_done,
+        decoder_cancel,
+        splash_loading,
         intro: None,
         cursors: None,
         cursor_mode: None,
@@ -1539,6 +1709,7 @@ pub fn run(
         intro_music_path: music_path,
         intro_music_decoder: music_decoder,
         failure: None,
+        repair_source_on_failure,
         physical_input_diagnostics: Default::default(),
         exit_after,
         window_size,
@@ -1564,7 +1735,7 @@ pub fn run(
         profile.finish();
     }
     result?;
-    if let Some(error) = app.failure {
+    if let Some(error) = app.failure.take() {
         return Err(error.into());
     }
     Ok(())
@@ -1886,6 +2057,29 @@ mod argument_tests {
     }
 
     #[test]
+    fn offline_seed_flag_is_explicit_and_validated() {
+        for (flags, expected) in [
+            (vec![], None),
+            (vec!["--seed", "0"], Some(0)),
+            (vec!["--seed", "73"], Some(73)),
+            (vec!["--seed", "0x49"], Some(73)),
+        ] {
+            let Ok(CommandLine::Run(options)) = parse(&flags) else {
+                panic!("expected a launch command");
+            };
+            assert_eq!(options.offline_seed, expected);
+        }
+        for flags in [
+            vec!["--seed"],
+            vec!["--seed", "-1"],
+            vec!["--seed", "4294967296"],
+            vec!["--seed", "bad"],
+        ] {
+            assert!(parse(&flags).is_err());
+        }
+    }
+
+    #[test]
     fn version_aliases_exit_before_launch_validation() {
         for flag in ["--version", "-V"] {
             assert!(matches!(parse(&[flag]), Ok(CommandLine::Version)));
@@ -1952,4 +2146,73 @@ pub(crate) fn version_line() -> String {
         env!("CARGO_PKG_VERSION"),
         openmt_frontend::build_info::COMMIT
     )
+}
+
+#[cfg(test)]
+mod source_repair_tests {
+    #[test]
+    fn source_failure_names_the_file_and_explains_recovery() {
+        let message = super::source_load_failure("archive.bin: invalid range", false);
+        assert!(message.contains("archive.bin"));
+        assert!(message.contains("Re-copy"));
+        assert!(message.contains("--setup"));
+        assert!(message.contains("another complete source"));
+    }
+}
+
+#[cfg(test)]
+mod profile_startup_tests {
+    #[test]
+    fn parseable_but_incomplete_profile_textures_report_recovery() {
+        let bytes = 0u32.to_le_bytes();
+        // The container parser accepts this authored empty collection.
+        openmt2001::texture::TextureSet::parse(&bytes).unwrap();
+        let error = crate::profile::validate_profile_textures(&bytes)
+            .expect_err("profile textures are required");
+        assert!(error.contains("textures.gtd"));
+        assert!(error.contains("Re-copy"));
+        assert!(error.contains("setup"));
+    }
+}
+
+#[cfg(test)]
+mod splash_loading_tests {
+    use super::*;
+    #[test]
+    fn unavailable_decoder_finishes_as_an_optional_movie_failure() {
+        let scratch = tempfile::tempdir().unwrap();
+        let loading = SplashLoading::start(
+            scratch.path().into(),
+            scratch.path().join("missing decoder"),
+        )
+        .unwrap();
+        let error = loading
+            .receiver
+            .recv_timeout(Duration::from_secs(4))
+            .unwrap()
+            .unwrap_err();
+        assert!(error.contains("skipped movies"));
+        assert!(error.contains("Re-extract"));
+    }
+    #[test]
+    fn closing_loading_cancels_a_pending_worker_without_waiting_for_gpu() {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let worker = cancel.clone();
+        let thread = std::thread::spawn(move || {
+            while !worker.load(Ordering::Relaxed) {
+                std::thread::yield_now();
+            }
+            let _ = sender.send(Err("cancelled".into()));
+        });
+        let loading = SplashLoading { receiver, cancel };
+        assert!(matches!(
+            loading.receiver.try_recv(),
+            Err(std::sync::mpsc::TryRecvError::Empty)
+        ));
+        let start = Instant::now();
+        drop(loading);
+        thread.join().unwrap();
+        assert!(start.elapsed() < Duration::from_secs(1));
+    }
 }

@@ -10,6 +10,7 @@ pub(super) fn with_intro(test: impl FnOnce(&mut Intro) + Send + 'static) {
             let path = openmt2001::fixtures::path;
             let mut assets = Assets::load(Paths {
                 compatibility: crate::compatibility::Mode::Modern,
+                offline_seed: None,
                 installer: path("INSTALLER"),
                 ffmpeg: openmt2001::fixtures::ffmpeg(),
                 scene: path("SCENE"),

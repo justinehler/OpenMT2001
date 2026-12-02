@@ -1,7 +1,8 @@
 //! Resource names the front end asks for. Their positions differ between
 //! versions and several are referred to only from code that differs too, so a
 //! name is located by its spelling: a whole terminated string on a pool
-//! boundary of an initialized data section.
+//! boundary of an initialized data section. Family ordinals also feed the
+//! numeric activation-preload plan in gameplay_values::audio.
 use std::collections::BTreeSet;
 
 use super::add;
@@ -77,9 +78,16 @@ const FAMILIES: &[(ItemKey<ResourceNames>, &str, &[&str])] = &[
 ];
 
 pub(super) fn extract_named(raw: &RawPe<'_>, builder: &mut StoreBuilder) -> Result<(), String> {
+    // Cache identity preserves the distinct legacy spelling. Admit it only
+    // when that exact terminated name exists in the supplied executable.
+    let aliases: Vec<_> = TRANSPORT
+        .iter()
+        .map(|name| name.to_ascii_lowercase().replace('\\', "//"))
+        .collect();
     let wanted = FAMILIES
         .iter()
         .flat_map(|(_, _, names)| names.iter().map(|name| name.as_bytes()))
+        .chain(aliases.iter().map(String::as_bytes))
         .collect();
     let found = present(raw, &wanted);
     for &(key, feature, names) in FAMILIES {
@@ -89,7 +97,38 @@ pub(super) fn extract_named(raw: &RawPe<'_>, builder: &mut StoreBuilder) -> Resu
             .and_then(|found| family(found, names));
         add(builder, key, feature, value)?;
     }
+    let preloads = found
+        .as_ref()
+        .map_err(|reason| *reason)
+        .and_then(|found| preload_family(found, &aliases));
+    add(
+        builder,
+        PRELOAD_EFFECT_NAMES,
+        "Cached sound preloads",
+        preloads,
+    )?;
     Ok(())
+}
+
+fn preload_family(found: &BTreeSet<&[u8]>, aliases: &[String]) -> Result<ResourceNames, Absence> {
+    crate::gameplay_values::audio::CACHED_SAMPLE_PRELOAD_ORDINALS
+        .iter()
+        .map(|&[family, index]| {
+            let name = match family {
+                0 => AUCTION.get(index).copied(),
+                1 => TRANSPORT.get(index).copied(),
+                2 => GAMEPLAY.get(index).copied(),
+                3 => aliases.get(index).map(String::as_str),
+                _ => None,
+            }
+            .ok_or(Absence::Malformed)?;
+            found
+                .contains(name.as_bytes())
+                .then(|| name.to_owned())
+                .ok_or(Absence::Missing)
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .map(ResourceNames)
 }
 
 /// A family is complete or absent: its consumer loads all of its files.

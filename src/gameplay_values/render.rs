@@ -157,3 +157,12 @@ pub const SCAFFOLD_LAST_FRAME: usize = 24;
 
 /// Distinct edge models for the ground or elevated scaffold floor.
 pub const SCAFFOLD_MODELS_PER_FLOOR: usize = 6;
+
+/// Mode-3 detail alpha comparison reference, normalized to the texture domain.
+pub const DETAIL_ALPHA_REF: f64 = 128.0 / 255.0;
+
+/// Landscape material rows used by the building constructor.
+pub const LANDSCAPE_FACADE_BASE: usize = 0;
+pub const LANDSCAPE_FLAT_ROOF: usize = 1;
+pub const LANDSCAPE_SECOND_ROOF: usize = 2;
+pub const LANDSCAPE_PITCHED_ROOF: usize = 7;

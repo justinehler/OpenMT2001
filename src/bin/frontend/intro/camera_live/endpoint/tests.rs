@@ -45,6 +45,7 @@ fn input() -> Input {
             low_height: false,
         },
         mode13: Mode13Input {
+            district_keys: [false; 4],
             enable_translation: true,
             enable_keyboard: true,
             enable_zoom: true,
@@ -854,9 +855,11 @@ fn camera_sample_and_ready_result_keep_pcm_behind_unavailable_newer_focus_prefix
     let view = ui.pending_sound_view.as_mut().unwrap();
     super::super::context::pending_sound_service(view, super::super::SoundBoundary::Existing2d)
         .unwrap();
+    // 0x4ac650/0x4ac5d0 run a newly loaded member at the current level, even
+    // while the wrapper remains suspended. The completed Loss set it to zero.
     assert_eq!(
         view.era_audio_player.composition_song_state(),
-        Some((true, 0.))
+        Some((false, 0.))
     );
     let snapshot = focus::poll_result(&result_rx, Some(&gate))
         .unwrap()
@@ -866,7 +869,7 @@ fn camera_sample_and_ready_result_keep_pcm_behind_unavailable_newer_focus_prefix
         .apply(crate::era_audio::Operation::Stop)
         .unwrap();
     let result_music = crate::result_presentation::audio::composition_result_pcm(&mixer, &audio);
-    assert!(result_music.is_paused());
+    assert!(!result_music.is_paused());
     assert_eq!(result_music.volume(), 0.);
     assert!(output.by_ref().take(1024).all(|sample| sample == 0.));
     route.detach();

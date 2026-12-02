@@ -175,6 +175,26 @@ struct SignalGlows {
 
 #[cfg(feature = "graphics")]
 impl Layer {
+    pub fn draw_passes(&self) -> crate::render::CityLightPasses {
+        let mut points = self
+            .groups
+            .first()
+            .map(|group| group.0)
+            .into_iter()
+            .chain(self.signals.as_ref().map(|signals| signals.draw))
+            .chain(self.landing.as_ref().map(|landing| landing.0))
+            .collect::<Vec<_>>();
+        points.sort_unstable();
+        points.dedup();
+        let mut pools = self
+            .pools
+            .as_ref()
+            .map_or_else(Vec::new, |pools| pools.draw_indices().to_vec());
+        // 004b69f0 emits lamp points after both volume and inner-glow passes.
+        pools.extend(self.groups.get(1).map(|group| group.0));
+        crate::render::CityLightPasses { points, pools }
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn load(
         original: crate::render_scene::OriginalAssets<'_>,

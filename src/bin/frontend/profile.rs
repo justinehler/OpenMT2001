@@ -14,10 +14,21 @@ use std::{
     path::{Path, PathBuf},
 };
 
+fn profile_item<'a, T>(items: &'a [T], index: usize, file: &str) -> Result<&'a T, String> {
+    items.get(index).ok_or_else(|| format!("OpenMT2001 cannot use profile asset '{file}': required item {index} is missing. Re-copy the complete archive from your original game, or choose another source in setup."))
+}
+
+/// Startup needs the profile controls as well as a valid collection header.
+/// A short but parseable archive must return an error before any screen indexes it.
+pub fn validate_profile_textures(bytes: &[u8]) -> Result<TextureSet<'_>, String> {
+    openmt2001::player_config::validate_profile_textures(bytes)
+}
+
 pub struct Profiles {
     pub names: Vec<String>,
     pub current: Option<usize>,
     path: PathBuf,
+    observed: std::cell::RefCell<Option<Vec<u8>>>,
 }
 impl Profiles {
     /// The selected player's name as original code-page bytes: the identity
@@ -75,7 +86,9 @@ impl Profiles {
                 Some(current)
             }
         });
-        self.save()?;
+        let _lock = self.save_and_hold()?;
+        // Hold the index lock until cleanup finishes, so another instance
+        // cannot re-register this identity while its files are being removed.
         // Once the profile list is published, a cleanup error must not roll
         // the in-memory selection back to a deleted profile. Cleanup belongs
         // only to this confirmed deletion, never to later registration.
@@ -99,21 +112,54 @@ impl Profiles {
                 return Ok(Self {
                     names: vec![],
                     current: None,
+                    observed: Default::default(),
                     path,
                 });
             }
             Err(e) => return Err(e.to_string()),
         };
         let mut lines = raw.lines();
-        if lines.next() != Some("OpenMT2001 profiles 1") {
-            return Err("unsupported V2 profile file".into());
+        let version = lines.next().ok_or("missing profile file header")?;
+        let framed = match version {
+            "OpenMT2001 profiles 1" => false,
+            "OpenMT2001 profiles 2" => true,
+            _ => return Err("unsupported V2 profile file".into()),
+        };
+        if framed && lines.next().is_none_or(str::is_empty) {
+            return Err("missing profile revision".into());
         }
         let selected = lines
             .next()
             .ok_or("missing selected profile")?
             .parse::<i32>()
             .map_err(|e| e.to_string())?;
-        let names: Vec<String> = lines.map(str::to_owned).collect();
+        let names: Vec<String> = if framed {
+            use sha2::{Digest, Sha256};
+            let count = lines
+                .next()
+                .ok_or("missing profile count")?
+                .parse::<usize>()
+                .map_err(|e| e.to_string())?;
+            let names: Vec<_> = lines.by_ref().take(count).map(str::to_owned).collect();
+            let checksum = lines.next().ok_or("incomplete profile index")?;
+            if names.len() != count || lines.next().is_some() {
+                return Err("invalid profile count".into());
+            }
+            let (body, _) = raw
+                .strip_suffix('\n')
+                .and_then(|raw| raw.rsplit_once('\n'))
+                .ok_or("incomplete profile index")?;
+            let expected = format!(
+                "sha256:{:x}",
+                Sha256::digest(format!("{body}\n").as_bytes())
+            );
+            if checksum != expected {
+                return Err("profile index checksum mismatch".into());
+            }
+            names
+        } else {
+            lines.map(str::to_owned).collect()
+        };
         if names.iter().any(|n| !valid_name(n))
             || names
                 .iter()
@@ -133,19 +179,56 @@ impl Profiles {
         Ok(Self {
             names,
             current,
+            observed: std::cell::RefCell::new(Some(raw.into_bytes())),
             path,
         })
     }
     fn save(&self) -> Result<(), String> {
-        let raw = format!(
-            "OpenMT2001 profiles 1\n{}\n{}",
+        self.save_and_hold().map(drop)
+    }
+    fn save_and_hold(&self) -> Result<fs::File, String> {
+        use sha2::{Digest, Sha256};
+        let mut stage =
+            openmt2001::durable_write::PreparedWrite::new(&self.path).map_err(|e| e.to_string())?;
+        let latest = match fs::read(stage.destination()) {
+            Ok(bytes) => Some(bytes),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error.to_string()),
+        };
+        if latest != *self.observed.borrow() {
+            return Err(
+                "Player list changed in another instance; restart this instance before editing players"
+                    .into(),
+            );
+        }
+        // A fresh revision also distinguishes delete/re-registration of the
+        // same name. Count and checksum detect complete-line truncation. The
+        // legacy reader above remains available for existing profile indexes.
+        static SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let timestamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|e| e.to_string())?
+            .as_nanos();
+        let revision = SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let mut raw = format!(
+            "OpenMT2001 profiles 2\n{}-{timestamp}-{revision}\n{}\n{}\n{}",
+            std::process::id(),
             self.current.map_or(-1, |i| i as i32),
+            self.names.len(),
             self.names
                 .iter()
                 .map(|n| format!("{n}\n"))
                 .collect::<String>()
         );
-        openmt2001::durable_write::write(&self.path, raw.as_bytes()).map_err(|e| e.to_string())
+        let checksum = format!("sha256:{:x}\n", Sha256::digest(raw.as_bytes()));
+        raw.push_str(&checksum);
+        let bytes = raw.into_bytes();
+        stage.write_and_sync(&bytes).map_err(|e| e.to_string())?;
+        stage
+            .publish_and_hold(true, || {
+                self.observed.replace(Some(bytes));
+            })
+            .map_err(|e| e.to_string())
     }
 }
 /// A stored or entered profile name: printable Windows-1252 text within the
@@ -247,18 +330,25 @@ impl Profile {
         let uv = mesh.uvs();
         let mut base = vec![];
         for part in mesh.parts.iter().take(4).chain(mesh.parts.get(6)) {
-            let tex = TextureSet::parse(payload(mesh.texture_names[part.texture as usize])?)
-                .map_err(|e| e.to_string())?;
-            let mut s = Surface::from_cached_texture(&tex.textures[0]);
+            let tex = TextureSet::parse(payload(profile_item(
+                &mesh.texture_names,
+                part.texture as usize,
+                "login_select.tm",
+            )?)?)
+            .map_err(|e| e.to_string())?;
+            let mut s =
+                Surface::from_cached_texture(profile_item(&tex.textures, 0, "profile texture")?);
             for i in part.vertex_indices() {
+                let pos = profile_item(&pos, i, "login_select.tm positions")?;
+                let uv = profile_item(&uv, i, "login_select.tm UVs")?;
                 s.vertices
-                    .push([pos[i][0], -pos[i][1], 0.5, 1., 1., 1., uv[i][0], uv[i][1]]);
+                    .push([pos[0], -pos[1], 0.5, 1., 1., 1., uv[0], uv[1]]);
                 s.alpha.push(255);
             }
             base.push(s);
         }
-        let generic = TextureSet::parse(payload("gamedata2\\GenericTextures640\\textures.gtd")?)
-            .map_err(|e| e.to_string())?;
+        let generic =
+            validate_profile_textures(payload("gamedata2\\GenericTextures640\\textures.gtd")?)?;
         let mut slider_textures = vec![Surface::solid(); 109];
         for first in [105, 93] {
             for state in 0..4 {
@@ -271,8 +361,12 @@ impl Profile {
             }
         }
         for (part, texture) in [(7, 287), (8, 273), (9, 274)] {
-            let mut s = Surface::from_cached_texture(&generic.textures[texture]);
-            let [l, t, r, b] = regions[part].bounds;
+            let mut s = Surface::from_cached_texture(profile_item(
+                &generic.textures,
+                texture,
+                "GenericTextures640/textures.gtd",
+            )?);
+            let [l, t, r, b] = profile_item(&regions, part, "login_select.tm")?.bounds;
             s.quad(
                 [[l, t], [l, b], [r, b], [r, t]],
                 [[0., 0.], [0., 1.], [1., 1.], [1., 0.]],
@@ -287,17 +381,27 @@ impl Profile {
             .collect();
         let pos = mesh.positions(0)?;
         let uv = mesh.uvs();
-        let tex = TextureSet::parse(payload(mesh.texture_names[0])?).map_err(|e| e.to_string())?;
-        let mut border = Surface::from_cached_texture(&tex.textures[0]);
-        for i in mesh.parts[0].vertex_indices() {
+        let tex = TextureSet::parse(payload(profile_item(
+            &mesh.texture_names,
+            0,
+            "confirm_panel.tm",
+        )?)?)
+        .map_err(|e| e.to_string())?;
+        let mut border =
+            Surface::from_cached_texture(profile_item(&tex.textures, 0, "profile texture")?);
+        for i in profile_item(&mesh.parts, 0, "confirm_panel.tm")?.vertex_indices() {
+            let pos = profile_item(&pos, i, "confirm_panel.tm positions")?;
+            let uv = profile_item(&uv, i, "confirm_panel.tm UVs")?;
             border
                 .vertices
-                .push([pos[i][0], -pos[i][1], 0.5, 1., 1., 1., uv[i][0], uv[i][1]]);
+                .push([pos[0], -pos[1], 0.5, 1., 1., 1., uv[0], uv[1]]);
             border.alpha.push(255);
         }
         let fonts = TextureSet::parse(payload("gamedata2\\font640\\textures.gtd")?)
             .map_err(|e| e.to_string())?
-            .textures[2..4]
+            .textures
+            .get(2..4)
+            .ok_or("profile font640/textures.gtd is incomplete")?
             .iter()
             .map(Surface::from_cached_texture)
             .collect();
@@ -307,11 +411,13 @@ impl Profile {
             .map_err(|e| e.to_string())?;
         let list_fonts = TextureSet::parse(payload("gamedata2\\font640\\textures.gtd")?)
             .map_err(|e| e.to_string())?
-            .textures[6..8]
+            .textures
+            .get(6..8)
+            .ok_or("profile font640/textures.gtd is incomplete")?
             .iter()
             .map(Surface::from_cached_texture)
             .collect();
-        let mut list_bounds = regions[5].bounds;
+        let mut list_bounds = profile_item(&regions, 5, "login_select.tm")?.bounds;
         // 42e000 insets the text viewport vertically by one on each edge;
         // 42df90 uses font3, gap2, and scroll=-1 (cancelling its top inset).
         list_bounds[3] -= 2.;
@@ -1158,6 +1264,60 @@ mod tests {
     }
 
     #[test]
+    fn stale_profile_deletion_cannot_remove_a_reregistered_identity() {
+        let scratch = Scratch::new();
+        let mut first = scratch.load();
+        first.input("Cedar");
+        first.activate(0);
+        let mut stale = scratch.load();
+        first.store.delete_chosen(0).unwrap();
+        let mut replacement = scratch.load();
+        replacement.input("Cedar");
+        replacement.activate(0);
+        assert!(replacement.error.is_none());
+        let progress = crate::campaign_store::profile_path(&scratch.0, b"Cedar");
+        fs::create_dir_all(progress.parent().unwrap()).unwrap();
+        fs::write(&progress, b"Pk4!fresh#n7").unwrap();
+        assert!(stale.store.delete_chosen(0).is_err());
+        assert_eq!(fs::read(&progress).unwrap(), b"Pk4!fresh#n7");
+        assert_eq!(scratch.load().store.names, ["Cedar"]);
+    }
+    #[test]
+    fn framed_profile_index_refuses_a_complete_line_truncated_prefix() {
+        let scratch = Scratch::new();
+        let mut profile = scratch.load();
+        profile.input("Cedar");
+        profile.activate(0);
+        let path = scratch.0.join("profiles.txt");
+        let raw = fs::read_to_string(&path).unwrap();
+        let prefix = raw
+            .lines()
+            .take(5)
+            .map(|line| format!("{line}\n"))
+            .collect::<String>();
+        fs::write(&path, prefix).unwrap();
+        assert!(Profiles::load(scratch.0.clone()).is_err());
+    }
+
+    #[test]
+    fn stale_profile_registration_cannot_discard_a_newer_registration() {
+        let scratch = Scratch::new();
+        let mut first = scratch.load();
+        let mut second = scratch.load();
+        first.input("Cedar");
+        first.activate(0);
+        assert!(first.error.is_none());
+        second.input("Willow");
+        second.activate(0);
+        let reopened = scratch.load();
+        assert!(reopened.store.names.iter().any(|name| name == "Cedar"));
+        // A stale edit may be refused, but must never replace Cedar's entry.
+        if second.error.is_none() {
+            assert!(reopened.store.names.iter().any(|name| name == "Willow"));
+        }
+    }
+
+    #[test]
     fn first_launch_registration_blocks_back_and_requires_a_name() {
         let scratch = Scratch::new();
         let mut profile = scratch.load();
@@ -1257,6 +1417,9 @@ mod tests {
                 Profiles {
                     names: (0..12).map(|i| format!("Player {i}")).collect(),
                     current: Some(active),
+                    observed: std::cell::RefCell::new(
+                        fs::read(scratch.0.join("profiles.txt")).ok(),
+                    ),
                     path: scratch.0.join("profiles.txt"),
                 },
             );
@@ -1285,6 +1448,7 @@ mod tests {
             Profiles {
                 names: (0..9).map(|i| format!("Player {i}")).collect(),
                 current: Some(8),
+                observed: std::cell::RefCell::new(fs::read(scratch.0.join("profiles.txt")).ok()),
                 path: scratch.0.join("profiles.txt"),
             },
         );
@@ -1328,6 +1492,7 @@ mod tests {
             let store = Profiles {
                 names: vec!["Alice".into(), "Bob".into()],
                 current: Some(0),
+                observed: std::cell::RefCell::new(fs::read(scratch.0.join("profiles.txt")).ok()),
                 path: scratch.0.join("profiles.txt"),
             };
             store.save().unwrap();
@@ -1350,6 +1515,7 @@ mod tests {
             Profiles {
                 names: (1..=12).map(|i| format!("Player{i}")).collect(),
                 current: Some(current),
+                observed: std::cell::RefCell::new(fs::read(scratch.0.join("profiles.txt")).ok()),
                 path: scratch.0.join("profiles.txt"),
             }
             .save()
@@ -1376,6 +1542,9 @@ mod tests {
                 Profiles {
                     names: (1..=12).map(|i| format!("Player{i}")).collect(),
                     current,
+                    observed: std::cell::RefCell::new(
+                        fs::read(scratch.0.join("profiles.txt")).ok(),
+                    ),
                     path: scratch.0.join("profiles.txt"),
                 },
             );
@@ -1411,6 +1580,7 @@ mod tests {
             Profiles {
                 names: vec!["Alice".into()],
                 current: Some(0),
+                observed: std::cell::RefCell::new(fs::read(scratch.0.join("profiles.txt")).ok()),
                 path: scratch.0.join("profiles.txt"),
             },
         );
@@ -1433,6 +1603,9 @@ mod tests {
                 Profiles {
                     names: vec!["Alice".into(), "Bob".into(), "Carol".into()],
                     current: Some(2),
+                    observed: std::cell::RefCell::new(
+                        fs::read(scratch.0.join("profiles.txt")).ok(),
+                    ),
                     path: scratch.0.join("profiles.txt"),
                 },
             );
@@ -1499,6 +1672,7 @@ mod tests {
             Profiles {
                 names: (1..=count).map(|i| format!("Player{i}")).collect(),
                 current: Some(0),
+                observed: std::cell::RefCell::new(fs::read(scratch.0.join("profiles.txt")).ok()),
                 path: scratch.0.join("profiles.txt"),
             }
             .save()
@@ -1631,6 +1805,7 @@ mod tests {
             store: Profiles {
                 names: vec!["Alice".into(), "Bob".into()],
                 current: Some(0),
+                observed: std::cell::RefCell::new(fs::read(root.join("profiles.txt")).ok()),
                 path: root.join("profiles.txt"),
             },
             visible: true,
@@ -2028,6 +2203,7 @@ mod tests {
         let mut store = Profiles {
             names: vec!["Alice".into(), "Bob".into(), "Carol".into()],
             current: Some(0),
+            observed: std::cell::RefCell::new(fs::read(root.join("profiles.txt")).ok()),
             path: root.join("profiles.txt"),
         };
         store.delete_chosen(1).unwrap();
@@ -2089,6 +2265,9 @@ mod tests {
             store: Profiles {
                 names: (0..9).map(|i| format!("Player {i}")).collect(),
                 current: None,
+                observed: std::cell::RefCell::new(
+                    fs::read(PathBuf::from("unused/profiles.txt")).ok(),
+                ),
                 path: PathBuf::from("unused/profiles.txt"),
             },
             visible: true,
@@ -2276,6 +2455,7 @@ impl Profile {
             Profiles {
                 current: (!names.is_empty()).then_some(0),
                 names,
+                observed: std::cell::RefCell::new(fs::read(root.join("profiles.txt")).ok()),
                 path: root.join("profiles.txt"),
             },
         )

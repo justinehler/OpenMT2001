@@ -4,8 +4,11 @@
 use super::Progress;
 use std::{
     io::{self, BufRead, Write},
-    process::{Child, ChildStdin, Command, Stdio},
-    sync::Arc,
+    process::{Command, Stdio},
+    sync::{
+        Arc,
+        mpsc::{SyncSender, channel, sync_channel},
+    },
     time::{Duration, Instant},
 };
 use winit::{
@@ -15,47 +18,64 @@ use winit::{
     keyboard::{Key, NamedKey},
     window::{Window, WindowId},
 };
+mod lifecycle;
+use lifecycle::ManagedChild;
 const ENV: &str = "OPENMT2001_SETUP_PROGRESS_WINDOW";
+const TITLE: &str = "OPENMT2001_SETUP_PROGRESS_TITLE";
 
 pub(crate) struct ProgressWindow {
-    child: Child,
-    input: Option<ChildStdin>,
+    // Close the writer before shutting down its child.
+    input: Option<SyncSender<lifecycle::Update>>,
+    child: ManagedChild,
     last: Instant,
 }
 impl ProgressWindow {
     pub fn open() -> Result<Self, String> {
-        let mut child = Command::new(std::env::current_exe().map_err(|e| e.to_string())?)
+        Self::open_titled("Extracting game files — Escape cancels")
+    }
+    pub fn open_titled(title: &str) -> Result<Self, String> {
+        let child = Command::new(std::env::current_exe().map_err(|e| e.to_string())?)
             .env(ENV, "1")
+            .env(TITLE, title)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
-            .map_err(|e| format!("Cannot open extraction progress: {e}"))?;
-        let mut ready = String::new();
-        let read = child
-            .stdout
-            .take()
-            .ok_or("Missing progress handshake")
-            .and_then(|stdout| {
-                io::BufReader::new(stdout)
-                    .read_line(&mut ready)
-                    .map_err(|_| "Cannot read progress handshake")
-            });
-        if read.is_err() || ready.trim() != "ready" {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(
-                "Could not open the extraction progress window; no files were extracted".into(),
-            );
-        }
-        let input = child.stdin.take();
+            .map_err(|e| format!("Setup could not open its progress window: {e}. No files were copied. Try setup again."))?;
+        let mut child = ManagedChild(Some(child));
+        let process = child.0.as_mut().ok_or("Missing progress process")?;
+        let stdout = process.stdout.take().ok_or("Missing progress handshake")?;
+        let (sender, receiver) = channel();
+        std::thread::spawn(move || {
+            let mut line = String::new();
+            let read = io::BufReader::new(std::io::Read::take(stdout, 64)).read_line(&mut line);
+            let _ = sender.send(read.is_ok() && line.trim() == "ready");
+        });
+        lifecycle::ready(&receiver, Duration::from_secs(15))?;
+        let mut input = process.stdin.take().ok_or("Missing progress input")?;
+        let (sender, receiver) = sync_channel::<lifecycle::Update>(1);
+        std::thread::spawn(move || {
+            while let Ok((text, acknowledged)) = receiver.recv() {
+                let result = input.write_all(text.as_bytes()).is_ok();
+                let _ = acknowledged.send(result);
+                if !result {
+                    break;
+                }
+            }
+        });
         Ok(Self {
             child,
-            input,
+            input: Some(sender),
             last: Instant::now() - Duration::from_secs(1),
         })
     }
+    pub fn is_running(&mut self) -> bool {
+        self.child
+            .0
+            .as_mut()
+            .is_some_and(|child| matches!(child.try_wait(), Ok(None)))
+    }
     pub fn update(&mut self, progress: Progress) -> bool {
-        if !matches!(self.child.try_wait(), Ok(None)) {
+        if !self.is_running() {
             return false;
         }
         if self.last.elapsed() < Duration::from_millis(80)
@@ -64,25 +84,21 @@ impl ProgressWindow {
             return true;
         }
         self.last = Instant::now();
-        let Some(input) = self.input.as_mut() else {
+        let Some(input) = self.input.as_ref() else {
             return false;
         };
         let path = progress
             .path
             .to_string_lossy()
             .replace(['\n', '\r', '\t'], " ");
-        writeln!(
+        lifecycle::update(
             input,
-            "{}\t{}\t{path}",
-            progress.completed_bytes, progress.total_bytes
+            format!(
+                "{}\t{}\t{path}\n",
+                progress.completed_bytes, progress.total_bytes
+            ),
+            Duration::from_secs(2),
         )
-        .is_ok()
-    }
-}
-impl Drop for ProgressWindow {
-    fn drop(&mut self) {
-        self.input.take();
-        let _ = self.child.wait();
     }
 }
 
@@ -154,7 +170,10 @@ impl ApplicationHandler<Update> for App {
             let window = Arc::new(
                 event_loop.create_window(
                     Window::default_attributes()
-                        .with_title("Extracting game files — Escape cancels")
+                        .with_title(
+                            std::env::var(TITLE)
+                                .unwrap_or_else(|_| "Preparing game files — Escape cancels".into()),
+                        )
                         .with_inner_size(winit::dpi::LogicalSize::new(640., 160.))
                         .with_resizable(false),
                 )?,
@@ -184,9 +203,11 @@ impl ApplicationHandler<Update> for App {
                     (done as f64 / total as f64).clamp(0., 1.) as f32
                 };
                 if let Some(g) = &self.graphics {
-                    g.window.set_title(&format!(
-                        "{}% — {done}/{total} bytes — {path} — Escape cancels",
-                        (self.fraction * 100.) as u32
+                    g.window.set_title(&progress_title(
+                        (self.fraction * 100.) as u32,
+                        done,
+                        total,
+                        &path,
                     ));
                     g.window.request_redraw();
                 }
@@ -212,6 +233,10 @@ impl ApplicationHandler<Update> for App {
             _ => {}
         }
     }
+}
+fn progress_title(percent: u32, done: u64, total: u64, path: &str) -> String {
+    let path = super::super::setup_report::compact_path(std::path::Path::new(path));
+    format!("{percent}% — Escape cancels — {done}/{total} bytes — {path}")
 }
 struct Graphics {
     window: Arc<Window>,
@@ -342,5 +367,15 @@ impl Graphics {
         }
         self.queue.submit([encoder.finish()]);
         self.queue.present(frame);
+    }
+}
+#[cfg(test)]
+mod title_tests {
+    #[test]
+    fn cancellation_stays_visible_before_a_long_file_name() {
+        let title = super::progress_title(25, 1024, 4096, &"invented-folder/".repeat(1000));
+        assert!(title.starts_with("25% — Escape cancels"));
+        assert!(title.chars().count() < 150);
+        assert!(title.contains('…'));
     }
 }

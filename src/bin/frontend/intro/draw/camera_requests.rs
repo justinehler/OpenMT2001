@@ -116,10 +116,6 @@ impl Intro {
                 view.camera_endpoint = Some(endpoint);
                 result?;
             }
-            // Keep frame-owned audio running even when logic is paused or
-            // the worker is waiting. A completed Sample has published the
-            // authoritative pre-interpolation listener during the drain above.
-            camera_live::audio::service_frame(view, self.focus.sent() == self.focus.completed())?;
             Self::poll_camera_save(view);
             answer_auction_scene_requests(view, &self.renderer, &self.assets)?;
             view.auction.service_actors(&self.renderer)?;
