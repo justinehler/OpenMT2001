@@ -1,8 +1,13 @@
 //! A containing binding/registration transfers the actual completed layout.
-//! FullMain reset/selected-control activation remains explicitly unavailable.
+//! Lifecycle dispatch borrows the actual Product and requires controller hosts.
 use super::super::super::main_construction::{CompletedMainLayout, NodeId};
 use super::{typed_panel::*, *};
+#[path = "main_toolbar_runtime.rs"]
+mod runtime;
+pub use runtime::{Controller, ControllerAction, Host, State};
 pub struct Main {
+    pub state: State,
+    failed: bool,
     pub owner: PanelOwner,
     pub primitive: super::super::Panel,
     pub layout: CompletedMainLayout,
@@ -11,6 +16,7 @@ pub struct Main {
 }
 impl Main {
     pub fn show(&mut self, group: &mut PointerGroup, game_busy: bool) -> Result<(), String> {
+        self.ready()?;
         if self.owner.begin_show()? {
             //41ed70 immediately calls the common hide when the game is idle.
             if !game_busy {
@@ -22,16 +28,9 @@ impl Main {
     }
     ///41ed90 is RET; common transition and selected-root cleanup still apply.
     pub fn hide(&mut self, group: &mut PointerGroup) -> Result<(), String> {
+        self.ready()?;
         self.owner.hide(group)?;
         Ok(())
-    }
-    pub fn reset(&mut self) -> Result<(), String> {
-        self.owner.require_registered()?;
-        Err("Main reset requires 41fae0 and actual case/control reset consumers; retained layout cannot substitute a successful reset".into())
-    }
-    pub fn event(&mut self, _code: u32, _key: u32, _detail: u32) -> Result<(), String> {
-        self.owner.require_registered()?;
-        Err("Main event requires actual mode activation and selected-control consumers; input/render admission remains closed".into())
     }
 }
 impl Primary {
@@ -51,6 +50,7 @@ impl Primary {
             .as_ref()
             .ok_or("Actual A/F primitive owner absent")?;
         layout.check_containing_binding(primitives)?;
+        let state = State::take(primitives.cells())?;
         let mut children = Vec::new();
         for &id in &layout.node(layout.root())?.children {
             let node = layout.node(id)?;
@@ -73,6 +73,8 @@ impl Primary {
             let (mut owner, primitive) = PanelOwner::take_bound(primitives, PanelId::A)?;
             owner.panel.children = children.iter().map(|&(widget, _)| widget).collect();
             self.main = Some(Main {
+                state,
+                failed: false,
                 owner,
                 primitive,
                 layout: slot.take().unwrap(),
@@ -121,3 +123,56 @@ impl Primary {
 #[cfg(test)]
 #[path = "main_transfer_tests.rs"]
 mod tests;
+
+impl Primary {
+    pub fn reset_main(
+        &mut self,
+        images: &crate::intro::camera_live::process_images::Images,
+        fonts: &mut Fonts,
+        host: &mut impl Host,
+    ) -> Result<(), String> {
+        if self.phase == Phase::Failed {
+            return Err("Primary failed".into());
+        }
+        let result = self.main.as_mut().ok_or("Main absent")?.reset(
+            self.retained
+                .as_mut()
+                .ok_or("Actual A/F resources absent")?,
+            images,
+            fonts,
+            host,
+        );
+        if result.is_err() {
+            self.phase = Phase::Failed;
+        }
+        result
+    }
+    pub fn main_event(
+        &mut self,
+        code: u32,
+        key: u32,
+        detail: u32,
+        images: &crate::intro::camera_live::process_images::Images,
+        fonts: &mut Fonts,
+        host: &mut impl Host,
+    ) -> Result<(), String> {
+        if self.phase == Phase::Failed {
+            return Err("Primary failed".into());
+        }
+        let result = self.main.as_mut().ok_or("Main absent")?.event(
+            code,
+            key,
+            detail,
+            self.retained
+                .as_mut()
+                .ok_or("Actual A/F resources absent")?,
+            images,
+            fonts,
+            host,
+        );
+        if result.is_err() {
+            self.phase = Phase::Failed;
+        }
+        result
+    }
+}

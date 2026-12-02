@@ -202,7 +202,7 @@ impl Primary {
         self.group.as_ref()
     }
     pub fn require_complete(&self) -> Result<(), String> {
-        Err("Primary graph is incomplete: missing containing layouts and currency/resource join remain unavailable".into())
+        Err("Primary layouts do not complete shared-resource/host/render adoption or the process graph installation".into())
     }
     /// Failures retain every reached Text/descriptor owner and disallow replay.
     pub fn construct_world(
@@ -715,3 +715,7 @@ pub(crate) mod navigator_transfer;
 
 #[path = "main_transfer.rs"]
 pub(crate) mod main_transfer;
+
+#[cfg(test)]
+#[path = "primary_chain_tests.rs"]
+mod chain_tests;

@@ -903,7 +903,7 @@ impl Primary {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::intro::camera_live::primitive_factory::tests as primitive;
     fn primary() -> Primary {
@@ -946,7 +946,7 @@ mod tests {
         }
         Primary::new(Arc::new(data), models).unwrap()
     }
-    fn resources() -> Resources {
+    pub(crate) fn resources() -> Resources {
         Resources {
             region_names: std::array::from_fn(|i| format!("ZONE_{i}")),
             empty: Vec::new(),
@@ -1010,7 +1010,7 @@ mod tests {
                 .is_err()
         );
     }
-    fn control_resources() -> ControlResources {
+    pub(crate) fn control_resources() -> ControlResources {
         ControlResources {
             images: (0..200).map(|i| (i, ImageRef::Invalid)).collect(),
             default_caption: b"Mica".to_vec(),

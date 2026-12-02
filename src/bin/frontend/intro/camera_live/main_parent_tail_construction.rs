@@ -17,12 +17,16 @@ impl Deref for CompletedMainLayout {
     }
 }
 impl CompletedMainLayout {
+    /// Mutate the same boxed Product node; no second control arena is created.
+    pub(crate) fn retained_node_mut(&mut self, id: NodeId) -> Result<&mut Node, String> {
+        self.prefix.prefix.prefix.prefix.inner.node_mut(id)
+    }
     pub fn phase(&self) -> MainPhase {
         self.prefix.phase()
     }
     pub fn require_full_main(&self) -> Result<(), String> {
         if self.phase() == MainPhase::Registered {
-            return Err("Main layout is registered; 41fae0/reset/mode consumers and complete process graph remain unavailable".into());
+            return Err("Main layout is registered; production controller hosts, shared resources and process graph installation remain unavailable".into());
         }
         Err("41dcf0 completed/AwaitingBinding:43ba52 A184 store and43cf4e/43c600 require actual43cc60 Primary group after Clock and all12 preceding owned registrations; containing factory,41eb40/Graph/input/timers unavailable".into())
     }

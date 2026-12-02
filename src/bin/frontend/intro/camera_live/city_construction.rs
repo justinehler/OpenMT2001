@@ -1608,11 +1608,11 @@ impl Primary {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::intro::camera_live::primitive_factory::tests as primitive;
     use crate::ui_text::case_zero_text::fixtures;
-    fn resources() -> Resources {
+    pub(crate) fn resources() -> Resources {
         Resources {
             names: openmt2001::game_data::interface::PanelNames {
                 previous: b"REED".to_vec(),

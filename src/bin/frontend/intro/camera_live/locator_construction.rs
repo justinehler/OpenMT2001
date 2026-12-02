@@ -9,7 +9,7 @@ use crate::intro::camera_live::visual_construction::Visual;
 
 /// Source region slots retain the two unwritten holes as None. Names identify
 /// resources in the caller's model; they are never captions or language text.
-fn regions(
+pub(super) fn regions(
     mut resolve: impl FnMut(&str) -> Result<[f32; 4], String>,
 ) -> Result<[Option<[f32; 4]>; values::LOCATOR_REGIONS], String> {
     let names = [
@@ -82,7 +82,7 @@ pub struct Locator {
 impl Locator {
     pub fn begin(builder: &mut Builder) -> Result<Self, String> {
         Ok(Self {
-            owner: PanelOwner::bind(builder, PanelId::H, 0x237c, None)?,
+            owner: PanelOwner::bind(builder, PanelId::H, values::LOCATOR_OWNER_SPAN, None)?,
             regions: [None; values::LOCATOR_REGIONS],
             labels: std::array::from_fn(|_| RetainedText::new([0.; 4])),
             controls: Vec::new(),
@@ -649,7 +649,7 @@ impl Primary {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::intro::camera_live::primitive_factory::tests as primitive;
     use crate::ui_text::case_zero_text::fixtures;
@@ -765,7 +765,7 @@ mod tests {
             key_target: None,
         });
     }
-    fn resources() -> Resources {
+    pub(crate) fn resources() -> Resources {
         Resources {
             controls: input(),
             composite_sample: b"fennel".to_vec(),

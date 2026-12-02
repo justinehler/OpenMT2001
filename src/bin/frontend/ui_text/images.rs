@@ -137,3 +137,27 @@ impl Images {
         Ok(r.dimensions[axis].wrapping_mul([640, 480][axis]) / divisor)
     }
 }
+
+#[cfg(any(test, feature = "test-support"))]
+impl Images {
+    pub fn invented(count: usize) -> Self {
+        Self {
+            construction_identity: super::ResourceIdentity::new(),
+            path: "invented/images".into(),
+            archive_range: 0..0,
+            metadata: [0; 13],
+            ui_dimensions: [640, 480],
+            bytes: Vec::new(),
+            records: (0..count)
+                .map(|ordinal| Record {
+                    ordinal,
+                    registration: 0x68ae28 + ordinal as u32 * 4,
+                    range: 0..0,
+                    dimensions: [13, 17],
+                    header: [0; 14],
+                    scale: None,
+                })
+                .collect(),
+        }
+    }
+}

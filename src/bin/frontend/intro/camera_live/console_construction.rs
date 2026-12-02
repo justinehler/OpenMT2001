@@ -15,6 +15,9 @@ pub enum Phase {
     Ready,
     Failed,
 }
+pub(super) const OUTPUT_REGION: &str = "P_CONSOLE_MAIN_WINDOW";
+pub(super) const INPUT_REGION: &str = "P_CONSOLE_INPUT_WINDOW";
+
 /// Text is borrowed from the player's resource owner, including version-specific
 /// build stamps. No original console strings or command names live in this module.
 pub struct Resources {
@@ -147,7 +150,7 @@ impl Console {
         result
     }
     fn layout_inner(&mut self, builder: &mut Builder, fonts: &mut Fonts) -> Result<(), String> {
-        let output = typed_panel::named(builder, ID, "P_CONSOLE_MAIN_WINDOW")?;
+        let output = typed_panel::named(builder, ID, OUTPUT_REGION)?;
         self.output.text.extent440900(output)?;
         self.output.text.visible = values::CONSOLE_OUTPUT_ROWS;
         self.output.text.style440650(
@@ -155,7 +158,7 @@ impl Console {
             values::CONSOLE_OUTPUT_INSET,
             values::CONSOLE_OUTPUT_SCROLL,
         );
-        let bounds = typed_panel::named(builder, ID, "P_CONSOLE_INPUT_WINDOW")?;
+        let bounds = typed_panel::named(builder, ID, INPUT_REGION)?;
         let id = self.owner.input_child(0);
         self.input = Some(Box::new(InputControl::new(id, bounds)));
         self.input.as_mut().unwrap().enabled = 1;
@@ -395,13 +398,13 @@ fn brighten(panel: &mut Panel) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::intro::camera_live::{
         navigation::Group, primitive_factory, process_image::Cells, registration,
         ui_graph::WidgetKind,
     };
-    fn resources() -> Resources {
+    pub(crate) fn resources() -> Resources {
         Resources {
             build_time: b"07:42".to_vec(),
             build_date: b"QX cycle".to_vec(),

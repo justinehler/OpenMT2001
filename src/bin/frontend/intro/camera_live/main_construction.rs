@@ -323,6 +323,16 @@ impl Prefix {
         let mesh = CachedMesh::parse(bytes).map_err(|e| format!("43b770 A model {path}: {e}"))?;
         let model = CpuModel::parsed(PanelId::A, e, &mesh)
             .map_err(|e| format!("43b770 A model {path}: {e}"))?;
+        Self::construct_claimed(model, text, p, images)
+    }
+    /// Typed construction from the caller's parsed model and shared resources.
+    fn construct_claimed(
+        model: CpuModel,
+        text: &mut UiTextResources,
+        p: &mut Primitives,
+        images: &mut Images,
+    ) -> Result<AwaitingOtherMainChildren, String> {
+        let d = p.data();
         let preimage = p.cells().read(A, 0x50c)?.to_vec();
         let child0_preimage = p.cells().read(0x560920, 16)?.to_vec();
         p.construct_main(model)?;

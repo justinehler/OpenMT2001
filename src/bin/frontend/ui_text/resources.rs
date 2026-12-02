@@ -469,3 +469,29 @@ mod named_selector_tests {
         }
     }
 }
+
+#[cfg(any(test, feature = "test-support"))]
+impl UiTextResources {
+    pub fn invented(fonts: Fonts) -> Self {
+        Self {
+            construction_identity: super::ResourceIdentity::new(),
+            manager: Box::new(fonts),
+            literals: Literals {
+                version: b"invented".to_vec(),
+                space: b" ".to_vec(),
+                colors: [0; 4],
+            },
+            tables: Vec::new(),
+            pages: FontPages {
+                name: "invented".into(),
+                archive_range: 0..0,
+                bytes: Vec::new(),
+                records: Vec::new(),
+            },
+            language_stem: PathBuf::from("invented"),
+            native_language_stem: b"invented".to_vec(),
+            board_stem: None,
+            board_format: None,
+        }
+    }
+}

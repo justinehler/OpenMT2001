@@ -522,7 +522,7 @@ impl Primary {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::{
         intro::camera_live::{
@@ -553,7 +553,7 @@ mod tests {
         }
         Primary::new(Arc::new(data), models).unwrap()
     }
-    fn resources() -> Resources {
+    pub(crate) fn resources() -> Resources {
         Resources {
             controls: Input {
                 images: (0..400).map(|i| (i, ImageRef::Invalid)).collect(),

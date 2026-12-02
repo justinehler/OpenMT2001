@@ -1522,7 +1522,7 @@ impl Primary {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::intro::camera_live::primitive_factory::tests as primitive;
     pub(super) fn primary() -> Primary {
@@ -1573,7 +1573,7 @@ mod tests {
             .collect();
         Primary::new(Arc::new(data), models).unwrap()
     }
-    fn resources() -> Resources {
+    pub(crate) fn resources() -> Resources {
         Resources {
             regions: std::array::from_fn(|i| RegionDescription {
                 name: format!("ZONE_{i}"),
@@ -1637,7 +1637,7 @@ mod tests {
         );
         f
     }
-    fn control_resources() -> ControlResources {
+    pub(crate) fn control_resources() -> ControlResources {
         ControlResources {
             space: b" ".to_vec(),
             dimensions: b"7 by 9".to_vec(),

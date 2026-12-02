@@ -604,3 +604,21 @@ pub const CITY_CONTOUR_INSET: f64 = 0.025;
 pub const CITY_INITIAL_OVERLAY: u32 = 4;
 pub const CITY_NO_INDEX: u32 = u32::MAX;
 pub const CITY_ENTRY_HEIGHT: f32 = 10.;
+
+// Main toolbar lifecycle and dispatch parameters.
+pub const MAIN_MODE_COUNT: usize = 6;
+pub const MAIN_INFO_COUNT: usize = 5;
+pub const MAIN_OPEN_FRAMES: u32 = 10;
+pub const MAIN_CLOSED_FRAMES: u32 = 1;
+pub const MAIN_OPEN_FRAME: u16 = 9;
+pub const MAIN_MODE_GROUP_BASE: u32 = 9;
+pub const MAIN_INFO_GROUP_BASE: u32 = 15;
+pub const MAIN_PROPERTY_ACTION_GROUPS: [Option<u32>; 4] = [None, Some(91), Some(33), Some(34)];
+pub const MAIN_BUSINESS_ACTION_GROUPS: [Option<u32>; 7] =
+    [None, None, Some(39), None, Some(38), None, None];
+pub const MAIN_OPEN_IMAGE: u32 = 0x68af44;
+pub const MAIN_CLOSED_IMAGE: u32 = 0x68af48;
+
+pub const MAIN_BUSINESS_ACTION_KEYS: [usize; 5] = [1, 2, 4, 5, 6];
+
+pub const LOCATOR_OWNER_SPAN: u32 = 0x2330;
