@@ -93,3 +93,44 @@ fn candidate_tap_waits_for_held_service_and_drag_follows_enabled_rows() {
         .join()
         .unwrap();
 }
+
+#[test]
+fn track_tap_and_motion_wait_for_held_service() {
+    std::thread::Builder::new()
+        .stack_size(16 * 1024 * 1024)
+        .spawn(|| {
+            let (assets, mut view) = fixture();
+            pointer(&mut view, [188, 200]);
+            assert!(mouse(&mut view, &assets, MouseButton::Left, true));
+            assert_eq!(view.operations.scroll, 0);
+            mouse(&mut view, &assets, MouseButton::Left, false);
+            held(&mut view, &assets);
+            assert_eq!(
+                view.operations.scroll, 0,
+                "unserviced track tap leaves position alone"
+            );
+            mouse(&mut view, &assets, MouseButton::Left, true);
+            held(&mut view, &assets);
+            let middle = view.operations.scroll;
+            assert!(middle > 0);
+            pointer(&mut view, [188, 400]);
+            view.operations.pointer(&assets, Some([188., 400.]));
+            assert_eq!(
+                view.operations.scroll, middle,
+                "motion alone leaves position alone"
+            );
+            held(&mut view, &assets);
+            let bottom = view.operations.scroll;
+            assert!(
+                bottom > middle,
+                "captured track follows an outside hold and clamps"
+            );
+            mouse(&mut view, &assets, MouseButton::Left, false);
+            pointer(&mut view, [188, 110]);
+            held(&mut view, &assets);
+            assert_eq!(view.operations.scroll, bottom, "release ends track capture");
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}

@@ -610,6 +610,7 @@ fn refurbish_scrollbar_changes_visible_rows_and_hit_selection() {
     let track = ui::slider_track(assets.conversion_scrollbar(), true);
     view.mouse(&assets, Some([188., track[1]]), true);
     view.pointer(&assets, Some([188., track[3] + 30.]));
+    view.held_update(&assets);
     view.mouse(&assets, Some([188., track[3] + 30.]), false);
     assert_eq!(view.scroll, 41 - list.visible_rows());
     click(&mut view, &assets, list.highlight(list.visible_rows() - 2));

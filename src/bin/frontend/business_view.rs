@@ -1197,6 +1197,11 @@ impl View {
     pub fn held_update(&mut self, assets: &Assets) {
         if self.mode != 3 || self.inspection.is_none() {
             self.scroll_repeat.cancel();
+        } else if self.pressed == Some(202) {
+            // 432360 changes track position only during held input.
+            if let Some(point) = self.pointer {
+                self.scroll_to_pointer(assets, point);
+            }
         } else if self
             .pressed
             .is_some_and(|id| id >= 9 && !matches!(id, 100..=101 | 200..=202))
@@ -1254,12 +1259,6 @@ impl View {
             && let Some(data) = &self.inspection
         {
             self.scroll = self.scroll.min(assets.conversion_extent(data).unwrap_or(0));
-        }
-        if self.mode == 3
-            && self.pressed == Some(202)
-            && let Some(p) = point
-        {
-            self.scroll_to_pointer(assets, p);
         }
         self.hovered = self.cursor_target(assets, point);
     }
@@ -1334,11 +1333,6 @@ impl View {
                 Some(arrow @ 200..=201) => {
                     self.scroll_repeat.press();
                     self.scroll_arrow(assets, arrow);
-                }
-                Some(202) => {
-                    if let Some(p) = point {
-                        self.scroll_to_pointer(assets, p);
-                    }
                 }
                 _ => {}
             }
@@ -1748,8 +1742,13 @@ mod tests {
         let track = ui::slider_track(assets.conversion_scrollbar(), true);
         let point = center(track);
         view.mouse(&assets, point, true);
+        assert_eq!(view.scroll, 0);
+        view.held_update(&assets);
         assert!(view.scroll > 0);
+        let prior = view.scroll;
         view.pointer(&assets, Some([track[0], track[3] + 50.]));
+        assert_eq!(view.scroll, prior);
+        view.held_update(&assets);
         // 4326d0: the final step leaves one empty slot below the last choice.
         let maximum = 50 - assets.conversion_list().unwrap().visible_rows() + 1;
         assert_eq!(view.scroll, maximum);
