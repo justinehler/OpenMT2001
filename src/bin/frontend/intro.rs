@@ -3200,6 +3200,8 @@ impl Intro {
 mod draw;
 #[path = "intro/input.rs"]
 mod input;
+#[path = "intro/locator_input.rs"]
+pub(crate) mod locator_input;
 #[path = "intro/navigator_input.rs"]
 mod navigator_input;
 

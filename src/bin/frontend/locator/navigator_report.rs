@@ -260,7 +260,7 @@ pub(super) fn city_hit(state: &super::Locator, layout: &Layout, point: [f32; 2])
     let rows = city_rows(state);
     layout.hit(point, rows.len()).or_else(|| {
         let row = layout.row_at(point)?;
-        match rows.get(state.ownership_scroll + row) {
+        match rows.get(state.city_scroll() + row) {
             Some(CityRow::Block(category)) => Some(Action::OwnershipBlock(*category)),
             _ => None,
         }
@@ -283,7 +283,7 @@ impl City<'_> {
         let mut solid = Surface::solid();
         for (i, row) in rows
             .iter()
-            .skip(state.ownership_scroll)
+            .skip(state.city_scroll())
             .take(layout.list.visible_rows())
             .enumerate()
         {
@@ -294,7 +294,7 @@ impl City<'_> {
                     } else {
                         owner.ownership_selection
                     };
-                    usize::try_from(selected).ok() == Some(state.ownership_scroll + i)
+                    usize::try_from(selected).ok() == Some(state.city_scroll() + i)
                 } else {
                     state.city_selection[usize::from(state.ownership_mode)] == Some(*category)
                 };
@@ -389,7 +389,7 @@ impl City<'_> {
             solid,
             layout,
             rows.len(),
-            state.ownership_scroll,
+            state.city_scroll(),
             state.hover,
             state.pressed,
         );
@@ -586,7 +586,7 @@ mod tests {
         for prestige in [true, false] {
             state.prestige_mode = prestige;
             state.ownership_mode = !prestige;
-            state.ownership_scroll = 0;
+            *state.city_scroll_mut() = 0;
             let output = assets
                 .city_report(&state, &mut assets.fonts.clone())
                 .unwrap();
@@ -597,12 +597,9 @@ mod tests {
                 Action::Scroll(1)
             );
             state.scroll(&assets, 1000);
-            assert_eq!(
-                state.ownership_scroll,
-                layout.maximum(city_rows(&state).len())
-            );
+            assert_eq!(state.city_scroll(), layout.maximum(city_rows(&state).len()));
             state.scroll(&assets, -1000);
-            assert_eq!(state.ownership_scroll, 0);
+            assert_eq!(state.city_scroll(), 0);
         }
         // The legend takes no player data: 40ecd0 builds only the eight
         // fixed captions, so no player-name line can appear above them.
@@ -694,7 +691,7 @@ mod tests {
         for prestige in [true, false] {
             state.prestige_mode = prestige;
             state.ownership_mode = !prestige;
-            state.ownership_scroll = 0;
+            *state.city_scroll_mut() = 0;
             let output = city.paint(&state, &layout).unwrap();
             assert_eq!(
                 color_count(&output[0], palette[17]),
@@ -778,8 +775,8 @@ mod tests {
                 "heading is not a block"
             );
             let count = city_rows(&state).len();
-            state.ownership_scroll = layout.selection(1000., count);
-            assert_eq!(state.ownership_scroll, count - layout.list.visible_rows());
+            *state.city_scroll_mut() = layout.selection(1000., count);
+            assert_eq!(state.city_scroll(), count - layout.list.visible_rows());
             let output = city.paint(&state, &layout).unwrap();
             // Once a heading is scrolled out, it must not leave a green
             // fill over ordinary rows at the top of the viewport.
@@ -919,10 +916,11 @@ mod tests {
                     CityRow::Player(0)
                 }
             );
-            state.ownership_scroll = 7;
+            *state.city_scroll_mut() = 7;
             state.publish_strategic().unwrap();
             assert_eq!(
-                state.ownership_scroll, 7,
+                state.city_scroll(),
+                7,
                 "per-frame projection retains city scrolling"
             );
             assert_eq!(city_rows(&state), before);
