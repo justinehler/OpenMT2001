@@ -239,6 +239,9 @@ jobs:
   linux-packages:
     needs: build
     runs-on: ubuntu-24.04
+  windows-installer:
+    needs: build
+    runs-on: windows-2025
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
@@ -310,6 +313,89 @@ jobs:
             dist/openmt2001-linux-x86_64.deb
             dist/openmt2001-linux-x86_64.rpm
           if-no-files-found: error
+          retention-days: 14
+          name: openmt2001-windows-x86_64
+          path: installer-input
+      - name: Select pinned Inno Setup compiler
+        shell: pwsh
+        run: |
+          # Runner images list Inno Setup, but their installed version can drift.
+          # 6.7.1 was released 2026-02-17; use precisely this Chocolatey version.
+          $pinned = '6.7.1'
+          $candidates = @(
+            "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+            "$env:ProgramFiles\Inno Setup 6\ISCC.exe"
+          )
+          function Find-PinnedCompiler {
+            foreach ($candidate in $candidates) {
+              if (Test-Path $candidate) {
+                $info = (Get-Item $candidate).VersionInfo
+                $version = '{0}.{1}.{2}' -f $info.ProductMajorPart, $info.ProductMinorPart, $info.ProductBuildPart
+                if ($version -eq $pinned) { return $candidate }
+              }
+            }
+            return $null
+          }
+          $compiler = Find-PinnedCompiler
+          if (-not $compiler) {
+            choco install innosetup --version=6.7.1 --no-progress --yes --allow-downgrade --force
+            if ($LASTEXITCODE -ne 0) { throw "Pinned Inno Setup installation failed: $LASTEXITCODE" }
+            $compiler = Find-PinnedCompiler
+          }
+          if (-not $compiler) { throw "Inno Setup $pinned compiler not found" }
+          "OPENMT_ISCC=$compiler" >> $env:GITHUB_ENV
+          Write-Output "Using Inno Setup $pinned at $compiler"
+      - name: Build and inspect Windows installer
+        shell: python
+        run: |
+          import os
+          from pathlib import Path
+          import re
+          import subprocess
+          import sys
+          import tomllib
+          import zipfile
+
+          sys.path.insert(0, str(Path('packaging').resolve()))
+          import package
+
+          archive = Path('installer-input/openmt2001-windows-x86_64.zip')
+          package.inspect(archive)
+          with zipfile.ZipFile(archive) as source:
+              source.extractall('installer-payload')
+          payload = Path('installer-payload/openmt2001-windows-x86_64').resolve()
+          version = tomllib.loads(Path('crates/game/Cargo.toml').read_text(encoding='utf-8'))['package']['version']
+          # Inno's numeric version resource must be sourced from Cargo, not a tag.
+          assert re.fullmatch(r'\d+\.\d+\.\d+', version), version
+          commit = (payload / 'COMMIT').read_text(encoding='utf-8').strip()
+          assert re.fullmatch(r'[0-9a-f]{40}', commit) and commit == os.environ['GITHUB_SHA'], commit
+          subprocess.run([os.environ['OPENMT_ISCC'], '/DPackageDir=' + str(payload),
+                          '/DAppVersion=' + version, '/DAppCommit=' + commit,
+                          '/O' + str(Path('installer-dist').resolve()),
+                          str(Path('packaging/windows/OpenMT2001.iss').resolve())], check=True)
+          package.inspect_installer(Path('installer-dist/openmt2001-windows-x86_64-setup.exe'))
+          with open(os.environ['GITHUB_ENV'], 'a', encoding='utf-8') as environment:
+              environment.write(f'OPENMT_INSTALLER_VERSION={version}\nOPENMT_INSTALLER_COMMIT={commit}\n')
+      - uses: actions/upload-artifact@v4
+        with:
+          name: openmt2001-windows-x86_64-installer
+          path: installer-dist/openmt2001-windows-x86_64-setup.exe
+          if-no-files-found: error
+          retention-days: 14
+      - name: Prove silent install and data-preserving uninstall
+        shell: pwsh
+        run: |
+          python packaging/check_windows_installer.py `
+            installer-dist/openmt2001-windows-x86_64-setup.exe `
+            installer-payload/openmt2001-windows-x86_64 `
+            "$env:OPENMT_INSTALLER_VERSION" "$env:OPENMT_INSTALLER_COMMIT" installer-logs
+          if ($LASTEXITCODE -ne 0) { throw "Windows installer proof failed: $LASTEXITCODE" }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-installer-logs
+          path: installer-logs/*
+          if-no-files-found: ignore
           retention-days: 14
 
   checksums:

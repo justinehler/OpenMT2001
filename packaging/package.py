@@ -352,6 +352,48 @@ def inspect_deb(path):
 def inspect_rpm(path):
     from linux_packages import inspect_rpm as inspect_native
     return inspect_native(path)
+def inspect_installer(path):
+    """Check the unsigned Inno Setup container, without executing Windows code.
+
+    The installer loader may be PE32 even though its payload is x86-64.
+    This is a structural check, not an authenticity or signature check.
+    """
+    size = path.stat().st_size
+    if not 1024 * 1024 <= size <= 1024 * 1024 * 1024:
+        raise ValueError("Installer size outside the 1 MiB to 1 GiB range")
+    with path.open("rb") as source:
+        dos = source.read(64)
+        if dos[:2] != b"MZ":
+            raise ValueError("Installer missing DOS signature")
+        pe_offset, = struct.unpack_from("<I", dos, 0x3c)
+        if not 64 <= pe_offset <= size - 24:
+            raise ValueError("Installer PE header outside file")
+        source.seek(pe_offset)
+        pe = source.read(24)
+        if pe[:4] != b"PE\0\0":
+            raise ValueError("Installer missing PE signature")
+        machine, = struct.unpack_from("<H", pe, 4)
+        optional_size, = struct.unpack_from("<H", pe, 20)
+        if optional_size < 70 or pe_offset + 24 + optional_size > size:
+            raise ValueError("Installer optional header outside file")
+        optional = source.read(optional_size)
+        magic, = struct.unpack_from("<H", optional)
+        if (machine, magic) not in ((0x14c, 0x10b), (0x8664, 0x20b)):
+            raise ValueError("Installer must have an x86 or x64 PE loader")
+        subsystem, = struct.unpack_from("<H", optional, 68)
+        if subsystem != 2:
+            raise ValueError("Installer must use the Windows GUI subsystem")
+        # Inno stores this ASCII setup-data identifier in its executable.
+        signature = b"Inno Setup Setup Data (6."
+        source.seek(0)
+        tail = b""
+        while block := source.read(1024 * 1024):
+            window = tail + block
+            if signature in window:
+                print(f"{path.name}: Inno Setup 6, Windows GUI, {size} bytes")
+                return
+            tail = window[-(len(signature) - 1):]
+    raise ValueError("Installer missing Inno Setup 6 signature")
 
 
 def checksums(directory):
@@ -376,6 +418,7 @@ def main():
     commands.add_parser("inspect").add_argument("archives", nargs="+", type=Path)
     commands.add_parser("inspect-appimage").add_argument("path", type=Path)
     commands.add_parser("inspect-linux-packages").add_argument("packages", nargs="+", type=Path)
+    commands.add_parser("inspect-installer").add_argument("installer", type=Path)
     commands.add_parser("checksums").add_argument("directory", type=Path)
     args = parser.parse_args()
     root = Path.cwd()
@@ -400,6 +443,8 @@ def main():
                 raise ValueError(f"Unexpected native Linux package: {path.name}")
     elif args.command == "checksums":
         checksums(args.directory)
+    elif args.command == "inspect-installer":
+        inspect_installer(args.installer)
 
 
 if __name__ == "__main__":
