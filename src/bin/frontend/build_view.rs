@@ -1933,7 +1933,8 @@ impl State {
         self.display_rows = display_rows_for(&self.context, self.kind, &self.businesses)
             .expect("validated planning catalog");
         self.scroll = 0;
-        self.business = None;
+        // 0x420d00 clears the list highlight, not the retained catalog ID.
+        // 0x4229f0 replaces that ID only when it auto-selects a sole use.
         self.preview_business = None;
         self.rectangle = None;
         self.step = 1;
@@ -4802,7 +4803,9 @@ mod plate_readout_tests {
                 assert_eq!(state.step, 3);
                 assert_eq!(state.take_tutorial_control(), None);
                 assert!(state.mouse(false));
-                assert_eq!(state.step, step);
+                // 0x423900 -> 0x4229f0 auto-selects this fixture's sole
+                // nonretail use on re-entry; a release still fires only once.
+                assert_eq!(state.step, if step == 1 { 2 } else { step });
                 assert_eq!(state.preview_phase, None);
                 assert_eq!(state.preview_draws, 0);
                 assert_eq!(state.take_tutorial_control(), (step == 2).then_some(89));
