@@ -28,64 +28,28 @@ not launch it.
 
 ## Nightly alpha builds
 
-Start with the [alpha tester guide](docs/ALPHA.md) for downloads, checksum
-verification, setup, version limits, saved-data locations and safe bug reports.
-
-Untested alpha builds of `main` for macOS (Apple Silicon), Windows and Linux
-are published every night as the
+Untested alpha archives of `main` for macOS (Apple Silicon), Windows x86_64
+and Linux x86_64 are published at the
 [`nightly` pre-release](https://github.com/justinehler/OpenMT2001/releases/tag/nightly).
-They contain the engine and a minimal LGPL FFmpeg decoder; you still need your own game files.
+They include the engine and a minimal LGPL FFmpeg decoder. You need your own
+installed game folder, disc/copy or ISO; an optional patch must also be yours.
+Versions 1.0, 1.2, 1.3 and 1.4 use the engine's 1.4 rules; 1.4 is preferred.
 
-1. Download and extract the archive for your platform from the nightly link above.
-   Builds are unsigned: macOS may need
-   `xattr -dr com.apple.quarantine "/path/to/OpenMT2001.app"` for a build you trust;
-   Windows may show SmartScreen. Linux needs ALSA, xkbcommon and an XDG Desktop
-   Portal backend, plus `zenity` for setup messages.
-2. Open `OpenMT2001.app`, `openmt2001.exe` or `openmt2001`. Choose **Folder or disc**
-   for an installed game folder, mounted physical disc or copied disc folder;
-   choose **ISO file** for a `.iso` image. Disc files are read directly without
-   running an installer. Setup checks space, shows extraction progress and verifies
-   the private copy. Escape or closing the progress window cancels.
-3. Choose your own patch file if your copy is older than 1.4 or is missing files,
-   or choose **Skip patch**. Setup reads the patch payload itself, checks space
-   and copies the selected game inputs into a separate overlay. Your source and
-   patch are never modified or executed. Patch results and version notices appear
-   in one final setup report. Only a verified result is saved.
-   The report shows the source, detected executable version (1.0, 1.2, 1.3,
-   1.4 or unrecognized), selected language and any differing scripts/text/maps.
-   Rules target 1.4 for every copy. Setup does not refuse older or unknown
-   versions; individual cities and features still require their own usable data.
-4. Setup saves paths and patch metadata in `OpenMT2001/config.json` under
-   `$XDG_CONFIG_HOME` or `~/.config` (Linux), `~/Library/Application Support`
-   (macOS), or `%APPDATA%` (Windows). Imported data and patch overlays live under
-   `OpenMT2001/game-data/` in `$XDG_DATA_HOME` or `~/.local/share` (Linux),
-   `~/Library/Application Support` (macOS), or `%LOCALAPPDATA%` (Windows).
-   Installed assets use small aliases under the config directory. Run with
-   `--setup` to choose the source and optional patch again (macOS:
-   `open "/path/to/OpenMT2001.app" --args --setup`). Existing completed copies
-   are kept. Missing saved files reopen setup on the next desktop launch.
+Extract the whole archive and read `START HERE.txt`. On macOS, move
+`OpenMT2001.app` to Applications or another folder and double-click it; if
+blocked, use **System Settings > Privacy & Security > Open Anyway**. On Windows,
+extract the whole ZIP before double-clicking `openmt2001.exe`; SmartScreen may
+need **More info > Run anyway** for a download you trust. On Linux, a desktop
+launch without arguments opens first-run setup; a first terminal launch needs
+`./openmt2001 --setup`. Keep FFmpeg with the engine. Linux needs ALSA,
+xkbcommon, an XDG Desktop Portal backend and zenity.
 
-Path flags override saved paths for that run without dialogs or config writes;
-all five bypass config entirely. Terminal/script launches use stderr for errors.
-`CI` and test harnesses disable setup windows, even with `--setup`.
-
-Unattended preparation uses the same setup workflow:
-
-```sh
-openmt2001 --source /path/to/game-or-disc.iso --non-interactive --setup
-# Optional: --patch /path/to/your-patch.exe --locale usa --data-dir /private/data
-```
-
-`--setup` saves the prepared source, effective paths, language and report in the
-existing config. Without it, source options prepare files for this run and leave
-config unchanged. Explicit path flags still override the effective paths. With `--non-interactive`, preparation finishes without opening the game. Progress
-goes to stderr and one JSON setup result goes to stdout. The report covers file
-validation; named-data pack construction and item-level validation are a separate
-integration step. No patch or installer is executed.
-
-FFmpeg is included beside the game (inside `Contents/MacOS` on macOS). To
-override it, pass `--ffmpeg /path/to/ffmpeg` or set `OPENMT2001_FFMPEG`. Movies
-and compressed audio require a decoder, including when using `--menu`.
+The first desktop launch asks for your game source and optional patch. Saved
+paths are reused; missing saved files reopen setup. See the
+[alpha tester guide](docs/ALPHA.md) for checksum verification, macOS damaged-app
+recovery, Linux requirements, data locations, command-line options and safe bug
+reports. Fresh-download launches of the published Windows and Mac archives
+have not yet been verified on a stranger's machine.
 
 ### macOS application
 

@@ -213,17 +213,32 @@ fn window_wheel_waits_for_button_gestures_to_release() {
                 }
                 let before = list.scroll(intro);
                 intro.inspection_scroll(1);
+                assert_eq!(list.scroll(intro), before, "{list:?} held at {point:?}");
                 intro.inspection_scroll(-1);
                 assert_eq!(list.scroll(intro), before, "{list:?} held at {point:?}");
                 intro.inspection_cursor([1200., 900.], [1280, 960]);
                 intro.inspection_mouse(MouseButton::Left, false);
                 intro.inspection_cursor(row.map(f64::from), [1280, 960]);
+                // The captured track can change the offset during the move
+                // before release. Measure wheel input after that gesture ends.
+                let released = list.scroll(intro);
+                assert!(released > 0, "{list:?} has room to wheel toward the top");
+                intro.inspection_scroll(-1);
+                assert_eq!(list.scroll(intro), released - 1, "{list:?} after release");
                 intro.inspection_scroll(1);
-                assert_eq!(list.scroll(intro), before + 1, "{list:?} after release");
+                assert_eq!(
+                    list.scroll(intro),
+                    released,
+                    "{list:?} reverses wheel direction"
+                );
             }
 
             // Starting outside the list must not bypass global admission
             // when the pointer subsequently enters a scrollable child.
+            // Reset the track's clamped end position so a downward step fits.
+            let row = list.install(intro);
+            intro.inspection_scroll(1);
+            assert_eq!(list.scroll(intro), 1);
             intro.inspection_cursor([1200., 900.], [1280, 960]);
             intro.inspection_mouse(MouseButton::Left, true);
             intro.inspection_cursor(row.map(f64::from), [1280, 960]);

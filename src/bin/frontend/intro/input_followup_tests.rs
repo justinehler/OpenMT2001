@@ -94,13 +94,13 @@ fn strategic_secondary_captions_stay_cleared_through_right_hold() {
             let point = (1..480)
                 .flat_map(|y| (1..640).map(move |x| [x, y]))
                 .find(|p| locator.icon_tooltip_at(assets, p.map(|v| v * 2)) == Some(id))
-                .unwrap();
+                .expect("invented strategic fixture must expose each side icon");
             targets.push((point, Some(id)));
         }
         let portrait = (1..480)
             .flat_map(|y| (1..640).map(move |x| [x, y]))
             .find(|p| locator.player_hint_at(assets, p.map(|v| v * 2)).is_some())
-            .unwrap();
+            .expect("invented finance page must expose the participant portrait");
         targets.push((portrait, None));
         for (point, identifier) in targets {
             intro.inspection_cursor(point.map(f64::from), [640, 480]);

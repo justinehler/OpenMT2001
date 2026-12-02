@@ -1778,11 +1778,14 @@ mod tests {
     #[test]
     fn navigation_modes_reset_only_the_retained_selector() {
         for mode in [1, 5] {
-            let (assets, mut view) = input_fixture();
+            // 0x408880 / 0x408810 reset the selector through an admitted mode
+            // button. The candidate-only fixture has no mode hit rectangles.
+            let (assets, mut view) = caption_input_fixture();
             view.mode = 3;
             view.info = 1;
             view.detail = 2;
             let point = center(assets.modes[mode]);
+            assert_eq!(view.click_target(&assets, point), Some(mode));
             view.mouse(&assets, point, true);
             view.mouse(&assets, point, false);
             assert_eq!(view.navigation, Some(mode));

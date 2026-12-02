@@ -23,11 +23,30 @@ jobs:
             target: windows-x86_64
           - os: ubuntu-24.04
             target: linux-x86_64
+            container: ubuntu:22.04
     runs-on: ${{ matrix.os }}
+    # Compile Rust, bundled Lua and FFmpeg against the same glibc 2.35 baseline.
+    container: ${{ matrix.container }}
     timeout-minutes: 45
     steps:
+      - name: Install Linux build tools
+        if: runner.os == 'Linux'
+        run: |
+          # Mirrors and the deadsnakes PPA return transient 503s: retry every network step.
+          retry() { for attempt in 1 2 3 4 5; do "$@" && return 0; echo "attempt $attempt failed: $*" >&2; sleep $((attempt * 15)); done; return 1; }
+          export DEBIAN_FRONTEND=noninteractive
+          retry apt-get -o Acquire::Retries=5 update
+          retry apt-get -o Acquire::Retries=5 install -y build-essential pkg-config git curl ca-certificates python3 libasound2-dev libxkbcommon-dev nasm software-properties-common
+          # setup-python's cached builds need the host's newer glibc, so take Python 3.12 from deadsnakes
+          # (the packaging scripts use tomllib) and make it the default python/python3.
+          retry add-apt-repository -y ppa:deadsnakes/ppa
+          retry apt-get -o Acquire::Retries=5 update
+          retry apt-get -o Acquire::Retries=5 install -y python3.12 python3.12-venv
+          ln -sf /usr/bin/python3.12 /usr/local/bin/python
+          ln -sf /usr/bin/python3.12 /usr/local/bin/python3
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
+        if: ${{ !matrix.container }}
         with:
           python-version: '3.12'
       - name: Build identity
@@ -37,13 +56,17 @@ jobs:
         shell: bash
         run: python -m unittest discover -s packaging -p 'test_*.py'
       - name: Install Rust
+        if: runner.os != 'Linux'
         run: rustup toolchain install ${{ env.RUST_VERSION }} --profile minimal
-      - name: Install Linux native dependencies
+      - name: Install Linux Rust
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libxkbcommon-dev
+        shell: bash
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain '${{ env.RUST_VERSION }}'
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: alpha-${{ matrix.target }}
+          shared-key: alpha-${{ matrix.target }}${{ matrix.container && '-glibc-2.35' || '' }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Collect and validate locked dependency licences
         shell: bash
@@ -83,9 +106,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: _ffmpeg
-          key: ffmpeg-${{ matrix.os }}-${{ matrix.target }}-${{ hashFiles('packaging/build-ffmpeg.sh') }}
+          key: ffmpeg-${{ matrix.os }}-${{ matrix.target }}${{ matrix.container && '-glibc-2.35' || '' }}-${{ hashFiles('packaging/build-ffmpeg.sh') }}
       - name: Install FFmpeg assembler
-        if: runner.os != 'macOS' && steps.ffmpeg-cache.outputs.cache-hit != 'true'
+        if: runner.os == 'Windows' && steps.ffmpeg-cache.outputs.cache-hit != 'true'
         uses: ilammy/setup-nasm@v1
       - name: Install Windows FFmpeg toolchain
         if: runner.os == 'Windows' && steps.ffmpeg-cache.outputs.cache-hit != 'true'
@@ -151,6 +174,37 @@ jobs:
           spctl --assess --type execute -vv "$app" || echo 'Gatekeeper rejection is expected for ad-hoc signing.'
           xcrun stapler validate "$app" || echo 'No notarization ticket is expected for ad-hoc signing.'
           xattr -lr "$app"
+      - name: Check packaged Windows CLI output
+        if: runner.os == 'Windows'
+        shell: python
+        run: |
+          import os
+          from pathlib import Path
+          import subprocess
+          import tempfile
+          import zipfile
+          import tomllib
+
+          version = tomllib.loads(Path("crates/game/Cargo.toml").read_text(encoding="utf-8"))["package"]["version"]
+          with tempfile.TemporaryDirectory() as temporary:
+              root = Path(temporary)
+              with zipfile.ZipFile("dist/openmt2001-windows-x86_64.zip") as archive:
+                  archive.extractall(root)
+              executable = root / "openmt2001-windows-x86_64/openmt2001.exe"
+              for flag in ("--version", "--help"):
+                  output = root / (flag[2:] + ".txt")
+                  with output.open("wb") as stdout:
+                      subprocess.run([str(executable), flag], stdout=stdout, check=True,
+                                     timeout=30)
+                  text = output.read_text(encoding="utf-8")
+                  assert text.strip(), f"{flag} produced no redirected output"
+                  if flag == "--version":
+                      expected = f"OpenMT2001 {version} (commit {os.environ['OPENMT_COMMIT']})"
+                      assert text.strip() == expected, repr(text)
+                  piped = subprocess.run([str(executable), flag], stdout=subprocess.PIPE,
+                                         check=True, timeout=30)
+                  assert piped.stdout.decode("utf-8").strip() == text.strip()
+                  print(text)
       - uses: actions/upload-artifact@v4
         with:
           name: openmt2001-${{ matrix.target }}${{ runner.os == 'macOS' && '-adhoc' || '' }}
@@ -263,3 +317,54 @@ jobs:
       - name: Record successful platform builds
         id: build-result
         run: echo 'result=success' >> "$GITHUB_OUTPUT"
+
+  smoke:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            target: macos-arm64
+          - os: windows-2025
+            target: windows-x86_64
+          - os: ubuntu-24.04
+            target: linux-x86_64
+          - os: ubuntu-24.04
+            target: linux-x86_64
+            image: ubuntu:22.04
+            # TODO(lead): make required once the old-glibc build lands
+            experimental: true
+          - os: ubuntu-24.04
+            target: linux-x86_64
+            image: debian:12
+            # TODO(lead): make required once the old-glibc build lands
+            experimental: true
+    name: Smoke ${{ matrix.target }} ${{ matrix.image || matrix.os }}
+    runs-on: ${{ matrix.os }}
+    continue-on-error: ${{ matrix.experimental || false }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          # macOS: the build job uploads the ad-hoc sealed archive under this name; the signed one comes from macos-sign.
+          name: openmt2001-${{ matrix.target }}${{ matrix.target == 'macos-arm64' && '-adhoc' || '' }}
+          path: smoke-artifacts
+      - name: Smoke downloaded archive (Linux/macOS)
+        if: runner.os != 'Windows' && !matrix.image
+        run: python3 packaging/smoke.py '${{ matrix.target }}' 'smoke-artifacts/openmt2001-${{ matrix.target }}.tar.gz'
+      - name: Smoke downloaded archive (Windows)
+        if: runner.os == 'Windows'
+        run: python packaging\smoke.py windows-x86_64 smoke-artifacts\openmt2001-windows-x86_64.zip
+      - name: Smoke downloaded archive in a clean Linux container
+        if: matrix.image
+        env:
+          SMOKE_IMAGE: ${{ matrix.image }}
+        run: |
+          docker run --rm --volume "$GITHUB_WORKSPACE:/smoke:ro" \
+            --env TMPDIR=/var/tmp "$SMOKE_IMAGE" sh -ec '
+              apt-get update
+              apt-get install -y --no-install-recommends python3 libasound2
+              python3 /smoke/packaging/smoke.py linux-x86_64 /smoke/smoke-artifacts/openmt2001-linux-x86_64.tar.gz
+            '

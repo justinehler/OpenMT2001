@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=OpenMT2001
+Comment=Build and manage a city with your own game files
+Categories=Game;Simulation;
+Terminal=false
+StartupWMClass=openmt2001
+Icon=openmt2001
+Exec=sh -c "cd \\"\\$(dirname \\"\\$1\\")\\" && exec ./openmt2001" sh %k
