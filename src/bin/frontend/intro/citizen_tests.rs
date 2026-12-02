@@ -678,3 +678,71 @@ fn resident_follow_snapshot_uses_category_world_center() {
     assert_eq!(primary.view().desired[1][0], 357.);
     assert_eq!(primary.view().desired[1][2], -223.);
 }
+
+fn input_view() -> Box<Inspection> {
+    Box::new(
+        camera_live::host_primary_containing_tests::inspection_products(
+            openmt2001::render_scene::Scene::routing_test_fixture(),
+            [0.; 4],
+            [0.; 4],
+            [0.; 4],
+            crate::auction_audio::Assets::routing_test_fixture(),
+            crate::transport_audio::Assets::routing_test_fixture(),
+            crate::era_audio::Assets::routing_test_fixture(),
+            crate::gameplay_sound::Assets::default(),
+        ),
+    )
+}
+
+#[test]
+fn resident_information_button_reopens_report_through_intro_mouse_route() {
+    use winit::event::MouseButton::{Left, Right};
+    let scratch = openmt2001::fixtures::ScratchDirectory::new("RESIDENT_INFORMATION_INPUT");
+    let menu = crate::menu::Menu::panel_admission_test_fixture(&scratch.0);
+    let (_pool, state) = linked_panel();
+    let mut view = input_view();
+    view.citizen = state;
+    view.selected = None;
+    view.details_visible = false;
+    view.toolbar_bounds = [
+        [10., 20., 30., 40.],
+        [10., 50., 30., 70.],
+        [10., 80., 30., 100.],
+    ];
+    view.pointer = Some([40, 60]);
+    let policy = view.toolbar_policy(&menu, &[], false).unwrap();
+    use crate::locator::toolbar_collapse::Action;
+    assert!(policy.visible(Action::Info));
+    assert!(!policy.visible(Action::Lease));
+    assert!(!policy.visible(Action::Build));
+    // The same helper called by Intro::inspection_mouse owns the full gesture.
+    assert!(
+        view.ordinary_toolbar_mouse(&menu, &[], Left, false)
+            .unwrap()
+            .2
+            .is_none()
+    );
+    assert!(!view.details_visible);
+    view.ordinary_toolbar_mouse(&menu, &[], Left, true);
+    assert!(!view.details_visible);
+    view.ordinary_toolbar_mouse(&menu, &[], Left, false);
+    assert!(view.details_visible);
+    assert!(view.citizen.active.is_some());
+    assert!(view.selected.is_none());
+    view.details_visible = false;
+    view.ordinary_toolbar_mouse(&menu, &[], Left, true);
+    view.pointer = Some([80, 120]);
+    view.ordinary_toolbar_mouse(&menu, &[], Left, false);
+    assert!(!view.details_visible);
+    view.pointer = Some([40, 60]);
+    view.track_panel_right_button(Right, true);
+    view.ordinary_toolbar_mouse(&menu, &[], Left, true);
+    view.ordinary_toolbar_mouse(&menu, &[], Left, false);
+    assert!(!view.details_visible);
+    view.track_panel_right_button(Right, false);
+    view.strategic = true;
+    assert!(
+        view.ordinary_toolbar_mouse(&menu, &[], Left, true)
+            .is_none()
+    );
+}
