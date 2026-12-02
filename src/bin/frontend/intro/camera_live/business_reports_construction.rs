@@ -441,12 +441,12 @@ impl BusinessReports {
             .map(|r| &mut **r)
             .ok_or("Reports row absent".into())
     }
-    fn available(host: &mut impl Host, classified: bool) -> Result<bool, String> {
+    fn available(host: &mut impl Host, classified: bool) -> Result<Option<u32>, String> {
         let Some(initial) = host.active_building()? else {
-            return Ok(false);
+            return Ok(None);
         };
         if host.linked_business(initial)?.is_none() {
-            return Ok(false);
+            return Ok(None);
         }
         if classified {
             let current = host
@@ -454,10 +454,11 @@ impl BusinessReports {
                 .ok_or("Reports active selection vanished during linked-business probe")?;
             let index = host.business_index(current)?;
             if host.classification(index)? != 0 {
-                return Ok(false);
+                return Ok(None);
             }
+            return Ok(Some(current));
         }
-        Ok(true)
+        Ok(Some(initial))
     }
     fn header(
         &mut self,
@@ -536,7 +537,7 @@ impl BusinessReports {
         fonts: &mut Fonts,
         group: &mut PointerGroup,
     ) -> Result<(), String> {
-        if !Self::available(host, false)? {
+        if Self::available(host, false)?.is_none() {
             self.hide_inner(host, group)?;
             return Ok(());
         }
@@ -550,7 +551,7 @@ impl BusinessReports {
         fonts: &mut Fonts,
         group: &mut PointerGroup,
     ) -> Result<(), String> {
-        if !Self::available(host, true)? {
+        if Self::available(host, true)?.is_none() {
             self.hide_inner(host, group)?;
             return Ok(());
         }
@@ -595,7 +596,7 @@ impl BusinessReports {
         self.ready()?;
         let result = (|| {
             if self.owner.begin_show()? {
-                if !Self::available(host, true)? {
+                if Self::available(host, true)?.is_none() {
                     self.hide_inner(host, group)?;
                     self.owner.finish_show();
                     return Ok(());
@@ -677,6 +678,227 @@ impl Primary {
             .as_mut()
             .ok_or("Reports absent")?
             .reset()
+    }
+}
+
+pub struct EventResources {
+    pub price: [Vec<u8>; 2],
+    pub yesterday: [Vec<u8>; 3],
+    pub today: [Vec<u8>; 3],
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Edit {
+    Price { product: usize, up: bool },
+    Quantity { product: usize, up: bool },
+}
+pub trait EventHost: Host {
+    ///Apply the edit through the authoritative business operation, including
+    ///native clamping/dirty state. This owner never edits a copied saved record.
+    fn edit(&mut self, edit: Edit) -> Result<(), String>;
+    ///Resolve the selected business, camera and main-panel selection together.
+    fn select_business(&mut self, business: u32) -> Result<(), String>;
+    fn tutorial(&mut self, id: u32) -> Result<(), String>;
+}
+impl BusinessReports {
+    fn column(
+        &mut self,
+        column: usize,
+        forward: bool,
+        r: &EventResources,
+        fonts: &mut Fonts,
+    ) -> Result<(), String> {
+        let columns = self.columns.as_mut().ok_or("Reports column state absent")?;
+        if column == 0 {
+            columns[0] = columns[0].wrapping_sub(1) & 1;
+        } else {
+            let step = if forward {
+                values::REPORT_COLUMN_FORWARD_STEP
+            } else {
+                values::REPORT_COLUMN_REVERSE_STEP
+            };
+            columns[column] =
+                columns[column].wrapping_add(step) % values::REPORT_COLUMN_MODULI[column];
+        }
+        let index = columns[column] as usize;
+        let raw = match column {
+            0 => r.price.get(index),
+            1 => r.yesterday.get(index),
+            _ => r.today.get(index),
+        }
+        .ok_or("Reports column caption absent")?;
+        self.header(
+            values::REPORT_COLUMN_LABEL_CELLS[column],
+            self.regions[values::REPORT_COLUMN_LABEL_REGIONS[column]],
+            values::REPORT_TOTAL_STYLE,
+            0,
+            0,
+            1,
+            raw,
+            fonts,
+        )
+    }
+    fn select_business(
+        &mut self,
+        row: usize,
+        host: &mut impl EventHost,
+        fonts: &mut Fonts,
+        group: &mut PointerGroup,
+    ) -> Result<(), String> {
+        let business = self
+            .dropdown
+            .as_mut()
+            .ok_or("Reports dropdown absent")?
+            .select(row)?;
+        if Self::available(host, true)?.is_none() {
+            self.hide_inner(host, group)?;
+            return Ok(());
+        }
+        host.select_business(business)?;
+        self.present(true, host, fonts, group)?;
+        if Self::available(host, true)?.is_none() {
+            self.hide_inner(host, group)?;
+            return Ok(());
+        }
+        self.refresh_values(host, fonts, group)
+    }
+    pub fn event(
+        &mut self,
+        page: u32,
+        sender: u32,
+        value: u32,
+        r: &EventResources,
+        host: &mut impl EventHost,
+        fonts: &mut Fonts,
+        group: &mut PointerGroup,
+    ) -> Result<(), String> {
+        self.ready()?;
+        let result = self.event_inner(page, sender, value, r, host, fonts, group);
+        self.close_on_error(result)
+    }
+    fn event_inner(
+        &mut self,
+        page: u32,
+        sender: u32,
+        value: u32,
+        r: &EventResources,
+        host: &mut impl EventHost,
+        fonts: &mut Fonts,
+        group: &mut PointerGroup,
+    ) -> Result<(), String> {
+        let Some(building) = Self::available(host, true)? else {
+            self.hide_inner(host, group)?;
+            return Ok(());
+        };
+        match page {
+            1 => {
+                if self.cached_building == Some(building) {
+                    return Ok(());
+                }
+                self.cached_building = Some(building);
+                if host.active_building()?.is_none() {
+                    return Ok(());
+                }
+                self.present(true, host, fonts, group)?;
+                host.scan(
+                    self.dropdown.as_mut().ok_or("Reports dropdown absent")?,
+                    fonts,
+                )?;
+            }
+            11 => {
+                self.present(false, host, fonts, group)?;
+                self.refresh_values(host, fonts, group)?;
+            }
+            12 => {
+                match sender {
+                    0 => {
+                        self.hide_inner(host, group)?;
+                        host.tutorial(values::REPORT_CLOSE_TUTORIAL)?;
+                    }
+                    1 => {
+                        host.queue_business_updates()?;
+                        let row = self.row_mut(1)?;
+                        row.visual.scalars.insert(0x333, 1);
+                        row.visual.scalars.insert(0x335, 0);
+                    }
+                    2..=7 => {
+                        let column = if sender < 5 { sender - 2 } else { sender - 5 };
+                        self.column(column as usize, sender >= 5, r, fonts)?;
+                    }
+                    8 | 9 => {
+                        let d = self.dropdown.as_ref().ok_or("Reports dropdown absent")?;
+                        if !d.values.is_empty() {
+                            let count = d.values.len();
+                            let row = if sender == 8 {
+                                (d.chosen + count - 1) % count
+                            } else {
+                                (d.chosen + 1) % count
+                            };
+                            self.select_business(row, host, fonts, group)?;
+                        }
+                    }
+                    10..=33 => {
+                        let edit = if sender < 22 {
+                            Edit::Price {
+                                product: ((sender - 10) / 2) as usize,
+                                up: sender % 2 == 1,
+                            }
+                        } else {
+                            Edit::Quantity {
+                                product: ((sender - 22) / 2) as usize,
+                                up: sender % 2 == 1,
+                            }
+                        };
+                        host.edit(edit)?;
+                        self.row_mut(1)?.visual.scalars.insert(0x333, 0);
+                        host.tutorial(values::REPORT_EDIT_TUTORIAL)?;
+                    }
+                    34..=39 => {
+                        self.product = Some(sender - values::REPORT_HIGHLIGHT_SLOT);
+                    }
+                    _ => {}
+                }
+                self.refresh_values(host, fonts, group)?;
+            }
+            27 => {
+                if value != u32::MAX {
+                    self.select_business(value as usize, host, fonts, group)?;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+}
+impl Primary {
+    pub fn business_reports_event(
+        &mut self,
+        page: u32,
+        sender: u32,
+        value: u32,
+        r: &EventResources,
+        host: &mut impl EventHost,
+        fonts: &mut Fonts,
+    ) -> Result<(), String> {
+        if self.phase == Phase::Failed {
+            return Err("Primary failed".into());
+        }
+        let result = self
+            .business_reports
+            .as_mut()
+            .ok_or("Reports absent")?
+            .event(
+                page,
+                sender,
+                value,
+                r,
+                host,
+                fonts,
+                self.group.as_mut().ok_or("Primary absent")?,
+            );
+        if result.is_err() {
+            self.phase = Phase::Failed;
+        }
+        result
     }
 }
 
@@ -1109,6 +1331,100 @@ mod tests {
         assert!(!w.calls.iter().any(|c| c == "presentation"));
         let calls = w.calls.clone();
         assert!(b.show(&mut w, &mut f, p.group.as_mut().unwrap()).is_err());
+        assert_eq!(w.calls, calls);
+    }
+    impl EventHost for World {
+        fn edit(&mut self, e: Edit) -> Result<(), String> {
+            self.calls.push(format!("edit {e:?}"));
+            Ok(())
+        }
+        fn select_business(&mut self, b: u32) -> Result<(), String> {
+            self.calls.push(format!("select {b}"));
+            self.active = Some(b);
+            Ok(())
+        }
+        fn tutorial(&mut self, id: u32) -> Result<(), String> {
+            self.calls.push(format!("tutorial {id}"));
+            Ok(())
+        }
+    }
+    fn event_resources() -> EventResources {
+        EventResources {
+            price: [b"Iris".to_vec(), b"Beryl".to_vec()],
+            yesterday: [b"Pearl".to_vec(), b"Opal".to_vec(), b"Topaz".to_vec()],
+            today: [b"Ruby".to_vec(), b"Amber".to_vec(), b"Jade".to_vec()],
+        }
+    }
+    #[test]
+    fn column_edit_dropdown_and_highlight_events_reuse_retained_owners() {
+        let (mut p, mut b, mut f) = complete();
+        let mut w = World::default();
+        let r = event_resources();
+        b.show(&mut w, &mut f, p.group.as_mut().unwrap()).unwrap();
+        let labels = b
+            .cells
+            .iter()
+            .map(|t| t as *const RetainedText)
+            .collect::<Vec<_>>();
+        b.event(12, 2, 0, &r, &mut w, &mut f, p.group.as_mut().unwrap())
+            .unwrap();
+        assert_eq!(b.columns, Some([1, 0, 0]));
+        assert!(b.cells[17].text.group.count > 0);
+        b.event(12, 3, 0, &r, &mut w, &mut f, p.group.as_mut().unwrap())
+            .unwrap();
+        assert_eq!(b.columns, Some([1, 2, 0]));
+        b.event(12, 6, 0, &r, &mut w, &mut f, p.group.as_mut().unwrap())
+            .unwrap();
+        assert_eq!(b.columns, Some([1, 0, 0]));
+        b.event(12, 11, 0, &r, &mut w, &mut f, p.group.as_mut().unwrap())
+            .unwrap();
+        assert!(
+            w.calls
+                .iter()
+                .any(|c| c == "edit Price { product: 0, up: true }")
+        );
+        assert_eq!(b.row_mut(1).unwrap().visual.scalars[&0x333], 0);
+        b.event(12, 39, 0, &r, &mut w, &mut f, p.group.as_mut().unwrap())
+            .unwrap();
+        assert_eq!(b.product, Some(5));
+        b.event(12, 9, 0, &r, &mut w, &mut f, p.group.as_mut().unwrap())
+            .unwrap();
+        assert_eq!(b.dropdown.as_ref().unwrap().chosen, 1);
+        assert_eq!(w.active, Some(51));
+        assert!(w.calls.iter().any(|c| c == "select 51"));
+        assert_eq!(
+            labels,
+            b.cells
+                .iter()
+                .map(|t| t as *const RetainedText)
+                .collect::<Vec<_>>()
+        );
+    }
+    #[test]
+    fn interface_event_caches_identity_and_invalid_selection_fails_without_replay() {
+        let (mut p, mut b, mut f) = complete();
+        let mut w = World::default();
+        let r = event_resources();
+        b.show(&mut w, &mut f, p.group.as_mut().unwrap()).unwrap();
+        b.event(1, 0, 0, &r, &mut w, &mut f, p.group.as_mut().unwrap())
+            .unwrap();
+        let scans = w.calls.iter().filter(|c| c.as_str() == "scan").count();
+        b.event(1, 0, 0, &r, &mut w, &mut f, p.group.as_mut().unwrap())
+            .unwrap();
+        assert_eq!(
+            w.calls.iter().filter(|c| c.as_str() == "scan").count(),
+            scans
+        );
+        assert!(
+            b.event(27, 0, 88, &r, &mut w, &mut f, p.group.as_mut().unwrap())
+                .is_err()
+        );
+        assert_eq!(b.phase, ConstructionPhase::Failed);
+        let calls = w.calls.clone();
+        assert!(
+            b.event(11, 0, 0, &r, &mut w, &mut f, p.group.as_mut().unwrap())
+                .is_err()
+        );
         assert_eq!(w.calls, calls);
     }
 }
