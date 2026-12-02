@@ -327,10 +327,16 @@ pub struct View {
     pub prepared: Option<PreparedScene>,
     snapshot: Option<Snapshot>,
     pressed: bool,
+    armed: bool,
     down: bool,
     dirty: bool,
 }
 impl View {
+    pub fn leave_pointer(&mut self) {
+        self.dirty |= self.pressed;
+        self.pressed = false;
+        self.down = false;
+    }
     pub fn update(
         &mut self,
         assets: &Assets,
@@ -345,6 +351,7 @@ impl View {
             self.dirty = false;
             if snapshot.is_none() {
                 self.pressed = false;
+                self.armed = false;
                 self.down = false;
             }
         }
@@ -356,12 +363,14 @@ impl View {
         if down {
             if !was_down {
                 self.pressed = hit;
+                self.armed = hit;
                 self.dirty = true;
             }
             false
         } else {
             self.dirty |= self.pressed;
-            std::mem::take(&mut self.pressed) && hit
+            self.pressed = false;
+            std::mem::take(&mut self.armed) && hit
         }
     }
 }
@@ -588,6 +597,11 @@ mod tests {
 // Inert resources for CPU input routing; never rendered or played.
 #[cfg(any(test, feature = "test-support"))]
 impl Assets {
+    pub fn mouse_admission_test_fixture() -> Self {
+        let mut assets = Self::routing_test_fixture();
+        assets.regions = vec![("VOTING_OK_BUTTON".into(), [10., 10., 20., 20.])];
+        assets
+    }
     pub fn routing_test_fixture() -> Self {
         Self {
             base: Default::default(),

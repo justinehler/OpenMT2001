@@ -47,6 +47,10 @@ impl Inspection {
             }
             // 0x43c8e0 sends leave during the override; 0x443360 retains
             // release-mode arming across leave and subsequent re-entry.
+            self.market_share_panel.leave_pointer();
+            if let Some(comparison) = &mut self.comparison {
+                comparison.leave_pointer();
+            }
             self.auction_panel.cancel_press();
             self.tutorial_go_to_block_pressed = false;
         }
@@ -105,6 +109,106 @@ pub(super) fn planning_mouse(
     }
 }
 
+/// Comparison children share the primary group's right-button override.
+pub(super) fn comparison_mouse(
+    comparison: &mut crate::comparison::View,
+    assets: &crate::comparison::Assets,
+    point: Option<[i32; 2]>,
+    right_held: bool,
+    down: bool,
+    chat_only: bool,
+    status: Option<&crate::live_host::Status>,
+) -> (Option<usize>, Option<usize>) {
+    if right_held {
+        comparison.leave_pointer();
+        (None, None)
+    } else {
+        let enabled = status.and_then(|s| {
+            (s.tutorial_session || s.tutorial_controls.all_disabled)
+                .then_some(s.tutorial_enabled_controls.as_slice())
+        });
+        comparison.pointer_enabled(assets, point, enabled);
+        let activated = if chat_only {
+            None
+        } else {
+            comparison.mouse(down)
+        };
+        (activated, comparison.chat_mouse(assets, point, down))
+    }
+}
+
 #[cfg(test)]
 #[path = "panel_admission_tests.rs"]
 mod tests;
+
+impl Inspection {
+    pub(super) fn market_share_mouse(
+        &mut self,
+        assets: &crate::market_share_panel::Assets,
+        down: bool,
+    ) -> bool {
+        if self.toolbar_right_held {
+            self.market_share_panel.leave_pointer();
+            false
+        } else {
+            self.market_share_panel.pointer(
+                assets,
+                self.pointer.map(|p| p.map(|v| v as f32 * 0.5)),
+                down,
+            )
+        }
+    }
+}
+
+impl Inspection {
+    pub(super) fn tutorial_control_allowed(&self, id: u32) -> bool {
+        self.live_status.as_ref().is_none_or(|s| {
+            !(s.tutorial_session || s.tutorial_controls.all_disabled)
+                || s.tutorial_enabled_controls.contains(&id)
+        })
+    }
+    /// Draw and live pointer admission use the same child IDs.
+    pub(in crate::intro) fn comparison_feedback(&mut self, assets: &crate::comparison::Assets) {
+        let city_view = self.city_view();
+        let enabled = self.live_status.as_ref().and_then(|s| {
+            (s.tutorial_session || s.tutorial_controls.all_disabled)
+                .then_some(s.tutorial_enabled_controls.as_slice())
+        });
+        if let Some(comparison) = &mut self.comparison {
+            comparison.set_city_view(city_view);
+            if self.toolbar_right_held {
+                comparison.leave_pointer();
+            } else {
+                comparison.pointer_enabled(
+                    assets,
+                    self.pointer.filter(|_| self.adjustment.is_none()),
+                    enabled,
+                );
+            }
+        }
+    }
+    pub(in crate::intro) fn navigation_feedback(&self) -> usize {
+        if self.tutorial_control_allowed(73) && !self.toolbar_right_held && self.over_navigation() {
+            if self.navigation_pressed { 2 } else { 1 }
+        } else {
+            0
+        }
+    }
+}
+
+impl Inspection {
+    pub(super) fn comparison_tutorial_hit(&self, assets: &crate::comparison::Assets) -> bool {
+        self.statistics_visible()
+            && !self.toolbar_right_held
+            && self.comparison.as_ref().is_some_and(|comparison| {
+                comparison.pressed()
+                    || comparison.enabled_cursor_hover(
+                        assets,
+                        self.pointer,
+                        self.live_status
+                            .as_ref()
+                            .map(|s| s.tutorial_enabled_controls.as_slice()),
+                    )
+            })
+    }
+}
