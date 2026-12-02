@@ -183,6 +183,7 @@ fn original_tutorial_one_minimap_window_press_v10() {
             inputs.character_names =
                 crate::fresh_city::character_names(&image, &inputs.language).unwrap();
             let assets = Assets::load(Paths {
+                offline_seed: Some(0),
                 compatibility: crate::compatibility::Mode::Modern,
                 installer: root,
                 ffmpeg: openmt2001::fixtures::ffmpeg(),
