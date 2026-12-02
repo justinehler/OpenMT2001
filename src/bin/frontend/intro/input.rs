@@ -2592,7 +2592,8 @@ mod property_focus_tests {
         std::thread::Builder::new()
             .stack_size(32 * 1024 * 1024)
             .spawn(|| {
-                let root = openmt2001::fixtures::unique_scratch("PROPERTY_FOCUS");
+                let scratch = openmt2001::fixtures::ScratchDirectory::new("PROPERTY_FOCUS");
+                let root = scratch.0.clone();
                 let (mut view, _process) =
                     crate::intro::process_review_tests::audio_view(root.clone());
                 let layout = crate::utility_report::property_scroll::Layout::new(

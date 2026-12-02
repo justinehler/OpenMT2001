@@ -70,7 +70,7 @@ impl Supplied {
         AwaitingChild5::continue_child1(&mut slot, t, n.process_primitives_mut(), i).unwrap()
     }
 }
-fn paths() -> crate::intro::Paths {
+fn paths(profile_root: std::path::PathBuf, save_root: std::path::PathBuf) -> crate::intro::Paths {
     crate::intro::Paths {
         compatibility: crate::compatibility::Mode::StrictV14,
         installer: path("OPENMT2001_INSTALLER"),
@@ -80,8 +80,8 @@ fn paths() -> crate::intro::Paths {
         map: path("OPENMT2001_INTRO_MAP"),
         quality: Some("low".into()),
         language: path("OPENMT2001_LANGUAGE"),
-        profile_root: openmt2001::fixtures::scratch("TEXT_PROFILE"),
-        save_root: openmt2001::fixtures::scratch("TEXT_SAVES"),
+        profile_root,
+        save_root,
     }
 }
 #[test]
@@ -491,7 +491,11 @@ fn child5_rejects_before_moves_and_reached_failure_is_retained_without_replay() 
 #[test]
 #[ignore = "requires supplied Assets::load inputs and ffmpeg"]
 fn actual_assets_load_keeps_child5_on_same_process_and_rejects_incomplete_main() {
-    let assets = crate::intro::Assets::load(paths()).unwrap();
+    let profile_scratch = openmt2001::fixtures::ScratchDirectory::new("TEXT_PROFILE");
+    let save_scratch = openmt2001::fixtures::ScratchDirectory::new("TEXT_SAVES");
+    let assets =
+        crate::intro::Assets::load(paths(profile_scratch.0.clone(), save_scratch.0.clone()))
+            .unwrap();
     assert_eq!(
         assets.reordered_main().unwrap().phase(),
         MainPhase::AwaitingBinding
@@ -530,9 +534,8 @@ fn actual_assets_load_keeps_child5_on_same_process_and_rejects_incomplete_main()
             .require_input_or_render()
             .is_err()
     );
-    let mut missing = paths();
-    missing.executable =
-        openmt2001::fixtures::scratch("TEXT_PROFILE").join("intentionally-missing-original.exe");
+    let mut missing = paths(profile_scratch.0.clone(), save_scratch.0.clone());
+    missing.executable = profile_scratch.0.join("intentionally-missing-original.exe");
     assert!(crate::intro::Assets::load(missing).is_err());
     assert_eq!(
         moved.reordered_main().unwrap().node(list).unwrap() as *const Node,

@@ -91,13 +91,12 @@ fn ticket() -> Ticket {
         expected: None,
     }
 }
-fn inputs() -> Arc<SceneInputs> {
-    let mut inputs = super::super::camera_producer_live_tests::inputs(
-        openmt2001::fixtures::scratch("TEST_SCRATCH").join("connected-34"),
-    );
+fn inputs() -> (openmt2001::fixtures::ScratchDirectory, Arc<SceneInputs>) {
+    let scratch = openmt2001::fixtures::ScratchDirectory::new("TEST_SCRATCH");
+    let mut inputs = super::super::camera_producer_live_tests::inputs(scratch.0.clone());
     let (process, _) = crate::live_host::process_runtime::startup(&inputs.executable, "").unwrap();
     Arc::get_mut(&mut inputs).unwrap().process_runtime = Some(process);
-    inputs
+    (scratch, inputs)
 }
 fn shared_state(
     session: &mut crate::fresh_city::Session<'_>,
@@ -111,8 +110,8 @@ fn two_sessions_share_gameplay_and_live_rng_with_native_ai_and_distinct_local_hu
     std::thread::Builder::new()
         .stack_size(64 * 1024 * 1024)
         .spawn(|| {
-            let host_inputs = inputs();
-            let mut client_inputs = inputs();
+            let (_host_inputs_scratch, host_inputs) = inputs();
+            let (_client_inputs_scratch, mut client_inputs) = inputs();
             let host_ticket = ticket();
             let host_stage = host_inputs.stage_connected(&host_ticket).unwrap();
             let mut client_ticket = host_ticket.clone();
@@ -242,7 +241,7 @@ fn economy_cache_capture_preserves_live_state_saves_and_native_samples() {
     std::thread::Builder::new()
         .stack_size(64 * 1024 * 1024)
         .spawn(|| {
-            let inputs = inputs();
+            let (_inputs_scratch, inputs) = inputs();
             let ticket = ticket();
             let stage = inputs.stage_connected(&ticket).unwrap();
             let mut session = inputs.construct_connected(&ticket, &stage, None).unwrap();
@@ -301,7 +300,7 @@ fn economy_cache_capture_preserves_live_state_saves_and_native_samples() {
 #[test]
 #[ignore = "requires original connected content validation"]
 fn rejects_missing_map_bad_parameters_version_and_compact_registration_mismatch() {
-    let inputs = inputs();
+    let (_inputs_scratch, inputs) = inputs();
     let original = ticket();
     let stage = inputs.stage_connected(&original).unwrap();
     let mut bad = original.clone();
@@ -388,8 +387,8 @@ fn with_connected_pair(
         &openmt2001::pe::PeImage<'_>,
     ),
 ) {
-    let host_inputs = inputs();
-    let client_inputs = inputs();
+    let (_host_inputs_scratch, host_inputs) = inputs();
+    let (_client_inputs_scratch, client_inputs) = inputs();
     let host_ticket = ticket();
     let host_stage = host_inputs.stage_connected(&host_ticket).unwrap();
     let mut client_ticket = host_ticket.clone();
@@ -685,7 +684,8 @@ fn with_linked_peers_after_lobby<const PEERS: usize>(
         &openmt2001::pe::PeImage<'_>,
     ),
 ) {
-    let inputs: [_; PEERS] = std::array::from_fn(|_| inputs());
+    let owned_inputs: [_; PEERS] = std::array::from_fn(|_| inputs());
+    let inputs: [_; PEERS] = owned_inputs.each_ref().map(|(_, input)| Arc::clone(input));
     let sessions = linked_sessions(
         &inputs,
         transport_owners(),
@@ -1505,7 +1505,7 @@ fn shared_capture_after_host_removal_preserves_the_local_ended_save_guard() {
     std::thread::Builder::new()
         .stack_size(64 * 1024 * 1024)
         .spawn(|| {
-            let inputs = inputs();
+            let (_inputs_scratch, inputs) = inputs();
             let host_ticket = ticket();
             let host_stage = inputs.stage_connected(&host_ticket).unwrap();
             let mut client_ticket = host_ticket.clone();
@@ -1589,7 +1589,11 @@ fn return_dispatch(
 /// Both process runtimes and timer managers survive; worlds, lobbies, command
 /// adapters, readiness barriers and presenters are reconstructed each time.
 fn restart_connected_pair(host_quits_first: bool, swap_roles: bool, result: bool) {
-    let mut inputs = [inputs(), inputs()];
+    let [
+        (_host_scratch, host_inputs),
+        (_client_scratch, client_inputs),
+    ] = [inputs(), inputs()];
+    let mut inputs = [host_inputs, client_inputs];
     let mut owners = transport_owners();
     let mut attempts = [None; 2];
     let mut custody: [crate::process_dispatch::DispatchCustody; 2] = std::array::from_fn(|_| {
@@ -1822,7 +1826,11 @@ fn consecutive_network_games_after_results() {
 #[ignore = "requires original assets; offline-network-offline cities retain the same process controllers"]
 fn consecutive_offline_network_offline_games() {
     restart_test(|| {
-        let mut inputs = [inputs(), inputs()];
+        let [
+            (_host_scratch, host_inputs),
+            (_client_scratch, client_inputs),
+        ] = [inputs(), inputs()];
+        let mut inputs = [host_inputs, client_inputs];
         let scratch = openmt2001::fixtures::ScratchDirectory::new("TEST_SCRATCH");
         for (peer, input) in inputs.iter_mut().enumerate() {
             Arc::get_mut(input).unwrap().profile_root = scratch.0.join(peer.to_string());

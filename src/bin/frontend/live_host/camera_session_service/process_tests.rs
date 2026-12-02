@@ -89,6 +89,8 @@ fn actual_assets_startup_retained_handle_and_host_service_writers() {
     let (source_tx, source_rx) = std::sync::mpsc::channel();
     let ui = thread::spawn(move || {
         let path = |key: &str| openmt2001::fixtures::path(key);
+        let profile_scratch = openmt2001::fixtures::ScratchDirectory::new("TEXT_PROFILE");
+        let save_scratch = openmt2001::fixtures::ScratchDirectory::new("TEXT_SAVES");
         let mut assets = crate::intro::Assets::load_with_source_options(
             crate::intro::Paths {
                 compatibility: crate::compatibility::Mode::StrictV14,
@@ -99,8 +101,8 @@ fn actual_assets_startup_retained_handle_and_host_service_writers() {
                 map: path("OPENMT2001_INTRO_MAP"),
                 quality: Some("low".into()),
                 language: path("OPENMT2001_LANGUAGE"),
-                profile_root: openmt2001::fixtures::scratch("TEXT_PROFILE"),
-                save_root: openmt2001::fixtures::scratch("TEXT_SAVES"),
+                profile_root: profile_scratch.0.clone(),
+                save_root: save_scratch.0.clone(),
             },
             "DEBUGSTUFF TESTMODE",
         )
