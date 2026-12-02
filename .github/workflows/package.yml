@@ -236,13 +236,6 @@ jobs:
     needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-  linux-packages:
-    needs: build
-    runs-on: ubuntu-24.04
-  windows-installer:
-    needs: build
-    runs-on: windows-2025
-    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -283,6 +276,18 @@ jobs:
         with:
           name: openmt2001-linux-x86_64-appimage
           path: dist/openmt2001-linux-x86_64.AppImage
+          if-no-files-found: error
+          retention-days: 14
+
+  linux-packages:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
       - name: Install native packaging tools
         run: |
           sudo apt-get update
@@ -314,6 +319,18 @@ jobs:
             dist/openmt2001-linux-x86_64.rpm
           if-no-files-found: error
           retention-days: 14
+
+  windows-installer:
+    needs: build
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
           name: openmt2001-windows-x86_64
           path: installer-input
       - name: Select pinned Inno Setup compiler
@@ -400,7 +417,7 @@ jobs:
 
   checksums:
     # The package jobs are added by their own branches and merged with this gate.
-    needs: [build, appimage, linux-packages, windows-installer, macos-dmg]
+    needs: [build, appimage, linux-packages, windows-installer]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -423,7 +440,6 @@ jobs:
           --expect openmt2001-linux-x86_64.tar.gz
           --expect openmt2001-windows-x86_64-setup.exe
           --expect openmt2001-windows-x86_64.zip
-          --expect openmt2001-macos-arm64.dmg
           --expect openmt2001-macos-arm64.tar.gz
       - uses: actions/upload-artifact@v4
         with:
