@@ -180,3 +180,84 @@ fn player_pause_blocks_ordinary_toolbar_through_live_mouse_dispatch() {
         }
     });
 }
+
+#[test]
+#[ignore = "requires supplied host assets and an offscreen GPU"]
+fn tutorial_hud_cursor_uses_enabled_children_and_exposed_options_exception() {
+    cursor_input_tests::with_intro(|intro| {
+        use crate::time_panel::Button;
+        let (sender, _requests) = mpsc::channel();
+        intro.inspection.as_mut().unwrap()._fresh_session = Some(sender);
+        for native in [true, false] {
+            if !native {
+                intro.inspection.as_mut().unwrap().camera_ui = None;
+            }
+            {
+                let status = intro
+                    .inspection
+                    .as_mut()
+                    .unwrap()
+                    .live_status
+                    .as_mut()
+                    .unwrap();
+                status.tutorial_session = true;
+                status.tutorial_controls.all_disabled = false;
+            }
+            for button in [
+                Button::Options,
+                Button::ScenarioReminder,
+                Button::Manager,
+                Button::Speed,
+            ] {
+                let at = cursor_input_tests::time_point(intro, button);
+                assert_eq!(cursor_input_tests::point(intro, at, native), 3);
+            }
+            intro
+                .inspection
+                .as_mut()
+                .unwrap()
+                .live_status
+                .as_mut()
+                .unwrap()
+                .tutorial_controls
+                .all_disabled = true;
+            intro
+                .inspection
+                .as_mut()
+                .unwrap()
+                .prompts
+                .submit(crate::prompt::Request {
+                    script: None,
+                    dialog: None,
+                    title: 0,
+                    body: 0,
+                    dismissal_id: 0,
+                    card: None,
+                });
+            let at = cursor_input_tests::time_point(intro, Button::Options);
+            assert_eq!(cursor_input_tests::point(intro, at, native), 3);
+            let at = cursor_input_tests::time_point(intro, Button::Manager);
+            assert_eq!(cursor_input_tests::point(intro, at, native), 0);
+            intro
+                .inspection
+                .as_mut()
+                .unwrap()
+                .live_status
+                .as_mut()
+                .unwrap()
+                .tutorial_enabled_controls
+                .push(73);
+            assert_eq!(cursor_input_tests::point(intro, [230., 430.], native), 3);
+            intro.inspection.as_mut().unwrap().prompts = Default::default();
+            intro
+                .inspection
+                .as_mut()
+                .unwrap()
+                .live_status
+                .as_mut()
+                .unwrap()
+                .tutorial_enabled_controls
+                .clear();
+        }
+    });
+}
