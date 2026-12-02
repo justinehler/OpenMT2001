@@ -1324,3 +1324,44 @@ fn cash_warning_overlay_follows_manager_identity_clock_and_open_state() {
     presentation.observe_cash_status(&[0; 6], 17);
     assert_eq!(presentation.cash_warnings, [false; 6]);
 }
+
+#[test]
+fn negative_money_targets_color_the_amount_before_interpolation_crosses_zero() {
+    let assets = synthetic_assets();
+    let mut player = [0u8; 440];
+    player[0x154] = b'Q';
+    let negative = openmt2001::gameplay_values::panels::TEXT_PALETTE.colors[6];
+    let rgb = [16, 8, 0].map(|shift| ((negative >> shift) & 255) as f32 / 255.);
+    for mode in 0..9 {
+        for target in [-12., 0., -0., 14., f32::NAN] {
+            let mut state = State::new(0);
+            state.mode = mode;
+            let rows = [(0, target)];
+            let mut presentation = Presentation::new(&[(0, 21.)]);
+            presentation.amounts[0].target = target;
+            let surfaces = assets
+                .surfaces(
+                    &state,
+                    &[player],
+                    &rows,
+                    &[true; 6],
+                    &presentation,
+                    None,
+                    None,
+                    true,
+                )
+                .unwrap();
+            let red = surfaces
+                .iter()
+                .rev()
+                .take(2)
+                .flat_map(|s| &s.vertices)
+                .any(|v| v[3..6] == rgb);
+            assert_eq!(
+                red,
+                matches!(mode, 0 | 3 | 4 | 5) && (target.is_nan() || target < 0.),
+                "mode {mode}, target {target}"
+            );
+        }
+    }
+}

@@ -894,13 +894,21 @@ impl Assets {
                         [0xffffffff; 4],
                     );
                     row_icons.push(arrow);
+                    let target = rows[row].1;
+                    let amount_color = if matches!(state.mode, 0 | 3 | 4 | 5)
+                        && (target.is_nan() || target < 0.)
+                    {
+                        openmt2001::gameplay_values::panels::TEXT_PALETTE.colors[6]
+                    } else {
+                        0xffffffff
+                    };
                     ui::text_fit(
                         &mut fonts,
                         &self.tab,
                         &amount,
                         text_bounds,
                         true,
-                        0xffffffff,
+                        amount_color,
                     )?;
                     let mut bar = bounds[17 + slot * 7];
                     let fraction = presentation.bars[slot];
