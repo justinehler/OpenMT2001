@@ -488,6 +488,10 @@ impl Load {
         let (index, part) = (control / 3, control % 3);
         part < 2 && self.scroll_maximum(index) > 0
     }
+    pub(crate) fn scroll_arrow_bar(&self, i: usize) -> Option<usize> {
+        self.scroll_arrow(i)
+            .then(|| (i - 3 - self.entries.len()) / 3)
+    }
     /// 0x43c8e0 sends held event 5 to 0x432360; 0x432260 samples and
     /// clamps the pointer before 0x432600 synchronizes the attached list.
     /// Retain the pressed track even when the pointer leaves its bounds.
@@ -521,6 +525,9 @@ impl Load {
         }
         if self.is_scroll_track(origin) {
             return self.drag_track(origin, p);
+        }
+        if origin.is_some_and(|i| self.scroll_arrow(i)) {
+            return false;
         }
         let Some(row) = self.hit(p).and_then(|i| i.checked_sub(3)) else {
             return false;

@@ -1688,9 +1688,11 @@ impl State {
         }
         self.sample_captured_slider();
     }
-    /// Enabled button hover is unchanged while the pointer is held down.
+    /// 0x443350/0x43c8e0 retain the enabled pressed child until release.
     pub fn enabled_cursor_hover(&self) -> bool {
-        !self.close && self.pointer.is_some_and(|p| self.click_target(p).is_some())
+        let captured =
+            self.button_down && self.pressed.is_some_and(|p| self.click_target(p).is_some());
+        !self.close && (captured || self.pointer.is_some_and(|p| self.click_target(p).is_some()))
     }
     /// Native generic 443360 press latch for the builder's 43ed20 children.
     /// List rows (43ec30), text captions (43e9a0), and 43f510 tracks are silent.
@@ -4320,7 +4322,22 @@ mod plate_readout_tests {
             assert!(state.enabled_cursor_hover());
             state.mouse(true);
             assert!(state.enabled_cursor_hover());
+            state.pointer(Some([700, 700]));
+            assert!(
+                state.enabled_cursor_hover(),
+                "held quality keeps the hand off button"
+            );
+            state.pointer(None);
+            assert!(
+                state.enabled_cursor_hover(),
+                "capture survives a missing pointer sample"
+            );
             state.mouse(false);
+            assert!(
+                !state.enabled_cursor_hover(),
+                "release clears cursor capture"
+            );
+            state.pointer(Some([(l + r) as i32, (t + b) as i32]));
             assert!(state.enabled_cursor_hover());
             state.message = Some(7);
             assert!(!state.enabled_cursor_hover());

@@ -4,6 +4,11 @@ use openmt2001::stall::SenderExt;
 
 impl Intro {
     pub(super) fn poll_adjustment(&mut self) -> Result<(), String> {
+        let counter = self
+            .assets
+            .process_runtime
+            .count822d38()
+            .map_err(|e| e.to_string())?;
         let mut close = false;
         let input_blocked = self.inspection.as_ref().is_some_and(|view| {
             view.options_visible()
@@ -33,11 +38,12 @@ impl Intro {
                 true
             }; // the existing visible report is the owner
 
+            state.ui_tick = counter;
             if admitted && !input_blocked {
                 if let Some(menu) = &self.menu {
                     state.pointer(menu.adjustment_assets(), view.pointer);
                 }
-                state.held_update();
+                state.service_held();
             } else {
                 state.cancel_press();
             }

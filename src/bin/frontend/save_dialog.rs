@@ -877,7 +877,22 @@ impl View {
         }) {
             return false;
         }
-        let Some((index, part)) = self.scroll_arrow_hit(assets, pointer) else {
+        let hovered = self.scroll_arrow_hit(assets, pointer);
+        // 0x443350/0x43c8e0 retain the pressed child. Its counter keeps
+        // advancing off-arrow; 0x432360 gates only the owner's scroll step.
+        let captured = self
+            .arrow_repeats
+            .iter()
+            .enumerate()
+            .find_map(|(index, pair)| {
+                pair.iter()
+                    .position(ui::ButtonRepeat::active)
+                    .map(|part| (index, part))
+            });
+        let Some((index, part)) = captured.or_else(|| {
+            hovered
+                .filter(|&(index, _)| self.scroll_capture.is_none_or(|(owner, _)| owner == index))
+        }) else {
             return false;
         };
         let repeat = &mut self.arrow_repeats[index][part];
@@ -888,7 +903,9 @@ impl View {
             self.arrow_service_tick = self.ui_tick;
             true
         };
-        pulse && self.step_scroll_arrow(assets, index, part)
+        pulse
+            && hovered.is_some_and(|(owner, _)| owner == index)
+            && self.step_scroll_arrow(assets, index, part)
     }
     /// Service held list selection, arrow entry, or the retained scrollbar capture.
     /// Native 0x432360 held input samples the pointer (0x432260) and
@@ -932,7 +949,13 @@ impl View {
             }
             return self.sample_arrow_repeat(assets, pointer, service);
         }
-        if self.scroll_arrow_hit(assets, pointer).is_some() {
+        if self
+            .arrow_repeats
+            .iter()
+            .flatten()
+            .any(ui::ButtonRepeat::active)
+            || self.scroll_arrow_hit(assets, pointer).is_some()
+        {
             return self.sample_arrow_repeat(assets, pointer, service);
         }
         // 0x431c90 event 5 selects each valid hovered row; 0x4981d0

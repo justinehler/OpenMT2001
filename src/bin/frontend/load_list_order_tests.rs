@@ -452,13 +452,14 @@ fn load_held_scroll_arrows_repeat_pause_clamp_and_stay_inert_without_overflow() 
 
     let mut picker = PickerInput::default();
     let target = |load: &Load, hit: Option<usize>| {
-        hit.filter(|&i| load.scroll_arrow(i))
-            .map(|i| ((13u8, i), PickerControl::Repeat))
+        hit.and_then(|i| {
+            load.scroll_arrow_bar(i)
+                .map(|bar| ((13u8, i), PickerControl::ScrollArrow(bar)))
+        })
     };
     let sample = |load: &mut Load, picker: &mut PickerInput, hit: Option<usize>, service: bool| {
         let tgt = target(load, hit);
-        if picker.sample(tgt, service) {
-            let ((_, i), _) = tgt.unwrap();
+        if let Some((_, i)) = picker.sample_target(tgt, service) {
             load.activate(i);
             true
         } else {
@@ -474,19 +475,15 @@ fn load_held_scroll_arrows_repeat_pause_clamp_and_stay_inert_without_overflow() 
         assert!(!sample(&mut load, &mut picker, Some(down), true));
         assert_eq!(load.first, 1);
     }
-    // Pausing off-arrow preserves the counter.
-    for _ in 0..5 {
+    // Off-arrow services exhaust the delay without scrolling.
+    let pause = usize::from(openmt2001::gameplay_values::panels::BUTTON_REPEAT_PAUSE_TICKS);
+    for _ in 0..pause {
         assert!(!sample(&mut load, &mut picker, None, true));
         assert_eq!(load.first, 1);
     }
     // Re-entering on pointer move does not step.
     assert!(!sample(&mut load, &mut picker, Some(down), false));
     assert_eq!(load.first, 1);
-    // Remaining skipped counts 5..=10 produce no step.
-    for _ in 5..=10 {
-        assert!(!sample(&mut load, &mut picker, Some(down), true));
-        assert_eq!(load.first, 1);
-    }
     // After count 10, every service tick steps by one until clamping at maximum.
     for expected in 2..=maximum {
         assert!(sample(&mut load, &mut picker, Some(down), true));
@@ -559,12 +556,12 @@ fn save_and_load_arrow_pointer_routes_have_identical_ui_tick_traces() {
     // same picker service as Menu; no direct row-index mutations.
     let load_sample = |load: &mut Load, picker: &mut PickerInput, service| {
         load.pointer(point);
-        let target = load
-            .hit(point)
-            .filter(|&i| load.scroll_arrow(i))
-            .map(|i| ((13, i), PickerControl::Repeat));
-        if picker.sample(target, service) {
-            load.activate(target.unwrap().0.1);
+        let target = load.hit(point).and_then(|i| {
+            load.scroll_arrow_bar(i)
+                .map(|bar| ((13, i), PickerControl::ScrollArrow(bar)))
+        });
+        if let Some((_, i)) = picker.sample_target(target, service) {
+            load.activate(i);
         }
     };
     save.mouse(&assets, Some(point), true);
@@ -607,5 +604,52 @@ fn save_and_load_arrow_pointer_routes_have_identical_ui_tick_traces() {
         save.service_held(&assets, Some(point));
         assert_eq!(save::first(&save), stopped, "release stops Save");
         assert_eq!(load.first, stopped, "release stops Load");
+    }
+}
+
+impl Load {
+    pub(crate) fn held_arrow_test_fixture() -> Self {
+        let root = Path::new("unused-invented-input");
+        let mut load = synthetic_load(root, root, root);
+        load.visible = true;
+        load.bounds[21] = [338., 287., 588., 379.];
+        load.description_tab = ui::synthetic_text_font(8, 11);
+        let mut catalog = openmt2001::level_catalog::Catalog::default();
+        catalog
+            .register(
+                openmt2001::level_catalog::Registration {
+                    id: 77,
+                    directory: b"invented".to_vec(),
+                    labels: openmt2001::level_catalog::Labels::Literal {
+                        title: b"Invented trial".to_vec(),
+                        description: "Invented description for scrolling. "
+                            .repeat(24)
+                            .into_bytes(),
+                    },
+                    checksum: 0,
+                },
+                true,
+                true,
+            )
+            .unwrap();
+        load.level_text = LevelTextCatalog::new(&catalog, &[]);
+        load.entries = (0..80)
+            .map(|i| Entry {
+                path: PathBuf::from(format!("invented-{i}.sav")),
+                name: format!("Invented slot {i}"),
+                metadata: Ok([77, 5, 9, 12]),
+                modified: None,
+                writable_id: None,
+            })
+            .collect();
+        load
+    }
+
+    pub(crate) fn held_arrow_test_bounds() -> [[f32; 4]; 2] {
+        [LIST_SCROLL, INFO_SCROLL]
+    }
+
+    pub(crate) fn held_arrow_test_positions(&self) -> [usize; 2] {
+        [self.first, self.description_first]
     }
 }
