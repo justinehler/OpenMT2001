@@ -323,13 +323,15 @@ fn original_tutorial_one_minimap_window_press_v10() {
                 assert!(Instant::now() < until, "held minimap press did not select");
                 std::thread::sleep(Duration::from_millis(2));
             }
-            intro.inspection_mouse(MouseButton::Left, false);
-            let state = status(&mut intro, &sender);
-            assert_eq!(state.prompt_state.request().unwrap().dismissal_id, 7);
+            // Check the navigator focus before the next tutorial instruction
+            // services its own scripted camera request.
             assert_eq!(
                 intro.inspection.as_ref().unwrap().controls.center,
                 intro.assets.selection.center(category)
             );
+            intro.inspection_mouse(MouseButton::Left, false);
+            let state = status(&mut intro, &sender);
+            assert_eq!(state.prompt_state.request().unwrap().dismissal_id, 7);
             sender.send(FreshRequest::Run(false)).unwrap();
             let _ = status(&mut intro, &sender);
             drop(intro);
