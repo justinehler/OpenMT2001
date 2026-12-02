@@ -343,22 +343,12 @@ jobs:
             "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
             "$env:ProgramFiles\Inno Setup 6\ISCC.exe"
           )
-          function Find-PinnedCompiler {
-            foreach ($candidate in $candidates) {
-              if (Test-Path $candidate) {
-                $info = (Get-Item $candidate).VersionInfo
-                $version = '{0}.{1}.{2}' -f $info.ProductMajorPart, $info.ProductMinorPart, $info.ProductBuildPart
-                if ($version -eq $pinned) { return $candidate }
-              }
-            }
-            return $null
-          }
-          $compiler = Find-PinnedCompiler
-          if (-not $compiler) {
-            choco install innosetup --version=6.7.1 --no-progress --yes --allow-downgrade --force
-            if ($LASTEXITCODE -ne 0) { throw "Pinned Inno Setup installation failed: $LASTEXITCODE" }
-            $compiler = Find-PinnedCompiler
-          }
+          # Always install the exact pinned version (the image's own copy can drift); the ISCC
+          # file-version fields are not a reliable way to read it back, so log what we find.
+          choco install innosetup --version=$pinned --no-progress --yes --allow-downgrade --force
+          if ($LASTEXITCODE -ne 0) { throw "Pinned Inno Setup installation failed: $LASTEXITCODE" }
+          $compiler = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if ($compiler) { Write-Output ("ISCC product version: " + (Get-Item $compiler).VersionInfo.ProductVersion + " file version: " + (Get-Item $compiler).VersionInfo.FileVersion) }
           if (-not $compiler) { throw "Inno Setup $pinned compiler not found" }
           "OPENMT_ISCC=$compiler" >> $env:GITHUB_ENV
           Write-Output "Using Inno Setup $pinned at $compiler"
