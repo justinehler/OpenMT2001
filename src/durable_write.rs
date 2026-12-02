@@ -3,6 +3,8 @@
 //! The retained advisory lock serializes writers in one directory. Removing it
 //! would let two processes lock different inodes. The kernel releases it after
 //! a crash, so the next writer can unlink the one stale staging name safely.
+pub mod source_paths;
+
 use std::{
     fs::{self, File, OpenOptions, TryLockError},
     io::{self, Write},
@@ -31,6 +33,7 @@ pub fn sync_directory(directory: &Path) -> io::Result<()> {
 
 /// Sync newly created directory entries as well as the final file's parent.
 pub fn create_directories(directory: &Path) -> io::Result<()> {
+    source_paths::check(directory)?;
     if directory.is_dir() {
         return Ok(());
     }
@@ -50,6 +53,7 @@ pub fn create_directories(directory: &Path) -> io::Result<()> {
 /// may already hold or be opening it. An empty directory with this marker is
 /// harmless and remains reusable by future engine writes.
 pub(crate) fn lock_directory(directory: &Path) -> io::Result<File> {
+    source_paths::check(directory)?;
     let mut options = OpenOptions::new();
     options.read(true).write(true).create(true).truncate(false);
     #[cfg(unix)]
@@ -89,6 +93,7 @@ pub struct PreparedWrite {
 }
 impl PreparedWrite {
     pub fn new(destination: &Path) -> io::Result<Self> {
+        source_paths::check(destination)?;
         let name = destination
             .file_name()
             .ok_or_else(|| io::Error::other("File has no name"))?;
@@ -100,7 +105,12 @@ impl PreparedWrite {
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or(Path::new("."));
         create_directories(directory)?;
-        let lock = lock_directory(directory)?;
+        // Keep canonical paths in the owner: retargeting a caller's directory
+        // alias must not redirect publication or RAII temporary cleanup.
+        let directory = fs::canonicalize(directory)?;
+        let destination = directory.join(name);
+        source_paths::check(&destination)?;
+        let lock = lock_directory(&directory)?;
         // Unlink instead of truncating: a stale symlink/hard link must never
         // direct writes to its target. A directory is refused, never removed.
         match fs::remove_file(directory.join(STAGING)) {
@@ -111,12 +121,12 @@ impl PreparedWrite {
         let temporary = tempfile::Builder::new()
             .prefix(STAGING)
             .rand_bytes(0)
-            .tempfile_in(directory)?;
+            .tempfile_in(&directory)?;
         // Establish directory-sync support before changing the destination.
-        sync_directory(directory)?;
+        sync_directory(&directory)?;
         Ok(Self {
             temporary: Some(temporary),
-            destination: destination.to_owned(),
+            destination,
             _lock: lock,
         })
     }
@@ -142,6 +152,7 @@ impl PreparedWrite {
     /// destination untouched. A later directory-sync error reports uncertain
     /// durability; rolling back would introduce another unsafe replacement.
     pub fn publish(mut self, replace: bool) -> io::Result<()> {
+        source_paths::check(&self.destination)?;
         let temporary = self
             .temporary
             .take()
@@ -166,6 +177,27 @@ impl PreparedWrite {
             )
         })
     }
+}
+
+/// Durable deletion uses the same directory lock as replacement. In
+/// particular, saving defaults cannot race with a staged settings edit.
+pub fn remove(destination: &Path) -> io::Result<()> {
+    source_paths::check(destination)?;
+    let directory = destination
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let directory = fs::canonicalize(directory)?;
+    let name = destination
+        .file_name()
+        .ok_or_else(|| io::Error::other("File has no name"))?;
+    if name == LOCK || name == STAGING {
+        return Err(io::Error::other("File name is reserved for engine storage"));
+    }
+    let _lock = lock_directory(&directory)?;
+    sync_directory(&directory)?;
+    fs::remove_file(directory.join(name))?;
+    sync_directory(&directory)
 }
 
 pub fn write(destination: &Path, bytes: &[u8]) -> io::Result<()> {
@@ -275,5 +307,21 @@ mod tests {
         fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700)).unwrap();
         assert_eq!(result.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
         assert_eq!(fs::read(target).unwrap(), b"old");
+    }
+    #[test]
+    fn deletion_does_not_race_an_active_replacement() {
+        let root = tempfile::tempdir().unwrap();
+        let target = root.path().join("invented.dat");
+        write(&target, b"old").unwrap();
+        let stage = PreparedWrite::new(&target).unwrap();
+        assert_eq!(
+            remove(&target).unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+        assert_eq!(fs::read(&target).unwrap(), b"old");
+        drop(stage);
+        remove(&target).unwrap();
+        assert!(!target.exists());
+        assert_eq!(entries(root.path()), [LOCK]);
     }
 }

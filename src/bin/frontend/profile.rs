@@ -91,6 +91,7 @@ impl Profiles {
         Ok(())
     }
     fn load(root: PathBuf) -> Result<Self, String> {
+        openmt2001::durable_write::source_paths::check_profile(&root).map_err(|e| e.to_string())?;
         let path = root.join("profiles.txt");
         let raw = match fs::read_to_string(&path) {
             Ok(s) => s,

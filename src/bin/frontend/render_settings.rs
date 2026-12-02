@@ -154,10 +154,10 @@ impl RenderSettings {
     /// write leaves the previous file intact and is reported to the caller.
     pub fn save(&self, profile_root: &Path) -> std::io::Result<()> {
         let path = profile_root.join("engine.ini");
+        openmt2001::durable_write::source_paths::check(&path)?;
         let text = self.to_ini();
         if text.is_empty() {
-            return match fs::remove_file(path) {
-                Ok(()) => openmt2001::durable_write::sync_directory(profile_root),
+            return match openmt2001::durable_write::remove(&path) {
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
                 result => result,
             };

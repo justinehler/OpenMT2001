@@ -111,13 +111,63 @@ impl Config {
         }
         Ok(config)
     }
+    /// Keep original sources read-only while allowing setup to rebuild its
+    /// own asset-view wrapper at the derived path beside this config file.
+    pub fn protect_game_paths(&self, game: &GamePaths, config_file: &Path) -> Result<(), String> {
+        let mut backing = Vec::new();
+        for (section, field) in [
+            ("setup_source", "path"),
+            ("disc_import", "assets"),
+            ("patch_overlay", "assets"),
+            ("patch_overlay", "source"),
+        ] {
+            if let Some(path) = self
+                .extensions
+                .get(section)
+                .and_then(|s| s.get(field))
+                .and_then(|p| p.as_str())
+            {
+                backing.push(PathBuf::from(path));
+            }
+        }
+        crate::durable_write::source_paths::protect_game_at(game, Some(config_file), &backing)
+            .map_err(|e| e.to_string())
+    }
+    pub fn protect_sources(&self, config_file: &Path) -> Result<(), String> {
+        if let Some(game) = &self.game {
+            self.protect_game_paths(game, config_file)?;
+        }
+        if let Some(source) = self
+            .extensions
+            .get("setup_source")
+            .and_then(|s| s.get("path"))
+            .and_then(|p| p.as_str())
+            && Path::new(source).exists()
+        {
+            crate::durable_write::source_paths::protect(&[source.into()])
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
     /// Same-directory temporary file and atomic replacement, including Windows.
-    /// Failed writes leave the previous config and all extension sections intact.
+    /// Failures before publication leave the previous config intact. A later
+    /// directory-sync error reports that durability could not be confirmed.
     pub fn save(&self, path: &Path) -> Result<(), String> {
         if self.version != 1 {
             return Err("Refusing to overwrite an unsupported configuration version".into());
         }
         let write = || -> Result<(), Box<dyn std::error::Error>> {
+            if let Some(game) = &self.game {
+                crate::durable_write::source_paths::check_game(path, game)?;
+            }
+            if let Some(source) = self
+                .extensions
+                .get("setup_source")
+                .and_then(|s| s.get("path"))
+                .and_then(|p| p.as_str())
+            {
+                crate::durable_write::source_paths::check_source(path, Path::new(source))?;
+            }
             let mut bytes = serde_json::to_vec_pretty(self)?;
             bytes.push(b'\n');
             crate::durable_write::write(path, &bytes)?;

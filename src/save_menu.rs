@@ -110,6 +110,7 @@ pub fn matching_legacy_paths(
 /// cannot reveal old slots. Every directory is resolved before removing its
 /// known regular files; no recursive filesystem operation is used.
 pub fn clear_profile_saves(app_root: &Path, name: &[u8]) -> Result<(), String> {
+    crate::durable_write::source_paths::check(app_root).map_err(|e| e.to_string())?;
     reject_reference(app_root)?;
     let app = match fs::canonicalize(app_root) {
         Ok(path) => path,
@@ -334,6 +335,7 @@ fn reject_reference(path: &Path) -> Result<(), String> {
 }
 
 fn writable_directory(profile_root: &Path) -> Result<PathBuf, String> {
+    crate::durable_write::source_paths::check(profile_root).map_err(|e| e.to_string())?;
     reject_reference(profile_root)?;
     let root = if profile_root.exists() {
         fs::canonicalize(profile_root).map_err(|e| format!("Save profile root: {e}"))?
@@ -662,7 +664,7 @@ pub fn delete_slot(profile_root: &Path, id: &str) -> Result<(), String> {
     {
         return Err("Selected V2 save slot is no longer a regular file".into());
     }
-    fs::remove_file(&path).map_err(|e| format!("Delete V2 save: {e}"))
+    crate::durable_write::remove(&path).map_err(|e| format!("Delete V2 save: {e}"))
 }
 
 /// Preserve untouched native camera bytes when available; replace only the
