@@ -754,9 +754,19 @@ impl View {
         }
         ui::text_field::Rule::SAVE_NAME.type_text(&mut self.name, text, assets.name_font());
     }
+    /// Backspace edits the name field or supplies the common negative reply
+    /// (0x42a1f0) to an overwrite/delete confirmation.
     pub fn erase(&mut self) {
-        if self.modal == Some(Modal::Name) {
-            self.name.pop();
+        match self.modal {
+            Some(Modal::Name) => {
+                self.name.pop();
+            }
+            Some(Modal::Overwrite | Modal::Delete) => {
+                self.modal = None;
+                self.modal_pressed = None;
+                self.cue_latch = None;
+            }
+            None => (),
         }
     }
     /// The Save As pop-up's Save is disabled while the name is empty and

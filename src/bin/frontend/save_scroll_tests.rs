@@ -351,3 +351,53 @@ fn held_arrow_capture_cannot_transfer_between_overflowing_scrollbars() {
         view.mouse(&assets, None, false);
     }
 }
+
+#[test]
+fn backspace_cancels_selected_save_confirmations_without_editing_the_name() {
+    let mut assets = synthetic_assets();
+    for (index, region) in [22, 23, 24].into_iter().enumerate() {
+        let left = 100. + index as f32 * 110.;
+        assets.bounds[region] = [left, 400., left + 90., 420.];
+    }
+    let center = |b: [f32; 4]| Some([(b[0] + b[2]) / 2., (b[1] + b[3]) / 2.]);
+    let mut view = view(1);
+    let row = Some([40., 100.]);
+    view.mouse(&assets, row, true);
+    view.mouse(&assets, row, false);
+    assert_eq!(view.selected_name(), Some("Slot0"));
+    for button in [Button::Save, Button::Delete] {
+        let point = center(assets.bounds(button));
+        view.mouse(&assets, point, true);
+        view.mouse(&assets, point, false);
+        assert!(view.generic_prompt().is_some());
+        // Intro's Backspace branch invokes this public input entry point.
+        view.erase();
+        assert!(view.generic_prompt().is_none(), "{button:?} negative reply");
+        assert_eq!(view.selected_name(), Some("Slot0"));
+        assert_eq!(view.slots.len(), 1);
+        assert!(
+            view.enter().is_none(),
+            "cancellation cannot emit a save/delete action"
+        );
+        view.mouse(&assets, point, true);
+        view.mouse(&assets, point, false);
+        assert_eq!(
+            view.enter(),
+            Some(match button {
+                Button::Save => Action::ExistingSlot("0.sav".into()),
+                Button::Delete => Action::DeleteSlot("0.sav".into()),
+                _ => unreachable!(),
+            })
+        );
+    }
+    let point = center(assets.bounds(Button::SaveAs));
+    view.mouse(&assets, point, true);
+    view.mouse(&assets, point, false);
+    view.input(&assets, "Qev");
+    view.erase();
+    assert_eq!(
+        view.enter(),
+        Some(Action::NewName("Qe".into())),
+        "Save As keeps text erasure"
+    );
+}
