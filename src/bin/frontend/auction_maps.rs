@@ -331,7 +331,9 @@ mod tests {
             category_titles: vec![0; 52],
             character_colors: vec![0xffdd2244; 10],
             portraits: (0..10).map(|_| Surface::solid()).collect(),
-            participant_tokens: (0..10).map(|_| Surface::solid()).collect(),
+            participant_tokens: std::array::from_fn(|_| {
+                (0..10).map(|_| Surface::solid()).collect()
+            }),
             buttons: [
                 [160., 390., 220., 420.],
                 [230., 390., 290., 420.],

@@ -1804,6 +1804,12 @@ impl Intro {
                 return;
             }
             if let Some(adjustment) = &mut view.adjustment {
+                if button == winit::event::MouseButton::Left
+                    && pressed
+                    && let Ok(counter) = self.assets.process_runtime.count822d38()
+                {
+                    adjustment.ui_tick = counter;
+                }
                 if let Some(menu) = &self.menu {
                     adjustment.pointer(menu.adjustment_assets(), view.pointer);
                 }

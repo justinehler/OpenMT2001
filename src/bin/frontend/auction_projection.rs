@@ -4,6 +4,8 @@ use crate::render_settings::FrameLayout;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Projection {
     pub world_size: [f32; 2],
+    /// Physical display dimensions select the original interface image bank.
+    pub display: [u32; 2],
     pub camera: Option<[f32; 16]>,
     aspect_target: Option<[u32; 2]>,
 }
@@ -18,6 +20,7 @@ impl Projection {
     pub fn new(world_size: [f32; 2], layout: FrameLayout, target: [u32; 2]) -> Self {
         Self {
             world_size,
+            display: target,
             camera: None,
             aspect_target: (layout == FrameLayout::Aspect).then_some(target),
         }

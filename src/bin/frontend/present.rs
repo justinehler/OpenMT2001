@@ -11,22 +11,23 @@ use std::{
 use wgpu::util::DeviceExt;
 use winit::window::Window;
 
-/// Pick the greatest supported opt-in count no higher than the request.
+/// Keep the requested opt-in count only when color, depth and resolve support it.
+/// Unsupported or invalid requests retain the Original single-sample path.
 pub(crate) fn clamp_sample_count(
     requested: u8,
     color: wgpu::TextureFormatFeatureFlags,
     depth: wgpu::TextureFormatFeatureFlags,
 ) -> u32 {
-    [8, 4, 2, 1]
-        .into_iter()
-        .find(|&count| {
-            count <= u32::from(requested.max(1))
-                && (count == 1
-                    || color.contains(wgpu::TextureFormatFeatureFlags::MULTISAMPLE_RESOLVE))
-                && color.sample_count_supported(count)
-                && depth.sample_count_supported(count)
-        })
-        .unwrap_or(1)
+    let count = u32::from(requested);
+    if matches!(requested, 2 | 4 | 8)
+        && color.contains(wgpu::TextureFormatFeatureFlags::MULTISAMPLE_RESOLVE)
+        && color.sample_count_supported(count)
+        && depth.sample_count_supported(count)
+    {
+        count
+    } else {
+        1
+    }
 }
 
 #[derive(Default)]
@@ -118,7 +119,7 @@ impl Presenter {
             clamp_sample_count(settings.msaa, flags(COLOR_FORMAT), flags(DEPTH_FORMAT));
         if sample_count != u32::from(settings.msaa) {
             eprintln!(
-                "Graphics: MSAA {}x clamped to {sample_count}x for color/depth support",
+                "Graphics: MSAA {}x unsupported for color/depth resolve; using 1x",
                 settings.msaa
             );
         }
@@ -783,7 +784,7 @@ mod tests {
         );
     }
     #[test]
-    fn msaa_clamps_to_common_color_depth_and_resolve_support() {
+    fn msaa_requires_requested_color_depth_and_resolve_support() {
         use wgpu::TextureFormatFeatureFlags as Flags;
         let all = Flags::MULTISAMPLE_X2 | Flags::MULTISAMPLE_X4 | Flags::MULTISAMPLE_X8;
         let color = all | Flags::MULTISAMPLE_RESOLVE;
@@ -794,12 +795,12 @@ mod tests {
             );
         }
         for (requested, color, depth, expected) in [
-            (8, color, Flags::MULTISAMPLE_X4, 4),
+            (8, color, Flags::MULTISAMPLE_X4, 1),
             (
                 4,
                 Flags::MULTISAMPLE_X2 | Flags::MULTISAMPLE_RESOLVE,
                 all,
-                2,
+                1,
             ),
             (
                 2,
@@ -810,6 +811,8 @@ mod tests {
             (8, color, Flags::empty(), 1),
             (8, all, all, 1),
             (0, color, all, 1),
+            (3, color, all, 1),
+            (16, color, all, 1),
         ] {
             assert_eq!(clamp_sample_count(requested, color, depth), expected);
         }

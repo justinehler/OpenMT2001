@@ -3,7 +3,7 @@
 //! Values use lowercase names: `preset = original|enhanced|custom`,
 //! `frame_layout = stretch|pillarbox|aspect` (Original and Enhanced default to stretch),
 //! `render_scale = fixed|native|0.5..=2.0`, `msaa = 1|2|4|8`,
-//! `post_aa = off|fxaa`, `anisotropy = 1|2|4|8|16`,
+//! `post_aa = off|fxaa`, `anisotropy = 1|2|4|8|16` (integer bounds clamp to 1..=16),
 //! `present_filter = linear|nearest|sharp-bilinear`, `ui_filter = original|mmpx2x`,
 //! `draw_distance_scale = 1.0..=2.0`, `texture_overrides = true|false`, `fog = true|false`.
 //! The last preset in a file selects its base; other keys override that base.
@@ -59,8 +59,7 @@ pub struct RenderSettings {
     pub window_mode: WindowMode,
     pub render_scale: RenderScale,
     pub frame_layout: FrameLayout,
-    /// Consumed by the MSAA follow-up to #653.
-    #[allow(dead_code)]
+    /// Requested world samples; unsupported color/depth/resolve counts use 1.
     pub msaa: u8,
     /// Post-process the world before drawing UI and overlays.
     pub post_aa: PostAa,
@@ -288,8 +287,9 @@ impl RenderSettings {
             "anisotropy" => assign!(
                 anisotropy,
                 value
-                    .parse()
+                    .parse::<u32>()
                     .ok()
+                    .map(|v| v.clamp(1, 16) as u8)
                     .filter(|v| matches!(v, 1 | 2 | 4 | 8 | 16))
             ),
             "present_filter" => assign!(present_filter, PresentFilter::parse(value)),
@@ -820,6 +820,59 @@ mod tests {
         }
     }
     #[test]
+    fn anisotropy_bounds_clamp_before_validating_levels_for_file_and_cli() {
+        for (value, expected) in [("0", 1), ("2", 2), ("8", 8), ("37", 16)] {
+            let mut warnings = Vec::new();
+            let settings =
+                RenderSettings::parse_with_warning(&format!("anisotropy={value}"), |warning| {
+                    warnings.push(warning)
+                });
+            assert_eq!(settings.anisotropy, expected);
+            assert!(warnings.is_empty());
+            let mut cli = RenderSettings::original();
+            cli.apply_cli(None, &[format!("anisotropy={value}")]);
+            assert_eq!(cli, settings);
+        }
+        for value in ["3", "-1", "NaN", "4294967296"] {
+            let mut warnings = Vec::new();
+            let settings = RenderSettings::parse_with_warning(
+                &format!("preset=enhanced\nanisotropy={value}"),
+                |warning| warnings.push(warning),
+            );
+            assert_eq!(settings.anisotropy, 1);
+            assert_eq!(settings.msaa, 4, "other options retain their values");
+            assert_eq!(warnings.len(), 1);
+        }
+    }
+    #[test]
+    fn msaa_and_anisotropy_round_trip_through_engine_owned_stores() {
+        let scratch = openmt2001::fixtures::ScratchDirectory::new("render-sampling-settings");
+        let profile = scratch.0.join("profile");
+        let config = scratch.0.join("config.json");
+        fs::create_dir(&profile).unwrap();
+        let sentinel = profile.join("player-data.bin");
+        fs::write(&sentinel, b"qa-653").unwrap();
+        for (msaa, anisotropy) in [(1, 1), (2, 4), (4, 8), (8, 37)] {
+            let settings = RenderSettings::parse(&format!("msaa={msaa}\nanisotropy={anisotropy}"));
+            settings.save(&profile).unwrap();
+            assert_eq!(RenderSettings::load(&profile), settings);
+            storage::save(&config, &settings).unwrap();
+            assert_eq!(storage::load(&profile, &config).unwrap(), settings);
+            // CLI settings remain temporary and cannot change persisted requests.
+            let mut effective = settings.clone();
+            effective.apply_cli(None, &["msaa=1".into(), "anisotropy=1".into()]);
+            assert_eq!((effective.msaa, effective.anisotropy), (1, 1));
+            assert_eq!(storage::load(&profile, &config).unwrap(), settings);
+            assert_eq!(fs::read(&sentinel).unwrap(), b"qa-653");
+        }
+        let original = RenderSettings::original();
+        original.save(&profile).unwrap();
+        storage::save(&config, &original).unwrap();
+        assert!(!profile.join("engine.ini").exists());
+        assert_eq!(storage::load(&profile, &config).unwrap(), original);
+        assert_eq!(fs::read(&sentinel).unwrap(), b"qa-653");
+    }
+    #[test]
     fn invalid_values_reset_only_the_field_and_warn_once() {
         for (key, value) in [
             ("frame_layout", "bad"),
@@ -828,7 +881,7 @@ mod tests {
             ("render_scale", "2.01"),
             ("msaa", "3"),
             ("post_aa", "smaa"),
-            ("anisotropy", "32"),
+            ("anisotropy", "3"),
             ("present_filter", "cubic"),
             ("ui_filter", "nearest"),
             ("draw_distance_scale", "inf"),

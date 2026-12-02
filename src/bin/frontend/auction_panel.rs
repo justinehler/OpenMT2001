@@ -385,7 +385,7 @@ pub struct Assets {
     category_titles: Vec<u32>,
     character_colors: Vec<u32>,
     portraits: Vec<Surface>,
-    participant_tokens: Vec<Surface>,
+    participant_tokens: [Vec<Surface>; 3],
     pub buttons: [[f32; 4]; 5],
     //414040 creates a textureless generic child over the last 16px of the
     // bid-amount title. Its event12 index5 toggles the bidder voice gate.
@@ -747,13 +747,18 @@ impl Assets {
                     .ok_or("Auction high bidder portrait index".into())
             })
             .collect::<Result<Vec<_>, String>>()?;
-        let participant_tokens = participant_images(
-            &generic,
-            image
-                .game_data()?
-                .get(openmt2001::game_data::presentation::CHARACTER_ART)
-                .map_err(|e| e.to_string())?,
-        )?;
+        let art = image
+            .game_data()?
+            .get(openmt2001::game_data::presentation::CHARACTER_ART)
+            .map_err(|e| e.to_string())?;
+        let mut participant_tokens = vec![participant_images(&generic, art)?];
+        for path in [
+            "gamedata2/GenericTextures800/textures.gtd",
+            "gamedata2/GenericTextures1024/textures.gtd",
+        ] {
+            let bank = TextureSet::parse(payload(path)?).map_err(|e| e.to_string())?;
+            participant_tokens.push(participant_images(&bank, art)?);
+        }
         let font = TextureSet::parse(payload("gamedata2/font640/textures.gtd")?)
             .map_err(|e| e.to_string())?;
         let tabs = ["tahoma12bldnoantip.tab", "tahoma10bldnoantip.tab"].map(|name| {
@@ -793,7 +798,9 @@ impl Assets {
             toggle_indicators: [275, 276]
                 .map(|i| Surface::from_cached_texture(&generic.textures[i])),
             portraits,
-            participant_tokens,
+            participant_tokens: participant_tokens
+                .try_into()
+                .map_err(|_| "participant token bank count")?,
             fonts: [
                 font.textures[2..4]
                     .iter()
@@ -900,6 +907,9 @@ impl Assets {
         participants: &[crate::auction_labels::Participant],
         projection: Projection,
     ) -> Result<(), String> {
+        use openmt2001::gameplay_values::panels::{
+            AUCTION_PARTICIPANT_FRAME_ADD, AUCTION_PARTICIPANT_FRAME_SUBTRACT,
+        };
         if participants.is_empty() {
             return Ok(());
         }
@@ -910,6 +920,8 @@ impl Assets {
             None => crate::auction_scene::Assets::camera_matrix_for_size(projection.world_size)?,
         });
         let rect = |[x, y, w, h]: [f32; 4]| [x, y, x + w, y + h];
+        // 0x4c0e70 selects the interface art bank from the active display.
+        let bank = ui::resolution_bank(projection.display).0;
         for (participant, pose) in participants.iter().zip(&poses[7..]) {
             // 414c40 projects the participant anchor one world unit below
             // their seat, using the same camera and aspect as the scene.
@@ -929,10 +941,10 @@ impl Assets {
                 .get(participant.character as usize)
                 .ok_or("Auction participant character outside palette")?;
             let gradient = [
-                color | 0xff000000,
-                color | 0xff000000,
-                (color & 0xffffff) | 0x7f000000,
-                (color & 0xffffff) | 0x7f000000,
+                color.wrapping_sub(AUCTION_PARTICIPANT_FRAME_SUBTRACT),
+                color.wrapping_sub(AUCTION_PARTICIPANT_FRAME_SUBTRACT),
+                color.wrapping_add(AUCTION_PARTICIPANT_FRAME_ADD),
+                color.wrapping_add(AUCTION_PARTICIPANT_FRAME_ADD),
             ];
             let mut fill = Surface::solid();
             fill.rect(rect(bounds.background), [0x7f000000; 4]);
@@ -941,7 +953,8 @@ impl Assets {
             }
             surfaces.push(fill);
             let [l, t, _, b] = name_cash;
-            let mut portrait = self.participant_tokens[participant.character as usize].clone();
+            let mut portrait =
+                self.participant_tokens[bank][participant.character as usize].clone();
             portrait.quad(
                 [[l, t], [l, b], [l + (b - t), b], [l + (b - t), t]],
                 [[0., 0.], [0., 1.], [1., 1.], [1., 0.]],
@@ -1763,7 +1776,7 @@ impl Assets {
             text_colors: Default::default(),
             strings: Default::default(),
             timer_labels: std::array::from_fn(|_| Default::default()),
-            participant_tokens: Vec::new(),
+            participant_tokens: std::array::from_fn(|_| Vec::new()),
         }
     }
 }
