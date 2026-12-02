@@ -188,9 +188,6 @@ impl Intro {
                 // replies. Reapply it after scene refreshes replace this view.
                 locator.observe_flash_tick(view.environment_tick);
                 locator.refresh_scene(&view.scene);
-                if let Some(category) = locator.take_category_selection() {
-                    view.selected = inspection_hit(&self.assets.selection.blocks, category, None);
-                }
                 locator.select_poll_category(view.selected.and_then(|hit| {
                     self.assets
                         .selection
@@ -243,6 +240,7 @@ impl Intro {
                     locator.cancel_press();
                 }
             }
+            view.service_locator_property_selection(&self.assets.selection)?;
             let tutorial_control = view
                 .locator
                 .as_mut()

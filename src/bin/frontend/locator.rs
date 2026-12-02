@@ -7220,6 +7220,36 @@ pub mod refresh_ui_tests {
             prepared: None,
         }
     }
+    /// Invented finite report geometry shared by live selection regressions.
+    pub fn property_link_fixture(prestige: bool) -> (Assets, Locator, [i32; 2]) {
+        let mut assets = Assets::routing_test_fixture();
+        assets.bounds = [40., 20., 240., 280.];
+        assets.display = [640, 480];
+        assets.city_slider_widths = [12; 3];
+        let mut state = fresh();
+        state.attach_people(report(7));
+        state.prestige_mode = prestige;
+        state.ownership_mode = !prestige;
+        state.prestige = Some(crate::city_prestige::Prestige {
+            rows: vec![crate::city_prestige::Row::Block(7)],
+            values: [0.; 52],
+            overlay_categories: vec![7],
+        });
+        state.ownership = Some(crate::city_ownership::Ownership {
+            badges: [crate::ownership_badges::Badge {
+                character: None,
+                remaining: 0,
+            }; 52],
+            groups: vec![vec![7]],
+        });
+        let row = usize::from(!prestige);
+        let line = assets.city_report_layout().list.line(row, false);
+        let point = [
+            (line[0] + 20.) as i32 * 2,
+            ((line[1] + line[3]) * 0.5) as i32 * 2,
+        ];
+        (assets, state, point)
+    }
     fn report(value: i32) -> crate::city_people::Report {
         crate::city_people::Report {
             initialized: true,

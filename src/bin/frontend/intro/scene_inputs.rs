@@ -1107,6 +1107,12 @@ impl SceneInputs {
                                     );
                                 }
                             }
+                            FreshRequest::TutorialLink => {
+                                if let Err(error) = host.tutorial_link_event(&mut session, &assets)
+                                {
+                                    host.fail(error);
+                                }
+                            }
                             FreshRequest::TutorialControl(id) => {
                                 if let Err(error) = host.tutorial_event(&mut session, &assets, id) {
                                     host.fail(error);

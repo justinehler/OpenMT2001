@@ -1865,6 +1865,18 @@ impl Host {
     }
     /// Deliver an enabled tutorial control action through the original Lua
     /// CATCHEVENT, then close the queued message when the script requests it.
+    /// An admitted list hyperlink owns callback 6 without a registered button.
+    pub fn tutorial_link_event(
+        &mut self,
+        session: &mut Session<'_>,
+        assets: &CommandAssets<'_, '_>,
+    ) -> Result<(), String> {
+        self.player_panels[0] = true;
+        if !self.tutorial_started {
+            return Ok(());
+        }
+        self.dispatch_tutorial_callback(session, assets, 6)
+    }
     pub fn tutorial_event(
         &mut self,
         session: &mut Session<'_>,

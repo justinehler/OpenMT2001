@@ -227,6 +227,15 @@ impl Inspection {
                     }
                     if matches!(
                         pending.event,
+                        camera_producer::Event::Block {
+                            origin: camera_producer::BlockOrigin::Locator,
+                            ..
+                        }
+                    ) {
+                        view.finish_locator_property_selection();
+                    }
+                    if matches!(
+                        pending.event,
                         camera_producer::Event::Actor {
                             origin: camera_producer::ActorOrigin::Locator,
                             ..
@@ -931,6 +940,56 @@ impl Inspection {
         } else {
             self.focus_category(hit.category, selection);
             self.send_tutorial_control(14);
+        }
+    }
+    /// 0x42de00 commits the linked property after leaving City View, then
+    /// sends its tutorial callback after the camera/UI transaction completes.
+    pub(super) fn service_locator_property_selection(
+        &mut self,
+        selection: &crate::selection::Assets,
+    ) -> Result<(), String> {
+        let Some(category) = self
+            .locator
+            .as_mut()
+            .and_then(|l| l.take_category_selection())
+        else {
+            return Ok(());
+        };
+        let Some(hit) = inspection_hit(&selection.blocks, category, None) else {
+            return Ok(());
+        };
+        if self.camera_producer.is_some() {
+            self.queue_camera_event(
+                camera_producer::Event::Block {
+                    category: category as u32,
+                    selected: hit,
+                    origin: camera_producer::BlockOrigin::Locator,
+                },
+                None,
+                None,
+                false,
+            )?
+            .posts
+            .push(camera_producer::Post::TutorialLink);
+        } else {
+            self.focus_category(hit.category, selection);
+            self.finish_locator_property_selection();
+            if let Some(sender) = &self._fresh_session {
+                sender
+                    .send(FreshRequest::TutorialLink)
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+        Ok(())
+    }
+    fn finish_locator_property_selection(&mut self) {
+        self.operations = Default::default();
+        self.details_visible = false;
+        if let Some(status) = &mut self.live_status {
+            status.player_panels[0] = true;
+        }
+        if let Some(locator) = &mut self.locator {
+            locator.cancel_press();
         }
     }
     pub(super) fn focus_category(&mut self, category: usize, selection: &crate::selection::Assets) {
@@ -1661,5 +1720,92 @@ mod held_routing_tests {
             ));
             assert!(view.stats_requested);
         }
+    }
+}
+
+#[cfg(test)]
+mod locator_property_link_tests {
+    use super::*;
+
+    #[test]
+    fn strategic_property_link_release_focuses_property_and_routes_main_panel() {
+        std::thread::Builder::new()
+            .stack_size(8 * 1024 * 1024)
+            .spawn(|| {
+                for prestige in [true, false] {
+                    let scene = openmt2001::render_scene::Scene::routing_test_fixture();
+                    let (assets, locator, point) =
+                        crate::locator::refresh_ui_tests::property_link_fixture(prestige);
+                    let selection = crate::selection::Assets::descriptor_test_assets(
+                        vec![openmt2001::board::Block {
+                            id: 7,
+                            name: "Alpha Street".into(),
+                            text_id: 0,
+                            kind: 0,
+                            center: [230., -170.],
+                            size: [90.; 2],
+                            pavement_color: 0,
+                            flags: 0,
+                            street_sides: 0,
+                        }],
+                        [0; 116],
+                    );
+                    let mut view = camera_live::host_primary_containing_tests::inspection_products(
+                        scene,
+                        [0.; 4],
+                        [0.; 4],
+                        [0.; 4],
+                        crate::auction_audio::Assets::routing_test_fixture(),
+                        crate::transport_audio::Assets::routing_test_fixture(),
+                        crate::era_audio::Assets::routing_test_fixture(),
+                        crate::gameplay_sound::Assets::default(),
+                    );
+                    view.locator = Some(locator);
+                    view.strategic = true;
+                    view.details_visible = true;
+                    view.live_status = Some(crate::live_host::Status::routing_test_fixture());
+                    let (sender, requests) = mpsc::channel();
+                    view._fresh_session = Some(sender);
+                    assert_eq!(
+                        view.locator
+                            .as_ref()
+                            .unwrap()
+                            .click_target(&assets, Some(point)),
+                        Some(crate::locator::Action::OwnershipBlock(7))
+                    );
+                    view.locator
+                        .as_mut()
+                        .unwrap()
+                        .mouse(&assets, &view.scene, Some(point), true);
+                    view.service_locator_property_selection(&selection).unwrap();
+                    assert!(view.strategic, "press must not activate a link");
+                    assert!(requests.try_recv().is_err());
+                    view.locator
+                        .as_mut()
+                        .unwrap()
+                        .mouse(&assets, &view.scene, Some(point), false);
+                    view.service_locator_property_selection(&selection).unwrap();
+                    assert!(!view.strategic);
+                    assert_eq!(
+                        view.selected,
+                        Some(crate::selection::Hit {
+                            category: 0,
+                            building: None
+                        })
+                    );
+                    assert_eq!(view.controls.center, [230., 0., -170.]);
+                    assert!(!view.building_camera && !view.details_visible);
+                    assert!(view.live_status.as_ref().unwrap().player_panels[0]);
+                    assert!(matches!(
+                        requests.try_recv(),
+                        Ok(FreshRequest::TutorialLink)
+                    ));
+                    view.service_locator_property_selection(&selection).unwrap();
+                    assert!(requests.try_recv().is_err(), "one callback per release");
+                }
+            })
+            .unwrap()
+            .join()
+            .unwrap();
     }
 }

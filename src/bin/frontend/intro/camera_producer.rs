@@ -712,6 +712,7 @@ pub(super) fn admit(
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Post {
+    TutorialLink,
     TutorialControl(u32),
     TutorialPick(crate::tutorial_two_interaction::Pick),
 }
@@ -1693,6 +1694,7 @@ pub(super) fn run_posts(
 ) -> Result<(), String> {
     for post in posts {
         let result = match post {
+            Post::TutorialLink => host.tutorial_link_event(session, assets),
             Post::TutorialControl(id) => host.tutorial_event(session, assets, id),
             Post::TutorialPick(pick) => host.tutorial_pick(session, assets, pick).map(|_| ()),
         };

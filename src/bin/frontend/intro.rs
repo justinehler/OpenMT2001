@@ -1189,6 +1189,7 @@ struct DispatchProbe {
     epoch: Instant,
 }
 enum FreshRequest {
+    TutorialLink,
     Chat(Vec<u8>, openmt2001::network::chat::Recipients),
     #[cfg(test)]
     DispatchProbe(mpsc::Sender<DispatchProbe>),
