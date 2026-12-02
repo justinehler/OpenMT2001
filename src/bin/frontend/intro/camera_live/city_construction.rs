@@ -103,6 +103,7 @@ pub struct Node {
     pub children: Vec<usize>,
     pub bounds: [f32; 4],
     pub shown: bool,
+    pub disabled: bool,
     pub child: Child,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -114,11 +115,28 @@ pub enum Role {
     PollReport,
     PollCaption,
     PollSummary,
+    Description(usize),
+    Selection(usize),
+    Scroll(usize),
+    Tab(usize),
+    Page(usize),
+    Title,
+    People,
+    PeriodPrevious,
+    PeriodNext,
+    PeriodCaption,
+    Finance,
+    FinanceScroll,
+    CategoryPrevious,
+    CategoryNext,
+    CategoryCaption,
+    CategoryHeading,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stage {
     Born,
     Prefix,
+    Complete,
     Failed,
 }
 pub struct City {
@@ -130,6 +148,9 @@ pub struct City {
     pub scroll_width: Option<f32>,
     pub next_key: u32,
     pub stage: Stage,
+    pub tab_publications: BTreeMap<usize, WidgetId>,
+    pub page_publications: Vec<WidgetId>,
+    pub category: u32,
 }
 impl City {
     pub fn begin(builder: &mut Builder) -> Result<Self, String> {
@@ -142,6 +163,9 @@ impl City {
             scroll_width: None,
             next_key: 0,
             stage: Stage::Born,
+            tab_publications: BTreeMap::new(),
+            page_publications: Vec::new(),
+            category: 0,
         })
     }
     fn allocate(
@@ -163,6 +187,7 @@ impl City {
             children: Vec::new(),
             bounds,
             shown: true,
+            disabled: false,
             child,
         }));
         if let Some(parent) = parent {
@@ -336,7 +361,7 @@ impl City {
         }
         let length = track[3] - track[1];
         if length < values::CITY_INDICATOR_MINIMUM {
-            let grow = (values::CITY_INDICATOR_MINIMUM - length) * 0.5;
+            let grow = (values::CITY_INDICATOR_MINIMUM - length) * values::CITY_HALF;
             self.nodes[id].bounds[1] -= grow;
             self.nodes[id].bounds[3] += grow;
             let bounds = self.nodes[id].bounds;
@@ -462,6 +487,359 @@ impl City {
     }
 }
 
+impl City {
+    pub fn finish(
+        &mut self,
+        builder: &mut Builder,
+        input: &Resources,
+        fonts: &mut Fonts,
+    ) -> Result<(), String> {
+        if self.stage != Stage::Prefix {
+            return Err("City completion requires its unreplayed prefix".into());
+        }
+        let result = self
+            .tail_inner(builder, input, fonts)
+            .and_then(|()| self.owner.finish_layout(builder));
+        self.stage = if result.is_ok() {
+            Stage::Complete
+        } else {
+            Stage::Failed
+        };
+        result
+    }
+    fn fifth_image(&mut self, node: usize, image: usize, input: &Resources) -> Result<(), String> {
+        let image = *input
+            .controls
+            .images
+            .get(&image)
+            .ok_or("City fifth image absent")?;
+        self.visual_mut(node)?.images.insert(0x310, image);
+        Ok(())
+    }
+    fn identifier(
+        &mut self,
+        node: usize,
+        font: u32,
+        style: u32,
+        identifier: u32,
+        fonts: &mut Fonts,
+    ) -> Result<(), String> {
+        let text = self.text_mut(node)?;
+        text.text.set_font(fonts, font)?;
+        text.text.style440650(
+            style,
+            values::PANEL_KEEP_STYLE_OFFSET,
+            values::PANEL_KEEP_STYLE_OFFSET,
+        );
+        text.identifier(fonts, identifier)
+    }
+    fn tail_inner(
+        &mut self,
+        builder: &mut Builder,
+        input: &Resources,
+        fonts: &mut Fonts,
+    ) -> Result<(), String> {
+        let main = self.main.ok_or("City main region absent")?;
+        let width = (main[2] - (main[0] + values::CITY_DESCRIPTION_WIDTH_INSET)) as i32 as f32;
+        for i in 0..values::CITY_DESCRIPTION_COUNT {
+            let top = (main[1] + values::CITY_DESCRIPTION_Y[i]) as i32 as f32;
+            let left = main[0] + values::CITY_DESCRIPTION_LEFT;
+            let text = self.make_text([
+                left,
+                top,
+                left + width,
+                top + values::CITY_DESCRIPTION_HEIGHT[i % 2],
+            ])?;
+            self.roles.insert(Role::Description(i), text);
+            if i % 2 != 0 {
+                self.text_mut(text)?.text.gap = values::CITY_LIST_GAP;
+            }
+            self.identifier(
+                text,
+                if i % 2 == 0 { values::CITY_FONT } else { 0 },
+                values::CITY_PRIMARY_STYLE,
+                values::CITY_DESCRIPTION_TEXT[i],
+                fonts,
+            )?;
+        }
+        let scroll = self.scroll_width.ok_or("City scrollbar width absent")?;
+        // The first two helpers intentionally use bottom-70 as a HEIGHT;
+        // later helpers use bottom-top-5. Preserve that source distinction.
+        for list in 0..5 {
+            let top = main[1] + values::CITY_SELECTION_TOP;
+            let right = main[2]
+                - scroll
+                - if list < 2 {
+                    values::CITY_SELECTION_GUTTER
+                } else {
+                    0.
+                };
+            let bottom = if list < 2 {
+                top + main[3] - values::CITY_SELECTION_BOTTOM
+            } else {
+                main[3] - values::CITY_SELECTION_END
+            };
+            let report =
+                self.make_report([main[0], top, right, bottom], ListKind::Selection, fonts)?;
+            self.roles.insert(Role::Selection(list), report);
+            if list < 2 {
+                self.report_mut(report)?.selectable = true;
+            }
+            let y = main[1] + values::CITY_SELECTION_SCROLL_TOP;
+            let indicator = self.make_indicator(
+                (main[2] - scroll) as i32,
+                y as i32,
+                (main[3] - y) as i32,
+                input,
+            )?;
+            self.roles.insert(Role::Scroll(list), indicator);
+            // The final helper binds only the indicator->list direction.
+            self.attach(report, indicator, list != 4)?;
+            self.report_mut(report)?.selectable = true;
+        }
+        for (i, tab) in input.tabs.iter().enumerate() {
+            let bounds = named(builder, PanelId::C, &tab.name)?;
+            let id = self.make_visual(bounds, values::CITY_TAB_IMAGES, input)?;
+            self.roles.insert(Role::Tab(i), id);
+            self.tab_publications
+                .insert(tab.publication, self.nodes[id].id);
+            self.fifth_image(id, values::CITY_TAB_FIFTH, input)?;
+            let image = *input
+                .controls
+                .images
+                .get(&tab.image)
+                .ok_or("City tab contour image absent")?;
+            let v = self.visual_mut(id)?;
+            v.icon_bounds = [
+                bounds[0],
+                bounds[1],
+                bounds[2],
+                bounds[3],
+                values::CITY_HALF,
+            ];
+            v.images.insert(0x32c, image);
+            v.scalars.remove(&0x32c);
+            v.scalars.insert(0x338, 1);
+            v.scalars.insert(0x38, 0);
+            v.scalars.insert(0x34, tab.identifier);
+        }
+        let [spacing_width, spacing_height] = input.size(values::CITY_PAGE_SPACING)?;
+        let [button_width, button_height] = input.size(values::CITY_PAGE_DIMENSION)?;
+        let mut x = (main[0] + values::CITY_PAGE_X) as i32;
+        let y = ((main[1] + values::CITY_PAGE_Y) as i32).wrapping_add(1) as f32;
+        for i in 0..6 {
+            let left = x.wrapping_add(1) as f32;
+            let id = self.make_visual(
+                [
+                    left,
+                    y,
+                    (f64::from(left) + f64::from(button_width) * values::CITY_PAGE_SCALE) as f32,
+                    (f64::from(y) + f64::from(button_height) * values::CITY_PAGE_SCALE) as f32,
+                ],
+                values::CITY_PAGE_IMAGES,
+                input,
+            )?;
+            self.roles.insert(Role::Page(i), id);
+            self.page_publications.push(self.nodes[id].id);
+            self.fifth_image(id, values::CITY_PAGE_FIFTH, input)?;
+            self.visual_mut(id)?.scalars.insert(0x338, 1);
+            x = x.wrapping_add(spacing_width);
+        }
+        let top = main[1] + spacing_height.wrapping_add(values::CITY_SHARED_TITLE_GAP) as f32;
+        let title = self.make_text([
+            main[0],
+            top,
+            main[2],
+            top + values::CITY_SHARED_TITLE_HEIGHT,
+        ])?;
+        self.roles.insert(Role::Title, title);
+        let text = self.text_mut(title)?;
+        text.clear()?;
+        text.text.set_font(fonts, values::CITY_FONT)?;
+        text.text.background_color = input.title_color;
+        text.text.background = 1;
+        text.text.style440650(
+            values::PANEL_CENTER_STYLE,
+            values::PANEL_KEEP_STYLE_OFFSET,
+            values::PANEL_KEEP_STYLE_OFFSET,
+        );
+        let people = self.make_report(
+            [
+                main[0],
+                main[1] + values::CITY_SELECTION_BOTTOM,
+                main[2],
+                main[3] - values::CITY_SELECTION_END,
+            ],
+            ListKind::Report,
+            fonts,
+        )?;
+        self.roles.insert(Role::People, people);
+        let [aw, ah] = input.size(values::CITY_PERIOD_ARROW_IMAGE)?;
+        let aw = aw as f32;
+        let ah = ah as f32;
+        let top = main[1] + values::CITY_PERIOD_TOP;
+        let left = self.make_visual(
+            [main[0] + aw, top, main[0] + aw + aw, top + ah],
+            values::CITY_LEFT_IMAGES,
+            input,
+        )?;
+        self.roles.insert(Role::PeriodPrevious, left);
+        let right = self.make_visual(
+            [main[2] - aw - aw - aw, top, main[2] - aw - aw, top + ah],
+            values::CITY_RIGHT_IMAGES,
+            input,
+        )?;
+        self.roles.insert(Role::PeriodNext, right);
+        let period = self.make_text([main[0] + aw, top, main[2] - aw - aw, top + ah])?;
+        self.roles.insert(Role::PeriodCaption, period);
+        self.identifier(
+            period,
+            values::CITY_FONT,
+            values::CITY_PERIOD_STYLE,
+            values::CITY_PERIOD_INITIAL,
+            fonts,
+        )?;
+        let top = (main[1] + values::CITY_FINANCE_TOP) as i32 as f32;
+        let finance = self.make_report(
+            [
+                main[0],
+                top,
+                main[2] - scroll,
+                main[3] - values::CITY_INDICATOR_MARGIN as f32,
+            ],
+            ListKind::Report,
+            fonts,
+        )?;
+        self.roles.insert(Role::Finance, finance);
+        self.nodes[finance].shown = false;
+        let indicator = self.make_indicator(
+            (main[2] - scroll) as i32,
+            top as i32,
+            (main[3] - top) as i32,
+            input,
+        )?;
+        self.roles.insert(Role::FinanceScroll, indicator);
+        self.attach(finance, indicator, true)?;
+        self.set_indicator(indicator, false)?;
+        self.report_mut(finance)?.selectable = true;
+        let lower = named(builder, PanelId::C, &input.lower_region)?;
+        let top = lower[1] + values::CITY_LOWER_TOP;
+        let left = self.make_visual(
+            [lower[0], top, lower[0] + aw, top + ah],
+            values::CITY_LEFT_IMAGES,
+            input,
+        )?;
+        self.roles.insert(Role::CategoryPrevious, left);
+        self.nodes[left].shown = false;
+        let right = self.make_visual(
+            [lower[2] - aw, top, lower[2], top + ah],
+            values::CITY_RIGHT_IMAGES,
+            input,
+        )?;
+        self.roles.insert(Role::CategoryNext, right);
+        self.nodes[right].shown = false;
+        let caption =
+            self.make_text([lower[0], top, lower[2], lower[3] + values::CITY_LOWER_TOP])?;
+        self.roles.insert(Role::CategoryCaption, caption);
+        self.identifier(
+            caption,
+            values::CITY_FONT,
+            values::CITY_PERIOD_STYLE,
+            values::CITY_PERIOD_INITIAL,
+            fonts,
+        )?;
+        self.category = 0;
+        self.text_mut(caption)?.clear()?;
+        let category_label = input.category_labels[self.category as usize];
+        self.text_mut(caption)?.identifier(fonts, category_label)?;
+        let title = self.make_text([
+            lower[0],
+            lower[1] + values::CITY_LOWER_HEADING_SHIFT,
+            lower[2],
+            lower[3] + values::CITY_LOWER_HEADING_SHIFT,
+        ])?;
+        self.roles.insert(Role::CategoryHeading, title);
+        // This source helper appends the identifier before selecting its style/font.
+        self.text_mut(title)?
+            .identifier(fonts, values::CITY_LOWER_HEADING)?;
+        let text = self.text_mut(title)?;
+        text.text.style440650(
+            values::PANEL_CENTER_STYLE,
+            values::PANEL_KEEP_STYLE_OFFSET,
+            values::PANEL_KEEP_STYLE_OFFSET,
+        );
+        text.text.set_font(fonts, values::CITY_FONT)
+    }
+    fn set_indicator(&mut self, id: usize, active: bool) -> Result<(), String> {
+        self.indicator_mut(id)?.active = active;
+        self.nodes[id].shown = active;
+        let report = self.indicator_mut(id)?.report;
+        if let Some(report) = report {
+            let r = self.report_mut(report)?;
+            let extent = (r.texts[0].text.group.count as i32)
+                .max(r.texts[1].text.group.count as i32)
+                .wrapping_sub(r.texts[0].text.visible as i32)
+                .wrapping_add(1);
+            self.indicator_mut(id)?.extent = extent as f32;
+        }
+        let mut extent = self.indicator_mut(id)?.extent;
+        if active && extent <= 0. {
+            extent = 0.;
+            self.indicator_mut(id)?.extent = extent;
+        }
+        let disabled = !active || extent == 0.;
+        self.nodes[id].disabled = disabled;
+        let children = self.nodes[id].children.clone();
+        for child in children {
+            self.nodes[child].disabled = disabled;
+            let visual = self.visual_mut(child)?;
+            visual.scalars.insert(0x333, u32::from(disabled));
+            if disabled {
+                visual.scalars.insert(0x335, 0);
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Primary {
+    pub fn construct_city(
+        &mut self,
+        resources: &Resources,
+        fonts: &mut Fonts,
+    ) -> Result<(), String> {
+        if self.city.is_some() || self.phase == Phase::Failed {
+            return Err("City construction cannot replay".into());
+        }
+        let next = self
+            .group
+            .as_ref()
+            .ok_or("D must register first")?
+            .links
+            .len();
+        if registration::PRIMARY.get(next).map(|e| e.id) != Some(PanelId::C) {
+            return Err("City requires Primary registration slot 14".into());
+        }
+        let result = (|| {
+            self.city = Some(City::begin(&mut self.builder)?);
+            let c = self.city.as_mut().unwrap();
+            c.layout_prefix(&mut self.builder, resources, fonts)?;
+            c.finish(&mut self.builder, resources, fonts)?;
+            let mut c = self.city.take().unwrap();
+            let result = self.register_panel(&mut c.owner);
+            self.city = Some(c);
+            result
+        })();
+        if result.is_err() {
+            self.phase = Phase::Failed;
+        }
+        result
+    }
+    pub fn city(&self) -> Option<&City> {
+        self.city.as_ref()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -524,12 +902,16 @@ mod tests {
                 model.source.panel = entry.id;
                 model.source.path = path;
                 if entry.id == PanelId::C {
-                    for name in resources()
-                        .styles
-                        .iter()
-                        .map(|s| s.name.as_str())
-                        .chain(["REED", "RUSH", "BANK", "COAST", "INLET"])
-                    {
+                    for frame in &mut model.frames {
+                        for point in frame {
+                            point[0] *= 20.;
+                            point[1] *= 10.;
+                        }
+                    }
+                    for name in resources().styles.iter().map(|s| s.name.as_str()).chain([
+                        "REED", "RUSH", "BANK", "COAST", "INLET", "SEDIMENT", "SEDGE-0", "SEDGE-1",
+                        "SEDGE-2", "SEDGE-3",
+                    ]) {
                         let mut record = [0; 35];
                         record[..name.len()].copy_from_slice(name.as_bytes());
                         record[33] = 1;
@@ -599,5 +981,95 @@ mod tests {
             c.layout_prefix(&mut p.builder, &resources(), &mut fonts())
                 .is_err()
         );
+    }
+    fn frontier(p: &mut Primary, count: usize) {
+        let ids = registration::PRIMARY[..count]
+            .iter()
+            .map(|e| e.id)
+            .collect::<Vec<_>>();
+        p.group = Some(PointerGroup {
+            enabled: 0,
+            blocks_input: 0,
+            links: Links::synthetic_draw_order(&ids),
+            dwell: None,
+            selected: None,
+            hovered: None,
+            key_target: None,
+        });
+    }
+    fn complete() -> (Primary, Fonts) {
+        let mut p = primary();
+        frontier(&mut p, 14);
+        let mut f = fonts();
+        p.construct_city(&resources(), &mut f).unwrap();
+        (p, f)
+    }
+    #[test]
+    fn tail_constructs_every_child_and_nested_owner_before_exact_registration() {
+        let (mut p, mut f) = complete();
+        assert_eq!(p.group().unwrap().links.len(), 15);
+        assert_eq!(p.group().unwrap().links.head, Some(PanelId::C));
+        let c = p.city.as_mut().unwrap();
+        assert_eq!(c.stage, Stage::Complete);
+        assert_eq!(c.nodes.len(), 60);
+        assert_eq!(c.owner.panel.children.len(), 46);
+        assert_eq!(c.next_key, 46);
+        assert_eq!(
+            c.owner
+                .panel
+                .children
+                .iter()
+                .map(|id| {
+                    let WidgetKind::LocatorChild(slot) = id.kind else {
+                        panic!("City child kind");
+                    };
+                    c.nodes[slot as usize].key
+                })
+                .collect::<Vec<_>>(),
+            (0..46).collect::<Vec<_>>()
+        );
+        for i in 0..8 {
+            let id = c.roles[&Role::Description(i)];
+            assert!(c.text_mut(id).unwrap().text.group.count > 0);
+        }
+        assert_eq!(c.nodes[c.roles[&Role::Tab(0)]].key, 25);
+        assert_eq!(c.nodes[c.roles[&Role::Page(0)]].key, 29);
+        assert_eq!(c.tab_publications.len(), 4);
+        assert_eq!(c.page_publications.len(), 6);
+        let owned = c.roles[&Role::Selection(4)];
+        let scroll = c.roles[&Role::Scroll(4)];
+        assert_eq!(c.report_mut(owned).unwrap().indicator, None);
+        assert_eq!(c.indicator_mut(scroll).unwrap().report, Some(owned));
+        for i in 0..4 {
+            let list = c.roles[&Role::Selection(i)];
+            let scroll = c.roles[&Role::Scroll(i)];
+            assert_eq!(c.report_mut(list).unwrap().indicator, Some(scroll));
+        }
+        assert_eq!(c.owner.events.last(), Some(&ConstructionEvent::Registered));
+        assert!(c.owner.require_registered().is_ok());
+        assert!(c.finish(&mut p.builder, &resources(), &mut f).is_err());
+        assert!(p.require_complete().is_err());
+    }
+    #[test]
+    fn containing_city_rejects_skips_and_retains_failed_tail_without_registration() {
+        let mut p = primary();
+        assert!(p.construct_city(&resources(), &mut fonts()).is_err());
+        assert!(p.city().is_none());
+        frontier(&mut p, 13);
+        assert!(p.construct_city(&resources(), &mut fonts()).is_err());
+        assert!(p.city().is_none());
+        frontier(&mut p, 14);
+        let mut r = resources();
+        r.controls.images.remove(&191);
+        assert!(p.construct_city(&r, &mut fonts()).is_err());
+        assert_eq!(p.phase(), Phase::Failed);
+        let c = p.city().unwrap();
+        assert_eq!(c.stage, Stage::Failed);
+        assert_eq!(c.nodes.len(), 38);
+        assert_eq!(c.owner.panel.children.len(), 26);
+        assert!(!c.owner.layout_complete());
+        assert!(c.owner.require_registered().is_err());
+        assert_eq!(p.group().unwrap().links.len(), 14);
+        assert!(p.construct_city(&resources(), &mut fonts()).is_err());
     }
 }
