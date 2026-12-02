@@ -86,7 +86,9 @@ pub(super) fn mouse(
             // 0x4c3a20 leaves the committed target and its panels intact.
             return;
         }
-        if let Err(error) = view.close_citizen() {
+        if view.camera_producer.is_none()
+            && let Err(error) = view.close_citizen()
+        {
             view.save_dialog.fail(error);
             return;
         }

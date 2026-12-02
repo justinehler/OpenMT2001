@@ -653,3 +653,83 @@ fn resident_click_closes_adjustment_only_after_accepted_changed_selection() {
         .join()
         .unwrap();
 }
+
+#[test]
+fn unlinked_actor_selection_and_action_keep_active_resident_until_valid_admission() {
+    std::thread::Builder::new()
+        .stack_size(16 * 1024 * 1024)
+        .spawn(|| {
+            let (mut view, requests) = resident_input_view();
+            let (_pool, snapshot) = citizen::snapshot_fixture();
+            resident_click(&mut view, false);
+            reply_resident(&mut view, &requests, snapshot);
+            assert!(matches!(
+                requests.try_recv(),
+                Ok(FreshRequest::WatchResidentReport(_))
+            ));
+            let (_, assets) = fixture();
+            view.scene.inspection_buildings[0].saved_business = None;
+            view.camera = CameraSample {
+                eye: [0., 5., -100.],
+                target: [0., 5., 0.],
+                up: [0., 1., 0.],
+                vertical_fov: 45.,
+            };
+            view.pointer = Some([640, 480]);
+            view.world_pointer = Some([640, 480]);
+            view.cursor = Some([640., 480.]);
+            view.citizen.scroll = 3;
+            view.details_visible = false;
+            let raw = view.camera_producer.as_ref().unwrap().capture();
+            let mut turns = 0;
+            for _ in 0..2 {
+                click(&mut view, &assets, false);
+                assert!(
+                    view.citizen.active.is_some(),
+                    "queueing must preserve the resident"
+                );
+                while let Ok(request) = requests.try_recv() {
+                    let FreshRequest::CameraTurn { turn, reply } = request else {
+                        panic!("expected actor turn");
+                    };
+                    turns += 1;
+                    let (payload, completed) = camera_producer::tests::selection_payload(
+                        turn,
+                        camera_producer::Resolved::UnlinkedBlock(0),
+                    );
+                    reply.send(Ok(payload)).unwrap();
+                    view.service_camera_turns(&assets, None);
+                    assert_eq!(completed.try_recv().unwrap(), Ok(vec![]));
+                    assert!(view.citizen.active.is_some());
+                    assert_eq!(view.citizen.scroll, 3);
+                    assert!(!view.details_visible);
+                    assert_eq!(view.camera_producer.as_ref().unwrap().capture(), raw);
+                }
+            }
+            assert_eq!(
+                turns, 3,
+                "selection plus double-click action must both reject"
+            );
+            view.scene.inspection_buildings.clear();
+            view.double_click.clear();
+            click(&mut view, &assets, false);
+            let FreshRequest::CameraTurn { turn, reply } = requests.try_recv().unwrap() else {
+                panic!("expected property turn");
+            };
+            let (payload, completed) =
+                camera_producer::tests::selection_payload(turn, camera_producer::Resolved::Local);
+            reply.send(Ok(payload)).unwrap();
+            view.service_camera_turns(&assets, None);
+            assert_eq!(completed.try_recv().unwrap(), Ok(vec![]));
+            assert!(view.citizen.active.is_none());
+            assert!(view.selected.is_some());
+            assert!(
+                view.save_dialog.message.is_none(),
+                "{:?}",
+                view.save_dialog.message
+            );
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}

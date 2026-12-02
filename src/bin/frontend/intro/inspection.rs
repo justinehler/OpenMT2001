@@ -186,6 +186,19 @@ impl Inspection {
                 view.save_dialog.message = Some(error);
                 continue;
             }
+            if matches!(
+                pending.event,
+                camera_producer::Event::Actor {
+                    origin: camera_producer::ActorOrigin::Scene
+                        | camera_producer::ActorOrigin::Action,
+                    ..
+                }
+            ) && let Err(error) = view.close_citizen()
+            {
+                payload.receipt.complete(Err(error.clone()));
+                view.save_dialog.message = Some(error);
+                continue;
+            }
             let Some(mut producer) = view.camera_producer.take() else {
                 payload
                     .receipt
@@ -642,7 +655,16 @@ impl Inspection {
         open_adjustment: bool,
         picks: Vec<crate::tutorial_two_interaction::Pick>,
     ) -> Result<&mut camera_producer::Pending, String> {
-        self.close_citizen()?;
+        // Scene actor admission is resolved by the worker before retiring a resident.
+        if !matches!(
+            event,
+            camera_producer::Event::Actor {
+                origin: camera_producer::ActorOrigin::Scene | camera_producer::ActorOrigin::Action,
+                ..
+            }
+        ) {
+            self.close_citizen()?;
+        }
         let turn = camera_producer::Turn {
             epoch: self
                 .camera_epoch
