@@ -250,6 +250,122 @@ pub(super) fn message(request: &MessageDialog, runtime: &mut impl Runtime) -> Me
     }
 }
 
+fn zenity_pick(
+    request: &super::FileDialog,
+    folder: bool,
+    runtime: &mut impl Runtime,
+) -> Result<Option<std::path::PathBuf>, String> {
+    let mut command = args(&["--file-selection", "--title", &request.title]);
+    if folder {
+        command.push("--directory".into());
+    }
+    if let Some(directory) = &request.directory {
+        command.push("--filename".into());
+        let mut initial = directory.as_os_str().to_owned();
+        initial.push(std::path::MAIN_SEPARATOR_STR);
+        command.push(initial);
+    }
+    for (name, extensions) in &request.filters {
+        command.extend(args(&[
+            "--file-filter",
+            &format!(
+                "{name} | {}",
+                extensions
+                    .iter()
+                    .map(|ext| format!("*.{ext}"))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            ),
+        ]));
+    }
+    pick_result(runtime.run("zenity", &command)?, "zenity")
+}
+fn kdialog_pick(
+    request: &super::FileDialog,
+    folder: bool,
+    runtime: &mut impl Runtime,
+) -> Result<Option<std::path::PathBuf>, String> {
+    let mut command = args(&[
+        "--title",
+        &request.title,
+        if folder {
+            "--getexistingdirectory"
+        } else {
+            "--getopenfilename"
+        },
+    ]);
+    command.push(
+        request
+            .directory
+            .as_deref()
+            .unwrap_or(Path::new("."))
+            .as_os_str()
+            .to_owned(),
+    );
+    if !folder && !request.filters.is_empty() {
+        command.push(
+            request
+                .filters
+                .iter()
+                .map(|(name, extensions)| {
+                    format!(
+                        "{}|{name}",
+                        extensions
+                            .iter()
+                            .map(|ext| format!("*.{ext}"))
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+                .into(),
+        );
+    }
+    pick_result(runtime.run("kdialog", &command)?, "kdialog")
+}
+fn pick_result(reply: Reply, helper: &str) -> Result<Option<std::path::PathBuf>, String> {
+    let path = reply.output.trim_end_matches(['\r', '\n']);
+    match reply.code {
+        Some(0) if !path.is_empty() => Ok(Some(path.into())),
+        Some(1) if path.is_empty() && reply.error.trim().is_empty() => Ok(None),
+        _ => Err(format!(
+            "{helper} could not open the file chooser (status {:?}): {}",
+            reply.code,
+            reply.error.trim()
+        )),
+    }
+}
+pub(super) fn pick(
+    request: &super::FileDialog,
+    folder: bool,
+    runtime: &mut impl Runtime,
+) -> Option<std::path::PathBuf> {
+    let mut errors = Vec::new();
+    match zenity_pick(request, folder, runtime) {
+        Ok(path) => return path,
+        Err(error) => errors.push(error),
+    }
+    match kdialog_pick(request, folder, runtime) {
+        Ok(path) => return path,
+        Err(error) => errors.push(error),
+    }
+    let prompt = format!(
+        "{}\nPaste the full {} name without quotes, or press Enter to go back: ",
+        request.title,
+        if folder { "folder" } else { "file" }
+    );
+    match runtime.read_line(&prompt) {
+        Ok(Some(path)) if !path.is_empty() => Some(path.into()),
+        Ok(_) => None,
+        Err(error) => {
+            errors.push(error);
+            unavailable(runtime, &request.title, &errors);
+            None
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -391,5 +507,72 @@ mod tests {
             arg.to_string_lossy()
                 .contains("Please choose a different folder.")
         }));
+    }
+    #[test]
+    fn folder_and_file_pickers_use_helpers_directly_and_preserve_path_whitespace() {
+        for folder in [false, true] {
+            let mut runtime = FakeRuntime {
+                replies: [reply(0, " /invented folder/é.iso \n", "")].into(),
+                ..Default::default()
+            };
+            let request = super::super::FileDialog::new()
+                .set_title("Choose your files")
+                .set_directory("/invented start")
+                .add_filter("Disc image", &["iso"]);
+            assert_eq!(
+                pick(&request, folder, &mut runtime),
+                Some(" /invented folder/é.iso ".into())
+            );
+            assert_eq!(runtime.commands[0].0, "zenity");
+            assert!(runtime.commands[0].1.contains(&"Choose your files".into()));
+            assert_eq!(
+                runtime.commands[0].1.contains(&"--directory".into()),
+                folder
+            );
+        }
+    }
+    #[test]
+    fn picker_failure_falls_back_but_cancel_stays_cancelled() {
+        let request = super::super::FileDialog::new().set_title("Choose a folder");
+        let mut runtime = FakeRuntime {
+            replies: [
+                Err("display failed".into()),
+                reply(0, "/invented folder\n", ""),
+            ]
+            .into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            pick(&request, true, &mut runtime),
+            Some("/invented folder".into())
+        );
+        assert_eq!(runtime.commands[1].0, "kdialog");
+        let mut runtime = FakeRuntime {
+            replies: [reply(1, "", "")].into(),
+            ..Default::default()
+        };
+        assert_eq!(pick(&request, true, &mut runtime), None);
+        assert_eq!(runtime.commands.len(), 1);
+    }
+    #[test]
+    fn picker_can_recover_in_terminal_or_leave_retained_help() {
+        let request = super::super::FileDialog::new().set_title("Choose your disc");
+        let failures = || [Err("zenity missing".into()), Err("kdialog missing".into())].into();
+        let mut runtime = FakeRuntime {
+            replies: failures(),
+            lines: [Ok(Some("/invented disc.iso".into()))].into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            pick(&request, false, &mut runtime),
+            Some("/invented disc.iso".into())
+        );
+        let mut runtime = FakeRuntime {
+            replies: failures(),
+            ..Default::default()
+        };
+        assert_eq!(pick(&request, false, &mut runtime), None);
+        assert!(runtime.reports[0].contains("Choose your disc"));
+        assert!(runtime.reports[0].contains("--source"));
     }
 }

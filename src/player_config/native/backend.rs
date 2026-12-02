@@ -134,17 +134,29 @@ impl Backend for SystemBackend {
     }
 
     fn pick(&mut self, request: FileDialog, folder: bool) -> Option<PathBuf> {
-        let mut dialog = rfd::FileDialog::new().set_title(request.title);
-        if let Some(directory) = request.directory {
-            dialog = dialog.set_directory(directory);
+        #[cfg(target_os = "linux")]
+        {
+            let mut runtime = linux::SystemRuntime::default();
+            let result = linux::pick(&request, folder, &mut runtime);
+            if let Some(error) = runtime.failure {
+                self.failure = Some(error);
+            }
+            result
         }
-        for (name, extensions) in request.filters {
-            dialog = dialog.add_filter(name, &extensions);
-        }
-        if folder {
-            dialog.pick_folder()
-        } else {
-            dialog.pick_file()
+        #[cfg(not(target_os = "linux"))]
+        {
+            let mut dialog = rfd::FileDialog::new().set_title(request.title);
+            if let Some(directory) = request.directory {
+                dialog = dialog.set_directory(directory);
+            }
+            for (name, extensions) in request.filters {
+                dialog = dialog.add_filter(name, &extensions);
+            }
+            if folder {
+                dialog.pick_folder()
+            } else {
+                dialog.pick_file()
+            }
         }
     }
 }
