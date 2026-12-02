@@ -22,6 +22,16 @@ fn catalog() -> (Arc<ConstructionData>, Vec<CpuModel>) {
                 })
                 .unwrap();
             }
+            if entry.id == PanelId::OtherPrimary(2) {
+                crate::event_list::construction_labels(|name| {
+                    let mut record = [0; 35];
+                    record[..name.len()].copy_from_slice(name.as_bytes());
+                    record[33] = 1;
+                    model.records35.push(record);
+                    Ok([3., 8., 93., 47.])
+                })
+                .unwrap();
+            }
             models.push(model);
         }
     }
@@ -396,4 +406,98 @@ fn voting_failure_retains_reached_visual_without_registration_or_replay() {
     assert!(p.voting().unwrap().button.is_some());
     assert_eq!(p.group().unwrap().links.len(), 1);
     assert!(p.show_voting(&mut fonts, 0).is_err());
+}
+
+#[test]
+fn event_list_retains_label_order_draw_order_and_third_registration() {
+    use typed_panel::ConstructionEvent as E;
+    let (mut p, mut fonts) = voting_primary();
+    p.construct_event_list(&mut fonts).unwrap();
+    assert_eq!(p.phase(), Phase::AwaitingChat);
+    let list = p.event_list().unwrap();
+    assert_eq!(
+        list.owner.events,
+        std::iter::once(E::Bound)
+            .chain((0..11).map(E::Child))
+            .chain([E::LayoutReturned, E::Registered])
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(list.labels.len(), 11);
+    assert_eq!(list.owner.panel.children.len(), list.labels.len());
+    assert_eq!(list.labels[0].text.bounds, list.layout[0].paint);
+    assert_eq!(
+        list.labels[1].text.bounds[0],
+        list.layout[1].paint[0] + values::EVENT_TEXT_INSET
+    );
+    for label in &list.labels {
+        assert_eq!(label.text.font, values::EVENT_FONT);
+        assert_eq!(label.text.group.row(0).unwrap(), [1]);
+    }
+    let draw = list
+        .draw_labels()
+        .map(|l| l as *const _)
+        .collect::<Vec<_>>();
+    assert_eq!(draw[0], &*list.labels[10] as *const _);
+    assert_eq!(draw[1], &*list.labels[1] as *const _);
+    assert_eq!(draw[2], &*list.labels[0] as *const _);
+    let links = &p.group().unwrap().links;
+    assert_eq!(links.len(), 3);
+    assert_eq!(links.head, Some(PanelId::OtherPrimary(2)));
+    assert_eq!(
+        links.next(PanelId::OtherPrimary(2)).unwrap(),
+        Some(PanelId::OtherPrimary(1))
+    );
+    assert!(p.construct_event_list(&mut fonts).is_err());
+}
+#[test]
+fn event_list_visibility_and_reset_keep_text_and_animate_real_descriptor() {
+    let (mut p, mut fonts) = voting_primary();
+    p.construct_event_list(&mut fonts).unwrap();
+    let owners = p
+        .event_list()
+        .unwrap()
+        .labels
+        .iter()
+        .map(|l| &**l as *const _)
+        .collect::<Vec<_>>();
+    p.show_event_list().unwrap();
+    let list = p.event_list.as_mut().unwrap();
+    assert_eq!(list.owner.panel.position, values::EVENT_POSITION);
+    assert_eq!(list.owner.panel.moving, 1);
+    list.reset().unwrap();
+    list.event(11, 0).unwrap();
+    assert_eq!(list.owner.panel.requested, 1);
+    p.hide_event_list().unwrap();
+    let list = p.event_list.as_mut().unwrap();
+    assert_eq!(list.owner.panel.velocity[1], -values::EVENT_POSITION[1]);
+    assert_eq!(list.owner.panel.requested, 0);
+    p.show_event_list().unwrap();
+    assert_eq!(
+        owners,
+        p.event_list()
+            .unwrap()
+            .labels
+            .iter()
+            .map(|l| &**l as *const _)
+            .collect::<Vec<_>>()
+    );
+}
+#[test]
+fn event_list_rejects_skipping_voting_and_retains_partial_failed_label() {
+    let mut p = primary();
+    let mut fonts = panel_fonts();
+    p.construct_world(&input(), [0; 600], &mut fonts).unwrap();
+    assert!(p.construct_event_list(&mut fonts).is_err());
+    assert_eq!(p.phase(), Phase::AwaitingVoting);
+    p.construct_voting(
+        &mut fonts,
+        [super::super::super::visual_construction::ImageRef::Null; 4],
+    )
+    .unwrap();
+    fonts.fonts.remove(&values::EVENT_FONT);
+    assert!(p.construct_event_list(&mut fonts).is_err());
+    assert_eq!(p.phase(), Phase::Failed);
+    assert_eq!(p.event_list().unwrap().labels.len(), 1);
+    assert_eq!(p.group().unwrap().links.len(), 2);
+    assert!(p.show_event_list().is_err());
 }

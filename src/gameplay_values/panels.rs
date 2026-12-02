@@ -285,3 +285,17 @@ pub const BOTTOM_MODE_CAPTIONS: [u32; 2] = [1142, 1143];
 pub const BOTTOM_SPEED_CAPTIONS: [u32; 2] = [1144, 1145];
 pub const BOTTOM_STRATEGIC_MODE: u32 = 3;
 pub const BOTTOM_CONTROL_MODE: u32 = 3;
+
+pub const EVENT_ROWS: usize = 5;
+pub const EVENT_LABELS: usize = EVENT_ROWS * 2 + 1;
+pub const EVENT_TEXT_ORDER: [usize; EVENT_LABELS] = [10, 1, 0, 3, 2, 5, 4, 7, 6, 9, 8];
+pub const EVENT_GREEN_TEXT: u32 = 1491;
+pub const EVENT_BODY_TEXT: u32 = 1496;
+pub const EVENT_TITLE_TEXT: u32 = 1501;
+pub const EVENT_TEXT_INSET: f32 = 3.;
+pub const EVENT_GREEN_COLOR: u32 = 0xff01762f;
+pub const EVENT_BODY_COLOR: u32 = 0x80000d5a;
+pub const PANEL_TITLE_COLORS: [u32; 4] = [0xff909090, 0xff909090, 0x80909090, 0x80909090];
+pub const EVENT_FONT: u32 = 3;
+pub const PANEL_LEFT_STYLE: u32 = 3;
+pub const EVENT_POSITION: [f32; 2] = [0., -100.];

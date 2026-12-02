@@ -18,6 +18,8 @@ pub enum Phase {
     AwaitingVoting,
     ConstructingVoting,
     AwaitingEventList,
+    ConstructingEventList,
+    AwaitingChat,
     Failed,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -102,6 +104,7 @@ pub struct Primary {
     voting: Option<voting_construction::Voting>,
     clock: Option<clock_construction::Clock>,
     bottom: Option<bottom_construction::Bottom>,
+    event_list: Option<event_list_construction::EventList>,
     group: Option<PointerGroup>,
     events: Vec<Event>,
 }
@@ -146,6 +149,7 @@ impl Primary {
             voting: None,
             clock: None,
             bottom: None,
+            event_list: None,
             group: None,
             events,
         })
@@ -491,3 +495,51 @@ pub(crate) mod clock_construction;
 
 #[path = "bottom_construction.rs"]
 pub(crate) mod bottom_construction;
+
+#[path = "event_list_construction.rs"]
+pub(crate) mod event_list_construction;
+impl Primary {
+    pub fn event_list(&self) -> Option<&event_list_construction::EventList> {
+        self.event_list.as_ref()
+    }
+    pub fn construct_event_list(&mut self, fonts: &mut Fonts) -> Result<(), String> {
+        if self.phase != Phase::AwaitingEventList {
+            return Err("Event List construction cannot replay or skip Voting".into());
+        }
+        self.phase = Phase::ConstructingEventList;
+        let result = (|| {
+            self.event_list = Some(event_list_construction::EventList::begin(
+                &mut self.builder,
+            )?);
+            let list = self.event_list.as_mut().unwrap();
+            list.layout(&mut self.builder, fonts)?;
+            let group = self.group.as_mut().ok_or("Primary absent")?;
+            if registration::PRIMARY[group.links.len()].id != list.owner.id {
+                return Err("Event List registration order".into());
+            }
+            group.links.register(list.owner.id)?;
+            list.owner.mark_registered()
+        })();
+        self.phase = if result.is_ok() {
+            Phase::AwaitingChat
+        } else {
+            Phase::Failed
+        };
+        result
+    }
+    pub fn show_event_list(&mut self) -> Result<(), String> {
+        if self.phase == Phase::Failed {
+            return Err("Primary failed".into());
+        }
+        self.event_list.as_mut().ok_or("Event List absent")?.show()
+    }
+    pub fn hide_event_list(&mut self) -> Result<(), String> {
+        if self.phase == Phase::Failed {
+            return Err("Primary failed".into());
+        }
+        self.event_list
+            .as_mut()
+            .ok_or("Event List absent")?
+            .hide(self.group.as_mut().ok_or("Primary absent")?)
+    }
+}
