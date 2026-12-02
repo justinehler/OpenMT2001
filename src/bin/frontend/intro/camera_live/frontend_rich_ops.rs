@@ -277,7 +277,7 @@ pub fn ordinary_pair(
 pub fn select(
     list: &mut SelectableList,
     row: usize,
-    callback: &mut impl FnMut(u32, usize) -> Result<(), String>,
+    callback: &mut impl FnMut(&SelectableList, u32, usize) -> Result<(), String>,
 ) -> Result<bool, String> {
     let enabled = *list
         .enabled
@@ -288,7 +288,7 @@ pub fn select(
     }
     list.clear_selection()?;
     list.selected[row] = 1;
-    callback(list.source_key, row)?;
+    callback(list, list.source_key, row)?;
     Ok(true)
 }
 
@@ -334,14 +334,14 @@ mod tests {
         list.associate(row, 91).unwrap();
         let mut calls = Vec::new();
         assert!(
-            !select(&mut list, header, &mut |key, row| {
+            !select(&mut list, header, &mut |_, key, row| {
                 calls.push((key, row));
                 Ok(())
             })
             .unwrap()
         );
         assert!(
-            select(&mut list, row, &mut |key, row| {
+            select(&mut list, row, &mut |_, key, row| {
                 calls.push((key, row));
                 Ok(())
             })

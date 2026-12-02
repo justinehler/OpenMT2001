@@ -507,3 +507,11 @@ pub const FRONTEND_RICH_ROW_COLORS: [u8; 4] = [10, 16, 0, 10];
 pub const FRONTEND_RICH_COLUMN_COLOR: u8 = 9;
 pub const FRONTEND_RICH_ITEM_MODE: u32 = 2;
 pub const FRONTEND_RICH_HEADER_MODE: u32 = 1;
+
+// Secondary tutorial and scenario list layout.
+pub const FRONTEND_TUTORIAL_SPAN: u32 = 0x5b8;
+pub const FRONTEND_TUTORIAL_LABEL_IDS: [u32; 3] = [0x683, 0x684, 0x66e];
+pub const FRONTEND_TUTORIAL_LABEL_FONTS: [u32; 3] = [4, 1, 1];
+pub const FRONTEND_SCENARIO_EMPTY_DETAILS: u32 = 0x66e;
+pub const FRONTEND_SCENARIO_INSET: i32 = 3;
+pub const FRONTEND_TUTORIAL_LATE_LABELS: [(u32, usize, usize); 2] = [(3, 3, 1), (4, 4, 2)];
