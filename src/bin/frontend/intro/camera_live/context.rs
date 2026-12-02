@@ -670,7 +670,9 @@ pub fn ui_cursor_pass(
         )
     } else {
         u32::from(
-            menu.is_some_and(|menu| view.control_cursor_hover(menu, &assets.selection.blocks)),
+            view.hud_control_cursor_hover(&assets.time_panel, menu)
+                || menu
+                    .is_some_and(|menu| view.control_cursor_hover(menu, &assets.selection.blocks)),
         )
     };
     let world_pass = requested == 0 && modal.is_none() && view.settings_menu.page.is_none();

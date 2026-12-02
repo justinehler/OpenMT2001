@@ -1182,6 +1182,73 @@ impl Inspection {
         }
         None
     }
+    /// Enabled HUD children request the shared control cursor (0x425120,
+    /// 0x4281e0, 0x442760), using the same targets as pointer input.
+    pub(super) fn hud_control_cursor_hover(
+        &self,
+        time: &crate::time_panel::Assets,
+        menu: Option<&crate::menu::Menu>,
+    ) -> bool {
+        if !self.city_layers().hud_visible()
+            || self.options_visible()
+            || self.settings_visible()
+            || self.save_visible()
+            || self.toolbar_right_held
+            || self.chat_panel.open
+            || self.prompts.blocks_controls()
+            || self.stats_requested
+            || self
+                .live_status
+                .as_ref()
+                .is_some_and(|s| s.stats.is_some() || s.market_share.is_some())
+        {
+            return false;
+        }
+        let disabled = self
+            .live_status
+            .as_ref()
+            .is_some_and(|s| s.tutorial_session || s.tutorial_controls.all_disabled);
+        if self.over_navigation()
+            && self.auction.scene.is_none()
+            && (!disabled
+                || self
+                    .live_status
+                    .as_ref()
+                    .is_some_and(|s| s.tutorial_enabled_controls.contains(&73)))
+            && crate::cursor::control_hover(
+                self.navigation_bounds,
+                self.pointer.map(|p| p.map(|v| v as f32 * 0.5)),
+            )
+        {
+            return true;
+        }
+        if disabled
+            || !self
+                .live_status
+                .as_ref()
+                .is_some_and(|s| s.time_display.visible)
+        {
+            return false;
+        }
+        let auction = self
+            .live_status
+            .as_ref()
+            .is_some_and(|s| s.auction.is_some());
+        let pointer = self.pointer.map(|p| p.map(|v| v as f32 * 0.5));
+        pointer
+            .and_then(|point| self.time_target(time, point, auction))
+            .is_some()
+            || (!auction
+                && (self.ui_graph.is_none()
+                    || self.graph_input(camera_live::ui_graph::PanelId::Clock))
+                && self
+                    .live_status
+                    .as_ref()
+                    .is_some_and(|s| s.card_entry.can_open())
+                && menu.is_some_and(|menu| {
+                    crate::cursor::control_hover(menu.card_assets().entry, pointer)
+                }))
+    }
     /// All in-city panel children share the widget hover cursor. Keep this
     /// query common to the native arbiter and the retained city's fallback.
     pub(super) fn control_cursor_hover(

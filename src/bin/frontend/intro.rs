@@ -2414,10 +2414,10 @@ impl Intro {
                     0
                 };
             }
-            if self
-                .menu
-                .as_ref()
-                .is_some_and(|menu| view.control_cursor_hover(menu, &self.assets.selection.blocks))
+            if view.hud_control_cursor_hover(&self.assets.time_panel, self.menu.as_ref())
+                || self.menu.as_ref().is_some_and(|menu| {
+                    view.control_cursor_hover(menu, &self.assets.selection.blocks)
+                })
             {
                 return 3;
             }
@@ -3240,3 +3240,7 @@ mod city_audio_retirement_tests;
 #[cfg(all(test, target_os = "linux"))]
 #[path = "intro/chat_open_tests.rs"]
 mod chat_open_tests;
+
+#[cfg(test)]
+#[path = "intro/cursor_input_tests.rs"]
+mod cursor_input_tests;
