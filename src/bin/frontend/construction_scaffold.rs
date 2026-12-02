@@ -157,8 +157,8 @@ impl Resources {
 /// 4b0270: each floor has a perimeter of scaffold pieces. 4b0cb0 admits
 /// construction stages 0/1/3 and demolition stages 0/1/2, then passes pending
 /// progress (not stage) as the frame source. The native frame is
-/// min(24, progress + edge index - floor*25); a negative value suppresses
-/// that piece until its floor begins growing.
+/// min(24, progress + edge index - floor*25); a negative first frame stops
+/// the whole edge loop until its floor begins growing.
 fn instances(building: &[u8; 0x394], progress: u32) -> Result<Vec<Instance>, String> {
     let [x0, y0, x1, y1] = [building[4], building[5], building[6], building[7]];
     if x1 < x0 || y1 < y0 || x1 > 6 || y1 > 6 {
@@ -180,8 +180,9 @@ fn instances(building: &[u8; 0x394], progress: u32) -> Result<Vec<Instance>, Str
     for floor in 0..floors {
         let elevation = 0.5 + floor as f32 * 7.;
         let model_base = usize::from(floor != 0) * 6;
+        let remaining = i64::from(progress as i32) - floor as i64 * 25;
         let mut push = |model: usize, segment: usize, position: [f32; 3], yaw: f32| {
-            let frame = i64::from(progress as i32) + segment as i64 - floor as i64 * 25;
+            let frame = remaining + segment as i64;
             if frame >= 0 {
                 output.push(Instance {
                     model: model_base + model,
@@ -192,6 +193,9 @@ fn instances(building: &[u8; 0x394], progress: u32) -> Result<Vec<Instance>, Str
             }
         };
         for i in 0..width {
+            if remaining + (i as i64) < 0 {
+                break;
+            }
             let front = if i == 0 {
                 if x0 == 0 {
                     1 + usize::from(y0 == 0)
@@ -248,6 +252,9 @@ fn instances(building: &[u8; 0x394], progress: u32) -> Result<Vec<Instance>, Str
             );
         }
         for j in 1..depth {
+            if remaining + (j as i64) < 0 {
+                break;
+            }
             if j + 1 == depth && width > 1 {
                 continue;
             }
@@ -271,6 +278,39 @@ fn instances(building: &[u8; 0x394], progress: u32) -> Result<Vec<Instance>, Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn negative_first_frame_stops_each_scaffold_edge_loop() {
+        let mut building = [0; 0x394];
+        building[4..9].copy_from_slice(&[1, 1, 3, 4, 2]);
+        building[0xc..0x10].copy_from_slice(&17_f32.to_le_bytes());
+        building[0x10..0x14].copy_from_slice(&23_f32.to_le_bytes());
+        let before = instances(&building, 23).unwrap();
+        assert!(before.iter().all(|instance| instance.position[1] == 0.5));
+        let boundary = instances(&building, 24).unwrap();
+        let upper = boundary
+            .iter()
+            .filter(|instance| instance.position[1] > 0.5)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            upper.len(),
+            4,
+            "only the side loop has a nonnegative first frame"
+        );
+        assert!(
+            upper
+                .iter()
+                .all(|instance| instance.position[0] == 7. || instance.position[0] == 27.)
+        );
+        let started = instances(&building, 25).unwrap();
+        assert_eq!(
+            started
+                .iter()
+                .filter(|instance| instance.position[1] > 0.5)
+                .count(),
+            10
+        );
+    }
 
     #[test]
     fn native_scaffold_progress_selects_frame_and_floor() {

@@ -56,6 +56,9 @@ pub mod city_pulse_scene;
 pub mod city_rights;
 #[path = "../../../src/bin/frontend/comparison.rs"]
 pub mod comparison;
+#[cfg(test)]
+#[path = "../../../src/bin/frontend/construction_scaffold.rs"]
+pub mod construction_scaffold;
 #[path = "../../../src/bin/frontend/cursor.rs"]
 pub mod cursor;
 #[path = "../../../src/bin/frontend/desktop_quit.rs"]
