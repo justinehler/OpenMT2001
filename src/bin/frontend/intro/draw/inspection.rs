@@ -719,6 +719,29 @@ impl Intro {
                             if let Some(report) = &view.block_information
                                 && report.available(block.id)
                             {
+                                if view.main_panel_visible()
+                                    && matches!(view.utility_report.property_tab, 2 | 3)
+                                    && !view.utility_report.property_offer_open()
+                                    && !view.utility_report.property_rights_open()
+                                    && let Some(sender) = &view._fresh_session
+                                {
+                                    let previous = if view.utility_report.property_tab == 2 {
+                                        view.utility_report.previous_profit
+                                    } else {
+                                        view.utility_report.previous_efficiency
+                                    };
+                                    sender
+                                        .stall_send(
+                                            FreshRequest::PropertyReportCompletion {
+                                                category: block.id,
+                                                today: !previous,
+                                            },
+                                            openmt2001::stall_site!("channel send"),
+                                        )
+                                        .map_err(|_| {
+                                            "Property report session closed".to_string()
+                                        })?;
+                                }
                                 Some(
                                     if view
                                         .ordinary_toolbar_category(&self.assets.selection.blocks)

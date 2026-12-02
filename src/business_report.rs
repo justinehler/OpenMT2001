@@ -1,5 +1,5 @@
 //! Original407010 building report and406d00/406e50 detail pages.
-//! Read-only snapshots preserve the original arithmetic and language identifiers.
+//! Reports preserve original arithmetic, language identifiers and completion stores.
 use crate::{player_manager::word, x87::Sum};
 pub mod activity;
 mod axes;
@@ -32,7 +32,7 @@ pub struct Report {
     pub highlight: [u32; 3],
 }
 pub struct Inputs<'a> {
-    pub business: &'a [u8; 544],
+    pub business: &'a mut [u8; 544],
     pub building: &'a [u8; 916],
     pub category: &'a [u8; 380],
     pub info: &'a [u8; 116],
@@ -337,41 +337,77 @@ fn row(label: u32, value: Value) -> Row {
     Row { label, value }
 }
 
-///462740(true) computes the report accent. The original writes business+21d;
-/// this snapshot computes the same byte without modifying simulation state.
-fn accent(w: &Inputs<'_>, count: usize) -> Result<bool, String> {
-    if w.hour < 6 {
-        return Ok(false);
+///462740's mode-specific completion query, shared by detail and property reports.
+pub fn completion(
+    business: &[u8; 544],
+    count: usize,
+    products: &[[u32; 2]; 6],
+    hour: i32,
+    today: bool,
+) -> Result<bool, String> {
+    if count > 6 {
+        return Err("business report product count exceeds six".into());
     }
-    let b = w.business;
-    match word(b, 0) {
-        0 => Ok((0..count).map(|i| short(b, 0x80 + i * 0x34)).sum::<u32>() == 0),
-        1 => {
-            let residents = if word(b, 4) == 42 {
-                short(b, 0x10)
+    let history = || -> Result<usize, String> {
+        let bank = usize::from(business[0x209]);
+        if bank >= 4 {
+            return Err("business report history period outside four".into());
+        }
+        Ok(bank)
+    };
+    match word(business, 0) {
+        _ if today && hour < 6 => Ok(false),
+        0 => {
+            let offset = if today || hour < 6 {
+                0x80
             } else {
-                let period = usize::from(b[0x209]);
-                if period >= 4 {
-                    return Err("business report history period outside four".into());
-                }
+                0x8a + history()? * 2
+            };
+            Ok((0..count)
+                .map(|i| short(business, offset + i * 0x34))
+                .sum::<u32>()
+                == 0)
+        }
+        1 if !today => Ok(short(business, 0x12) == short(business, 0xe)),
+        1 => {
+            let residents = if word(business, 4) == 42 {
+                short(business, 0x10)
+            } else {
+                let period = history()?;
                 (0..count)
-                    .filter(|&i| w.products[i][0] != u32::MAX)
-                    .map(|i| short(b, 0x82 + i * 0x34 + period * 2))
+                    .filter(|&i| products[i][0] != u32::MAX)
+                    .map(|i| short(business, 0x82 + i * 0x34 + period * 2))
                     .sum()
             };
-            Ok(residents == short(b, 0xe))
+            Ok(residents == short(business, 0xe))
         }
         _ => Ok(false),
     }
 }
 
-pub fn inspect(w: &Inputs<'_>, image: &crate::pe::PeImage<'_>) -> Result<Report, String> {
-    let b = w.business;
-    let class = word(b, 0);
+/// Publish the query into the authoritative record, including clearing a stale flag.
+pub fn update_completion(
+    business: &mut [u8; 544],
+    count: usize,
+    products: &[[u32; 2]; 6],
+    hour: i32,
+    today: bool,
+) -> Result<bool, String> {
+    business[0x21d] = 0;
+    let completed = completion(business, count, products, hour, today)?;
+    business[0x21d] = u8::from(completed);
+    Ok(completed)
+}
+
+pub fn inspect(w: &mut Inputs<'_>, image: &crate::pe::PeImage<'_>) -> Result<Report, String> {
     let count = usize::from(w.info[0x4c]);
     if count > 6 {
         return Err("business report product count exceeds six".into());
     }
+    // 407010 publishes 462740's result into the live record before building rows.
+    let accented = update_completion(w.business, count, w.products, w.hour, true)?;
+    let b = &*w.business;
+    let class = word(b, 0);
     let mut income = Sum::from_f32(0.)?;
     let mut income_rows = Vec::new();
     if class == 1 {
@@ -407,7 +443,6 @@ pub fn inspect(w: &Inputs<'_>, image: &crate::pe::PeImage<'_>) -> Result<Report,
     let mut profit = Sum::from_f32(expense)?;
     profit.add_f32(income)?;
     let profit = profit.to_f32();
-    let accented = accent(w, count)?;
     let highlight = [
         if profit < 0. { 10 } else { 9 },
         if accented {
@@ -492,6 +527,69 @@ pub fn inspect(w: &Inputs<'_>, image: &crate::pe::PeImage<'_>) -> Result<Report,
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn completion_periods_publish_independent_values() {
+        let mut business = [0; 544];
+        let products = [[u32::MAX; 2]; 6];
+        business[0x80..0x82].copy_from_slice(&7u16.to_le_bytes());
+        // Yesterday's depletion is empty while today's stock remains available.
+        for (hour, today, expected) in [(9, false, true), (9, true, false), (3, false, false)] {
+            business[0x21d] = u8::from(!expected);
+            assert_eq!(
+                update_completion(&mut business, 1, &products, hour, today).unwrap(),
+                expected
+            );
+            assert_eq!(business[0x21d], u8::from(expected));
+        }
+        business[..4].copy_from_slice(&1u32.to_le_bytes());
+        business[4..8].copy_from_slice(&42u32.to_le_bytes());
+        business[0xe..0x10].copy_from_slice(&3u16.to_le_bytes());
+        business[0x10..0x12].copy_from_slice(&1u16.to_le_bytes());
+        business[0x12..0x14].copy_from_slice(&3u16.to_le_bytes());
+        for (today, expected) in [(false, true), (true, false)] {
+            assert_eq!(
+                update_completion(&mut business, 1, &products, 9, today).unwrap(),
+                expected
+            );
+            assert_eq!(business[0x21d], u8::from(expected));
+        }
+    }
+
+    #[test]
+    fn report_publishes_and_clears_saved_completion() {
+        let mut bytes = vec![0; 0x200];
+        bytes[..2].copy_from_slice(b"MZ");
+        bytes[0x3c..0x40].copy_from_slice(&0x80u32.to_le_bytes());
+        bytes[0x80..0x84].copy_from_slice(b"PE\0\0");
+        bytes[0x84..0x86].copy_from_slice(&0x14cu16.to_le_bytes());
+        bytes[0x94..0x96].copy_from_slice(&32u16.to_le_bytes());
+        bytes[0x98..0x9a].copy_from_slice(&0x10bu16.to_le_bytes());
+        let image = crate::pe::PeImage::parse(&bytes).unwrap();
+        for (hour, stock, prior, expected) in [(9, 0, 0, 1), (9, 7, 1, 0), (3, 0, 1, 0)] {
+            let mut business = [0; 544];
+            business[0x21d] = prior;
+            business[0x80..0x82].copy_from_slice(&u16::to_le_bytes(stock));
+            let mut info = [0; 116];
+            info[0x4c] = 1;
+            let mut inputs = Inputs {
+                business: &mut business,
+                building: &[0; 916],
+                category: &[0; 380],
+                info: &info,
+                products: &[[u32::MAX; 2]; 6],
+                commodities: &[[0; 28]; 32],
+                owns_business_and_land: false,
+                hour,
+            };
+            let report = inspect(&mut inputs, &image).unwrap();
+            assert_eq!(report.highlight[2], u32::from(expected));
+            assert_eq!(
+                inputs.business[0x21d], expected,
+                "hour {hour}, stock {stock}"
+            );
+        }
+    }
+
     #[test]
     #[ignore = "requires private native building graph fixture"]
     fn matches_native_graph() {
@@ -612,7 +710,7 @@ mod tests {
         assert_eq!(&take::<8>(&bytes, &mut at), b"MTBRPT01");
         assert_eq!(u32le(&bytes, &mut at), 0x37f);
         for case in 0..u32le(&bytes, &mut at) {
-            let business = take(&bytes, &mut at);
+            let mut business = take(&bytes, &mut at);
             let building = take(&bytes, &mut at);
             let category = take(&bytes, &mut at);
             let info = take(&bytes, &mut at);
@@ -627,8 +725,8 @@ mod tests {
                 highlight: std::array::from_fn(|_| u32le(&bytes, &mut at)),
             };
             let actual = inspect(
-                &Inputs {
-                    business: &business,
+                &mut Inputs {
+                    business: &mut business,
                     building: &building,
                     category: &category,
                     info: &info,
