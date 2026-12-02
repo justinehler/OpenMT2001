@@ -744,10 +744,22 @@ impl Intro {
         }
     }
     pub fn inspection_scroll(&mut self, delta: i32) {
+        // 0x4ba580 gates traversal; 0x43c8e0 services buttons before wheel.
+        // The button levels survive panel consumption of camera mouse state.
+        if self.inspection.as_ref().is_some_and(|view| {
+            !view.interface_input_enabled() || view.city_click.held || view.toolbar_right_held
+        }) {
+            return;
+        }
         if let Some(view) = &mut self.inspection
             && view.save_visible()
         {
             view.save_dialog.scroll(&self.assets.save_dialog, delta);
+            return;
+        }
+        if self.inspection.as_ref().is_some_and(|view| {
+            view.options_visible() || view.settings_visible() || view.chat_panel.open
+        }) {
             return;
         }
         if self.inspection.as_ref().is_some_and(|view| {
@@ -780,7 +792,7 @@ impl Intro {
         }
 
         if let (Some(view), Some(menu)) = (&mut self.inspection, &self.menu)
-            && management::wheel(view, menu.business_assets(), delta)
+            && management::wheel(view, menu.business_assets(), delta.saturating_neg())
         {
             return;
         }
@@ -790,7 +802,7 @@ impl Intro {
             planning.input_scroll(
                 view.pointer,
                 [view.mouse_buttons[0], view.toolbar_right_held],
-                delta,
+                delta.saturating_neg(),
             );
             return;
         }
