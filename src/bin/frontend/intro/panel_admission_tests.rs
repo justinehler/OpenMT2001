@@ -417,3 +417,88 @@ fn auction_right_override_blocks_every_action_and_retires_interrupted_captures()
         }
     }
 }
+
+#[test]
+fn auction_drag_keeps_captured_feedback_and_cancels_an_outside_release() {
+    let assets = crate::auction_panel::Assets::input_test_fixture();
+    let auction = auction();
+    let point = |index: usize| {
+        [
+            if index == 5 {
+                190.
+            } else {
+                20. + index as f32 * 30.
+            },
+            30.,
+        ]
+    };
+    for index in 0..6 {
+        let neighbour = (index + 1) % 6;
+        let mut view = view();
+        view.pointer = Some(point(index).map(|p| (p * 2.) as i32));
+        assert_eq!(
+            view.auction_panel
+                .button_feedback(&assets, &auction, Some(point(index))),
+            (Some(index), false)
+        );
+        for release in [None, Some(point(neighbour)), Some(point(index))] {
+            assert_eq!(
+                auction_event(&mut view, &assets, &auction, MouseButton::Left, true),
+                None
+            );
+            assert!(
+                view.auction_panel
+                    .pointer_click_cue(&assets, &auction, Some(point(index)))
+            );
+            for pointer in [
+                None,
+                Some([300., 200.]),
+                Some(point(neighbour)),
+                Some(point(index)),
+            ] {
+                view.pointer = pointer.map(|p| p.map(|v| (v * 2.) as i32));
+                // These are the live cursor cue and draw preparation producers.
+                assert!(
+                    !view
+                        .auction_panel
+                        .pointer_click_cue(&assets, &auction, pointer)
+                );
+                assert_eq!(
+                    view.auction_panel
+                        .button_feedback(&assets, &auction, pointer),
+                    (Some(index), true),
+                    "held feedback must stay on the captured control"
+                );
+            }
+            view.pointer = release.map(|p| p.map(|v| (v * 2.) as i32));
+            assert_eq!(
+                auction_event(&mut view, &assets, &auction, MouseButton::Left, false),
+                (release == Some(point(index))).then_some(index as u32)
+            );
+            assert!(!view.auction_panel.tutorial_control_pressed());
+            assert!(
+                !view
+                    .auction_panel
+                    .pointer_click_cue(&assets, &auction, release)
+            );
+            assert_eq!(
+                view.auction_panel
+                    .button_feedback(&assets, &auction, release),
+                (
+                    release.map(|_| if release == Some(point(index)) {
+                        index
+                    } else {
+                        neighbour
+                    }),
+                    false
+                )
+            );
+            assert_eq!(
+                auction_event(&mut view, &assets, &auction, MouseButton::Left, false),
+                None,
+                "release cannot activate twice"
+            );
+            view.pointer = Some(point(index).map(|p| (p * 2.) as i32));
+        }
+    }
+}
