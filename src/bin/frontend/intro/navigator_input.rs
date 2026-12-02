@@ -43,6 +43,20 @@ impl Inspection {
         if !active || !self.over_navigator() {
             self.navigator_pressed = false; //43c8e0 leave message3
         }
+        if let Some(input) = &self.navigator_input {
+            if !active || self.toolbar_right_held || self.ui_graph.is_some() {
+                return input.clear();
+            }
+            input.publish(self.navigator_sample(bounds, blocks, self.navigator_pressed))?;
+        }
+        Ok(())
+    }
+    fn navigator_sample(
+        &self,
+        bounds: [f32; 4],
+        blocks: &[openmt2001::board::Block],
+        armed: bool,
+    ) -> crate::live_host::navigator_input::Pointer {
         let category = self
             .pointer
             .and_then(|point| {
@@ -56,19 +70,27 @@ impl Inspection {
                 )
             })
             .map(|(category, _)| blocks[category].id as u32);
+        crate::live_host::navigator_input::Pointer {
+            armed: armed
+                && self.over_navigator()
+                && !self.toolbar_right_held
+                && self.ui_graph.is_none(),
+            category,
+            modal_secondary: self.options_visible()
+                || self.settings_visible()
+                || self.save_visible()
+                || self.auction.scene.is_some()
+                || self.result.is_some()
+                || self.result_pending.is_some(),
+        }
+    }
+    pub(super) fn release_navigator_pointer(
+        &self,
+        bounds: [f32; 4],
+        blocks: &[openmt2001::board::Block],
+    ) -> Result<(), String> {
         if let Some(input) = &self.navigator_input {
-            input.publish(crate::live_host::navigator_input::Pointer {
-                armed: self.navigator_pressed
-                    && !self.toolbar_right_held
-                    && self.ui_graph.is_none(),
-                category,
-                modal_secondary: self.options_visible()
-                    || self.settings_visible()
-                    || self.save_visible()
-                    || self.auction.scene.is_some()
-                    || self.result.is_some()
-                    || self.result_pending.is_some(),
-            })?;
+            input.release(self.navigator_sample(bounds, blocks, self.interface_input_enabled()))?;
         }
         Ok(())
     }

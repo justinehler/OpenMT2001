@@ -1,7 +1,7 @@
 //! Supplied-content tutorial admission through the live navigator transport.
 use super::*;
 
-fn exercise(executable_key: &'static str, root_key: Option<&'static str>) {
+fn exercise(executable_key: &'static str, root_key: Option<&'static str>, tap: bool) {
     std::thread::Builder::new()
         .stack_size(32 * 1024 * 1024)
         .spawn(move || {
@@ -87,12 +87,15 @@ fn exercise(executable_key: &'static str, root_key: Option<&'static str>) {
             assert_eq!(host.prompt_state.request().unwrap().dismissal_id, 6);
             assert!(host.tutorial_enabled_controls.contains(&103));
             let (worker, ui) = navigator_input::channel();
-            ui.publish(navigator_input::Pointer {
+            let pointer = navigator_input::Pointer {
                 armed: true,
                 category: Some(7),
                 modal_secondary: false,
-            })
-            .unwrap();
+            };
+            ui.publish(pointer).unwrap();
+            if tap {
+                ui.release(pointer).unwrap();
+            }
             host.navigator_input = Some(worker);
             // Same two primary samples as the window: arm, then held dispatch.
             host.navigator_pointer_passes(&mut session, &assets)
@@ -126,20 +129,28 @@ fn exercise(executable_key: &'static str, root_key: Option<&'static str>) {
 #[test]
 #[ignore = "requires supplied 1.0 executable and installed scripts"]
 fn original_tutorial_one_minimap_v10() {
-    exercise("EXE_10", Some("OLDER_CONTENT_V10_ROOT"));
+    for tap in [false, true] {
+        exercise("EXE_10", Some("OLDER_CONTENT_V10_ROOT"), tap);
+    }
 }
 #[test]
 #[ignore = "requires supplied 1.2 executable and installed scripts"]
 fn original_tutorial_one_minimap_v12() {
-    exercise("EXE_12", Some("OLDER_CONTENT_V12_ROOT"));
+    for tap in [false, true] {
+        exercise("EXE_12", Some("OLDER_CONTENT_V12_ROOT"), tap);
+    }
 }
 #[test]
 #[ignore = "requires supplied 1.3 executable and installed scripts"]
 fn original_tutorial_one_minimap_v13() {
-    exercise("EXE_13", Some("OLDER_CONTENT_V13_ROOT"));
+    for tap in [false, true] {
+        exercise("EXE_13", Some("OLDER_CONTENT_V13_ROOT"), tap);
+    }
 }
 #[test]
 #[ignore = "requires supplied 1.4 executable and installed scripts"]
 fn original_tutorial_one_minimap_v14() {
-    exercise("EXE", None);
+    for tap in [false, true] {
+        exercise("EXE", None, tap);
+    }
 }

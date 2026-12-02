@@ -23,6 +23,142 @@ fn status(intro: &mut Intro, sender: &mpsc::Sender<FreshRequest>) -> crate::live
     }
 }
 
+// Delay the Host until AFTER the physical edges/UI frames. This makes the
+// lost-snapshot race deterministic while keeping the real Intro mouse route.
+fn delayed_mouse_frames(intro: &mut Intro) {
+    let blocks = [(-100., 7), (100., 9)].map(|(x, id)| openmt2001::board::Block {
+        id,
+        name: format!("Trial Property {id}"),
+        text_id: 0,
+        kind: 0,
+        center: [x, 0.],
+        size: [80.; 2],
+        pavement_color: 0,
+        flags: 0,
+        street_sides: 0,
+    });
+    let saved_selection = std::mem::replace(
+        &mut intro.assets.selection,
+        crate::selection::Assets::descriptor_test_assets(blocks.to_vec(), [0; 116]),
+    );
+    let bounds = intro.assets.navigator.bounds;
+    let pixels = bounds.map(|v| (v * 2.) as i32);
+    let point = (pixels[1]..=pixels[3])
+        .find_map(|y| {
+            (pixels[0]..=pixels[2]).find_map(|x| {
+                (intro
+                    .assets
+                    .navigator
+                    .pick_inspection(&blocks, [x, y])
+                    .map(|hit| hit.0)
+                    == Some(1))
+                .then_some([x, y])
+            })
+        })
+        .unwrap();
+    for tap in [true, false] {
+        let mut view = camera_live::host_primary_containing_tests::inspection_products(
+            Scene::routing_test_fixture(),
+            bounds,
+            [0.; 4],
+            [0.; 4],
+            crate::auction_audio::Assets::routing_test_fixture(),
+            crate::transport_audio::Assets::routing_test_fixture(),
+            crate::era_audio::Assets::routing_test_fixture(),
+            crate::gameplay_sound::Assets::default(),
+        );
+        view.camera_ui = None;
+        let initial = camera_producer::Initial::prepare(
+            None,
+            Some(0),
+            camera_producer::Controls::read(&view),
+        )
+        .unwrap();
+        let (publisher, _reader) = crate::save_menu::camera_source::routing_test_fixture();
+        view.camera_producer = Some(
+            camera_producer::Producer::attach(&mut intro.camera_parked, publisher, &initial)
+                .unwrap(),
+        );
+        initial.active.put(&mut view);
+        let (worker, ui) = crate::live_host::navigator_input::channel();
+        view.navigator_input = Some(ui);
+        let mut state = crate::live_host::Status::routing_test_fixture();
+        state.tutorial_session = true;
+        state.tutorial_controls.all_disabled = true;
+        state.tutorial_enabled_controls = vec![103];
+        view.live_status = Some(state);
+        intro.inspection = Some(view);
+        intro.inspection_cursor(point.map(f64::from), [1280, 960]);
+        intro.inspection_mouse(MouseButton::Left, true);
+        if tap {
+            // Both physical edges land in one UI frame, before any Host pass.
+            intro.inspection_mouse(MouseButton::Left, false);
+        } else {
+            intro.navigator_pointer_pass().unwrap();
+            intro.navigator_pointer_pass().unwrap();
+        }
+        let running = std::thread::spawn(move || {
+            let mut host = crate::live_host::Host::new([0.; 3]);
+            host.navigator_input = Some(worker);
+            let mut vm = openmt2001::lua4::Runtime::new().unwrap();
+            vm.execute(
+                "authored tutorial",
+                "events=0; function CATCHEVENT_TutorialEvent(control) events=events+1 end"
+                    .as_bytes(),
+                &mut |_, _| unreachable!(),
+            )
+            .unwrap();
+            if !tap {
+                host.service_navigator_pointer_passes(|_| {
+                    unreachable!("first held sample only arms")
+                })
+                .unwrap();
+            }
+            host.service_navigator_pointer_passes(|host| {
+                vm.call(
+                    "CATCHEVENT_TutorialEvent",
+                    &[103.],
+                    &mut |_, _| unreachable!(),
+                )?;
+                host.tutorial_controls.all_disabled = true;
+                Ok(())
+            })
+            .unwrap();
+            host.service_navigator_pointer_passes(|_| unreachable!("click activated twice"))
+                .unwrap();
+            assert_eq!(vm.number("events").unwrap(), Some(1.));
+        });
+        let until = Instant::now() + Duration::from_secs(10);
+        loop {
+            intro.service_camera_turns();
+            if intro
+                .inspection
+                .as_ref()
+                .unwrap()
+                .selected
+                .is_some_and(|hit| hit.category == 1)
+            {
+                break;
+            }
+            assert!(
+                Instant::now() < until,
+                "delayed physical navigator press was lost"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        if !tap {
+            intro.inspection_mouse(MouseButton::Left, false);
+        }
+        running.join().unwrap();
+        assert_eq!(
+            intro.inspection.as_ref().unwrap().controls.center,
+            intro.assets.selection.center(1)
+        );
+        intro.retire_inspection();
+    }
+    intro.assets.selection = saved_selection;
+}
+
 #[test]
 #[ignore = "requires supplied 1.0 installed content and offscreen renderer"]
 fn original_tutorial_one_minimap_window_press_v10() {
@@ -59,6 +195,7 @@ fn original_tutorial_one_minimap_window_press_v10() {
             let mut intro = city_click_pointer_tests::input_host(assets, &scratch.0);
             intro.camera_parked = Some(camera_producer::new_process_owner().unwrap());
             intro.open_menu();
+            delayed_mouse_frames(&mut intro);
             let mut launch = camera_producer_live_tests::setup(&source);
             launch.preview = crate::singleplayer::Preview::Scenario(100000);
             let (camera, controls) = fresh_city_camera();

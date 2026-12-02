@@ -1,7 +1,10 @@
 //! Navigator input at the existing 4ba580 -> 43c8e0 primary pointer passes.
 use super::{CommandAssets, Host, Session, TutorialControls};
 use openmt2001::stall::{ReceiverExt, SenderExt};
-use std::sync::{Arc, Mutex, mpsc};
+use std::{
+    collections::VecDeque,
+    sync::{Arc, Mutex, mpsc},
+};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Pointer {
@@ -17,17 +20,23 @@ pub struct Request {
     pub prompts: openmt2001::prompt_queue::SharedState,
     pub reply: mpsc::Sender<Result<(), String>>,
 }
+#[derive(Default)]
+struct Samples {
+    pointer: Pointer,
+    unserviced: bool,
+    taps: VecDeque<Pointer>,
+}
 pub struct Worker {
-    pointer: Arc<Mutex<Pointer>>,
+    pointer: Arc<Mutex<Samples>>,
     requests: mpsc::Sender<Request>,
     previous_down: bool,
 }
 pub struct Ui {
-    pointer: Arc<Mutex<Pointer>>,
+    pointer: Arc<Mutex<Samples>>,
     requests: mpsc::Receiver<Request>,
 }
 pub fn channel() -> (Worker, Ui) {
-    let pointer = Arc::new(Mutex::new(Pointer::default()));
+    let pointer = Arc::new(Mutex::new(Samples::default()));
     let (requests, receiver) = mpsc::channel();
     (
         Worker {
@@ -43,14 +52,43 @@ pub fn channel() -> (Worker, Ui) {
 }
 impl Ui {
     pub fn publish(&self, pointer: Pointer) -> Result<(), String> {
-        *self
+        let mut samples = self
             .pointer
             .lock()
-            .map_err(|_| "Navigator input poisoned")? = pointer;
+            .map_err(|_| "Navigator input poisoned")?;
+        if pointer.armed && !samples.pointer.armed {
+            samples.unserviced = true;
+        } else if !pointer.armed {
+            samples.unserviced = false;
+        }
+        samples.pointer = pointer;
+        Ok(())
+    }
+    /// Preserve an unserviced physical click before the next snapshot clears
+    /// its down level. Serviced holds already own their activation.
+    pub fn release(&self, mut pointer: Pointer) -> Result<(), String> {
+        let mut samples = self
+            .pointer
+            .lock()
+            .map_err(|_| "Navigator input poisoned")?;
+        if samples.unserviced
+            && pointer.armed
+            && !pointer.modal_secondary
+            && pointer.category.is_some()
+        {
+            samples.taps.push_back(pointer);
+        }
+        samples.unserviced = false;
+        pointer.armed = false;
+        samples.pointer = pointer;
         Ok(())
     }
     pub fn clear(&self) -> Result<(), String> {
-        self.publish(Pointer::default())
+        *self
+            .pointer
+            .lock()
+            .map_err(|_| "Navigator input poisoned")? = Samples::default();
+        Ok(())
     }
     pub fn try_recv(&self) -> Result<Request, mpsc::TryRecvError> {
         self.requests.try_recv()
@@ -66,8 +104,31 @@ impl Worker {
     fn pointer(&self) -> Result<Pointer, String> {
         self.pointer
             .lock()
-            .map(|v| *v)
+            .map(|v| v.pointer)
             .map_err(|_| "Navigator input poisoned".into())
+    }
+    fn sample(
+        &self,
+        admitted: bool,
+        interaction: crate::tutorial_two_interaction::State,
+    ) -> Result<Option<u32>, String> {
+        let mut samples = self
+            .pointer
+            .lock()
+            .map_err(|_| "Navigator input poisoned")?;
+        if let Some(tap) = samples.taps.pop_front() {
+            return Ok(
+                (admitted && !tap.modal_secondary && !samples.pointer.modal_secondary)
+                    .then_some(tap.category)
+                    .flatten()
+                    .filter(|&category| interaction.permits_navigator_hover(category)),
+            );
+        }
+        let category = self.held(samples.pointer, admitted, interaction);
+        if category.is_some() {
+            samples.unserviced = false;
+        }
+        Ok(category)
     }
     fn handoff(
         &self,
@@ -130,13 +191,12 @@ impl Host {
             // 4ba5b1..4ba5d3 rereads 541918 after EVERY primary pointer pass.
             // Use the existing scheduler owner (1x/4x); no UI/redraw timer.
             while pass < self.policy.scheduler.iterations {
-                let pointer = input.pointer()?;
                 let admitted = self.failure.is_none()
                     && (!self.tutorial_controls.all_disabled
                         || self.tutorial_enabled_controls.contains(&103));
                 // Re-read the authoritative category gate before EVERY held
                 // pass, including passes after a callback changes its target.
-                if let Some(category) = input.held(pointer, admitted, self.tutorial_interaction) {
+                if let Some(category) = input.sample(admitted, self.tutorial_interaction)? {
                     // 43d1aa/48dc40 runs before 43d1b4's selection stores and
                     // 43d20c's camera call, synchronously on this same Session.
                     tutorial_event(self)?;
@@ -172,6 +232,103 @@ impl Host {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn unserviced_tap_and_delayed_hold_dispatch_once() {
+        for tap in [false, true] {
+            let (worker, ui) = channel();
+            let pointer = Pointer {
+                armed: true,
+                category: Some(7),
+                modal_secondary: false,
+            };
+            // Multiple UI frames can precede even the first Host sample.
+            ui.publish(pointer).unwrap();
+            ui.publish(pointer).unwrap();
+            ui.publish(pointer).unwrap();
+            if tap {
+                ui.release(pointer).unwrap();
+            }
+            let running = std::thread::spawn(move || {
+                let mut host = Host::new([0.; 3]);
+                host.navigator_input = Some(worker);
+                let mut calls = 0;
+                if !tap {
+                    host.service_navigator_pointer_passes(|_| {
+                        calls += 1;
+                        Ok(())
+                    })
+                    .unwrap();
+                    assert_eq!(calls, 0, "held press first arms");
+                }
+                host.service_navigator_pointer_passes(|_| {
+                    calls += 1;
+                    Ok(())
+                })
+                .unwrap();
+                host.service_navigator_pointer_passes(|_| {
+                    calls += 1;
+                    Ok(())
+                })
+                .unwrap();
+                calls
+            });
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            let request = loop {
+                if let Ok(request) = ui.try_recv() {
+                    break request;
+                }
+                assert!(std::time::Instant::now() < until, "lost navigator press");
+                std::thread::yield_now();
+            };
+            assert_eq!(request.category, 7);
+            // A release while the synchronous receipt is pending cannot queue
+            // another activation of an already serviced hold.
+            if !tap {
+                ui.release(pointer).unwrap();
+            }
+            request.reply.send(Ok(())).unwrap();
+            assert_eq!(running.join().unwrap(), 1);
+            assert!(ui.try_recv().is_err());
+        }
+    }
+    #[test]
+    fn retained_taps_recheck_admission_and_cancel_on_retirement() {
+        let pointer = Pointer {
+            armed: true,
+            category: Some(7),
+            modal_secondary: false,
+        };
+        for cancel in [false, true] {
+            let (worker, ui) = channel();
+            ui.publish(pointer).unwrap();
+            ui.release(pointer).unwrap();
+            if cancel {
+                ui.clear().unwrap();
+            }
+            let mut gate = crate::tutorial_two_interaction::State::default();
+            gate.enable_block_picking(Some(9));
+            assert_eq!(worker.sample(!cancel, gate).unwrap(), None);
+            assert_eq!(worker.sample(true, Default::default()).unwrap(), None);
+        }
+    }
+    #[test]
+    fn a_new_modal_rejects_a_queued_click() {
+        let (worker, ui) = channel();
+        let pointer = Pointer {
+            armed: true,
+            category: Some(7),
+            modal_secondary: false,
+        };
+        ui.publish(pointer).unwrap();
+        ui.release(pointer).unwrap();
+        ui.publish(Pointer {
+            armed: false,
+            modal_secondary: true,
+            ..pointer
+        })
+        .unwrap();
+        assert_eq!(worker.sample(true, Default::default()).unwrap(), None);
+    }
     #[test]
     fn live_pointer_passes_recheck_the_script_target_during_one_held_press() {
         let (worker, ui) = channel();
