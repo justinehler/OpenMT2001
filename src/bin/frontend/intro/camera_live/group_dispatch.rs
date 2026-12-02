@@ -75,6 +75,28 @@ impl Links {
         }
         Ok(())
     }
+    /// Containing construction inserts each completed owner at the live head.
+    /// Existing links remain the authority; no raw-cell snapshot overwrites them.
+    pub fn register(&mut self, id: PanelId) -> Result<()> {
+        self.validate()?;
+        if self.nodes.contains_key(&id) {
+            return Err("Panel already registered".into());
+        }
+        if let Some(head) = self.head {
+            self.link_mut(head)?.previous = Some(id);
+        } else {
+            self.tail = Some(id);
+        }
+        self.nodes.insert(
+            id,
+            Link {
+                next: self.head,
+                previous: None,
+            },
+        );
+        self.head = Some(id);
+        Ok(())
+    }
     ///43c600 on an already registered node. No callbacks intervene between
     ///these stores. Missing identity rejects instead of allocating a fake node.
     pub fn promote(&mut self, id: PanelId) -> Result<()> {

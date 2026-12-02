@@ -240,3 +240,16 @@ pub const WORLD_ICON_POSITIONS: [&[[f32; 2]]; 6] = [
 ];
 pub const WORLD_UNOWNED_COLOR: u32 = 0xff808080;
 pub const WORLD_CLEAR_COLOR: u32 = 0xffffffff;
+
+pub const VOTING_ROWS: usize = 6;
+pub const VOTING_PERCENT_INSET: f32 = 3.;
+pub const VOTING_PERCENT_HEIGHT: f32 = 15.;
+pub const VOTING_COUNT_Y: f32 = -4.;
+pub const VOTING_BUTTON_TEXT: u32 = 0x59b;
+pub const VOTING_TITLE_TEXT: u32 = 0x603;
+pub const VOTING_NOTICE_TEXT: [u32; 2] = [0x606, 0x607];
+pub const VOTING_NOTICE_MODE: u32 = 2;
+pub const VOTING_DURATION: u32 = 750;
+pub const VOTING_FONTS: [u32; 5] = [2, 0, 1, 3, 1];
+pub const PANEL_CENTER_STYLE: u32 = 4;
+pub const PANEL_KEEP_STYLE_OFFSET: i32 = -999;

@@ -16,6 +16,8 @@ pub enum Phase {
     Descriptors,
     ConstructingWorld,
     AwaitingVoting,
+    ConstructingVoting,
+    AwaitingEventList,
     Failed,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -97,6 +99,7 @@ pub struct Primary {
     builder: Builder,
     phase: Phase,
     world: Option<World>,
+    voting: Option<voting_construction::Voting>,
     group: Option<PointerGroup>,
     events: Vec<Event>,
 }
@@ -138,6 +141,7 @@ impl Primary {
             builder,
             phase: Phase::Descriptors,
             world: None,
+            voting: None,
             group: None,
             events,
         })
@@ -314,7 +318,7 @@ impl Primary {
         fonts: &mut Fonts,
         media_dispatch_blocked: u8,
     ) -> Result<(), String> {
-        if self.phase != Phase::AwaitingVoting {
+        if self.phase == Phase::Failed || self.group.is_none() {
             return Err("D visibility requires registered construction".into());
         }
         let w = self.world.as_mut().unwrap();
@@ -352,7 +356,7 @@ impl Primary {
         Ok(())
     }
     pub fn hide_world(&mut self, input: &ReportInputs) -> Result<(), String> {
-        if self.phase != Phase::AwaitingVoting {
+        if self.phase == Phase::Failed || self.group.is_none() {
             return Err("D visibility requires registered construction".into());
         }
         let w = self.world.as_mut().unwrap();
@@ -374,7 +378,7 @@ impl Primary {
     }
     ///42a6d0 does not clear the global message counter, labels or colors.
     pub fn reset_world(&mut self) -> Result<(), String> {
-        if self.phase != Phase::AwaitingVoting {
+        if self.phase == Phase::Failed || self.group.is_none() {
             return Err("D reset requires registered construction".into());
         }
         let world = self.world.as_mut().unwrap();
@@ -383,7 +387,7 @@ impl Primary {
         Ok(())
     }
     pub fn phase11_world(&mut self, media_dispatch_blocked: u8) -> Result<(), String> {
-        if self.phase != Phase::AwaitingVoting {
+        if self.phase == Phase::Failed || self.group.is_none() {
             return Err("D event requires registered construction".into());
         }
         let w = self.world.as_mut().unwrap();
@@ -403,3 +407,78 @@ impl Primary {
 #[cfg(test)]
 #[path = "primary_construction_tests.rs"]
 mod tests;
+
+#[path = "typed_panel.rs"]
+pub(crate) mod typed_panel;
+#[path = "voting_construction.rs"]
+pub(crate) mod voting_construction;
+
+impl Primary {
+    /// Register only a completed layout at the next actual containing slot.
+    /// Standalone later layouts can be retained, but cannot fill missing slots.
+    pub fn register_panel(&mut self, owner: &mut typed_panel::PanelOwner) -> Result<(), String> {
+        let group = self.group.as_mut().ok_or("D must register first")?;
+        let next = registration::PRIMARY
+            .get(group.links.len())
+            .ok_or("Primary is full")?;
+        if next.id != owner.id || !owner.layout_complete() {
+            return Err("Primary registration requires completed next slot".into());
+        }
+        group.links.register(owner.id)?;
+        owner.mark_registered()
+    }
+    pub fn voting(&self) -> Option<&voting_construction::Voting> {
+        self.voting.as_ref()
+    }
+    pub fn construct_voting(
+        &mut self,
+        fonts: &mut Fonts,
+        images: [super::super::visual_construction::ImageRef; 4],
+    ) -> Result<(), String> {
+        if self.phase != Phase::AwaitingVoting {
+            return Err("Voting construction cannot replay or skip D".into());
+        }
+        self.phase = Phase::ConstructingVoting;
+        let result = (|| {
+            self.voting = Some(voting_construction::Voting::begin(&mut self.builder)?);
+            let voting = self.voting.as_mut().unwrap();
+            voting.layout(&mut self.builder, fonts, images)?;
+            let group = self.group.as_mut().ok_or("D must register first")?;
+            if registration::PRIMARY[group.links.len()].id != voting.owner.id {
+                return Err("Voting registration order".into());
+            }
+            group.links.register(voting.owner.id)?;
+            voting.owner.mark_registered()?;
+            Ok(())
+        })();
+        self.phase = if result.is_ok() {
+            Phase::AwaitingEventList
+        } else {
+            Phase::Failed
+        };
+        result
+    }
+    pub fn show_voting(&mut self, fonts: &mut Fonts, mode: u32) -> Result<(), String> {
+        if self.phase == Phase::Failed {
+            return Err("Primary construction failed".into());
+        }
+        let result = self
+            .voting
+            .as_mut()
+            .ok_or("Voting absent")?
+            .show(fonts, mode);
+        if result.is_err() {
+            self.phase = Phase::Failed;
+        }
+        result
+    }
+    pub fn hide_voting(&mut self) -> Result<(), String> {
+        if self.phase == Phase::Failed {
+            return Err("Primary construction failed".into());
+        }
+        self.voting
+            .as_mut()
+            .ok_or("Voting absent")?
+            .hide(self.group.as_mut().ok_or("Primary group absent")?)
+    }
+}

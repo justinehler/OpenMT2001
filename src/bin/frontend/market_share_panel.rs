@@ -584,3 +584,42 @@ mod tests {
         assert_eq!(row.progress_text(), "-1");
     }
 }
+
+/// Shared named-resource layout for the visible view and source-owned factory.
+pub struct Layout {
+    pub title: [f32; 4],
+    pub backing: [f32; 4],
+    pub tokens: Vec<[f32; 4]>,
+    pub rosettes: Vec<[f32; 4]>,
+    pub graph: [f32; 4],
+    pub button: [f32; 4],
+    pub notice: [f32; 4],
+}
+impl Layout {
+    pub fn resolve(
+        mut region: impl FnMut(&str) -> Result<[f32; 4], String>,
+    ) -> Result<Self, String> {
+        let title = region("VOTING_TITLE_AREA")?;
+        let backing = region("VOTING_MAIN_BACKING")?;
+        let mut tokens = Vec::new();
+        let mut rosettes = Vec::new();
+        for row in 0..openmt2001::gameplay_values::panels::VOTING_ROWS {
+            tokens.push(region(&format!("VOTING_TOKEN{}", row + 1))?);
+            rosettes.push(region(&format!("VOTING_ROSETTE{}", row + 1))?);
+        }
+        Ok(Self {
+            title,
+            backing,
+            tokens,
+            rosettes,
+            graph: region("VOTING_GRAPH_AREA")?,
+            button: region("VOTING_OK_BUTTON")?,
+            notice: region("VOTING_TITLE_LABEL")?,
+        })
+    }
+}
+impl Assets {
+    pub fn construction_layout(&self) -> Result<Layout, String> {
+        Layout::resolve(|name| self.region(name))
+    }
+}

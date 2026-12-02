@@ -12,6 +12,16 @@ fn catalog() -> (Arc<ConstructionData>, Vec<CpuModel>) {
             let mut model = primitive::model(2);
             model.source.panel = entry.id;
             model.source.path = path;
+            if entry.id == PanelId::OtherPrimary(1) {
+                crate::market_share_panel::Layout::resolve(|name| {
+                    let mut record = [0; 35];
+                    record[..name.len()].copy_from_slice(name.as_bytes());
+                    record[33] = 1;
+                    model.records35.push(record);
+                    Ok([7., 11., 87., 55.])
+                })
+                .unwrap();
+            }
             models.push(model);
         }
     }
@@ -247,4 +257,143 @@ fn failed_refresh_keeps_reached_effects_and_refuses_callback_replay() {
     assert_eq!(p.world().unwrap().messages, 0);
     assert_eq!(p.world().unwrap().colors[3], 0x11223344);
     assert!(p.show_world(&input, &mut fonts, 0).is_err());
+}
+
+fn panel_fonts() -> Fonts {
+    let mut fonts = test_support::fonts();
+    for id in 1..4 {
+        fonts.fonts.insert(id, fonts.fonts[&0].clone());
+    }
+    fonts
+}
+fn voting_primary() -> (Primary, Fonts) {
+    let mut p = primary();
+    let mut fonts = panel_fonts();
+    p.construct_world(&input(), [0; 600], &mut fonts).unwrap();
+    p.construct_voting(
+        &mut fonts,
+        [super::super::super::visual_construction::ImageRef::Null; 4],
+    )
+    .unwrap();
+    (p, fonts)
+}
+#[test]
+fn voting_constructs_in_order_and_retains_distinct_children_at_second_slot() {
+    use typed_panel::ConstructionEvent as E;
+    let (mut p, mut fonts) = voting_primary();
+    assert_eq!(p.phase(), Phase::AwaitingEventList);
+    let v = p.voting().unwrap();
+    assert_eq!(
+        v.owner.descriptor,
+        DescriptorIdentity::Archive(PanelId::OtherPrimary(1))
+    );
+    assert_eq!(
+        v.owner.events,
+        std::iter::once(E::Bound)
+            .chain((0..15).map(E::Child))
+            .chain([E::LayoutReturned, E::Registered])
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(v.labels.len(), 14);
+    assert_eq!(v.owner.panel.children.len(), 15);
+    assert_eq!(
+        v.labels[0].text.group.row(0).unwrap(),
+        fonts.map(b"0%").unwrap()
+    );
+    assert_eq!(
+        v.labels[1].text.group.row(0).unwrap(),
+        fonts.map(b"0").unwrap()
+    );
+    assert_eq!(v.labels[12].text.group.count, 0);
+    assert_eq!(v.labels[13].text.group.row(0).unwrap(), [1]);
+    assert_eq!(
+        p.group().unwrap().links.head,
+        Some(PanelId::OtherPrimary(1))
+    );
+    assert_eq!(
+        p.group()
+            .unwrap()
+            .links
+            .next(PanelId::OtherPrimary(1))
+            .unwrap(),
+        Some(PanelId::D)
+    );
+    assert_eq!(p.group().unwrap().links.tail, Some(PanelId::D));
+    assert!(
+        p.construct_voting(
+            &mut fonts,
+            [super::super::super::visual_construction::ImageRef::Null; 4]
+        )
+        .is_err()
+    );
+    // Earlier owners stay live beyond their own construction frontier.
+    p.show_world(&input(), &mut fonts, 0).unwrap();
+    p.reset_world().unwrap();
+    p.hide_world(&input()).unwrap();
+    assert!(p.require_complete().is_err());
+}
+#[test]
+fn voting_show_hide_reset_and_event_reuse_same_owners() {
+    let (mut p, mut fonts) = voting_primary();
+    let owners = p
+        .voting()
+        .unwrap()
+        .labels
+        .iter()
+        .map(|l| &**l as *const _)
+        .collect::<Vec<_>>();
+    p.show_voting(&mut fonts, 0).unwrap();
+    let v = p.voting.as_mut().unwrap();
+    assert_eq!(v.remaining, values::VOTING_DURATION);
+    assert_eq!(v.owner.panel.requested, 1);
+    assert_eq!(v.owner.panel.moving, 1);
+    v.remaining = 9;
+    v.reset().unwrap();
+    assert_eq!(v.remaining, 9);
+    p.show_voting(&mut fonts, 0).unwrap();
+    assert_eq!(p.voting().unwrap().remaining, 9);
+    let id = p.voting().unwrap().owner.panel.children[0];
+    p.group.as_mut().unwrap().selected = Some(id);
+    p.voting
+        .as_mut()
+        .unwrap()
+        .event(12, 0, p.group.as_mut().unwrap())
+        .unwrap();
+    assert_eq!(p.group().unwrap().selected, None);
+    assert_eq!(p.voting().unwrap().owner.panel.requested, 0);
+    p.show_voting(&mut fonts, values::VOTING_NOTICE_MODE)
+        .unwrap();
+    p.voting.as_mut().unwrap().remaining = 1;
+    p.voting
+        .as_mut()
+        .unwrap()
+        .event(1, 0, p.group.as_mut().unwrap())
+        .unwrap();
+    assert_eq!(p.voting().unwrap().owner.panel.requested, 0);
+    assert_eq!(
+        owners,
+        p.voting()
+            .unwrap()
+            .labels
+            .iter()
+            .map(|l| &**l as *const _)
+            .collect::<Vec<_>>()
+    );
+}
+#[test]
+fn voting_failure_retains_reached_visual_without_registration_or_replay() {
+    let mut p = primary();
+    let mut fonts = test_support::fonts();
+    p.construct_world(&input(), [0; 600], &mut fonts).unwrap();
+    assert!(
+        p.construct_voting(
+            &mut fonts,
+            [super::super::super::visual_construction::ImageRef::Null; 4]
+        )
+        .is_err()
+    );
+    assert_eq!(p.phase(), Phase::Failed);
+    assert!(p.voting().unwrap().button.is_some());
+    assert_eq!(p.group().unwrap().links.len(), 1);
+    assert!(p.show_voting(&mut fonts, 0).is_err());
 }

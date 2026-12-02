@@ -47,6 +47,7 @@ pub enum WidgetKind {
     Time(crate::time_panel::Button),
     LocatorChild(u32),
     WorldLabel(u32),
+    PrimaryChild(u32),
     Unported(u32),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
