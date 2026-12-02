@@ -822,6 +822,27 @@ mod tests {
         }
         catalog
     }
+    #[cfg(unix)]
+    #[test]
+    fn unsupported_directory_sync_retry_does_not_award_the_same_result_twice() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("invented-progress.lua");
+        let mut catalog = invented_catalog();
+        load_progress(&mut catalog, &path).unwrap();
+        catalog.select(234561, false);
+        catalog.finish(true, 1).unwrap();
+        // Permit the pre-publication sync, then refuse the renamed entry's
+        // flush. The local baseline must still remember the committed edit.
+        crate::durable_write::fail_directory_sync_after(1, std::io::ErrorKind::Unsupported);
+        let error = save_progress(&catalog, &path).unwrap_err();
+        assert!(error.contains("File published"));
+        save_progress(&catalog, &path).unwrap();
+        let mut reopened = invented_catalog();
+        load_progress(&mut reopened, &path).unwrap();
+        assert_eq!(reopened.levels[0].attempts(), 1);
+        assert_eq!(reopened.levels[0].completed(), [true, false, false]);
+    }
+
     #[test]
     fn concurrent_progress_saves_preserve_both_results_and_count_each_once() {
         let root = tempfile::tempdir().unwrap();

@@ -20,24 +20,70 @@ fn step<T>(what: &str, result: io::Result<T>) -> io::Result<T> {
     result.map_err(|error| io::Error::new(error.kind(), format!("{what}: {error}")))
 }
 
+#[cfg(all(test, unix))]
+thread_local! {
+    static DIRECTORY_SYNC_FAILURE: std::cell::Cell<Option<(usize, io::ErrorKind)>> = const { std::cell::Cell::new(None) };
+}
+#[cfg(all(test, unix))]
+pub(crate) fn fail_directory_sync_after(successes: usize, kind: io::ErrorKind) {
+    DIRECTORY_SYNC_FAILURE.with(|failure| failure.set(Some((successes, kind))));
+}
+
 pub fn sync_directory(directory: &Path) -> io::Result<()> {
     #[cfg(unix)]
     {
-        match File::open(directory)?.sync_all() {
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    io::ErrorKind::Unsupported | io::ErrorKind::InvalidInput
-                ) => {}
-            result => return result,
-        }
+        let file = File::open(directory)?;
+        let result = sync_directory_file(&file);
+        #[cfg(test)]
+        let result = DIRECTORY_SYNC_FAILURE.with(|failure| match failure.take() {
+            Some((0, kind)) => Err(io::Error::new(kind, "Synthetic directory flush failure")),
+            Some((remaining, kind)) => {
+                failure.set(Some((remaining - 1, kind)));
+                result
+            }
+            None => result,
+        });
+        step("sync storage directory", result)
     }
     // std cannot portably flush a Windows directory handle. File publication
     // uses a write-through move and flushes the new file below; directory
     // creation/deletion remains best effort on that platform.
     #[cfg(not(unix))]
-    let _ = directory;
-    Ok(())
+    {
+        let _ = directory;
+        Ok(())
+    }
+}
+
+#[cfg(unix)]
+fn sync_directory_file(file: &File) -> io::Result<()> {
+    let result = file.sync_all();
+    // On Apple, std uses F_FULLFSYNC, which some filesystems refuse for a
+    // directory even though directory fsync is supported. Perform that real
+    // metadata barrier instead of silently treating an unsupported sync as
+    // success. Publication also full-syncs the new regular file afterward.
+    // https://github.com/rust-lang/rust/blob/main/library/std/src/sys/fs/unix.rs
+    #[cfg(target_vendor = "apple")]
+    if result.as_ref().is_err_and(|error| {
+        matches!(
+            error.kind(),
+            io::ErrorKind::Unsupported | io::ErrorKind::InvalidInput
+        )
+    }) {
+        use std::os::fd::AsRawFd;
+        loop {
+            // SAFETY: the borrowed file owns a live directory descriptor for
+            // this call. fsync neither retains nor closes the descriptor.
+            if unsafe { libc::fsync(file.as_raw_fd()) } == 0 {
+                return Ok(());
+            }
+            let error = io::Error::last_os_error();
+            if error.kind() != io::ErrorKind::Interrupted {
+                return Err(error);
+            }
+        }
+    }
+    result
 }
 
 /// Sync newly created directory entries as well as the final file's parent.
@@ -221,6 +267,15 @@ impl PreparedWrite {
                 format!("File published, but storage durability could not be confirmed: {error}"),
             )
         })?;
+        #[cfg(target_vendor = "apple")]
+        step(
+            "File published, but storage durability could not be confirmed",
+            OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&self.destination)
+                .and_then(|file| file.sync_all()),
+        )?;
         Ok(self._lock)
     }
 }
@@ -271,6 +326,39 @@ mod tests {
         entries.sort();
         entries
     }
+    #[cfg(unix)]
+    #[test]
+    fn unsupported_directory_sync_never_replaces_the_previous_file() {
+        let root = tempfile::tempdir().unwrap();
+        let target = root.path().join("invented.dat");
+        write(&target, b"Th5!old#g8").unwrap();
+        for kind in [io::ErrorKind::Unsupported, io::ErrorKind::InvalidInput] {
+            fail_directory_sync_after(0, kind);
+            assert_eq!(write(&target, b"Th5!new#j9").unwrap_err().kind(), kind);
+            assert_eq!(fs::read(&target).unwrap(), b"Th5!old#g8");
+            assert_eq!(entries(root.path()), [LOCK, "invented.dat"]);
+        }
+    }
+    #[cfg(unix)]
+    #[test]
+    fn unsupported_directory_sync_after_rename_reports_an_uncertain_commit() {
+        let root = tempfile::tempdir().unwrap();
+        let target = root.path().join("invented.dat");
+        write(&target, b"Th5!old#g8").unwrap();
+        let mut stage = PreparedWrite::new(&target).unwrap();
+        stage.write_and_sync(b"Th5!new#j9").unwrap();
+        fail_directory_sync_after(0, io::ErrorKind::Unsupported);
+        let mut committed = false;
+        let error = stage
+            .publish_and_hold(true, || committed = true)
+            .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+        assert!(error.to_string().contains("File published"));
+        assert!(committed);
+        assert_eq!(fs::read(&target).unwrap(), b"Th5!new#j9");
+        assert_eq!(entries(root.path()), [LOCK, "invented.dat"]);
+    }
+
     #[test]
     fn success_and_replacement_leave_exact_content_without_staging() {
         let root = tempfile::tempdir().unwrap();
