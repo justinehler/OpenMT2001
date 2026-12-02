@@ -342,3 +342,78 @@ fn right_override_blocks_planner_confirm_cancel_and_retires_interrupted_captures
         }
     }
 }
+
+fn auction() -> openmt2001::auction_panel::Auction {
+    openmt2001::auction_panel::Auction {
+        visible: true,
+        hidden_bid_toggle_enabled: true,
+        controls: crate::auction_controls::State {
+            buttons_enabled: 0b1_1111,
+            ..Default::default()
+        },
+        ..Default::default()
+    }
+}
+
+fn auction_event(
+    view: &mut Inspection,
+    assets: &crate::auction_panel::Assets,
+    auction: &openmt2001::auction_panel::Auction,
+    button: MouseButton,
+    pressed: bool,
+) -> Option<u32> {
+    // Same early capture retirement and left-edge route as Intro's dispatcher.
+    view.track_panel_right_button(button, pressed);
+    if button != MouseButton::Left {
+        return None;
+    }
+    auction_mouse(
+        &mut view.auction_panel,
+        assets,
+        auction,
+        view.pointer.map(|p| p.map(|v| v as f32 * 0.5)),
+        view.toolbar_right_held,
+        pressed,
+    )
+}
+
+#[test]
+fn auction_right_override_blocks_every_action_and_retires_interrupted_captures() {
+    let assets = crate::auction_panel::Assets::input_test_fixture();
+    let auction = auction();
+    for index in 0..6 {
+        for interrupt in [false, true] {
+            let mut view = view();
+            view.pointer = Some([if index == 5 { 380 } else { 40 + index * 60 }, 60]);
+            if interrupt {
+                auction_event(&mut view, &assets, &auction, MouseButton::Left, true);
+                assert!(view.auction_panel.tutorial_control_pressed());
+            }
+            auction_event(&mut view, &assets, &auction, MouseButton::Right, true);
+            assert!(!view.auction_panel.tutorial_control_pressed());
+            for pressed in [true, false] {
+                assert_eq!(
+                    auction_event(&mut view, &assets, &auction, MouseButton::Left, pressed),
+                    None
+                );
+                assert!(!view.auction_panel.tutorial_control_pressed());
+                assert!(
+                    !view
+                        .auction_panel
+                        .pointer_click_cue(&assets, &auction, Some([20., 30.]))
+                );
+            }
+            auction_event(&mut view, &assets, &auction, MouseButton::Right, false);
+            assert_eq!(
+                auction_event(&mut view, &assets, &auction, MouseButton::Left, false),
+                None,
+                "right release cannot restore the interrupted press"
+            );
+            auction_event(&mut view, &assets, &auction, MouseButton::Left, true);
+            assert_eq!(
+                auction_event(&mut view, &assets, &auction, MouseButton::Left, false),
+                Some(index as u32)
+            );
+        }
+    }
+}

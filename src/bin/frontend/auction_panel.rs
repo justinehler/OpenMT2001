@@ -1722,6 +1722,14 @@ fn auction_map_renderer_skips_poisoned_observation_without_changing_hover() {
 // Inert resources for CPU input routing; never rendered or played.
 #[cfg(any(test, feature = "test-support"))]
 impl Assets {
+    pub fn input_test_fixture() -> Self {
+        let mut assets = Self::routing_test_fixture();
+        assets.buttons =
+            std::array::from_fn(|i| [10. + i as f32 * 30., 20., 30. + i as f32 * 30., 40.]);
+        assets.hidden_bid_toggle = [180., 20., 200., 40.];
+        assets
+    }
+
     pub fn routing_test_fixture() -> Self {
         Self {
             bid: Panel {

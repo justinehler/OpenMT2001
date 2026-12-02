@@ -1400,10 +1400,12 @@ impl Intro {
                         .pointer
                         .filter(|_| !prompt_input_occupied)
                         .map(|point| point.map(|v| v as f32 * 0.5));
-                    let activation = view.auction_panel.mouse(
+                    let activation = panel_admission::auction_mouse(
+                        &mut view.auction_panel,
                         menu.auction_panel_assets(),
                         auction,
                         pointer,
+                        view.toolbar_right_held,
                         pressed,
                     );
                     if view.auction_panel.pointer_click_cue(
