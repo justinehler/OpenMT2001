@@ -255,21 +255,7 @@ impl Art {
                 .map(|r| r.bounds)
                 .ok_or_else(|| format!("Missing Chat region {name}"))
         };
-        let layout = Layout {
-            title: bounds("CHAT_TITLE_AREA")?,
-            backing: bounds("CHAT_BACKING")?,
-            to: bounds("CHAT_TO_LABEL")?,
-            input: bounds("CHAT_INPUT_AREA")?,
-            all: bounds("CHAT_ALL_BUTTON")?,
-            close: bounds("CHAT_CANCEL_BUTTON")?,
-            icons: [
-                bounds("CHAT_ICON_SLOT1")?,
-                bounds("CHAT_ICON_SLOT2")?,
-                bounds("CHAT_ICON_SLOT3")?,
-                bounds("CHAT_ICON_SLOT4")?,
-                bounds("CHAT_ICON_SLOT5")?,
-            ],
-        };
+        let layout = Layout::resolve(bounds)?;
         let (base, _) = crate::ui::panel_frame_base(
             index,
             archive,
@@ -507,5 +493,27 @@ mod resident_guard_tests {
         panel.close();
         assert_eq!(panel.chat_guard57e794_plus345(), 0);
         assert_eq!(panel.input, b"retained input");
+    }
+}
+
+impl Layout {
+    pub fn resolve(
+        mut bounds: impl FnMut(&str) -> Result<[f32; 4], String>,
+    ) -> Result<Self, String> {
+        Ok(Self {
+            title: bounds("CHAT_TITLE_AREA")?,
+            backing: bounds("CHAT_BACKING")?,
+            to: bounds("CHAT_TO_LABEL")?,
+            input: bounds("CHAT_INPUT_AREA")?,
+            all: bounds("CHAT_ALL_BUTTON")?,
+            close: bounds("CHAT_CANCEL_BUTTON")?,
+            icons: [
+                bounds("CHAT_ICON_SLOT1")?,
+                bounds("CHAT_ICON_SLOT2")?,
+                bounds("CHAT_ICON_SLOT3")?,
+                bounds("CHAT_ICON_SLOT4")?,
+                bounds("CHAT_ICON_SLOT5")?,
+            ],
+        })
     }
 }

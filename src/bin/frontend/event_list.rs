@@ -11,12 +11,12 @@ use openmt2001::{
 };
 use std::{fs, path::Path};
 
-struct Label {
-    id: u32,
-    bounds: [f32; 4],
-    paint: [f32; 4],
-    colors: [u32; 4],
-    centered: bool,
+pub struct Label {
+    pub id: u32,
+    pub bounds: [f32; 4],
+    pub paint: [f32; 4],
+    pub colors: [u32; 4],
+    pub centered: bool,
 }
 pub struct Assets {
     border: Vec<Surface>,
@@ -49,42 +49,47 @@ impl View {
         Ok(())
     }
 }
-const TEXT_ORDER: [usize; 11] = [10, 1, 0, 3, 2, 5, 4, 7, 6, 9, 8];
+use openmt2001::gameplay_values::panels as values;
+const TEXT_ORDER: [usize; values::EVENT_LABELS] = values::EVENT_TEXT_ORDER;
 fn labels(regions: &[(String, [f32; 4])]) -> Result<Vec<Label>, String> {
-    let bounds = |name: &str| {
+    construction_labels(|name| {
         regions
             .iter()
             .find(|(n, _)| n == name)
             .map(|(_, b)| *b)
             .ok_or_else(|| format!("Missing Event List region {name}"))
-    };
-    let mut labels = Vec::with_capacity(11);
-    for row in 0..5 {
+    })
+}
+pub fn construction_labels(
+    mut bounds: impl FnMut(&str) -> Result<[f32; 4], String>,
+) -> Result<Vec<Label>, String> {
+    let mut labels = Vec::with_capacity(values::EVENT_LABELS);
+    for row in 0..values::EVENT_ROWS {
         let paint = bounds(&format!("DAY_GREEN_AREA{}", row + 1))?;
         labels.push(Label {
-            id: 1491 + row,
+            id: values::EVENT_GREEN_TEXT + row as u32,
             bounds: paint,
             paint,
-            colors: [0xff01762f; 4],
+            colors: [values::EVENT_GREEN_COLOR; 4],
             centered: false,
         });
         let paint = bounds(&format!("DAY_TEXTBOX{}", row + 1))?;
         let mut text = paint;
-        text[0] += 3.; //41cdc0 text inset;41d000 paints the original full area.
+        text[0] += values::EVENT_TEXT_INSET; //41cdc0 text inset;41d000 paints the original full area.
         labels.push(Label {
-            id: 1496 + row,
+            id: values::EVENT_BODY_TEXT + row as u32,
             bounds: text,
             paint,
-            colors: [0x80000d5a; 4],
+            colors: [values::EVENT_BODY_COLOR; 4],
             centered: false,
         });
     }
     let paint = bounds("DAY_TITLE_AREA")?;
     labels.push(Label {
-        id: 1501,
+        id: values::EVENT_TITLE_TEXT,
         bounds: paint,
         paint,
-        colors: [0xff909090, 0xff909090, 0x80909090, 0x80909090],
+        colors: values::PANEL_TITLE_COLORS,
         centered: true,
     });
     Ok(labels)

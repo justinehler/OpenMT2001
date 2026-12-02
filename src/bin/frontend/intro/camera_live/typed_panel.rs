@@ -16,6 +16,8 @@ pub struct PanelOwner {
     pub panel: ui_graph::Panel,
     pub descriptor: DescriptorIdentity,
     pub caption: Text,
+    /// Common source hit-test policy (+350), retained for input adoption.
+    pub hit_mode: u32,
     pub events: Vec<ConstructionEvent>,
     complete: bool,
     registered: bool,
@@ -68,11 +70,14 @@ impl PanelOwner {
             frame_count: c.word(p + 0x178)? as i32,
             target: c.word(p + 0x17c)? as i32,
             transition_end: c.word(p + 0x180)? as i32,
-            frame: frame,
+            frame,
             position: [position[0], position[1]],
             velocity: [c.float(p + 0x364)?, c.float(p + 0x368)?],
-            main_region: None,
-            alpha: alpha,
+            main_region: match c.word(p + 0x33c)? {
+                u32::MAX => None,
+                part => Some(part),
+            },
+            alpha,
             fading: c.byte(p + 0x349)?,
             fade_step: c.byte(p + 0x34a)? as i8,
         };
@@ -81,6 +86,7 @@ impl PanelOwner {
             panel,
             descriptor: identity,
             caption: super::super::super::case_zero_factories::text_owner(c, p + 0x188)?,
+            hit_mode: c.word(p + 0x350)?,
             events: vec![ConstructionEvent::Bound],
             complete: false,
             registered: false,
@@ -132,35 +138,66 @@ impl PanelOwner {
             Err("Panel lifecycle requires registration".into())
         }
     }
-    /// Caller performs specialized refresh synchronously after this prefix.
-    pub fn show(&mut self) -> Result<bool, String> {
+    /// Prefix before the specialized refresh. Errors in that refresh retain
+    /// moving=1 even for an independent descriptor; finish only after success.
+    pub fn begin_show(&mut self) -> Result<bool, String> {
         self.require_registered()?;
         if self.panel.requested != 0 && self.panel.force_show == 0 {
             return Ok(false);
         }
         self.panel.requested = 1;
-        self.panel.moving = u8::from(self.panel.independent == 0);
+        self.panel.moving = 1;
         self.events.push(ConstructionEvent::Show);
         Ok(true)
     }
-    pub fn hide(&mut self, group: &mut PointerGroup) -> Result<bool, String> {
+    pub fn finish_show(&mut self) {
+        if self.panel.independent != 0 {
+            self.panel.moving = 0;
+        }
+    }
+    /// Convenience only when the specialized refresh is RET.
+    pub fn show(&mut self) -> Result<bool, String> {
+        let changed = self.begin_show()?;
+        if changed {
+            self.finish_show();
+        }
+        Ok(changed)
+    }
+    pub fn begin_hide(&mut self) -> Result<bool, String> {
         self.require_registered()?;
         if self.panel.requested == 0 {
+            if self.panel.independent != 0 {
+                self.panel.moving = 0;
+            }
             return Ok(false);
         }
         self.panel.requested = 0;
-        self.panel.moving = u8::from(self.panel.independent == 0);
+        self.panel.moving = 1;
         if self.panel.transition_end > 1 {
             self.panel.velocity = self
                 .panel
                 .position
                 .map(|v| (-f64::from(v) / f64::from(self.panel.transition_end - 1)) as f32);
         }
+        self.events.push(ConstructionEvent::Hide);
+        Ok(true)
+    }
+    /// Selection cleanup follows the specialized clear callback, not its prefix.
+    pub fn finish_hide(&mut self, group: &mut PointerGroup) {
         if group.selected.is_some_and(|id| id.panel == self.id) {
             group.selected = None;
         }
-        self.events.push(ConstructionEvent::Hide);
-        Ok(true)
+        if self.panel.independent != 0 {
+            self.panel.moving = 0;
+        }
+    }
+    /// Convenience only when the specialized clear callback is RET.
+    pub fn hide(&mut self, group: &mut PointerGroup) -> Result<bool, String> {
+        let changed = self.begin_hide()?;
+        if changed {
+            self.finish_hide(group);
+        }
+        Ok(changed)
     }
 }
 /// Uses the retained bound catalog; no archive reload or second mutable model.
@@ -197,5 +234,122 @@ impl RetainedText {
     }
     pub fn clear(&mut self) -> Result<(), String> {
         self.text.reset_unaligned(&mut self.x)
+    }
+}
+
+/// Common 43f340 input child. Its Text is embedded; it is not a Visual subtype.
+/// Unknown constructor fields stay unknown until their actual writer runs.
+pub struct InputControl {
+    pub id: WidgetId,
+    pub bounds: [f32; 4],
+    pub text: RetainedText,
+    pub buffer: Vec<u8>,
+    pub focused: bool,
+    pub caret_visible: Option<bool>,
+    pub max_width: i32,
+    pub max_length: i32,
+    pub enabled: u8,
+    pub flag381: u8,
+    pub file_name: bool,
+    pub caret_color: u32,
+    pub flag388: u8,
+    pub caret_alpha: u32,
+}
+impl InputControl {
+    pub fn new(id: WidgetId, bounds: [f32; 4]) -> Self {
+        Self {
+            id,
+            bounds,
+            text: RetainedText::new(bounds),
+            buffer: Vec::new(),
+            focused: false,
+            caret_visible: None,
+            max_width: -1,
+            max_length: -1,
+            enabled: 0,
+            flag381: 1,
+            file_name: false,
+            caret_color: values::INPUT_CARET_COLOR,
+            flag388: 1,
+            caret_alpha: 0,
+        }
+    }
+    pub fn focus(&mut self) {
+        self.focused = true;
+        self.caret_visible = Some(true);
+    }
+    /// Caller supplies keyboard flush/target effects at the owning boundary.
+    pub fn release(&mut self, fonts: &mut Fonts) -> Result<(), String> {
+        if self.focused {
+            self.refresh(fonts)?;
+        }
+        self.caret_visible = Some(false);
+        self.focused = false;
+        Ok(())
+    }
+    pub fn refresh(&mut self, fonts: &mut Fonts) -> Result<(), String> {
+        self.text.clear()?;
+        self.text
+            .text
+            .literal441770_unaligned(fonts, &self.buffer, &mut self.text.x)
+    }
+    /// The sample is supplied from the resource owner; never embed game text.
+    pub fn set_text(
+        &mut self,
+        fonts: &mut Fonts,
+        bytes: &[u8],
+        height_sample: &[u8],
+    ) -> Result<(), String> {
+        if bytes.len() > values::INPUT_BUFFER_LIMIT || bytes.contains(&0) {
+            return Err("Input text leaves bounded byte domain".into());
+        }
+        self.buffer.clear();
+        self.buffer.extend_from_slice(bytes);
+        self.text.clear()?;
+        self.caret_visible = Some(self.focused);
+        self.text.clear()?;
+        self.text
+            .text
+            .literal441770_unaligned(fonts, height_sample, &mut self.text.x)?;
+        self.text.align(fonts)?;
+        self.refresh(fonts)
+    }
+}
+impl PanelOwner {
+    /// Key numbers can repeat across distinct native subtypes (Chat uses zero
+    /// for both its first Visual and its input); identity must not alias them.
+    pub fn input_child(&mut self, key: u32) -> WidgetId {
+        let id = WidgetId {
+            panel: self.id,
+            kind: WidgetKind::PrimaryInput(key),
+        };
+        self.panel.children.push(id);
+        self.events.push(ConstructionEvent::Child(key));
+        id
+    }
+}
+impl RetainedText {
+    /// Transfer alignment output back to the optional-X carrier. Supported
+    /// styles write every active X before reading it; capacity tails stay unknown.
+    pub fn align(&mut self, fonts: &mut Fonts) -> Result<(), String> {
+        if self.text.style > 9 || !self.text.x.is_empty() {
+            return Err(
+                "Retained alignment requires a supported style and sole X authority".into(),
+            );
+        }
+        self.text.x.resize(self.x.len(), 0);
+        let result = self.text.layout(fonts);
+        if result.is_ok() {
+            for (out, &value) in self
+                .x
+                .iter_mut()
+                .zip(&self.text.x)
+                .take(self.text.group.count as usize)
+            {
+                *out = Some(value);
+            }
+        }
+        self.text.x.clear();
+        result
     }
 }
