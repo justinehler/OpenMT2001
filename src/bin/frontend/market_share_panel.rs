@@ -331,6 +331,11 @@ pub struct View {
     dirty: bool,
 }
 impl View {
+    pub fn cancel_press(&mut self) {
+        self.dirty |= self.pressed;
+        self.pressed = false;
+        self.down = false;
+    }
     pub fn update(
         &mut self,
         assets: &Assets,
@@ -588,6 +593,11 @@ mod tests {
 // Inert resources for CPU input routing; never rendered or played.
 #[cfg(any(test, feature = "test-support"))]
 impl Assets {
+    pub fn mouse_admission_test_fixture() -> Self {
+        let mut assets = Self::routing_test_fixture();
+        assets.regions = vec![("VOTING_OK_BUTTON".into(), [10., 10., 20., 20.])];
+        assets
+    }
     pub fn routing_test_fixture() -> Self {
         Self {
             base: Default::default(),

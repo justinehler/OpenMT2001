@@ -638,3 +638,27 @@ fn comparison_right_override_blocks_controls_and_portraits_and_retires_presses()
         }
     }
 }
+
+#[test]
+fn vote_right_override_blocks_dismissal_and_retires_interrupted_presses() {
+    let assets = crate::market_share_panel::Assets::mouse_admission_test_fixture();
+    for interrupt in [false, true] {
+        let mut view = view();
+        view.pointer = Some([30, 30]);
+        if interrupt {
+            assert!(!view.market_share_mouse(&assets, true));
+        }
+        view.track_panel_right_button(MouseButton::Right, true);
+        for down in [true, false] {
+            assert!(!view.market_share_mouse(&assets, down));
+        }
+        view.track_panel_right_button(MouseButton::Right, false);
+        assert!(!view.market_share_mouse(&assets, false));
+        assert!(!view.market_share_mouse(&assets, true));
+        assert!(view.market_share_mouse(&assets, false));
+        assert!(!view.market_share_mouse(&assets, false));
+        view.pointer = None;
+        assert!(!view.market_share_mouse(&assets, true));
+        assert!(!view.market_share_mouse(&assets, false));
+    }
+}

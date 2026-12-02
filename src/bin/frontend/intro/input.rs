@@ -936,11 +936,8 @@ impl Intro {
                 && let Some(menu) = &self.menu
             {
                 if button == winit::event::MouseButton::Left {
-                    if view.market_share_panel.pointer(
-                        menu.market_share_assets(),
-                        view.pointer.map(|p| p.map(|v| v as f32 * 0.5)),
-                        pressed,
-                    ) && let Some(sender) = &view._fresh_session
+                    if view.market_share_mouse(menu.market_share_assets(), pressed)
+                        && let Some(sender) = &view._fresh_session
                     {
                         let _ = sender.stall_send(
                             FreshRequest::DismissMarketShare,

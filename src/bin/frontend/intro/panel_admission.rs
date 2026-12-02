@@ -47,6 +47,7 @@ impl Inspection {
             }
             // 0x43c8e0 drops the selected child during the override. Retire
             // captures immediately, including when a modal swallows this edge.
+            self.market_share_panel.cancel_press();
             self.card_input.cancel_press();
             if let Some(comparison) = &mut self.comparison {
                 comparison.cancel_press();
@@ -141,3 +142,22 @@ pub(super) fn comparison_mouse(
 #[cfg(test)]
 #[path = "panel_admission_tests.rs"]
 mod tests;
+
+impl Inspection {
+    pub(super) fn market_share_mouse(
+        &mut self,
+        assets: &crate::market_share_panel::Assets,
+        down: bool,
+    ) -> bool {
+        if self.toolbar_right_held {
+            self.market_share_panel.cancel_press();
+            false
+        } else {
+            self.market_share_panel.pointer(
+                assets,
+                self.pointer.map(|p| p.map(|v| v as f32 * 0.5)),
+                down,
+            )
+        }
+    }
+}
