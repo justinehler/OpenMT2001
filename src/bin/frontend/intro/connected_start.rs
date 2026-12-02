@@ -635,6 +635,7 @@ pub(crate) fn headless_inputs(
     let style = crate::block_sidewalk_labels::load_style(&image, installer)?;
     let character_names = crate::fresh_city::character_names(&image, language)?;
     Ok(Arc::new(SceneInputs {
+        offline_seed: None,
         game_data,
         capabilities: openmt2001::executable::notice::Report::current(),
         process_runtime: Some(process),

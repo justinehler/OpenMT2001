@@ -564,6 +564,7 @@ fn actual_assets_entry_retains_prefix_with_same_assets_across_retirement() {
     let profile_scratch = openmt2001::fixtures::ScratchDirectory::new("TEXT_PROFILE");
     let save_scratch = openmt2001::fixtures::ScratchDirectory::new("TEXT_SAVES");
     let assets = crate::intro::Assets::load(crate::intro::Paths {
+        offline_seed: Some(0),
         compatibility: crate::compatibility::Mode::StrictV14,
         installer: path("OPENMT2001_INSTALLER"),
         ffmpeg: path("OPENMT2001_FFMPEG"),

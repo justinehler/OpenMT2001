@@ -11,6 +11,7 @@ fn live_city_panel_tooltips_wait_for_26_interface_updates() {
             let scratch = openmt2001::fixtures::ScratchDirectory::new("PANEL_TOOLTIPS");
             let root = scratch.0.clone();
             let mut assets = Assets::load(Paths {
+                offline_seed: Some(0),
                 compatibility: crate::compatibility::Mode::StrictV14,
                 installer: path("INSTALLER"),
                 ffmpeg: openmt2001::fixtures::ffmpeg(),
