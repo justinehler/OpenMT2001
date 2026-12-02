@@ -15,6 +15,23 @@ mod timestamp_tests;
 // The Time panel state is library code (#99).
 pub use openmt2001::time_panel::{DisplayState, Runtime, Widget, instance_passes};
 
+const REGION_NAMES: [&str; 14] = [
+    "TIME_BACKING",
+    "TIME_TOP_GREY_FILL",
+    "TIME_PLAYER_BACKING",
+    "TIME_PLAYER_BACKING_GREY",
+    "TIME_BORDER01",
+    "TIME_BORDER02",
+    "TIME_PLAYER_ICON",
+    "TIME_CLOCK_ICON",
+    "TIME_AREA",
+    "TIME_OPTIONS_ICON",
+    "TIME_CASH_ICON",
+    "TIME_NAME_AREA",
+    "TIME_CASH_AREA",
+    "TIME_CHANCE_ICON",
+];
+
 const PANEL: &str = "gamedata2/brand_new_panels/top_right_panel_v2.tm";
 const AUCTION_PANEL: &str = "gamedata2/brand_new_panels/top_right_panel.tm";
 const VIEW: [f32; 16] = [
@@ -35,6 +52,20 @@ const VIEW: [f32; 16] = [
     0.,
     1.,
 ];
+
+/// Resolve the same asset names used by the visible time-panel loader.
+pub(crate) fn retained_regions(
+    mut resolve: impl FnMut(&str) -> Result<[f32; 4], String>,
+) -> Result<[[f32; 4]; 12], String> {
+    let mut out = [[0.; 4]; 12];
+    for (slot, source) in openmt2001::gameplay_values::panels::CLOCK_ASSET_REGION_ORDER
+        .into_iter()
+        .enumerate()
+    {
+        out[slot] = resolve(REGION_NAMES[source])?;
+    }
+    Ok(out)
+}
 
 fn inside(rect: [f32; 4], point: [f32; 2]) -> bool {
     point[0] >= rect[0] && point[0] <= rect[2] && point[1] >= rect[1] && point[1] <= rect[3]
@@ -359,24 +390,8 @@ impl Assets {
                 .ok_or("Original top-right panel outside archive")?,
         )?;
         let regions = openmt2001::ui_mesh::regions(&mesh, 0)?;
-        let names = [
-            "TIME_BACKING",
-            "TIME_TOP_GREY_FILL",
-            "TIME_PLAYER_BACKING",
-            "TIME_PLAYER_BACKING_GREY",
-            "TIME_BORDER01",
-            "TIME_BORDER02",
-            "TIME_PLAYER_ICON",
-            "TIME_CLOCK_ICON",
-            "TIME_AREA",
-            "TIME_OPTIONS_ICON",
-            "TIME_CASH_ICON",
-            "TIME_NAME_AREA",
-            "TIME_CASH_AREA",
-            "TIME_CHANCE_ICON",
-        ];
         let region_bounds = |regions: &[openmt2001::ui_mesh::Region], auction: bool| {
-            names
+            REGION_NAMES
                 .map(|name| {
                     regions
                         .iter()

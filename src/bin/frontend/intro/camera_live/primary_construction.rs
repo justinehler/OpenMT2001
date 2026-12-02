@@ -104,6 +104,9 @@ pub struct Primary {
     phase: Phase,
     world: Option<World>,
     voting: Option<voting_construction::Voting>,
+    clock: Option<clock_construction::Clock>,
+    bottom: Option<bottom_construction::Bottom>,
+    comparison: Option<comparison_construction::Comparison>,
     event_list: Option<event_list_construction::EventList>,
     chat: Option<chat_construction::Chat>,
     city_notice: Option<city_notice_construction::CityNotice>,
@@ -152,6 +155,9 @@ impl Primary {
             phase: Phase::Descriptors,
             world: None,
             voting: None,
+            clock: None,
+            bottom: None,
+            comparison: None,
             event_list: None,
             chat: None,
             city_notice: None,
@@ -504,6 +510,11 @@ impl Primary {
             .hide(self.group.as_mut().ok_or("Primary group absent")?)
     }
 }
+#[path = "clock_construction.rs"]
+pub(crate) mod clock_construction;
+
+#[path = "bottom_construction.rs"]
+pub(crate) mod bottom_construction;
 
 #[path = "event_list_construction.rs"]
 pub(crate) mod event_list_construction;
@@ -658,3 +669,5 @@ impl Primary {
         result
     }
 }
+#[path = "comparison_construction.rs"]
+pub(crate) mod comparison_construction;
