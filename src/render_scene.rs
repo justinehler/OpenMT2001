@@ -2595,6 +2595,15 @@ impl Scene {
         Ok(())
     }
 
+    /// Original normal-city point pass, then dust, then final lamp volumes/points.
+    pub fn city_light_passes(&self) -> crate::render::CityLightPasses {
+        self.halos
+            .as_ref()
+            .map_or_else(crate::render::CityLightPasses::default, |layer| {
+                layer.draw_passes()
+            })
+    }
+
     /// The user's Halos preference gates both static night-light collectors.
     pub fn set_halos_enabled(&mut self, enabled: bool) -> Result<Vec<usize>, String> {
         let detail = self.halos.as_ref().map_or(2, |layer| layer.detail);

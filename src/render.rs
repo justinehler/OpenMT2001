@@ -157,6 +157,50 @@ fn pavement_draw_order<'a, T>(
     city[..at].iter().chain(lettering).chain(&city[at..])
 }
 
+/// Draw ownership of the original late city-light passes. Indices stay stable
+/// while dynamic owners append other city geometry to the retained scene.
+#[derive(Default)]
+pub struct CityLightPasses {
+    pub points: Vec<usize>,
+    pub pools: Vec<usize>,
+}
+
+fn city_draw_order<'a, T>(
+    city: &'a [T],
+    lettering: &'a [T],
+    particles: &'a [T],
+    lights: &'a CityLightPasses,
+) -> impl Iterator<Item = &'a T> + Clone {
+    let at = lights
+        .pools
+        .iter()
+        .copied()
+        .filter(|&index| index < city.len())
+        .min()
+        .unwrap_or(city.len());
+    let ordinary = move |(index, _): &(usize, &T)| {
+        !lights.points.contains(index) && !lights.pools.contains(index)
+    };
+    // Preserve the pavement pass's place among city owners while extracting
+    // only explicitly owned light draws. Vehicle halos stay with their owner.
+    city.iter()
+        .enumerate()
+        .take(at)
+        .filter(ordinary)
+        .map(|(_, draw)| draw)
+        .chain(lettering)
+        .chain(
+            city.iter()
+                .enumerate()
+                .skip(at)
+                .filter(ordinary)
+                .map(|(_, draw)| draw),
+        )
+        .chain(lights.points.iter().filter_map(|&index| city.get(index)))
+        .chain(particles)
+        .chain(lights.pools.iter().filter_map(|&index| city.get(index)))
+}
+
 fn diffuse_fragment_constants(mode: SurfaceMode) -> &'static [(&'static str, f64)] {
     // State1 UI uses -0.5, while state12 fireworks use zero (00458fb0).
     // These draws share their color/alpha shader, not their mip bias.
@@ -952,6 +996,30 @@ impl Renderer {
             target,
             depth,
             pavement_draw_order(&city.draws, &lettering.draws, |draw| draw.mode),
+            false,
+            false,
+        );
+    }
+
+    /// Submit late city points, dust and lamps after all retained city owners.
+    pub fn draw_city_with_pavement_labels(
+        &self,
+        target: &wgpu::TextureView,
+        depth: &wgpu::TextureView,
+        city: &PreparedScene,
+        lettering: &PreparedScene,
+        particles: Option<&PreparedScene>,
+        lights: &CityLightPasses,
+    ) {
+        self.submit(
+            target,
+            depth,
+            city_draw_order(
+                &city.draws,
+                &lettering.draws,
+                particles.map_or(&[][..], |scene| scene.draws.as_slice()),
+                lights,
+            ),
             false,
             false,
         );

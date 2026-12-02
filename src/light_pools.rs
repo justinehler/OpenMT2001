@@ -145,6 +145,10 @@ pub(crate) struct Layer {
 
 #[cfg(feature = "graphics")]
 impl Layer {
+    pub fn draw_indices(&self) -> [usize; 2] {
+        [self.volume, self.glow]
+    }
+
     pub fn load(
         payload: &[u8],
         lamps: Vec<Halo>,
