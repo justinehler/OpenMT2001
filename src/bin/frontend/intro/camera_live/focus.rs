@@ -18,6 +18,7 @@ pub enum ChildKey {
     Toolbar(usize),
     MainToggle,
     MainTab(usize),
+    BusinessControl(usize),
     ComparisonToggle,
     Locator(u32),
     LocatorPortrait(usize),
@@ -291,7 +292,7 @@ pub fn present(
     } else {
         None
     };
-    let toolbar = menu.and_then(|menu| view.toolbar_target(menu, &assets.selection.blocks));
+    let toolbar = menu.and_then(|menu| view.toolbar_tooltip(menu, &assets.selection.blocks));
     let panel = menu.and_then(|menu| view.panel_tooltip(menu, &assets.selection.blocks));
     let child = if let Some(panel) = panel {
         Some(panel)

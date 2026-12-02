@@ -82,7 +82,7 @@ impl Intro {
                 let side_icon = self
                     .menu
                     .as_ref()
-                    .and_then(|menu| view.toolbar_target(menu, &self.assets.selection.blocks))
+                    .and_then(|menu| view.toolbar_tooltip(menu, &self.assets.selection.blocks))
                     .map(|a| a.tooltip());
                 let time_icon = view.time_tooltip(&self.assets.time_panel);
                 let hud_icon = view
@@ -99,6 +99,7 @@ impl Intro {
                             ChildKey::MainToggle => 0x10000,
                             ChildKey::ComparisonToggle => 0x10001,
                             ChildKey::MainTab(index) => 0x10002 + index as u32,
+                            ChildKey::BusinessControl(index) => 0x10100 + index as u32,
                             _ => id,
                         };
                         (identity, id)

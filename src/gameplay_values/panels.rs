@@ -248,3 +248,8 @@ pub const PROPERTY_AMOUNT_DISABLED_IMAGE: usize = 121;
 /// Resident name widgets share the title area's left/right edges.
 pub const RESIDENT_NAME_HEIGHT: f32 = 7.;
 pub const RESIDENT_NAME_LINE_STEP: f32 = 10.;
+
+/// Caption identifiers installed by 0x407970 from 0x5332b8.
+pub const BUSINESS_MODE_CAPTION_IDS: [u32; 6] = [31, 60, 90, 86, 89, 61];
+/// Caption identifiers of the two information choices at 0x5332ac/0x5332b4.
+pub const BUSINESS_INFORMATION_CAPTION_IDS: [u32; 2] = [1162, 1164];

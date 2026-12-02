@@ -30,6 +30,12 @@ impl Inspection {
         if button == MouseButton::Right && self.toolbar_right_held != pressed {
             self.toolbar_right_held = pressed;
             self.toolbar_input.cancel();
+            if pressed {
+                self.camera_focus.clear_child();
+                self.icon_tooltip_dwell = Default::default();
+                self.tooltip = None;
+                self.tooltip_state = None;
+            }
             // 0x43c8e0 drops the selected child during the override. Retire
             // captures immediately, including when a modal swallows this edge.
             self.operations.cancel_press();

@@ -340,7 +340,8 @@ impl Inspection {
         blocks: &[openmt2001::board::Block],
     ) -> Option<(camera_live::focus::ChildKey, u32)> {
         use camera_live::{focus::ChildKey, ui_graph::PanelId};
-        if !self.city_layers().hud_visible()
+        if self.toolbar_right_held
+            || !self.city_layers().hud_visible()
             || self.settings_visible()
             || self.save_visible()
             || self.planning.is_some()
@@ -379,6 +380,24 @@ impl Inspection {
                     if self.details_visible { 2 } else { 1 },
                 ));
             }
+            if !self.strategic
+                && self.details_visible
+                && self.operations.building.is_some()
+                && let Some((target, id)) = self
+                    .operations
+                    .caption_at(menu.business_assets(), Some(point.map(|v| v as f32 * 0.5)))
+            {
+                let control = if target < 6 {
+                    9 + target as u32
+                } else {
+                    15 + (target - 100) as u32
+                };
+                if self.live_status.as_ref().is_none_or(|s| {
+                    !s.tutorial_session || s.tutorial_enabled_controls.contains(&control)
+                }) {
+                    return Some((ChildKey::BusinessControl(target), id));
+                }
+            }
             if !self.strategic && self.details_visible && self.operations.building.is_none() {
                 let tab = self.utility_category(blocks).and_then(|category| {
                     menu.locator_assets().property_tab_tooltip_at(
@@ -409,7 +428,8 @@ impl Inspection {
         menu: Option<&crate::menu::Menu>,
     ) -> Option<(camera_live::focus::ChildKey, u32)> {
         use camera_live::{focus::ChildKey, ui_graph::PanelId};
-        if !self.city_layers().hud_visible()
+        if self.toolbar_right_held
+            || !self.city_layers().hud_visible()
             || self.settings_visible()
             || self.save_visible()
             || self.prompts.request().is_some()
@@ -447,7 +467,8 @@ impl Inspection {
         &self,
         assets: &crate::time_panel::Assets,
     ) -> Option<(crate::time_panel::Button, u32)> {
-        if self.options_visible()
+        if self.toolbar_right_held
+            || self.options_visible()
             || self.settings_visible()
             || self.save_visible()
             || self.stats_requested
@@ -1191,6 +1212,14 @@ impl Inspection {
     ) -> Option<crate::locator::toolbar_collapse::Action> {
         let policy = self.toolbar_policy(menu, blocks, true)?;
         policy.target(self.toolbar_bounds, self.pointer?.map(|v| v as f32 * 0.5))
+    }
+    pub(super) fn toolbar_tooltip(
+        &self,
+        menu: &crate::menu::Menu,
+        blocks: &[openmt2001::board::Block],
+    ) -> Option<crate::locator::toolbar_collapse::Action> {
+        let policy = self.toolbar_policy(menu, blocks, true)?;
+        policy.caption_target(self.toolbar_bounds, self.pointer?.map(|v| v as f32 * 0.5))
     }
     /// 43e800 admits individually enabled children even after DisableAllControls.
     fn comparison_cursor_hover(&self, menu: &crate::menu::Menu) -> bool {

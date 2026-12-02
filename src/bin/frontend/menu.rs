@@ -856,6 +856,10 @@ impl Menu {
     pub fn comparison_assets(&self) -> &crate::comparison::Assets {
         &self.assets.comparison
     }
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn business_caption_test_assets(&mut self) -> &mut crate::business_view::Assets {
+        &mut self.assets.business
+    }
     pub fn business_assets(&self) -> &crate::business_view::Assets {
         &self.assets.business
     }
@@ -866,6 +870,10 @@ impl Menu {
         // The business panel is prepared every frame and shares this display update.
         self.assets.business.update_display(display);
         self.assets.locator.update_city_header(display)
+    }
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn locator_caption_test_assets(&mut self) -> &mut crate::locator::Assets {
+        &mut self.assets.locator
     }
     pub fn locator_assets(&self) -> &crate::locator::Assets {
         &self.assets.locator
