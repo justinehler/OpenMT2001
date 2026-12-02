@@ -39,7 +39,7 @@ mod tests {
         let source = root.path().join("export.sav");
         std::fs::write(&target, b"invented input").unwrap();
         std::fs::write(&source, b"invented output").unwrap();
-        openmt2001::durable_write::source_paths::protect(&[input.clone()]).unwrap();
+        openmt2001::durable_write::source_paths::protect(std::slice::from_ref(&input)).unwrap();
         assert!(write(&target, b"invented new save").is_err());
         assert!(copy(&source, &target).is_err());
         assert!(write(&input.join("new/checkpoint.sav"), b"invented").is_err());

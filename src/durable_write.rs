@@ -361,7 +361,10 @@ mod tests {
             fs::write(directory.join(STAGING), []).unwrap();
             let path =
                 crate::save_menu::write_target(root.path(), &target, &invented_save()).unwrap();
-            assert_eq!(path.parent(), Some(directory.as_path()));
+            assert_eq!(
+                fs::canonicalize(path.parent().unwrap()).unwrap(),
+                fs::canonicalize(&directory).unwrap()
+            );
             assert_eq!(fs::read(path).unwrap(), invented_save());
             assert_eq!(entries(&directory), [LOCK, "invented.sav"]);
         }
@@ -378,7 +381,10 @@ mod tests {
                 .unwrap()
                 .publish(invented_save())
                 .unwrap();
-            assert_eq!(path.parent(), Some(directory.as_path()));
+            assert_eq!(
+                fs::canonicalize(path.parent().unwrap()).unwrap(),
+                fs::canonicalize(&directory).unwrap()
+            );
             assert_eq!(fs::read(path).unwrap(), invented_save());
             assert_eq!(entries(&directory), [LOCK, "autosave.sav"]);
         }
