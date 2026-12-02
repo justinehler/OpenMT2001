@@ -14,6 +14,7 @@ pub struct Tertiary {
     pub prompt: Option<prompt_construction::Prompt>,
     pub clock: Option<primary_construction::clock_construction::Clock>,
     pub layout: Option<auction_layout_construction::LayoutPanel>,
+    pub map: Option<auction_map_construction::MapPanel>,
     failed: bool,
     pub descriptors: Vec<PanelId>,
 }
@@ -57,6 +58,7 @@ impl Tertiary {
             prompt: None,
             clock: None,
             layout: None,
+            map: None,
             failed: false,
             descriptors,
         })
@@ -101,3 +103,6 @@ pub(crate) mod auction_clock_construction;
 
 #[path = "auction_layout_construction.rs"]
 pub(crate) mod auction_layout_construction;
+
+#[path = "auction_map_construction.rs"]
+pub(crate) mod auction_map_construction;

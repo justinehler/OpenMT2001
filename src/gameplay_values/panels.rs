@@ -371,3 +371,6 @@ pub const AUCTION_DESCRIPTOR_KIND: u16 = 11;
 pub const AUCTION_PARTICIPANTS: usize = 6;
 pub const AUCTION_LABEL_FONT: u32 = 1;
 pub const AUCTION_LAYOUT_TITLE: u32 = 0x617;
+
+/// Auction map heading identifier in supplied language data.
+pub const AUCTION_MAP_TITLE: u32 = 0x618;
