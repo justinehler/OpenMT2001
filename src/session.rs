@@ -1158,6 +1158,12 @@ impl<'data> Session<'data> {
                     model.definition[88..92].try_into().unwrap(),
                 ))
             }
+            fn demolition_height(&mut self, handle: u32) -> Result<f32, String> {
+                self.0
+                    .get(handle.wrapping_sub(1) as usize)
+                    .map(|model| model.demolition_height)
+                    .ok_or_else(|| "pending model handle unresolved".into())
+            }
         }
         let tree_state = self.models.tree_state.clone();
         let result = crate::live_commands::PendingRuntime {

@@ -23,8 +23,10 @@ pub struct Models {
 pub struct Model {
     /// Combined facade, roof and paving positions submitted by the host.
     pub positions: Vec<[f32; 3]>,
-    /// Refreshed primary-model bounds used by category scans and demolition.
+    /// Combined bounds retained for rendering, placement and category scans.
     pub definition: [u8; 116],
+    /// Upper-Y of the refreshed primary mesh read by demolition at 0x4b0810.
+    pub demolition_height: f32,
 }
 pub struct Binding {
     pub handle: u32,
@@ -117,12 +119,11 @@ impl ModelRegistrar for Models {
             .iter()
             .flat_map(|p| p.iter().flat_map(|v| v.to_le_bytes()))
             .collect();
-        let definition = crate::mesh::model_definition(&bytes)?;
-        // 0x444ff0 refreshes the primary model after 0x488230 combined its
-        // bounds with the other meshes. That refresh scans facade vertices
-        // only; 0x4b0810 later reads those bounds to end the sinking phase.
-        // Keep the host's combined render positions without extending the
-        // retained primary-model definition used by simulation.
+        let primary_definition = crate::mesh::model_definition(&bytes)?;
+        let demolition_height = f32::from_le_bytes(primary_definition[88..92].try_into().unwrap());
+        // 0x488230 retains combined bounds separately from the primary mesh.
+        // 0x444ff0 refreshes that mesh from its facade vertices; 0x4b0810
+        // reads its upper-Y to end sinking, not the retained combined bounds.
         positions.extend(
             crate::roof::mesh(&prepared)
                 .positions
@@ -130,14 +131,26 @@ impl ModelRegistrar for Models {
                 .chain(building.ground_mesh().positions)
                 .map(|p| building.local_position(p)),
         );
+        let bytes: Vec<_> = positions
+            .iter()
+            .flat_map(|p| p.iter().flat_map(|v| v.to_le_bytes()))
+            .collect();
+        let definition = crate::mesh::model_definition(&bytes)?;
         let handle = u32::try_from(self.models.len() + 1)
             .map_err(|_| "frontend building model handles exhausted")?;
         let registered = RegisteredModel::from_definition(handle, &definition)?;
         self.models.push(Model {
             positions,
             definition,
+            demolition_height,
         });
         Ok(registered)
+    }
+    fn demolition_height(&self, registered: RegisteredModel) -> Result<f32, String> {
+        self.models
+            .get(registered.handle.wrapping_sub(1) as usize)
+            .map(|model| model.demolition_height)
+            .ok_or_else(|| "demolition model handle unresolved".into())
     }
     fn finish_binding(
         &mut self,

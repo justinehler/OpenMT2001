@@ -94,6 +94,16 @@ fn demolition_dust_draws_end_at_refreshed_facade_height() {
         // the return value of the initial registration.
         let retained =
             RegisteredModel::from_definition(registered.handle, &model.definition).unwrap();
+        let combined_bytes: Vec<_> = model
+            .positions
+            .iter()
+            .flat_map(|p| p.iter().flat_map(|v| v.to_le_bytes()))
+            .collect();
+        assert_eq!(
+            model.definition,
+            crate::mesh::model_definition(&combined_bytes).unwrap()
+        );
+        assert!(retained.max_y > height);
         let mut records = [[0u8; 0x394]; 1];
         let record = &mut records[0];
         record[4..8].copy_from_slice(&[0, 0, 1, 2]);
@@ -120,7 +130,9 @@ fn demolition_dust_draws_end_at_refreshed_facade_height() {
                     &mut records,
                     &mut controls,
                     |event, _, records, _| match event {
-                        Event::ModelHeight { .. } => Ok(retained.max_y.to_bits()),
+                        Event::ModelHeight { .. } => {
+                            Ok(models.demolition_height(retained)?.to_bits())
+                        }
                         Event::CreateEffect { arguments } => dust.create(arguments),
                         Event::Remove { building_id, .. } => {
                             let record = &records[building_id as usize];
@@ -146,7 +158,7 @@ fn demolition_dust_draws_end_at_refreshed_facade_height() {
         assert_eq!(draws, draw_count);
         assert_eq!(pending.count, 0);
         assert!(!dust.allocated());
-        assert_eq!(registered.max_y, height);
-        assert_eq!(retained.max_y, height);
+        assert_eq!(registered.max_y, retained.max_y);
+        assert_eq!(models.demolition_height(retained).unwrap(), height);
     }
 }
