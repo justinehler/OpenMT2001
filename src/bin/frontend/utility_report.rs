@@ -523,6 +523,13 @@ impl View {
         });
         self.dirty = true;
     }
+    /// 0x424600 explicitly restores mode zero through 0x404b50 after a
+    /// successful build or Cancel, preserving the selected report tab.
+    pub fn restore_property_information(&mut self) {
+        self.close_property_offer();
+        self.close_property_rights();
+        self.property_error = None;
+    }
     pub fn close_property_offer(&mut self) {
         self.property_amount_repeat.cancel();
         self.property_offer_open = false;
@@ -743,6 +750,31 @@ impl View {
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn planning_exit_restores_information_and_preserves_selected_report() {
+        for offer in [false, true] {
+            let mut view = super::View::default();
+            view.select(Some(3));
+            view.property_tab = 2;
+            if offer {
+                view.open_property_offer(3);
+            } else {
+                view.open_property_rights(3, 0);
+            }
+            view.restore_property_information();
+            assert!(!view.property_offer_open());
+            assert!(!view.property_rights_open());
+            assert!(view.take_property_request().is_none());
+            assert!(view.take_rights_request().is_none());
+            view.apply_property_inspection(3, Err("Synthetic refusal".into()));
+            view.apply_rights_inspection(3, Err("Synthetic refusal".into()));
+            assert!(view.property_error.is_none());
+            assert_eq!(view.category, Some(3));
+            assert_eq!(view.property_tab, 2);
+            assert!(view.dirty);
+        }
+    }
+
     #[test]
     fn city_press_click_property_tabs_controls_and_links_only() {
         let mut view = super::View::default();
