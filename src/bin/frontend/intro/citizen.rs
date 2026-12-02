@@ -560,6 +560,7 @@ impl Inspection {
         &mut self,
         assets: &crate::selection::Assets,
         amount: f32,
+        input: openmt2001::camera::primary::Mode12Input,
     ) -> Result<(), String> {
         if self.strategic {
             return Ok(());
@@ -571,8 +572,13 @@ impl Inspection {
             .camera_producer
             .as_mut()
             .ok_or("citizen camera retired")?;
-        self.camera =
-            producer.follow_citizen(&active.snapshot, active.first_person, assets, amount)?;
+        self.camera = producer.follow_citizen(
+            &active.snapshot,
+            active.first_person,
+            assets,
+            amount,
+            input,
+        )?;
         self.reframe_pending = true;
         Ok(())
     }

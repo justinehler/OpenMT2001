@@ -172,6 +172,10 @@ impl Route {
     }
     fn target(&self, p: [f32; 2]) -> Option<PointerTarget> {
         if let Some(r) = self.roster.as_ref().filter(|r| r.visible) {
+            let [l, t, right, bottom] = self.roster_panel.chat_bounds().ok()?;
+            if p[0] >= l && p[0] <= right && p[1] >= t && p[1] <= bottom {
+                return Some(PointerTarget::Chat);
+            }
             if self.roster_panel.hit_name(r, p).ok()? {
                 return Some(PointerTarget::Name);
             }
@@ -240,6 +244,11 @@ impl Route {
             {
                 roster.focus_name();
             }
+            if target == Some(PointerTarget::Chat)
+                && let Some(roster) = self.roster.as_mut()
+            {
+                roster.focus_chat();
+            }
             if let Some(p) = p {
                 self.pointer(p);
             }
@@ -270,6 +279,10 @@ impl Route {
             return Ok(());
         }
         if let Some(r) = self.roster.as_mut().filter(|r| r.visible) {
+            if target == Some(PointerTarget::Chat) {
+                r.focus_chat();
+                return Ok(());
+            }
             if target == Some(PointerTarget::Name) {
                 r.focus_name();
                 return Ok(());
@@ -369,7 +382,7 @@ impl Route {
             && (self
                 .roster
                 .as_ref()
-                .is_some_and(|r| r.visible && r.name_focused)
+                .is_some_and(|r| r.visible && (r.name_focused || r.chat_focused))
                 || (self.roster.as_ref().is_none_or(|r| !r.visible)
                     && self
                         .setup
@@ -380,7 +393,13 @@ impl Route {
     /// clears its focus (443aa0).
     pub fn commit_text(&mut self) {
         if let Some(r) = self.roster.as_mut().filter(|r| r.visible) {
-            r.name_focused = false;
+            if r.chat_focused {
+                if let Err(error) = r.submit_chat() {
+                    fail(error);
+                }
+            } else {
+                r.name_focused = false;
+            }
         } else if let Some(s) = self.setup.as_mut() {
             if s.visible
                 && s.name_focused
@@ -400,9 +419,14 @@ impl Route {
             return;
         }
         let result = if let Some(r) = self.roster.as_mut().filter(|r| r.visible) {
+            let chat = r.chat_focused;
             r.text(text, |candidate| {
-                self.roster_panel
-                    .name_text_width(&encode(&self.map, candidate)?)
+                let encoded = encode(&self.map, candidate)?;
+                if chat {
+                    self.roster_panel.chat_text_width(&encoded)
+                } else {
+                    self.roster_panel.name_text_width(&encoded)
+                }
             })
         } else {
             if let Some(s) = self.setup.as_mut() {
@@ -662,6 +686,7 @@ enum PointerTarget {
     Setup(setup::Action),
     Roster(usize),
     Name,
+    Chat,
 }
 fn matching_release(origin: Option<PointerTarget>, target: Option<PointerTarget>) -> bool {
     origin.is_some() && origin == target
@@ -952,6 +977,41 @@ mod held_routing_tests {
         Menu,
         held_routing_tests::{center, sequence, silent},
     };
+
+    #[test]
+    fn button_origin_hold_cannot_edit_setup_controls() {
+        let scratch = tempfile::tempdir().unwrap();
+        let mut menu = Menu::routing_test_fixture(scratch.path());
+        let (panel, state) = setup::held_fixture();
+        menu.skirmish.setup_panel = panel;
+        menu.skirmish.setup = Some(state);
+        for button in [[525., 415.], [585., 415.]] {
+            let setup::Outcome::Roster(before) = menu.skirmish.setup.as_mut().unwrap().confirm()
+            else {
+                panic!("setup")
+            };
+            menu.pointer(button);
+            menu.mouse_button(true);
+            for point in [[350., 150.], [348., 108.], [30., 98.]] {
+                menu.pointer(point);
+                for _ in 0..16 {
+                    menu.desktop_ui_event1(Default::default(), true);
+                }
+            }
+            menu.mouse_button(false);
+            assert_eq!(
+                menu.skirmish.setup.as_mut().unwrap().confirm(),
+                setup::Outcome::Roster(before)
+            );
+        }
+        menu.pointer([350., 150.]);
+        menu.mouse_button(true);
+        menu.mouse_button(false);
+        let setup::Outcome::Roster(after) = menu.skirmish.setup.as_mut().unwrap().confirm() else {
+            panic!("setup")
+        };
+        assert_eq!(after.objective_target, 1100.);
+    }
 
     #[test]
     fn setup_tracks_capture_on_the_first_held_tick_and_ignore_release_position() {
@@ -1310,3 +1370,7 @@ mod reopen_tests {
         assert!(route.request.is_none());
     }
 }
+
+#[cfg(test)]
+#[path = "skirmish_offline_chat_tests.rs"]
+mod offline_chat_tests;

@@ -39,6 +39,7 @@ fn planner_widgets_follow_live_inspection_wheel_press_and_release_routes() {
             let path = openmt2001::fixtures::path;
             let assets = Assets::load(Paths {
                 compatibility: crate::compatibility::Mode::Modern,
+                offline_seed: None,
                 installer: path("INSTALLER"),
                 ffmpeg: openmt2001::fixtures::ffmpeg(),
                 scene: path("SCENE"),

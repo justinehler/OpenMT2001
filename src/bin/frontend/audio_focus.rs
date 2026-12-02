@@ -157,6 +157,12 @@ impl SharedAudio {
     pub fn service_effects(&self) {
         self.0.borrow_mut().effects.service();
     }
+    pub fn preload_effects<'a>(&self, names: impl IntoIterator<Item = &'a str>) {
+        let mut state = self.0.borrow_mut();
+        for name in names {
+            state.effects.preload(name);
+        }
+    }
     pub fn reset_effects(&self) {
         self.0.borrow_mut().effects.reset();
     }
@@ -265,12 +271,10 @@ impl SharedAudio {
             return Err("Stale music generation cannot attach".into());
         }
         self.targets(); // Prune dead/cancelled owners before retaining a new weak entry.
-        // Apply CURRENT effective state before any source is appended.
-        if self.music_paused() {
-            sink.pause();
-        } else {
-            sink.run();
-        }
+        // 0x4ac650 starts a newly loaded member even while the wrapper is
+        // suspended. The current target remains zero until resume; retained
+        // members still pause through the separate transport action.
+        sink.run();
         sink.volume(self.music_level());
         self.0.borrow_mut().music_sinks.push(RegisteredMusic {
             sink: Rc::downgrade(&sink),

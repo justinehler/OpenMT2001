@@ -41,76 +41,231 @@ pub fn select(
     random_state: &mut u32,
     mut performance: impl FnMut() -> Result<i32, String>,
 ) -> Result<Selection, String> {
-    let cap = quality.map(performance_cap).transpose()?;
-    let mut vm = Runtime::new()?;
-    // The ordinary script bootstrap publishes Lua4's numeric true constant.
-    vm.set_number("true", 1.)?;
-    vm.register_number_properties("Game", 1)?;
-    vm.register_number_properties("Calendar", 3)?;
-    vm.register_coerced("C_FlybyRandom", 5, "n")?;
-    vm.register_coerced("C_FlybyTrack", 6, "S")?;
-    vm.register_coerced("C_RunScript", 7, "S")?;
-    vm.register_coerced("C_FlybyLogos", 8, "S")?;
-    vm.execute("flyby tables", b"Random={}; Camera={}", &mut |_, _| {
-        Err("unexpected flyby initialization callback".into())
-    })?;
-    vm.alias_function("Random", "ZeroTo", "C_FlybyRandom")?;
-    vm.alias_function("Camera", "SetFlybyMode", "C_FlybyTrack")?;
-    vm.alias_function("Game", "SetLogos", "C_FlybyLogos")?;
-    for hour in 0..24 {
-        vm.set_number(&format!("HOUR_{hour}"), f64::from(hour))?;
-    }
-    let mut hour = None;
-    let mut track = None;
-    let mut logos = false;
-    let mut handler = |id, args: &[Value]| match (id, args) {
-        (1, [Value::Bytes(key)]) if key == b"performance" => {
-            let value = performance()?;
-            Ok(Some(f64::from(cap.map_or(value, |cap| value.min(cap)))))
-        }
-        (4, [Value::Bytes(key), Value::Number(value)]) if key == b"hour" => {
-            let value = crate::economy::ftol_low_word(*value) as u32;
-            if value >= 24 {
-                return Err("flyby hour leaves 0..23".into());
+    let mut session = Session::new(source, quality, *random_state, &mut performance)?;
+    *random_state = session.state.random_state;
+    session.selection()
+}
+
+struct Values {
+    hour: Option<u32>,
+    track: Option<String>,
+    logos: bool,
+    random_state: u32,
+    track_changed: bool,
+}
+impl Values {
+    fn apply(
+        &mut self,
+        id: u32,
+        args: &[Value],
+        cap: Option<i32>,
+        performance: &mut impl FnMut() -> Result<i32, String>,
+    ) -> Result<Option<f64>, String> {
+        match (id, args) {
+            (1, [Value::Bytes(key)]) if key == "performance".as_bytes() => {
+                let value = performance()?;
+                Ok(Some(f64::from(cap.map_or(value, |cap| value.min(cap)))))
             }
-            hour = Some(value);
-            Ok(None)
+            (4, [Value::Bytes(key), Value::Number(value)]) if key == b"hour" => {
+                let value = crate::economy::ftol_low_word(*value) as u32;
+                if value >= 24 {
+                    return Err("flyby hour leaves 0..23".into());
+                }
+                self.hour = Some(value);
+                Ok(None)
+            }
+            (5, _) => crate::level_script::random::zero_to(&mut self.random_state, args).map(Some),
+            (6, [Value::Bytes(path)]) => {
+                let path = std::str::from_utf8(path)
+                    .map_err(|e| e.to_string())?
+                    .replace('\\', "/")
+                    .to_ascii_lowercase();
+                let name = path
+                    .strip_prefix("gamedata/cut_scenes/")
+                    .filter(|name| !name.contains('/') && name.ends_with(".tm"))
+                    .ok_or("unsupported flyby track path")?;
+                self.track = Some(name.to_owned());
+                self.track_changed = true;
+                Ok(None)
+            }
+            (7, [Value::Bytes(path)])
+                if path.eq_ignore_ascii_case("scripts\\maps\\intromap.lua".as_bytes()) =>
+            {
+                Ok(None)
+            }
+            (8, [value]) => {
+                // Original4dad90 tests lua_tostring(-1), including numeric zero.
+                self.logos = matches!(value, Value::Bytes(_));
+                Ok(None)
+            }
+            _ => Err(format!("unsupported frontend flyby callback {id}")),
         }
-        (5, _) => crate::level_script::random::zero_to(random_state, args).map(Some),
-        (6, [Value::Bytes(path)]) => {
-            let path = std::str::from_utf8(path)
-                .map_err(|e| e.to_string())?
-                .replace('\\', "/")
-                .to_ascii_lowercase();
-            let name = path
-                .strip_prefix("gamedata/cut_scenes/")
-                .filter(|name| !name.contains('/') && name.ends_with(".tm"))
-                .ok_or("unsupported flyby track path")?;
-            track = Some(name.to_owned());
-            Ok(None)
+    }
+}
+
+/// One hub and its Lua globals, retained across every camera route wrap.
+struct Session {
+    vm: Runtime,
+    state: Values,
+    cap: Option<i32>,
+}
+impl Session {
+    fn new(
+        source: &[u8],
+        quality: Option<&str>,
+        random_state: u32,
+        mut performance: impl FnMut() -> Result<i32, String>,
+    ) -> Result<Self, String> {
+        let cap = quality.map(performance_cap).transpose()?;
+        let mut vm = Runtime::new()?;
+        // The ordinary script bootstrap publishes Lua4's numeric true constant.
+        vm.set_number("true", 1.)?;
+        vm.register_number_properties("Game", 1)?;
+        vm.register_number_properties("Calendar", 3)?;
+        vm.register_coerced("C_FlybyRandom", 5, "n")?;
+        vm.register_coerced("C_FlybyTrack", 6, "S")?;
+        vm.register_coerced("C_RunScript", 7, "S")?;
+        vm.register_coerced("C_FlybyLogos", 8, "S")?;
+        vm.execute("flyby tables", b"Random={}; Camera={}", &mut |_, _| {
+            Err("unexpected flyby initialization callback".into())
+        })?;
+        vm.alias_function("Random", "ZeroTo", "C_FlybyRandom")?;
+        vm.alias_function("Camera", "SetFlybyMode", "C_FlybyTrack")?;
+        vm.alias_function("Game", "SetLogos", "C_FlybyLogos")?;
+        for hour in 0..24 {
+            vm.set_number(&format!("HOUR_{hour}"), f64::from(hour))?;
         }
-        (7, [Value::Bytes(path)]) if path.eq_ignore_ascii_case(b"scripts\\maps\\intromap.lua") => {
-            Ok(None)
+
+        let mut state = Values {
+            hour: None,
+            track: None,
+            logos: false,
+            random_state,
+            track_changed: false,
+        };
+        let mut handler = |id, args: &[Value]| state.apply(id, args, cap, &mut performance);
+        vm.execute("FLYBY1/hub.lua", source, &mut handler)?;
+        if let Some(reference) = vm.reference_function("EVENTINITIALISE_Level")? {
+            vm.release_reference(reference)?;
+            vm.call("EVENTINITIALISE_Level", &[], &mut handler)?;
         }
-        (8, [value]) => {
-            // Original4dad90 tests lua_tostring(-1), including numeric zero.
-            logos = matches!(value, Value::Bytes(_));
-            Ok(None)
+        vm.call("EVENT_Level", &[], &mut handler)?;
+        Ok(Self { vm, state, cap })
+    }
+    fn selection(&mut self) -> Result<Selection, String> {
+        Ok(Selection {
+            hour: self
+                .state
+                .hour
+                .ok_or("flyby level event did not set an hour")?,
+            logos: self.state.logos,
+            track: self
+                .state
+                .track
+                .clone()
+                .ok_or("flyby level event did not select a track")?,
+        })
+    }
+    fn ended(&mut self, performance: i32) -> Result<Completion, String> {
+        self.state.track_changed = false;
+        let state = &mut self.state;
+        let cap = self.cap;
+        let handled = self
+            .vm
+            .dispatch_catch("CATCHEVENT_FlybyEnded", 0, &mut |id, args| {
+                state.apply(id, args, cap, &mut || Ok(performance))
+            })?;
+        Ok(Completion {
+            handled,
+            track_changed: self.state.track_changed,
+            selection: self.selection()?,
+        })
+    }
+}
+
+pub struct Completion {
+    pub handled: bool,
+    pub track_changed: bool,
+    pub selection: Selection,
+}
+
+enum Request {
+    End(i32, std::sync::mpsc::Sender<Result<Completion, String>>),
+    Stop,
+}
+
+/// Lua4 stays on the thread that created it. The movable frontend asset owner
+/// retains this endpoint, including while assets are prepared off the UI thread.
+pub struct Retained {
+    sender: std::sync::mpsc::Sender<Request>,
+    worker: Option<std::thread::JoinHandle<()>>,
+}
+impl Retained {
+    pub fn start(
+        source: Vec<u8>,
+        quality: Option<String>,
+        seed: u32,
+        performance: i32,
+    ) -> Result<(Selection, Self), String> {
+        let (sender, requests) = std::sync::mpsc::channel();
+        let (ready, result) = std::sync::mpsc::channel();
+        let worker = std::thread::Builder::new()
+            .name("flyby-script".into())
+            .spawn(move || {
+                let random = crate::startup_rng::Snapshot::from_seed(seed).state(0x93aee8);
+                let session = Session::new(&source, quality.as_deref(), random, || Ok(performance));
+                let mut session = match session {
+                    Ok(mut session) => match session.selection() {
+                        Ok(selection) => {
+                            if ready.send(Ok(selection)).is_err() {
+                                return;
+                            }
+                            session
+                        }
+                        Err(error) => {
+                            let _ = ready.send(Err(error));
+                            return;
+                        }
+                    },
+                    Err(error) => {
+                        let _ = ready.send(Err(error));
+                        return;
+                    }
+                };
+                while let Ok(request) = requests.recv() {
+                    match request {
+                        Request::End(performance, reply) => {
+                            let _ = reply.send(session.ended(performance));
+                        }
+                        Request::Stop => break,
+                    }
+                }
+            })
+            .map_err(|e| e.to_string())?;
+        let retained = Self {
+            sender,
+            worker: Some(worker),
+        };
+        let selection = result.recv().map_err(|_| "flyby script startup closed")??;
+        Ok((selection, retained))
+    }
+    pub fn ended(&self, performance: i32) -> Result<Completion, String> {
+        let (reply, result) = std::sync::mpsc::channel();
+        self.sender
+            .send(Request::End(performance, reply))
+            .map_err(|_| "flyby script worker closed")?;
+        result
+            .recv()
+            .map_err(|_| "flyby script completion closed")?
+    }
+}
+impl Drop for Retained {
+    fn drop(&mut self) {
+        let _ = self.sender.send(Request::Stop);
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
         }
-        _ => Err(format!("unsupported frontend flyby callback {id}")),
-    };
-    vm.execute("FLYBY1/hub.lua", source, &mut handler)?;
-    vm.execute(
-        "FLYBY1 initialization event",
-        b"if EVENTINITIALISE_Level then EVENTINITIALISE_Level() end",
-        &mut handler,
-    )?;
-    vm.execute("FLYBY1 level event", b"EVENT_Level()", &mut handler)?;
-    Ok(Selection {
-        hour: hour.ok_or("flyby level event did not set an hour")?,
-        logos,
-        track: track.ok_or("flyby level event did not select a track")?,
-    })
+    }
 }
 
 #[cfg(test)]

@@ -45,7 +45,7 @@ fn window(output: &mut rodio::mixer::MixerSource, expected: f32, initial: bool) 
 }
 
 #[test]
-fn pending_decode_attaches_with_current_level_and_desired_pause_before_samples() {
+fn pending_decode_runs_with_current_level_before_samples_even_when_suspended() {
     let (mut player, audio, mut output) = owner();
     let sender = pending(&mut player);
     audio.apply(Action::Suspend, ENABLED);
@@ -54,15 +54,12 @@ fn pending_decode_attaches_with_current_level_and_desired_pause_before_samples()
     player.poll().unwrap();
     assert!(player.pending.is_none());
     let song = player.song.as_ref().unwrap();
-    assert!(song.is_paused());
+    assert!(!song.is_paused());
     assert!((song.volume() - 0.034673683).abs() < 1e-7);
-    window(&mut output, 0., true);
-    assert_eq!(
-        player.song.as_ref().unwrap().get_pos(),
-        std::time::Duration::ZERO
-    );
+    window(&mut output, 0.017336842, true);
+    assert!(player.song.as_ref().unwrap().get_pos() > std::time::Duration::ZERO);
     audio.apply(Action::Resume, ENABLED); // Restore the saved75, not preference25.
-    window(&mut output, 0.192517415, true);
+    window(&mut output, 0.192_517_42, false);
     assert_eq!(audio.music_level(), 75);
     assert_eq!(player.song.as_ref().unwrap().len(), 1);
 }
@@ -72,7 +69,7 @@ fn retained_song_pauses_and_resumes_without_redecode_restart_or_position_loss() 
     let (mut player, audio, mut output) = owner();
     pending(&mut player).send(Ok(vec![0.5; 262144])).unwrap();
     player.poll().unwrap();
-    window(&mut output, 0.192517415, true);
+    window(&mut output, 0.192_517_42, true);
     let identity = &**player.song.as_ref().unwrap() as *const rodio::Sink;
     audio.apply(Action::Suspend, ENABLED);
     window(&mut output, 0., false);
@@ -81,7 +78,7 @@ fn retained_song_pauses_and_resumes_without_redecode_restart_or_position_loss() 
     assert_eq!(player.song.as_ref().unwrap().get_pos(), position);
     let transferred = player;
     audio.apply(Action::Resume, ENABLED);
-    window(&mut output, 0.192517415, true);
+    window(&mut output, 0.192_517_42, true);
     let song = transferred.song.as_ref().unwrap();
     assert_eq!(&**song as *const rodio::Sink, identity);
     assert!(song.get_pos() > position);
@@ -120,4 +117,32 @@ fn pre_six_wav_uses_shared_factor_but_is_not_paused_or_rewritten_as_music() {
     window(&mut output, 0.017336842, true);
     audio.apply(Action::Resume, ENABLED);
     window(&mut output, 0.017336842, true);
+}
+
+#[test]
+fn suspended_queued_replacement_advances_silently_and_resume_keeps_its_position() {
+    let (mut player, audio, mut output) = owner();
+    pending(&mut player).send(Ok(vec![0.5; 262144])).unwrap();
+    player.poll().unwrap();
+    window(&mut output, 0.192_517_42, true);
+    let (ready, decoded) = mpsc::channel();
+    player.select_with(1, true, |_, _, _| Ok(decoded)).unwrap();
+    audio.apply(Action::Suspend, ENABLED);
+    assert!(player.song.as_ref().unwrap().is_paused(), "retained outgoing track pauses");
+    ready.send(Ok(vec![-0.25; 262144])).unwrap();
+    player.poll().unwrap();
+    player.service().unwrap();
+    assert!(!player.change_queued);
+    let song = player.song.as_ref().unwrap();
+    assert!(!song.is_paused(), "a newly loaded member runs even while the wrapper remains suspended");
+    assert!(audio.music_paused());
+    assert_eq!(song.source_level(), 0);
+    let before = song.get_pos();
+    window(&mut output, 0., false);
+    let suspended_position = player.song.as_ref().unwrap().get_pos();
+    assert!(suspended_position > before);
+    audio.apply(Action::Resume, ENABLED);
+    assert_eq!(player.song.as_ref().unwrap().get_pos(), suspended_position);
+    window(&mut output, -0.09625871, false);
+    assert!(player.song.as_ref().unwrap().get_pos() > suspended_position);
 }

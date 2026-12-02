@@ -162,6 +162,7 @@ fn prompt_swallowed_right_edges_block_whitelisted_collapsed_info_dispatch() {
             );
             let presenter = pollster::block_on(Presenter::new(window)).unwrap();
             let assets = Assets::load(Paths {
+                offline_seed: Some(0),
                 compatibility: crate::compatibility::Mode::Modern,
                 installer: params.parent().unwrap().parent().unwrap().to_path_buf(),
                 ffmpeg: PathBuf::from(
@@ -326,6 +327,7 @@ fn modal_arrow_releases_retire_held_state_and_preserve_admitted_taps() {
             );
             let presenter = pollster::block_on(Presenter::new(window)).unwrap();
             let assets = Assets::load(Paths {
+                offline_seed: Some(0),
                 compatibility: crate::compatibility::Mode::Modern,
                 installer: params.parent().unwrap().parent().unwrap().to_path_buf(),
                 ffmpeg: PathBuf::from(
@@ -648,6 +650,7 @@ fn escape_and_options_button_open_options_over_a_prompt_and_continue_returns_to_
             );
             let presenter = pollster::block_on(Presenter::new(window)).unwrap();
             let assets = Assets::load(Paths {
+                offline_seed: Some(0),
                 compatibility: crate::compatibility::Mode::Modern,
                 installer: params.parent().unwrap().parent().unwrap().to_path_buf(),
                 ffmpeg: PathBuf::from(
@@ -867,6 +870,7 @@ fn tutorial_locator_controls_dispatch_over_prompt() {
             let presenter = pollster::block_on(Presenter::new(window)).unwrap();
             let assets = Assets::load(Paths {
                 compatibility: crate::compatibility::Mode::Modern,
+                offline_seed: None,
                 installer: params.parent().unwrap().parent().unwrap().to_path_buf(),
                 ffmpeg: PathBuf::from(
                     std::env::var("OPENMT2001_FFMPEG").unwrap_or_else(|_| "ffmpeg".into()),

@@ -419,6 +419,7 @@ fn bad_auction_phases_participants_and_amounts_are_identical_noops() {
                     100,
                 )
                 .unwrap();
+            session.receive_ready(&image, &board, &mut adapter);
             while session.world.clock.timing[0] < 125 {
                 session.tick(&image, &board);
             }
@@ -477,6 +478,7 @@ fn human_bid_uses_retained_amount_even_after_cash_changes() {
                     100,
                 )
                 .unwrap();
+            session.receive_ready(&image, &board, &mut adapter);
             session.tick(&image, &board);
             let expected = if accepted { amount } else { price };
             let retained =

@@ -21,6 +21,7 @@ fn path(key: &str) -> PathBuf {
 }
 fn assets(profile_root: PathBuf, save_root: PathBuf) -> Assets {
     Assets::load(Paths {
+        offline_seed: Some(0),
         compatibility: crate::compatibility::Mode::StrictV14,
         installer: path("OPENMT2001_INSTALLER"),
         ffmpeg: path("OPENMT2001_FFMPEG"),

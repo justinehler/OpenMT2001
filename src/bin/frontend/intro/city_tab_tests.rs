@@ -274,7 +274,8 @@ fn tab_live_resident_round_trip_preserves_follow_camera_without_old_selection() 
         view.poll_citizen().unwrap();
         while requests.try_recv().is_ok() {}
         let selection = crate::selection::Assets::descriptor_test_assets(vec![], [0; 116]);
-        view.update_citizen_camera(&selection, 1.).unwrap();
+        view.update_citizen_camera(&selection, 1., citizen::tests::idle_camera_input())
+            .unwrap();
         let followed = view.camera;
         let raw = *view
             .camera_producer
@@ -303,7 +304,8 @@ fn tab_live_resident_round_trip_preserves_follow_camera_without_old_selection() 
             assert!(view.citizen.following().is_some());
             if entering {
                 let overhead = view.camera;
-                view.update_citizen_camera(&selection, 1.).unwrap();
+                view.update_citizen_camera(&selection, 1., citizen::tests::idle_camera_input())
+                    .unwrap();
                 assert_eq!(view.camera.eye, overhead.eye);
                 assert_eq!(view.camera_producer.as_ref().unwrap().kind(), 4);
                 input.sample(key(KeyCode::Tab, false), Gates::default());
@@ -322,7 +324,8 @@ fn tab_live_resident_round_trip_preserves_follow_camera_without_old_selection() 
                 .unwrap(),
             raw
         );
-        view.update_citizen_camera(&selection, 1.).unwrap();
+        view.update_citizen_camera(&selection, 1., citizen::tests::idle_camera_input())
+            .unwrap();
         assert_eq!(
             view.navigator_arrow_pose().unwrap(),
             view.camera_producer.as_ref().unwrap().navigator_pose(),

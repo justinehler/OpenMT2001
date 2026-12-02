@@ -93,6 +93,7 @@ fn actual_assets_startup_retained_handle_and_host_service_writers() {
         let save_scratch = openmt2001::fixtures::ScratchDirectory::new("TEXT_SAVES");
         let mut assets = crate::intro::Assets::load_with_source_options(
             crate::intro::Paths {
+                offline_seed: Some(0),
                 compatibility: crate::compatibility::Mode::StrictV14,
                 installer: path("OPENMT2001_INSTALLER"),
                 ffmpeg: path("OPENMT2001_FFMPEG"),

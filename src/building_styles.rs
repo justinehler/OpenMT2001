@@ -14,10 +14,16 @@ pub struct Styles {
 }
 impl Styles {
     pub fn from_parameters(source: &str) -> Result<Self, String> {
+        let mut result = Self::default();
+        result.apply_parameters(source)?;
+        Ok(result)
+    }
+
+    /// Apply one file to the retained bank; absent RESET leaves earlier ranks.
+    pub fn apply_parameters(&mut self, source: &str) -> Result<(), String> {
         if !source.is_ascii() {
             return Err("building style parameters must be original ASCII".into());
         }
-        let mut result = Self::default();
         for line in source.lines() {
             let mut words = line.split_ascii_whitespace();
             if !words
@@ -31,7 +37,7 @@ impl Styles {
                 .ok_or("missing building style token")?
                 .to_ascii_uppercase();
             if token == "RESET" {
-                result.qualities.iter_mut().for_each(Vec::clear);
+                self.qualities.iter_mut().for_each(Vec::clear);
                 continue;
             }
             let quality = match words.next().map(str::to_ascii_uppercase).as_deref() {
@@ -54,13 +60,13 @@ impl Styles {
             let number = suffix
                 .parse::<i32>()
                 .map_err(|_| "invalid building style number")?;
-            result.qualities[quality].push(
+            self.qualities[quality].push(
                 (number.wrapping_sub(1) as u32)
                     .wrapping_shl(4)
                     .wrapping_add(base),
             );
         }
-        Ok(result)
+        Ok(())
     }
 }
 

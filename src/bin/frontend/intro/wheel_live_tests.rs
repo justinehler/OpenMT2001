@@ -10,6 +10,7 @@ fn with_intro(test: impl FnOnce(&mut Intro) + Send + 'static) {
             let scratch = openmt2001::fixtures::ScratchDirectory::new("WHEEL_INPUT");
             let path = openmt2001::fixtures::path;
             let assets = Assets::load(Paths {
+                offline_seed: None,
                 compatibility: crate::compatibility::Mode::Modern,
                 installer: path("INSTALLER"),
                 ffmpeg: openmt2001::fixtures::ffmpeg(),

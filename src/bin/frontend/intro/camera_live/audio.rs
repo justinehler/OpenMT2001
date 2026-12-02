@@ -12,8 +12,8 @@ pub(crate) fn service_frame(view: &mut Inspection, allow_music_poll: bool) -> Re
     // The live endpoint publishes its raw current pose before interpolation.
     // Rendering's interpolated CameraSample must not replace that listener.
     if view.camera_endpoint.is_none() {
-        view.transport_audio_player
-            .set_listener(view.camera.eye, view.camera.target);
+        let (eye, target) = legacy_listener(view);
+        view.transport_audio_player.set_listener(eye, target);
     }
     let camera = view.transport_audio_player.listener_position();
     view.transport_audio_player.service_frame(camera);
@@ -23,6 +23,25 @@ pub(crate) fn service_frame(view: &mut Inspection, allow_music_poll: bool) -> Re
         eprintln!("Era music unavailable: {error}");
     }
     Ok(())
+}
+/// Raw script/follow modes use the one camera owner; ordinary legacy block
+/// and building callbacks keep their current eased triples in the inertia.
+fn legacy_listener(view: &Inspection) -> ([f32; 3], [f32; 3]) {
+    if let Some(producer) = &view.camera_producer {
+        if producer.raw_camera_enabled(view.strategic)
+            || !producer.legacy_callback_enabled(view.strategic)
+            || view.citizen.active.is_some()
+            || matches!(producer.kind(), 9 | 10 | 16)
+        {
+            return producer.current_camera();
+        }
+        return view.inertia.current();
+    }
+    if view.camera_ui.is_none() && !view.strategic {
+        view.inertia.current()
+    } else {
+        (view.camera.eye, view.camera.target)
+    }
 }
 fn music_admitted(view: &Inspection, allow_music_poll: bool) -> bool {
     allow_music_poll

@@ -176,3 +176,14 @@ pub const INIT_SCALE_NUMERATOR: i32 = 10000;
 
 /// Numerators used for the two external camera scales divided by width.
 pub const INIT_EXTERNAL_SCALE_NUMERATORS: [i32; 2] = [8, 80];
+
+/// Kind11's held punctuation radius step.
+pub const DISTRICT_RADIUS_KEY_STEP: f32 = 0.5;
+/// Kind11's held PageUp/PageDown height and radius steps.
+pub const DISTRICT_HEIGHT_KEY_STEP: f32 = 1.;
+pub const DISTRICT_HEIGHT_RADIUS_KEY_STEP: f32 = 0.1;
+/// Lower height policies and last admitted starting height for raising.
+pub const DISTRICT_MIN_HEIGHT: f32 = 25.;
+pub const DISTRICT_LOW_MIN_HEIGHT: f32 = 17.;
+pub const DISTRICT_RAISE_MAX_HEIGHT: f32 = 199.;
+pub const FLYBY_RELOAD_THRESHOLD: f32 = 30.;

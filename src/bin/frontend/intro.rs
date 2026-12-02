@@ -163,6 +163,8 @@ fn city_snapshot_interval(construction_active: bool) -> std::time::Duration {
 }
 
 pub struct Paths {
+    /// Offline fresh starts sample the clock unless a replay seed is explicit.
+    pub offline_seed: Option<u32>,
     pub compatibility: crate::compatibility::Mode,
     pub installer: PathBuf,
     pub ffmpeg: PathBuf,
@@ -187,6 +189,7 @@ pub struct Assets {
     scene: Scene,
     flyby: Playback,
     flyby_hub: Vec<u8>,
+    flyby_script: openmt2001::flyby_script::Retained,
     flyby_quality: Option<String>,
     opening: opening::Assets,
     opening_logos: bool,
@@ -454,12 +457,14 @@ impl Assets {
             .duration_since(std::time::UNIX_EPOCH)
             .map_err(|e| e.to_string())?
             .as_secs() as u32;
-        let backdrop =
-            openmt2001::flyby_script::select_seeded(&hub, paths.quality.as_deref(), seed, || {
-                process_runtime
-                    .performance8b26cc()
-                    .map_err(|e| e.to_string())
-            })?;
+        let (backdrop, flyby_script) = openmt2001::flyby_script::Retained::start(
+            hub.clone(),
+            paths.quality.clone(),
+            seed,
+            process_runtime
+                .performance8b26cc()
+                .map_err(|e| e.to_string())?,
+        )?;
         let track = read(
             paths
                 .installer
@@ -496,6 +501,7 @@ impl Assets {
             backdrop.track
         );
         let inputs = Arc::new(SceneInputs {
+            offline_seed: paths.offline_seed,
             game_data,
             capabilities,
             compatibility: paths.compatibility,
@@ -529,6 +535,7 @@ impl Assets {
             scene,
             flyby,
             flyby_hub: hub,
+            flyby_script,
             flyby_quality: paths.quality,
             opening,
             opening_logos: backdrop.logos,
@@ -577,6 +584,7 @@ fn test_game_data(executable: &[u8]) -> Arc<openmt2001::game_data::GameDataStore
 
 #[derive(Clone)]
 pub(crate) struct SceneInputs {
+    offline_seed: Option<u32>,
     /// Shared by Assets and every session/presentation worker for this source.
     game_data: Arc<openmt2001::game_data::GameDataStore>,
     capabilities: openmt2001::executable::notice::Report,
@@ -813,20 +821,10 @@ impl CameraCallbackInput {
     }
 }
 
-/// Whether the player's input is removed from this frame's camera callbacks.
-///
-/// The 50 Hz camera callback (0x4e03c9) is scheduled independently of the
-/// prompt queue, so a modal prompt (0x429b50) does not stop the camera: in the
-/// original, Tutorial 1 is already in Pacific Avenue's block view while its
-/// first prompt is still open. The prompt, like tutorial
-/// `Interface.DisableCameraControl` and `DisableAllControls`, only takes the
-/// player's keys and mouse away from the camera.
-fn camera_input_disabled(
-    prompt_blocks_controls: bool,
-    tutorial: Option<crate::live_host::TutorialControls>,
-) -> bool {
-    prompt_blocks_controls
-        || tutorial.is_some_and(|controls| controls.camera_disabled || controls.all_disabled)
+/// The independent script-owned camera gate (0x920889). Prompt activation
+/// disables UI trees, leaving camera callbacks and physical input admitted.
+fn camera_input_disabled(tutorial: Option<crate::live_host::TutorialControls>) -> bool {
+    tutorial.is_some_and(|controls| controls.camera_disabled || controls.all_disabled)
 }
 
 /// The legacy camera state one callback advances.
@@ -834,6 +832,7 @@ struct LegacyCamera<'a> {
     controls: &'a mut openmt2001::camera::BlockCamera,
     building_angle: &'a mut f32,
     building_camera: bool,
+    build_visible: bool,
     saved_camera: bool,
     inertia: &'a mut openmt2001::camera::BlockCameraInertia,
 }
@@ -847,7 +846,22 @@ fn legacy_camera_callback(
     invert_vertical: bool,
     low_height: bool,
 ) -> Result<(), String> {
-    let (eye, target) = if input.buttons == [true, true] {
+    // 0x482620 excludes Build from translation only, including its clamp.
+    let translation_blocked = camera.build_visible && !camera.building_camera;
+    let input = if translation_blocked {
+        CameraCallbackInput {
+            keys: [false; 4],
+            drag: if input.buttons == [false, true] {
+                input.drag
+            } else {
+                [0; 2]
+            },
+            ..input
+        }
+    } else {
+        input
+    };
+    let (eye, target) = if input.buttons == [true, true] && !translation_blocked {
         crate::navigation::pan_tick(
             camera.controls,
             camera.building_camera.then_some(camera.building_angle),
@@ -868,7 +882,7 @@ fn legacy_camera_callback(
     } else {
         mode12_input_tick_with_height(
             camera.controls,
-            camera.saved_camera,
+            camera.saved_camera || translation_blocked,
             input.keys,
             input.drag,
             sensitivity,
@@ -1561,7 +1575,6 @@ struct ResultView {
     state: crate::fresh_city::result::ResultPresentation,
     fireworks: Option<crate::result_presentation::fireworks::Fireworks>,
     fireworks_draw: Option<usize>,
-    fireworks_ticks: usize,
     music: Option<crate::result_presentation::audio::Playback>,
     flyby: Playback,
     flyby_step: Option<openmt2001::flyby::route::Step>,
@@ -2586,6 +2599,13 @@ impl Intro {
             && view._fresh_session.is_some()
         {
             gates.active = true;
+            gates.poll = (
+                view.camera_epoch.map_or(0, |epoch| epoch.serial()),
+                self.assets
+                    .process_runtime
+                    .count822d38()
+                    .map_err(|e| e.to_string())?,
+            );
             gates.modal = view.options_visible()
                 || view.save_visible()
                 || view.stats_requested
@@ -2892,7 +2912,31 @@ impl Intro {
             let tick = callback_time.floor() as usize;
             if !view.strategic && view.citizen.following().is_some() {
                 while view.tick <= tick {
-                    view.update_citizen_camera(&self.assets.selection, 0.)?;
+                    let disabled = camera_input_disabled(
+                        view.live_status
+                            .as_ref()
+                            .map(|status| status.tutorial_controls),
+                    );
+                    let (keys, buttons, drag) = self.camera_physical.snapshot()?;
+                    let settings = view.settings_menu.gameplay;
+                    let mut input = camera_producer::script::input(
+                        CameraCallbackInput {
+                            keys,
+                            buttons,
+                            drag,
+                        },
+                        !disabled,
+                        i32::from(settings.mouse_sensitivity),
+                        settings.invert_vertical,
+                        self.assets
+                            .process_runtime
+                            .performance_nonzero()
+                            .map_err(|e| e.to_string())?,
+                    )
+                    .mode12;
+                    input.build_visible = view.planning.is_some();
+                    view.update_citizen_camera(&self.assets.selection, 0., input)?;
+                    self.camera_physical.consumed();
                     view.tick += 1;
                 }
                 if let Some(producer) = &mut view.camera_producer {
@@ -2905,10 +2949,8 @@ impl Intro {
             // Interface.DisableCameraControl clears the camera-input byte at
             // 0x920889, but the camera callback keeps running: it still eases
             // toward a scripted pose such as Tutorial 1's BlockCam on Pacific
-            // Avenue. Disabled tutorial controls and an open modal prompt only
-            // remove the player's input.
+            // Avenue. Only the independent script gate removes physical input.
             let input_disabled = camera_input_disabled(
-                view.prompts.blocks_controls(),
                 view.live_status
                     .as_ref()
                     .map(|status| status.tutorial_controls),
@@ -2953,9 +2995,8 @@ impl Intro {
                 if let Some(producer) = &mut view.camera_producer
                     && producer.kind() == 0
                 {
-                    let disabled = camera_live::flight::blocked(view);
                     // The raw owner runs exactly once at the existing 50-Hz boundary.
-                    let flight = self.camera_physical.flight(!disabled)?;
+                    let flight = camera_live::flight::input(view, &self.camera_physical)?;
                     view.camera_producer
                         .as_mut()
                         .ok_or("Flight camera owner retired")?
@@ -2970,13 +3011,15 @@ impl Intro {
                 if let Some(producer) = &mut view.camera_producer
                     && producer.raw_camera_enabled(view.strategic)
                 {
-                    producer.raw_central(camera_producer::script::input(
+                    let mut raw_input = camera_producer::script::input(
                         input,
                         !input_disabled,
                         i32::from(gameplay.mouse_sensitivity),
                         gameplay.invert_vertical,
                         low_height,
-                    ))?;
+                    );
+                    raw_input.mode13.district_keys = self.camera_physical.district_keys();
+                    producer.raw_central(raw_input)?;
                     self.camera_physical.consumed();
                     view.drag = [0; 2];
                     view.taps = [false; 4];
@@ -2988,6 +3031,7 @@ impl Intro {
                         controls: &mut view.controls,
                         building_angle: &mut view.building_angle,
                         building_camera: view.building_camera,
+                        build_visible: view.planning.is_some(),
                         saved_camera: view.saved_camera,
                         inertia: &mut view.inertia,
                     },
@@ -3091,6 +3135,8 @@ impl Intro {
         let time = self.started.elapsed().as_secs_f64() * 50.;
         let tick = time as usize;
         let sample = tick.min(self.assets.flyby.duration_ticks() - 1);
+        let mut opening_ended = false;
+        let mut flyby_changes = Vec::new();
         let camera = if self.menu.is_some() {
             // 4952f0 -> 4836e0/483750; 4e02d0 updates the start pose
             // at 50 Hz and 4e0590 presents its fractional phase. Wall
@@ -3101,7 +3147,37 @@ impl Intro {
                 .ok_or("menu camera missing")?
                 .sample(tick, phase)
         } else {
-            self.assets.flyby.advance_looping_to(tick)?;
+            let progress = attract::advance_flyby(
+                &mut self.assets.flyby,
+                &mut self.assets.opening_logos,
+                &mut self.opening,
+                tick,
+                || {
+                    self.assets.flyby_script.ended(
+                        self.assets
+                            .process_runtime
+                            .performance8b26cc()
+                            .map_err(|e| e.to_string())?,
+                    )
+                },
+                |name| {
+                    fs::read(
+                        self.assets
+                            .inputs
+                            .installer
+                            .content_join("Standard/Cut_scenes")
+                            .content_join(name),
+                    )
+                    .map_err(|e| e.to_string())
+                },
+            )?;
+            opening_ended = progress.ended;
+            if let Some(hour) = progress.hour {
+                flyby_changes =
+                    self.assets
+                        .scene
+                        .advance_daylight(hour, 0, self.assets.flyby.current())?;
+            }
             self.assets.flyby.sample((time - tick as f64) as f32)?
         };
         if self.inspection.is_none() && self.loading.is_none() {
@@ -3120,6 +3196,7 @@ impl Intro {
         }
         self.sidewalk_camera = camera;
         let mut changed = self.assets.scene.reframe(camera)?;
+        changed.extend(flyby_changes);
         if let Some(menu) = &self.menu {
             changed.extend(
                 self.assets
@@ -3163,14 +3240,7 @@ impl Intro {
             self.sidewalk_camera,
             35,
         )?;
-        if self.assets.opening_logos && self.menu.is_none() {
-            self.opening.advance_to(tick);
-        }
-        let opening_ended = if self.assets.opening_logos {
-            self.opening.ended()
-        } else {
-            tick >= self.assets.flyby.duration_ticks()
-        };
+
         if opening_ended && !self.ended && self.menu.is_none() {
             self.ended = true;
             self.open_menu();
@@ -3312,6 +3382,10 @@ mod city_audio_retirement_tests;
 #[cfg(all(test, target_os = "linux"))]
 #[path = "intro/chat_open_tests.rs"]
 mod chat_open_tests;
+
+#[cfg(test)]
+#[path = "intro/camera_controls_tests.rs"]
+mod camera_controls_tests;
 
 #[cfg(test)]
 #[path = "intro/cursor_input_tests.rs"]

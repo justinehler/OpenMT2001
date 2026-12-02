@@ -728,14 +728,17 @@ fn original_save_pauses_and_resumes_with_p_and_f1() {
     };
     assert_eq!(banner(&run), None);
     assert!(advances(&run));
-    for (code, paused) in [
+    for (poll, (code, paused)) in (0u32..).zip([
         (KeyCode::KeyP, true),
         (KeyCode::F1, false),
         (KeyCode::F1, true),
         (KeyCode::KeyP, false),
-    ] {
+    ]) {
         // The production gate reads the process runtime the city runs in.
+        // 0x4ba580 combines F1/P edges once per poll. These separate presses
+        // need distinct synthetic polls, just as their clock checks below do.
         let gates = pause_keys::Gates {
+            poll: (1, poll),
             active: true,
             suppressed: pause_keys::suppressed(&process).unwrap(),
             ..Default::default()

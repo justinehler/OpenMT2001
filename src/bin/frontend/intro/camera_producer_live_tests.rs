@@ -26,6 +26,7 @@ pub(super) fn inputs(root: PathBuf) -> Arc<SceneInputs> {
     let style = crate::block_sidewalk_labels::load_style(&image, &installer).unwrap();
     let names = crate::fresh_city::character_names(&image, &language).unwrap();
     Arc::new(SceneInputs {
+        offline_seed: Some(0),
         game_data: test_game_data(&executable),
         capabilities: openmt2001::executable::notice::Report::current(),
         process_runtime: None,
@@ -2513,6 +2514,7 @@ fn original_tutorial_one_holds_pacific_block_view_through_second_prompt() {
                             controls: &mut active.controls,
                             building_angle: &mut active.building_angle,
                             building_camera: active.building,
+                            build_visible: false,
                             saved_camera: active.saved,
                             inertia: &mut active.inertia,
                         },

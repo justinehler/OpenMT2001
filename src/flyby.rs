@@ -56,6 +56,16 @@ impl Playback {
         self.requests = Self::requests(track)?;
         self.restart(current)
     }
+    /// A synchronous FlybyEnded handler selected a track. Keep the total
+    /// service count and current camera; the new route starts on the next tick.
+    pub fn replace_track_from_handler(&mut self, track: &Flyby<'_>) -> Result<(), String> {
+        let requests = Self::requests(track)?;
+        let route = route::Route::new(track.frame_count())?;
+        self.camera.reload_flyby()?;
+        self.requests = requests;
+        self.route = route;
+        Ok(())
+    }
     /// Catch up every callback, including those between two rendered frames.
     /// Completion remains the frontend's separate FlybyEnded/menu transition.
     pub fn advance_to(&mut self, tick: usize) -> Result<(), String> {
