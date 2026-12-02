@@ -41,10 +41,10 @@ jobs:
             openmt2001-linux-x86_64.tar.gz \
             openmt2001-windows-x86_64-setup.exe \
             openmt2001-windows-x86_64.zip \
-            openmt2001-macos-arm64.dmg \
             openmt2001-macos-arm64.tar.gz SHA256SUMS; do
             test -f "$file" || { echo "Missing expected release file: $file" >&2; exit 1; }
           done
+          # The notarized .dmg exists only when the environment-gated macos-sign job ran; it is optional here.
           sha256sum --check SHA256SUMS
       - name: Replace the nightly pre-release
         env:

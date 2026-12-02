@@ -92,9 +92,10 @@ class ReleaseFileTests(unittest.TestCase):
     def test_workflow_expectations_and_documented_names_match_inventory(self):
         workflow = (REPOSITORY / ".github/workflows/package.yml").read_text()
         checksums = workflow.split("\n  checksums:\n", 1)[1].split("\n  smoke:\n", 1)[0]
-        self.assertEqual(set(re.findall(r"--expect (\S+)", checksums)),
-                         set(package.RELEASE_FILE_NAMES))
-        self.assertIn("needs: [build, appimage, linux-packages, windows-installer, macos-dmg]", checksums)
+        # The .dmg is optional until the signing job (environment-gated) produces it.
+        required = set(package.RELEASE_FILE_NAMES) - {"openmt2001-macos-arm64.dmg"}
+        self.assertEqual(set(re.findall(r"--expect (\S+)", checksums)), required)
+        self.assertIn("needs: [build, appimage, linux-packages, windows-installer]", checksums)
         self.assertIn("pattern: openmt2001-*", checksums)
         for document in ("docs/ALPHA.md", "README.md", "packaging/START-HERE.txt",
                          ".github/workflows/alpha.yml"):
@@ -110,7 +111,7 @@ class ReleaseFileTests(unittest.TestCase):
         gate = gate.split("      - name:", 1)[0].split("        run: |\n", 1)[1]
         script = textwrap.dedent(gate)
         self.assertEqual(set(re.findall(r"openmt2001-[\w.\-]+", script)),
-                         set(package.RELEASE_FILE_NAMES))
+                         set(package.RELEASE_FILE_NAMES) - {"openmt2001-macos-arm64.dmg"})
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             directory = root / "dist"
@@ -119,7 +120,8 @@ class ReleaseFileTests(unittest.TestCase):
             package.checksums(directory, package.RELEASE_FILE_NAMES)
             result = subprocess.run(["bash", "-c", script], cwd=root, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
-            for name in (*package.RELEASE_FILE_NAMES, "SHA256SUMS"):
+            # The .dmg is optional (only the environment-gated signing job builds it).
+            for name in (*(n for n in package.RELEASE_FILE_NAMES if not n.endswith(".dmg")), "SHA256SUMS"):
                 with self.subTest(missing=name):
                     path = directory / name
                     original = path.read_bytes()
