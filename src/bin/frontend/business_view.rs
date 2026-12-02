@@ -1161,6 +1161,14 @@ impl View {
             }
         }
     }
+    /// 4326d0 sizes wheel scrolling from rendered text rows, including wraps.
+    pub fn scroll_by(&mut self, assets: &Assets, delta: i32) {
+        let maximum = self
+            .inspection
+            .as_ref()
+            .map_or(0, |data| assets.conversion_extent(data).unwrap_or(0));
+        self.scroll = (self.scroll as i64 - i64::from(delta)).clamp(0, maximum as i64) as usize;
+    }
     fn scroll_to_pointer(&mut self, assets: &Assets, point: [f32; 2]) {
         if let Some(data) = &self.inspection {
             let maximum = assets.conversion_extent(data).unwrap_or(0);
@@ -2636,5 +2644,23 @@ pub fn candidate_input_fixture() -> (Assets, View) {
         }),
         ..Default::default()
     };
+    (assets, view)
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn wrapped_candidate_input_fixture() -> (Assets, View) {
+    let (mut assets, mut view) = candidate_input_fixture();
+    assets.bounds = [0., 0., 100., 140.];
+    assets.layout = Layout::new(assets.bounds, [20, 10]);
+    assets.tabs[0] = ui::synthetic_text_font(6, 8);
+    assets.strings[0] = "Amber Birch Cedar Dogwood Elm"
+        .bytes()
+        .map(|b| b - 32)
+        .collect();
+    let data = view.inspection.as_mut().unwrap();
+    data.conversions.truncate(8);
+    for conversion in &mut data.conversions {
+        conversion.label = 0;
+    }
     (assets, view)
 }

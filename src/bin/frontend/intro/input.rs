@@ -781,25 +781,9 @@ impl Intro {
             return;
         }
 
-        if let Some(view) = &mut self.inspection
-            && view.main_panel_visible()
-            && view.details_visible
-            && !view.strategic
-            && view.operations.building.is_some()
-            && view.operations.mode == 3
-            && let Some(menu) = &self.menu
-            && view
-                .pointer
-                .is_some_and(|p| menu.business_assets().contains(p.map(|v| v as f32 * 0.5)))
+        if let (Some(view), Some(menu)) = (&mut self.inspection, &self.menu)
+            && management::wheel(view, menu.business_assets(), delta)
         {
-            let rows = view
-                .operations
-                .inspection
-                .as_ref()
-                .map_or(0, |d| d.conversions.len());
-            view.operations.scroll = (view.operations.scroll as i64 - i64::from(delta))
-                .clamp(0, rows.saturating_sub(1) as i64)
-                as usize;
             return;
         }
         if let Some(planning) = self

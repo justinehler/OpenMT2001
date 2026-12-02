@@ -67,6 +67,22 @@ pub(in crate::intro) fn held(view: &mut Inspection, assets: &Assets) {
     }
 }
 
+pub(super) fn wheel(view: &mut Inspection, assets: &Assets, delta: i32) -> bool {
+    if !(view.main_panel_visible()
+        && view.details_visible
+        && !view.strategic
+        && view.operations.building.is_some()
+        && view.operations.mode == 3
+        && view
+            .pointer
+            .is_some_and(|p| assets.contains(p.map(|v| v as f32 * 0.5))))
+    {
+        return false;
+    }
+    view.operations.scroll_by(assets, delta);
+    true
+}
+
 #[cfg(test)]
 #[path = "management_input_tests.rs"]
 mod tests;

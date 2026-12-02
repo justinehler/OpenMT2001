@@ -134,3 +134,64 @@ fn track_tap_and_motion_wait_for_held_service() {
         .join()
         .unwrap();
 }
+
+#[test]
+fn wheel_uses_the_same_physical_row_range_as_the_live_track() {
+    std::thread::Builder::new()
+        .stack_size(16 * 1024 * 1024)
+        .spawn(|| {
+            for wrapped in [false, true] {
+                let (plain_assets, mut view) = fixture();
+                let assets = if wrapped {
+                    let (assets, mut operations) =
+                        crate::business_view::wrapped_candidate_input_fixture();
+                    operations.mode = 3;
+                    view.operations = operations;
+                    assets
+                } else {
+                    plain_assets
+                };
+                let point = if wrapped { [92, 110] } else { [188, 200] };
+                pointer(&mut view, point);
+                mouse(&mut view, &assets, MouseButton::Left, true);
+                pointer(&mut view, [point[0], 400]);
+                held(&mut view, &assets);
+                mouse(&mut view, &assets, MouseButton::Left, false);
+                let bottom = view.operations.scroll;
+                let count = view
+                    .operations
+                    .inspection
+                    .as_ref()
+                    .unwrap()
+                    .conversions
+                    .len();
+                assert!(bottom > 0);
+                assert_eq!(
+                    bottom > count,
+                    wrapped,
+                    "wrapping adds physical rows beyond candidate count"
+                );
+                pointer(&mut view, point);
+                assert!(wheel(&mut view, &assets, -1));
+                assert_eq!(
+                    view.operations.scroll, bottom,
+                    "wheel at track maximum cannot jump upward or overscroll"
+                );
+                wheel(&mut view, &assets, 1);
+                assert_eq!(view.operations.scroll, bottom - 1);
+                wheel(&mut view, &assets, i32::MAX);
+                assert_eq!(view.operations.scroll, 0);
+                wheel(&mut view, &assets, i32::MIN);
+                assert_eq!(view.operations.scroll, bottom);
+                pointer(&mut view, [300, 400]);
+                assert!(!wheel(&mut view, &assets, 1));
+                assert_eq!(
+                    view.operations.scroll, bottom,
+                    "wheel outside the panel is ignored"
+                );
+            }
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
