@@ -47,7 +47,11 @@ impl Layout {
     /// text origin, including the list's vertical inset and scroll offset.
     pub fn paint_subtotal_rule(&self, surface: &mut Surface, row: usize) {
         let [l, t, r, _] = self.line(row, false);
-        surface.line([l, t + 2.], [r, t + 2.], 0xffe55f49);
+        surface.line(
+            [l, t + 2.],
+            [r, t + 2.],
+            openmt2001::gameplay_values::panels::REPORT_SUBTOTAL_RULE_COLOR,
+        );
     }
     pub fn visible_rows(&self) -> usize {
         ((self.bounds[3] - self.bounds[1] - 5.) / ROW_PITCH).max(0.) as usize
