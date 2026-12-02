@@ -323,8 +323,10 @@ mod tests {
         let mut scene =
             Scene::lighting_test_fixture(SunColors::parse(colors).unwrap(), 8, 0, first_camera)
                 .unwrap();
-        let mut pending = openmt2001::pending_world::State::default();
-        pending.count = 1;
+        let mut pending = openmt2001::pending_world::State {
+            count: 1,
+            ..Default::default()
+        };
         pending.records[0] = [0, 0, 1, 0, 25, 0, 0];
         let mut building = [0; 0x394];
         building[4..9].copy_from_slice(&[1, 1, 2, 2, 2]);

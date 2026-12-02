@@ -30,6 +30,9 @@ pub struct DrawSpan {
     pub pivot_y: f32,
 }
 
+/// Snapshot pages, visibility spans and retained model-lighting inputs.
+pub type LitDraws = (Vec<OwnedDraw>, Vec<DrawSpan>, Vec<ModelDetailLighting>);
+
 struct Source {
     descriptors: &'static [u32],
     path: ModelPath,
@@ -330,7 +333,7 @@ impl Resources {
         instances: &[(&SceneBuilding, &RendererTemplate)],
         suncols: &[u8],
         hour: u32,
-    ) -> Result<(Vec<OwnedDraw>, Vec<DrawSpan>, Vec<ModelDetailLighting>), String> {
+    ) -> Result<LitDraws, String> {
         if instances.is_empty() {
             return Ok((Vec::new(), Vec::new(), Vec::new()));
         }

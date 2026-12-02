@@ -373,6 +373,7 @@ pub struct Renderer {
     cloud_pipeline: wgpu::RenderPipeline,
     static_opaque_pipeline: wgpu::RenderPipeline,
     facade_pipeline: wgpu::RenderPipeline,
+    facade_opaque_pipeline: wgpu::RenderPipeline,
     landlord_medallion_pipeline: wgpu::RenderPipeline,
     water_pipeline: wgpu::RenderPipeline,
     water_fallback_pipeline: wgpu::RenderPipeline,
@@ -515,6 +516,55 @@ impl Renderer {
                 immediate_size: 0,
             })
         });
+        // Retained facades can switch their fragment operation without
+        // rebuilding bindings. Automatic layouts are pipeline-exclusive, so
+        // both routes use this exact layout, including the dormant image.
+        let facade_bindings = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("shared facade bindings"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: std::num::NonZeroU64::new(96),
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+            ],
+        });
+        let facade_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("shared facade pipeline layout"),
+            bind_group_layouts: &[Some(&facade_bindings)],
+            immediate_size: 0,
+        });
         let make_pipeline = |mode: SurfaceMode, sample_count| {
             let scaled_stars = mode == SurfaceMode::Stars && logical_size.is_some();
             let water = matches!(
@@ -603,7 +653,9 @@ impl Renderer {
             };
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("scene surfaces"),
-                layout: if matches!(mode, SurfaceMode::Overlay | SurfaceMode::UiDepth) {
+                layout: if matches!(mode, SurfaceMode::FacadeBlend | SurfaceMode::FacadeOpaque) {
+                    Some(&facade_layout)
+                } else if matches!(mode, SurfaceMode::Overlay | SurfaceMode::UiDepth) {
                     ui_layout.as_ref()
                 } else {
                     None
@@ -793,6 +845,7 @@ impl Renderer {
         let cloud_pipeline = make_pipeline(SurfaceMode::Clouds, sample_count);
         let static_opaque_pipeline = make_pipeline(SurfaceMode::StaticOpaque, sample_count);
         let facade_pipeline = make_pipeline(SurfaceMode::FacadeBlend, sample_count);
+        let facade_opaque_pipeline = make_pipeline(SurfaceMode::FacadeOpaque, sample_count);
         let landlord_medallion_pipeline =
             make_pipeline(SurfaceMode::LandlordMedallion, sample_count);
         let surface_sampler = device.create_sampler(&surface_sampler_descriptor(1));
@@ -834,6 +887,7 @@ impl Renderer {
             static_cutout_pipeline,
             static_opaque_pipeline,
             facade_pipeline,
+            facade_opaque_pipeline,
             landlord_medallion_pipeline,
             water_fallback_pipeline,
             water_first_pipeline,
@@ -1835,7 +1889,8 @@ impl Renderer {
             SurfaceMode::Clouds => &self.cloud_pipeline,
             SurfaceMode::StaticLit => &self.static_pipeline,
             SurfaceMode::StaticCutout => &self.static_cutout_pipeline,
-            SurfaceMode::StaticOpaque | SurfaceMode::FacadeOpaque => &self.static_opaque_pipeline,
+            SurfaceMode::StaticOpaque => &self.static_opaque_pipeline,
+            SurfaceMode::FacadeOpaque => &self.facade_opaque_pipeline,
             SurfaceMode::FacadeBlend => &self.facade_pipeline,
             SurfaceMode::LandlordMedallion => &self.landlord_medallion_pipeline,
             SurfaceMode::WaterBase => &self.water_pipeline,
