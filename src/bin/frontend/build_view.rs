@@ -1400,6 +1400,16 @@ impl State {
             _ => None,
         }
     }
+    /// Input permission includes the attached scrollbar, which emits no
+    /// business-selection callback. Keep callback lookup on the actual rows.
+    pub fn tutorial_input_control_at(&self) -> Option<u32> {
+        self.tutorial_control_at().or_else(|| {
+            (self.step == 1
+                && self.message.is_none()
+                && self.pointer.is_some_and(|p| hit(BUSINESS_SCROLL, p)))
+            .then_some(87)
+        })
+    }
     fn completed_choice_at(&self, p: [f32; 2]) -> Option<usize> {
         // 0x420f20 overlays the captions with transparent mode-3 children,
         // ending 22 units short of the text's right edge (before the arrows).
@@ -1842,6 +1852,18 @@ impl State {
                 self.preview_business = next;
                 self.dirty = true;
             }
+        }
+    }
+    /// Route wheel input through the same tutorial gate as the list widgets.
+    pub fn scroll_input(&mut self, delta: i32, blocked: bool, list_enabled: bool) {
+        if !blocked
+            || list_enabled
+                && self.message.is_none()
+                && self
+                    .pointer
+                    .is_some_and(|p| hit(BUSINESS_LIST, p) || hit(BUSINESS_SCROLL, p))
+        {
+            self.scroll(delta);
         }
     }
     fn hovered_business(&self) -> Option<u32> {
@@ -5260,6 +5282,111 @@ mod type_list_tests {
             assert_eq!(state.step, 2, "required use admitted for Use{required}");
             assert_eq!(state.business, Some(required as u32 - 1));
         }
+    }
+
+    fn scrolling_list() -> State {
+        let mut state = planner(1);
+        state.step = 1;
+        state.display_rows = (0..16).map(BusinessRow::Business).collect();
+        state.set_tutorial_build_use(12);
+        state
+    }
+
+    #[test]
+    fn planner_list_scroll_tutorial_arrows_reach_required_row() {
+        let mut state = scrolling_list();
+        let point = |bounds: [f32; 4]| {
+            [
+                (bounds[0] + bounds[2]) as i32,
+                (bounds[1] + bounds[3]) as i32,
+            ]
+        };
+        for _ in 0..6 {
+            state.pointer(Some(point(BUSINESS_DOWN)));
+            assert_eq!(
+                state.tutorial_input_control_at(),
+                Some(87),
+                "enabled list must admit its down arrow"
+            );
+            assert_eq!(state.tutorial_control_at(), None);
+            assert!(state.mouse(true), "native arrow acts on press");
+            // Camera suppression has no authority over this captured press.
+            assert!(state.tutorial_control_pressed());
+            state.pointer(Some(point(BUSINESS_DOWN)));
+            assert!(!state.service_held(), "arrow must not select a business");
+            assert!(!state.mouse(false), "release must not scroll twice");
+            assert_eq!(state.take_tutorial_control(), None);
+        }
+        assert_eq!(state.scroll, 6);
+        state.pointer(Some(point(BUSINESS_UP)));
+        assert_eq!(state.tutorial_input_control_at(), Some(87));
+        assert_eq!(state.tutorial_control_at(), None);
+        assert!(click(&mut state, point(BUSINESS_UP)));
+        assert_eq!(state.scroll, 5);
+        assert!(click(&mut state, business_row_points().nth(7).unwrap()));
+        assert_eq!((state.business, state.step), (Some(12), 2));
+        assert_eq!(state.take_tutorial_control(), Some(87));
+    }
+
+    #[test]
+    fn planner_list_scroll_tutorial_track_reaches_required_row() {
+        let mut state = scrolling_list();
+        let track = ui::slider_track(BUSINESS_SCROLL, true);
+        let point = |y: f32| {
+            [
+                (BUSINESS_SCROLL[0] + BUSINESS_SCROLL[2]) as i32,
+                (y * 2.) as i32,
+            ]
+        };
+        state.pointer(Some(point(track[1] + 1.)));
+        assert_eq!(
+            state.tutorial_input_control_at(),
+            Some(87),
+            "enabled list must admit its track"
+        );
+        assert_eq!(state.tutorial_control_at(), None);
+        state.mouse(true);
+        state.pointer(Some(point(track[3] - 1.)));
+        state.mouse(false);
+        assert_eq!(state.scroll, 9, "native maximum retains one empty row");
+        assert_eq!(state.take_tutorial_control(), None);
+        assert!(click(&mut state, business_row_points().nth(3).unwrap()));
+        assert_eq!((state.business, state.step), (Some(12), 2));
+    }
+
+    #[test]
+    fn planner_list_scroll_tutorial_wheel_reaches_required_row() {
+        let mut state = scrolling_list();
+        state.pointer(Some(business_row_points().next().unwrap()));
+        state.scroll_input(-6, true, true);
+        assert_eq!(
+            state.scroll, 6,
+            "enabled list must receive wheel input over a tutorial prompt"
+        );
+        assert_eq!(state.take_tutorial_control(), None);
+        assert!(click(&mut state, business_row_points().nth(6).unwrap()));
+        assert_eq!((state.business, state.step), (Some(12), 2));
+    }
+
+    #[test]
+    fn planner_list_scroll_normal_play_and_disabled_controls() {
+        let mut state = scrolling_list();
+        state.set_tutorial_build_use(999);
+        assert!(click(&mut state, [360, 315]));
+        assert_eq!(state.scroll, 1);
+        state.scroll_input(-100, false, false);
+        assert_eq!(state.scroll, 9, "native maximum retains one empty row");
+        state.scroll_input(100, false, false);
+        assert_eq!(state.scroll, 0);
+        state.pointer(Some(business_row_points().next().unwrap()));
+        state.scroll_input(-100, true, false);
+        assert_eq!(state.scroll, 0, "disabled list must stay disabled");
+        state.pointer(Some([800, 600]));
+        state.scroll_input(-100, true, true);
+        assert_eq!(state.scroll, 0, "tutorial wheel must be over the list");
+        state.step = 0;
+        state.scroll_input(-100, false, true);
+        assert_eq!(state.scroll, 0, "other planner steps must not scroll");
     }
 
     #[test]

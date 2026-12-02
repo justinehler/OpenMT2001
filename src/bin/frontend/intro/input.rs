@@ -752,6 +752,40 @@ impl Intro {
         }) {
             return;
         }
+        if let Some(view) = &mut self.inspection
+            && view.auction.scene.is_none()
+            && (view.prompts.blocks_controls()
+                || view
+                    .live_status
+                    .as_ref()
+                    .is_some_and(|status| status.tutorial_controls.all_disabled))
+            && let Some(planning) = &mut view.planning
+        {
+            let occupied = view.prompts.input_captured()
+                || self.menu.as_ref().is_some_and(|menu| {
+                    view.pointer.is_some_and(|point| {
+                        let point = point.map(|v| v as f32 * 0.5);
+                        view.prompts.request().is_some()
+                            && menu.prompt_assets().input_occupied(
+                                point,
+                                view.live_status.as_ref().map_or([0.; 2], |status| {
+                                    status.tutorial_interaction.prompt_offset()
+                                }),
+                            )
+                            || view.live_status.as_ref().is_some_and(|status| {
+                                status.event_list_visible
+                                    && menu.event_list_assets().contains(point)
+                            })
+                    })
+                });
+            planning.pointer(view.pointer.filter(|_| !occupied));
+            let enabled = view
+                .live_status
+                .as_ref()
+                .is_some_and(|status| status.tutorial_enabled_controls.contains(&87));
+            planning.scroll_input(delta, true, enabled);
+            return;
+        }
         if self
             .inspection
             .as_ref()
@@ -804,7 +838,7 @@ impl Intro {
             .as_mut()
             .and_then(|view| view.planning.as_mut())
         {
-            planning.scroll(delta);
+            planning.scroll_input(delta, false, false);
             return;
         }
         if let Some(view) = &mut self.inspection
@@ -1166,7 +1200,7 @@ impl Intro {
                     planning.tutorial_control_pressed()
                         || planning.tutorial_drag_at()
                             && view.selected.is_some_and(|hit| hit.building.is_none())
-                        || planning.tutorial_control_at().is_some_and(|id| {
+                        || planning.tutorial_input_control_at().is_some_and(|id| {
                             view.live_status.as_ref().is_some_and(|status| {
                                 status.tutorial_enabled_controls.contains(&id)
                             })
