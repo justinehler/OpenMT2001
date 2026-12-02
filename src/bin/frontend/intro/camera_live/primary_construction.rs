@@ -676,3 +676,6 @@ pub(crate) mod comparison_construction;
 
 #[path = "locator_construction.rs"]
 pub(crate) mod locator_construction;
+
+#[path = "city_construction.rs"]
+pub(crate) mod city_construction;

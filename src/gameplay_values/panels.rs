@@ -391,3 +391,29 @@ pub const COMPARISON_AMOUNT_STYLE: u32 = 5;
 pub const COMPARISON_CAPTION_STYLE: u32 = 4;
 pub const COMPARISON_NAME_WIDTH_IMAGE: usize = 110;
 pub const COMPARISON_TUTORIALS: [u32; 3] = [77, 78, 76];
+
+pub const CITY_BACKINGS: usize = 6;
+pub const CITY_CONTROL_MODE: u32 = 3;
+pub const CITY_SELECTOR_MODE: u32 = 4;
+pub const CITY_FONT: u32 = 3;
+pub const CITY_TITLE_FONT: u32 = 1;
+pub const CITY_TITLE_INSET: f32 = 8.;
+pub const CITY_LIST_MARGIN: f32 = 50.;
+pub const CITY_HEADER_TOP: f32 = 5.;
+pub const CITY_HEADER_BOTTOM: f32 = 40.;
+pub const CITY_HEADER_GAP: f32 = 10.;
+pub const CITY_LIST_GAP: i8 = 2;
+pub const CITY_PRIMARY_STYLE: u32 = 0;
+pub const CITY_SECONDARY_STYLE: u32 = 2;
+pub const CITY_LIST_INSET: i32 = 3;
+pub const CITY_ARROW_SIZE_IMAGE: usize = 105;
+pub const CITY_DIVIDER_IMAGE: usize = 76;
+pub const CITY_UP_IMAGES: [Option<usize>; 4] = [Some(105), Some(107), None, Some(106)];
+pub const CITY_DOWN_IMAGES: [Option<usize>; 4] = [Some(93), Some(95), None, Some(94)];
+pub const CITY_INDICATOR_IMAGES: [[Option<usize>; 4]; 2] = [
+    [Some(105), Some(107), Some(108), Some(106)],
+    [Some(93), Some(95), Some(96), Some(94)],
+];
+pub const CITY_INDICATOR_EXTENT: f32 = 10.;
+pub const CITY_INDICATOR_MARGIN: i32 = 2;
+pub const CITY_INDICATOR_MINIMUM: f32 = 15.;
