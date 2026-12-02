@@ -11,6 +11,7 @@ use openmt2001::{
 pub(crate) enum Failure {
     UnavailableLevel(u32),
     Incompatible,
+    UnsupportedAuction,
     Storage(String),
 }
 
@@ -38,6 +39,9 @@ impl std::fmt::Display for Failure {
         match self {
             Self::UnavailableLevel(id) => write!(f, "Saved level {id} is unavailable"),
             Self::Incompatible => f.write_str("Incompatible saved game"),
+            Self::UnsupportedAuction => {
+                f.write_str("Loading an original save made during an auction is not supported yet.")
+            }
             Self::Storage(error) => f.write_str(error),
         }
     }
@@ -92,6 +96,7 @@ impl Messages {
                 .incompatible
                 .clone()
                 .unwrap_or_else(engine_wording::incompatible_save_notice),
+            Failure::UnsupportedAuction => engine_wording::unsupported_auction_save_notice(),
             Failure::Storage(_) => return None,
         };
         let body = if let Failure::UnavailableLevel(id) = failure {
@@ -395,5 +400,26 @@ mod tests {
             assert_eq!(script.body.as_deref(), Some(body.as_slice()));
             assert_eq!(request.dialog.unwrap().buttons[0], 0x59b);
         }
+    }
+}
+
+#[cfg(test)]
+mod interim_auction_tests {
+    use super::*;
+
+    #[test]
+    fn unsupported_auction_uses_engine_worded_visible_prompt() {
+        let request = Messages::default()
+            .prompt(&Failure::UnsupportedAuction)
+            .unwrap();
+        let text = request.script.unwrap();
+        let wording = engine_wording::unsupported_auction_save_notice();
+        assert_eq!(text.title.unwrap().as_ref(), wording.title);
+        assert_eq!(text.body.unwrap().as_ref(), wording.body);
+        assert_eq!(request.dialog.unwrap().button_count, 1);
+        assert_eq!(
+            Failure::UnsupportedAuction.context("load"),
+            Failure::UnsupportedAuction
+        );
     }
 }

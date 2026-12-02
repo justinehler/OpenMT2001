@@ -1568,6 +1568,7 @@ impl SceneInputs {
         let catalog = crate::campaign_store::load_catalog(&image, scripts)?;
         let (save, index, [id, _, _, difficulty]) =
             crate::load::refusal::validate(&bytes, &image.session_save_compatibility()?, &catalog)?;
+        interim_load_mode::validate_save(&save)?;
         if let Some(process) = &self.process_runtime {
             process.source_load_unjoined().map_err(|e| e.to_string())?;
         }
@@ -1726,6 +1727,8 @@ impl SceneInputs {
             });
         let camera = saved_viewpoint.map_or(camera, |(sample, _)| sample);
         let mut loaded = self.inspect_fresh(&mut session, camera, cache)?;
+        loaded.interim_load_mode =
+            interim_load_mode::Pending::from_save(&save, session.roster.status.current_player)?;
         loaded.saved_viewpoint = saved_viewpoint;
         loaded.saved_prior_mode = saved_prior_mode;
         loaded.saved_auction = saved_auction;
@@ -2591,6 +2594,7 @@ impl SceneInputs {
                 .map(openmt2001::camera::bank::Capture::from_records),
             saved_viewpoint: None,
             saved_prior_mode: None,
+            interim_load_mode: Default::default(),
             saved_auction: None,
             restored_presentation: Vec::new(),
             reuse_city,
@@ -2690,6 +2694,7 @@ impl SceneInputs {
             imported_cameras: None,
             saved_viewpoint: None,
             saved_prior_mode: None,
+            interim_load_mode: Default::default(),
             saved_auction: None,
             restored_presentation: Vec::new(),
             reuse_city: false,

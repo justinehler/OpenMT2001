@@ -29,6 +29,7 @@ struct Running {
     loaded: Option<LoadedInspection>,
     sender: Option<mpsc::Sender<FreshRequest>>,
     producer: Option<Producer>,
+    camera_state: Option<camera_producer::View>,
 }
 impl Running {
     fn start(inputs: Arc<SceneInputs>, owner: Owner, start: WorkerStart) -> Self {
@@ -81,6 +82,7 @@ impl Running {
             loaded: None,
             sender: None,
             producer: None,
+            camera_state: None,
         };
         let mut loaded = rx.recv_timeout(Duration::from_secs(45)).unwrap().unwrap();
         run.sender = loaded.fresh_session.clone();
@@ -106,6 +108,21 @@ impl Running {
             )
             .unwrap(),
         );
+        let mut state = camera_producer::View {
+            active: initial.active,
+            normal_return: initial.normal_return,
+            strategic: initial.strategic(),
+        };
+        loaded
+            .interim_load_mode
+            .apply(
+                run.producer.as_mut().unwrap(),
+                &mut state,
+                &crate::selection::Assets::descriptor_test_assets(vec![], [0; 116]),
+                crate::navigation::strategic_camera(initial.active.camera.vertical_fov),
+            )
+            .unwrap();
+        run.camera_state = Some(state);
         run.loaded = Some(loaded);
         // Loading history must not become a second event replay.
         run.owner.borrow_mut().observe(false).unwrap();
