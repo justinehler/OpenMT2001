@@ -366,3 +366,8 @@ pub const COMPARISON_TUTORIALS: [u32; 3] = [77, 78, 76];
 /// Common descriptor orientation and type for the Tertiary catalog.
 pub const AUCTION_DESCRIPTOR_ANGLE: f32 = 180.;
 pub const AUCTION_DESCRIPTOR_KIND: u16 = 11;
+
+/// Embedded participant/action label capacity and title setup.
+pub const AUCTION_PARTICIPANTS: usize = 6;
+pub const AUCTION_LABEL_FONT: u32 = 1;
+pub const AUCTION_LAYOUT_TITLE: u32 = 0x617;

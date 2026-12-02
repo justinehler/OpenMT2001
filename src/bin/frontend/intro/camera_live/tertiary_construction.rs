@@ -13,6 +13,7 @@ pub struct Tertiary {
     pub group: PointerGroup,
     pub prompt: Option<prompt_construction::Prompt>,
     pub clock: Option<primary_construction::clock_construction::Clock>,
+    pub layout: Option<auction_layout_construction::LayoutPanel>,
     failed: bool,
     pub descriptors: Vec<PanelId>,
 }
@@ -55,6 +56,7 @@ impl Tertiary {
             group,
             prompt: None,
             clock: None,
+            layout: None,
             failed: false,
             descriptors,
         })
@@ -96,3 +98,6 @@ mod tests;
 
 #[path = "auction_clock_construction.rs"]
 pub(crate) mod auction_clock_construction;
+
+#[path = "auction_layout_construction.rs"]
+pub(crate) mod auction_layout_construction;

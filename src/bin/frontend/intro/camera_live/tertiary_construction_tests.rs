@@ -19,6 +19,9 @@ pub(super) fn tertiary() -> Tertiary {
                 "PROMPT_MAIN_BACKING".to_string(),
                 "PROMPT_TITLE_AREA".to_string(),
                 "PROMPT_PORTRAIT".to_string(),
+                "AUCTION_LAYOUT_TITLE".to_string(),
+                "AUCTION_LAYOUT_BACKING".to_string(),
+                "AUCTION_LAYOUT_AREA".to_string(),
             ];
             crate::time_panel::retained_regions(|name| {
                 names.push(name.to_string());
@@ -225,4 +228,16 @@ fn catalog_rejects_incomplete_and_wrong_slot_sources() {
     assert!(Tertiary::new(primitive::data(), Vec::new()).is_err());
     let model = primitive::model(2);
     assert!(Tertiary::new(primitive::data(), vec![model]).is_err());
+}
+
+pub(super) fn clock_input() -> super::primary_construction::clock_construction::Input {
+    super::primary_construction::clock_construction::Input {
+        images: (0..400).map(|i| (i, ImageRef::Null)).collect(),
+        initial_text: b"Seed".to_vec(),
+        empty: Vec::new(),
+    }
+}
+pub(super) fn through_clock(t: &mut Tertiary, fonts: &mut Fonts) {
+    modal(t, fonts, &mut HostLog::default()).unwrap();
+    t.construct_clock(&clock_input(), fonts).unwrap();
 }
