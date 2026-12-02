@@ -190,6 +190,13 @@ fn tab_live_round_trip_restores_camera_and_keeps_strategic_selection() {
             building: None,
         });
         let original = view.camera;
+        let mut physical = camera_live::PhysicalInput::default();
+        crate::intro::process_frontend::project_camera_sample(
+            &mut physical,
+            Some(&mut view),
+            key(KeyCode::ArrowRight, true),
+        )
+        .unwrap();
         let epoch = citizen::tests::epoch();
         let (publisher, _reader) = crate::save_menu::camera_source::channel(epoch);
         let initial =
@@ -214,6 +221,10 @@ fn tab_live_round_trip_restores_camera_and_keeps_strategic_selection() {
             view.service_camera_turns(&selection, None);
             assert!(completed.try_recv().unwrap().is_ok());
             assert_eq!(view.strategic, entering);
+            assert!(
+                view.keys[0],
+                "a physically held arrow survives compass completion"
+            );
             if entering {
                 assert!(view.selected.is_none());
                 // Strategic picking commits this independently of the camera.
@@ -224,6 +235,13 @@ fn tab_live_round_trip_restores_camera_and_keeps_strategic_selection() {
         assert_eq!(view.selected, selected);
         assert_eq!(view.camera.eye, original.eye);
         assert_eq!(view.camera.target, original.target);
+        crate::intro::process_frontend::project_camera_sample(
+            &mut physical,
+            Some(&mut view),
+            key(KeyCode::ArrowRight, false),
+        )
+        .unwrap();
+        assert!(!view.keys[0], "the real release still clears the arrow");
     }
 }
 
