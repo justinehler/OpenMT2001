@@ -464,3 +464,42 @@ pub const HOST_SETUP_LABEL_FONT: u32 = 1;
 pub const HOST_SETUP_TITLE_FONTS: [u32; 2] = [4, 1];
 pub const HOST_SETUP_NO_OBJECTIVE: u32 = 0;
 pub const HOST_SETUP_MONEY_OBJECTIVES: [u32; 2] = [3, 5];
+
+// Participant lobby construction and state domains.
+pub const LOBBY_SPAN: u32 = 0x22ac;
+pub const LOBBY_REGIONS: usize = 80;
+pub const LOBBY_TEXTS: usize = 14;
+pub const LOBBY_SLOTS: usize = 6;
+pub const LOBBY_CHARACTERS: i32 = 10;
+pub const LOBBY_NO_PLAYER: i32 = -1;
+pub const LOBBY_HUMAN: i32 = 0;
+pub const LOBBY_COMPUTER: i32 = 1;
+pub const LOBBY_OPEN: i32 = 2;
+pub const LOBBY_CLOSED: i32 = 3;
+pub const LOBBY_INPUT_WIDTH: i32 = 80;
+pub const LOBBY_INPUT_LIMIT: i32 = 31;
+pub const LOBBY_CHAT_WIDTH: i32 = 250;
+pub const LOBBY_CHAT_LIMIT: i32 = 50;
+pub const LOBBY_NAME_FONT: u32 = 3;
+pub const LOBBY_CHAT_FONT: u32 = 1;
+pub const LOBBY_NOTICE_REGIONS: [usize; 10] = [61, 62, 68, 63, 70, 71, 72, 75, 76, 77];
+pub const LOBBY_NOTICE_FONTS: [u32; 10] = [4, 1, 1, 1, 1, 1, 1, 1, 1, 1];
+pub const LOBBY_COLOR_TEXTS: [usize; 3] = [4, 5, 6];
+pub const LOBBY_ACTION_RGB: [[u8; 3]; 2] = [[175, 6, 6], [80, 148, 34]];
+pub const LOBBY_INPUT_REGIONS: [usize; 7] = [2, 12, 22, 32, 42, 52, 65];
+pub const LOBBY_REGION_ORDER: [usize; 76] = [
+    60, 61, 62, 0, 10, 20, 30, 40, 50, 1, 11, 21, 31, 41, 51, 2, 12, 22, 32, 42, 52, 3, 13, 23, 33,
+    43, 53, 4, 14, 24, 34, 44, 54, 5, 15, 25, 35, 45, 55, 6, 7, 16, 17, 26, 27, 36, 37, 46, 47, 56,
+    57, 8, 18, 28, 38, 48, 58, 9, 19, 29, 39, 49, 59, 68, 69, 70, 71, 72, 75, 76, 77, 63, 64, 65,
+    66, 67,
+];
+pub const LOBBY_ACTION_REGIONS: [usize; 26] = [
+    6, 7, 16, 17, 26, 27, 36, 37, 46, 47, 56, 57, 8, 18, 28, 38, 48, 58, 9, 19, 29, 39, 49, 59, 66,
+    67,
+];
+pub const LOBBY_ARROW_END: usize = 12;
+pub const LOBBY_SLOT_END: usize = 18;
+pub const LOBBY_READY_END: usize = 24;
+pub const LOBBY_CANCEL: usize = 24;
+pub const LOBBY_LAUNCH: usize = 25;
+pub const LOBBY_CANCEL_PANELS: [u8; 2] = [4, 21];
