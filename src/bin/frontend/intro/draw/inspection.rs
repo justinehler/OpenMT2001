@@ -87,7 +87,7 @@ impl Intro {
                 let side_icon = self
                     .menu
                     .as_ref()
-                    .and_then(|menu| view.toolbar_target(menu, &self.assets.selection.blocks))
+                    .and_then(|menu| view.toolbar_tooltip(menu, &self.assets.selection.blocks))
                     .map(|a| a.tooltip());
                 let time_icon = view.time_tooltip(&self.assets.time_panel);
                 let hud_icon = view

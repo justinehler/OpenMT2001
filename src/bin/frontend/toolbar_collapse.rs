@@ -64,6 +64,13 @@ impl Policy {
             .into_iter()
             .any(|a| self.visible(a) && hit(bounds[a.index()], p))
     }
+    /// 442760 admits blocked visual children for captions, but excludes
+    /// controls disabled by the tutorial's input byte.
+    pub fn caption_target(self, bounds: [[f32; 4]; 3], p: [f32; 2]) -> Option<Action> {
+        Action::ALL.into_iter().find(|a| {
+            self.visible(*a) && self.tutorial_allowed[a.index()] && hit(bounds[a.index()], p)
+        })
+    }
     pub fn target(self, bounds: [[f32; 4]; 3], p: [f32; 2]) -> Option<Action> {
         Action::ALL
             .into_iter()

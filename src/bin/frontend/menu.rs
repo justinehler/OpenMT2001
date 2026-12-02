@@ -867,6 +867,10 @@ impl Menu {
         self.assets.business.update_display(display);
         self.assets.locator.update_city_header(display)
     }
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn locator_caption_test_assets(&mut self) -> &mut crate::locator::Assets {
+        &mut self.assets.locator
+    }
     pub fn locator_assets(&self) -> &crate::locator::Assets {
         &self.assets.locator
     }

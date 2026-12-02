@@ -303,3 +303,90 @@ fn right_hold_excludes_main_child_and_reentry_requires_new_dwell() {
         .join()
         .unwrap();
 }
+
+pub(super) fn caption_report() -> crate::block_information::Report {
+    crate::block_information::Report {
+        initialized: true,
+        land_rent: vec![vec![]; 52],
+        utilities: crate::utility_report::Report {
+            groups: std::array::from_fn(|_| vec![]),
+            total: [0.; 4],
+            projections: [[0.; 4]; 4],
+        },
+        utility_categories: [1, 2, 3, 4],
+        railroad_categories: [5, 6, 7, 8],
+        railroads: None,
+        owners: [0; 52],
+        leases: [0; 52],
+        categories: (0..52).map(|_| Some(vec![])).collect(),
+        names: vec![b"Alpha Street".to_vec(); 52],
+        title_colors: [0; 52],
+        businesses: None,
+        lease_available: [false; 52],
+    }
+}
+pub(super) fn caption_blocks() -> Vec<openmt2001::board::Block> {
+    vec![openmt2001::board::Block {
+        id: 0,
+        name: "Alpha Street".into(),
+        text_id: 0,
+        kind: 1,
+        center: [0.; 2],
+        size: [80.; 2],
+        pavement_color: 0,
+        flags: 0,
+        street_sides: 0,
+    }]
+}
+#[test]
+fn unavailable_lease_has_caption_without_activation_or_tutorial_admission() {
+    std::thread::Builder::new()
+        .stack_size(16 * 1024 * 1024)
+        .spawn(|| {
+            use crate::locator::toolbar_collapse::Action;
+            let scratch = openmt2001::fixtures::ScratchDirectory::new("LEASE_CAPTION_CPU");
+            let mut menu = crate::menu::Menu::routing_test_fixture(&scratch.0);
+            menu.locator_caption_test_assets().property_lease_available[0] = true;
+            let blocks = caption_blocks();
+            let mut view = caption_view();
+            view.selected = Some(crate::selection::Hit {
+                category: 0,
+                building: None,
+            });
+            view.block_information = Some(caption_report());
+            view.toolbar_bounds = [
+                [10., 100., 30., 120.],
+                [10., 130., 30., 150.],
+                [10., 160., 30., 180.],
+            ];
+            view.pointer = Some([40, 280]);
+            assert_eq!(view.toolbar_tooltip(&menu, &blocks), Some(Action::Lease));
+            assert_eq!(view.toolbar_target(&menu, &blocks), None);
+            let policy = view.toolbar_policy(&menu, &blocks, true).unwrap();
+            for down in [true, false] {
+                assert_eq!(
+                    view.toolbar_input
+                        .mouse(policy, view.toolbar_bounds, Some([20., 140.]), down)
+                        .1,
+                    None
+                );
+            }
+            view.toolbar_right_held = true;
+            assert_eq!(view.toolbar_tooltip(&menu, &blocks), None);
+            view.toolbar_right_held = false;
+            let mut status = crate::live_host::Status::routing_test_fixture();
+            status.tutorial_session = true;
+            status.player_panels[0] = true;
+            view.live_status = Some(status);
+            assert_eq!(view.toolbar_tooltip(&menu, &blocks), None);
+            view.live_status
+                .as_mut()
+                .unwrap()
+                .tutorial_enabled_controls
+                .push(Action::Lease.tutorial());
+            assert_eq!(view.toolbar_tooltip(&menu, &blocks), Some(Action::Lease));
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}

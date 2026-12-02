@@ -1119,6 +1119,14 @@ impl Inspection {
         let policy = self.toolbar_policy(menu, blocks, true)?;
         policy.target(self.toolbar_bounds, self.pointer?.map(|v| v as f32 * 0.5))
     }
+    pub(super) fn toolbar_tooltip(
+        &self,
+        menu: &crate::menu::Menu,
+        blocks: &[openmt2001::board::Block],
+    ) -> Option<crate::locator::toolbar_collapse::Action> {
+        let policy = self.toolbar_policy(menu, blocks, true)?;
+        policy.caption_target(self.toolbar_bounds, self.pointer?.map(|v| v as f32 * 0.5))
+    }
     /// 43e800 admits individually enabled children even after DisableAllControls.
     fn comparison_cursor_hover(&self, menu: &crate::menu::Menu) -> bool {
         self.statistics_visible()

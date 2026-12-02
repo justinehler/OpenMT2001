@@ -230,6 +230,42 @@ fn city_pointer_capture_sounds_once_until_release_and_admits_first_held_entry() 
                 assert_eq!(view.tooltip_state.unwrap().0, child.1);
                 view.camera_focus.clear_child();
             }
+            intro
+                .menu
+                .as_mut()
+                .unwrap()
+                .locator_caption_test_assets()
+                .property_lease_available[0] = true;
+            let view = intro.inspection.as_mut().unwrap();
+            view.detail_bounds = [400., 400., 420., 420.];
+            view.selected = Some(crate::selection::Hit {
+                category: 0,
+                building: None,
+            });
+            view.block_information = Some(panel_tooltip_tests::caption_report());
+            view.toolbar_bounds = [
+                [10., 100., 30., 120.],
+                [10., 130., 30., 150.],
+                [10., 160., 30., 180.],
+            ];
+            intro.assets.selection.blocks = panel_tooltip_tests::caption_blocks();
+            intro.inspection_cursor([40., 280.], [1280, 960]);
+            for down in [true, false] {
+                intro.inspection_mouse(MouseButton::Left, down);
+            }
+            let view = intro.inspection.as_mut().unwrap();
+            assert!(!view.utility_report.property_offer_open());
+            camera_live::focus::present(view, &intro.assets, intro.menu.as_ref(), &intro.renderer)
+                .unwrap();
+            for _ in 0..26 {
+                view.camera_focus.advance();
+            }
+            camera_live::focus::present(view, &intro.assets, intro.menu.as_ref(), &intro.renderer)
+                .unwrap();
+            assert_eq!(
+                view.tooltip_state.unwrap().0,
+                crate::locator::toolbar_collapse::Action::Lease.tooltip()
+            );
         })
         .unwrap()
         .join()
