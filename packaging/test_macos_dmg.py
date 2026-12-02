@@ -100,6 +100,7 @@ class DmgWorkflowTests(unittest.TestCase):
         self.assertIn('macOS build is Developer ID signed and notarized (archive and dmg)', publish)
         self.assertNotIn('make-dmg-macos.sh', signing.workflow_job('build'))
 
+    @unittest.skipUnless(os.name == "posix", "runs the workflow shell snippet with bash")
     def test_release_notice_tracks_the_selected_assets_after_dmg_failure(self):
         steps = signing.workflow_steps('publish', 'alpha.yml')
         publish = next(step for step in steps if step.startswith('name: Replace the nightly'))
