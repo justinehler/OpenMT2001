@@ -27,6 +27,49 @@ pub(super) struct Input {
     left_alt: bool,
 }
 impl Input {
+    /// 0x4ba643 samples selected-level busy and the secondary group, independently
+    /// of primary planner/adjustment visibility and camera-control restrictions.
+    pub(super) fn dispatch_tab(
+        &mut self,
+        sample: PhysicalSample,
+        view: Option<&mut super::Inspection>,
+        active: bool,
+        busy: u8,
+        suppressed: bool,
+        strategic: super::CameraSample,
+    ) {
+        let gates = view.as_ref().map_or(Gates::default(), |view| Gates {
+            active: active && !suppressed,
+            modal: view.ui_graph.as_ref().map_or_else(
+                || {
+                    view.options_visible()
+                        || view.save_visible()
+                        || view.settings_visible()
+                        || view.auction_visible()
+                        || view.stats_requested
+                        || view.result.is_some()
+                        || view.result_pending.is_some()
+                        || view.live_status.as_ref().is_some_and(|s| {
+                            s.stats.is_some()
+                                || s.market_share.is_some()
+                                || s.result_request.is_some()
+                        })
+                },
+                |graph| graph.group_enabled(super::camera_live::navigation::Group::Secondary),
+            ),
+            tutorial: busy != 0,
+            city_view: view
+                .camera_navigation
+                .as_ref()
+                .is_none_or(|n| n.mode() != 1),
+            ..Default::default()
+        });
+        if self.sample(sample, gates) == Some(Action::CityView)
+            && let Some(view) = view
+        {
+            view.toggle_navigation_camera(strategic);
+        }
+    }
     pub(super) fn sample(&mut self, sample: PhysicalSample, gates: Gates) -> Option<Action> {
         let (key, down, fresh) = match sample {
             PhysicalSample::Key { key, down, repeat } => (key, down, !repeat),
@@ -67,7 +110,20 @@ impl Input {
     }
 }
 
-/// The Session reads the selected level before we poll G's edge. Other keys
+pub(super) fn is_tab(sample: PhysicalSample) -> bool {
+    matches!(
+        sample,
+        PhysicalSample::Key {
+            key: PhysicalKey::Code(KeyCode::Tab),
+            ..
+        } | PhysicalSample::SyntheticKey {
+            key: PhysicalKey::Code(KeyCode::Tab),
+            ..
+        }
+    )
+}
+
+/// The Session reads the selected level before we poll G or Tab edges. Other keys
 /// continue immediately while that query is outstanding; no native graph is installed.
 #[derive(Default)]
 pub(super) struct ResidentInput {
@@ -389,3 +445,7 @@ mod resident_gate_tests {
         assert!(pending.poll().is_none());
     }
 }
+
+#[cfg(test)]
+#[path = "city_tab_tests.rs"]
+mod city_tab_tests;

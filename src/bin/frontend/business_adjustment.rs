@@ -511,6 +511,7 @@ pub enum ClickTarget {
     Edit(crate::business_edit::Action),
 }
 pub struct State {
+    input_bounds: Vec<[f32; 4]>,
     pub edit_target: Option<crate::business_edit::Target>,
     pub edit_request: Option<crate::business_edit::Action>,
     pub edit_pending: Option<std::sync::mpsc::Receiver<Result<[u8; 544], String>>>,
@@ -548,6 +549,111 @@ pub struct State {
     tutorial_producer: Option<(u32, u32)>,
 }
 impl State {
+    pub fn contains(&self, point: [i32; 2]) -> bool {
+        self.input_bounds
+            .iter()
+            .any(|bounds| inside(point.map(|v| v as f32 * 0.5), *bounds))
+    }
+    pub fn captured(&self) -> bool {
+        self.tutorial_control_pressed() || self.edit_repeat.is_active()
+    }
+    /// Finish queued edits before the hide callback submits the player-wide terms.
+    pub fn poll_edits(
+        &mut self,
+        mut send: impl FnMut(
+            crate::business_edit::Target,
+            crate::business_edit::Action,
+            std::sync::mpsc::Sender<Result<[u8; 544], String>>,
+        ) -> Result<(), String>,
+    ) -> bool {
+        if let Some(receiver) = &self.edit_pending {
+            match receiver.try_recv() {
+                Ok(result) => {
+                    self.edit_pending = None;
+                    if self.receive_edit(result) {
+                        return true;
+                    }
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.edit_pending = None;
+                    self.receive_edit(Err("Business session disconnected".into()));
+                }
+            }
+        }
+        if self.edit_pending.is_none()
+            && let Some(target) = self.edit_target
+            && let Some(action) = self.take_edit_request()
+        {
+            let (reply, answer) = std::sync::mpsc::channel();
+            match send(target, action, reply) {
+                Ok(()) => {
+                    self.edit_pending = Some(answer);
+                    self.edit_inflight = Some(action);
+                }
+                Err(error) => {
+                    self.receive_edit(Err(error.to_string()));
+                }
+            }
+        }
+        false
+    }
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn input_test_fixture(apartment: bool, editable: bool) -> Self {
+        let mut state = State {
+            input_bounds: vec![[10., 10., 190., 310.]],
+            edit_target: Some(crate::business_edit::Target {
+                building: 0,
+                business: 0,
+            }),
+            edit_request: None,
+            edit_pending: None,
+            edit_inflight: None,
+            closing: false,
+            dirty_terms: false,
+            activity: None,
+            activity_target: Some(crate::business_edit::Target {
+                building: 0,
+                business: 0,
+            }),
+            edit_hover: None,
+            edit_pressed: None,
+            edit_repeat: Default::default(),
+            ui_tick: 0,
+            edit_service_tick: 0,
+            edit_queue: Default::default(),
+            diagnostic: None,
+            initialized: true,
+            building: 0,
+            rows: vec![],
+            stock_capacity: 30,
+            row_hover: None,
+            active_row: 0,
+            apartment: None,
+            name: 0,
+            block_name: 0,
+            owner_color: 0,
+            prepared: None,
+            navigation: vec![],
+            requested_building: None,
+            dirty: false,
+            hover: false,
+            pressed: false,
+            arrow_hover: None,
+            arrow_pressed: None,
+            tutorial_control: None,
+            tutorial_producer: None,
+        };
+        if apartment {
+            let mut record = [0; 544];
+            record[..4].copy_from_slice(&1u32.to_le_bytes());
+            state.apartment = Some(Apartment::from_record(&record, false, false).unwrap());
+        }
+        if !editable {
+            state.edit_target = None;
+        }
+        state
+    }
     /// Read the same enabled targets as mouse(), excluding report rows.
     pub fn click_target(&self) -> Option<ClickTarget> {
         if self.closing {
@@ -1366,6 +1472,7 @@ impl Assets {
         };
         if record[..4] == [1, 0, 0, 0] {
             return Ok(Some(State {
+                input_bounds: self.apartment_regions.clone(),
                 edit_target,
                 edit_request: edit_target.map(|_| crate::business_edit::Action::Refresh),
                 edit_pending: None,
@@ -1420,6 +1527,7 @@ impl Assets {
             .get(business.business_type as usize)
             .ok_or("business product order missing")?;
         Ok(Some(State {
+            input_bounds: self.regions.clone(),
             edit_target,
             edit_request: edit_target.map(|_| crate::business_edit::Action::Refresh),
             edit_pending: None,
@@ -2518,8 +2626,9 @@ mod tests {
         assert_eq!(state.click_target(), None);
     }
 
-    fn retail_state_fixture() -> State {
+    pub(super) fn retail_state_fixture() -> State {
         State {
+            input_bounds: vec![[10., 10., 190., 310.]],
             edit_target: Some(crate::business_edit::Target {
                 building: 0,
                 business: 0,

@@ -18,7 +18,17 @@ fn fixture() -> (Inspection, crate::selection::Assets) {
             height: 8,
             kind: 0,
             quality: 0,
-            saved_business: None,
+            saved_business: Some(openmt2001::render_scene::SavedBusinessInspection {
+                slot: 3,
+                record: [0; 544],
+                owner_character: None,
+                business_type: 0,
+                name_text_id: 0,
+                account: openmt2001::economy::BusinessAccount {
+                    cost_balance: 0.,
+                    balance: 0.,
+                },
+            }),
             initialized_business: None,
             initialized_apartment: None,
             saved_owner_character: None,
@@ -248,4 +258,186 @@ fn miss_presentation_clears_hover_and_caption_without_committing_null() {
             building: Some(0)
         })
     );
+}
+
+#[test]
+fn adjustment_city_clicks_and_hover_admit_only_uncovered_world() {
+    for apartment in [false, true] {
+        let (mut view, assets) = fixture();
+        view.adjustment = Some(crate::business_adjustment::State::input_test_fixture(
+            apartment, false,
+        ));
+        view.selected = None;
+        view.operations.building = None;
+        view.pointer = Some([100, 100]);
+        view.world_pointer = Some([640, 480]);
+        assert_eq!(view.scene_pointer(), None);
+        click(&mut view, &assets, false);
+        assert_eq!(view.selected, None);
+        assert!(view.adjustment.is_some());
+        view.pointer = Some([640, 480]);
+        // The same admitted pointer supplies draw/inspection's hover query.
+        let point = view.scene_pointer().unwrap();
+        assert!(
+            assets
+                .pick_with_policy(
+                    view.camera,
+                    &view.scene,
+                    point,
+                    view.selected,
+                    view.pick_policy(),
+                    false
+                )
+                .is_some()
+        );
+        click(&mut view, &assets, false);
+        assert_eq!(
+            view.selected,
+            Some(Hit {
+                category: 0,
+                building: Some(0)
+            })
+        );
+        assert!(view.adjustment.is_none());
+    }
+}
+
+#[test]
+fn adjustment_outside_miss_keeps_panel_and_pending_edits_survive_selection() {
+    use crate::business_edit::Action;
+    for apartment in [false, true] {
+        let (mut view, assets) = fixture();
+        let (sender, requests) = mpsc::channel();
+        view._fresh_session = Some(sender);
+        let mut panel = crate::business_adjustment::State::input_test_fixture(apartment, true);
+        let edit = if apartment {
+            Action::Rent { increase: true }
+        } else {
+            Action::Price {
+                slot: 0,
+                increase: true,
+            }
+        };
+        panel.edit_request = Some(edit);
+        view.adjustment = Some(panel);
+        view.pointer = Some([640, 480]);
+        view.world_pointer = Some([0, 0]);
+        click(&mut view, &assets, false);
+        assert!(view.adjustment.is_some());
+        assert!(view.retiring_adjustments.is_empty());
+        view.selected = None;
+        view.world_pointer = Some([640, 480]);
+        click(&mut view, &assets, false);
+        assert!(view.adjustment.is_none());
+        assert_eq!(view.retiring_adjustments.len(), 1);
+        view.poll_retiring_adjustments();
+        let FreshRequest::EditBusiness { action, reply, .. } = requests.try_recv().unwrap() else {
+            panic!("expected pending edit")
+        };
+        assert_eq!(action, edit);
+        view.poll_retiring_adjustments();
+        assert!(
+            requests.try_recv().is_err(),
+            "Apply waits for the queued arrow reply"
+        );
+        let mut record = [0; 544];
+        if apartment {
+            record[..4].copy_from_slice(&1u32.to_le_bytes());
+        }
+        reply.send(Ok(record)).unwrap();
+        view.poll_retiring_adjustments();
+        let FreshRequest::EditBusiness { action, reply, .. } = requests.try_recv().unwrap() else {
+            panic!("expected hide submission")
+        };
+        assert_eq!(action, Action::Apply);
+        reply.send(Ok(record)).unwrap();
+        view.poll_retiring_adjustments();
+        assert!(view.retiring_adjustments.is_empty());
+        assert!(
+            requests.try_recv().is_err(),
+            "hiding does not synthesize an OK event"
+        );
+    }
+}
+
+#[test]
+fn unlinked_city_building_click_keeps_selection_but_pavement_still_selects() {
+    for live in [false, true] {
+        let (mut view, assets) = fixture();
+        view.scene.inspection_buildings[0].saved_business = None;
+        view.selected = None;
+        view.adjustment = Some(crate::business_adjustment::State::input_test_fixture(
+            false, false,
+        ));
+        view.pointer = Some([640, 480]);
+        view.world_pointer = Some([640, 480]);
+        let epoch = crate::intro::citizen::tests::epoch();
+        let (sender, requests) = mpsc::channel();
+        view._fresh_session = Some(sender);
+        if live {
+            let (publisher, _reader) = crate::save_menu::camera_source::channel(epoch);
+            let initial = camera_producer::Initial::prepare(
+                None,
+                None,
+                camera_producer::Controls::read(&view),
+            )
+            .unwrap();
+            let mut parked = Some(camera_producer::new_process_owner().unwrap());
+            view.camera_producer =
+                Some(camera_producer::Producer::attach(&mut parked, publisher, &initial).unwrap());
+            view.camera_epoch = Some(epoch);
+        }
+        let camera = view.camera;
+        let raw = view
+            .camera_producer
+            .as_ref()
+            .map(camera_producer::Producer::capture);
+        click(&mut view, &assets, false);
+        if live {
+            let FreshRequest::CameraTurn { turn, reply } = requests.try_recv().unwrap() else {
+                panic!("expected world turn")
+            };
+            let (payload, completed) = camera_producer::tests::selection_payload(
+                turn,
+                camera_producer::Resolved::UnlinkedBlock(0),
+            );
+            reply.send(Ok(payload)).unwrap();
+            view.service_camera_turns(&assets, None);
+            assert_eq!(completed.try_recv().unwrap(), Ok(vec![]));
+        }
+        assert_eq!(view.selected, None);
+        assert!(view.adjustment.is_some());
+        assert_eq!(view.camera.eye, camera.eye);
+        assert_eq!(view.camera.target, camera.target);
+        assert_eq!(
+            view.camera_producer
+                .as_ref()
+                .map(camera_producer::Producer::capture),
+            raw
+        );
+        assert!(view.camera_turns.is_empty());
+        assert!(view.save_dialog.message.is_none());
+        // Removing only the related descriptor leaves the same property's pavement.
+        view.scene.inspection_buildings.clear();
+        view.double_click.clear();
+        click(&mut view, &assets, false);
+        if live {
+            let FreshRequest::CameraTurn { turn, reply } = requests.try_recv().unwrap() else {
+                panic!("expected pavement turn")
+            };
+            let (payload, completed) =
+                camera_producer::tests::selection_payload(turn, camera_producer::Resolved::Local);
+            reply.send(Ok(payload)).unwrap();
+            view.service_camera_turns(&assets, None);
+            assert_eq!(completed.try_recv().unwrap(), Ok(vec![]));
+        }
+        assert_eq!(
+            view.selected,
+            Some(Hit {
+                category: 0,
+                building: None
+            })
+        );
+        assert!(view.adjustment.is_none());
+    }
 }

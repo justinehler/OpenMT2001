@@ -1432,6 +1432,7 @@ struct Inspection {
     transport_pending: Option<mpsc::Receiver<Result<crate::transport_scene::Layer, String>>>,
     _fresh_session: Option<mpsc::Sender<FreshRequest>>,
     adjustment: Option<crate::business_adjustment::State>,
+    retiring_adjustments: Vec<crate::business_adjustment::State>,
     operations: crate::business_view::View,
     locator: Option<crate::locator::Locator>,
     locator_blocked: bool,
@@ -2612,7 +2613,10 @@ impl Intro {
             view.citizen.shortcut_input.clear();
         }
         if let PhysicalSample::Key {
-            key: winit::keyboard::PhysicalKey::Code(winit::keyboard::KeyCode::KeyG),
+            key:
+                winit::keyboard::PhysicalKey::Code(
+                    winit::keyboard::KeyCode::KeyG | winit::keyboard::KeyCode::Tab,
+                ),
             down,
             repeat,
         } = sample
@@ -2658,6 +2662,25 @@ impl Intro {
         sample: process_frontend::PhysicalSample,
         resident_busy: Option<u8>,
     ) -> Result<(), process_frontend::PhysicalInputError> {
+        if camera_keys::is_tab(sample) {
+            let active = !self.focus_pending() && self.loading.is_none();
+            let suppressed =
+                pause_keys::suppressed(&self.assets.process_runtime).map_err(|cause| {
+                    process_frontend::PhysicalInputError::GateRead {
+                        gate: "strategic shortcut",
+                        cause,
+                    }
+                })?;
+            self.camera_keys.dispatch_tab(
+                sample,
+                self.inspection.as_mut(),
+                active,
+                resident_busy.unwrap_or(0),
+                suppressed,
+                self.assets.navigation.camera,
+            );
+            return Ok(());
+        }
         let mut gates = camera_keys::Gates::default();
         if matches!(
             sample,
