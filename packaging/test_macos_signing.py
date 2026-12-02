@@ -43,7 +43,7 @@ class WorkflowSigningTests(unittest.TestCase):
         self.assertRegex(job, r"(?m)^    environment: release$")
         self.assertRegex(job, r"(?m)^    needs: build$")
         self.assertRegex(job, r"(?m)^    runs-on: macos-15$")
-        self.assertRegex(job, r"(?m)^    timeout-minutes: 30$")
+        self.assertRegex(job, r"(?m)^    timeout-minutes: 100$")
         self.assertIn("    permissions:\n      contents: read\n", job)
         condition = re.search(r"(?ms)^    if: >-\n(.*?)(?=^    [a-z])", job)[1].strip()
         self.assertNotIn("pull_request", condition)
@@ -306,7 +306,7 @@ with open(os.environ['SIGN_TRACE'], 'a') as out:
 if args[:2] == ['notarytool', 'submit']:
     assert json.loads(pathlib.Path(os.environ['SEARCH_LIST']).read_text()) == ['/invented/Login Keychain-db', '/invented/System.keychain']
     assert '--key' in args and '--key-id' in args and '--issuer' in args
-    assert args[args.index('--timeout') + 1] == '20m' and '--wait' in args
+    assert args[args.index('--timeout') + 1] == '75m' and '--wait' in args
     assert '--apple-id' not in args and '--password' not in args
     print(json.dumps({'status': os.environ.get('NOTARY_STATUS', 'Accepted'), 'id': 'invented-submission'}))
     sys.exit(int(os.environ.get('SUBMIT_STATUS', '0')))
