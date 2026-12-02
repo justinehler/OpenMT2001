@@ -3,9 +3,9 @@
 //! to execute. Closing the window or Escape cancels the parent's extraction.
 use super::Progress;
 use std::{
-    io::{self, BufRead, Write},
-    process::{Child, ChildStdin, Command, Stdio},
-    sync::Arc,
+    io::{self, BufRead, Read, Write},
+    process::{Child, Command, Stdio},
+    sync::{Arc, mpsc},
     time::{Duration, Instant},
 };
 use winit::{
@@ -17,10 +17,45 @@ use winit::{
 };
 const ENV: &str = "OPENMT2001_SETUP_PROGRESS_WINDOW";
 
+const OPEN_TIMEOUT: Duration = Duration::from_secs(20);
+const CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
+const OPEN_FAILED: &str = "OpenMT2001 could not open the extraction progress window in time; no files were extracted. Try setup again. If it keeps happening, check whether Windows security or macOS privacy settings blocked the engine helper.";
+
 pub(crate) struct ProgressWindow {
     child: Child,
-    input: Option<ChildStdin>,
+    input: Option<mpsc::SyncSender<String>>,
     last: Instant,
+}
+
+fn handshake(ready: &mpsc::Receiver<bool>, timeout: Duration) -> Result<(), String> {
+    match ready.recv_timeout(timeout) {
+        Ok(true) => Ok(()),
+        _ => Err(OPEN_FAILED.into()),
+    }
+}
+
+/// Never wait without a deadline, even after a failed kill request.
+fn stop_with(timeout: Duration, mut exited: impl FnMut() -> bool, mut kill: impl FnMut()) {
+    let deadline = Instant::now() + timeout;
+    while !exited() {
+        if Instant::now() >= deadline {
+            kill();
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+fn stop(child: &mut Child) {
+    // RefCell permits the two callbacks to share the child without unsafe code.
+    let child = std::cell::RefCell::new(child);
+    stop_with(
+        CLOSE_TIMEOUT,
+        || matches!(child.borrow_mut().try_wait(), Ok(Some(_)) | Err(_)),
+        || {
+            let _ = child.borrow_mut().kill();
+        },
+    );
+    let _ = child.borrow_mut().try_wait();
 }
 impl ProgressWindow {
     pub fn open() -> Result<Self, String> {
@@ -29,28 +64,34 @@ impl ProgressWindow {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
-            .map_err(|e| format!("Cannot open extraction progress: {e}"))?;
-        let mut ready = String::new();
-        let read = child
-            .stdout
-            .take()
-            .ok_or("Missing progress handshake")
-            .and_then(|stdout| {
-                io::BufReader::new(stdout)
-                    .read_line(&mut ready)
-                    .map_err(|_| "Cannot read progress handshake")
+            .map_err(|e| format!("{OPEN_FAILED} Details: {e}"))?;
+        let (sender, ready) = mpsc::sync_channel(1);
+        if let Some(stdout) = child.stdout.take() {
+            std::thread::spawn(move || {
+                let mut line = String::new();
+                let result = io::BufReader::new(stdout.take(64)).read_line(&mut line);
+                let _ = sender.send(result.is_ok() && line.trim() == "ready");
             });
-        if read.is_err() || ready.trim() != "ready" {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(
-                "Could not open the extraction progress window; no files were extracted".into(),
-            );
         }
-        let input = child.stdin.take();
+        if let Err(error) = handshake(&ready, OPEN_TIMEOUT) {
+            stop(&mut child);
+            return Err(error);
+        }
+        let (input, receiver) = mpsc::sync_channel::<String>(1);
+        if let Some(mut pipe) = child.stdin.take() {
+            // A suspended helper cannot block extraction on a full pipe. Only
+            // one update can queue; closing the channel ends this writer.
+            std::thread::spawn(move || {
+                for line in receiver {
+                    if writeln!(pipe, "{line}").is_err() {
+                        break;
+                    }
+                }
+            });
+        }
         Ok(Self {
             child,
-            input,
+            input: Some(input),
             last: Instant::now() - Duration::from_secs(1),
         })
     }
@@ -64,25 +105,54 @@ impl ProgressWindow {
             return true;
         }
         self.last = Instant::now();
-        let Some(input) = self.input.as_mut() else {
+        let Some(input) = self.input.as_ref() else {
             return false;
         };
         let path = progress
             .path
             .to_string_lossy()
             .replace(['\n', '\r', '\t'], " ");
-        writeln!(
-            input,
+        match input.try_send(format!(
             "{}\t{}\t{path}",
             progress.completed_bytes, progress.total_bytes
-        )
-        .is_ok()
+        )) {
+            Ok(()) | Err(mpsc::TrySendError::Full(_)) => true,
+            Err(mpsc::TrySendError::Disconnected(_)) => false,
+        }
     }
 }
 impl Drop for ProgressWindow {
     fn drop(&mut self) {
         self.input.take();
-        let _ = self.child.wait();
+        stop(&mut self.child);
+    }
+}
+
+#[cfg(test)]
+mod deadline_tests {
+    use super::*;
+    #[test]
+    fn stalled_and_failed_handshakes_have_a_recovery_message() {
+        let (_sender, receiver) = mpsc::sync_channel(1);
+        let message = handshake(&receiver, Duration::ZERO).unwrap_err();
+        assert!(message.contains("no files were extracted"));
+        assert!(message.contains("Try setup again"));
+        let (sender, receiver) = mpsc::sync_channel(1);
+        sender.send(false).unwrap();
+        assert_eq!(handshake(&receiver, Duration::ZERO).unwrap_err(), message);
+    }
+    #[test]
+    fn successful_handshake_continues() {
+        let (sender, receiver) = mpsc::sync_channel(1);
+        sender.send(true).unwrap();
+        handshake(&receiver, Duration::ZERO).unwrap();
+    }
+    #[test]
+    fn wedged_shutdown_is_killed_without_waiting_again() {
+        let mut killed = false;
+        stop_with(Duration::ZERO, || false, || killed = true);
+        assert!(killed);
+        stop_with(Duration::ZERO, || true, || panic!("already exited"));
     }
 }
 
