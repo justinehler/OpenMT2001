@@ -1,4 +1,4 @@
-//! Argument-free Interface input gates from the 0x4dbc60 registration.
+//! Interface input gates from the 0x4dbc60 registration.
 use super::{Command, Runtime};
 
 pub fn register(vm: &mut Runtime) -> Result<(), String> {
@@ -12,6 +12,14 @@ pub fn register(vm: &mut Runtime) -> Result<(), String> {
     ] {
         // The native callbacks ignore all supplied arguments.
         vm.register_coerced(name, id, "")?;
+    }
+    for (name, id) in [
+        ("TutorialEnableControl", 726),
+        ("TutorialDisableControl", 727),
+        ("TutorialEnableControlAndChildren", 735),
+    ] {
+        // 4db890/4db8d0/4db910 ignore nonnumeric identifiers.
+        vm.register_coerced(name, id, "N")?;
     }
     Ok(())
 }
