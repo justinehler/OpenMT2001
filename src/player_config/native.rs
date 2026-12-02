@@ -7,6 +7,7 @@ mod backend;
 use std::path::{Path, PathBuf};
 mod command;
 mod destination;
+mod language;
 pub use command::{Options, SetupFailure, resolve_with_options};
 
 fn retry(backend: &mut impl Backend, message: &str) -> bool {
@@ -181,55 +182,9 @@ impl<B: Backend> Dialogs for NativeDialogs<'_, B> {
         }
     }
     fn choose_language(&mut self, paths: &mut GamePaths) -> Result<bool, String> {
-        let choices = language_choices(paths);
-        if choices.len() <= 1 {
-            return Ok(true);
-        }
-        let current = paths
-            .language
-            .file_name()
-            .unwrap_or_default()
-            .to_string_lossy();
-        match MessageDialog::new()
-            .set_title("OpenMT2001 language")
-            .set_description(format!(
-                "Found languages: {}.\nSelected: {current}.",
-                choices
-                    .iter()
-                    .filter_map(|p| p.file_name())
-                    .map(|p| p.to_string_lossy())
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ))
-            .set_buttons(MessageButtons::YesNoCancelCustom(
-                format!("Use {current}"),
-                "Choose language".into(),
-                "Cancel setup".into(),
-            ))
-            .show(&mut self.backend)
-        {
-            MessageDialogResult::Custom(choice) if choice == format!("Use {current}") => Ok(true),
-            MessageDialogResult::Custom(choice) if choice == "Choose language" => {
-                let Some(folder) = FileDialog::new()
-                    .set_title("Select a language folder")
-                    .set_directory(paths.language.parent().unwrap_or(&paths.assets))
-                    .pick_folder(&mut self.backend)
-                else {
-                    return Ok(false);
-                };
-                let selected = folder.canonicalize().map_err(|e| e.to_string())?;
-                if !choices
-                    .iter()
-                    .any(|p| p.canonicalize().ok().as_ref() == Some(&selected))
-                {
-                    return Err("Choose one of the detected language folders".into());
-                }
-                paths.language = selected;
-                Ok(true)
-            }
-            _ => Ok(false),
-        }
+        Ok(language::select(&mut self.backend, paths))
     }
+
     fn pick_patch(&mut self, _source: &str) -> PatchChoice {
         match MessageDialog::new()
             .set_title("OpenMT2001 optional patch")
@@ -632,6 +587,7 @@ fn resolve_workflow(
         };
         crate::durable_write::source_paths::protect(std::slice::from_ref(&folder))
             .map_err(|e| e.to_string())?;
+        let mut back_to_files = false;
         let result = match detected {
             super::disc::Detected::Installed(mut paths) => {
                 let mut source = SourceSpec::inspect(&folder, &paths, true)?;
@@ -639,7 +595,7 @@ fn resolve_workflow(
                     paths.set_path(flag, value.clone());
                 }
                 if !dialogs.choose_language(&mut paths)? {
-                    return Ok(None);
+                    continue;
                 }
                 let mut updated = config.clone();
                 updated.extensions.remove("patch_overlay");
@@ -680,6 +636,7 @@ fn resolve_workflow(
                         staged.paths.set_path(flag, value.clone());
                     }
                     if !dialogs.choose_language(&mut staged.paths)? {
+                        back_to_files = true;
                         return Ok(None);
                     }
                     source.locale = staged
@@ -712,6 +669,9 @@ fn resolve_workflow(
                 import()
             }
         };
+        if back_to_files {
+            continue;
+        }
         match result {
             Ok(paths) => return Ok(paths),
             Err(error) if error.ends_with("Extraction cancelled; configuration unchanged") => {
@@ -1168,6 +1128,50 @@ mod tests {
         );
         assert!(!config.exists());
         assert!(!data.exists());
+    }
+    #[test]
+    fn language_back_returns_to_game_files_and_disc_staging_is_cleaned() {
+        struct Back(Ui);
+        impl Dialogs for Back {
+            fn pick_folder(&mut self) -> Option<PathBuf> {
+                self.0.pick_folder()
+            }
+            fn choose_language(&mut self, _: &mut GamePaths) -> Result<bool, String> {
+                Ok(false)
+            }
+            fn retry(&mut self, message: &str) -> bool {
+                panic!("Back must not show an error: {message}")
+            }
+            fn continue_version(&mut self, _: &str) -> bool {
+                true
+            }
+        }
+        for disc in [false, true] {
+            let temp = tempfile::tempdir().unwrap();
+            let source = temp.path().join("source");
+            if disc {
+                super::super::disc::tests::synthetic(&source);
+            } else {
+                install(&source);
+            }
+            let file = temp.path().join("config/config.json");
+            Config::default().save(&file).unwrap();
+            let before = std::fs::read(&file).unwrap();
+            let data = temp.path().join("data");
+            let mut ui = Back(Ui::new(vec![source]));
+            assert!(
+                resolve_setup_with_data(true, &file, missing(temp.path()), &mut ui, || Ok(
+                    data.clone()
+                ))
+                .unwrap()
+                .is_none()
+            );
+            assert_eq!(ui.0.picks, 2, "Back must reopen game-file selection");
+            assert_eq!(std::fs::read(file).unwrap(), before);
+            if disc {
+                assert_eq!(std::fs::read_dir(data).unwrap().count(), 0);
+            }
+        }
     }
     fn install(root: &Path) -> GamePaths {
         super::super::discovery::tests::tree(root)
