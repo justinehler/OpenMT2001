@@ -153,7 +153,6 @@ enum Target {
     BrowserScroll(browser_panel::ScrollAction),
     Setup(setup::Action),
     Lobby(usize),
-    Difficulty(usize),
     Chat,
     Name,
     JoinButton,
@@ -837,15 +836,7 @@ impl Route {
                         return Some(Target::Lobby(id));
                     }
                 }
-                if self.view.as_ref()?.host {
-                    for row in 0..6 {
-                        if self.view.as_ref()?.snapshot.rows[row].player.kind == RowKind::Ai
-                            && inside(self.roster_panel.name_bounds(row).ok()?, p)
-                        {
-                            return Some(Target::Difficulty(row));
-                        }
-                    }
-                }
+                // AI names are labels; 0x49f5a0 has no row-difficulty action.
                 None
             }
         }
@@ -1137,11 +1128,6 @@ impl Route {
                     view.snapshot.rows[row].player.ready = !view.snapshot.rows[row].player.ready;
                 }
             }
-            Some(Target::Difficulty(row)) => self
-                .worker
-                .as_ref()
-                .ok_or("Lobby closed")?
-                .action(Action::Difficulty(row))?,
             _ => (),
         }
         if self.page != Page::Browser || !self.visible {
@@ -2379,6 +2365,81 @@ mod tests {
             assert_eq!(route.browser.direct, vec![first.session]);
             assert_eq!(route.browser.results, vec![first.clone()]);
         }
+    }
+    #[test]
+    fn ai_name_labels_are_inert_while_slot_types_and_character_arrows_work() {
+        let mut route = host_route();
+        route.roster_panel.test_lobby_controls();
+        let click = |route: &mut Route, bounds: [f32; 4]| {
+            let point = [(bounds[0] + bounds[2]) / 2., (bounds[1] + bounds[3]) / 2.];
+            route.mouse(Some(point), true);
+            route.mouse(Some(point), false);
+        };
+        for row in 1..6 {
+            let selector = route.roster_panel.action_bounds(12 + row).unwrap();
+            click(&mut route, selector);
+            poll_lobby_until(&mut route, |v| {
+                v.snapshot.rows[row].player.kind == RowKind::Ai
+            });
+            let before = route.view.as_ref().unwrap().snapshot.clone();
+            let slot = &before.rows[row];
+            assert!(slot.player.ready);
+            assert_eq!(
+                slot.player.token, 0,
+                "first token is free again for each row"
+            );
+            assert_eq!(slot.player.name, route.token_names[0]);
+
+            let label = route.roster_panel.name_bounds(row).unwrap();
+            let point = [(label[0] + label[2]) / 2., (label[1] + label[3]) / 2.];
+            assert!(route.target(point).is_none());
+            assert!(route.click_target(point).is_none());
+            click(&mut route, label);
+            route.text("Label trial");
+            route.commit_text();
+            assert!(!route.is_editing());
+            assert!(route.name_input.is_none());
+            assert!(route.chat_input.is_empty());
+
+            let arrow = route.roster_panel.action_bounds(2 * row + 1).unwrap();
+            click(&mut route, arrow);
+            poll_lobby_until(&mut route, |v| {
+                v.snapshot.rows[row].player.token != slot.player.token
+            });
+            let after = &route.view.as_ref().unwrap().snapshot;
+            assert_eq!(
+                after.revision,
+                before.revision + 1,
+                "only the arrow edits the row"
+            );
+            assert_eq!(after.rows[row].difficulty, slot.difficulty);
+            assert_eq!(
+                after.rows[row].player.name,
+                route.token_names[after.rows[row].player.token as usize]
+            );
+            assert!(after.rows[row].player.ready);
+
+            for kind in [RowKind::Closed, RowKind::Open] {
+                click(&mut route, selector);
+                poll_lobby_until(&mut route, |v| v.snapshot.rows[row].player.kind == kind);
+                let slot = &route.view.as_ref().unwrap().snapshot.rows[row];
+                assert_eq!(slot.player.token, -1);
+                assert!(!slot.player.ready);
+                assert!(slot.player.name.is_empty());
+                assert_eq!(slot.difficulty, before.rows[row].difficulty);
+            }
+        }
+        assert!(
+            route
+                .worker
+                .as_ref()
+                .unwrap()
+                .chat_view()
+                .unwrap()
+                .lines
+                .is_empty()
+        );
+        route.back();
     }
     #[test]
     fn ready_host_keeps_character_arrows_and_cannot_stay_unticked() {
