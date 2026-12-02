@@ -1,18 +1,6 @@
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     let target = std::env::var("TARGET").unwrap();
-    if !target.contains("windows") || std::env::var_os("CARGO_FEATURE_NATIVE").is_none() {
-        return;
-    }
-    let resources =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packaging/windows");
-    for file in ["OpenMT2001.rc", "OpenMT2001.ico", "OpenMT2001.manifest"] {
-        println!("cargo:rerun-if-changed={}", resources.join(file).display());
-    }
-    let output = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
-    let resource;
-    let status;
-    if target.ends_with("windows-msvc") {
     if target.contains("linux") && std::env::var_os("CARGO_FEATURE_NATIVE").is_some() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         for path in ["packaging/linux/icon.py", "packaging/macos_app.py"] {
@@ -28,7 +16,18 @@ fn main() {
             .expect("Python 3 is required to generate the Linux application icon");
         assert!(status.success(), "Linux application icon generation failed");
     }
-    if target.ends_with("windows-msvc") && std::env::var_os("CARGO_FEATURE_NATIVE").is_some() {
+    if !target.contains("windows") || std::env::var_os("CARGO_FEATURE_NATIVE").is_none() {
+        return;
+    }
+    let resources =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packaging/windows");
+    for file in ["OpenMT2001.rc", "OpenMT2001.ico", "OpenMT2001.manifest"] {
+        println!("cargo:rerun-if-changed={}", resources.join(file).display());
+    }
+    let output = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+    let resource;
+    let status;
+    if target.ends_with("windows-msvc") {
         // DX12 pipeline creation and the retained intro handoff exceed the
         // Windows 1 MiB main-thread reserve in a debug executable.
         println!("cargo:rustc-link-arg-bin=game=/STACK:16777216");
