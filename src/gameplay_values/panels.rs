@@ -412,3 +412,32 @@ pub const FRONTEND_SCROLL_EVENT: u32 = 25;
 
 pub const FRONTEND_DESCRIPTOR_ANGLE: f32 = 180.;
 pub const FRONTEND_DESCRIPTOR_KIND: u16 = 11;
+
+// Secondary statistics layout and controls.
+pub const FRONTEND_ACTION_MODE: u32 = 3;
+pub const FRONTEND_STATS_SPAN: u32 = 0x16d8;
+pub const FRONTEND_STATS_TEXT_REGIONS: [usize; 10] = [1, 2, 3, 14, 15, 16, 17, 18, 19, 4];
+pub const FRONTEND_STATS_TEXT_STYLES: [u32; 10] = [9, 9, 3, 3, 3, 3, 3, 3, 3, 9];
+pub const FRONTEND_STATS_TEXT_FONTS: [u32; 10] = [4, 1, 1, 0, 0, 0, 0, 0, 0, 1];
+pub const FRONTEND_STATS_TEXT_IDS: [Option<u32>; 10] = [
+    Some(1676),
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    Some(1621),
+];
+pub const FRONTEND_STATS_SELECTOR_REGIONS: [usize; 9] = [26, 5, 6, 20, 21, 22, 23, 24, 25];
+pub const FRONTEND_STATS_OK: u32 = 1435;
+pub const FRONTEND_STATS_OK_RGB: [u8; 3] = [80, 148, 34];
+pub const FRONTEND_STATS_MODE_IDS: [u32; 6] = [1386, 1382, 1381, 1383, 1387, 1538];
+pub const FRONTEND_STATS_PLAYER_SELECTOR_START: usize = 3;
+pub const FRONTEND_STATS_PLAYER_NOTICE_START: usize = 3;
+pub const FRONTEND_STATS_PLAYER_COUNT: usize = 6;
+pub const FRONTEND_STATS_LAST_MODE: i32 = 5;
+pub const FRONTEND_STATS_MODE_NOTICE: usize = 9;
+pub const FRONTEND_STATS_GAME_MODE: i32 = 4;

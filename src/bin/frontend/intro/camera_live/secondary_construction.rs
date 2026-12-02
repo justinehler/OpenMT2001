@@ -15,6 +15,7 @@ pub struct Secondary {
     group: PointerGroup,
     failed: bool,
     resume: Option<resume_construction::Resume>,
+    statistics: Option<frontend_stats_construction::Statistics>,
     mode_menu: Option<frontend_mode_construction::ModeMenu>,
     save_name: Option<frontend_save_name_construction::SaveName>,
     registration: Option<frontend_registration_construction::Registration>,
@@ -63,6 +64,7 @@ impl Secondary {
             },
             failed: false,
             resume: None,
+            statistics: None,
             mode_menu: None,
             save_name: None,
             registration: None,
@@ -170,3 +172,6 @@ pub(crate) mod frontend_save_name_construction;
 
 #[path = "frontend_mode_construction.rs"]
 pub(crate) mod frontend_mode_construction;
+
+#[path = "frontend_stats_construction.rs"]
+pub(crate) mod frontend_stats_construction;
