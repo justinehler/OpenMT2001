@@ -2048,6 +2048,8 @@ impl<'data> Session<'data> {
                 .ok_or("loaded player metadata exceeds six slots")?;
             // 48cdd2 tests kind at metadata+4, then copies difficulty+2c.
             // The character/style at+0 must not decide whether this is AI.
+            // Player preflight permits differing kinds, but refuses a human
+            // allocation when this setup kind requires the AI-sized tail.
             if u32::from_le_bytes(metadata[4..8].try_into().unwrap()) == 1 {
                 player
                     .bytes

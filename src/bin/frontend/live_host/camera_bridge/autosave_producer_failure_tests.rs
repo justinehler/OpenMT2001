@@ -568,7 +568,16 @@ fn run(retirement: bool) {
             assert_eq!(host.cash_arrow,cash,"later animation tail must stop at retirement");
             assert!(host.autosave_status.is_none(),"typed retirement is neither a saved slot nor recoverable save failure");
             assert_eq!(fs::read(&slot).unwrap(),b"retained prior slot");
-            assert_eq!(fs::read_dir(slot.parent().unwrap()).unwrap().count(),1,"staged temp must be removed");
+            {
+                // Durable writers keep one persistent lock inode; any other
+                // entry besides the prior slot would be a leaked staging file.
+                let mut names:Vec<_>=fs::read_dir(slot.parent().unwrap()).unwrap()
+                    .map(|e|e.unwrap().file_name().into_string().unwrap()).collect();
+                names.sort();
+                let mut expected=vec![".openmt-write.lock".to_owned(),slot.file_name().unwrap().to_str().unwrap().to_owned()];
+                expected.sort();
+                assert_eq!(names,expected,"staged temp must be removed");
+            }
             assert!(closure_due(&session).is_none(),"completed closure queue node must stay consumed");
             assert!(session.live_commands.snapshot().unwrap().iter().any(|(_,outer,_,_,c)|
                 matches!(c,Command::Auction{descriptor} if word(descriptor,4)==0x16) && *outer>due),
