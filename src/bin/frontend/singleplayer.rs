@@ -136,6 +136,49 @@ mod campaign_picker_tests {
         }
     }
 
+    #[test]
+    fn participant_back_reopens_campaign_picker() {
+        let scratch = Scratch::new();
+        let catalog = catalog(&[200021, 200022]);
+        let mut panel = panel();
+        panel.scripts_root = scratch.scripts(&catalog, HUMAN_ONLY);
+        panel.open(false, "Player", catalog, scratch.profile());
+        panel.activate(6); // choose the second registered scenario
+        panel.activate(4); // Hard
+        panel.activate(0); // participant setup
+        assert!(panel.character_screen);
+        assert_eq!(panel.scenario_id, Some(200022));
+        assert_eq!(panel.difficulty, 2);
+        panel.activate(1); // same Back action used by the window
+        assert!(panel.visible && !panel.character_screen);
+        assert_eq!(panel.difficulty, 0);
+        assert_eq!(panel.scenario_id, Some(200021));
+        assert!(panel.roster.is_none());
+        panel.activate(0);
+        panel.activate(0);
+        let request = panel.request.take().unwrap();
+        assert!(matches!(request.preview, Preview::Scenario(200021)));
+        assert!(matches!(request.difficulty, Difficulty::Easy));
+    }
+
+    #[test]
+    fn participant_back_reopens_custom_picker() {
+        let scratch = Scratch::new();
+        let mut panel = custom_panel(&scratch);
+        panel.activate(12); // first level below the group header
+        panel.activate(4); // Hard
+        panel.activate(0);
+        assert!(panel.character_screen);
+        panel.activate(1);
+        assert!(panel.visible && !panel.character_screen);
+        assert_eq!(panel.difficulty, 0);
+        let custom = panel.custom.as_ref().unwrap();
+        assert_eq!(custom.selected, None); // fresh picker attempts the header
+        assert!(custom.roster.is_none());
+        assert_eq!(custom.first, 0);
+        assert!(!panel.keyboard_enabled(0));
+    }
+
     fn held_sample(
         panel: &mut SinglePlayer,
         input: &mut crate::menu::PickerInput,
@@ -2570,7 +2613,17 @@ impl SinglePlayer {
             self.tutorial_screen = false;
             self.visible = false;
         } else if self.character_screen && !self.sandbox {
+            // 4a8e50 presents the parent picker through its open handler
+            // (49b250/499f90), rebuilding selection and restoring Easy.
             self.character_screen = false;
+            self.roster = None;
+            self.difficulty = 0;
+            if let Some(catalog) = self.catalog.as_mut() {
+                catalog.difficulty = 0;
+                self.scenario_rows = scenario_rows_for(catalog);
+                self.scenario_id = scenario_preselection(catalog);
+            }
+            self.reset_custom_picker();
         } else {
             self.visible = false;
         }
