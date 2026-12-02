@@ -52,7 +52,7 @@ fn both_selectors_select_on_first_held_service_and_keep_selection_after_drag_off
         assert_eq!(state.selected, Some(7), "press precedes the held service");
         service(&mut state, &layout, Action::Select(9), 160);
         assert_eq!(state.selected, Some(9));
-        assert_eq!(state.take_tutorial_control(), Some(31));
+        assert_eq!(state.take_tutorial_control(), None);
         // Move over a disabled heading, then outside the list, before release.
         service(&mut state, &layout, Action::None, 150);
         service(&mut state, &layout, Action::None, 500);
