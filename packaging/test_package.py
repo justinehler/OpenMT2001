@@ -487,11 +487,11 @@ class PackagingTests(unittest.TestCase):
     def test_checksums_cover_all_archives_and_reject_missing_platform(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            for target in package.TARGETS:
-                (root / package.archive_name(target)).write_bytes(target.encode())
+            for name in set(package.RELEASE_FILE_NAMES) - {package.MACOS_DMG}:
+                (root / name).write_bytes(name.encode())
             package.checksums(root)
             lines = (root / "SHA256SUMS").read_text().splitlines()
-            self.assertEqual(len(lines), 3)
+            self.assertEqual(len(lines), 7)
             for line in lines:
                 digest, name = line.split("  ")
                 self.assertEqual(digest, hashlib.sha256((root / name).read_bytes()).hexdigest())

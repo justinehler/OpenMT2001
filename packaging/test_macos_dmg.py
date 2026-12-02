@@ -118,7 +118,7 @@ class DmgWorkflowTests(unittest.TestCase):
                 if dmg:
                     (root / 'dist' / package.MACOS_DMG).touch()
                 result = subprocess.run(['bash', '-c', run], cwd=root, text=True, capture_output=True,
-                                        env=dict(os.environ, MACOS_SIGNED=signed, GITHUB_SHA='a' * 40),
+                                        env=dict(os.environ, MACOS_SIGNED=signed, GITHUB_SHA='a' * 40, GH_REPO='invented/example'),
                                         check=True)
                 self.assertEqual(result.stdout, expected)
 
@@ -126,7 +126,7 @@ class DmgWorkflowTests(unittest.TestCase):
         for kinds, dmg in ((('signed', 'adhoc'), True), (('signed',), True), (('signed',), False), (('adhoc',), False)):
             with self.subTest(kinds=kinds, dmg=dmg), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
-                signing.ArtifactSelectionTests().fixture(root, kinds, checksums=True)
+                signing.ArtifactSelectionTests().fixture(root, kinds, checksums=True, packages=True)
                 if dmg:
                     artifact = root / 'openmt2001-macos-arm64-dmg-signed'
                     artifact.mkdir()
@@ -134,7 +134,7 @@ class DmgWorkflowTests(unittest.TestCase):
                 package.select_artifacts(root)
                 package.checksums(root)
                 manifest = (root / 'SHA256SUMS').read_text()
-                self.assertEqual(len(manifest.splitlines()), 4 if dmg else 3)
+                self.assertEqual(len(manifest.splitlines()), 8 if dmg else 7)
                 self.assertEqual(package.MACOS_DMG in manifest, dmg)
                 if dmg:
                     self.assertEqual((root / package.MACOS_DMG).read_bytes(), synthetic_dmg())

@@ -212,9 +212,185 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  checksums:
+  appimage:
     needs: build
-    if: always() && needs.build.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          name: openmt2001-linux-x86_64
+          path: appimage-input
+      - name: Read pinned AppImage tools
+        run: python packaging/build-appimage.py pins >> "$GITHUB_ENV"
+      - name: Download and verify AppImage tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p appimage-tools
+          curl --fail --location --retry 2 "$APPIMAGETOOL_URL" -o appimage-tools/appimagetool.AppImage
+          curl --fail --location --retry 2 "$RUNTIME_URL" -o appimage-tools/runtime-x86_64
+          printf '%s  %s\n' "$APPIMAGETOOL_SHA256" appimage-tools/appimagetool.AppImage "$RUNTIME_SHA256" appimage-tools/runtime-x86_64 | sha256sum --check --strict
+          chmod +x appimage-tools/appimagetool.AppImage
+      - name: Build AppImage from portable Linux package
+        shell: bash
+        run: |
+          set -euo pipefail
+          python packaging/package.py inspect appimage-input/openmt2001-linux-x86_64.tar.gz
+          mkdir -p appimage-stage
+          tar -xzf appimage-input/openmt2001-linux-x86_64.tar.gz -C appimage-stage
+          python packaging/package.py identity >> "$GITHUB_ENV"
+      - name: Build and smoke AppImage without FUSE
+        shell: bash
+        run: |
+          set -euo pipefail
+          python packaging/build-appimage.py build appimage-stage/openmt2001-linux-x86_64 --version "$OPENMT_VERSION" --appimagetool appimage-tools/appimagetool.AppImage --runtime appimage-tools/runtime-x86_64
+          chmod +x dist/openmt2001-linux-x86_64.AppImage
+          python packaging/package.py inspect-appimage dist/openmt2001-linux-x86_64.AppImage
+          ./dist/openmt2001-linux-x86_64.AppImage --appimage-extract-and-run --version
+      - uses: actions/upload-artifact@v4
+        with:
+          name: openmt2001-linux-x86_64-appimage
+          path: dist/openmt2001-linux-x86_64.AppImage
+          if-no-files-found: error
+          retention-days: 14
+
+  linux-packages:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install native packaging tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y rpm
+      - uses: actions/download-artifact@v4
+        with:
+          name: openmt2001-linux-x86_64
+          path: linux-artifact
+      - name: Build Debian and RPM installers
+        run: |
+          mkdir -p _linux-package dist
+          tar -xzf linux-artifact/openmt2001-linux-x86_64.tar.gz -C _linux-package
+          python packaging/build-linux-packages.py _linux-package/openmt2001-linux-x86_64
+      - name: Inspect native packages
+        run: |
+          dpkg-deb --info dist/openmt2001-linux-x86_64.deb
+          dpkg-deb --contents dist/openmt2001-linux-x86_64.deb
+          rpm -qpl dist/openmt2001-linux-x86_64.rpm
+          rpm -qp --requires dist/openmt2001-linux-x86_64.rpm
+          python packaging/package.py inspect-linux-packages dist/*.deb dist/*.rpm
+          if command -v lintian >/dev/null 2>&1; then
+            lintian dist/openmt2001-linux-x86_64.deb
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: openmt2001-linux-x86_64-packages
+          path: |
+            dist/openmt2001-linux-x86_64.deb
+            dist/openmt2001-linux-x86_64.rpm
+          if-no-files-found: error
+          retention-days: 14
+
+  windows-installer:
+    needs: build
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          name: openmt2001-windows-x86_64
+          path: installer-input
+      - name: Select pinned Inno Setup compiler
+        shell: pwsh
+        run: |
+          # Runner images list Inno Setup, but their installed version can drift.
+          # 6.7.1 was released 2026-02-17; use precisely this Chocolatey version.
+          $pinned = '6.7.1'
+          $candidates = @(
+            "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+            "$env:ProgramFiles\Inno Setup 6\ISCC.exe"
+          )
+          # Always install the exact pinned version (the image's own copy can drift); the ISCC
+          # file-version fields are not a reliable way to read it back, so log what we find.
+          choco install innosetup --version=$pinned --no-progress --yes --allow-downgrade --force
+          if ($LASTEXITCODE -ne 0) { throw "Pinned Inno Setup installation failed: $LASTEXITCODE" }
+          $compiler = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if ($compiler) { Write-Output ("ISCC product version: " + (Get-Item $compiler).VersionInfo.ProductVersion + " file version: " + (Get-Item $compiler).VersionInfo.FileVersion) }
+          if (-not $compiler) { throw "Inno Setup $pinned compiler not found" }
+          "OPENMT_ISCC=$compiler" >> $env:GITHUB_ENV
+          Write-Output "Using Inno Setup $pinned at $compiler"
+      - name: Build and inspect Windows installer
+        shell: python
+        run: |
+          import os
+          from pathlib import Path
+          import re
+          import subprocess
+          import sys
+          import tomllib
+          import zipfile
+
+          sys.path.insert(0, str(Path('packaging').resolve()))
+          import package
+
+          archive = Path('installer-input/openmt2001-windows-x86_64.zip')
+          package.inspect(archive)
+          with zipfile.ZipFile(archive) as source:
+              source.extractall('installer-payload')
+          payload = Path('installer-payload/openmt2001-windows-x86_64').resolve()
+          version = tomllib.loads(Path('crates/game/Cargo.toml').read_text(encoding='utf-8'))['package']['version']
+          # Inno's numeric version resource must be sourced from Cargo, not a tag.
+          assert re.fullmatch(r'\d+\.\d+\.\d+', version), version
+          commit = (payload / 'COMMIT').read_text(encoding='utf-8').strip()
+          assert re.fullmatch(r'[0-9a-f]{40}', commit) and commit == os.environ['GITHUB_SHA'], commit
+          subprocess.run([os.environ['OPENMT_ISCC'], '/DPackageDir=' + str(payload),
+                          '/DAppVersion=' + version, '/DAppCommit=' + commit,
+                          '/O' + str(Path('installer-dist').resolve()),
+                          str(Path('packaging/windows/OpenMT2001.iss').resolve())], check=True)
+          package.inspect_installer(Path('installer-dist/openmt2001-windows-x86_64-setup.exe'))
+          with open(os.environ['GITHUB_ENV'], 'a', encoding='utf-8') as environment:
+              environment.write(f'OPENMT_INSTALLER_VERSION={version}\nOPENMT_INSTALLER_COMMIT={commit}\n')
+      - uses: actions/upload-artifact@v4
+        with:
+          name: openmt2001-windows-x86_64-installer
+          path: installer-dist/openmt2001-windows-x86_64-setup.exe
+          if-no-files-found: error
+          retention-days: 14
+      - name: Prove silent install and data-preserving uninstall
+        shell: pwsh
+        run: |
+          python packaging/check_windows_installer.py `
+            installer-dist/openmt2001-windows-x86_64-setup.exe `
+            installer-payload/openmt2001-windows-x86_64 `
+            "$env:OPENMT_INSTALLER_VERSION" "$env:OPENMT_INSTALLER_COMMIT" installer-logs
+          if ($LASTEXITCODE -ne 0) { throw "Windows installer proof failed: $LASTEXITCODE" }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-installer-logs
+          path: installer-logs/*
+          if-no-files-found: ignore
+          retention-days: 14
+
+  checksums:
+    needs: [build, appimage, linux-packages, windows-installer]
+    if: >-
+      always() && needs.build.result == 'success' &&
+      needs.appimage.result == 'success' && needs.linux-packages.result == 'success' &&
+      needs.windows-installer.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
@@ -232,15 +408,24 @@ jobs:
       - name: Select platform archives (prefer notarized macOS)
         run: python packaging/package.py select-artifacts dist
       - name: Generate SHA256SUMS
-        run: python packaging/package.py checksums dist
+        run: >-
+          python packaging/package.py checksums dist
+          --expect openmt2001-linux-x86_64.AppImage
+          --expect openmt2001-linux-x86_64.deb
+          --expect openmt2001-linux-x86_64.rpm
+          --expect openmt2001-linux-x86_64.tar.gz
+          --expect openmt2001-windows-x86_64-setup.exe
+          --expect openmt2001-windows-x86_64.zip
+          --expect openmt2001-macos-arm64.tar.gz
       - uses: actions/upload-artifact@v4
         with:
           name: SHA256SUMS
           path: dist/SHA256SUMS
           if-no-files-found: error
           retention-days: 14
-      # Callers can publish once every platform build and the baseline ad-hoc
-      # checksum artifact have succeeded; they regenerate checksums after selection.
+      # Callers publish only after all recommended packages and the baseline
+      # ad-hoc checksum artifact succeed; signing remains optional.
+      # Callers regenerate checksums after signed-or-ad-hoc selection.
       - name: Record successful platform builds
         id: build-result
         run: echo 'result=success' >> "$GITHUB_OUTPUT"
