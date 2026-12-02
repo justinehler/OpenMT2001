@@ -246,9 +246,34 @@ impl Load {
         );
         self.directories = vec![
             self.profile_root.join("saves"),
+            // Native 0x494ac0 enumerates saves directly inside this profile.
+            self.profile_root.clone(),
+            self.profile_root.join("imports"),
             self.app_root.join("saves"),
-            self.import_directory.clone(),
         ];
+        self.directories.push(self.import_directory.clone());
+    }
+    fn directory_visible(&self, directory: &std::path::Path) -> bool {
+        let resolved =
+            |path: &std::path::Path| fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
+        let imports = resolved(directory);
+        let profiles = resolved(&self.app_root.join("profiles"));
+        let selected = resolved(&self.profile_root);
+        let profile_owned = imports
+            .strip_prefix(&profiles)
+            .ok()
+            .and_then(|relative| relative.components().next())
+            .is_some_and(|owner| {
+                crate::save_menu::progress_for_profile_root(
+                    &self.app_root,
+                    &self.app_root.join("profiles").join(owner.as_os_str()),
+                )
+                .is_some()
+            });
+        // The global --save-dir has no ownership mapping and deliberately stays
+        // shared and read-only. Only a directory inside a known encoded profile
+        // follows its owner; resolve aliases before deciding which profile owns it.
+        !profile_owned || imports.starts_with(selected)
     }
     pub fn open(&mut self) {
         self.visible = true;
@@ -278,6 +303,9 @@ impl Load {
                 .map(|slot| slot.id)
                 .collect::<std::collections::BTreeSet<_>>();
             for directory in &self.directories {
+                if !self.directory_visible(directory) {
+                    continue;
+                }
                 let files = match fs::read_dir(directory) {
                     Ok(f) => f,
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,

@@ -473,13 +473,15 @@ mod campaign_picker_tests {
         input.cancel();
         assert!(panel.is_scroll_track(Some(base + 5)));
         assert!(panel.drag_track(Some(base + 5), [310., 429.]));
-        let last_point = [80., 105. + (rows - 1) as f32 * 12.];
+        assert_eq!(panel.scenario_first, ids.len() - rows + 1);
+        assert_eq!(panel.hit([80., 105. + (rows - 1) as f32 * 12.]), None);
+        let last_point = [80., 105. + (rows - 2) as f32 * 12.];
         assert!(held_sample(&mut panel, &mut input, last_point, true));
         assert_eq!(panel.scenario_id, Some(200059));
         input.cancel();
         panel.pointer([80., 105.]);
         panel.scroll(-1);
-        assert_eq!(panel.hit([80., 105.]), Some(5 + ids.len() - rows - 1));
+        assert_eq!(panel.hit([80., 105.]), Some(5 + ids.len() - rows));
         panel.activate(0);
         assert!(panel.character_screen);
         panel.activate(0);
@@ -501,7 +503,7 @@ mod campaign_picker_tests {
         let target = panel
             .hit(p)
             .and_then(|i| panel.held_control(i).map(|kind| ((7, i), kind)));
-        let pulse = input.sample_target(target, service);
+        let pulse = input.sample_target(target, service, !service);
         if let Some((_, i)) = pulse {
             panel.activate(i);
         }
@@ -772,6 +774,24 @@ mod campaign_picker_tests {
     }
 
     impl SinglePlayer {
+        pub(crate) fn campaign_extent_test_fixture() -> Self {
+            let scratch = Scratch::new();
+            let catalog = catalog(&(200020..200060).collect::<Vec<_>>());
+            let mut panel = custom_panel(&scratch);
+            panel.scripts_root = scratch.scripts(&catalog, HUMAN_ONLY);
+            panel.open(false, "Player", catalog, scratch.profile());
+            panel
+        }
+        pub(crate) fn campaign_extent_test_layout(&self) -> (usize, usize, usize) {
+            (
+                self.scenario_first,
+                self.scenario_rows.len(),
+                self.scenario_list_layout().unwrap().visible_rows(),
+            )
+        }
+        pub(crate) fn campaign_extent_test_rows(&mut self, rows: usize) {
+            self.scenario_rows.truncate(rows);
+        }
         pub(crate) fn held_overflow_test_fixture() -> Self {
             let scratch = Scratch::new();
             let mut panel = custom_panel(&scratch);
@@ -2941,9 +2961,7 @@ impl SinglePlayer {
     fn scenario_list_limit(&self) -> usize {
         self.scenario_list_layout()
             .map(|layout| {
-                self.scenario_rows
-                    .len()
-                    .saturating_sub(layout.visible_rows())
+                ui::list_slider_extent(self.scenario_rows.len(), layout.visible_rows()) as usize
             })
             .unwrap_or(0)
     }
