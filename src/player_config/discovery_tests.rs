@@ -210,7 +210,7 @@ fn source_failures_keep_diagnoses_and_explain_detected_version_support() {
     fs::create_dir_all(pieces.join("Standard")).unwrap();
     let error = super::super::disc::detect(&pieces).err().unwrap();
     assert!(error.contains("installer or patch"), "{error}");
-    assert!(error.contains("patch alone"), "{error}");
+    assert!(error.contains("only a patch"), "{error}");
     let paths = tree(&temp.path().join("source"));
     let source =
         super::super::setup_report::SourceSpec::inspect(&paths.assets, &paths, true).unwrap();

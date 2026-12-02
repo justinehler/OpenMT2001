@@ -380,7 +380,7 @@ mod tests {
         assert!(
             ui.error
                 .unwrap()
-                .contains("OpenMT2001 could not prepare game files")
+                .contains("Cannot read complete game files")
         );
         assert!(!file.exists());
     }

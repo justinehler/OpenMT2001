@@ -1,22 +1,34 @@
 //! Native launcher UI. Called on the main thread, before winit/media startup.
 use super::setup_report::{SetupReport, SourceSpec};
 use super::{Config, GamePaths, config_path, version_notice};
-use rfd::{FileDialog, MessageButtons, MessageDialog, MessageDialogResult, MessageLevel};
+use backend::{Backend, FileDialog, MessageDialog, SystemBackend};
+use rfd::{MessageButtons, MessageDialogResult, MessageLevel};
+mod backend;
 use std::path::{Path, PathBuf};
+mod cancel;
 mod command;
+mod destination;
+#[cfg(test)]
+mod feedback_tests;
+mod language;
+mod planning;
+mod publication;
 #[cfg(test)]
 mod repair_tests;
+mod storage;
+#[cfg(test)]
+mod wording_tests;
 pub use command::{Options, SetupFailure, resolve_with_options};
 
-fn retry(message: &str) -> bool {
+fn retry(backend: &mut impl Backend, message: &str) -> bool {
     MessageDialog::new()
         .set_title("OpenMT2001 setup")
         .set_level(MessageLevel::Error)
         .set_description(format!(
-            "{message}\n\nChoose OK to select a game source again, or Cancel to quit."
+            "{message}\n\nChoose OK to choose your full game folder or disc again. If you have only a patch, locate your own full copy first. Cancel closes setup."
         ))
         .set_buttons(MessageButtons::OkCancel)
-        .show()
+        .show(backend)
         == MessageDialogResult::Ok
 }
 pub fn show_error(message: &str) {
@@ -25,7 +37,7 @@ pub fn show_error(message: &str) {
         .set_level(MessageLevel::Error)
         .set_description(message)
         .set_buttons(MessageButtons::Ok)
-        .show();
+        .show(&mut SystemBackend::default());
 }
 /// Modal errors belong only to a double-click launch or a setup flow that
 /// actually opened a picker. Desktop shortcuts with arguments also need visible
@@ -104,6 +116,18 @@ enum PatchChoice {
     Cancel,
 }
 trait Dialogs {
+    fn storage_info(
+        &mut self,
+        _file: &Path,
+        _paths: &GamePaths,
+        _source: &SourceSpec,
+        _config: &Config,
+    ) {
+    }
+    fn working(&mut self, message: &str) -> Option<super::disc::progress::ProgressWindow> {
+        eprintln!("{message}");
+        None
+    }
     fn configuration_warning(&mut self, message: &str) {
         eprintln!("{message}");
     }
@@ -139,14 +163,43 @@ trait Dialogs {
     ) -> Result<super::disc::StagedGame, String> {
         plan.extract(data, super::disc::available_space, |_| true)
     }
+    fn data_destination(&mut self, default: &Path, _bytes: u64) -> Result<Option<PathBuf>, String> {
+        Ok(Some(default.into()))
+    }
+    fn publish_config(&mut self, config: &Config, file: &Path) -> Result<(), String> {
+        config.save(file)
+    }
     fn save_config(&self) -> bool {
         true
     }
 }
-struct NativeDialogs<'a> {
+struct NativeDialogs<'a, B = SystemBackend> {
     launch: &'a mut Launch,
+    backend: B,
+    selected_data: Option<PathBuf>,
+    storage: Option<storage::StorageInfo>,
 }
-impl Dialogs for NativeDialogs<'_> {
+impl<B: Backend> Dialogs for NativeDialogs<'_, B> {
+    fn storage_info(
+        &mut self,
+        file: &Path,
+        paths: &GamePaths,
+        source: &SourceSpec,
+        config: &Config,
+    ) {
+        self.storage = Some(storage::StorageInfo::new(file, paths, source, config));
+    }
+    fn working(&mut self, message: &str) -> Option<super::disc::progress::ProgressWindow> {
+        self.backend.working(message)
+    }
+    fn data_destination(&mut self, default: &Path, bytes: u64) -> Result<Option<PathBuf>, String> {
+        Ok(destination::choose(
+            &mut self.backend,
+            &mut self.selected_data,
+            default,
+            bytes,
+        ))
+    }
     fn configuration_warning(&mut self, message: &str) {
         eprintln!("{message}");
         MessageDialog::new()
@@ -154,86 +207,45 @@ impl Dialogs for NativeDialogs<'_> {
             .set_level(MessageLevel::Warning)
             .set_description(message)
             .set_buttons(MessageButtons::Ok)
-            .show();
+            .show(&mut self.backend);
     }
     fn pick_folder(&mut self) -> Option<PathBuf> {
         self.launch.opened_picker();
-        // Native pickers cannot portably select files and folders together.
-        // Choose the source kind, then select exactly one source.
-        match MessageDialog::new()
+        loop {
+            let chosen = match MessageDialog::new()
             .set_title("OpenMT2001 setup")
-            .set_description("Choose your own installed game folder, a mounted/physical disc or copied disc folder, or an ISO disc image. No installer will be run.")
+            .set_description("OpenMT2001 needs the files from your own full copy of Monopoly Tycoon. Choose its installed folder, an original or copied disc folder, or an ISO disc image. A version 1.4 patch alone is not a full game; you can add your own patch after choosing the full copy. If you do not have the original files, close setup and locate your own copy before trying again. Your files stay unchanged and no installer will run.")
             .set_buttons(MessageButtons::YesNoCancelCustom("Folder or disc".into(), "ISO file".into(), "Cancel".into()))
-            .show()
-        {
-            MessageDialogResult::Custom(choice) if choice == "Folder or disc" => FileDialog::new().set_title("Select your game folder or disc root").pick_folder(),
-            MessageDialogResult::Custom(choice) if choice == "ISO file" => FileDialog::new().set_title("Select your game disc ISO").add_filter("ISO disc image", &["iso"]).pick_file(),
-            _ => None,
+            .show(&mut self.backend)
+            {
+                MessageDialogResult::Custom(choice) if choice == "Folder or disc" => FileDialog::new().set_title("Choose your installed game folder or the top-level folder of your disc").pick_folder(&mut self.backend),
+                MessageDialogResult::Custom(choice) if choice == "ISO file" => FileDialog::new().set_title("Choose an ISO image of your original game disc").add_filter("ISO disc image", &["iso"]).pick_file(&mut self.backend),
+                _ => return None,
+            };
+            if chosen.is_some() || self.backend.has_failure() {
+                return chosen;
+            }
         }
     }
     fn choose_language(&mut self, paths: &mut GamePaths) -> Result<bool, String> {
-        let choices = language_choices(paths);
-        if choices.len() <= 1 {
-            return Ok(true);
-        }
-        let current = paths
-            .language
-            .file_name()
-            .unwrap_or_default()
-            .to_string_lossy();
-        match MessageDialog::new()
-            .set_title("OpenMT2001 language")
-            .set_description(format!(
-                "Found languages: {}.\nSelected: {current}.",
-                choices
-                    .iter()
-                    .filter_map(|p| p.file_name())
-                    .map(|p| p.to_string_lossy())
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ))
-            .set_buttons(MessageButtons::YesNoCancelCustom(
-                format!("Use {current}"),
-                "Choose language".into(),
-                "Cancel setup".into(),
-            ))
-            .show()
-        {
-            MessageDialogResult::Custom(choice) if choice == format!("Use {current}") => Ok(true),
-            MessageDialogResult::Custom(choice) if choice == "Choose language" => {
-                let Some(folder) = FileDialog::new()
-                    .set_title("Select a language folder")
-                    .set_directory(paths.language.parent().unwrap_or(&paths.assets))
-                    .pick_folder()
-                else {
-                    return Ok(false);
-                };
-                let selected = folder.canonicalize().map_err(|e| e.to_string())?;
-                if !choices
-                    .iter()
-                    .any(|p| p.canonicalize().ok().as_ref() == Some(&selected))
-                {
-                    return Err("Choose one of the detected language folders".into());
-                }
-                paths.language = selected;
-                Ok(true)
-            }
-            _ => Ok(false),
-        }
+        Ok(language::select(&mut self.backend, paths))
     }
+
     fn pick_patch(&mut self, _source: &str) -> PatchChoice {
-        match MessageDialog::new()
+        loop {
+            match MessageDialog::new()
             .set_title("OpenMT2001 optional patch")
-            .set_description(format!("{_source}\n\nUse a patch file you already have? Setup reads its payload into a separate private copy. Your source and patch stay unchanged. You can skip this step."))
+            .set_description(format!("{_source}\n\nOptional: add your own version 1.4 patch (.exe). Setup can read supported patch files without running them; other download formats may not work. It copies the game into a separate engine folder and leaves your files unchanged. Choose Skip patch to use your current copy."))
             .set_buttons(MessageButtons::YesNoCancelCustom("Choose patch".into(), "Skip patch".into(), "Cancel setup".into()))
-            .show()
-        {
-            MessageDialogResult::Custom(choice) if choice == "Choose patch" => FileDialog::new()
-                .set_title("Select your own patch file (read only, never run)")
-                .add_filter("Patch archive", &["exe"]).pick_file()
-                .map(PatchChoice::File).unwrap_or(PatchChoice::Cancel),
-            MessageDialogResult::Custom(choice) if choice == "Skip patch" => PatchChoice::Skip,
-            _ => PatchChoice::Cancel,
+            .show(&mut self.backend)
+            {
+                MessageDialogResult::Custom(choice) if choice == "Choose patch" => {
+                    if let Some(file) = FileDialog::new().set_title("Choose your version 1.4 patch file (it will not be run)").add_filter("Patch file (.exe)", &["exe"]).pick_file(&mut self.backend) { return PatchChoice::File(file); }
+                    if self.backend.has_failure() { return PatchChoice::Cancel; }
+                }
+                MessageDialogResult::Custom(choice) if choice == "Skip patch" => return PatchChoice::Skip,
+                _ => return PatchChoice::Cancel,
+            }
         }
     }
     fn extract_patch(
@@ -250,7 +262,7 @@ impl Dialogs for NativeDialogs<'_> {
             .set_level(MessageLevel::Info)
             .set_description(message)
             .set_buttons(MessageButtons::OkCancel)
-            .show()
+            .show(&mut self.backend)
             == MessageDialogResult::Ok
     }
     fn extract_disc(
@@ -267,15 +279,40 @@ impl Dialogs for NativeDialogs<'_> {
         MessageDialog::new().set_title("OpenMT2001 patch")
             .set_level(MessageLevel::Error)
             .set_description(format!("{message}\n\nChoose OK to choose another patch or skip it, or Cancel to quit setup."))
-            .set_buttons(MessageButtons::OkCancel).show() == MessageDialogResult::Ok
+            .set_buttons(MessageButtons::OkCancel).show(&mut self.backend) == MessageDialogResult::Ok
     }
     fn retry(&mut self, message: &str) -> bool {
-        retry(message)
+        retry(&mut self.backend, message)
     }
     fn continue_version(&mut self, message: &str) -> bool {
         self.final_report(message, true)
     }
     fn final_report(&mut self, message: &str, warning: bool) -> bool {
+        if let Some(storage) = &self.storage {
+            loop {
+                match MessageDialog::new()
+                    .set_title("OpenMT2001 setup report")
+                    .set_level(if warning {
+                        MessageLevel::Warning
+                    } else {
+                        MessageLevel::Info
+                    })
+                    .set_description(format!("{message}\n\n{}", storage.note()))
+                    .set_buttons(MessageButtons::YesNoCancelCustom(
+                        "Start game".into(),
+                        "Storage details".into(),
+                        "Cancel setup".into(),
+                    ))
+                    .show(&mut self.backend)
+                {
+                    MessageDialogResult::Custom(choice) if choice == "Start game" => return true,
+                    MessageDialogResult::Custom(choice) if choice == "Storage details" => {
+                        storage.show(&mut self.backend)
+                    }
+                    _ => return false,
+                }
+            }
+        }
         MessageDialog::new()
             .set_title("OpenMT2001 setup report")
             .set_level(if warning {
@@ -285,7 +322,7 @@ impl Dialogs for NativeDialogs<'_> {
             })
             .set_description(message)
             .set_buttons(MessageButtons::OkCancel)
-            .show()
+            .show(&mut self.backend)
             == MessageDialogResult::Ok
     }
 }
@@ -297,10 +334,18 @@ fn finish(
     mut report: Option<SetupReport>,
     dialogs: &mut impl Dialogs,
 ) -> Result<Option<GamePaths>, String> {
-    paths.validate()?;
+    let busy = dialogs.working("Checking game files before starting");
+    let checked_paths = paths.clone();
+    let Some(notice) = planning::run(busy, move || {
+        checked_paths
+            .validate()
+            .and_then(|()| version_notice(&checked_paths))
+    })?
+    else {
+        return Ok(None);
+    };
     let mut updated = config.clone();
     let mut changed = save_game;
-    let notice = version_notice(&paths)?;
     let acknowledged = notice.as_ref().is_some_and(|notice| {
         updated
             .extensions
@@ -313,6 +358,7 @@ fn finish(
             })
     });
     if let Some(report) = &mut report {
+        dialogs.storage_info(file, &paths, &report.source, config);
         report.findings.extend(
             notice
                 .as_ref()
@@ -364,7 +410,7 @@ fn finish(
         );
     }
     if changed && dialogs.save_config() {
-        updated.save(file)?;
+        dialogs.publish_config(&updated, file)?;
     }
     *config = updated;
     Ok(Some(paths))
@@ -393,18 +439,27 @@ fn optional_patch(
         match dialogs.pick_patch(&source.description()) {
             PatchChoice::Cancel => return Ok(None),
             PatchChoice::Skip => {
-                return finish(
-                    paths.clone(),
-                    config,
-                    file,
-                    true,
-                    Some(SetupReport::inspect(source, &paths)?),
-                    dialogs,
-                );
+                let busy = dialogs.working("Checking files for the setup report");
+                let report_paths = paths.clone();
+                let report_source = source.clone();
+                let Some(report) = planning::run(busy, move || {
+                    SetupReport::inspect(report_source, &report_paths)
+                })?
+                else {
+                    return Ok(None);
+                };
+                return finish(paths.clone(), config, file, true, Some(report), dialogs);
             }
             PatchChoice::File(patch) => {
-                let plan = match super::patch_overlay::OverlayPlan::open(&paths, &patch) {
-                    Ok(plan) => plan,
+                let busy = dialogs.working("Checking the selected patch");
+                let plan_paths = paths.clone();
+                let plan_patch = patch.clone();
+                let planned = planning::run(busy, move || {
+                    super::patch_overlay::OverlayPlan::open(&plan_paths, &plan_patch)
+                });
+                let plan = match planned {
+                    Ok(Some(plan)) => plan,
+                    Ok(None) => return Ok(None),
                     Err(error) => {
                         if dialogs.retry_patch(&error) {
                             continue;
@@ -412,12 +467,15 @@ fn optional_patch(
                         return Ok(None);
                     }
                 };
-                let data = data_directory()?;
+                let Some(data) = dialogs.data_destination(&data_directory()?, plan.total_bytes)?
+                else {
+                    return Ok(None);
+                };
                 let available = super::disc::available_space(
                     &super::disc::existing_ancestor(&data).map_err(|e| e.to_string())?,
                 )
                 .map_err(|e| e.to_string())?;
-                if !dialogs.confirm_disc(&format!("Patch staging and overlay need {} bytes under '{}'; {available} bytes available. Your source and patch stay unchanged. Continue?", plan.total_bytes, data.display())) { return Ok(None); }
+                if !dialogs.confirm_disc(&format!("Setup needs about {} to prepare a separate patched copy under '{}'; {} free. Your original files and patch stay unchanged. Continue? Escape or closing the progress window cancels the copy.", super::disc::display_size(plan.total_bytes), super::setup_report::compact_path(&data), super::disc::display_size(available))) { return Ok(None); }
                 let mut staged = match dialogs.extract_patch(&plan, &data) {
                     Ok(staged) => staged,
                     Err(error)
@@ -435,7 +493,15 @@ fn optional_patch(
                 staged.watch_publication(file);
                 let mut updated = config.clone();
                 staged.record(&mut updated);
-                let mut report = SetupReport::inspect(source, &staged.paths)?;
+                let busy = dialogs.working("Checking files for the setup report");
+                let report_paths = staged.paths.clone();
+                let report_source = source.clone();
+                let Some(mut report) = planning::run(busy, move || {
+                    SetupReport::inspect(report_source, &report_paths)
+                })?
+                else {
+                    return Ok(None);
+                };
                 report.findings.push(staged.report());
                 let result = finish(
                     staged.paths.clone(),
@@ -444,12 +510,23 @@ fn optional_patch(
                     true,
                     Some(report),
                     dialogs,
-                )?;
-                if result.is_some() {
-                    staged.retain();
-                    *config = updated;
-                }
-                return Ok(result);
+                );
+                return match result {
+                    Ok(Some(paths)) => {
+                        staged.retain();
+                        *config = updated;
+                        Ok(Some(paths))
+                    }
+                    Ok(None) => Ok(None),
+                    Err(error) => {
+                        if publication::must_retain(file, &staged.paths.assets, &error) {
+                            staged.retain();
+                            Err(publication::error(&error))
+                        } else {
+                            Err(error)
+                        }
+                    }
+                };
             }
         }
     }
@@ -479,12 +556,14 @@ pub fn resolve(
         })
         .map(Some);
     }
-    resolve_setup_at(
-        setup,
-        &config_path()?,
-        GamePaths::default(),
-        &mut NativeDialogs { launch },
-    )
+    let mut dialogs = NativeDialogs {
+        launch,
+        backend: SystemBackend::default(),
+        selected_data: None,
+        storage: None,
+    };
+    let result = resolve_setup_at(setup, &config_path()?, GamePaths::default(), &mut dialogs);
+    cancel::complete(result, &mut dialogs.backend)
 }
 
 fn resolve_console(
@@ -570,9 +649,22 @@ fn resolve_setup_with_data(
     dialogs: &mut impl Dialogs,
     data_directory: impl Fn() -> Result<PathBuf, String>,
 ) -> Result<Option<GamePaths>, String> {
-    let (mut config, recovered) = Config::load_for_setup_with_recovery(path, |message| {
-        dialogs.configuration_warning(message)
-    })?;
+    let mut warnings = Vec::new();
+    let loaded = Config::load_for_setup_with_recovery(
+        path,
+        |message| warnings.push(message.to_owned()),
+        |game| {
+            let busy = dialogs.working("Checking saved game files");
+            let game = game.clone();
+            planning::run(busy, move || game.validate())
+        },
+    )?;
+    let Some((mut config, recovered)) = loaded else {
+        return Ok(None);
+    };
+    for warning in warnings {
+        dialogs.configuration_warning(&warning);
+    }
     resolve_workflow(
         setup || recovered,
         path,
@@ -595,7 +687,12 @@ fn resolve_workflow(
 ) -> Result<Option<GamePaths>, String> {
     if !setup {
         let paths = config.game.clone().unwrap_or(defaults);
-        match paths.validate() {
+        let checked_paths = paths.clone();
+        let busy = dialogs.working("Checking game files");
+        let Some(validation) = planning::run(busy, move || Ok(checked_paths.validate()))? else {
+            return Ok(None);
+        };
+        match validation {
             Ok(()) => {
                 return finish(paths, config, path, false, None, dialogs);
             }
@@ -607,8 +704,21 @@ fn resolve_workflow(
         let Some(folder) = dialogs.pick_folder() else {
             return Ok(None);
         };
-        let detected = match super::disc::detect(&folder) {
-            Ok(detected) => detected,
+        let busy = dialogs.working("Checking the selected game files");
+        let check_folder = folder.clone();
+        let prepared = planning::run(busy, move || -> Result<_, String> {
+            let detected = super::disc::detect(&check_folder)?;
+            let source = match &detected {
+                super::disc::Detected::Installed(paths) => {
+                    Some(SourceSpec::inspect(&check_folder, paths, true)?)
+                }
+                super::disc::Detected::Disc(_) => None,
+            };
+            Ok((detected, source))
+        });
+        let (detected, mut source) = match prepared {
+            Ok(Some(prepared)) => prepared,
+            Ok(None) => return Ok(None),
             Err(error) => {
                 if dialogs.retry(&error) {
                     continue;
@@ -619,14 +729,15 @@ fn resolve_workflow(
         // Discovery accepts a parent containing the installed game. Protect
         // the detected input tree, rather than unrelated settings beside it.
         protect_detected_source(&folder, &detected)?;
+        let mut back_to_files = false;
         let result = match detected {
             super::disc::Detected::Installed(mut paths) => {
-                let mut source = SourceSpec::inspect(&folder, &paths, true)?;
+                let mut source = source.take().ok_or("Missing game-file check result")?;
                 for (flag, value) in overrides {
                     paths.set_path(flag, value.clone());
                 }
                 if !dialogs.choose_language(&mut paths)? {
-                    return Ok(None);
+                    continue;
                 }
                 let mut updated = config.clone();
                 updated.extensions.remove("patch_overlay");
@@ -646,24 +757,37 @@ fn resolve_workflow(
             }
             super::disc::Detected::Disc(plan) => {
                 let mut import = || -> Result<Option<GamePaths>, String> {
-                    let data = data_directory()?;
+                    let Some(data) =
+                        dialogs.data_destination(&data_directory()?, plan.total_bytes)?
+                    else {
+                        return Ok(None);
+                    };
                     let available = super::disc::available_space(
                         &super::disc::existing_ancestor(&data).map_err(|e| e.to_string())?,
                     )
                     .map_err(|e| e.to_string())?;
                     if !dialogs.confirm_disc(&format!(
-                        "{}\n\n{available} bytes available. Continue? Escape or closing the progress window cancels extraction.",
-                        plan.description(&data)
+                        "{}\n\n{} free. Continue? Escape or closing the progress window cancels the copy.",
+                        plan.description(&data), super::disc::display_size(available)
                     )) {
                         return Ok(None);
                     }
                     let mut staged = dialogs.extract_disc(&plan, &data)?;
                     staged.watch_publication(path);
-                    let mut source = SourceSpec::inspect(&folder, &staged.paths, false)?;
+                    let busy = dialogs.working("Checking the copied game files");
+                    let check_folder = folder.clone();
+                    let check_paths = staged.paths.clone();
+                    let Some(mut source) = planning::run(busy, move || {
+                        SourceSpec::inspect(&check_folder, &check_paths, false)
+                    })?
+                    else {
+                        return Ok(None);
+                    };
                     for (flag, value) in overrides {
                         staged.paths.set_path(flag, value.clone());
                     }
                     if !dialogs.choose_language(&mut staged.paths)? {
+                        back_to_files = true;
                         return Ok(None);
                     }
                     source.locale = staged
@@ -686,18 +810,35 @@ fn resolve_workflow(
                         dialogs,
                         &data_directory,
                         source,
-                    )?;
-                    if result.is_some() && !updated.extensions.contains_key("patch_overlay") {
-                        staged.retain();
+                    );
+                    match result {
+                        Ok(paths) => {
+                            if paths.is_some() && !updated.extensions.contains_key("patch_overlay")
+                            {
+                                staged.retain();
+                            }
+                            *config = updated;
+                            Ok(paths)
+                        }
+                        Err(error) => {
+                            if publication::must_retain(path, &staged.paths.assets, &error) {
+                                staged.retain();
+                                Err(publication::error(&error))
+                            } else {
+                                Err(error)
+                            }
+                        }
                     }
-                    *config = updated;
-                    Ok(result)
                 };
                 import()
             }
         };
+        if back_to_files {
+            continue;
+        }
         match result {
             Ok(paths) => return Ok(paths),
+            Err(error) if error.starts_with(publication::UNCERTAIN) => return Err(error),
             Err(error) if error.ends_with("Extraction cancelled; configuration unchanged") => {
                 return Ok(None);
             }
@@ -1159,6 +1300,134 @@ mod tests {
         );
         assert!(!config.exists());
         assert!(!data.exists());
+    }
+    #[test]
+    fn failed_config_publication_keeps_any_prepared_game_referenced_by_saved_settings() {
+        struct FailSave {
+            ui: Ui,
+            published: bool,
+            saves: usize,
+        }
+        impl Dialogs for FailSave {
+            fn pick_folder(&mut self) -> Option<PathBuf> {
+                self.ui.pick_folder()
+            }
+            fn pick_patch(&mut self, source: &str) -> PatchChoice {
+                self.ui.pick_patch(source)
+            }
+            fn retry(&mut self, message: &str) -> bool {
+                self.ui.errors.push(message.into());
+                false
+            }
+            fn continue_version(&mut self, _: &str) -> bool {
+                true
+            }
+            fn publish_config(&mut self, config: &Config, file: &Path) -> Result<(), String> {
+                self.saves += 1;
+                if self.published {
+                    config.save(file)?;
+                }
+                Err("injected settings publication failure".into())
+            }
+        }
+        for published in [false, true] {
+            for patched in [false, true] {
+                let temp = tempfile::tempdir().unwrap();
+                let source = temp.path().join("source");
+                if patched {
+                    install(&source);
+                    for path in ["parameters/example.prm", "scripts/DEFAULT/example.lua"] {
+                        std::fs::write(source.join(path), b"Rt8_hQ7_p3").unwrap();
+                    }
+                } else {
+                    super::super::disc::tests::synthetic(&source);
+                }
+                let file = temp.path().join("engine/config.json");
+                Config::default().save(&file).unwrap();
+                let before = std::fs::read(&file).unwrap();
+                let data = temp.path().join("data");
+                let mut ui = FailSave {
+                    ui: Ui::new(vec![source]),
+                    published,
+                    saves: 0,
+                };
+                if patched {
+                    let patch = temp.path().join("patch.exe");
+                    crate::patch::tests::synthetic_patch(&patch);
+                    ui.ui.patch = Some(patch);
+                }
+                let result =
+                    resolve_setup_with_data(true, &file, missing(temp.path()), &mut ui, || {
+                        Ok(data.clone())
+                    });
+                assert_eq!(
+                    ui.saves, 1,
+                    "every fixture must reach the save boundary: {:?}",
+                    ui.ui.errors
+                );
+                if published {
+                    let saved = Config::load(&file).unwrap().game.unwrap();
+                    assert!(
+                        saved.assets.is_dir(),
+                        "published settings must never point at a discarded prepared copy"
+                    );
+                    assert!(saved.executable.is_file());
+                    assert!(result.unwrap_err().starts_with(publication::UNCERTAIN));
+                    assert!(
+                        ui.ui.errors.is_empty(),
+                        "a published save failure must not offer to choose original files again"
+                    );
+                } else {
+                    assert!(result.unwrap().is_none());
+                    assert_eq!(std::fs::read(&file).unwrap(), before);
+                    assert_eq!(std::fs::read_dir(data).unwrap().count(), 0);
+                }
+            }
+        }
+    }
+    #[test]
+    fn language_back_returns_to_game_files_and_disc_staging_is_cleaned() {
+        struct Back(Ui);
+        impl Dialogs for Back {
+            fn pick_folder(&mut self) -> Option<PathBuf> {
+                self.0.pick_folder()
+            }
+            fn choose_language(&mut self, _: &mut GamePaths) -> Result<bool, String> {
+                Ok(false)
+            }
+            fn retry(&mut self, message: &str) -> bool {
+                panic!("Back must not show an error: {message}")
+            }
+            fn continue_version(&mut self, _: &str) -> bool {
+                true
+            }
+        }
+        for disc in [false, true] {
+            let temp = tempfile::tempdir().unwrap();
+            let source = temp.path().join("source");
+            if disc {
+                super::super::disc::tests::synthetic(&source);
+            } else {
+                install(&source);
+            }
+            let file = temp.path().join("config/config.json");
+            Config::default().save(&file).unwrap();
+            let before = std::fs::read(&file).unwrap();
+            let data = temp.path().join("data");
+            let mut ui = Back(Ui::new(vec![source]));
+            assert!(
+                resolve_setup_with_data(true, &file, missing(temp.path()), &mut ui, || Ok(
+                    data.clone()
+                ))
+                .unwrap()
+                .is_none()
+            );
+            assert_eq!(ui.0.picks, 2, "Back must reopen game-file selection");
+            assert_eq!(std::fs::read(file).unwrap(), before);
+            if disc {
+                assert_eq!(std::fs::read_dir(data).unwrap().count(), 0);
+            }
+        }
     }
     fn install(root: &Path) -> GamePaths {
         super::super::discovery::tests::tree(root)

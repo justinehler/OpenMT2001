@@ -173,20 +173,18 @@ fn published_patch_sync_failure_keeps_the_prepared_game_files() {
         errors: vec![],
     };
     crate::durable_write::fail_next_post_publication_sync();
+    let error = resolve_setup_with_data(true, &file, GamePaths::default(), &mut ui, || {
+        Ok(root.path().join("data"))
+    })
+    .unwrap_err();
+    assert!(error.starts_with(publication::UNCERTAIN), "{error}");
     assert!(
-        resolve_setup_with_data(true, &file, GamePaths::default(), &mut ui, || Ok(root
-            .path()
-            .join("data")))
-        .unwrap()
-        .is_none()
+        error.contains("saved new settings") && error.contains("game files are kept"),
+        "{error}"
     );
     assert!(
-        ui.errors
-            .iter()
-            .any(|message| message.contains("saved new settings")
-                && message.contains("game files are kept")),
-        "{:?}",
-        ui.errors
+        ui.errors.is_empty(),
+        "a published setup must not restart source selection"
     );
     let selected = Config::load(&file).unwrap().game.unwrap();
     assert!(selected.assets.is_dir());

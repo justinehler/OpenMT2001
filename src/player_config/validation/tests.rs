@@ -158,6 +158,32 @@ fn saved_corrupt_source_is_preserved_and_returns_to_setup() {
 
 #[cfg(feature = "native")]
 #[test]
+fn cancelling_saved_source_checks_does_not_preserve_or_rewrite_settings() {
+    let temp = tempfile::tempdir().unwrap();
+    let paths = crate::player_config::discovery::tests::tree(&temp.path().join("source"));
+    let file = temp.path().join("config.json");
+    crate::player_config::Config {
+        game: Some(paths.clone()),
+        ..Default::default()
+    }
+    .save(&file)
+    .unwrap();
+    let original = fs::read(&file).unwrap();
+    fs::write(&paths.executable, []).unwrap();
+    let count = fs::read_dir(temp.path()).unwrap().count();
+    let cancelled = crate::player_config::Config::load_for_setup_with_recovery(
+        &file,
+        |_| panic!("cancelled checks must not request repair"),
+        |_| Ok(None),
+    )
+    .unwrap();
+    assert!(cancelled.is_none());
+    assert_eq!(fs::read(&file).unwrap(), original);
+    assert_eq!(fs::read_dir(temp.path()).unwrap().count(), count);
+}
+
+#[cfg(feature = "native")]
+#[test]
 fn downstream_failure_requests_setup_until_new_settings_are_saved() {
     let temp = tempfile::tempdir().unwrap();
     let paths = crate::player_config::discovery::tests::tree(&temp.path().join("source"));

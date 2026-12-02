@@ -118,29 +118,35 @@ impl Config {
     /// Other I/O errors and future schemas still refuse without moving anything.
     #[cfg(feature = "native")]
     fn load_for_startup(path: &Path, notice: impl FnMut(&str)) -> Result<Self, String> {
-        Self::load_for_startup_inner(path, notice, false).map(|(config, _)| config)
+        Self::load_for_startup_inner(path, notice, false, |game| game.validate().map(Some))?
+            .map(|(config, _)| config)
+            .ok_or_else(|| "Setup file check was cancelled".into())
     }
     #[cfg(feature = "native")]
     fn load_for_setup(path: &Path, notice: impl FnMut(&str)) -> Result<Self, String> {
-        Self::load_for_setup_with_recovery(path, notice).map(|(config, _)| config)
+        Self::load_for_setup_with_recovery(path, notice, |game| game.validate().map(Some))?
+            .map(|(config, _)| config)
+            .ok_or_else(|| "Setup file check was cancelled".into())
     }
     #[cfg(feature = "native")]
     fn load_for_setup_with_recovery(
         path: &Path,
         notice: impl FnMut(&str),
-    ) -> Result<(Self, bool), String> {
-        Self::load_for_startup_inner(path, notice, true)
+        check: impl FnMut(&GamePaths) -> Result<Option<()>, String>,
+    ) -> Result<Option<(Self, bool)>, String> {
+        Self::load_for_startup_inner(path, notice, true, check)
     }
     #[cfg(feature = "native")]
     fn load_for_startup_inner(
         path: &Path,
         mut notice: impl FnMut(&str),
         repair_sources: bool,
-    ) -> Result<(Self, bool), String> {
+        mut check: impl FnMut(&GamePaths) -> Result<Option<()>, String>,
+    ) -> Result<Option<(Self, bool)>, String> {
         let bytes = match fs::read(path) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Ok((Self::default(), false));
+                return Ok(Some((Self::default(), false)));
             }
             Err(error) => return Err(format!("{}: {error}", path.display())),
         };
@@ -152,12 +158,16 @@ impl Config {
                 // Path flags can repair individual saved paths. Only source
                 // setup may discard paths in memory and reopen source selection.
                 if !repair_sources {
-                    return Ok((config, false));
+                    return Ok(Some((config, false)));
                 }
                 let failed_launch = fs::read(repair_marker(path))
                     .ok()
                     .is_some_and(|marker| marker == config_fingerprint(&bytes));
-                let invalid = config.game.as_ref().and_then(|game| game.validate().err());
+                let invalid = match config.game.as_ref().map(&mut check) {
+                    Some(Ok(None)) => return Ok(None),
+                    Some(Err(error)) => Some(error),
+                    _ => None,
+                };
                 let invalid_metadata = config
                     .extensions
                     .get("acknowledged_inputs")
@@ -174,7 +184,7 @@ impl Config {
                     recovered = true;
                     if invalid_metadata { config.extensions.remove("acknowledged_inputs"); }
                 }
-                Ok((config, recovered))
+                Ok(Some((config, recovered)))
             }
             Err(error) => {
                 let failure = format!("{}: Invalid configuration: {error}", path.display());
@@ -204,7 +214,7 @@ impl Config {
                     "{failure}. Preserved the damaged configuration at '{}'. Using default settings; setup can select your game source again.",
                     backup.display()
                 ));
-                Ok((Self::default(), false))
+                Ok(Some((Self::default(), false)))
             }
         }
     }

@@ -110,12 +110,19 @@ fn build_view(source: &Path, view: &Path) -> Result<(), String> {
 /// folders found in both are merged. Only the view's own folders are real; all
 /// their contents are links into the source.
 fn merge(under: &Path, over: &Path, view: &Path) -> Result<(), String> {
+    let parent = view.parent().ok_or("Missing engine folder parent")?;
+    crate::durable_write::source_paths::check(parent).map_err(|e| e.to_string())?;
     match fs::symlink_metadata(view) {
+        Ok(found) if directory_alias(view, &found) => {
+            remove_wrapper(view, &found).map_err(|e| link_failed(view, over, e))?;
+            fs::create_dir(view).map_err(|e| link_failed(view, over, e))?;
+        }
         Ok(found) if found.is_dir() => {}
         Ok(_) => return Err(stale(view, over)),
-        Err(_) => {
-            fs::create_dir(view).map_err(|e| format!("Cannot create '{}': {e}", view.display()))?
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            fs::create_dir(view).map_err(|e| link_failed(view, over, e))?;
         }
+        Err(error) => return Err(link_failed(view, over, error)),
     }
     // Names are matched without case, as the original's file system does.
     let mut entries = BTreeMap::<String, [Option<PathBuf>; 2]>::new();
@@ -143,44 +150,97 @@ fn merge(under: &Path, over: &Path, view: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn stale(link: &Path, target: &Path) -> String {
+fn stale(link: &Path, _target: &Path) -> String {
     format!(
-        "Private game-file link '{}' does not point to '{}'; this wrapper needs rebuilding.",
-        link.display(),
-        target.display()
+        "Setup found unexpected files in its private folder '{}'. It left them unchanged. Choose another game folder, or ask for help with this engine folder.",
+        link.display()
     )
 }
-
-fn link_failed(link: &Path, target: &Path, error: std::io::Error) -> String {
+fn link_failed(link: &Path, _target: &Path, error: std::io::Error) -> String {
     format!(
-        "Cannot create asset alias '{}' to '{}': {error}",
-        link.display(),
-        target.display()
+        "Setup could not prepare its private folder '{}': {error}. Your original files were not changed. Check that the engine settings folder can be written to, then try setup again.",
+        link.display()
     )
 }
-
-fn link_directory(target: &Path, link: &Path) -> Result<(), String> {
-    if fs::symlink_metadata(link).is_ok() {
-        return if fs::canonicalize(link).ok() == fs::canonicalize(target).ok() {
-            Ok(())
-        } else {
-            Err(stale(link, target))
-        };
-    }
-    #[cfg(unix)]
-    let result = std::os::unix::fs::symlink(target, link);
+fn directory_alias(path: &Path, metadata: &fs::Metadata) -> bool {
     #[cfg(windows)]
-    let result = junction::create(target, link);
+    {
+        metadata.file_type().is_symlink() || junction::exists(path).unwrap_or(false)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        metadata.file_type().is_symlink()
+    }
+}
+/// Never recurse: an unexpected non-empty real folder must survive intact.
+fn remove_wrapper(path: &Path, metadata: &fs::Metadata) -> std::io::Result<()> {
+    #[cfg(unix)]
+    if metadata.file_type().is_symlink() {
+        return fs::remove_file(path);
+    }
+    #[cfg(windows)]
+    if directory_alias(path, metadata) {
+        // junction::delete removes the reparse point, leaving an empty folder.
+        // remove_dir also handles an ordinary Windows directory symlink.
+        let _ = junction::delete(path);
+        return fs::remove_dir(path);
+    }
+    fs::remove_dir(path)
+}
+fn link_directory(target: &Path, link: &Path) -> Result<(), String> {
+    let parent = link.parent().ok_or("Missing engine folder parent")?;
+    crate::durable_write::source_paths::check(parent).map_err(|e| e.to_string())?;
+    let existing = match fs::symlink_metadata(link) {
+        Ok(found) => {
+            if fs::canonicalize(link)
+                .ok()
+                .zip(fs::canonicalize(target).ok())
+                .is_some_and(|(a, b)| a == b)
+            {
+                return Ok(());
+            }
+            if !directory_alias(link, &found)
+                && (!found.is_dir()
+                    || fs::read_dir(link)
+                        .map_err(|e| link_failed(link, target, e))?
+                        .next()
+                        .is_some())
+            {
+                return Err(stale(link, target));
+            }
+            Some(found)
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(link_failed(link, target, error)),
+    };
+    // Build the link away from its final name: a failed junction operation
+    // cannot leave a plain directory that blocks the next setup attempt.
+    let staging = tempfile::Builder::new()
+        .prefix(".openmt-link-")
+        .tempdir_in(parent)
+        .map_err(|e| link_failed(link, target, e))?;
+    let prepared = staging.path().join("prepared");
+    #[cfg(unix)]
+    let result = std::os::unix::fs::symlink(target, &prepared);
+    #[cfg(windows)]
+    let result = junction::create(target, &prepared);
     #[cfg(not(any(unix, windows)))]
     let result = Err(std::io::Error::other(
-        "Directory aliases are unsupported on this platform",
+        "Directory links are unsupported on this platform",
     ));
-    result.map_err(|e| link_failed(link, target, e))
+    result.map_err(|e| link_failed(link, target, e))?;
+    if let Some(metadata) = existing {
+        remove_wrapper(link, &metadata).map_err(|e| link_failed(link, target, e))?;
+    }
+    fs::rename(&prepared, link).map_err(|e| link_failed(link, target, e))
 }
 
 /// Replaces any earlier entry of the view; removing a link leaves its source.
 /// Windows file links need extra rights, so a hard link or private copy is used.
 fn link_file(target: &Path, link: &Path) -> Result<(), String> {
+    crate::durable_write::source_paths::check(link.parent().ok_or("Missing engine folder parent")?)
+        .map_err(|e| e.to_string())?;
     if fs::symlink_metadata(link).is_ok() {
         fs::remove_file(link).map_err(|e| link_failed(link, target, e))?;
     }
@@ -263,6 +323,83 @@ mod tests {
         );
         assert_eq!(fs::read_dir(source.join("Standard")).unwrap().count(), 3);
         assert_eq!(fs::read_dir(source.join("gamedata")).unwrap().count(), 2);
+    }
+    #[test]
+    fn stale_links_and_empty_failed_wrappers_can_be_repaired_without_changing_sources() {
+        let temp = tempfile::tempdir().unwrap();
+        let old = temp.path().join("old game");
+        let target = temp.path().join("new game");
+        fs::create_dir_all(&old).unwrap();
+        fs::create_dir_all(&target).unwrap();
+        fs::write(old.join("keep.txt"), b"old-qv7-tn3").unwrap();
+        fs::write(target.join("keep.txt"), b"new-zm9-rk5").unwrap();
+        let wrapper = temp.path().join("engine folder");
+        link_directory(&old, &wrapper).unwrap();
+        link_directory(&target, &wrapper).unwrap();
+        assert_eq!(
+            fs::canonicalize(&wrapper).unwrap(),
+            fs::canonicalize(&target).unwrap()
+        );
+        assert_eq!(fs::read(old.join("keep.txt")).unwrap(), b"old-qv7-tn3");
+        assert_eq!(fs::read(target.join("keep.txt")).unwrap(), b"new-zm9-rk5");
+        let dangling = temp.path().join("dangling wrapper");
+        link_directory(&old, &dangling).unwrap();
+        let moved = temp.path().join("moved original");
+        fs::rename(&old, &moved).unwrap();
+        link_directory(&target, &dangling).unwrap();
+        assert_eq!(
+            fs::canonicalize(&dangling).unwrap(),
+            fs::canonicalize(&target).unwrap()
+        );
+        assert_eq!(fs::read(moved.join("keep.txt")).unwrap(), b"old-qv7-tn3");
+        let empty = temp.path().join("failed wrapper");
+        fs::create_dir(&empty).unwrap();
+        link_directory(&target, &empty).unwrap();
+        assert_eq!(
+            fs::canonicalize(empty).unwrap(),
+            fs::canonicalize(target).unwrap()
+        );
+    }
+    #[test]
+    fn unexpected_private_files_are_preserved_instead_of_deleted() {
+        let temp = tempfile::tempdir().unwrap();
+        let target = temp.path().join("game");
+        fs::create_dir(&target).unwrap();
+        let wrapper = temp.path().join("engine folder");
+        fs::create_dir(&wrapper).unwrap();
+        fs::write(wrapper.join("keep.txt"), b"user-z7q-bm6").unwrap();
+        assert!(
+            link_directory(&target, &wrapper)
+                .unwrap_err()
+                .contains("left them unchanged")
+        );
+        assert_eq!(fs::read(wrapper.join("keep.txt")).unwrap(), b"user-z7q-bm6");
+    }
+    #[test]
+    fn adding_a_cabinet_folder_replaces_the_private_link_before_merging() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("game");
+        fs::create_dir_all(source.join("gamedata/fonts")).unwrap();
+        fs::write(source.join("gamedata/fonts/keep.tab"), b"inst-q8v-nm7").unwrap();
+        let mut paths = GamePaths {
+            assets: source.clone(),
+            ..GamePaths::default()
+        };
+        let config = temp.path().join("config");
+        prepare(&mut paths, &config).unwrap();
+        fs::create_dir(source.join("Standard")).unwrap();
+        fs::write(source.join("Standard/new.tab"), b"cab-r6z-px3").unwrap();
+        paths.assets = source.clone();
+        prepare(&mut paths, &config).unwrap();
+        assert_eq!(
+            fs::read(paths.assets.join("Standard/new.tab")).unwrap(),
+            b"cab-r6z-px3"
+        );
+        assert!(!source.join("gamedata/new.tab").exists());
+        assert_eq!(
+            fs::read(source.join("gamedata/fonts/keep.tab")).unwrap(),
+            b"inst-q8v-nm7"
+        );
     }
 }
 

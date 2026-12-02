@@ -3,9 +3,12 @@
 //! to execute. Closing the window or Escape cancels the parent's extraction.
 use super::Progress;
 use std::{
-    io::{self, BufRead, Read, Write},
-    process::{Child, Command, Stdio},
-    sync::{Arc, mpsc},
+    io::{self, BufRead, Write},
+    process::{Command, Stdio},
+    sync::{
+        Arc,
+        mpsc::{SyncSender, channel, sync_channel},
+    },
     time::{Duration, Instant},
 };
 use winit::{
@@ -15,96 +18,64 @@ use winit::{
     keyboard::{Key, NamedKey},
     window::{Window, WindowId},
 };
+mod lifecycle;
+use lifecycle::ManagedChild;
 const ENV: &str = "OPENMT2001_SETUP_PROGRESS_WINDOW";
-
-const OPEN_TIMEOUT: Duration = Duration::from_secs(20);
-const CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
-const OPEN_FAILED: &str = "OpenMT2001 could not open the extraction progress window in time; no files were extracted. Try setup again. If it keeps happening, check whether Windows security or macOS privacy settings blocked the engine helper.";
+const TITLE: &str = "OPENMT2001_SETUP_PROGRESS_TITLE";
 
 pub(crate) struct ProgressWindow {
-    child: Option<Child>,
-    input: Option<mpsc::SyncSender<String>>,
+    // Close the writer before shutting down its child.
+    input: Option<SyncSender<lifecycle::Update>>,
+    child: ManagedChild,
     last: Instant,
-}
-
-fn handshake(ready: &mpsc::Receiver<bool>, timeout: Duration) -> Result<(), String> {
-    match ready.recv_timeout(timeout) {
-        Ok(true) => Ok(()),
-        _ => Err(OPEN_FAILED.into()),
-    }
-}
-
-/// Never wait without a deadline, even after a failed kill request.
-fn stop_with(timeout: Duration, mut exited: impl FnMut() -> bool, mut kill: impl FnMut()) {
-    let deadline = Instant::now() + timeout;
-    while !exited() {
-        if Instant::now() >= deadline {
-            kill();
-            return;
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-}
-fn stop(child: Child) {
-    // RefCell permits the two callbacks to share the child without unsafe code.
-    let child = std::cell::RefCell::new(child);
-    stop_with(
-        CLOSE_TIMEOUT,
-        || matches!(child.borrow_mut().try_wait(), Ok(Some(_))),
-        || {
-            let _ = child.borrow_mut().kill();
-        },
-    );
-    let mut child = child.into_inner();
-    if !matches!(child.try_wait(), Ok(Some(_))) {
-        std::thread::spawn(move || {
-            let _ = child.wait();
-        });
-    }
 }
 impl ProgressWindow {
     pub fn open() -> Result<Self, String> {
-        let mut child = Command::new(std::env::current_exe().map_err(|e| e.to_string())?)
+        Self::open_titled("Extracting game files — Escape cancels")
+    }
+    pub fn open_titled(title: &str) -> Result<Self, String> {
+        let child = Command::new(std::env::current_exe().map_err(|e| e.to_string())?)
             .env(ENV, "1")
+            .env(TITLE, title)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
-            .map_err(|e| format!("{OPEN_FAILED} Details: {e}"))?;
-        let (sender, ready) = mpsc::sync_channel(1);
-        if let Some(stdout) = child.stdout.take() {
-            std::thread::spawn(move || {
-                let mut line = String::new();
-                let result = io::BufReader::new(stdout.take(64)).read_line(&mut line);
-                let _ = sender.send(result.is_ok() && line.trim() == "ready");
-            });
-        }
-        if let Err(error) = handshake(&ready, OPEN_TIMEOUT) {
-            stop(child);
-            return Err(error);
-        }
-        let (input, receiver) = mpsc::sync_channel::<String>(1);
-        if let Some(mut pipe) = child.stdin.take() {
-            // A suspended helper cannot block extraction on a full pipe. Only
-            // one update can queue; closing the channel ends this writer.
-            std::thread::spawn(move || {
-                for line in receiver {
-                    if writeln!(pipe, "{line}").is_err() {
-                        break;
-                    }
+            .map_err(|e| format!("Setup could not open its progress window: {e}. No files were copied. Try setup again."))?;
+        let mut child = ManagedChild(Some(child));
+        let process = child.0.as_mut().ok_or("Missing progress process")?;
+        let stdout = process.stdout.take().ok_or("Missing progress handshake")?;
+        let (sender, receiver) = channel();
+        std::thread::spawn(move || {
+            let mut line = String::new();
+            let read = io::BufReader::new(std::io::Read::take(stdout, 64)).read_line(&mut line);
+            let _ = sender.send(read.is_ok() && line.trim() == "ready");
+        });
+        lifecycle::ready(&receiver, Duration::from_secs(15))?;
+        let mut input = process.stdin.take().ok_or("Missing progress input")?;
+        let (sender, receiver) = sync_channel::<lifecycle::Update>(1);
+        std::thread::spawn(move || {
+            while let Ok((text, acknowledged)) = receiver.recv() {
+                let result = input.write_all(text.as_bytes()).is_ok();
+                let _ = acknowledged.send(result);
+                if !result {
+                    break;
                 }
-            });
-        }
+            }
+        });
         Ok(Self {
-            child: Some(child),
-            input: Some(input),
+            child,
+            input: Some(sender),
             last: Instant::now() - Duration::from_secs(1),
         })
     }
+    pub fn is_running(&mut self) -> bool {
+        self.child
+            .0
+            .as_mut()
+            .is_some_and(|child| matches!(child.try_wait(), Ok(None)))
+    }
     pub fn update(&mut self, progress: Progress) -> bool {
-        let Some(child) = self.child.as_mut() else {
-            return false;
-        };
-        if !matches!(child.try_wait(), Ok(None)) {
+        if !self.is_running() {
             return false;
         }
         if self.last.elapsed() < Duration::from_millis(80)
@@ -120,49 +91,14 @@ impl ProgressWindow {
             .path
             .to_string_lossy()
             .replace(['\n', '\r', '\t'], " ");
-        match input.try_send(format!(
-            "{}\t{}\t{path}",
-            progress.completed_bytes, progress.total_bytes
-        )) {
-            Ok(()) | Err(mpsc::TrySendError::Full(_)) => true,
-            Err(mpsc::TrySendError::Disconnected(_)) => false,
-        }
-    }
-}
-impl Drop for ProgressWindow {
-    fn drop(&mut self) {
-        self.input.take();
-        if let Some(child) = self.child.take() {
-            stop(child);
-        }
-    }
-}
-
-#[cfg(test)]
-mod deadline_tests {
-    use super::*;
-    #[test]
-    fn stalled_and_failed_handshakes_have_a_recovery_message() {
-        let (_sender, receiver) = mpsc::sync_channel(1);
-        let message = handshake(&receiver, Duration::ZERO).unwrap_err();
-        assert!(message.contains("no files were extracted"));
-        assert!(message.contains("Try setup again"));
-        let (sender, receiver) = mpsc::sync_channel(1);
-        sender.send(false).unwrap();
-        assert_eq!(handshake(&receiver, Duration::ZERO).unwrap_err(), message);
-    }
-    #[test]
-    fn successful_handshake_continues() {
-        let (sender, receiver) = mpsc::sync_channel(1);
-        sender.send(true).unwrap();
-        handshake(&receiver, Duration::ZERO).unwrap();
-    }
-    #[test]
-    fn wedged_shutdown_is_killed_without_waiting_again() {
-        let mut killed = false;
-        stop_with(Duration::ZERO, || false, || killed = true);
-        assert!(killed);
-        stop_with(Duration::ZERO, || true, || panic!("already exited"));
+        lifecycle::update(
+            input,
+            format!(
+                "{}\t{}\t{path}\n",
+                progress.completed_bytes, progress.total_bytes
+            ),
+            Duration::from_secs(2),
+        )
     }
 }
 
@@ -234,7 +170,10 @@ impl ApplicationHandler<Update> for App {
             let window = Arc::new(
                 event_loop.create_window(
                     Window::default_attributes()
-                        .with_title("Extracting game files — Escape cancels")
+                        .with_title(
+                            std::env::var(TITLE)
+                                .unwrap_or_else(|_| "Preparing game files — Escape cancels".into()),
+                        )
                         .with_inner_size(winit::dpi::LogicalSize::new(640., 160.))
                         .with_resizable(false),
                 )?,
@@ -264,9 +203,11 @@ impl ApplicationHandler<Update> for App {
                     (done as f64 / total as f64).clamp(0., 1.) as f32
                 };
                 if let Some(g) = &self.graphics {
-                    g.window.set_title(&format!(
-                        "{}% — {done}/{total} bytes — {path} — Escape cancels",
-                        (self.fraction * 100.) as u32
+                    g.window.set_title(&progress_title(
+                        (self.fraction * 100.) as u32,
+                        done,
+                        total,
+                        &path,
                     ));
                     g.window.request_redraw();
                 }
@@ -292,6 +233,10 @@ impl ApplicationHandler<Update> for App {
             _ => {}
         }
     }
+}
+fn progress_title(percent: u32, done: u64, total: u64, path: &str) -> String {
+    let path = super::super::setup_report::compact_path(std::path::Path::new(path));
+    format!("{percent}% — Escape cancels — {done}/{total} bytes — {path}")
 }
 struct Graphics {
     window: Arc<Window>,
@@ -422,5 +367,15 @@ impl Graphics {
         }
         self.queue.submit([encoder.finish()]);
         self.queue.present(frame);
+    }
+}
+#[cfg(test)]
+mod title_tests {
+    #[test]
+    fn cancellation_stays_visible_before_a_long_file_name() {
+        let title = super::progress_title(25, 1024, 4096, &"invented-folder/".repeat(1000));
+        assert!(title.starts_with("25% — Escape cancels"));
+        assert!(title.chars().count() < 150);
+        assert!(title.contains('…'));
     }
 }
