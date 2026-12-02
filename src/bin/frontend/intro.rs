@@ -181,6 +181,7 @@ pub struct Assets {
     scene: Scene,
     flyby: Playback,
     flyby_hub: Vec<u8>,
+    flyby_script: openmt2001::flyby_script::Retained,
     flyby_quality: Option<String>,
     opening: opening::Assets,
     opening_logos: bool,
@@ -448,12 +449,14 @@ impl Assets {
             .duration_since(std::time::UNIX_EPOCH)
             .map_err(|e| e.to_string())?
             .as_secs() as u32;
-        let backdrop =
-            openmt2001::flyby_script::select_seeded(&hub, paths.quality.as_deref(), seed, || {
-                process_runtime
-                    .performance8b26cc()
-                    .map_err(|e| e.to_string())
-            })?;
+        let (backdrop, flyby_script) = openmt2001::flyby_script::Retained::start(
+            hub.clone(),
+            paths.quality.clone(),
+            seed,
+            process_runtime
+                .performance8b26cc()
+                .map_err(|e| e.to_string())?,
+        )?;
         let track = read(
             paths
                 .installer
@@ -523,6 +526,7 @@ impl Assets {
             scene,
             flyby,
             flyby_hub: hub,
+            flyby_script,
             flyby_quality: paths.quality,
             opening,
             opening_logos: backdrop.logos,
@@ -3021,6 +3025,8 @@ impl Intro {
         let time = self.started.elapsed().as_secs_f64() * 50.;
         let tick = time as usize;
         let sample = tick.min(self.assets.flyby.duration_ticks() - 1);
+        let mut opening_ended = false;
+        let mut flyby_changes = Vec::new();
         let camera = if self.menu.is_some() {
             // 4952f0 -> 4836e0/483750; 4e02d0 updates the start pose
             // at 50 Hz and 4e0590 presents its fractional phase. Wall
@@ -3031,7 +3037,37 @@ impl Intro {
                 .ok_or("menu camera missing")?
                 .sample(tick, phase)
         } else {
-            self.assets.flyby.advance_looping_to(tick)?;
+            let progress = attract::advance_flyby(
+                &mut self.assets.flyby,
+                &mut self.assets.opening_logos,
+                &mut self.opening,
+                tick,
+                || {
+                    self.assets.flyby_script.ended(
+                        self.assets
+                            .process_runtime
+                            .performance8b26cc()
+                            .map_err(|e| e.to_string())?,
+                    )
+                },
+                |name| {
+                    fs::read(
+                        self.assets
+                            .inputs
+                            .installer
+                            .content_join("Standard/Cut_scenes")
+                            .content_join(name),
+                    )
+                    .map_err(|e| e.to_string())
+                },
+            )?;
+            opening_ended = progress.ended;
+            if let Some(hour) = progress.hour {
+                flyby_changes =
+                    self.assets
+                        .scene
+                        .advance_daylight(hour, 0, self.assets.flyby.current())?;
+            }
             self.assets.flyby.sample((time - tick as f64) as f32)?
         };
         if self.inspection.is_none() && self.loading.is_none() {
@@ -3050,6 +3086,7 @@ impl Intro {
         }
         self.sidewalk_camera = camera;
         let mut changed = self.assets.scene.reframe(camera)?;
+        changed.extend(flyby_changes);
         if let Some(menu) = &self.menu {
             changed.extend(
                 self.assets
@@ -3093,14 +3130,7 @@ impl Intro {
             self.sidewalk_camera,
             35,
         )?;
-        if self.assets.opening_logos && self.menu.is_none() {
-            self.opening.advance_to(tick);
-        }
-        let opening_ended = if self.assets.opening_logos {
-            self.opening.ended()
-        } else {
-            tick >= self.assets.flyby.duration_ticks()
-        };
+
         if opening_ended && !self.ended && self.menu.is_none() {
             self.ended = true;
             self.open_menu();

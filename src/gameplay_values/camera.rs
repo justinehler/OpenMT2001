@@ -176,3 +176,5 @@ pub const INIT_SCALE_NUMERATOR: i32 = 10000;
 
 /// Numerators used for the two external camera scales divided by width.
 pub const INIT_EXTERNAL_SCALE_NUMERATORS: [i32; 2] = [8, 80];
+
+pub const FLYBY_RELOAD_THRESHOLD: f32 = 30.;

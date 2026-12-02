@@ -85,6 +85,22 @@ impl Primary {
         state.validate()?;
         Ok(state)
     }
+    /// Reloading kind17 resets smoothing policy while preserving the live pose,
+    /// prior goal and up vector until the next route request (0x483af0).
+    pub fn reload_flyby(&mut self) -> Result<()> {
+        if self.word(0) != 17 {
+            return Err("flyby reload requires kind17");
+        }
+        self.raw[0x70..0x72].fill(1);
+        self.raw[0x72] = 0;
+        self.raw[0x74..0x78].copy_from_slice(&1i32.to_le_bytes());
+        self.store(
+            0x78,
+            Sum::from_f32(crate::gameplay_values::camera::FLYBY_RELOAD_THRESHOLD)?,
+        )?;
+        self.raw[0xc0..0xc4].fill(0);
+        self.validate()
+    }
     /// Publish the converted track pose before the shared camera update.
     pub fn request_flyby(&mut self, eye: [f32; 3], target: [f32; 3], up: [f32; 3]) -> Result<()> {
         if self.word(0) != 17 {
