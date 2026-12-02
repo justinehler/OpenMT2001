@@ -243,3 +243,41 @@ fn uncaptured_arrow_entry_waits_for_a_held_ui_sample() {
         menu.mouse_button(false);
     }
 }
+
+#[test]
+fn button_origin_hold_cannot_select_a_profile_or_load_row() {
+    let scratch = tempfile::tempdir().unwrap();
+    let mut menu = Menu::routing_test_fixture(scratch.path());
+    menu.profile.open_selection();
+    let button = (0..480)
+        .find_map(|y| {
+            (0..640).find_map(|x| {
+                let p = [x as f32, y as f32];
+                (menu.profile.hit(p) == Some(0)).then_some(p)
+            })
+        })
+        .unwrap();
+    menu.pointer(button);
+    menu.mouse_button(true);
+    menu.pointer([210., 216.]);
+    tick(&mut menu);
+    menu.mouse_button(false);
+    assert_eq!(menu.profile.selection_layout_for_test().0, Some(0));
+    menu.profile.visible = false;
+    menu.load = crate::load::Load::held_arrow_test_fixture();
+    let back = (0..480)
+        .find_map(|y| {
+            (0..640).find_map(|x| {
+                let p = [x as f32, y as f32];
+                (menu.load.hit(p) == Some(1)).then_some(p)
+            })
+        })
+        .unwrap();
+    menu.pointer(back);
+    menu.mouse_button(true);
+    menu.pointer([40., 62.]);
+    tick(&mut menu);
+    menu.mouse_button(false);
+    assert!(!menu.load.generic_button_enabled(0), "Back owns the hold");
+    assert!(menu.load.visible);
+}

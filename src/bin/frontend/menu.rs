@@ -444,6 +444,7 @@ pub(crate) enum PickerControl {
 #[derive(Default)]
 pub(crate) struct PickerInput {
     radio: Option<(u8, usize)>,
+    button_capture: bool,
     repeat_capture: Option<((u8, usize), ui::ButtonRepeat)>,
     scroll_capture: Option<((u8, usize), usize, ui::ButtonRepeat)>,
     track: Option<(u8, usize)>,
@@ -451,12 +452,20 @@ pub(crate) struct PickerInput {
 impl PickerInput {
     pub(crate) fn cancel(&mut self) {
         self.radio = None;
+        self.button_capture = false;
         self.repeat_capture = None;
         self.scroll_capture = None;
         self.track = None;
     }
     pub(crate) fn captured(&self) -> bool {
-        self.repeat_capture.is_some() || self.scroll_capture.is_some()
+        self.button_capture || self.repeat_capture.is_some() || self.scroll_capture.is_some()
+    }
+    /// Ordinary visual children retain the dispatcher target without repeating.
+    pub(crate) fn retain_button(&mut self, target: bool, sample: bool) -> bool {
+        if target && sample && !self.captured() {
+            self.button_capture = true;
+        }
+        self.button_capture
     }
     #[cfg(test)]
     pub(crate) fn sample(
@@ -472,6 +481,9 @@ impl PickerInput {
         service: bool,
         press: bool,
     ) -> Option<(u8, usize)> {
+        if self.button_capture {
+            return None;
+        }
         if let Some((key, repeat)) = &mut self.repeat_capture {
             return (service && repeat.held()).then_some(*key);
         }
@@ -688,7 +700,7 @@ impl Menu {
         if !self.desktop_quit.active()
             && self.load.visible
             && self.pressed
-            && self.picker_input.scroll_capture.is_none()
+            && !self.picker_input.captured()
             && self.picker_input.track.is_none()
             && let Some(point) = self.pointer_position
             && self.load.held_pointer(None, point)
@@ -1020,6 +1032,28 @@ impl Menu {
     fn service_picker_controls(&mut self, service: bool, press: bool) {
         if !self.pressed {
             self.picker_input.cancel();
+            return;
+        }
+        let ordinary_button = self
+            .pointer_position
+            .and_then(|p| self.hit(p))
+            .is_some_and(|i| {
+                if self.single.visible {
+                    self.single.generic_click_enabled(i) && self.single.held_control(i).is_none()
+                } else if self.load.visible {
+                    i < 3 && self.load.generic_button_enabled(i)
+                } else if self.profile.visible {
+                    i < 4
+                } else {
+                    false
+                }
+            });
+        if self.picker_input.track.is_none()
+            && !self.profile.list_captured()
+            && self
+                .picker_input
+                .retain_button(ordinary_button, press || service)
+        {
             return;
         }
         if self.profile.visible

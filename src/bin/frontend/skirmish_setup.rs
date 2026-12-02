@@ -95,6 +95,13 @@ impl Input {
             return Ok(());
         }
         let target = point.map(|p| panel.hit(state, p)).transpose()?.flatten();
+        if self.track.is_none()
+            && self
+                .picker
+                .retain_button(target.is_some_and(Action::release_button), press || service)
+        {
+            return Ok(());
+        }
         if service && !self.picker.captured() && self.track.is_none() {
             self.track = target.filter(|a| {
                 matches!(

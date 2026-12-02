@@ -915,6 +915,12 @@ impl Route {
             return; // 0x42e410 retains the whole list until release.
         }
         let target = p.and_then(|p| self.target(p));
+        if self.browser_input.picker.retain_button(
+            matches!(target, Some(Target::Browser(0 | 4 | 5 | 7))),
+            press || service,
+        ) {
+            return;
+        }
         if !self.browser_input.picker.captured() && service {
             if let Some(Target::BrowserScroll(a)) = target
                 && a.part == 2
@@ -3092,6 +3098,62 @@ mod held_routing_tests {
         Menu,
         held_routing_tests::{center, one_button_sequence, sequence, silent},
     };
+
+    #[test]
+    fn button_origin_hold_cannot_select_browser_rows_or_edit_network_setup() {
+        let scratch = tempfile::tempdir().unwrap();
+        let mut menu = Menu::routing_test_fixture(scratch.path());
+        let mut route = tests::test_route();
+        route.browser_panel = BrowserPanel::input_fixture();
+        route.catalog = setup::held_fixture().1.catalog;
+        route.browser.results = (0..40)
+            .map(|i| tests::probe_selection(b"invented.lua", 2300 + i))
+            .collect();
+        route.browser.selected = Some(0);
+        menu.multiplayer = route;
+        let button = center(menu.multiplayer.browser_panel.control_bounds(0));
+        menu.pointer(button);
+        menu.mouse_button(true);
+        menu.pointer([30., 70.]);
+        menu.desktop_ui_event1(Default::default(), true);
+        assert_eq!(
+            menu.multiplayer.browser.selected,
+            Some(0),
+            "Host retains the dispatcher target"
+        );
+        menu.mouse_button(false);
+        assert!(menu.multiplayer.page == Page::Browser);
+        menu.pointer([30., 70.]);
+        menu.mouse_button(true);
+        menu.desktop_ui_event1(Default::default(), true);
+        menu.mouse_button(false);
+        assert_eq!(
+            menu.multiplayer.browser.selected,
+            Some(1),
+            "release admits another child"
+        );
+
+        let (mut panel, state) = setup::held_fixture();
+        panel.network_mode();
+        menu.multiplayer.setup_panel = panel;
+        menu.multiplayer.setup = Some(state);
+        menu.multiplayer.page = Page::Setup;
+        let setup::Outcome::Roster(before) = menu.multiplayer.setup.as_mut().unwrap().confirm()
+        else {
+            panic!("setup")
+        };
+        menu.pointer([525., 415.]);
+        menu.mouse_button(true);
+        menu.pointer([350., 150.]);
+        for _ in 0..16 {
+            menu.desktop_ui_event1(Default::default(), true);
+        }
+        menu.mouse_button(false);
+        assert_eq!(
+            menu.multiplayer.setup.as_mut().unwrap().confirm(),
+            setup::Outcome::Roster(before)
+        );
+    }
 
     #[test]
     fn mode3_network_host_and_lobby_menu_route_obeys_row_authority() {
