@@ -740,6 +740,15 @@ impl Intro {
         }
     }
     pub fn inspection_scroll(&mut self, delta: i32) {
+        // 0x43c8e0 services button phases before wheel phases. These levels
+        // survive panel consumption, unlike the camera's mouse_buttons.
+        if self
+            .inspection
+            .as_ref()
+            .is_some_and(|view| view.city_click.held || view.toolbar_right_held)
+        {
+            return;
+        }
         if let Some(view) = &mut self.inspection
             && view.save_visible()
         {

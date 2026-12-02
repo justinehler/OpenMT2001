@@ -1,6 +1,7 @@
 //! Window wheel entry over invented lists. Supplied assets construct the host;
 //! no native window is created, rendered or captured.
 use super::*;
+use winit::event::MouseButton;
 
 fn with_intro(test: impl FnOnce(&mut Intro) + Send + 'static) {
     std::thread::Builder::new()
@@ -182,6 +183,67 @@ fn window_wheel_leaves_retained_lists_stationary_under_overlays() {
             intro.inspection.as_mut().unwrap().chat_panel.close();
             intro.inspection_scroll(-1);
             assert_eq!(list.scroll(intro), 2, "{list:?} after chat closes");
+        }
+    });
+}
+
+#[test]
+#[ignore = "requires supplied host assets and an offscreen GPU; invented lists through window wheel entry"]
+fn window_wheel_waits_for_button_gestures_to_release() {
+    with_intro(|intro| {
+        for list in List::ALL {
+            let row = list.install(intro);
+            intro.inspection_scroll(1);
+            assert_eq!(list.scroll(intro), 1);
+            let track = match list {
+                List::Planner => [360, 240],
+                List::Conversion => [376, 400],
+                List::Finance | List::City => {
+                    crate::locator::Assets::wheel_test_fixture(matches!(list, List::Finance)).3
+                }
+            };
+            // A row/track owns the mouse phase even if its handler clears
+            // the camera button state before the next window wheel event.
+            for point in [row, track] {
+                intro.inspection_cursor(point.map(f64::from), [1280, 960]);
+                intro.inspection_mouse(MouseButton::Left, true);
+                assert!(intro.inspection.as_ref().unwrap().city_click.held);
+                if matches!(list, List::Conversion) {
+                    assert!(!intro.inspection.as_ref().unwrap().mouse_buttons[0]);
+                }
+                let before = list.scroll(intro);
+                intro.inspection_scroll(1);
+                intro.inspection_scroll(-1);
+                assert_eq!(list.scroll(intro), before, "{list:?} held at {point:?}");
+                intro.inspection_cursor([1200., 900.], [1280, 960]);
+                intro.inspection_mouse(MouseButton::Left, false);
+                intro.inspection_cursor(row.map(f64::from), [1280, 960]);
+                intro.inspection_scroll(1);
+                assert_eq!(list.scroll(intro), before + 1, "{list:?} after release");
+            }
+
+            // Starting outside the list must not bypass global admission
+            // when the pointer subsequently enters a scrollable child.
+            intro.inspection_cursor([1200., 900.], [1280, 960]);
+            intro.inspection_mouse(MouseButton::Left, true);
+            intro.inspection_cursor(row.map(f64::from), [1280, 960]);
+            let before = list.scroll(intro);
+            intro.inspection_scroll(1);
+            assert_eq!(list.scroll(intro), before, "{list:?} with a city hold");
+            intro.inspection_cursor([1200., 900.], [1280, 960]);
+            intro.inspection_mouse(MouseButton::Left, false);
+            intro.inspection_cursor(row.map(f64::from), [1280, 960]);
+            intro.inspection_scroll(1);
+            assert_eq!(list.scroll(intro), before + 1);
+
+            intro.inspection_mouse(MouseButton::Right, true);
+            assert!(intro.inspection.as_ref().unwrap().toolbar_right_held);
+            let before = list.scroll(intro);
+            intro.inspection_scroll(1);
+            assert_eq!(list.scroll(intro), before, "{list:?} during right override");
+            intro.inspection_mouse(MouseButton::Right, false);
+            intro.inspection_scroll(1);
+            assert_eq!(list.scroll(intro), before + 1);
         }
     });
 }
