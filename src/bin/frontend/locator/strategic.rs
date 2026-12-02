@@ -1241,10 +1241,17 @@ impl Locator {
     pub fn project_strategic_owned(
         &mut self,
         scene: &openmt2001::render_scene::Scene,
+        rebuild: bool,
     ) -> Result<(), String> {
         let rows = Self::strategic_owned_rows(self.strategic()?, &scene.inspection_buildings)?;
+        // Event1 is a read projection; only 4138b0's explicit rebuild clears
+        // the list's viewport. A callback publication is not a rebuild.
+        self.owned_scroll = if rebuild {
+            0
+        } else {
+            self.owned_scroll.min(rows.len().saturating_sub(1))
+        };
         self.owned_rows = rows;
-        self.owned_scroll = 0;
         Ok(())
     }
     fn strategic_owned_rows(
@@ -1929,6 +1936,66 @@ mod retained_input_tests {
                 },
                 1
             );
+        }
+    }
+    #[test]
+    fn owned_wheel_offset_survives_event_one_projection_but_refresh_resets_it() {
+        let mut state = selector_boundary_tests::state_fixture(
+            crate::compatibility::Mode::Modern,
+            EnabledBufferProvenance::Unrepresented,
+        );
+        state.tab = 2;
+        state.business_page = 0;
+        let input = Arc::make_mut(&mut state.input);
+        input.owned = (0..40)
+            .map(|slot| openmt2001::strategic_inputs::Owned {
+                category: 3,
+                label: 1000 + slot as u32,
+                building_slot: slot,
+                building_reference: 0x2000 + slot as u32,
+            })
+            .collect();
+        state.rebuild_owned();
+        let mut scene = openmt2001::render_scene::Scene::routing_test_fixture();
+        scene.inspection_buildings = (0..40)
+            .map(|slot| openmt2001::render_scene::InspectionBuilding {
+                category: 3,
+                category_position: slot,
+                saved_slot: None,
+                runtime_slot: Some(slot),
+                lot: [0; 4],
+                height: 1,
+                kind: 0,
+                quality: 0,
+                saved_business: None,
+                initialized_business: None,
+                initialized_apartment: None,
+                saved_owner_character: None,
+                camera_entrance: None,
+                bounds: [[0.; 3]; 8],
+                center: [0.; 3],
+                radius: 0.,
+                translation: [0.; 3],
+            })
+            .collect();
+        let mut locator = crate::locator::refresh_ui_tests::fresh();
+        locator.install_strategic(state).unwrap();
+        locator.project_strategic_owned(&scene, true).unwrap();
+        let assets = crate::locator::people_entry_tests::synthetic_assets();
+        locator.scroll(&assets, 7);
+        assert_eq!(locator.owned_scroll, 7);
+        for (event, expected) in [(1, 7), (1, 7), (11, 0)] {
+            let mut colors = [0; 600];
+            locator
+                .strategic_mut()
+                .unwrap()
+                .message(event, false, false, 0, &mut colors)
+                .unwrap();
+            locator.publish_strategic().unwrap();
+            locator
+                .project_strategic_owned(&scene, event == 11)
+                .unwrap();
+            assert_eq!(locator.owned_scroll, expected, "event {event}");
         }
     }
 }
