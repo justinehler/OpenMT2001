@@ -203,10 +203,12 @@ impl GameplaySettings {
         let bounds = typed_panel::named(b, self.owner.id, r.action.region)?;
         self.owner.child(0);
         self.back = Some(Box::new(Action::new(r.action.rgb)));
-        self.back
-            .as_mut()
-            .unwrap()
-            .initialize(bounds, f, r.action.identifier, 1)?;
+        self.back.as_mut().unwrap().initialize(
+            bounds,
+            f,
+            r.action.identifier,
+            values::FRONTEND_STANDARD_ACTION_FONT,
+        )?;
         for row in 0..values::GAMEPLAY_ROWS {
             for index in row * 3..row * 3 + 3 {
                 self.label(b, f, r, index)?;

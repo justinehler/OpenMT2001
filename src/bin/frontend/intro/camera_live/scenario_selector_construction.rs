@@ -168,10 +168,12 @@ impl ScenarioSelector {
             let bounds = typed_panel::named(b, self.owner.id, a.region)?;
             self.owner.child(index as u32);
             self.actions.push(Box::new(Action::new(a.rgb)));
-            self.actions
-                .last_mut()
-                .unwrap()
-                .initialize(bounds, f, a.identifier, 1)?;
+            self.actions.last_mut().unwrap().initialize(
+                bounds,
+                f,
+                a.identifier,
+                values::FRONTEND_STANDARD_ACTION_FONT,
+            )?;
         }
         self.label(b, f, r, 0)?;
         for index in 1..5 {
@@ -191,7 +193,10 @@ impl ScenarioSelector {
         let details = self.details.as_mut().unwrap();
         details.initialize(f)?;
         let product = details.product.as_mut().unwrap();
-        for (text, style) in [(&mut product.primary, 0), (&mut product.secondary, 2)] {
+        for (text, style) in [&mut product.primary, &mut product.secondary]
+            .into_iter()
+            .zip(values::SESSION_DETAIL_STYLES)
+        {
             text.style440650(
                 style,
                 values::SCENARIO_LIST_INSET,
@@ -213,7 +218,10 @@ impl ScenarioSelector {
         )));
         let list = self.list.as_mut().unwrap();
         list.initialize()?;
-        for (text, style) in [(&mut list.primary, 0), (&mut list.secondary, 2)] {
+        for (text, style) in [&mut list.primary, &mut list.secondary]
+            .into_iter()
+            .zip(values::SESSION_DETAIL_STYLES)
+        {
             text.text.style440650(
                 style,
                 values::SCENARIO_LIST_INSET,

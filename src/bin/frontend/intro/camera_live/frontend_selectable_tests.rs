@@ -232,3 +232,32 @@ fn selectable_row_alignment_failure_keeps_earlier_text_and_array_writes() {
             .is_err()
     );
 }
+
+#[test]
+fn appended_column_line_pads_overflow_and_styles_only_its_last_row() {
+    use super::super::super::property_child::Caption;
+    let mut fonts = fixture::fonts();
+    let mut list = SelectableList::new(id(211), 223, [3., 8., 33., 108.]);
+    list.initialize().unwrap();
+    list.add_row(&mut fonts, 1, &Caption::Bytes(b"Oak".to_vec()), b"|", None)
+        .unwrap();
+    let owner = &list.secondary.text as *const Text;
+    list.add_line(&mut fonts, &Caption::Bytes(b"Birch".to_vec()), b"|")
+        .unwrap();
+    assert_eq!(list.scratch.text.group.count, 1);
+    assert_eq!(list.secondary.text.group.count, 2);
+    assert_eq!(
+        list.primary.text.group.count,
+        list.secondary.text.group.count
+    );
+    let last = list.secondary.text.group.count as usize - 1;
+    assert_eq!(
+        list.secondary.text.colors[last],
+        values::FRONTEND_LINE_COLOR
+    );
+    assert_eq!(list.secondary.text.colors[0], 0);
+    assert_eq!(list.secondary.text.blink_colors[last], 0);
+    assert_eq!(list.secondary.text.blink[last], 0);
+    assert_eq!(list.secondary.text.dirty, 0);
+    assert_eq!(owner, &list.secondary.text as *const Text);
+}

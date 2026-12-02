@@ -427,7 +427,10 @@ impl Scroll {
                 0x13c,
                 values::FRONTEND_ARROW_MODE[usize::from(self.vertical)],
             );
-            for (offset, image) in [0x300, 0x304, 0x308, 0x30c].into_iter().zip(images) {
+            for (offset, image) in values::PANEL_VISUAL_STATE_IMAGE_FIELDS
+                .into_iter()
+                .zip(images)
+            {
                 visual.images.insert(offset, image);
             }
             visual.images.insert(0x348, images[0]);

@@ -374,3 +374,68 @@ pub struct Selection {
     pub key: u32,
     pub row: u32,
 }
+
+impl SelectableList {
+    /// Rect3 add_line: use the third Text as the formatter owner, append its
+    /// group to the secondary column, then write only the last row's styles.
+    pub fn add_line(
+        &mut self,
+        fonts: &mut Fonts,
+        caption: &super::super::property_child::Caption,
+        space: &[u8],
+    ) -> Result<(), String> {
+        self.require_ready()?;
+        let result = (|| {
+            self.scratch.clear()?;
+            self.scratch.append_caption(fonts, caption)?;
+            let last = self
+                .primary
+                .text
+                .group
+                .count
+                .checked_sub(1)
+                .ok_or("Selectable line has no primary row")?;
+            fonts.select(self.primary.text.font)?;
+            let left = fonts.width(self.primary.text.group.row(last)?)?;
+            fonts.select(self.scratch.text.font)?;
+            let right = fonts.width(self.scratch.text.group.row(0)?)?;
+            let width = super::super::case_zero_text::trunc(
+                f64::from(self.primary.text.bounds[2])
+                    - f64::from(self.primary.text.bounds[0])
+                    - f64::from(self.primary.text.inset.wrapping_mul(2)),
+            )?;
+            if left.wrapping_add(right) > width {
+                self.secondary
+                    .text
+                    .literal441770_unaligned(fonts, space, &mut self.secondary.x)?;
+            }
+            self.secondary.text.group.append(&self.scratch.text.group)?;
+            let count = (self.secondary.text.group.count as i32)
+                .wrapping_sub(self.primary.text.group.count as i32);
+            for _ in 0..count {
+                self.primary
+                    .text
+                    .literal441770_unaligned(fonts, space, &mut self.primary.x)?;
+            }
+            self.secondary
+                .text
+                .resize_unaligned(&mut self.secondary.x)?;
+            let row = self
+                .secondary
+                .text
+                .group
+                .count
+                .checked_sub(1)
+                .ok_or("Selectable line has no secondary row")? as usize;
+            self.secondary.text.colors[row] = values::FRONTEND_LINE_COLOR;
+            self.secondary.text.blink_colors[row] = 0;
+            self.secondary.text.blink[row] = 0;
+            self.secondary.text.dirty = 0;
+            Ok(())
+        })();
+        if result.is_err() {
+            self.failed = true;
+        }
+        result
+    }
+}

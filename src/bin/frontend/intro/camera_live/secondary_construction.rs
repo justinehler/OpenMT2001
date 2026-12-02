@@ -25,6 +25,7 @@ pub struct Secondary {
     graphics_settings: Option<graphics_settings_construction::GraphicsSettings>,
     scenario_selector: Option<scenario_selector_construction::ScenarioSelector>,
     token_player: Option<token_player_construction::TokenPlayer>,
+    save_browser: Option<save_browser_construction::SaveBrowser>,
 }
 impl Secondary {
     pub fn new(
@@ -79,6 +80,7 @@ impl Secondary {
             graphics_settings: None,
             scenario_selector: None,
             token_player: None,
+            save_browser: None,
         })
     }
     pub fn group(&self) -> &PointerGroup {
@@ -198,3 +200,6 @@ pub(crate) mod scenario_selector_construction;
 
 #[path = "token_player_construction.rs"]
 pub(crate) mod token_player_construction;
+
+#[path = "save_browser_construction.rs"]
+pub(crate) mod save_browser_construction;

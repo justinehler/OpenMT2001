@@ -182,10 +182,12 @@ impl GraphicsSettings {
         let bounds = typed_panel::named(b, self.owner.id, r.action.region)?;
         self.owner.child(0);
         self.back = Some(Box::new(Action::new(r.action.rgb)));
-        self.back
-            .as_mut()
-            .unwrap()
-            .initialize(bounds, f, r.action.identifier, 1)?;
+        self.back.as_mut().unwrap().initialize(
+            bounds,
+            f,
+            r.action.identifier,
+            values::FRONTEND_STANDARD_ACTION_FONT,
+        )?;
         for index in 0..5 {
             self.label(b, f, r, index)?;
         }
