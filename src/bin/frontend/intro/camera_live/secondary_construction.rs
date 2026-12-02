@@ -21,6 +21,7 @@ pub struct Secondary {
     front_hub: Option<front_hub_construction::FrontHub>,
     settings_hub: Option<settings_hub_construction::SettingsHub>,
     audio_settings: Option<audio_settings_construction::AudioSettings>,
+    gameplay_settings: Option<gameplay_settings_construction::GameplaySettings>,
 }
 impl Secondary {
     pub fn new(
@@ -71,6 +72,7 @@ impl Secondary {
             front_hub: None,
             settings_hub: None,
             audio_settings: None,
+            gameplay_settings: None,
         })
     }
     pub fn group(&self) -> &PointerGroup {
@@ -178,3 +180,6 @@ pub(crate) mod settings_hub_construction;
 
 #[path = "audio_settings_construction.rs"]
 pub(crate) mod audio_settings_construction;
+
+#[path = "gameplay_settings_construction.rs"]
+pub(crate) mod gameplay_settings_construction;

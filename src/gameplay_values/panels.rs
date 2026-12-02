@@ -537,3 +537,17 @@ pub const AUDIO_LABEL_STYLES: [u32; 8] = [9, 9, 9, 9, 9, 9, 9, 4];
 pub const AUDIO_SLIDER_KEYS: [u32; 2] = [4, 5];
 pub const AUDIO_SLIDER_EXTENT: f32 = 100.;
 pub const AUDIO_BACK_PANEL: u8 = 5;
+
+pub const GAMEPLAY_SETTINGS_SPAN: u32 = 0x4a8;
+pub const GAMEPLAY_ROWS: usize = 3;
+pub const GAMEPLAY_LABEL_KEYS: [u32; 14] = [1, 2, 3, 5, 6, 7, 9, 10, 11, 13, 14, 15, 17, 18];
+pub const GAMEPLAY_LABEL_REGIONS: [usize; 14] = [0, 1, 2, 5, 6, 7, 10, 11, 12, 16, 17, 18, 20, 21];
+pub const GAMEPLAY_LABEL_FONTS: [u32; 14] = [1, 3, 3, 1, 3, 3, 1, 3, 3, 1, 4, 1, 3, 3];
+pub const GAMEPLAY_LABEL_STYLES: [u32; 14] = [9, 9, 3, 9, 9, 3, 9, 9, 3, 9, 9, 4, 9, 9];
+pub const GAMEPLAY_HEADING_INDICES: [usize; 4] = [0, 3, 6, 9];
+pub const GAMEPLAY_STATE_INDICES: [usize; 3] = [1, 4, 7];
+pub const GAMEPLAY_TOGGLE_KEYS: [u32; 3] = [4, 8, 12];
+pub const GAMEPLAY_LINE_REGIONS: [usize; 4] = [4, 9, 14, 15];
+pub const GAMEPLAY_SLIDER_KEY: u32 = 16;
+pub const GAMEPLAY_SLIDER_EXTENT: f32 = 100.;
+pub const GAMEPLAY_BACK_PANEL: u8 = 5;
