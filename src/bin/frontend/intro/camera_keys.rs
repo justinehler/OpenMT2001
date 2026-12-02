@@ -56,7 +56,9 @@ impl Input {
         self.held[index] = down;
         (edge
             && gates.active
-            && !gates.modal
+            // G's central branch ignores ordinary panel modality. Its
+            // complete native admission is supplied by resident_cycle.
+            && (action == Action::NextResident || !gates.modal)
             && (action == Action::NextResident || !gates.tutorial)
             // 4ba643 has no text-focus gate; Home keeps its current gate.
             && (matches!(action, Action::CityView | Action::NextResident) || !gates.text_entry)
@@ -187,14 +189,34 @@ mod tests {
         );
     }
     #[test]
+    fn resident_cycle_uses_its_own_admission_with_an_ordinary_panel_open() {
+        // Planner/Adjustment set the shared camera modal gate. The central
+        // resident branch has its own mode/chat/busy/input gate (0x4ba79b).
+        let gates = Gates {
+            modal: true,
+            ..open()
+        };
+        let mut input = Input::default();
+        assert_eq!(
+            input.sample(key(KeyCode::KeyG, true, false), gates),
+            Some(Action::NextResident)
+        );
+        assert_eq!(input.sample(key(KeyCode::KeyG, true, true), gates), None);
+        assert_eq!(input.sample(key(KeyCode::KeyG, true, false), gates), None);
+        input.sample(key(KeyCode::KeyG, false, false), gates);
+        assert_eq!(
+            input.sample(key(KeyCode::KeyG, true, false), gates),
+            Some(Action::NextResident)
+        );
+        for code in [KeyCode::Tab, KeyCode::Home, KeyCode::KeyF] {
+            assert_eq!(input.sample(key(code, true, false), gates), None);
+        }
+    }
+    #[test]
     fn resident_cycle_retires_blocked_presses() {
         for gate in [
             Gates {
                 active: false,
-                ..open()
-            },
-            Gates {
-                modal: true,
                 ..open()
             },
             Gates {
