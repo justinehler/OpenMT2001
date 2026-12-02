@@ -185,3 +185,83 @@ fn wheel_follows_the_current_list_target_without_a_click_and_respects_right_over
     input.wheel(1);
     assert_eq!(state.ownership_scroll, 2);
 }
+
+fn ledger_record() -> [u8; 440] {
+    let mut record = [0; 440];
+    record[0xc] = 1;
+    for bank in 0..2 {
+        for offset in (0x10..0xa8).step_by(4) {
+            let at = offset + bank * 152;
+            record[at..at + 4].copy_from_slice(&7f32.to_le_bytes());
+        }
+    }
+    record
+}
+
+#[test]
+fn finance_selections_retain_scroll_and_clamp_a_shorter_report() {
+    let (assets, mut state, scene) = fixture();
+    let rich = ledger_record();
+    let mut shorter = rich;
+    shorter[0xa8..0x140].fill(0);
+    state.player = crate::player_info::State::new(&[rich, shorter]).unwrap();
+    state
+        .player
+        .set_visible_rows(assets.finance_layout().list.visible_rows());
+    let list = center(assets.finance_layout().list.bounds);
+    route(&mut state, &assets, list).wheel(3);
+    assert_eq!(state.player.scroll, 3);
+    click(
+        &mut state,
+        &assets,
+        &scene,
+        center(assets.player_period_rects()[0]),
+    );
+    assert!(!state.player.today);
+    assert_eq!(
+        state.player.scroll, 3,
+        "changing period retains the list origin"
+    );
+    click(
+        &mut state,
+        &assets,
+        &scene,
+        center(assets.city_modes.buttons[1]),
+    );
+    assert_eq!(state.player.selected, 1);
+    assert_eq!(
+        state.player.scroll,
+        assets.finance_layout().maximum(state.player.line_count())
+    );
+    assert!(state.player.scroll < 3, "shorter replacement clamps");
+    click(
+        &mut state,
+        &assets,
+        &scene,
+        center(assets.player_period_rects()[1]),
+    );
+    route(&mut state, &assets, list).wheel(3);
+    assert_eq!(state.player.scroll, 3);
+    click(
+        &mut state,
+        &assets,
+        &scene,
+        center(assets.city_modes.buttons[0]),
+    );
+    assert_eq!(state.player.selected, 0);
+    assert_eq!(
+        state.player.scroll, 3,
+        "changing player retains the list origin"
+    );
+    state.city_people = Some(crate::city_people::Report {
+        initialized: true,
+        markers: vec![],
+        rows: vec![],
+    });
+    click(&mut state, &assets, &scene, [32, 130]);
+    click(&mut state, &assets, &scene, [32, 178]);
+    assert_eq!(
+        state.player.scroll, 3,
+        "reopening finance uses the same list"
+    );
+}
