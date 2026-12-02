@@ -25,6 +25,10 @@ pub struct State {
     pub prepared: Option<PreparedScene>,
 }
 impl State {
+    pub fn visible(&self) -> bool {
+        self.notice.is_some()
+    }
+
     pub fn click_target(&self, assets: &Assets, pointer: Option<[f32; 2]>) -> bool {
         self.notice.is_some()
             && pointer.is_some_and(|[x, y]| {
