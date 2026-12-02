@@ -48,7 +48,9 @@ impl Inspection {
             // 0x43c8e0 drops the selected child during the override. Retire
             // captures immediately, including when a modal swallows this edge.
             self.operations.cancel_press();
-            self.auction_panel.cancel_press();
+            if pressed {
+                self.auction_panel.suspend_press();
+            }
             self.tutorial_go_to_block_pressed = false;
             if let Some(planning) = &mut self.planning {
                 planning.cancel_press();
@@ -85,7 +87,7 @@ pub(super) fn auction_mouse(
     pressed: bool,
 ) -> Option<u32> {
     if right_held {
-        panel.cancel_press();
+        panel.suspend_press();
         None
     } else {
         panel.mouse(assets, auction, pointer, pressed)

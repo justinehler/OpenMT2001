@@ -378,7 +378,7 @@ fn auction_event(
 }
 
 #[test]
-fn auction_right_override_blocks_every_action_and_retires_interrupted_captures() {
+fn auction_right_override_blocks_dispatch_and_retains_interrupted_release_arming() {
     let assets = crate::auction_panel::Assets::input_test_fixture();
     let auction = auction();
     for index in 0..6 {
@@ -390,13 +390,13 @@ fn auction_right_override_blocks_every_action_and_retires_interrupted_captures()
                 assert!(view.auction_panel.tutorial_control_pressed());
             }
             auction_event(&mut view, &assets, &auction, MouseButton::Right, true);
-            assert!(!view.auction_panel.tutorial_control_pressed());
+            assert_eq!(view.auction_panel.tutorial_control_pressed(), interrupt);
             for pressed in [true, false] {
                 assert_eq!(
                     auction_event(&mut view, &assets, &auction, MouseButton::Left, pressed),
                     None
                 );
-                assert!(!view.auction_panel.tutorial_control_pressed());
+                assert_eq!(view.auction_panel.tutorial_control_pressed(), interrupt);
                 assert!(
                     !view
                         .auction_panel
@@ -406,8 +406,8 @@ fn auction_right_override_blocks_every_action_and_retires_interrupted_captures()
             auction_event(&mut view, &assets, &auction, MouseButton::Right, false);
             assert_eq!(
                 auction_event(&mut view, &assets, &auction, MouseButton::Left, false),
-                None,
-                "right release cannot restore the interrupted press"
+                interrupt.then_some(index as u32),
+                "right override retains the armed release"
             );
             auction_event(&mut view, &assets, &auction, MouseButton::Left, true);
             assert_eq!(

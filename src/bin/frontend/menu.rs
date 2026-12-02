@@ -847,6 +847,10 @@ impl Menu {
     pub fn auction_notice_assets(&self) -> &crate::auction_notice::Assets {
         &self.assets.auction_notice
     }
+    #[cfg(test)]
+    pub fn auction_input_test_assets(&mut self) -> &mut crate::auction_panel::Assets {
+        &mut self.assets.auction_panel
+    }
     pub fn auction_panel_assets(&self) -> &crate::auction_panel::Assets {
         &self.assets.auction_panel
     }
