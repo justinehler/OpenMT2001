@@ -336,15 +336,9 @@ impl Assets {
                 .map_err(|e| format!("{name}: {e}"))
         });
         let [title, body, quality, buttons] = tabs;
-        let styles = (1930..=2000)
-            .step_by(10)
-            .map(|year| {
-                let source =
-                    fs::read_to_string(installer.content_join(format!("parameters/{year}.prm")))
-                        .map_err(|e| e.to_string())?;
-                Styles::from_parameters(&source)
-            })
-            .collect::<Result<Vec<_>, String>>()?;
+        let styles = openmt2001::session::load_era_styles(&installer.content_join("parameters"))?
+            .into_iter()
+            .collect();
         let order = image
             .game_data()?
             .get(openmt2001::game_data::presentation::STRATEGIC_SELECTORS)

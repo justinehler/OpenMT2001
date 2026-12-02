@@ -97,18 +97,23 @@ pub struct Inputs<'a, 'data> {
     pub profile_name: &'a [u8],
     pub character_names: &'a [Vec<u8>; 10],
 }
-///Load the eight original era files; parameter.prm contains no texture ranks.
+/// Materialize cumulative era banks. Original 0x480660 applies files in order;
+/// 0x4bc860 leaves earlier settings intact when a file is absent.
 pub fn load_era_styles(directory: &Path) -> Result<[crate::building_styles::Styles; 8], String> {
-    (1930..=2000)
-        .step_by(10)
-        .map(|year| {
-            let path = directory.content_join(format!("{year}.prm"));
-            let text =
-                crate::stall::read_to_string(&path, crate::stall_site!("scenario/audio file read"))
-                    .map_err(|e| format!("{}: {e}", path.display()))?;
-            crate::building_styles::Styles::from_parameters(&text)
-        })
-        .collect::<Result<Vec<_>, String>>()?
+    let mut current = crate::building_styles::Styles::default();
+    let mut banks = Vec::with_capacity(8);
+    for year in (1930..=2000).step_by(10) {
+        let path = directory.content_join(format!("{year}.prm"));
+        match crate::stall::read_to_string(&path, crate::stall_site!("scenario/audio file read")) {
+            Ok(text) => current
+                .apply_parameters(&text)
+                .map_err(|error| format!("{}: {error}", path.display()))?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+            Err(error) => return Err(format!("{}: {error}", path.display())),
+        }
+        banks.push(current.clone());
+    }
+    banks
         .try_into()
         .map_err(|_| "original era style bank size mismatch".into())
 }
@@ -2818,3 +2823,60 @@ mod script_bindings_tests;
 
 #[cfg(test)]
 mod older_content_tests;
+
+#[cfg(test)]
+mod era_style_tests {
+    use super::*;
+
+    #[test]
+    fn missing_era_files_preserve_cumulative_styles() {
+        let root = tempfile::tempdir().unwrap();
+        // Invented parameter data, with gaps both before and after a reset.
+        std::fs::write(
+            root.path().join("1930.prm"),
+            "TexturePrestigeRanking STONE3 LOW\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.path().join("1950.prm"),
+            "TexturePrestigeRanking STONE6 LOW\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.path().join("1970.prm"),
+            "TexturePrestigeRanking RESET\nTexturePrestigeRanking GLASS2 HIGH\n",
+        )
+        .unwrap();
+        let styles = load_era_styles(root.path()).unwrap();
+        assert_eq!(styles[0].qualities[0].len(), 1);
+        assert_eq!(styles[1].qualities, styles[0].qualities);
+        assert_eq!(styles[2].qualities[0].len(), 2);
+        assert_eq!(styles[3].qualities, styles[2].qualities);
+        assert!(styles[4].qualities[0].is_empty());
+        assert_eq!(styles[4].qualities[2].len(), 1);
+        for bank in &styles[5..] {
+            assert_eq!(bank.qualities, styles[4].qualities);
+        }
+        let empty = tempfile::tempdir().unwrap();
+        assert!(
+            load_era_styles(empty.path())
+                .unwrap()
+                .iter()
+                .all(|bank| bank.qualities.iter().all(Vec::is_empty))
+        );
+    }
+
+    #[test]
+    fn malformed_or_unreadable_era_files_still_fail() {
+        let root = tempfile::tempdir().unwrap();
+        for year in (1930..=2000).step_by(10) {
+            std::fs::write(root.path().join(format!("{year}.prm")), "").unwrap();
+        }
+        let path = root.path().join("2000.prm");
+        std::fs::write(&path, "TexturePrestigeRanking UNKNOWN LOW").unwrap();
+        assert!(load_era_styles(root.path()).is_err());
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        assert!(load_era_styles(root.path()).is_err());
+    }
+}
