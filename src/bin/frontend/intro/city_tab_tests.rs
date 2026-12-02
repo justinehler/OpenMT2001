@@ -322,6 +322,11 @@ fn tab_live_resident_round_trip_preserves_follow_camera_without_old_selection() 
         );
         view.update_citizen_camera(&selection, 1.).unwrap();
         assert_eq!(
+            view.navigator_arrow_pose().unwrap(),
+            view.camera_producer.as_ref().unwrap().navigator_pose(),
+            "the navigator follows the restored resident camera, independently of its report",
+        );
+        assert_eq!(
             view.camera_producer.as_ref().unwrap().kind(),
             if first_person { 10 } else { 9 }
         );
