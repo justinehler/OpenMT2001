@@ -839,6 +839,9 @@ fn resident_information_button_reopens_report_through_intro_mouse_route() {
     let (_pool, state) = linked_panel();
     let mut view = input_view();
     view.citizen = state;
+    view.camera_epoch = Some(epoch());
+    let (sender, _requests) = mpsc::channel();
+    view._fresh_session = Some(sender);
     view.selected = None;
     view.details_visible = false;
     view.toolbar_bounds = [
@@ -1007,6 +1010,9 @@ fn resident_live_intro_wheel_and_information_button_preserve_inspection() {
             let (_pool, state) = linked_panel();
             let mut view = input_view();
             view.citizen = state;
+            view.camera_epoch = Some(epoch());
+            let (sender, _requests) = mpsc::channel();
+            view._fresh_session = Some(sender);
             view.selected = None;
             view.details_visible = false;
             view.toolbar_bounds = [
@@ -1049,4 +1055,78 @@ fn resident_live_intro_wheel_and_information_button_preserve_inspection() {
         .unwrap()
         .join()
         .unwrap();
+}
+
+#[test]
+fn resident_information_refreshes_on_release_even_when_already_expanded() {
+    use winit::event::MouseButton::Left;
+    let scratch = openmt2001::fixtures::ScratchDirectory::new("RESIDENT_INFO_REFRESH");
+    let menu = crate::menu::Menu::panel_admission_test_fixture(&scratch.0);
+    let (_pool, state) = linked_panel();
+    let mut view = input_view();
+    view.citizen = state;
+    view.camera_epoch = Some(epoch());
+    view.citizen.last_query = Some(Instant::now());
+    view.selected = None;
+    view.toolbar_bounds = [
+        [10., 20., 30., 40.],
+        [10., 50., 30., 70.],
+        [10., 80., 30., 100.],
+    ];
+    view.pointer = Some([40, 60]);
+    let (sender, requests) = mpsc::channel();
+    view._fresh_session = Some(sender);
+    for expanded in [false, true] {
+        view.details_visible = expanded;
+        view.citizen.scroll = 3;
+        let active = view.citizen.active.as_ref().unwrap();
+        let prior = active.prior.raw;
+        let follow = (
+            active.first_person,
+            active.snapshot.follow.position,
+            active.snapshot.follow.heading,
+            active.snapshot.follow.local_xz,
+            active.snapshot.follow.category_xz,
+        );
+        let mut changed = active.snapshot.report.clone();
+        changed.cash = Some(if expanded { 731. } else { 529. });
+        changed.activity = if expanded { 19 } else { 23 };
+        view.ordinary_toolbar_mouse(&menu, &[], Left, true);
+        assert!(requests.try_recv().is_err(), "press does not refresh");
+        view.ordinary_toolbar_mouse(&menu, &[], Left, false);
+        assert!(view.details_visible);
+        let FreshRequest::ResidentReport { query, reply } = requests.try_recv().unwrap() else {
+            panic!("Info must request its own immediate report sample");
+        };
+        assert_eq!(
+            query.binding,
+            view.citizen.active.as_ref().unwrap().snapshot.binding
+        );
+        reply.send(Ok(changed.clone())).unwrap();
+        view.poll_citizen().unwrap();
+        let active = view.citizen.active.as_ref().unwrap();
+        assert_eq!(active.snapshot.report, changed);
+        assert_eq!(active.prior.raw, prior);
+        assert_eq!(
+            (
+                active.first_person,
+                active.snapshot.follow.position,
+                active.snapshot.follow.heading,
+                active.snapshot.follow.local_xz,
+                active.snapshot.follow.category_xz
+            ),
+            follow
+        );
+        assert_eq!(view.citizen.scroll, 0);
+        assert!(view.citizen.panel.is_none());
+        assert!(matches!(
+            requests.try_recv(),
+            Ok(FreshRequest::WatchResidentReport(_))
+        ));
+        assert!(
+            requests.try_recv().is_err(),
+            "refresh never restarts resident selection"
+        );
+    }
+    assert!(view.save_dialog.message.is_none());
 }

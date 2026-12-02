@@ -23,6 +23,9 @@ impl Inspection {
         );
         if self.citizen.active.is_some() && action == Some(Action::Info) {
             self.details_visible = true;
+            if let Err(error) = self.refresh_citizen_report() {
+                self.save_dialog.fail(error);
+            }
             self.send_tutorial_control(Action::Info.tutorial());
             return Some((policy, consumed, None));
         }

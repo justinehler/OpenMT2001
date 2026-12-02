@@ -1275,6 +1275,10 @@ enum FreshRequest {
         query: citizen::Query,
         reply: mpsc::Sender<Result<Option<citizen::Snapshot>, String>>,
     },
+    ResidentReport {
+        query: openmt2001::primary_report_activity::ResidentQuery,
+        reply: mpsc::Sender<Result<openmt2001::citizen::Report, String>>,
+    },
     CitizenShortcutGate {
         reply: mpsc::Sender<u8>,
     },

@@ -125,6 +125,11 @@ struct Pending {
     select: Option<bool>,
     epoch: openmt2001::level_startup::SourceEpoch,
 }
+struct ReportPending {
+    result: mpsc::Receiver<Result<openmt2001::citizen::Report, String>>,
+    epoch: openmt2001::level_startup::SourceEpoch,
+    binding: AuxiliaryBinding,
+}
 struct Panel {
     report: openmt2001::citizen::Report,
     scroll: usize,
@@ -136,6 +141,7 @@ pub(super) struct State {
     pub active: Option<Active>,
     pub scroll: usize,
     pending: Option<Pending>,
+    report_pending: Option<ReportPending>,
     last_query: Option<Instant>,
     report_activity: Option<
         openmt2001::primary_report_activity::Stream<
@@ -151,6 +157,7 @@ pub(super) struct State {
 impl State {
     pub(super) fn cancel_pending(&mut self) {
         self.pending = None;
+        self.report_pending = None;
         self.report_activity = None;
         self.next_presses = 0;
         self.link_pressed = None;
@@ -167,6 +174,7 @@ impl State {
         Some(self.active.as_ref().map(|active| active.snapshot.query.id))
     }
     fn select(&mut self, snapshot: Snapshot, first_person: bool, prior: Return) {
+        self.report_pending = None;
         self.report_activity = None;
         let prior = self.active.take().map_or(prior, |active| active.prior);
         self.active = Some(Active {
@@ -194,6 +202,29 @@ impl State {
         Ok(())
     }
 
+    fn poll_report(
+        &mut self,
+        epoch: Option<openmt2001::level_startup::SourceEpoch>,
+    ) -> Result<(), String> {
+        let Some(pending) = &self.report_pending else {
+            return Ok(());
+        };
+        let result = match pending.result.try_recv() {
+            Ok(result) => result,
+            Err(mpsc::TryRecvError::Empty) => return Ok(()),
+            Err(mpsc::TryRecvError::Disconnected) => Err("Resident report Session closed".into()),
+        };
+        let pending = self.report_pending.take().unwrap();
+        if epoch == Some(pending.epoch)
+            && let Some(active) = &mut self.active
+            && active.snapshot.binding == pending.binding
+        {
+            active.snapshot.report = result?;
+            self.panel = None;
+        }
+        Ok(())
+    }
+
     fn report_frame(
         &mut self,
         admitted: bool,
@@ -203,10 +234,11 @@ impl State {
             self.report_activity = None;
             return Ok(None);
         };
-        if self
-            .pending
-            .as_ref()
-            .is_some_and(|pending| pending.select.is_some())
+        if self.report_pending.is_some()
+            || self
+                .pending
+                .as_ref()
+                .is_some_and(|pending| pending.select.is_some())
         {
             self.report_activity = None;
             return Ok(None);
@@ -384,7 +416,40 @@ impl Inspection {
         self.citizen.last_query = Some(Instant::now());
         Ok(())
     }
+    /// 0x40a6e0 refreshes the report at Info activation, independently of follow.
+    pub(super) fn refresh_citizen_report(&mut self) -> Result<(), String> {
+        let Some(active) = &self.citizen.active else {
+            return Ok(());
+        };
+        let epoch = self
+            .camera_epoch
+            .ok_or("Resident report has no World origin")?;
+        let query = openmt2001::primary_report_activity::ResidentQuery {
+            id: active.snapshot.query.id,
+            kind: active.snapshot.query.kind,
+            binding: active.snapshot.binding.clone(),
+        };
+        let (reply, result) = mpsc::channel();
+        self._fresh_session
+            .as_ref()
+            .ok_or("Resident report Session closed")?
+            .send(FreshRequest::ResidentReport {
+                query: query.clone(),
+                reply,
+            })
+            .map_err(|e| e.to_string())?;
+        self.citizen.report_pending = Some(ReportPending {
+            result,
+            epoch,
+            binding: query.binding,
+        });
+        self.citizen.report_activity = None;
+        self.citizen.panel = None;
+        self.citizen.scroll = 0;
+        Ok(())
+    }
     pub(super) fn poll_citizen(&mut self) -> Result<(), String> {
+        self.citizen.poll_report(self.camera_epoch)?;
         if let Some((result, select)) = self.citizen.take_reply(self.camera_epoch) {
             match result {
                 Ok(Some(snapshot)) => {
