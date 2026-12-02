@@ -483,3 +483,10 @@ pub const FRONTEND_PROFILE_LAST_ACTION: usize = 3;
 pub const FRONTEND_PROFILE_SELECTION_ACTIONS: [usize; 3] = [2, 1, 3];
 pub const FRONTEND_PROFILE_HEADING: u32 = 0x662;
 pub const FRONTEND_PROFILE_SCROLL_Y: f32 = 1.;
+
+// Secondary board selector.
+pub const FRONTEND_BOARD_SPAN: u32 = 0x152c;
+pub const FRONTEND_BOARD_LABEL_IDS: [u32; 2] = [1568, 1569];
+pub const FRONTEND_BOARD_LABEL_FONTS: [u32; 2] = [4, 3];
+pub const FRONTEND_BOARD_CAPACITY: usize = 100;
+pub const FRONTEND_BOARD_LIST_BOTTOM: f32 = 2.;

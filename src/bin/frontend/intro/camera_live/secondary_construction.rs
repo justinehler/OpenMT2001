@@ -15,6 +15,7 @@ pub struct Secondary {
     group: PointerGroup,
     failed: bool,
     resume: Option<resume_construction::Resume>,
+    board_selector: Option<frontend_board_construction::BoardSelector>,
     profiles: Option<frontend_profile_construction::Profiles>,
     frontend_prompt: Option<frontend_prompt_construction::Modal>,
     statistics: Option<frontend_stats_construction::Statistics>,
@@ -67,6 +68,7 @@ impl Secondary {
             },
             failed: false,
             resume: None,
+            board_selector: None,
             profiles: None,
             frontend_prompt: None,
             statistics: None,
@@ -189,3 +191,6 @@ pub(crate) mod session_browser_construction;
 
 #[path = "frontend_profile_construction.rs"]
 pub(crate) mod frontend_profile_construction;
+
+#[path = "frontend_board_construction.rs"]
+pub(crate) mod frontend_board_construction;
