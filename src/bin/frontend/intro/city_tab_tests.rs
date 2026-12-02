@@ -48,6 +48,8 @@ fn tab_dispatch_accepts_primary_panels_and_hides_them_on_strategic_entry() {
         }
         let mut status = crate::live_host::Status::routing_test_fixture();
         status.tutorial_controls.all_disabled = true;
+        // 0x4ba643 uses selected-level busy, independently of the orbit-input
+        // flag read by 0x482620/0x481fe0. Primary panels do not reject Tab.
         status.tutorial_controls.camera_disabled = true;
         view.live_status = Some(status);
         let mut input = Input::default();
