@@ -178,6 +178,46 @@ pub fn facade_vertices_with_seed(
     vertices
 }
 
+/// Fixed lower walls have a separate material channel and both windings.
+#[derive(Default)]
+pub struct LowerWallMesh {
+    pub positions: Vec<[f32; 3]>,
+    pub uvs: Vec<[f32; 2]>,
+    pub parts: std::collections::BTreeMap<usize, Vec<[u32; 3]>>,
+}
+
+pub fn lower_wall_mesh(layers: &[PreparedLayer], material_count: usize) -> LowerWallMesh {
+    let mut mesh = LowerWallMesh::default();
+    if material_count <= 1 {
+        return mesh;
+    }
+    for (level, layer) in layers.iter().enumerate() {
+        if layer.flags != 1 || layer.kind & 0x60 != 0 {
+            continue;
+        }
+        let baseline = level as f32 + 1.;
+        let top = (f64::from(layer.base) + f64::from(layer.height)) as f32;
+        for edge in layer.points.windows(2) {
+            if edge[0].edge <= 0 {
+                continue;
+            }
+            let start = mesh.positions.len() as u32;
+            for point in edge {
+                let [x, z] = point.position.map(|value| value * 10.);
+                let u = f32::from(layer.surface) * point.u;
+                mesh.positions.extend([[x, layer.base, z], [x, top, z]]);
+                mesh.uvs.extend([[u, baseline], [u, baseline - 1.]]);
+            }
+            let material = (edge[0].edge as usize).min(material_count - 1);
+            mesh.parts.entry(material).or_default().extend(
+                [[0, 1, 3], [0, 3, 2], [0, 2, 3], [0, 3, 1]]
+                    .map(|triangle| triangle.map(|index| index + start)),
+            );
+        }
+    }
+    mesh
+}
+
 /// Prepare a resolved building's profile for its category.
 pub fn prepare_building(layers: &[BuildingLayer], kind: u8) -> Vec<PreparedLayer> {
     prepare_building_with_precision(layers, kind, Precision::Pc64)
@@ -329,6 +369,57 @@ fn redundant(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn fixed_lower_walls_keep_height_materials_and_both_windings() {
+        let layer = |flags, kind| PreparedLayer {
+            flags,
+            kind,
+            base: 2.,
+            height: 6.,
+            repetitions: 3,
+            parameters: [0.; 2],
+            surface: 2,
+            points: [[0., 0.], [3., 0.], [3., 2.], [0., 0.]]
+                .into_iter()
+                .zip([0, 2, 7, 0])
+                .enumerate()
+                .map(|(i, (position, edge))| FacadePoint {
+                    position,
+                    edge,
+                    group: 4,
+                    u: i as f32,
+                    repetitions: 3.,
+                })
+                .collect(),
+        };
+        let layers = [layer(1, 0), layer(0, 0), layer(1, 0x20)];
+        let mesh = lower_wall_mesh(&layers, 4);
+        assert_eq!(mesh.positions.len(), 8);
+        assert_eq!(mesh.parts.keys().copied().collect::<Vec<_>>(), vec![2, 3]);
+        assert_eq!(mesh.uvs[0], [2., 1.]);
+        assert_eq!(mesh.uvs[1], [2., 0.]);
+        assert!(
+            mesh.positions
+                .iter()
+                .all(|position| matches!(position[1], 2. | 8.))
+        );
+        for triangles in mesh.parts.values() {
+            assert_eq!(triangles.len(), 4);
+            let registered = crate::mesh::RegisteredPart::new(&mesh.positions, triangles).unwrap();
+            for &[a, b, c] in triangles {
+                assert!(triangles.contains(&[a, c, b]));
+            }
+            assert!(
+                registered
+                    .normals
+                    .iter()
+                    .flatten()
+                    .all(|component| component.is_finite())
+            );
+        }
+        assert!(lower_wall_mesh(&layers, 1).positions.is_empty());
+    }
+
     #[test]
     fn landscape_layers_share_the_ground_plane_before_edge_merging() {
         use crate::build_file::OutlinePoint;

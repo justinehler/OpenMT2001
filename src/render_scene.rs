@@ -747,6 +747,7 @@ fn assemble_with_style_internal(
     let mut runtime_spans = Vec::<RuntimeSpan>::new();
     let mut lighting_spans = Vec::<CityLightingSpan>::new();
     let mut fallback_texture = None;
+    let mut railing_family = None;
     let mut landscape_family = None;
     let mut landscape_roof_family = None;
     let mut category_model_heights = BTreeMap::<usize, f32>::new();
@@ -772,6 +773,28 @@ fn assemble_with_style_internal(
             sets.push(textures.clone());
             landscape_roof_family = Some(sets.len() + 1);
             sets.push(textures);
+        }
+        if materials.is_some()
+            && railing_family.is_none()
+            && layers.iter().any(|layer| {
+                layer.flags == 1
+                    && layer.kind & 0x60 == 0
+                    && layer.points.windows(2).any(|edge| edge[0].edge > 0)
+            })
+        {
+            let archive = archive.unwrap();
+            let index = ArchiveIndex::parse(directory.unwrap(), archive.len() as u64)
+                .map_err(|error| error.to_string())?;
+            let entry = index
+                .find("gamedata2/railingtextures/textures.gtd")
+                .ok_or("missing lower-wall texture collection")?;
+            railing_family = Some(sets.len() + 1);
+            sets.push(
+                TextureSet::parse(
+                    &archive[entry.offset as usize..(entry.offset + entry.length) as usize],
+                )
+                .map_err(|error| error.to_string())?,
+            );
         }
         let selection = materials.as_ref().map(|m| {
             if landscape {
@@ -986,6 +1009,20 @@ fn assemble_with_style_internal(
                 },
             )?;
         }
+        let lower = geometry::lower_wall_mesh(
+            &layers,
+            railing_family.map_or(usize::MAX, |family| sets[family - 1].textures.len()),
+        );
+        for (&material, triangles) in &lower.parts {
+            emit(
+                &lower.positions,
+                &lower.uvs,
+                None,
+                triangles,
+                railing_family.map_or((0, 0), |family| (family, material)),
+                [1.; 3],
+            )?;
+        }
         if let Some(building) = &building {
             let ground = building.ground_mesh();
             emit(
@@ -1000,6 +1037,7 @@ fn assemble_with_style_internal(
                 .iter()
                 .chain(&roof.positions)
                 .chain(&ground.positions)
+                .chain(&lower.positions)
                 .flat_map(|p| {
                     building
                         .local_position(*p)
@@ -1514,6 +1552,7 @@ fn assemble_with_style_internal(
             && family > 3
             && Some(family) != landscape_family
             && Some(family) != landscape_roof_family
+            && Some(family) != railing_family
         {
             continue;
         }
@@ -1871,13 +1910,16 @@ fn assemble_with_style_internal(
             mipmaps: (1..=3).contains(&family)
                 || Some(family) == landscape_family
                 || Some(family) == landscape_roof_family
+                || Some(family) == railing_family
                 || fallback_family == Some(family)
                 || scenery_page.is_some()
                 || (family > 3
                     && !water_families.contains(&family)
                     && dedicated_scenery_mipmaps(&sets[family - 1].textures[texture_index])),
             specular: specular_batches.get(&(family, index)).map(Vec::as_slice),
-            mode: if fallback_family == Some(family) {
+            mode: if Some(family) == railing_family {
+                SurfaceMode::StaticCutout
+            } else if fallback_family == Some(family) {
                 SurfaceMode::WaterFallback
             } else if water_families.contains(&family) {
                 SurfaceMode::WaterBase

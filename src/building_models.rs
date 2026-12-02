@@ -21,7 +21,7 @@ pub struct Models {
         std::collections::BTreeMap<usize, crate::save::appearance::ModelIdentity>,
 }
 pub struct Model {
-    /// Combined facade, roof and paving positions submitted by the host.
+    /// Combined facade, roof, paving and lower-wall positions submitted by the host.
     pub positions: Vec<[f32; 3]>,
     /// Combined bounds retained for rendering, placement and category scans.
     pub definition: [u8; 116],
@@ -129,6 +129,7 @@ impl ModelRegistrar for Models {
                 .positions
                 .into_iter()
                 .chain(building.ground_mesh().positions)
+                .chain(crate::geometry::lower_wall_mesh(&prepared, usize::MAX).positions)
                 .map(|p| building.local_position(p)),
         );
         let bytes: Vec<_> = positions
