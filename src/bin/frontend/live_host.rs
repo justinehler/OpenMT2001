@@ -2544,6 +2544,8 @@ impl Host {
         let auction_actor_events = std::cell::RefCell::new(self.auction_actor_events.take());
         let bid_gate = std::cell::Cell::new(self.policy.ai_event_gate);
         let auction = &mut self.auction;
+        let options_resume = &mut self.options_resume;
+        let network_options = self.policy.scheduler.network_enabled;
         let time_runtime = &self.time_runtime;
         let outcome_callback_seen = &mut self.outcome_callback_seen;
         let outcome_context = &mut self.outcome_context;
@@ -2775,6 +2777,7 @@ impl Host {
                         auction_requests::Operation::Prepare { characters,
                             actor_events: actor_receiver },
                     )?;
+                    dismiss_network_auction_options(network_options, options_resume);
                     *auction_actor_events.borrow_mut() = Some(actor_sender);
                     bid_gate.set(false);
                     *auction = Some(Auction::default());
@@ -5623,5 +5626,13 @@ impl Status {
             auction_notice: Default::default(),
             auction_locked_categories: Default::default(),
         }
+    }
+}
+
+/// 0x465490 retires the connected menu hold when the room takes UI ownership.
+/// No local pause reason is owned by a connected Options screen (0x49e860).
+fn dismiss_network_auction_options(network: bool, options_resume: &mut Option<bool>) {
+    if network {
+        *options_resume = None;
     }
 }
