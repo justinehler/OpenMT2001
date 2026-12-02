@@ -138,9 +138,17 @@ fn synthetic_assets() -> Assets {
         record[36..40].copy_from_slice(&6i32.to_le_bytes());
         tab.extend(record);
     }
+    let transition_frames = (1..9)
+        .map(|frame| {
+            let (mut surfaces, regions) = panel_frame(&index, &archive, frame).unwrap();
+            add_background(&mut surfaces, &regions, frame, 0xbb000a28).unwrap();
+            (surfaces, regions)
+        })
+        .collect();
     Assets {
         base: base.try_into().ok().unwrap(),
         regions: bounds.try_into().ok().unwrap(),
+        transition_frames,
         generic: vec![Surface::solid(); 300],
         fonts: vec![Surface::solid(); 2],
         tab,
@@ -1233,7 +1241,7 @@ fn comparison_token_click_selects_the_ranked_player_on_matching_release() {
 }
 
 #[test]
-fn comparison_token_press_survives_refresh_but_still_checks_the_released_player() {
+fn comparison_token_press_survives_refresh_and_resolves_the_current_ranked_player() {
     let mut assets = synthetic_assets();
     for regions in &mut assets.regions {
         regions[59] = [6., 328., 29., 352.];
@@ -1248,12 +1256,13 @@ fn comparison_token_press_survives_refresh_but_still_checks_the_released_player(
     refreshed.retain_ui_from(&old);
     assert_eq!(refreshed.chat_mouse(&assets, point, false), Some(1));
 
-    // A rank change must not redirect a held gesture to another player.
+    // 0x427210 resolves the armed rank slot against the refreshed owner order.
     let mut reordered = View::new(Data {
         objective: 0,
         rows: vec![(1, [100.; 9]), (0, [300.; 9])],
     });
     reordered.retain_ui_from(&old);
+    assert_eq!(reordered.chat_mouse(&assets, point, false), Some(0));
     assert_eq!(reordered.chat_mouse(&assets, point, false), None);
 }
 
@@ -1363,5 +1372,90 @@ fn negative_money_targets_color_the_amount_before_interpolation_crosses_zero() {
                 "mode {mode}, target {target}"
             );
         }
+    }
+}
+
+#[test]
+fn transition_frames_keep_portraits_and_withhold_report_body() {
+    let assets = synthetic_assets();
+    let state = State::new(0);
+    let mut player = [0u8; 440];
+    player[0x154] = b'Q';
+    let rows = [(0, 43.)];
+    let presentation = Presentation::new(&rows);
+    for frame in 0..9 {
+        let surfaces = assets
+            .surfaces_at_frame(
+                &state,
+                &[player],
+                &rows,
+                &[true; 6],
+                &presentation,
+                None,
+                None,
+                true,
+                frame,
+                None,
+            )
+            .unwrap();
+        // Model, toggle backing/glyph, retained portrait, row placeholder
+        // surface and fonts; the report controls and amounts are absent.
+        assert_eq!(surfaces.len(), assets.model_surfaces(frame).len() + 6);
+    }
+    let open = assets
+        .surfaces_at_frame(
+            &state,
+            &[player],
+            &rows,
+            &[true; 6],
+            &presentation,
+            None,
+            None,
+            true,
+            9,
+            None,
+        )
+        .unwrap();
+    assert!(open.len() > assets.model_surfaces(9).len() + 6);
+}
+
+#[test]
+fn comparison_draw_selects_normal_held_and_hover_portrait_images() {
+    let mut assets = synthetic_assets();
+    assets.icons[0] = 191;
+    assets.chat_portraits[0] = [191, 192, 193];
+    for (index, surface) in assets.generic.iter_mut().enumerate() {
+        surface.pixels = vec![index as u8, 0, 0, 255];
+    }
+    let mut player = [0u8; 440];
+    player[0x154] = b'Q';
+    let rows = [(0, 43.)];
+    let state = State::new(0);
+    let presentation = Presentation::new(&rows);
+    for (feedback, expected) in [
+        (None, 191),
+        (Some((0, 1)), 192),
+        (Some((0, 2)), 193),
+        (Some((1, 2)), 191),
+    ] {
+        let surfaces = assets
+            .surfaces_at_frame(
+                &state,
+                &[player],
+                &rows,
+                &[true; 6],
+                &presentation,
+                None,
+                None,
+                true,
+                9,
+                feedback,
+            )
+            .unwrap();
+        let portraits: Vec<_> = surfaces
+            .iter()
+            .filter_map(|s| (191..=193).contains(&s.pixels[0]).then_some(s.pixels[0]))
+            .collect();
+        assert_eq!(portraits, vec![expected]);
     }
 }

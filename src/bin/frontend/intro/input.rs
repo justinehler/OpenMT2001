@@ -264,6 +264,12 @@ impl Intro {
                     }
                     return Ok(());
                 }
+                // 0x43c8e0 keeps delivering characters to the visible editor
+                // target when an ordinary notice disables pointer controls.
+                city_keys::ModalKey::Consumed
+                    if key == NamedKey::Backspace
+                        && view.chat_panel.open
+                        && view.interface_input_enabled() => {}
                 // A notice's Return is the physical edge sampled by dialog_keys.
                 city_keys::ModalKey::Consumed => return Ok(()),
                 city_keys::ModalKey::Pass => (),
@@ -274,7 +280,7 @@ impl Intro {
                     NamedKey::Escape => {
                         escape_in_city(view, city_keys::EscapePanel::Chat, pause_active)?;
                     }
-                    NamedKey::Backspace => {
+                    NamedKey::Backspace if view.interface_input_enabled() => {
                         view.chat_panel.input.pop();
                     }
                     NamedKey::Enter => {
@@ -375,7 +381,7 @@ impl Intro {
                 && !view.options_visible()
                 && !view.settings_visible()
                 && !view.save_visible()
-                && !view.prompts.blocks_controls()
+                && view.interface_input_enabled()
                 && !view.stats_requested
                 && view.result.is_none()
                 && view.result_pending.is_none()
@@ -571,6 +577,9 @@ impl Intro {
             view.cursor = Some(position);
             view.pointer = internal_pointer(position, size, self.frame_layout);
             view.chat_panel.pointer(view.pointer);
+            if let Some(menu) = &self.menu {
+                view.panel_pointer_feedback(menu);
+            }
             view.world_pointer = if self.frame_layout == crate::render_settings::FrameLayout::Aspect
             {
                 world_pointer(position, size, self.frame_layout)
@@ -750,10 +759,22 @@ impl Intro {
         }
     }
     pub fn inspection_scroll(&mut self, delta: i32) {
+        // 0x4ba580 gates traversal; 0x43c8e0 services buttons before wheel.
+        // The button levels survive panel consumption of camera mouse state.
+        if self.inspection.as_ref().is_some_and(|view| {
+            !view.interface_input_enabled() || view.city_click.held || view.toolbar_right_held
+        }) {
+            return;
+        }
         if let Some(view) = &mut self.inspection
             && view.save_visible()
         {
             view.save_dialog.scroll(&self.assets.save_dialog, delta);
+            return;
+        }
+        if self.inspection.as_ref().is_some_and(|view| {
+            view.options_visible() || view.settings_visible() || view.chat_panel.open
+        }) {
             return;
         }
         if self.inspection.as_ref().is_some_and(|view| {
@@ -814,19 +835,13 @@ impl Intro {
             return;
         }
         if let Some(view) = &mut self.inspection
-            && let Some(active) = &view.citizen.active
+            && resident_report_wheel(view, delta)
         {
-            let max = active.snapshot.report.desires.len() + 8;
-            view.citizen.scroll = view
-                .citizen
-                .scroll
-                .saturating_add_signed(-(delta as isize))
-                .min(max.saturating_sub(1));
             return;
         }
 
         if let (Some(view), Some(menu)) = (&mut self.inspection, &self.menu)
-            && management::wheel(view, menu.business_assets(), delta)
+            && management::wheel(view, menu.business_assets(), delta.saturating_neg())
         {
             return;
         }
@@ -836,14 +851,14 @@ impl Intro {
             planning.input_scroll(
                 view.pointer,
                 [view.mouse_buttons[0], view.toolbar_right_held],
-                delta,
+                delta.saturating_neg(),
             );
             return;
         }
         if let Some(view) = &mut self.inspection
             && !view.strategic
             && view.main_panel_visible()
-            && view.details_visible
+            && view.main_body_active()
             && view.over_details()
             && view.utility_report.details
             && let Some(category) = view.utility_category(&self.assets.selection.blocks)
@@ -951,6 +966,13 @@ impl Intro {
                 }
                 return;
             }
+            // 0x4ba580 suspends the interface traversal while player-paused.
+            // Keep the outer refresh and the independent resume-key path alive.
+            if !view.interface_input_enabled() {
+                view.mouse_buttons = [false; 2];
+                view.drag = [0; 2];
+                return;
+            }
             // Mode4 captures input before any primary-group hit test, including
             // the installed navigator path and its staged GUI input owner.
             if let Some(menu) = &self.menu
@@ -970,11 +992,8 @@ impl Intro {
                 && let Some(menu) = &self.menu
             {
                 if button == winit::event::MouseButton::Left {
-                    if view.market_share_panel.pointer(
-                        menu.market_share_assets(),
-                        view.pointer.map(|p| p.map(|v| v as f32 * 0.5)),
-                        pressed,
-                    ) && let Some(sender) = &view._fresh_session
+                    if view.market_share_mouse(menu.market_share_assets(), pressed)
+                        && let Some(sender) = &view._fresh_session
                     {
                         let _ = sender.stall_send(
                             FreshRequest::DismissMarketShare,
@@ -1162,7 +1181,30 @@ impl Intro {
                 }
                 return;
             }
-            if view.chat_panel.open {
+            if view.chat_panel.open && !view.prompts.blocks_controls() {
+                // 0x41a920 leaves comparison portraits enabled while chat owns
+                // the other primary controls; do not dispatch its mode buttons.
+                if button == winit::event::MouseButton::Left
+                    && !view.toolbar_right_held
+                    && view.statistics_visible()
+                    && let (Some(menu), Some(comparison), Some(chat)) = (
+                        &self.menu,
+                        &mut view.comparison,
+                        view.live_status.as_ref().and_then(|s| s.chat.as_ref()),
+                    )
+                    && let Some(player) = panel_admission::comparison_mouse(
+                        comparison,
+                        menu.comparison_assets(),
+                        view.pointer,
+                        view.toolbar_right_held,
+                        pressed,
+                        true,
+                        view.live_status.as_ref(),
+                    )
+                    .1
+                {
+                    view.chat_panel.select_player(player, chat);
+                }
                 if button == winit::event::MouseButton::Left
                     && let (Some(menu), Some(chat)) = (
                         &self.menu,
@@ -1262,7 +1304,7 @@ impl Intro {
                 || button == winit::event::MouseButton::Left
                     && !view.strategic
                     && view.main_panel_visible()
-                    && view.details_visible
+                    && view.main_body_active()
                     && self
                         .menu
                         .as_ref()
@@ -1299,7 +1341,7 @@ impl Intro {
                         adjustment.tutorial_control_at(menu.adjustment_assets(), view.pointer)
                     } else if !view.strategic
                         && view.main_panel_visible()
-                        && view.details_visible
+                        && view.main_body_active()
                         && view.operations.building.is_some()
                     {
                         view.operations.tutorial_control_at(
@@ -1334,7 +1376,7 @@ impl Intro {
             let options_button = button == winit::event::MouseButton::Left
                 && !prompt_input_occupied
                 && view.options_button_input(&self.assets.time_panel);
-            if (view.prompts.blocks_controls() || prompt_input_occupied)
+            if city_ui::prompt_captures(&view.prompts, prompt_input_occupied)
                 && !options_button
                 && !tutorial_locator_hit
                 && !tutorial_property_hit
@@ -1351,7 +1393,7 @@ impl Intro {
             let tutorial_go_to_block_hit = button == winit::event::MouseButton::Left
                 && !view.toolbar_right_held
                 && view.main_panel_visible()
-                && view.details_visible
+                && view.main_body_active()
                 && !view.strategic
                 && view.selected.is_some_and(|hit| hit.building.is_some())
                 && view
@@ -1368,14 +1410,10 @@ impl Intro {
                 status.tutorial_enabled_controls.contains(&103) && view.over_navigator()
                     || status.tutorial_enabled_controls.contains(&73) && view.over_navigation()
                     || status.tutorial_interaction.has_pick_gate() && view.scene_pointer().is_some()
-                    || status
-                        .tutorial_enabled_controls
-                        .iter()
-                        .any(|id| matches!(id, 76..=78))
-                        && view.statistics_visible()
-                        && view.comparison.as_ref().is_some_and(|comparison| {
-                            view.pointer.is_some_and(|point| comparison.contains(point))
-                        })
+                    || self
+                        .menu
+                        .as_ref()
+                        .is_some_and(|menu| view.comparison_tutorial_hit(menu.comparison_assets()))
             }) || tutorial_go_to_block_hit
                 || view.tutorial_go_to_block_pressed
                 || tutorial_locator_hit
@@ -1448,10 +1486,12 @@ impl Intro {
                         .pointer
                         .filter(|_| !prompt_input_occupied)
                         .map(|point| point.map(|v| v as f32 * 0.5));
-                    let activation = view.auction_panel.mouse(
+                    let activation = panel_admission::auction_mouse(
+                        &mut view.auction_panel,
                         menu.auction_panel_assets(),
                         auction,
                         pointer,
+                        view.toolbar_right_held,
                         pressed,
                     );
                     if view.auction_panel.pointer_click_cue(
@@ -1567,7 +1607,7 @@ impl Intro {
             if view.citizen.active.is_some() {
                 let point = view.pointer.filter(|_| {
                     view.main_panel_visible()
-                        && view.details_visible
+                        && view.main_body_active()
                         && !view.strategic
                         && !view.toolbar_right_held
                 });
@@ -1645,7 +1685,7 @@ impl Intro {
             }
             if !view.strategic
                 && view.main_panel_visible()
-                && view.details_visible
+                && view.main_body_active()
                 && view._fresh_session.is_some()
                 && view
                     .ordinary_toolbar_category(&self.assets.selection.blocks)
@@ -1706,7 +1746,9 @@ impl Intro {
             {
                 return;
             }
-            if let Some(adjustment) = &mut view.adjustment {
+            if let Some(adjustment) = &mut view.adjustment
+                && (adjustment.captured() || view.pointer.is_some_and(|p| adjustment.contains(p)))
+            {
                 if button == winit::event::MouseButton::Left
                     && pressed
                     && let Ok(counter) = self.assets.process_runtime.count822d38()
@@ -1794,12 +1836,22 @@ impl Intro {
                 && let (Some(comparison), Some(menu)) = (&mut view.comparison, &self.menu)
             {
                 comparison.set_city_view(city_view);
-                comparison.pointer(menu.comparison_assets(), view.pointer);
+                comparison.pointer(
+                    menu.comparison_assets(),
+                    view.pointer.filter(|_| !view.toolbar_right_held),
+                );
                 if view.pointer.is_some_and(|p| comparison.contains(p)) || comparison.pressed() {
                     if button == winit::event::MouseButton::Left {
-                        let activated = comparison.mouse(pressed);
-                        if let Some(player) =
-                            comparison.chat_mouse(menu.comparison_assets(), view.pointer, pressed)
+                        let (activated, player) = panel_admission::comparison_mouse(
+                            comparison,
+                            menu.comparison_assets(),
+                            view.pointer,
+                            view.toolbar_right_held,
+                            pressed,
+                            false,
+                            view.live_status.as_ref(),
+                        );
+                        if let Some(player) = player
                             && let Some(chat) =
                                 view.live_status.as_ref().and_then(|s| s.chat.as_ref())
                         {
@@ -1824,7 +1876,7 @@ impl Intro {
                         view.mouse_buttons[0] = false;
                         view.double_click.clear();
                     } else if button == winit::event::MouseButton::Right {
-                        comparison.cancel_press();
+                        comparison.leave_pointer();
                         view.mouse_buttons[1] = false;
                         view.drag = [0; 2];
                     }
@@ -1873,7 +1925,11 @@ impl Intro {
                             enabled: true,
                             right_held: view.mouse_buttons[1],
                         })
-                        .button(&view.scene, pressed)
+                        .button_with_selection(
+                            &view.scene,
+                            pressed,
+                            &mut view.selected,
+                        )
                     {
                         view.double_click.clear();
                         let tutorial_control = locator.take_tutorial_control();
@@ -1963,7 +2019,7 @@ impl Intro {
                     }
                     if !view.strategic
                         && view.main_panel_visible()
-                        && view.details_visible
+                        && view.main_body_active()
                         && view
                             .utility_category(&self.assets.selection.blocks)
                             .is_some()
@@ -2358,6 +2414,7 @@ impl Inspection {
                 || self.card_input.captured()
             {
                 if self.interface_input_enabled()
+                    && !self.toolbar_right_held
                     && button == winit::event::MouseButton::Left
                     && let Some(action) = self.card_input.mouse(
                         assets,
@@ -2447,3 +2504,9 @@ impl Inspection {
 #[cfg(test)]
 #[path = "pause_gate_tests.rs"]
 mod pause_gate_tests;
+
+/// 0x409ec0 builds this report without a wheel indicator. Other overlays
+/// retain their own wheel recipient when the resident body is not active.
+pub(super) fn resident_report_wheel(view: &mut Inspection, _delta: i32) -> bool {
+    view.citizen.active.is_some() && !view.strategic && view.planning.is_none()
+}

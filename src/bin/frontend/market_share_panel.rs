@@ -191,7 +191,7 @@ impl Assets {
         &self,
         renderer: &Renderer,
         snapshot: &Snapshot,
-        pressed: bool,
+        button_image: usize,
     ) -> Result<PreparedScene, String> {
         let mut backing = Surface::solid();
         backing.rect(
@@ -284,12 +284,7 @@ impl Assets {
             self.region("VOTING_TITLE_AREA")?,
         )?;
         let button = self.region("VOTING_OK_BUTTON")?;
-        self.icon(
-            &mut surfaces,
-            if pressed { 81 } else { 79 },
-            button,
-            u32::MAX,
-        )?;
+        self.icon(&mut surfaces, button_image, button, u32::MAX)?;
         self.text(
             &mut surfaces,
             2,
@@ -327,10 +322,18 @@ pub struct View {
     pub prepared: Option<PreparedScene>,
     snapshot: Option<Snapshot>,
     pressed: bool,
+    hovered: bool,
+    armed: bool,
     down: bool,
     dirty: bool,
 }
 impl View {
+    pub fn leave_pointer(&mut self) {
+        self.dirty |= self.pressed || self.hovered;
+        self.pressed = false;
+        self.hovered = false;
+        self.down = false;
+    }
     pub fn update(
         &mut self,
         assets: &Assets,
@@ -339,29 +342,49 @@ impl View {
     ) -> Result<(), String> {
         if self.snapshot.as_ref() != snapshot || self.dirty {
             self.prepared = snapshot
-                .map(|s| assets.prepare(renderer, s, self.pressed))
+                .map(|s| assets.prepare(renderer, s, self.button_image()))
                 .transpose()?;
             self.snapshot = snapshot.cloned();
             self.dirty = false;
             if snapshot.is_none() {
                 self.pressed = false;
+                self.hovered = false;
+                self.armed = false;
                 self.down = false;
             }
         }
         Ok(())
     }
+    /// 0x42c000 installs a distinct backing for each pointer phase.
+    pub fn button_image(&self) -> usize {
+        if self.hovered && self.pressed {
+            81
+        } else if self.hovered {
+            80
+        } else {
+            79
+        }
+    }
+    pub fn move_pointer(&mut self, assets: &Assets, point: Option<[f32; 2]>) {
+        let hovered = point.is_some_and(|p| assets.button_at(p));
+        self.dirty |= hovered != self.hovered;
+        self.hovered = hovered;
+    }
     pub fn pointer(&mut self, assets: &Assets, point: Option<[f32; 2]>, down: bool) -> bool {
-        let hit = point.is_some_and(|p| assets.button_at(p));
+        self.move_pointer(assets, point);
+        let hit = self.hovered;
         let was_down = std::mem::replace(&mut self.down, down);
         if down {
             if !was_down {
                 self.pressed = hit;
+                self.armed = hit;
                 self.dirty = true;
             }
             false
         } else {
             self.dirty |= self.pressed;
-            std::mem::take(&mut self.pressed) && hit
+            self.pressed = false;
+            std::mem::take(&mut self.armed) && hit
         }
     }
 }
@@ -588,6 +611,11 @@ mod tests {
 // Inert resources for CPU input routing; never rendered or played.
 #[cfg(any(test, feature = "test-support"))]
 impl Assets {
+    pub fn mouse_admission_test_fixture() -> Self {
+        let mut assets = Self::routing_test_fixture();
+        assets.regions = vec![("VOTING_OK_BUTTON".into(), [10., 10., 20., 20.])];
+        assets
+    }
     pub fn routing_test_fixture() -> Self {
         Self {
             base: Default::default(),

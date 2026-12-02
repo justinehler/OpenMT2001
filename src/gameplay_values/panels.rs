@@ -256,3 +256,10 @@ pub const RESIDENT_MONETARY_HEADING: u32 = 0x4a1;
 
 pub const SAVE_NAME_BACKDROP: u32 = 0xaa000000;
 pub const SAVE_NAME_INPUT_FILL: u32 = 0xff002896;
+
+/// Caption identifiers installed by 0x407970 from 0x5332b8.
+pub const BUSINESS_MODE_CAPTION_IDS: [u32; 6] = [31, 60, 90, 86, 89, 61];
+/// Caption identifiers of the two information choices at 0x5332ac/0x5332b4.
+pub const BUSINESS_INFORMATION_CAPTION_IDS: [u32; 2] = [1162, 1164];
+/// Catalog identity excluded from the business conversion selector (407970).
+pub const BUSINESS_CONVERSION_EXCLUDED_KIND: u32 = 43;

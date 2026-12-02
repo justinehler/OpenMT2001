@@ -566,7 +566,7 @@ fn resident_escape_input_keeps_inspection_and_camera_with_the_pause_gate() {
     }
 }
 
-fn idle_camera_input() -> openmt2001::camera::primary::Mode12Input {
+pub(crate) fn idle_camera_input() -> openmt2001::camera::primary::Mode12Input {
     super::super::camera_producer::script::input(
         super::super::CameraCallbackInput::default(),
         true,
@@ -681,4 +681,577 @@ fn indoor_resident_block_camera_accepts_physical_arrows_pan_and_orbit() {
     assert_ne!(read(&producer).center, before.center);
     assert_eq!(producer.kind(), 12);
     assert_eq!(reader.read(epoch).unwrap().capture(), producer.capture());
+}
+
+#[test]
+fn resident_follow_scene_updates_supply_current_minimap_eye_and_yaw() {
+    std::thread::Builder::new()
+        .stack_size(8 * 1024 * 1024)
+        .spawn(|| {
+            use camera_producer::{Controls, Initial, Producer, new_process_owner};
+            let epoch = epoch();
+            let (camera, controls) = super::super::fresh_city_camera();
+            let fresh = Controls {
+                camera,
+                controls,
+                inertia: openmt2001::camera::BlockCameraInertia::new(camera.eye, camera.target),
+                saved: false,
+                building: false,
+                building_angle: 0.,
+                selected: None,
+            };
+            for first_person in [false, true] {
+                let initial = Initial::prepare(None, None, fresh).unwrap();
+                let (publisher, _reader) = crate::save_menu::camera_source::channel(epoch);
+                let mut parked = Some(new_process_owner().unwrap());
+                let mut producer = Producer::attach(&mut parked, publisher, &initial).unwrap();
+                let before = producer.capture();
+                let (_pool, snapshot) = snapshot_fixture();
+                let selection = producer.select_citizen(&snapshot, first_person).unwrap();
+                let mut view = Box::new(
+                    camera_live::host_primary_containing_tests::inspection_products(
+                        openmt2001::render_scene::Scene::routing_test_fixture(),
+                        [0.; 4],
+                        [0.; 4],
+                        [0.; 4],
+                        crate::auction_audio::Assets::routing_test_fixture(),
+                        crate::transport_audio::Assets::routing_test_fixture(),
+                        crate::era_audio::Assets::routing_test_fixture(),
+                        crate::gameplay_sound::Assets::default(),
+                    ),
+                );
+                view.camera_producer = Some(producer);
+                let block_pose = view.navigator_arrow_pose().unwrap();
+                view.citizen.select(
+                    snapshot,
+                    first_person,
+                    Return {
+                        controls: fresh,
+                        raw: before,
+                        selection,
+                        details: false,
+                    },
+                );
+                let assets = crate::selection::Assets::descriptor_test_assets(vec![], [0; 116]);
+                let mut prior = block_pose;
+                for (position, heading) in [([17., 0., 29.], 0.3), ([42., 0., 76.], 1.1)] {
+                    let active = view.citizen.active.as_mut().unwrap();
+                    active.snapshot.follow.position = position;
+                    active.snapshot.follow.local_xz = [position[0], position[2]];
+                    active.snapshot.follow.heading = heading;
+                    view.update_citizen_camera(&assets, 0.5, idle_camera_input())
+                        .unwrap();
+                    let raw = view.camera_producer.as_ref().unwrap().capture();
+                    let primary =
+                        openmt2001::camera::primary::Primary::decode(raw.records()[0]).unwrap();
+                    let live = primary.view();
+                    let pose = view.navigator_arrow_pose().unwrap();
+                    assert_eq!(pose, ([live.current[0][0], live.current[0][2]], live.yaw));
+                    assert_ne!(pose, prior);
+                    assert_ne!(pose, block_pose);
+                    assert_eq!(
+                        view.controls.angle, controls.angle,
+                        "return controls are retained"
+                    );
+                    prior = pose;
+                }
+                view.close_citizen().unwrap();
+                assert_eq!(view.navigator_arrow_pose().unwrap(), block_pose);
+            }
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+#[test]
+fn primary_report_activity_resident_poll_keeps_fields_until_callback_and_honors_visibility() {
+    use openmt2001::{primary_report_activity as activity, render_scene::Scene};
+    let mut view = super::super::camera_live::host_primary_containing_tests::inspection_products(
+        Scene::routing_test_fixture(),
+        [0.; 4],
+        [0.; 4],
+        [0.; 4],
+        crate::auction_audio::Assets::routing_test_fixture(),
+        crate::transport_audio::Assets::routing_test_fixture(),
+        crate::era_audio::Assets::routing_test_fixture(),
+        crate::gameplay_sound::Assets::default(),
+    );
+    let (pool, snapshot) = snapshot_fixture();
+    let report = snapshot.report.clone();
+    let controls = camera_producer::Controls::read(&view);
+    view.citizen.select(
+        snapshot,
+        false,
+        Return {
+            controls,
+            raw: Capture::from_records([[0; 196]; 2]),
+            selection: None,
+            details: false,
+        },
+    );
+    view.details_visible = true;
+    view.camera_epoch = Some(epoch());
+    view.citizen.last_query = Some(Instant::now());
+    let (sender, requests) = mpsc::channel();
+    view._fresh_session = Some(sender);
+    view.poll_citizen().unwrap();
+    let FreshRequest::WatchResidentReport(watch) = requests.try_recv().unwrap() else {
+        panic!("resident poll must install an activity subscription");
+    };
+    let mut watch = Some(watch);
+    let mut changed = report.clone();
+    changed.cash = Some(812.5);
+    // Feed the same one-shot pose reply used by the 100 ms polling path.
+    // Its report fields must not bypass the shared activity callback.
+    let active = &view.citizen.active.as_ref().unwrap().snapshot;
+    let pose = Snapshot {
+        query: active.query.clone(),
+        source: active.source.clone(),
+        binding: active.binding.clone(),
+        report: changed.clone(),
+        follow: active.follow,
+        indoor_category: active.indoor_category,
+    };
+    let reply = request(&mut view.citizen, view.camera_epoch.unwrap(), None);
+    reply
+        .send(Ok(Some(pose)))
+        .unwrap_or_else(|_| panic!("pose reply closed"));
+    view.poll_citizen().unwrap();
+    assert_eq!(
+        view.citizen.active.as_ref().unwrap().snapshot.report,
+        report
+    );
+    let mut tasks = openmt2001::timers::startup_tasks([0; 20]);
+    tasks.retain(|task| u32::from_le_bytes(task[16..20].try_into().unwrap()) == 0x4baa10);
+    for step in [1999, 1] {
+        openmt2001::timers::dispatch(&mut tasks, step, |_, address, _| {
+            assert_eq!(address, 0x4baa10);
+            activity::tick(&mut watch, false, |_| Ok(changed.clone()))
+        })
+        .unwrap();
+        view.poll_citizen().unwrap();
+        assert_eq!(
+            view.citizen.active.as_ref().unwrap().snapshot.report,
+            if step == 1999 {
+                report.clone()
+            } else {
+                changed.clone()
+            }
+        );
+    }
+    for hidden_by_options in [false, true] {
+        view.details_visible = hidden_by_options;
+        view.game_options.open(hidden_by_options);
+        view.poll_citizen().unwrap();
+        activity::tick(&mut watch, false, |_| {
+            panic!("hidden/collapsed panel sampled")
+        })
+        .unwrap();
+    }
+    view.game_options.open(false);
+    view.details_visible = true;
+    view.poll_citizen().unwrap();
+    let mut graph = camera_live::ui_graph::refresh_fixture([0; 600]);
+    let main = graph.panel_mut(camera_live::ui_graph::PanelId::A).unwrap();
+    main.requested = 1;
+    main.moving = 0;
+    main.draw_enabled = 1;
+    graph
+        .group_mut(camera_live::navigation::Group::Primary)
+        .enabled = 0;
+    view.ui_graph = Some(graph);
+    view.poll_citizen().unwrap();
+    activity::tick(&mut watch, false, |_| {
+        panic!("disabled primary group sampled")
+    })
+    .unwrap();
+    view.ui_graph
+        .as_mut()
+        .unwrap()
+        .group_mut(camera_live::navigation::Group::Primary)
+        .enabled = 1;
+    view.ui_graph
+        .as_mut()
+        .unwrap()
+        .panel_mut(camera_live::ui_graph::PanelId::A)
+        .unwrap()
+        .block34c = 1;
+    view.poll_citizen().unwrap();
+    activity::tick(&mut watch, false, |_| panic!("locked main panel sampled")).unwrap();
+    view.ui_graph
+        .as_mut()
+        .unwrap()
+        .panel_mut(camera_live::ui_graph::PanelId::A)
+        .unwrap()
+        .block34c = 0;
+    view.poll_citizen().unwrap();
+    activity::tick(&mut watch, true, |_| {
+        panic!("media gate must prevent sampling")
+    })
+    .unwrap();
+    view.poll_citizen().unwrap();
+    assert_eq!(
+        view.citizen.active.as_ref().unwrap().snapshot.report,
+        changed
+    );
+    view.citizen.cancel_pending();
+    activity::tick(&mut watch, false, |_| panic!("retired report sampled")).unwrap();
+    assert!(watch.is_none());
+    drop(pool);
+}
+
+#[test]
+fn resident_follow_snapshot_uses_category_world_center() {
+    use camera_producer::{Controls, Initial, Producer, new_process_owner};
+    let mut category = [0; 0x17c];
+    for (at, value) in [(0x54, -431f32), (0x58, 792.), (0xe0, 317.), (0xe4, -223.)] {
+        category[at..at + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    let (_pool, mut snapshot) = snapshot_fixture();
+    snapshot.follow.category_xz = category_center(&category);
+    assert_eq!(snapshot.follow.category_xz, [317., -223.]);
+    let (camera, controls) = super::super::fresh_city_camera();
+    let initial = Initial::prepare(
+        None,
+        None,
+        Controls {
+            camera,
+            controls,
+            inertia: openmt2001::camera::BlockCameraInertia::new(camera.eye, camera.target),
+            saved: false,
+            building: false,
+            building_angle: 0.,
+            selected: None,
+        },
+    )
+    .unwrap();
+    let (publisher, _reader) = crate::save_menu::camera_source::channel(epoch());
+    let mut parked = Some(new_process_owner().unwrap());
+    let mut producer = Producer::attach(&mut parked, publisher, &initial).unwrap();
+    producer.select_citizen(&snapshot, false).unwrap();
+    let assets = crate::selection::Assets::descriptor_test_assets(vec![], [0; 116]);
+    producer
+        .follow_citizen(&snapshot, false, &assets, 1., idle_camera_input())
+        .unwrap();
+    let raw = producer.capture();
+    let primary = openmt2001::camera::primary::Primary::decode(raw.records()[0]).unwrap();
+    assert_eq!(primary.view().desired[1][0], 357.);
+    assert_eq!(primary.view().desired[1][2], -223.);
+}
+
+fn input_view() -> Box<Inspection> {
+    Box::new(
+        camera_live::host_primary_containing_tests::inspection_products(
+            openmt2001::render_scene::Scene::routing_test_fixture(),
+            [0.; 4],
+            [0.; 4],
+            [0.; 4],
+            crate::auction_audio::Assets::routing_test_fixture(),
+            crate::transport_audio::Assets::routing_test_fixture(),
+            crate::era_audio::Assets::routing_test_fixture(),
+            crate::gameplay_sound::Assets::default(),
+        ),
+    )
+}
+
+#[test]
+fn resident_information_button_reopens_report_through_intro_mouse_route() {
+    use winit::event::MouseButton::{Left, Right};
+    let scratch = openmt2001::fixtures::ScratchDirectory::new("RESIDENT_INFORMATION_INPUT");
+    let menu = crate::menu::Menu::panel_admission_test_fixture(&scratch.0);
+    let (_pool, state) = linked_panel();
+    let mut view = input_view();
+    view.citizen = state;
+    view.camera_epoch = Some(epoch());
+    let (sender, _requests) = mpsc::channel();
+    view._fresh_session = Some(sender);
+    view.selected = None;
+    view.details_visible = false;
+    view.toolbar_bounds = [
+        [10., 20., 30., 40.],
+        [10., 50., 30., 70.],
+        [10., 80., 30., 100.],
+    ];
+    view.pointer = Some([40, 60]);
+    let policy = view.toolbar_policy(&menu, &[], false).unwrap();
+    use crate::locator::toolbar_collapse::Action;
+    assert!(policy.visible(Action::Info));
+    assert!(!policy.visible(Action::Lease));
+    assert!(!policy.visible(Action::Build));
+    // The same helper called by Intro::inspection_mouse owns the full gesture.
+    assert!(
+        view.ordinary_toolbar_mouse(&menu, &[], Left, false)
+            .unwrap()
+            .2
+            .is_none()
+    );
+    assert!(!view.details_visible);
+    view.ordinary_toolbar_mouse(&menu, &[], Left, true);
+    assert!(!view.details_visible);
+    view.ordinary_toolbar_mouse(&menu, &[], Left, false);
+    assert!(view.details_visible);
+    assert!(view.citizen.active.is_some());
+    assert!(view.selected.is_none());
+    view.details_visible = false;
+    view.ordinary_toolbar_mouse(&menu, &[], Left, true);
+    view.pointer = Some([80, 120]);
+    view.ordinary_toolbar_mouse(&menu, &[], Left, false);
+    assert!(!view.details_visible);
+    view.pointer = Some([40, 60]);
+    view.track_panel_right_button(Right, true);
+    view.ordinary_toolbar_mouse(&menu, &[], Left, true);
+    view.ordinary_toolbar_mouse(&menu, &[], Left, false);
+    assert!(!view.details_visible);
+    view.track_panel_right_button(Right, false);
+    view.strategic = true;
+    assert!(
+        view.ordinary_toolbar_mouse(&menu, &[], Left, true)
+            .is_none()
+    );
+}
+
+#[test]
+fn resident_wheel_input_keeps_report_rows_in_city_and_collapsed_panel() {
+    let (_pool, state) = linked_panel();
+    let mut view = input_view();
+    view.citizen = state;
+    for expanded in [false, true] {
+        view.details_visible = expanded;
+        for point in [None, Some([140, 220]), Some([920, 600]), Some([40, 60])] {
+            view.pointer = point;
+            for delta in [-7, -1, 1, 5] {
+                assert!(super::super::input::resident_report_wheel(&mut view, delta));
+                assert_eq!(view.citizen.scroll, 0);
+                assert_eq!(view.citizen.panel.as_ref().unwrap().scroll, 0);
+                assert_eq!(
+                    view.citizen.panel.as_ref().unwrap().report,
+                    view.citizen.active.as_ref().unwrap().snapshot.report
+                );
+            }
+        }
+    }
+    view.strategic = true;
+    assert!(!super::super::input::resident_report_wheel(&mut view, -1));
+    assert_eq!(view.citizen.scroll, 0);
+    view.strategic = false;
+    view.planning = Some(crate::build_view::State::widget_test_fixture(0, 12));
+    assert!(!super::super::input::resident_report_wheel(&mut view, -1));
+    assert_eq!(view.citizen.scroll, 0);
+}
+
+#[test]
+fn resident_rendered_home_and_work_links_activate_only_the_final_physical_row() {
+    use winit::event::MouseButton::Left;
+    let (_pool, mut state) = linked_panel();
+    let report = &mut state.active.as_mut().unwrap().snapshot.report;
+    report.home.as_mut().unwrap().category_kind = 0;
+    report.workplace = report.home.clone().map(|mut link| {
+        link.category = 7;
+        link.building = 94;
+        link.business_kind = Some(0);
+        link
+    });
+    report.cash = None;
+    let report = report.clone();
+    for wrapped in [false, true] {
+        let targets = crate::locator::Assets::citizen_link_input_targets(&report, wrapped).unwrap();
+        assert_eq!(targets.len(), 2);
+        for target in &targets {
+            assert_eq!(target.bounds[3] - target.bounds[1], {
+                let row = crate::locator::report_text::Layout {
+                    bounds: [0., 0., 40., 40.],
+                }
+                .heading(0);
+                row[3] - row[1]
+            });
+        }
+        state.panel = Some(Panel {
+            report: report.clone(),
+            scroll: 0,
+            prepared: Default::default(),
+            targets: targets.clone(),
+        });
+        for target in &targets {
+            let [l, t, r, b] = target.bounds;
+            assert_eq!(l, 30.);
+            assert_eq!(r, if wrapped { 94. } else { 229. });
+            for offset in [1., 2.] {
+                let inert = Some([
+                    l + 1.,
+                    t - offset * crate::locator::report_text::ROW_PITCH + 1.,
+                ]);
+                assert_eq!(state.link_mouse(Left, inert, true), (false, None));
+                assert_eq!(state.link_mouse(Left, inert, false), (false, None));
+            }
+            for x in [l + 0.25, r - 0.25] {
+                let edge = Some([x, t + 1.]);
+                assert_eq!(state.link_mouse(Left, edge, true), (true, None));
+                assert_eq!(
+                    state.link_mouse(Left, edge, false),
+                    (true, Some(target.link.clone()))
+                );
+            }
+            let value = Some([l + 1., b - 1.]);
+            assert_eq!(state.link_mouse(Left, value, true), (true, None));
+            assert_eq!(
+                state.link_mouse(Left, value, false),
+                (true, Some(target.link.clone()))
+            );
+            assert_eq!(state.link_mouse(Left, value, true), (true, None));
+            assert_eq!(
+                state.link_mouse(Left, Some([l + 1., b]), false),
+                (true, None)
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires supplied host assets and an offscreen GPU; invented resident data through actual Intro dispatch"]
+fn resident_live_intro_wheel_and_information_button_preserve_inspection() {
+    std::thread::Builder::new()
+        .stack_size(32 * 1024 * 1024)
+        .spawn(|| {
+            use super::super::{Assets, Paths, city_click_pointer_tests};
+            use winit::event::MouseButton;
+            let scratch = openmt2001::fixtures::ScratchDirectory::new("RESIDENT_LIVE_INPUT");
+            let path = openmt2001::fixtures::path;
+            let assets = Assets::load(Paths {
+                offline_seed: None,
+                compatibility: crate::compatibility::Mode::Modern,
+                installer: path("INSTALLER"),
+                ffmpeg: openmt2001::fixtures::ffmpeg(),
+                scene: path("SCENE"),
+                executable: path("EXE"),
+                map: path("INTRO_MAP"),
+                quality: Some("low".into()),
+                language: path("LANGUAGE"),
+                profile_root: scratch.0.join("profiles"),
+                save_root: scratch.0.join("saves"),
+            })
+            .unwrap();
+            let mut intro = city_click_pointer_tests::input_host(assets, &scratch.0);
+            let (_pool, state) = linked_panel();
+            let mut view = input_view();
+            view.citizen = state;
+            view.camera_epoch = Some(epoch());
+            let (sender, _requests) = mpsc::channel();
+            view._fresh_session = Some(sender);
+            view.selected = None;
+            view.details_visible = false;
+            view.toolbar_bounds = [
+                [10., 20., 30., 40.],
+                [10., 50., 30., 70.],
+                [10., 80., 30., 100.],
+            ];
+            let (sound, _mixer) = crate::gameplay_sound::Player::routing_test_fixture();
+            view.gameplay_sound_player = sound;
+            intro.inspection = Some(*view);
+            intro.menu = Some(crate::menu::Menu::routing_test_fixture(&scratch.0));
+            for expanded in [false, true] {
+                intro.inspection.as_mut().unwrap().details_visible = expanded;
+                for point in [[140., 220.], [920., 600.], [40., 60.]] {
+                    intro.inspection_cursor(point, [1280, 960]);
+                    for delta in [-7, 5] {
+                        intro.inspection_scroll(delta);
+                        let view = intro.inspection.as_ref().unwrap();
+                        assert_eq!(view.citizen.scroll, 0);
+                        assert!(view.citizen.active.is_some());
+                        assert_eq!(view.details_visible, expanded);
+                    }
+                }
+            }
+            intro.inspection.as_mut().unwrap().details_visible = false;
+            intro.inspection_cursor([40., 60.], [1280, 960]);
+            intro.inspection_mouse(MouseButton::Left, true);
+            assert!(!intro.inspection.as_ref().unwrap().details_visible);
+            intro.inspection_mouse(MouseButton::Left, false);
+            let view = intro.inspection.as_ref().unwrap();
+            assert!(view.details_visible);
+            assert!(view.citizen.active.is_some());
+            assert!(view.selected.is_none());
+            assert!(
+                view.save_dialog.message.is_none(),
+                "{:?}",
+                view.save_dialog.message
+            );
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+#[test]
+fn resident_information_refreshes_on_release_even_when_already_expanded() {
+    use winit::event::MouseButton::Left;
+    let scratch = openmt2001::fixtures::ScratchDirectory::new("RESIDENT_INFO_REFRESH");
+    let menu = crate::menu::Menu::panel_admission_test_fixture(&scratch.0);
+    let (_pool, state) = linked_panel();
+    let mut view = input_view();
+    view.citizen = state;
+    view.camera_epoch = Some(epoch());
+    view.citizen.last_query = Some(Instant::now());
+    view.selected = None;
+    view.toolbar_bounds = [
+        [10., 20., 30., 40.],
+        [10., 50., 30., 70.],
+        [10., 80., 30., 100.],
+    ];
+    view.pointer = Some([40, 60]);
+    let (sender, requests) = mpsc::channel();
+    view._fresh_session = Some(sender);
+    for expanded in [false, true] {
+        view.details_visible = expanded;
+        view.citizen.scroll = 3;
+        let active = view.citizen.active.as_ref().unwrap();
+        let prior = active.prior.raw;
+        let follow = (
+            active.first_person,
+            active.snapshot.follow.position,
+            active.snapshot.follow.heading,
+            active.snapshot.follow.local_xz,
+            active.snapshot.follow.category_xz,
+        );
+        let mut changed = active.snapshot.report.clone();
+        changed.cash = Some(if expanded { 731. } else { 529. });
+        changed.activity = if expanded { 19 } else { 23 };
+        view.ordinary_toolbar_mouse(&menu, &[], Left, true);
+        assert!(requests.try_recv().is_err(), "press does not refresh");
+        view.ordinary_toolbar_mouse(&menu, &[], Left, false);
+        assert!(view.details_visible);
+        let FreshRequest::ResidentReport { query, reply } = requests.try_recv().unwrap() else {
+            panic!("Info must request its own immediate report sample");
+        };
+        assert_eq!(
+            query.binding,
+            view.citizen.active.as_ref().unwrap().snapshot.binding
+        );
+        reply.send(Ok(changed.clone())).unwrap();
+        view.poll_citizen().unwrap();
+        let active = view.citizen.active.as_ref().unwrap();
+        assert_eq!(active.snapshot.report, changed);
+        assert_eq!(active.prior.raw, prior);
+        assert_eq!(
+            (
+                active.first_person,
+                active.snapshot.follow.position,
+                active.snapshot.follow.heading,
+                active.snapshot.follow.local_xz,
+                active.snapshot.follow.category_xz
+            ),
+            follow
+        );
+        assert_eq!(view.citizen.scroll, 0);
+        assert!(view.citizen.panel.is_none());
+        assert!(matches!(
+            requests.try_recv(),
+            Ok(FreshRequest::WatchResidentReport(_))
+        ));
+        assert!(
+            requests.try_recv().is_err(),
+            "refresh never restarts resident selection"
+        );
+    }
+    assert!(view.save_dialog.message.is_none());
 }

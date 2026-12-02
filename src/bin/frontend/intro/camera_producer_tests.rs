@@ -1285,3 +1285,21 @@ fn ordinary_fixed_free_calls_commit_kind_even_without_raw_pose_writes() {
         assert_eq!(core.capture().records()[1], before.records()[1]);
     }
 }
+
+pub(in crate::intro) fn selection_payload(
+    turn: Turn,
+    input: Resolved,
+) -> (
+    Payload,
+    std::sync::mpsc::Receiver<Result<Vec<Post>, String>>,
+) {
+    let (sender, completed) = std::sync::mpsc::channel();
+    (
+        Payload {
+            turn,
+            input,
+            receipt: Receipt(Some(sender)),
+        },
+        completed,
+    )
+}

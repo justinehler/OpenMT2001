@@ -18,6 +18,7 @@ pub enum ChildKey {
     Toolbar(usize),
     MainToggle,
     MainTab(usize),
+    BusinessControl(usize),
     ComparisonToggle,
     Locator(u32),
     LocatorPortrait(usize),
@@ -274,6 +275,7 @@ pub fn present(
         .and_then(|s| s.focus_category().map(|i| (i, s.pointer.xy)));
     let locator = if navigator.is_none()
         && view.strategic
+        && !view.toolbar_right_held
         && !view.game_options.open
         && view
             .ui_graph
@@ -291,7 +293,7 @@ pub fn present(
     } else {
         None
     };
-    let toolbar = menu.and_then(|menu| view.toolbar_target(menu, &assets.selection.blocks));
+    let toolbar = menu.and_then(|menu| view.toolbar_tooltip(menu, &assets.selection.blocks));
     let panel = menu.and_then(|menu| view.panel_tooltip(menu, &assets.selection.blocks));
     let child = if let Some(panel) = panel {
         Some(panel)
@@ -333,6 +335,7 @@ pub(in crate::intro) fn update_player_hint(
     menu: Option<&crate::menu::Menu>,
 ) -> Result<(), String> {
     let hint = (view.strategic
+        && !view.toolbar_right_held
         && view.city_layers().hud_visible()
         && view
             .live_status

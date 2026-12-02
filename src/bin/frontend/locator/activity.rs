@@ -165,6 +165,8 @@ impl Locator {
             self.prestige_mode = false;
             self.ownership_mode = false;
             self.rights_mode = false;
+            self.people_mode = 0;
+            self.people_white = false;
         }
         if (sample.page == self.activity_page() || fallback)
             && let Some(report) = sample.people

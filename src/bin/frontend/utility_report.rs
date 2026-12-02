@@ -221,6 +221,7 @@ pub const PROPERTY_TITLE_CONTROL: u32 = 103;
 #[derive(Default)]
 pub struct View {
     category: Option<usize>,
+    special: bool,
     selection_caption: Option<u32>,
     pub details: bool,
     pub scroll: usize,
@@ -252,7 +253,7 @@ pub struct View {
     property_control_pressed: Option<u32>,
     property_amount_repeat: ui::ButtonRepeat,
     property_decrement_disabled: bool,
-    property_initialize_amount: bool,
+    property_amount_initialized: bool,
 }
 impl View {
     pub fn click_target(&self) -> Option<usize> {
@@ -282,8 +283,6 @@ impl View {
         if self.category != category {
             self.category = category;
             self.selection_caption = None;
-            self.details = false;
-            self.scroll = 0;
             self.report_scroll.cancel();
             self.row_hover = None;
             self.row_pressed = None;
@@ -292,20 +291,39 @@ impl View {
             self.hover = None;
             self.pressed = None;
             self.tutorial_activated = None;
-            self.property_tab = 0;
-            self.property_rights_open = false;
             self.rights_inspection = None;
             self.rights_request = None;
             self.rights_open_category = None;
-            self.property_offer_open = false;
             self.property_inspection = None;
             self.property_request = None;
             self.property_error = None;
-            self.property_initialize_amount = true;
+            self.property_panel.visible = 0;
+            self.property_panel.amount_visible = 0;
+            self.property_panel.action_visible = 0;
             self.property_control_hover = None;
             self.property_control_pressed = None;
             self.property_amount_repeat.cancel();
+            if category.is_some() {
+                self.refresh_property_offer();
+            }
             self.dirty = true;
+        }
+    }
+    /// 4024b0 retains compatible report/mode choices on selection. Native
+    /// report 5 is represented by tab 1 only on the special property pages.
+    pub fn enter_property(&mut self, category: usize, special: bool, information_only: bool) {
+        let incompatible_report = self.property_tab != 0
+            && (self.special != special || special && self.property_tab != 1);
+        self.select(Some(category));
+        self.special = special;
+        if incompatible_report
+            || information_only
+                && (self.property_tab != 0 || self.property_offer_open || self.property_rights_open)
+        {
+            self.property_tab = 0;
+            self.details = false;
+            self.close_property_offer();
+            self.close_property_rights();
         }
     }
     /// Apply the authoritative 41ed10 status projection after selection and
@@ -519,9 +537,16 @@ impl View {
             category: category as u32,
             panel: self.property_panel,
             submit: false,
-            initialize_amount: self.property_initialize_amount,
+            initialize_amount: !self.property_amount_initialized,
         });
         self.dirty = true;
+    }
+    /// 0x424600 explicitly restores mode zero through 0x404b50 after a
+    /// successful build or Cancel, preserving the selected report tab.
+    pub fn restore_property_information(&mut self) {
+        self.close_property_offer();
+        self.close_property_rights();
+        self.property_error = None;
     }
     pub fn close_property_offer(&mut self) {
         self.property_amount_repeat.cancel();
@@ -616,7 +641,7 @@ impl View {
                 category: category as u32,
                 panel: self.property_panel,
                 submit: false,
-                initialize_amount: self.property_initialize_amount,
+                initialize_amount: !self.property_amount_initialized,
             });
         }
     }
@@ -655,7 +680,7 @@ impl View {
                 self.property_panel = inspection.panel;
                 self.property_inspection = Some(inspection);
                 self.property_error = None;
-                self.property_initialize_amount = false;
+                self.property_amount_initialized = true;
             }
             Ok(_) => return,
             Err(error) => self.property_error = Some(error),
@@ -684,7 +709,8 @@ impl View {
         if !self.property_offer_open
             || self.property_panel.visible == 0
             || self.property_panel.amount_visible == 0
-            || !self.property_control_enabled(if increase { 101 } else { 100 })
+            || (!self.property_control_enabled(if increase { 101 } else { 100 })
+                && self.property_control_pressed != Some(100))
         {
             return;
         }
@@ -698,9 +724,9 @@ impl View {
         if increase {
             self.property_decrement_disabled = false;
         } else if panel.amount <= panel.minimum {
+            // 0x42efe0 disables new hits and changes the image; 0x443350
+            // retains an already captured child until its release.
             self.property_decrement_disabled = true;
-            self.property_amount_repeat.cancel();
-            self.property_control_pressed = None;
             if self.property_control_hover == Some(100) {
                 self.property_control_hover = None;
             }
@@ -743,6 +769,31 @@ impl View {
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn planning_exit_restores_information_and_preserves_selected_report() {
+        for offer in [false, true] {
+            let mut view = super::View::default();
+            view.select(Some(3));
+            view.property_tab = 2;
+            if offer {
+                view.open_property_offer(3);
+            } else {
+                view.open_property_rights(3, 0);
+            }
+            view.restore_property_information();
+            assert!(!view.property_offer_open());
+            assert!(!view.property_rights_open());
+            assert!(view.take_property_request().is_none());
+            assert!(view.take_rights_request().is_none());
+            view.apply_property_inspection(3, Err("Synthetic refusal".into()));
+            view.apply_rights_inspection(3, Err("Synthetic refusal".into()));
+            assert!(view.property_error.is_none());
+            assert_eq!(view.category, Some(3));
+            assert_eq!(view.property_tab, 2);
+            assert!(view.dirty);
+        }
+    }
+
     #[test]
     fn city_press_click_property_tabs_controls_and_links_only() {
         let mut view = super::View::default();
@@ -863,7 +914,7 @@ mod tests {
     }
 
     #[test]
-    fn property_decrement_disables_at_minimum_until_increment() {
+    fn property_decrement_disables_new_hits_but_keeps_its_captured_repeat() {
         let mut view = offer_view();
         view.property_panel.amount = 1100.;
         view.property_control_pointer(Some(100));
@@ -873,11 +924,14 @@ mod tests {
         for _ in 0..30 {
             view.held_update();
         }
+        assert_eq!(view.take_property_request().unwrap().panel.amount, 1000.);
+        assert!(view.property_control_selected(100));
+        view.mouse(false);
+        view.held_update();
         assert!(
             view.take_property_request().is_none(),
-            "a disabled captured child stops repeating"
+            "release ends repeat"
         );
-        view.mouse(false);
         view.property_control_pointer(Some(100));
         assert_eq!(
             view.property_control_hover, None,
@@ -1132,7 +1186,7 @@ mod tests {
                 "release outside cannot change report"
             );
             view.select(Some(utility + 1));
-            assert!(!view.details);
+            assert_eq!(view.details, details != 0);
         }
         assert_eq!(at, b.len());
     }
@@ -1165,7 +1219,7 @@ mod tests {
         view.mouse(true);
         view.select(Some(2));
         assert_eq!(view.report_scroll.pressed, None);
-        assert_eq!(view.scroll, 0);
+        assert_eq!(view.scroll, 1);
     }
     #[test]
     fn utility_owner_section_keeps_the_full_font3_row_pitch() {

@@ -59,11 +59,15 @@ pub struct View {
     hover: Option<usize>,
     pressed: Option<usize>,
     dirty: bool,
+    transition: crate::ui::PanelTransition,
     up: [[bool; 6]; 9],
     live: bool,
     presentation: Presentation,
     presentation_mode: usize,
     chat_pressed: Option<usize>,
+    chat_hover: Option<usize>,
+    networked: bool,
+    pointer_suspended: bool,
     /// Original 427210 under interface mode 3 (City View): the panel is held
     /// open and its open/close toggle (row 8) is hidden.
     city_view: bool,
@@ -83,9 +87,13 @@ impl View {
             hover: None,
             pressed: None,
             dirty: true,
+            transition: Default::default(),
             up: [[true; 6]; 9],
             live: false,
             chat_pressed: None,
+            chat_hover: None,
+            networked: false,
+            pointer_suspended: false,
             city_view: false,
             opened_for_city_view: false,
             selector_time: None,
@@ -139,12 +147,23 @@ impl View {
         }
         Ok(())
     }
+    pub fn advance_animation(&mut self) {
+        self.dirty |= self.transition.advance(self.state.open);
+        if self.transition.frame() != 9 {
+            self.hover = self.hover.filter(|&button| button == 0);
+            self.pressed = self.pressed.filter(|&button| button == 0);
+        }
+    }
+    pub fn model_frame(&self) -> usize {
+        self.transition.frame()
+    }
     pub fn toggle_visible(&self) -> bool {
         !self.city_view
     }
     /// Keep fresh data and enabled metrics; retain only valid user choices.
     pub fn retain_ui_from(&mut self, old: &Self) {
         self.state.open = old.state.open;
+        self.transition = old.transition;
         self.city_view = old.city_view;
         self.opened_for_city_view = old.opened_for_city_view;
         if self.state.enabled.get(old.state.mode) == Some(&true) {
@@ -164,9 +183,12 @@ impl View {
         self.pressed = old.pressed.filter(|&button| self.button_enabled(button));
         self.hover = old.hover.filter(|&button| self.button_enabled(button));
         self.dirty = true;
-        // Replacing the scene does not release a held portrait. chat_mouse
-        // still requires the release to resolve to the same player.
+        // Replacing the scene keeps the ranked portrait child armed;
+        // 0x427210 resolves its current player only at release.
         self.chat_pressed = old.chat_pressed;
+        self.chat_hover = old.chat_hover;
+        self.networked = old.networked;
+        self.pointer_suspended = old.pointer_suspended;
         self.prepared = None;
     }
     pub fn apply_live(&mut self, snapshot: &Snapshot) {
@@ -193,21 +215,71 @@ impl View {
     fn button_enabled(&self, button: usize) -> bool {
         match button {
             0 => self.toggle_visible(),
-            1 | 2 => self.state.open,
+            1 | 2 => self.state.open && self.transition.frame() == 9,
             _ => false,
         }
     }
     pub fn pressed(&self) -> bool {
-        self.pressed.is_some()
+        self.pressed.is_some() || (self.networked && self.chat_pressed.is_some())
+    }
+    pub fn set_networked(&mut self, networked: bool) {
+        if self.networked != networked {
+            self.networked = networked;
+            self.chat_hover = None;
+            self.chat_pressed = None;
+            self.dirty = true;
+        }
+    }
+    /// Normal/held/hover image slots installed by 0x425c70. The child
+    /// belongs to a rank slot; its current occupant supplies the image.
+    pub fn portrait_feedback(&self) -> Option<(usize, usize)> {
+        let slot = self
+            .chat_hover
+            .filter(|_| self.networked && !self.pointer_suspended)?;
+        let rows = self.data.values(self.state.mode);
+        let amounts: Vec<_> = rows.iter().map(|r| r.1).collect();
+        let row = *order(&amounts).get(slot)?;
+        Some((
+            rows[row].0,
+            if self.chat_pressed == Some(slot) {
+                1
+            } else {
+                2
+            },
+        ))
     }
     pub fn pointer(&mut self, assets: &Assets, point: Option<[i32; 2]>) {
+        self.pointer_enabled(assets, point, None);
+    }
+    pub fn pointer_enabled(
+        &mut self,
+        assets: &Assets,
+        point: Option<[i32; 2]>,
+        enabled_controls: Option<&[u32]>,
+    ) {
+        self.dirty |= std::mem::take(&mut self.pointer_suspended);
+        let portrait = point
+            .filter(|_| self.networked)
+            .and_then(|p| assets.player_slot_at(self, p));
+        self.dirty |= portrait != self.chat_hover;
+        self.chat_hover = portrait;
+        let enabled =
+            |button: usize| enabled_controls.is_none_or(|ids| ids.contains(&(76 + button as u32)));
         let hover = point
-            .and_then(|p| assets.button_at(&self.state, p))
-            .filter(|&button| button != 0 || self.toggle_visible());
+            .and_then(|p| assets.button_at_frame(self.transition.frame(), p))
+            .filter(|&button| (button != 0 || self.toggle_visible()) && enabled(button));
         if hover != self.hover {
             self.hover = hover;
             self.dirty = true;
         }
+        if self.pressed.is_some_and(|button| !enabled(button)) {
+            self.pressed = None;
+            self.dirty = true;
+        }
+    }
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn input_feedback_test_value(&self) -> (Option<usize>, Option<usize>) {
+        (self.hover, self.pressed.filter(|_| !self.pointer_suspended))
     }
     pub fn enabled_cursor_hover(
         &self,
@@ -216,7 +288,7 @@ impl View {
         enabled_controls: Option<&[u32]>,
     ) -> bool {
         point
-            .and_then(|p| assets.button_at(&self.state, p))
+            .and_then(|p| assets.button_at_frame(self.transition.frame(), p))
             .is_some_and(|button| {
                 (button != 0 || self.toggle_visible())
                     && enabled_controls.is_none_or(|ids| ids.contains(&(76 + button as u32)))
@@ -225,7 +297,7 @@ impl View {
     pub fn click_target(&self, assets: &Assets, point: Option<[i32; 2]>) -> Option<usize> {
         let point = point?;
         assets
-            .button_at(&self.state, point)
+            .button_at_frame(self.transition.frame(), point)
             .filter(|&button| button != 0 || self.toggle_visible())
             .or_else(|| {
                 self.state
@@ -237,7 +309,7 @@ impl View {
     }
     /// 427210 uses the same open/close caption IDs as Main (41fae0).
     pub fn toggle_tooltip_at(&self, assets: &Assets, point: [i32; 2]) -> Option<u32> {
-        (self.toggle_visible() && assets.button_at(&self.state, point) == Some(0))
+        (self.toggle_visible() && assets.button_at_frame(self.transition.frame(), point) == Some(0))
             .then_some(if self.state.open { 2 } else { 1 })
     }
     pub fn chat_mouse(
@@ -246,12 +318,15 @@ impl View {
         point: Option<[i32; 2]>,
         down: bool,
     ) -> Option<usize> {
-        let player = point.and_then(|p| assets.player_at(self, p));
+        let slot = point.and_then(|p| assets.player_slot_at(self, p));
+        self.chat_hover = slot.filter(|_| self.networked);
+        self.dirty = true;
         if down {
-            self.chat_pressed = player;
+            self.chat_pressed = slot;
             None
         } else {
-            self.chat_pressed.take().filter(|p| Some(*p) == player)
+            self.chat_pressed.take().filter(|p| Some(*p) == slot)?;
+            point.and_then(|p| assets.player_at(self, p))
         }
     }
     pub fn mouse(&mut self, down: bool) -> Option<usize> {
@@ -272,8 +347,16 @@ impl View {
         self.dirty = true;
         activated
     }
+    /// Phase 3 removes feedback without clearing the child's release latch.
+    pub fn leave_pointer(&mut self) {
+        self.chat_hover = None;
+        self.hover = None;
+        self.pointer_suspended = true;
+        self.dirty = true;
+    }
     pub fn cancel_press(&mut self) {
         self.chat_pressed = None;
+        self.chat_hover = None;
         self.pressed = None;
         self.hover = None;
         self.dirty = true;
@@ -298,9 +381,11 @@ impl View {
                 &self.up[self.state.mode],
                 &self.presentation,
                 self.hover,
-                self.pressed,
+                self.pressed.filter(|_| !self.pointer_suspended),
                 self.toggle_visible(),
                 self.selector_colour,
+                self.transition.frame(),
+                self.portrait_feedback(),
             )?);
             self.dirty = false;
         }
@@ -383,6 +468,7 @@ fn selector_colour(light: &openmt2001::lighting::SceneLight) -> Result<u32, Stri
 pub struct Assets {
     base: [Vec<crate::ui::Surface>; 2],
     regions: [Vec<[f32; 4]>; 2],
+    transition_frames: Vec<(Vec<crate::ui::Surface>, Vec<[f32; 4]>)>,
     generic: Vec<crate::ui::Surface>,
     fonts: Vec<crate::ui::Surface>,
     tab: Vec<u8>,
@@ -434,6 +520,7 @@ impl Assets {
                 view.dirty = true;
             }
             view.state.open = false;
+            view.transition = crate::ui::PanelTransition::settled(false);
             view.dirty = true;
             view.prepare(self, &renderer, players).unwrap();
         }
@@ -478,6 +565,13 @@ impl Assets {
             .body();
         add_background(&mut closed, &closed_regions, 0, body)?;
         add_background(&mut open, &open_regions, 9, body)?;
+        let transition_frames = (1..9)
+            .map(|frame| {
+                let (mut surfaces, regions) = panel_frame(index, archive, frame)?;
+                add_background(&mut surfaces, &regions, frame, body)?;
+                Ok((surfaces, regions))
+            })
+            .collect::<Result<Vec<_>, String>>()?;
         let characters = image
             .game_data()?
             .get(openmt2001::game_data::front_end::CHARACTER_RECORDS)
@@ -492,6 +586,7 @@ impl Assets {
         Ok(Self {
             base: [closed, open],
             regions: [closed_regions, open_regions],
+            transition_frames,
             generic,
             fonts,
             tab: std::fs::read(installer.content_join("Standard/fonts/tahoma10bldnoantip.tab"))
@@ -507,21 +602,39 @@ impl Assets {
             )?,
         })
     }
+    fn model_regions(&self, frame: usize) -> &[[f32; 4]] {
+        if (1..9).contains(&frame)
+            && let Some((_, regions)) = self.transition_frames.get(frame - 1)
+        {
+            regions
+        } else {
+            &self.regions[usize::from(frame == 9)]
+        }
+    }
+    fn model_surfaces(&self, frame: usize) -> &[crate::ui::Surface] {
+        if (1..9).contains(&frame)
+            && let Some((surfaces, _)) = self.transition_frames.get(frame - 1)
+        {
+            surfaces
+        } else {
+            &self.base[usize::from(frame == 9)]
+        }
+    }
     pub fn chat_layout(&self) -> &crate::chat_panel::Layout {
         &self.chat_art.layout
     }
     pub fn player_at(&self, view: &View, point: [i32; 2]) -> Option<usize> {
-        let [x, y] = point.map(|v| v as f32 * 0.5);
+        let slot = self.player_slot_at(view, point)?;
         let values = view.data.values(view.state.mode);
         let amounts: Vec<_> = values.iter().map(|r| r.1).collect();
-        let order = order(&amounts);
-        for (slot, &row) in order.iter().enumerate() {
-            let [l, t, r, b] = self.regions[usize::from(view.state.open)][59 + slot];
-            if x >= l && x <= r && y >= t && y <= b {
-                return Some(values[row].0);
-            }
-        }
-        None
+        Some(values[order(&amounts)[slot]].0)
+    }
+    fn player_slot_at(&self, view: &View, point: [i32; 2]) -> Option<usize> {
+        let [x, y] = point.map(|v| v as f32 * 0.5);
+        (0..view.data.rows.len()).find(|&slot| {
+            let [l, t, r, b] = self.model_regions(view.model_frame())[59 + slot];
+            x >= l && x <= r && y >= t && y <= b
+        })
     }
     fn chat_glyphs(&self, text: &[u8]) -> Result<Vec<u8>, String> {
         // 41a510's editor and chat history both draw through 4e7690.
@@ -675,14 +788,17 @@ impl Assets {
         Ok(surfaces)
     }
     pub fn button_at(&self, state: &State, point: [i32; 2]) -> Option<usize> {
-        let x = point[0] as f32 * 0.5;
-        let y = point[1] as f32 * 0.5;
+        self.button_at_frame(if state.open { 9 } else { 0 }, point)
+    }
+    fn button_at_frame(&self, frame: usize, point: [i32; 2]) -> Option<usize> {
+        let [x, y] = point.map(|v| v as f32 * 0.5);
         [57, 65, 66]
             .into_iter()
-            .filter(|i| state.open || *i == 57)
-            .position(|i| {
-                let [l, t, r, b] = self.regions[usize::from(state.open)][i];
-                x >= l && x <= r && y >= t && y <= b
+            .enumerate()
+            .filter(|(button, _)| frame == 9 || *button == 0)
+            .find_map(|(button, region)| {
+                let [l, t, r, b] = self.model_regions(frame)[region];
+                (x >= l && x <= r && y >= t && y <= b).then_some(button)
             })
     }
     #[allow(clippy::too_many_arguments)]
@@ -698,8 +814,10 @@ impl Assets {
         pressed: Option<usize>,
         toggle: bool,
         selector_colour: u32,
+        frame: usize,
+        portrait_feedback: Option<(usize, usize)>,
     ) -> Result<openmt2001::render::PreparedScene, String> {
-        let mut surfaces = self.surfaces(
+        let mut surfaces = self.surfaces_at_frame(
             state,
             players,
             rows,
@@ -708,8 +826,10 @@ impl Assets {
             hover,
             pressed,
             toggle,
+            frame,
+            portrait_feedback,
         )?;
-        self.shade_selector(&mut surfaces, state.open, selector_colour);
+        self.shade_selector(&mut surfaces, frame == 9, selector_colour);
         let draws: Vec<_> = surfaces.iter().map(crate::ui::Surface::draw).collect();
         renderer.prepare(
             &draws,
@@ -748,6 +868,8 @@ impl Assets {
         }
     }
     #[allow(clippy::too_many_arguments)]
+    #[cfg(test)]
+    #[allow(clippy::too_many_arguments)]
     fn surfaces(
         &self,
         state: &State,
@@ -759,9 +881,36 @@ impl Assets {
         pressed: Option<usize>,
         toggle: bool,
     ) -> Result<Vec<crate::ui::Surface>, String> {
+        self.surfaces_at_frame(
+            state,
+            players,
+            rows,
+            up,
+            presentation,
+            hover,
+            pressed,
+            toggle,
+            if state.open { 9 } else { 0 },
+            None,
+        )
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn surfaces_at_frame(
+        &self,
+        state: &State,
+        players: &[[u8; 440]],
+        rows: &[(usize, f32)],
+        up: &[bool; 6],
+        presentation: &Presentation,
+        hover: Option<usize>,
+        pressed: Option<usize>,
+        toggle: bool,
+        frame: usize,
+        portrait_feedback: Option<(usize, usize)>,
+    ) -> Result<Vec<crate::ui::Surface>, String> {
         use crate::ui::{self, Surface};
-        let bounds = &self.regions[usize::from(state.open)];
-        let mut surfaces = self.base[usize::from(state.open)].clone();
+        let bounds = self.model_regions(frame);
+        let mut surfaces = self.model_surfaces(frame).to_vec();
         let mut solid = Surface::solid();
         let mut fonts = self.fonts.clone();
         let mut row_icons = Vec::new();
@@ -794,7 +943,7 @@ impl Assets {
             // Row 8's contour: the open/close glyph (425e10) hides with it.
             icon(if state.open { 71 } else { 72 }, 58)?;
         }
-        if state.open {
+        if frame == 9 {
             icon(
                 97 + if pressed == Some(1) {
                     2
@@ -839,8 +988,13 @@ impl Assets {
                     .colors
                     .get(character)
                     .ok_or("comparison character index")?;
-                icon(self.icons[character], 59 + slot)?;
-                if state.open {
+                let image = portrait_feedback
+                    .filter(|&(target, _)| target == player)
+                    .map_or(self.icons[character], |(_, phase)| {
+                        self.chat_portraits[character][phase]
+                    });
+                icon(image, 59 + slot)?;
+                if frame == 9 {
                     let mut text_bounds = bounds[13 + slot * 7];
                     let [l, t, _, b] = text_bounds;
                     // 426d30 draws the warning above the ordinary cash icon.
@@ -930,7 +1084,7 @@ impl Assets {
             } else {
                 0x3f3f3f
             };
-            if state.open {
+            if frame == 9 {
                 for part in 13..=16 {
                     let b = bounds[part + slot * 7];
                     let border = bounds[12 + slot * 7];
@@ -974,6 +1128,7 @@ mod tests {
         let assets = Assets {
             base: Default::default(),
             regions: [regions.clone(), regions],
+            transition_frames: Vec::new(),
             generic: vec![],
             fonts: vec![],
             tab: vec![],
@@ -1001,6 +1156,7 @@ mod tests {
             rows: (0..6).map(|i| (i, [i as f32; 9])).collect(),
         });
         view.state.open = false;
+        view.transition = crate::ui::PanelTransition::settled(false);
         let point = |i: usize| Some([i as i32 * 40 + 10, 630]);
         assert_eq!(view.click_target(&assets, point(0)), Some(0));
         assert_eq!(view.click_target(&assets, point(1)), None, "closed arrow");
@@ -1010,6 +1166,7 @@ mod tests {
             "closed portrait"
         );
         view.state.open = true;
+        view.transition = crate::ui::PanelTransition::settled(true);
         assert_eq!(view.click_target(&assets, point(1)), Some(1));
         assert_eq!(view.click_target(&assets, point(2)), Some(2));
         let mut players = (3..9)
@@ -1456,6 +1613,7 @@ mod refresh_ui_tests {
         });
         old.state.mode = 4;
         old.state.open = false;
+        old.transition = crate::ui::PanelTransition::settled(false);
         old.pressed = Some(2);
         old.hover = Some(2);
         let mut new = View::new(Data {
@@ -1491,10 +1649,20 @@ mod draw_tests;
 // Inert resources for CPU input routing; never rendered or played.
 #[cfg(any(test, feature = "test-support"))]
 impl Assets {
+    pub fn mouse_admission_test_fixture() -> Self {
+        let mut assets = Self::routing_test_fixture();
+        let mut regions = vec![[0.; 4]; 67];
+        for (i, index) in [57, 65, 66, 59, 60, 61, 62, 63, 64].into_iter().enumerate() {
+            regions[index] = [10. + i as f32 * 19., 310., 20. + i as f32 * 19., 320.];
+        }
+        assets.regions = [regions.clone(), regions];
+        assets
+    }
     pub fn routing_test_fixture() -> Self {
         Self {
             base: std::array::from_fn(|_| Default::default()),
             regions: std::array::from_fn(|_| Default::default()),
+            transition_frames: Vec::new(),
             generic: Default::default(),
             fonts: Default::default(),
             tab: Default::default(),

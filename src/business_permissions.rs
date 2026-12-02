@@ -25,6 +25,9 @@ pub enum Trade {
 pub struct Permissions {
     /// Main panel modes0..5; this includes navigation with a disabled action.
     pub modes: [bool; 6],
+    /// Native property reservation resets retained management selectors;
+    /// tab admission alone does not discard a retained report.
+    pub reset_management_mode: bool,
     pub trade: Option<Trade>,
     pub convert: bool,
     pub demolish: bool,
@@ -52,6 +55,7 @@ pub fn evaluate(input: &Inputs) -> Permissions {
         result.modes[3] = false;
     }
     if input.category_reserved == 1 {
+        result.reset_management_mode = true;
         result.modes[2..5].fill(false);
     }
     if result.modes[2] && input.pending[2] == 0 {

@@ -35,11 +35,14 @@ impl EndRequests {
                 | FreshRequest::ScenarioReminder
                 | FreshRequest::DismissMarketShare
                 | FreshRequest::ReportActivity(_)
+                | FreshRequest::WatchOperations(_)
+                | FreshRequest::WatchResidentReport(_)
                 | FreshRequest::WatchAuctionMap(_)
                 | FreshRequest::Run(_)
                 | FreshRequest::ToggleSpeed
                 | FreshRequest::ComparisonMode(_)
                 | FreshRequest::DismissPrompt(_, None)
+                | FreshRequest::TutorialLink
                 | FreshRequest::TutorialControl(_)
                 | FreshRequest::TutorialProducer { .. }
                 | FreshRequest::TutorialPick(_)

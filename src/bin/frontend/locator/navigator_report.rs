@@ -64,7 +64,7 @@ impl Layout {
             .then(|| ((point[1] - top) / report_text::ROW_PITCH) as usize)
     }
     pub(super) fn maximum(&self, count: usize) -> usize {
-        count.saturating_sub(self.list.visible_rows())
+        openmt2001::frontend_list::rich_scroll_maximum(count, self.list.visible_rows())
     }
     pub(super) fn hit(&self, point: [f32; 2], count: usize) -> Option<Action> {
         if self.maximum(count) == 0 {
@@ -776,14 +776,17 @@ mod tests {
             );
             let count = city_rows(&state).len();
             *state.city_scroll_mut() = layout.selection(1000., count);
-            assert_eq!(state.city_scroll(), count - layout.list.visible_rows());
+            assert_eq!(state.city_scroll(), count - layout.list.visible_rows() + 1);
             let output = city.paint(&state, &layout).unwrap();
             // Once a heading is scrolled out, it must not leave a green
             // fill over ordinary rows at the top of the viewport.
             assert_eq!(color_count(&output[0], palette[17]), 0);
             // Every last block remains reachable, including the final row.
             assert!(!output[3].vertices.is_empty());
-            assert!(output[3].vertices.iter().any(|v| v[1] > 250.));
+            let last_text_y = layout.list.line(layout.list.visible_rows() - 2, false)[1];
+            assert!(output[3].vertices.iter().any(|v| v[1] >= last_text_y - 1.));
+            let blank_y = layout.list.line(layout.list.visible_rows() - 1, false)[1];
+            assert!(output[3].vertices.iter().all(|v| v[1] < blank_y));
         }
         assert_eq!(
             layout.hit([190., 80.], 2),
@@ -1282,7 +1285,7 @@ mod tests {
         let last = &output[3].vertices[output[3].vertices.len() - 6..];
         assert!(
             last.iter()
-                .all(|v| v[1] >= layout.list.line(layout.list.visible_rows() - 1, false)[1] - 1.)
+                .all(|v| v[1] >= layout.list.line(layout.list.visible_rows() - 2, false)[1] - 1.)
         );
         locator.strategic_mut().unwrap().finance_page = 0;
         locator.publish_strategic().unwrap();

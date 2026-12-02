@@ -145,28 +145,14 @@ fn answer_auction_scene_requests(
                     .apply(crate::gameplay_sound::Operation::AuctionActor(cue))?;
             }
             let inputs = &assets.inputs;
-            let activate = matches!(
-                &request.operation,
-                crate::auction_bridge::Operation::Activate
-            );
-            let restore = matches!(
-                &request.operation,
-                crate::auction_bridge::Operation::Restore
-            );
-            let mut result = view.auction.present(
-                request.operation,
-                renderer,
-                (&inputs.executable, &inputs.directory, &inputs.archive),
-                if view.strategic { 3 } else { 0 },
-            )?;
-            if let Some(producer) = &mut view.camera_producer {
-                if activate {
-                    result = producer.activate_auction(&mut view.camera)?;
-                } else if restore {
-                    producer.restore_auction(&mut view.camera)?;
-                }
-            }
-            Ok(result)
+            present_auction_operation(view, request.operation, |auction, operation, mode| {
+                auction.present(
+                    operation,
+                    renderer,
+                    (&inputs.executable, &inputs.directory, &inputs.archive),
+                    mode,
+                )
+            })
         })();
         view.keys = [false; 4];
         view.taps = [false; 4];
@@ -176,4 +162,93 @@ fn answer_auction_scene_requests(
             .stall_send(result, openmt2001::stall_site!("channel send"));
     }
     Ok(())
+}
+
+fn present_auction_operation(
+    view: &mut Inspection,
+    operation: crate::auction_bridge::Operation,
+    present: impl FnOnce(
+        &mut crate::auction_bridge::View,
+        crate::auction_bridge::Operation,
+        u32,
+    ) -> Result<u32, String>,
+) -> Result<u32, String> {
+    use crate::auction_bridge::Operation;
+    let prepare = matches!(&operation, Operation::Prepare { .. });
+    let activate = matches!(&operation, Operation::Activate);
+    let restore = matches!(&operation, Operation::Restore);
+    let mut result = present(
+        &mut view.auction,
+        operation,
+        if view.strategic { 3 } else { 0 },
+    )?;
+    if prepare {
+        // 0x465490 hides the active secondary panel and remembers its base mode.
+        view.game_options.close();
+        view.settings_menu.cancel_input();
+        view.settings_menu.page = None;
+        view.settings_menu.prepared = None;
+        view.save_dialog.close();
+        view.options_ack.cancel();
+    }
+    if let Some(producer) = &mut view.camera_producer {
+        if activate {
+            result = producer.activate_auction(&mut view.camera)?;
+        } else if restore {
+            producer.restore_auction(&mut view.camera)?;
+        }
+    }
+    Ok(result)
+}
+
+#[cfg(test)]
+mod auction_menu_handoff_tests {
+    use super::*;
+    #[test]
+    fn prepare_hides_each_secondary_page_and_returns_its_city_mode() {
+        for strategic in [false, true] {
+            for secondary in 0..3 {
+                let mut view = camera_live::host_primary_containing_tests::inspection_products(
+                    openmt2001::render_scene::Scene::routing_test_fixture(),
+                    [0.; 4],
+                    [0.; 4],
+                    [0.; 4],
+                    crate::auction_audio::Assets::routing_test_fixture(),
+                    crate::transport_audio::Assets::routing_test_fixture(),
+                    crate::era_audio::Assets::routing_test_fixture(),
+                    crate::gameplay_sound::Assets::default(),
+                );
+                view.strategic = strategic;
+                view.game_options.open(true);
+                if secondary == 1 {
+                    view.settings_menu.open_in_game();
+                }
+                if secondary == 2 {
+                    view.save_dialog.visible = true;
+                }
+                let (_, events) = mpsc::channel();
+                let result = present_auction_operation(
+                    &mut view,
+                    crate::auction_bridge::Operation::Prepare {
+                        characters: vec![0],
+                        actor_events: events,
+                    },
+                    |_, operation, mode| {
+                        assert!(matches!(
+                            operation,
+                            crate::auction_bridge::Operation::Prepare { .. }
+                        ));
+                        Ok(mode)
+                    },
+                )
+                .unwrap();
+                assert_eq!(result, if strategic { 3 } else { 0 });
+                assert_eq!(view.strategic, strategic);
+                assert!(
+                    !view.options_visible() && !view.settings_visible() && !view.save_visible()
+                );
+                assert!(!view.options_ack.ready());
+            }
+        }
+    }
 }

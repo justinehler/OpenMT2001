@@ -244,12 +244,27 @@ impl Session<'_> {
         bounds: [f32; 4],
         image: &crate::pe::PeImage<'_>,
     ) -> Result<Inspection, String> {
+        let inspection = self.sample_business_operations(building, bounds, image)?;
+        // Preserve the explicit inspection's completion publication. Periodic
+        // presentation samples below evaluate a copy and never write the world.
+        let business = word(&self.world.city.buildings[building], 0x1c) as usize;
+        self.world.city.ledgers.businesses[business][0x21d] = inspection.report.highlight[2] as u8;
+        Ok(inspection)
+    }
+
+    pub fn sample_business_operations(
+        &self,
+        building: usize,
+        bounds: [f32; 4],
+        image: &crate::pe::PeImage<'_>,
+    ) -> Result<Inspection, String> {
         let target = self.business_operation_target(building)?;
         let permissions = business_permissions::evaluate(&target.inputs);
-        let city = &mut self.world.city;
+        let city = &self.world.city;
         let row = &city.buildings[building];
         let business_id = word(row, 0x1c) as usize;
         let business_snapshot = city.ledgers.businesses[business_id];
+        let mut report_business = business_snapshot;
         let business = &business_snapshot;
         let owned = target.inputs.business_owner == target.current;
         // Original 407970 disables the trade and values tabs for class2.
@@ -342,7 +357,7 @@ impl Session<'_> {
             )?,
             report: crate::business_report::inspect(
                 &mut crate::business_report::Inputs {
-                    business: &mut city.ledgers.businesses[business_id],
+                    business: &mut report_business,
                     building: row,
                     category: &city.categories[target.category],
                     info: city

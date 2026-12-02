@@ -251,3 +251,286 @@ fn live_city_panel_tooltips_wait_for_26_interface_updates() {
         .join()
         .unwrap();
 }
+
+// Synthetic CPU coverage of the caption producers shared by both presenters.
+fn caption_view() -> Inspection {
+    camera_live::host_primary_containing_tests::inspection_products(
+        Scene::routing_test_fixture(),
+        [0.; 4],
+        [0.; 4],
+        [40., 40., 80., 80.],
+        crate::auction_audio::Assets::routing_test_fixture(),
+        crate::transport_audio::Assets::routing_test_fixture(),
+        crate::era_audio::Assets::routing_test_fixture(),
+        crate::gameplay_sound::Assets::default(),
+    )
+}
+
+#[test]
+fn right_hold_excludes_main_child_and_reentry_requires_new_dwell() {
+    std::thread::Builder::new()
+        .stack_size(16 * 1024 * 1024)
+        .spawn(|| {
+            let scratch = openmt2001::fixtures::ScratchDirectory::new("CAPTION_CPU");
+            let menu = crate::menu::Menu::routing_test_fixture(&scratch.0);
+            let mut view = caption_view();
+            view.pointer = Some([120, 120]);
+            let child = view.panel_tooltip(&menu, &[]).unwrap();
+            for ticks in [12, 26] {
+                view.camera_focus
+                    .show_child(child.0, child.1, false)
+                    .unwrap();
+                for _ in 0..ticks {
+                    view.camera_focus.advance();
+                }
+                assert_eq!(view.camera_focus.caption().is_some(), ticks == 26);
+                view.toolbar_right_held = true;
+                assert_eq!(view.panel_tooltip(&menu, &[]), None);
+                view.camera_focus.clear_child();
+                assert_eq!(view.camera_focus.caption(), None);
+                view.toolbar_right_held = false;
+                let next = view.panel_tooltip(&menu, &[]).unwrap();
+                view.camera_focus.show_child(next.0, next.1, false).unwrap();
+                for _ in 0..25 {
+                    view.camera_focus.advance();
+                }
+                assert_eq!(view.camera_focus.caption(), None);
+                view.camera_focus.advance();
+                assert_eq!(view.camera_focus.caption(), Some(child.1));
+                view.camera_focus.clear_child();
+            }
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+pub(super) fn caption_report() -> crate::block_information::Report {
+    crate::block_information::Report {
+        initialized: true,
+        land_rent: vec![vec![]; 52],
+        utilities: crate::utility_report::Report {
+            groups: std::array::from_fn(|_| vec![]),
+            total: [0.; 4],
+            projections: [[0.; 4]; 4],
+        },
+        utility_categories: [1, 2, 3, 4],
+        railroad_categories: [5, 6, 7, 8],
+        railroads: None,
+        owners: [0; 52],
+        leases: [0; 52],
+        categories: (0..52).map(|_| Some(vec![])).collect(),
+        names: vec![b"Alpha Street".to_vec(); 52],
+        title_colors: [0; 52],
+        businesses: None,
+        lease_available: [false; 52],
+        build_available: [false; 52],
+    }
+}
+pub(super) fn caption_blocks() -> Vec<openmt2001::board::Block> {
+    vec![openmt2001::board::Block {
+        id: 0,
+        name: "Alpha Street".into(),
+        text_id: 0,
+        kind: 1,
+        center: [0.; 2],
+        size: [80.; 2],
+        pavement_color: 0,
+        flags: 0,
+        street_sides: 0,
+    }]
+}
+#[test]
+fn unavailable_lease_has_caption_without_activation_or_tutorial_admission() {
+    std::thread::Builder::new()
+        .stack_size(16 * 1024 * 1024)
+        .spawn(|| {
+            use crate::locator::toolbar_collapse::Action;
+            let scratch = openmt2001::fixtures::ScratchDirectory::new("LEASE_CAPTION_CPU");
+            let mut menu = crate::menu::Menu::routing_test_fixture(&scratch.0);
+            menu.locator_caption_test_assets().property_lease_available[0] = true;
+            let blocks = caption_blocks();
+            let mut view = caption_view();
+            view.selected = Some(crate::selection::Hit {
+                category: 0,
+                building: None,
+            });
+            view.block_information = Some(caption_report());
+            view.toolbar_bounds = [
+                [10., 100., 30., 120.],
+                [10., 130., 30., 150.],
+                [10., 160., 30., 180.],
+            ];
+            view.pointer = Some([40, 280]);
+            assert_eq!(view.toolbar_tooltip(&menu, &blocks), Some(Action::Lease));
+            assert_eq!(view.toolbar_target(&menu, &blocks), None);
+            let policy = view.toolbar_policy(&menu, &blocks, true).unwrap();
+            for down in [true, false] {
+                assert_eq!(
+                    view.toolbar_input
+                        .mouse(policy, view.toolbar_bounds, Some([20., 140.]), down)
+                        .1,
+                    None
+                );
+            }
+            view.toolbar_right_held = true;
+            assert_eq!(view.toolbar_tooltip(&menu, &blocks), None);
+            view.toolbar_right_held = false;
+            let mut status = crate::live_host::Status::routing_test_fixture();
+            status.tutorial_session = true;
+            status.player_panels[0] = true;
+            view.live_status = Some(status);
+            assert_eq!(view.toolbar_tooltip(&menu, &blocks), None);
+            view.live_status
+                .as_mut()
+                .unwrap()
+                .tutorial_enabled_controls
+                .push(Action::Lease.tutorial());
+            assert_eq!(view.toolbar_tooltip(&menu, &blocks), Some(Action::Lease));
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+#[test]
+fn special_report_tab_uses_class_caption_and_respects_hidden_tabs() {
+    std::thread::Builder::new()
+        .stack_size(16 * 1024 * 1024)
+        .spawn(|| {
+            let scratch = openmt2001::fixtures::ScratchDirectory::new("SPECIAL_CAPTION_CPU");
+            let mut menu = crate::menu::Menu::routing_test_fixture(&scratch.0);
+            let layout = menu.locator_caption_test_assets();
+            layout.city_layout.buttons[0] = [100., 100., 120., 120.];
+            layout.city_layout.buttons[1] = [130., 100., 150., 120.];
+            layout.property_lease_available.fill(true);
+            let mut report = caption_report();
+            report.railroads = Some(crate::utility_report::Railroads {
+                totals: [0.; 4],
+                freight: 0.,
+            });
+            for category in 1..=8 {
+                report.categories[category] = None;
+            }
+            let mut view = caption_view();
+            view.block_information = Some(report);
+            let mut blocks = caption_blocks();
+            for (category, id) in [
+                (0, 1158),
+                (1, 1806),
+                (2, 1807),
+                (3, 1808),
+                (4, 1809),
+                (5, 1813),
+                (8, 1813),
+            ] {
+                blocks[0].id = category;
+                view.selected = Some(crate::selection::Hit {
+                    category: 0,
+                    building: None,
+                });
+                view.pointer = Some([280, 220]);
+                assert_eq!(
+                    view.panel_tooltip(&menu, &blocks),
+                    Some((camera_live::focus::ChildKey::MainTab(1), id))
+                );
+                view.pointer = Some([220, 220]);
+                assert_eq!(view.panel_tooltip(&menu, &blocks).unwrap().1, 1157);
+            }
+            blocks[0].id = 1;
+            menu.locator_caption_test_assets().property_lease_available[1] = false;
+            view.pointer = Some([280, 220]);
+            assert_eq!(view.panel_tooltip(&menu, &blocks), None);
+            menu.locator_caption_test_assets().property_lease_available[1] = true;
+            view.utility_report.open_property_offer(1);
+            assert_eq!(view.panel_tooltip(&menu, &blocks), None);
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+#[test]
+fn business_modes_and_information_choices_have_admitted_caption_targets() {
+    std::thread::Builder::new()
+        .stack_size(16 * 1024 * 1024)
+        .spawn(|| {
+            let scratch = openmt2001::fixtures::ScratchDirectory::new("BUSINESS_CAPTION_CPU");
+            let mut menu = crate::menu::Menu::routing_test_fixture(&scratch.0);
+            let (assets, operations) = crate::business_view::caption_input_fixture();
+            *menu.business_caption_test_assets() = assets;
+            let mut view = caption_view();
+            view.operations = operations;
+            for (target, point, id) in [
+                (0, [40, 80], 31),
+                (1, [40, 130], 60),
+                (2, [40, 180], 90),
+                (3, [40, 230], 86),
+                (4, [40, 280], 89),
+                (5, [40, 330], 61),
+                (100, [180, 420], 1162),
+                (101, [240, 420], 1164),
+            ] {
+                view.operations.mode = 0;
+                view.pointer = Some(point);
+                let child = view.panel_tooltip(&menu, &[]).unwrap();
+                assert_eq!(
+                    child,
+                    (camera_live::focus::ChildKey::BusinessControl(target), id)
+                );
+                view.camera_focus.show_child(child.0, id, false).unwrap();
+                for _ in 0..25 {
+                    view.camera_focus.advance();
+                }
+                assert!(view.camera_focus.caption().is_none());
+                view.camera_focus.advance();
+                assert_eq!(view.camera_focus.caption(), Some(id));
+                // The same management edge dispatcher used by Intro reaches these controls.
+                for down in [true, false] {
+                    assert!(input::management::mouse(
+                        &mut view,
+                        menu.business_assets(),
+                        winit::event::MouseButton::Left,
+                        down
+                    ));
+                }
+                view.camera_focus.clear_child();
+            }
+            view.operations.mode = 0;
+            view.pointer = Some([40, 130]);
+            view.operations
+                .inspection
+                .as_mut()
+                .unwrap()
+                .permissions
+                .modes[1] = false;
+            assert_eq!(view.panel_tooltip(&menu, &[]), None);
+            assert!(
+                !view
+                    .operations
+                    .enabled_cursor_hover(menu.business_assets(), Some([20., 65.]))
+            );
+            view.operations
+                .inspection
+                .as_mut()
+                .unwrap()
+                .permissions
+                .modes[1] = true;
+            let mut status = crate::live_host::Status::routing_test_fixture();
+            status.player_panels[0] = true;
+            status.tutorial_session = true;
+            view.live_status = Some(status);
+            assert_eq!(view.panel_tooltip(&menu, &[]), None);
+            view.live_status
+                .as_mut()
+                .unwrap()
+                .tutorial_enabled_controls
+                .push(10);
+            assert_eq!(view.panel_tooltip(&menu, &[]).unwrap().1, 60);
+            view.toolbar_right_held = true;
+            assert_eq!(view.panel_tooltip(&menu, &[]), None);
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
