@@ -75,8 +75,9 @@ def package_files(target):
     optional = set()
     if macos:
         required.update({f"{base}/Contents/Info.plist", f"{resources}/OpenMT2001.icns"})
-        # Written by our app metadata and Apple's signing tools, respectively.
-        optional.update({f"{base}/Contents/PkgInfo", f"{base}/Contents/_CodeSignature/CodeResources"})
+        # App metadata, code signature, and the ticket written by stapler.
+        optional.update({f"{base}/Contents/PkgInfo", f"{base}/Contents/_CodeSignature/CodeResources",
+                         f"{base}/Contents/CodeResources"})
     return required, required | optional
 
 
