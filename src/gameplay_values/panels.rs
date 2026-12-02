@@ -417,3 +417,22 @@ pub const REPORT_HEADERS: [[u32; 5]; 14] = [
     [15, 25, 4, 0, 0x5c7],
     [16, 26, 4, 0, 0x5c8],
 ];
+pub const REPORT_ROW_FRACTION: f32 = 1.0 / 6.0;
+pub const REPORT_DROPDOWN_LIMIT: usize = 512;
+pub const REPORT_DROPDOWN_DEPTH: f32 = 0.2;
+pub const REPORT_DROPDOWN_INSET: f32 = 2.;
+pub const REPORT_DROPDOWN_STYLE: [i32; 4] = [105, 107, -1, 106];
+pub const REPORT_INITIAL_BUTTONS: [[u32; 7]; 4] = [
+    [0, 28, 79, 81, u32::MAX, 80, 0x59b],
+    [1, 29, 85, 87, 143, 86, 0x59e],
+    [8, 4, 97, 99, u32::MAX, 98, 0],
+    [9, 5, 101, 103, u32::MAX, 102, 0],
+];
+pub const REPORT_DETAIL_IMAGES: [[i32; 4]; 2] = [[118, 120, 121, 119], [122, 124, 125, 123]];
+pub const REPORT_DETAIL_REGION_STARTS: [usize; 2] = [42, 54];
+pub const REPORT_DETAIL_SLOT_STARTS: [u32; 2] = [10, 22];
+pub const REPORT_HIGHLIGHT_SLOT: u32 = 34;
+pub const REPORT_HIGHLIGHT_MODE: u32 = 2;
+pub const REPORT_DETAIL_MODE: u32 = 4;
+pub const REPORT_CONTROL_MODE: u32 = 3;
+pub const REPORT_CONTROL_CAPTION_STYLE: u32 = 4;

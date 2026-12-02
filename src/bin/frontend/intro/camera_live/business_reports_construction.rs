@@ -1,9 +1,10 @@
 //! Typed BAP Reports panel, distinct from A's selected-business child.
 //! Embedded Texts are retained independently of allocated Visual children.
 use super::{typed_panel::*, *};
+use crate::intro::camera_live::visual_construction::{ImageRef, Visual};
 
 pub struct Resources {
-    pub region_names: [String; 69],
+    pub region_names: [String; 66],
     pub empty: Vec<u8>,
     pub hours: Vec<u8>,
 }
@@ -11,6 +12,7 @@ pub struct Resources {
 pub enum ConstructionPhase {
     Bound,
     Headers,
+    Controls,
     Failed,
 }
 pub struct BusinessReports {
@@ -19,6 +21,8 @@ pub struct BusinessReports {
     pub cells: [RetainedText; 64],
     pub phase: ConstructionPhase,
     pub cleared: Vec<usize>,
+    pub rows: Vec<Box<Row>>,
+    pub dropdown: Option<Box<Dropdown>>,
 }
 impl BusinessReports {
     pub fn begin(builder: &mut Builder) -> Result<Self, String> {
@@ -28,6 +32,8 @@ impl BusinessReports {
             cells: std::array::from_fn(|_| RetainedText::new([0.; 4])),
             phase: ConstructionPhase::Bound,
             cleared: Vec::new(),
+            rows: Vec::new(),
+            dropdown: None,
         })
     }
     pub fn construct_headers(
@@ -65,6 +71,214 @@ impl BusinessReports {
     }
 }
 
+pub struct ControlResources {
+    pub images: BTreeMap<usize, ImageRef>,
+    pub default_caption: Vec<u8>,
+}
+pub struct Row {
+    pub slot: u32,
+    pub id: WidgetId,
+    pub bounds: [f32; 4],
+    pub visual: Visual,
+    pub shown: u8,
+}
+pub struct Dropdown {
+    pub id: WidgetId,
+    pub child_id: WidgetId,
+    pub bounds: [f32; 4],
+    pub primary: RetainedText,
+    pub secondary: RetainedText,
+    pub secondary_depth: f32,
+    pub child: Box<Visual>,
+    pub values: Vec<u32>,
+    pub chosen: usize,
+    pub hover: i32,
+    pub open: u8,
+    pub locked: u8,
+    pub shown: u8,
+}
+impl BusinessReports {
+    fn row(
+        &mut self,
+        slot: u32,
+        bounds: [f32; 4],
+        images: [Option<usize>; 4],
+        caption: Option<u32>,
+        resources: &Resources,
+        r: &ControlResources,
+        fonts: &mut Fonts,
+    ) -> Result<(), String> {
+        let id = self.owner.child(slot);
+        self.rows.push(Box::new(Row {
+            slot,
+            id,
+            bounds,
+            visual: Visual::normal_fields(),
+            shown: 1,
+        }));
+        let row = self.rows.last_mut().unwrap();
+        row.visual.initialize442600(bounds)?;
+        super::clock_construction::assign_images(&mut row.visual, &r.images, images)?;
+        row.visual
+            .scalars
+            .insert(0x13c, values::REPORT_CONTROL_MODE);
+        if let Some(id) = caption {
+            row.visual.caption_identifier442960(fonts, id)?;
+        } else {
+            row.visual.caption_literal442a20(fonts, &resources.empty)?;
+        }
+        row.visual.caption.extent440900(bounds)?;
+        row.visual
+            .caption
+            .set_font(fonts, values::REPORT_TEXT_FONT)?;
+        row.visual.caption.style440650(
+            values::REPORT_CONTROL_CAPTION_STYLE,
+            values::PANEL_KEEP_STYLE_OFFSET,
+            values::PANEL_KEEP_STYLE_OFFSET,
+        );
+        Ok(())
+    }
+    pub fn construct_controls(
+        &mut self,
+        resources: &Resources,
+        r: &ControlResources,
+        fonts: &mut Fonts,
+    ) -> Result<(), String> {
+        if self.phase != ConstructionPhase::Headers {
+            return Err("Reports controls require embedded headers".into());
+        }
+        self.phase = ConstructionPhase::Failed;
+        for [slot, region, normal, pressed, disabled, hover, caption] in
+            values::REPORT_INITIAL_BUTTONS
+        {
+            let images =
+                [normal, pressed, disabled, hover].map(|i| (i != u32::MAX).then_some(i as usize));
+            self.row(
+                slot,
+                self.regions[region as usize],
+                images,
+                (caption != 0).then_some(caption),
+                resources,
+                r,
+                fonts,
+            )?;
+        }
+        // The column's left parts precede all of its right parts in the model;
+        // allocations interleave each row's pair in source constructor order.
+        for (column, &first_region) in values::REPORT_DETAIL_REGION_STARTS.iter().enumerate() {
+            for product in 0..6 {
+                for side in 0..2 {
+                    let slot =
+                        values::REPORT_DETAIL_SLOT_STARTS[column] + (product * 2 + side) as u32;
+                    let bounds = self.regions[first_region + product + side * 6];
+                    self.row(
+                        slot,
+                        bounds,
+                        values::REPORT_DETAIL_IMAGES[side].map(|i| (i >= 0).then_some(i as usize)),
+                        None,
+                        resources,
+                        r,
+                        fonts,
+                    )?;
+                }
+            }
+        }
+        for row in self
+            .rows
+            .iter_mut()
+            .filter(|r| r.slot >= values::REPORT_DETAIL_SLOT_STARTS[0])
+        {
+            row.visual.scalars.insert(0x333, 1);
+            row.visual.scalars.insert(0x335, 0);
+        }
+        for row in self
+            .rows
+            .iter_mut()
+            .filter(|r| r.slot >= values::REPORT_DETAIL_SLOT_STARTS[0])
+        {
+            row.visual.scalars.insert(0x13c, values::REPORT_DETAIL_MODE);
+            row.visual.scalars.insert(0x333, 1);
+            row.visual.scalars.insert(0x335, 0);
+        }
+        let backing = self.regions[1];
+        let list = self.regions[15];
+        let mut delta = openmt2001::x87::Sum::from_f32(list[3]).map_err(str::to_owned)?;
+        delta.add_f32(-list[1]).map_err(str::to_owned)?;
+        delta
+            .mul_f32(values::REPORT_ROW_FRACTION)
+            .map_err(str::to_owned)?;
+        for product in (0..6).rev() {
+            let y = |index: i32| -> Result<f32, String> {
+                let mut d = delta;
+                d.mul(openmt2001::x87::Sum::from_i32(index));
+                d.add_f32(list[1]).map_err(str::to_owned)?;
+                Ok(d.to_f32())
+            };
+            let bounds = [backing[0], y(product)?, backing[2], y(product + 1)?];
+            let slot = values::REPORT_HIGHLIGHT_SLOT + product as u32;
+            self.rows.push(Box::new(Row {
+                slot,
+                id: self.owner.child(slot),
+                bounds,
+                visual: Visual::normal_fields(),
+                shown: 1,
+            }));
+            let row = self.rows.last_mut().unwrap();
+            row.visual.initialize442600(bounds)?;
+            row.visual
+                .scalars
+                .insert(0x13c, values::REPORT_HIGHLIGHT_MODE);
+        }
+        let id = WidgetId {
+            panel: PanelId::B,
+            kind: WidgetKind::PrimaryComposite(0),
+        };
+        self.owner.panel.children.push(id);
+        self.owner.events.push(ConstructionEvent::Child(0));
+        let bounds = self.regions[6];
+        self.dropdown = Some(Box::new(Dropdown {
+            id,
+            child_id: WidgetId {
+                panel: PanelId::B,
+                kind: WidgetKind::PrimaryCompositeChild(0),
+            },
+            bounds,
+            primary: RetainedText::new([0.; 4]),
+            secondary: RetainedText::new([0.; 4]),
+            secondary_depth: values::REPORT_DROPDOWN_DEPTH,
+            child: Box::new(Visual::normal_fields()),
+            values: Vec::new(),
+            chosen: 0,
+            hover: 0,
+            open: 0,
+            locked: 0,
+            shown: 1,
+        }));
+        let d = self.dropdown.as_mut().unwrap();
+        d.child.initialize442600(bounds)?;
+        d.secondary.text.line_mode = 0;
+        d.secondary.text.set_font(fonts, 0)?;
+        d.primary.text.visible = 1;
+        d.primary.text.extent440900(self.regions[3])?;
+        d.primary.clear()?;
+        d.primary
+            .text
+            .literal441770_unaligned(fonts, &r.default_caption, &mut d.primary.x)?;
+        super::clock_construction::assign_images(
+            &mut d.child,
+            &r.images,
+            values::REPORT_DROPDOWN_STYLE.map(|i| (i >= 0).then_some(i as usize)),
+        )?;
+        d.primary.clear()?;
+        d.secondary.clear()?;
+        d.values.clear();
+        d.chosen = 0;
+        d.shown = 0;
+        self.phase = ConstructionPhase::Controls;
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -78,10 +292,28 @@ mod tests {
                 data.models.primary[i as usize] = path.as_bytes().to_vec();
                 let mut m = primitive::model(4);
                 if e.id == PanelId::B {
-                    for frame in &mut m.frames {
-                        for v in frame {
-                            v[0] *= 20.;
+                    for i in 0..66 {
+                        let first = m.frames[0].len();
+                        let l = 11. + i as f32 * 4.;
+                        let top = 17. + i as f32 * 5.;
+                        for frame in &mut m.frames {
+                            frame.extend([
+                                [l, -top - 100., 2.],
+                                [l + 200., -top - 100., 2.],
+                                [l, -top, 2.],
+                            ]);
                         }
+                        let part = m.parts.len();
+                        m.parts
+                            .push(crate::intro::camera_live::panel_models::CpuPart {
+                                header: m.parts[0].header,
+                                indices: vec![first, first + 1, first + 2],
+                            });
+                        let name = format!("ZONE_{i}");
+                        let mut record = [0; 35];
+                        record[..name.len()].copy_from_slice(name.as_bytes());
+                        record[33] = part as u8;
+                        m.records35.push(record);
                     }
                 }
                 m.source.panel = e.id;
@@ -93,7 +325,7 @@ mod tests {
     }
     fn resources() -> Resources {
         Resources {
-            region_names: std::array::from_fn(|_| "MAIN".into()),
+            region_names: std::array::from_fn(|i| format!("ZONE_{i}")),
             empty: Vec::new(),
             hours: b"47 beats".to_vec(),
         }
@@ -116,7 +348,7 @@ mod tests {
         b.construct_headers(&mut p.builder, &resources(), &mut fonts())
             .unwrap();
         assert_eq!(b.owner.descriptor, DescriptorIdentity::Archive(PanelId::B));
-        assert_eq!(b.regions.len(), 69);
+        assert_eq!(b.regions.len(), 66);
         assert_eq!(b.cleared, (0..64).rev().collect::<Vec<_>>());
         assert!(b.owner.panel.children.is_empty());
         assert!(!b.owner.layout_complete());
@@ -154,5 +386,72 @@ mod tests {
             b.construct_headers(&mut p.builder, &resources(), &mut fonts())
                 .is_err()
         );
+    }
+    fn control_resources() -> ControlResources {
+        ControlResources {
+            images: (0..200).map(|i| (i, ImageRef::Invalid)).collect(),
+            default_caption: b"Mica".to_vec(),
+        }
+    }
+    fn controls() -> (Primary, BusinessReports, Fonts, Resources, ControlResources) {
+        let mut p = primary();
+        let mut b = BusinessReports::begin(&mut p.builder).unwrap();
+        let r = resources();
+        let c = control_resources();
+        let mut f = fonts();
+        b.construct_headers(&mut p.builder, &r, &mut f).unwrap();
+        b.construct_controls(&r, &c, &mut f).unwrap();
+        (p, b, f, r, c)
+    }
+    #[test]
+    fn controls_follow_sparse_source_keys_and_descending_highlight_order() {
+        let (_, b, _, _, _) = controls();
+        let expected = [0, 1, 8, 9]
+            .into_iter()
+            .chain(10..34)
+            .chain((34..40).rev())
+            .collect::<Vec<_>>();
+        assert_eq!(b.rows.iter().map(|r| r.slot).collect::<Vec<_>>(), expected);
+        assert_eq!(b.owner.panel.children.len(), 35);
+        assert_eq!(b.rows.len(), 34);
+        let d = b.dropdown.as_ref().unwrap();
+        assert_eq!(d.id.kind, WidgetKind::PrimaryComposite(0));
+        assert_eq!(d.child_id.kind, WidgetKind::PrimaryCompositeChild(0));
+        assert_ne!(d.id, b.rows[0].id);
+        assert!(d.values.is_empty());
+        assert_eq!(d.shown, 0);
+        assert_eq!(d.primary.text.group.count, 0);
+        for r in b.rows.iter().filter(|r| (10..34).contains(&r.slot)) {
+            assert_eq!(r.visual.scalars[&0x13c], values::REPORT_DETAIL_MODE);
+            assert_eq!(r.visual.scalars[&0x333], 1);
+        }
+        assert_eq!(
+            b.rows.iter().find(|r| r.slot == 10).unwrap().bounds,
+            [179., 227., 379., 327.]
+        );
+        assert_eq!(
+            b.rows.iter().find(|r| r.slot == 11).unwrap().bounds,
+            [203., 257., 403., 357.]
+        );
+        assert!(!b.owner.layout_complete());
+    }
+    #[test]
+    fn missing_control_image_keeps_reached_row_and_blocks_reconstruction() {
+        let mut p = primary();
+        let mut b = BusinessReports::begin(&mut p.builder).unwrap();
+        let r = resources();
+        let mut c = control_resources();
+        let mut f = fonts();
+        b.construct_headers(&mut p.builder, &r, &mut f).unwrap();
+        c.images.clear();
+        assert!(b.construct_controls(&r, &c, &mut f).is_err());
+        assert_eq!(b.rows.len(), 1);
+        assert_eq!(b.owner.panel.children.len(), 1);
+        assert_eq!(b.phase, ConstructionPhase::Failed);
+        assert!(
+            b.construct_controls(&r, &control_resources(), &mut f)
+                .is_err()
+        );
+        assert!(!b.owner.layout_complete());
     }
 }

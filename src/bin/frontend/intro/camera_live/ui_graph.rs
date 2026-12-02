@@ -49,6 +49,8 @@ pub enum WidgetKind {
     WorldLabel(u32),
     PrimaryChild(u32),
     PrimaryInput(u32),
+    PrimaryComposite(u32),
+    PrimaryCompositeChild(u32),
     Unported(u32),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
