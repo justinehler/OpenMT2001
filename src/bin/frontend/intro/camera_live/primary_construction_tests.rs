@@ -32,6 +32,16 @@ fn catalog() -> (Arc<ConstructionData>, Vec<CpuModel>) {
                 })
                 .unwrap();
             }
+            if entry.id == PanelId::OtherPrimary(3) {
+                crate::chat_panel::Layout::resolve(|name| {
+                    let mut record = [0; 35];
+                    record[..name.len()].copy_from_slice(name.as_bytes());
+                    record[33] = 1;
+                    model.records35.push(record);
+                    Ok([1., 4., 91., 44.])
+                })
+                .unwrap();
+            }
             models.push(model);
         }
     }
@@ -304,7 +314,9 @@ fn voting_constructs_in_order_and_retains_distinct_children_at_second_slot() {
             .chain([E::LayoutReturned, E::Registered])
             .collect::<Vec<_>>()
     );
+    assert!(!v.button.as_ref().unwrap().scalars.contains_key(&0x2f4));
     assert_eq!(v.labels.len(), 14);
+    assert_eq!(v.owner.hit_mode, values::VOTING_HIT_MODE);
     assert_eq!(v.owner.panel.children.len(), 15);
     assert_eq!(
         v.labels[0].text.group.row(0).unwrap(),
@@ -500,4 +512,254 @@ fn event_list_rejects_skipping_voting_and_retains_partial_failed_label() {
     assert_eq!(p.event_list().unwrap().labels.len(), 1);
     assert_eq!(p.group().unwrap().links.len(), 2);
     assert!(p.show_event_list().is_err());
+}
+
+#[derive(Default)]
+struct ChatHost {
+    events: Vec<String>,
+    fail_focus: bool,
+}
+impl chat_construction::Host for ChatHost {
+    fn disable_controls(&mut self) -> Result<(), String> {
+        self.events.push("disable".into());
+        Ok(())
+    }
+    fn enable_control(&mut self, key: u32, children: bool) -> Result<(), String> {
+        self.events.push(format!("enable:{key}:{children}"));
+        Ok(())
+    }
+    fn enable_all_controls(&mut self) -> Result<(), String> {
+        self.events.push("enable-all".into());
+        Ok(())
+    }
+    fn suppress_hotkeys(&mut self, value: bool) -> Result<(), String> {
+        self.events.push(format!("suppress:{value}"));
+        Ok(())
+    }
+    fn focus_input(&mut self, _id: WidgetId) -> Result<(), String> {
+        self.events.push("focus".into());
+        if self.fail_focus {
+            Err("invented focus failure".into())
+        } else {
+            Ok(())
+        }
+    }
+    fn flush_keyboard(&mut self) -> Result<(), String> {
+        self.events.push("flush".into());
+        Ok(())
+    }
+    fn clear_keyboard_target(&mut self) -> Result<(), String> {
+        self.events.push("clear-key".into());
+        Ok(())
+    }
+}
+fn chat_primary() -> (Primary, Fonts) {
+    let (mut p, mut fonts) = voting_primary();
+    p.construct_event_list(&mut fonts).unwrap();
+    p.construct_chat(
+        &mut fonts,
+        [[super::super::super::visual_construction::ImageRef::Null; 3]; 2],
+    )
+    .unwrap();
+    (p, fonts)
+}
+#[test]
+fn chat_retains_embedded_labels_distinct_visuals_and_input_in_fourth_slot() {
+    use typed_panel::ConstructionEvent as E;
+    let (mut p, mut fonts) = chat_primary();
+    assert_eq!(p.phase(), Phase::AwaitingBuildManager);
+    let chat = p.chat().unwrap();
+    let keys = chat.actions.iter().map(|a| a.key).collect::<Vec<_>>();
+    assert_eq!(keys, values::CHAT_ACTION_KEYS);
+    assert_eq!(
+        chat.owner.events,
+        std::iter::once(E::Bound)
+            .chain(keys.into_iter().chain([0]).map(E::Child))
+            .chain([E::LayoutReturned, E::Registered])
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(chat.owner.panel.children.len(), 8);
+    assert_ne!(chat.owner.panel.children[0], chat.owner.panel.children[7]);
+    assert_eq!(
+        chat.input.as_ref().unwrap().id.kind,
+        WidgetKind::PrimaryInput(0)
+    );
+    for label in &chat.labels {
+        assert_eq!(label.text.font, values::CHAT_FONT);
+        assert_eq!(label.text.visible, 1);
+        assert_eq!(label.text.group.row(0).unwrap(), [1]);
+    }
+    assert_eq!(chat.input.as_ref().unwrap().caret_visible, None);
+    assert_eq!(
+        chat.input.as_ref().unwrap().max_width,
+        values::CHAT_INPUT_WIDTH
+    );
+    assert_eq!(p.current_chat(), Some(PanelId::OtherPrimary(3)));
+    assert_eq!(p.group().unwrap().links.len(), 4);
+    assert_eq!(p.group().unwrap().links.head, p.current_chat());
+    assert_eq!(
+        p.group()
+            .unwrap()
+            .links
+            .next(PanelId::OtherPrimary(3))
+            .unwrap(),
+        Some(PanelId::OtherPrimary(2))
+    );
+    assert!(
+        p.construct_chat(
+            &mut fonts,
+            [[super::super::super::visual_construction::ImageRef::Null; 3]; 2]
+        )
+        .is_err()
+    );
+    assert!(p.require_complete().is_err());
+}
+#[test]
+fn chat_show_hide_reset_and_recipient_events_keep_owners_and_focus_order() {
+    let (mut p, mut fonts) = chat_primary();
+    let mut host = ChatHost::default();
+    let images = [super::super::super::visual_construction::ImageRef::Null; 3];
+    let players = [
+        chat_construction::Player {
+            local: false,
+            images,
+        },
+        chat_construction::Player {
+            local: true,
+            images,
+        },
+        chat_construction::Player {
+            local: false,
+            images,
+        },
+    ];
+    let input_owner = &**p.chat().unwrap().input.as_ref().unwrap() as *const _;
+    let owners = p
+        .chat()
+        .unwrap()
+        .actions
+        .iter()
+        .map(|a| &**a as *const _)
+        .collect::<Vec<_>>();
+    p.show_chat(&mut host, &players, &mut fonts).unwrap();
+    assert_eq!(host.events.first().unwrap(), "disable");
+    assert_eq!(host.events.last().unwrap(), "focus");
+    assert_eq!(
+        p.group().unwrap().key_target,
+        Some(p.chat().unwrap().input.as_ref().unwrap().id)
+    );
+    assert!(p.chat().unwrap().actions[2..].iter().all(|a| !a.visible));
+    let events = host.events.clone();
+    p.show_chat(&mut host, &players, &mut fonts).unwrap();
+    assert_eq!(host.events, events);
+    let chat = p.chat.as_mut().unwrap();
+    chat.action(
+        0,
+        p.group.as_mut().unwrap(),
+        &mut host,
+        &mut fonts,
+        &players,
+    )
+    .unwrap();
+    assert_eq!(&chat.recipient_slots[..2], &[Some(2), Some(0)]);
+    chat.action(
+        3,
+        p.group.as_mut().unwrap(),
+        &mut host,
+        &mut fonts,
+        &players,
+    )
+    .unwrap();
+    assert_eq!(chat.recipient_slots[0], Some(0));
+    chat.input
+        .as_mut()
+        .unwrap()
+        .set_text(&mut fonts, b"Draft", b"sample")
+        .unwrap();
+    p.hide_chat(&mut host, &mut fonts).unwrap();
+    assert_eq!(
+        &host.events[host.events.len() - 4..],
+        ["enable-all", "suppress:true", "flush", "clear-key"]
+    );
+    assert_eq!(p.chat().unwrap().input.as_ref().unwrap().buffer, b"Draft");
+    assert_eq!(p.group().unwrap().key_target, None);
+    p.show_chat(&mut host, &players, &mut fonts).unwrap();
+    p.chat
+        .as_mut()
+        .unwrap()
+        .reset(&mut fonts, b"sample")
+        .unwrap();
+    assert!(p.chat().unwrap().input.as_ref().unwrap().buffer.is_empty());
+    assert_eq!(
+        input_owner,
+        &**p.chat().unwrap().input.as_ref().unwrap() as *const _
+    );
+    assert_eq!(
+        owners,
+        p.chat()
+            .unwrap()
+            .actions
+            .iter()
+            .map(|a| &**a as *const _)
+            .collect::<Vec<_>>()
+    );
+}
+#[test]
+fn chat_failed_focus_preserves_reached_effects_and_closes_containing_phase() {
+    let (mut p, mut fonts) = chat_primary();
+    let mut host = ChatHost {
+        fail_focus: true,
+        ..Default::default()
+    };
+    assert!(p.show_chat(&mut host, &[], &mut fonts).is_err());
+    assert_eq!(p.phase(), Phase::Failed);
+    assert_eq!(p.chat().unwrap().owner.panel.requested, 1);
+    assert!(p.chat().unwrap().input.as_ref().unwrap().focused);
+    assert_eq!(p.group().unwrap().key_target, None);
+    let events = host.events.clone();
+    assert!(p.show_chat(&mut host, &[], &mut fonts).is_err());
+    assert_eq!(host.events, events);
+}
+#[test]
+fn chat_failed_layout_retains_embedded_labels_and_never_registers_current_chat() {
+    let (mut p, mut fonts) = voting_primary();
+    assert!(
+        p.construct_chat(
+            &mut fonts,
+            [[super::super::super::visual_construction::ImageRef::Null; 3]; 2]
+        )
+        .is_err()
+    );
+    p.construct_event_list(&mut fonts).unwrap();
+    fonts.fonts.remove(&values::CHAT_FONT);
+    assert!(
+        p.construct_chat(
+            &mut fonts,
+            [[super::super::super::visual_construction::ImageRef::Null; 3]; 2]
+        )
+        .is_err()
+    );
+    assert_eq!(p.phase(), Phase::Failed);
+    assert!(p.chat().unwrap().actions.is_empty());
+    assert!(p.chat().unwrap().input.is_none());
+    assert_eq!(p.current_chat(), None);
+    assert_eq!(p.group().unwrap().links.len(), 3);
+}
+
+#[test]
+fn chat_failed_hide_keeps_selection_until_specialized_release_returns() {
+    let (mut p, mut fonts) = chat_primary();
+    let mut host = ChatHost::default();
+    p.show_chat(&mut host, &[], &mut fonts).unwrap();
+    let id = p.chat().unwrap().input.as_ref().unwrap().id;
+    p.group.as_mut().unwrap().selected = Some(id);
+    fonts.fonts.remove(&values::CHAT_FONT);
+    assert!(p.hide_chat(&mut host, &mut fonts).is_err());
+    assert_eq!(p.phase(), Phase::Failed);
+    assert_eq!(p.group().unwrap().selected, Some(id));
+    assert_eq!(p.group().unwrap().key_target, Some(id));
+    assert_eq!(p.chat().unwrap().owner.panel.requested, 0);
+    assert_eq!(p.chat().unwrap().owner.panel.moving, 1);
+    assert!(p.chat().unwrap().input.as_ref().unwrap().focused);
+    assert_eq!(host.events.last().unwrap(), "flush");
 }

@@ -40,8 +40,9 @@ impl EventList {
         self.owner.finish_layout(builder)
     }
     pub fn show(&mut self) -> Result<(), String> {
-        if self.owner.show()? {
+        if self.owner.begin_show()? {
             self.owner.panel.position = values::EVENT_POSITION;
+            self.owner.finish_show();
         }
         Ok(())
     }

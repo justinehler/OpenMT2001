@@ -1,4 +1,4 @@
-//! Retained Voting layout and specialized lifecycle (0x42ad10 family).
+//! Retained Voting layout and specialized lifecycle.
 use super::super::super::visual_construction::{ImageRef, Visual};
 use super::{typed_panel::*, *};
 pub struct Voting {
@@ -43,7 +43,13 @@ impl Voting {
         button.scalars.insert(0x13c, 3);
         button.caption.set_font(fonts, values::VOTING_FONTS[0])?;
         center(&mut button.caption);
-        button.caption_identifier442960(fonts, values::VOTING_BUTTON_TEXT)?;
+        // Voting initializes the embedded caption directly; unlike Chat's
+        // Visual set_text, it does not write the Visual identifier field.
+        let x = button.caption_x.get_or_insert_with(Vec::new);
+        button.caption.reset_unaligned(x)?;
+        button
+            .caption
+            .identifier441220_unaligned(fonts, values::VOTING_BUTTON_TEXT, x)?;
         for row in 0..values::VOTING_ROWS {
             let r = self.layout.rosettes[row];
             let p = [
@@ -75,6 +81,7 @@ impl Voting {
         center(&mut label.text);
         label.text.set_font(fonts, values::VOTING_FONTS[4])?;
         self.selected = None;
+        self.owner.hit_mode = values::VOTING_HIT_MODE;
         self.owner.finish_layout(builder)
     }
     fn add_label(&mut self, bounds: [f32; 4]) -> &mut RetainedText {
@@ -83,7 +90,7 @@ impl Voting {
         self.labels.last_mut().unwrap()
     }
     pub fn show(&mut self, fonts: &mut Fonts, mode: u32) -> Result<(), String> {
-        if self.owner.show()? {
+        if self.owner.begin_show()? {
             self.remaining = values::VOTING_DURATION;
             let notice = &mut self.labels[values::VOTING_ROWS * 2];
             notice.clear()?;
@@ -91,12 +98,14 @@ impl Voting {
                 fonts,
                 values::VOTING_NOTICE_TEXT[usize::from(mode == values::VOTING_NOTICE_MODE)],
             )?;
+            self.owner.finish_show();
         }
         Ok(())
     }
     pub fn hide(&mut self, group: &mut PointerGroup) -> Result<(), String> {
-        if self.owner.hide(group)? {
+        if self.owner.begin_hide()? {
             self.selected = None;
+            self.owner.finish_hide(group);
         }
         Ok(())
     }

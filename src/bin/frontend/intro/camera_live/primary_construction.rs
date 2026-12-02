@@ -1,5 +1,5 @@
 //! Move-only containing Primary construction. The completed prefix ends after
-//! D registration; it cannot activate the incomplete process graph. Currency
+//! Chat registration; it cannot activate the incomplete process graph. Currency
 //! preparation and the remaining containing layouts still belong to the caller.
 use super::super::{
     case_zero_text::Fonts,
@@ -20,6 +20,8 @@ pub enum Phase {
     AwaitingEventList,
     ConstructingEventList,
     AwaitingChat,
+    ConstructingChat,
+    AwaitingBuildManager,
     Failed,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -103,6 +105,8 @@ pub struct Primary {
     world: Option<World>,
     voting: Option<voting_construction::Voting>,
     event_list: Option<event_list_construction::EventList>,
+    chat: Option<chat_construction::Chat>,
+    current_chat: Option<PanelId>,
     group: Option<PointerGroup>,
     events: Vec<Event>,
 }
@@ -146,6 +150,8 @@ impl Primary {
             world: None,
             voting: None,
             event_list: None,
+            chat: None,
+            current_chat: None,
             group: None,
             events,
         })
@@ -163,7 +169,7 @@ impl Primary {
         self.group.as_ref()
     }
     pub fn require_complete(&self) -> Result<(), String> {
-        Err("Primary prefix is incomplete: Voting through city notice and containing currency/resource join remain unavailable".into())
+        Err("Primary prefix is incomplete: Build manager through city notice and containing currency/resource join remain unavailable".into())
     }
     /// Failures retain every reached Text/descriptor owner and disallow replay.
     pub fn construct_world(
@@ -532,5 +538,111 @@ impl Primary {
             .as_mut()
             .ok_or("Event List absent")?
             .hide(self.group.as_mut().ok_or("Primary absent")?)
+    }
+}
+
+#[path = "chat_construction.rs"]
+pub(crate) mod chat_construction;
+impl Primary {
+    pub fn chat(&self) -> Option<&chat_construction::Chat> {
+        self.chat.as_ref()
+    }
+    pub fn current_chat(&self) -> Option<PanelId> {
+        self.current_chat
+    }
+    pub fn construct_chat(
+        &mut self,
+        fonts: &mut Fonts,
+        images: [[super::super::visual_construction::ImageRef; 3]; 2],
+    ) -> Result<(), String> {
+        if self.phase != Phase::AwaitingChat {
+            return Err("Chat construction cannot replay or skip Event List".into());
+        }
+        self.phase = Phase::ConstructingChat;
+        let result = (|| {
+            self.chat = Some(chat_construction::Chat::begin(&mut self.builder)?);
+            let chat = self.chat.as_mut().unwrap();
+            chat.layout(&mut self.builder, fonts, images)?;
+            self.current_chat = Some(chat.owner.id);
+            let group = self.group.as_mut().ok_or("Primary absent")?;
+            if registration::PRIMARY[group.links.len()].id != chat.owner.id {
+                return Err("Chat registration order".into());
+            }
+            group.links.register(chat.owner.id)?;
+            chat.owner.mark_registered()
+        })();
+        self.phase = if result.is_ok() {
+            Phase::AwaitingBuildManager
+        } else {
+            Phase::Failed
+        };
+        result
+    }
+    pub fn show_chat(
+        &mut self,
+        host: &mut impl chat_construction::Host,
+        players: &[chat_construction::Player],
+        fonts: &mut Fonts,
+    ) -> Result<(), String> {
+        if self.phase == Phase::Failed {
+            return Err("Primary failed".into());
+        }
+        let result = self.chat.as_mut().ok_or("Chat absent")?.show(
+            self.group.as_mut().ok_or("Primary absent")?,
+            host,
+            players,
+            fonts,
+        );
+        if result.is_err() {
+            self.phase = Phase::Failed;
+        }
+        result
+    }
+    pub fn hide_chat(
+        &mut self,
+        host: &mut impl chat_construction::Host,
+        fonts: &mut Fonts,
+    ) -> Result<(), String> {
+        if self.phase == Phase::Failed {
+            return Err("Primary failed".into());
+        }
+        let result = self.chat.as_mut().ok_or("Chat absent")?.hide(
+            self.group.as_mut().ok_or("Primary absent")?,
+            host,
+            fonts,
+        );
+        if result.is_err() {
+            self.phase = Phase::Failed;
+        }
+        result
+    }
+}
+
+impl Primary {
+    pub fn reset_voting(&mut self) -> Result<(), String> {
+        if self.phase == Phase::Failed {
+            return Err("Primary failed".into());
+        }
+        self.voting.as_mut().ok_or("Voting absent")?.reset()
+    }
+    pub fn reset_event_list(&mut self) -> Result<(), String> {
+        if self.phase == Phase::Failed {
+            return Err("Primary failed".into());
+        }
+        self.event_list.as_mut().ok_or("Event List absent")?.reset()
+    }
+    pub fn reset_chat(&mut self, fonts: &mut Fonts, height_sample: &[u8]) -> Result<(), String> {
+        if self.phase == Phase::Failed {
+            return Err("Primary failed".into());
+        }
+        let result = self
+            .chat
+            .as_mut()
+            .ok_or("Chat absent")?
+            .reset(fonts, height_sample);
+        if result.is_err() {
+            self.phase = Phase::Failed;
+        }
+        result
     }
 }

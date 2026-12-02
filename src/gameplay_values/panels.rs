@@ -267,3 +267,18 @@ pub const PANEL_TITLE_COLORS: [u32; 4] = [0xff909090, 0xff909090, 0x80909090, 0x
 pub const EVENT_FONT: u32 = 3;
 pub const PANEL_LEFT_STYLE: u32 = 3;
 pub const EVENT_POSITION: [f32; 2] = [0., -100.];
+
+pub const INPUT_CARET_COLOR: u32 = 0xffffffff;
+pub const INPUT_BUFFER_LIMIT: usize = 128;
+pub const CHAT_FONT: u32 = 3;
+pub const CHAT_RECIPIENTS: usize = 6;
+pub const CHAT_ICON_SLOTS: usize = 5;
+pub const CHAT_INPUT_WIDTH: i32 = 230;
+pub const CHAT_INPUT_LENGTH: i32 = 215;
+pub const CHAT_LABEL_TEXT: [u32; 2] = [0x5c9, 0x5ca];
+pub const CHAT_ACTION_TEXT: [u32; 2] = [0x5cb, 0x6e1];
+pub const CHAT_ACTION_KEYS: [u32; 7] = [0, 2, 3, 4, 5, 6, 7];
+pub const CHAT_ENABLED_CONTROLS: [u32; 6] = [0x4f, 0x50, 0x51, 0x52, 0x53, 0x54];
+pub const CHAT_ENABLED_TREE: u32 = 0x55;
+
+pub const VOTING_HIT_MODE: u32 = 1;
