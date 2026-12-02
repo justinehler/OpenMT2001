@@ -80,18 +80,37 @@ screen do not supply the rest of the game.
 
 ## First launch
 
-- **macOS:** move `OpenMT2001.app` to a location such as `~/Applications`.
-  For a verified unsigned download you trust, right-click the app in Finder,
-  choose **Open**, and confirm the system prompt. If Gatekeeper still blocks
-  it, use the app-specific **Open Anyway** control in Privacy & Security, then
-  retry. Do not disable Gatekeeper globally.
-- **Windows:** extract the ZIP before opening `openmt2001.exe`. For a verified
-  download you trust, SmartScreen may require **More info > Run anyway**.
-  Builds with the static C runtime do not need the Microsoft Visual C++ Redistributable.
-- **Linux:** open a terminal in the extracted directory, run
-  `chmod +x openmt2001 ffmpeg`, then `./openmt2001 --setup`. A desktop launch
-  without arguments also opens first-run setup; a terminal launch needs
-  `--setup` to request dialogs explicitly.
+Read the archive's `START HERE.txt`. On macOS it is beside the app, with another
+copy inside `Contents/Resources`. Fresh-download launches of the published
+Windows and Mac archives on a stranger's machine remain unverified.
+
+- **macOS (Apple Silicon):** move `OpenMT2001.app` to Applications or any folder
+  you choose, then double-click it. An unsigned app without Apple notarization
+  may be blocked.
+  If macOS cannot verify the developer or blocks it, open **System Settings >
+  Privacy & Security**, scroll to the security section, choose **Open Anyway**
+  for OpenMT2001, then open it again. Only approve a download you trust.
+- **Windows:** extract the **whole ZIP first**; do not run inside the ZIP.
+  Double-click `openmt2001.exe`. If SmartScreen says **Windows protected your PC**,
+  use **More info > Run anyway** for a download you trust. The static C runtime
+  does not need the Microsoft Visual C++ Redistributable.
+- **Linux:** extract the archive and keep its files together. Use a recent
+  distribution with the dependencies listed above. A no-argument desktop/file
+  manager launch (without a terminal) opens first-run setup. File managers vary
+  in whether they run executables. In a terminal, use `./openmt2001 --setup`
+  for first setup. Without `--setup`, missing paths produce text explaining how
+  to request setup; after setup, `./openmt2001` uses saved paths.
+
+If it does not start:
+
+- **macOS:** if it says the app is damaged, remove the quarantine mark once in
+  Terminal: `xattr -dr com.apple.quarantine "/path/to/OpenMT2001.app"` (use its
+  actual path), then open it again. Report that warning; it is not expected.
+  For other startup failures, review `~/Library/Logs/OpenMT2001/openmt2001.log`.
+- **Windows:** confirm the ZIP is fully extracted and `ffmpeg.exe` remains beside
+  `openmt2001.exe`. Run `.\openmt2001.exe --setup` in PowerShell to see errors.
+- **Linux:** confirm the dependencies above are installed and `ffmpeg` remains
+  beside `openmt2001`. Run `./openmt2001 --setup` in a terminal to see errors.
 
 Choose a folder/disc source or the ISO-file choice. Confirm the extraction space
 request when shown. Select a detected language if offered, then choose your own
