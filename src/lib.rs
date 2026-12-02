@@ -56,6 +56,7 @@ pub mod panels;
 pub mod patch;
 pub mod pause;
 pub mod pavement_resource;
+pub mod pcm_audio;
 pub mod pe;
 pub mod people;
 pub mod picking;

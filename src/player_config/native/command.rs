@@ -84,6 +84,11 @@ pub fn resolve_with_options(
     options: Options,
     launch: &mut Launch,
 ) -> Result<Option<GamePaths>, SetupFailure> {
+    // Explicit unattended preparation must never open an error dialog, even
+    // when launched by a shortcut or with stderr redirected.
+    if options.non_interactive {
+        launch.automation = true;
+    }
     let structured = options.supplied() || (options.non_interactive && setup);
     let preparation_only = options.non_interactive;
     resolve_options(overrides, setup, options, launch).map(|paths| if preparation_only { None } else { paths }).map_err(|message| {
@@ -124,7 +129,7 @@ fn resolve_source_at(
     options: Options,
     file: &Path,
 ) -> Result<Option<GamePaths>, String> {
-    let mut config = Config::load_for_startup(file, |message| eprintln!("{message}"))?;
+    let mut config = Config::load_for_setup(file, |message| eprintln!("{message}"))?;
     let reuse_saved = options.source.is_none();
     let saved_source = config
         .extensions
@@ -252,7 +257,11 @@ mod tests {
         let language = source.assets.join("language/ger");
         std::fs::create_dir_all(&language).unwrap();
         for name in ["tycoon.off", "tycoon.bin", "Warning.tga", "loading.tga"] {
-            std::fs::write(language.join(name), b"invented language data").unwrap();
+            std::fs::write(
+                language.join(name),
+                crate::player_config::validation::tests::bytes(name),
+            )
+            .unwrap();
         }
         let file = temp.path().join("config/config.json");
         let options = Options {
@@ -278,7 +287,9 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let source = crate::player_config::discovery::tests::tree(&temp.path().join("source"));
         let replacement = temp.path().join("another.exe");
-        std::fs::write(&replacement, b"a different invented executable").unwrap();
+        let mut bytes = crate::player_config::validation::tests::bytes("mc.exe");
+        *bytes.last_mut().unwrap() ^= 1;
+        std::fs::write(&replacement, bytes).unwrap();
         let original_hash = crate::player_config::discovery::digest(&source.executable).unwrap();
         let replacement_hash = crate::player_config::discovery::digest(&replacement).unwrap();
         let file = temp.path().join("config/config.json");

@@ -107,6 +107,21 @@ pub(crate) fn route_menu_left(menu: &mut crate::menu::Menu, pressed: bool, fresh
         false
     }
 }
+fn source_load_failure(error: impl std::fmt::Display, offer_repair: bool) -> String {
+    let recovery = if offer_repair {
+        openmt2001::player_config::config_path()
+            .and_then(|path| openmt2001::player_config::request_source_repair(&path))
+            .map(|()| "Setup will open the next time you start OpenMT2001.".to_owned())
+            .unwrap_or_else(|failure| {
+                format!("{failure}. Start OpenMT2001 with --setup to choose your files again.")
+            })
+    } else {
+        "Start OpenMT2001 with --setup to choose your files again.".into()
+    };
+    format!(
+        "OpenMT2001 could not load the selected game files: {error}. Re-copy the named file from your original game, or choose another complete source. {recovery}"
+    )
+}
 struct Pixels {
     width: u32,
     height: u32,
@@ -259,6 +274,7 @@ struct App {
     intro_music_path: PathBuf,
     intro_music_decoder: PathBuf,
     failure: Option<String>,
+    repair_source_on_failure: bool,
     physical_input_diagnostics: physical_input::Diagnostics,
     exit_after: Option<Duration>,
     /// Initial physical window size (`--window-size`); `None` keeps the
@@ -973,13 +989,15 @@ impl App {
                                 }
                             }
                             Ok(Err(e)) => {
-                                self.failure = Some(e);
+                                self.failure =
+                                    Some(source_load_failure(e, self.repair_source_on_failure));
                                 event_loop.exit();
                                 return;
                             }
                             Err(std::sync::mpsc::TryRecvError::Empty) => (),
                             Err(e) => {
-                                self.failure = Some(e.to_string());
+                                self.failure =
+                                    Some(source_load_failure(e, self.repair_source_on_failure));
                                 event_loop.exit();
                                 return;
                             }
@@ -1463,9 +1481,11 @@ pub fn run(
         &intro_map,
         &language,
     )?;
+    let repair_source_on_failure = launch.show_fatal_dialog() && path_overrides.is_empty();
     let ffmpeg = openmt2001::ffmpeg_path::resolve(ffmpeg);
     openmt2001::player_startup::check_ffmpeg(&ffmpeg)?;
-    let assets = Assets::load(&root, &language, &ffmpeg, skip_splash)?;
+    let assets = Assets::load(&root, &language, &ffmpeg, skip_splash)
+        .map_err(|error| source_load_failure(error, repair_source_on_failure))?;
     let music_path = root.content_join("Standard/sound/music/music_intro.wma");
     let music_decoder = ffmpeg.clone();
     let (intro_sender, intro_loading) = std::sync::mpsc::channel();
@@ -1520,6 +1540,7 @@ pub fn run(
         intro_music_path: music_path,
         intro_music_decoder: music_decoder,
         failure: None,
+        repair_source_on_failure,
         physical_input_diagnostics: Default::default(),
         exit_after,
         window_size,
@@ -1933,4 +1954,32 @@ pub(crate) fn version_line() -> String {
         env!("CARGO_PKG_VERSION"),
         openmt_frontend::build_info::COMMIT
     )
+}
+
+#[cfg(test)]
+mod source_repair_tests {
+    #[test]
+    fn source_failure_names_the_file_and_explains_recovery() {
+        let message = super::source_load_failure("archive.bin: invalid range", false);
+        assert!(message.contains("archive.bin"));
+        assert!(message.contains("Re-copy"));
+        assert!(message.contains("--setup"));
+        assert!(message.contains("another complete source"));
+    }
+}
+
+#[cfg(test)]
+mod profile_startup_tests {
+    #[test]
+    fn parseable_but_incomplete_profile_textures_report_recovery() {
+        let bytes = 0u32.to_le_bytes();
+        // The container parser accepts this authored empty collection.
+        openmt2001::texture::TextureSet::parse(&bytes).unwrap();
+        let error = crate::profile::validate_profile_textures(&bytes)
+            .err()
+            .expect("profile textures are required");
+        assert!(error.contains("textures.gtd"));
+        assert!(error.contains("Re-copy"));
+        assert!(error.contains("setup"));
+    }
 }

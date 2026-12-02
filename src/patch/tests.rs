@@ -28,6 +28,11 @@ fn inner() -> Vec<(String, Vec<u8>)> {
     inner_with(("", "mc.exe", vec![17; 70000]))
 }
 fn inner_with(essential: (&str, &str, Vec<u8>)) -> Vec<(String, Vec<u8>)> {
+    let regional = if essential.2.starts_with(b"MZ") {
+        b"synthetic edit".as_slice()
+    } else {
+        b"synthetic translation".as_slice()
+    };
     let records = [
         ("Essential", essential.0, essential.1, essential.2),
         (
@@ -36,12 +41,7 @@ fn inner_with(essential: (&str, &str, Vec<u8>)) -> Vec<(String, Vec<u8>)> {
             "tycoon.bin",
             b"synthetic text".to_vec(),
         ),
-        (
-            "EURO1",
-            "language\\f",
-            "tycoon.bin",
-            b"synthetic translation".to_vec(),
-        ),
+        ("EURO1", "language\\f", "tycoon.bin", regional.to_vec()),
         ("Installer/Support", "", "support.dll", b"unused".to_vec()),
     ];
     let mut descriptor = vec![0; 4096];
@@ -126,11 +126,24 @@ fn exe(cab: &[u8]) -> Vec<u8> {
     exe
 }
 pub(crate) fn synthetic_patch(path: &Path) {
-    std::fs::write(path, exe(&outer(&inner(), "", cab::CompressionType::MsZip))).unwrap();
+    // Extraction parser tests above remain arbitrary bytes; setup needs a
+    // structurally valid, entirely authored PE fixture.
+    // Build a fresh cabinet so its checksums cover the authored headers.
+    let inputs = inner_with((
+        "",
+        "mc.exe",
+        crate::player_config::validation::tests::bytes("mc.exe"),
+    ));
+    std::fs::write(path, exe(&outer(&inputs, "", cab::CompressionType::MsZip))).unwrap();
 }
 /// As `synthetic_patch`, but its one `Essential` file is `directory\name`.
 pub(crate) fn synthetic_patch_adding(path: &Path, directory: &str, name: &str) {
-    let files = inner_with((directory, name, b"synthetic addition".to_vec()));
+    let payload = if name.eq_ignore_ascii_case("DeepRed.tga") {
+        crate::player_config::validation::tests::bytes(name)
+    } else {
+        b"synthetic addition".to_vec()
+    };
+    let files = inner_with((directory, name, payload));
     std::fs::write(path, exe(&outer(&files, "", cab::CompressionType::MsZip))).unwrap();
 }
 fn source(root: &Path, bytes: &[u8]) -> PathBuf {

@@ -218,7 +218,6 @@ pub(super) fn validate(paths: &GamePaths) -> Result<(), String> {
             .scene_root
             .content_join("BuildEditorModels/BuildFile.dat"),
         asset_file(&paths.assets, "Screens/DeepRed.tga"),
-        asset_file(&paths.assets, "infogrames.mpg"),
         asset_file(&paths.assets, "sound/high/spot_any_ui_lightclick.wav"),
         loading_image(&paths.assets, &paths.language, "Warning.tga"),
         loading_image(&paths.assets, &paths.language, "loading.tga"),
@@ -338,7 +337,7 @@ pub(super) mod tests;
 /// patch writes into that installed folder and ships only the files it adds, so a
 /// copy holding both names is one folder: each file comes from `gamedata` if it
 /// is there and from `Standard` otherwise.
-fn asset_file(assets: &Path, name: &str) -> PathBuf {
+pub(super) fn asset_file(assets: &Path, name: &str) -> PathBuf {
     let installed = assets.content_join("gamedata").content_join(name);
     if installed.is_file() {
         installed
