@@ -1543,7 +1543,6 @@ struct ResultView {
     state: crate::fresh_city::result::ResultPresentation,
     fireworks: Option<crate::result_presentation::fireworks::Fireworks>,
     fireworks_draw: Option<usize>,
-    fireworks_ticks: usize,
     music: Option<crate::result_presentation::audio::Playback>,
     flyby: Playback,
     flyby_step: Option<openmt2001::flyby::route::Step>,

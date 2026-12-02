@@ -248,7 +248,6 @@ impl Intro {
                         state,
                         fireworks,
                         fireworks_draw,
-                        fireworks_ticks: 0,
                         music,
                         flyby,
                         flyby_step: None,
@@ -289,13 +288,9 @@ impl Intro {
         }
         let service_tick = (result.started.elapsed().as_secs_f64() * 50.) as usize;
         if let Some(fireworks) = &mut result.fireworks {
-            while result.fireworks_ticks < service_tick {
-                result.fireworks_ticks += 1;
-                fireworks.tick()?;
-                for cue in fireworks.take_sounds() {
-                    view.gameplay_sound_player
-                        .apply(crate::gameplay_sound::Operation::ResultFirework(cue))?;
-                }
+            for cue in result_fireworks_frame(fireworks)? {
+                view.gameplay_sound_player
+                    .apply(crate::gameplay_sound::Operation::ResultFirework(cue))?;
             }
         }
         while result.serviced_ticks < service_tick
@@ -868,4 +863,13 @@ impl Intro {
 
         self.draw_frontend(presenter, None)
     }
+}
+
+/// 0x4b9480 services fireworks once per main/render iteration, separately
+/// from the result controller's central 50 Hz clock.
+pub(super) fn result_fireworks_frame(
+    fireworks: &mut crate::result_presentation::fireworks::Fireworks,
+) -> Result<Vec<crate::result_presentation::fireworks::Cue>, String> {
+    fireworks.tick()?;
+    Ok(fireworks.take_sounds())
 }

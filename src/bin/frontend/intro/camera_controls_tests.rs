@@ -318,3 +318,33 @@ fn district_camera_services_held_radius_and_height_keys_only_when_enabled() {
         assert_eq!(physical.district_keys(), [false; 4]);
     }
 }
+
+#[test]
+fn result_fireworks_advance_and_deliver_cues_once_per_render_iteration() {
+    use crate::result_presentation::fireworks::Fireworks;
+    let mut actual = Fireworks::routing_test_fixture();
+    let mut reference = Fireworks::routing_test_fixture();
+    let mut cue_count = 0;
+    // Repeated clock values and long gaps both still own exactly one frame.
+    for (frame, _tick) in [0, 0, 1, 1, 7, 8, 8, 21, 21]
+        .into_iter()
+        .cycle()
+        .take(180)
+        .enumerate()
+    {
+        reference.tick().unwrap();
+        let expected = reference.take_sounds();
+        let cues = super::draw::result_fireworks_frame(&mut actual).unwrap();
+        assert_eq!(actual.tick_count(), frame + 1);
+        assert_eq!(
+            cues, expected,
+            "frame {frame} must deliver only this frame's launch/burst cues"
+        );
+        cue_count += cues.len();
+        assert!(actual.take_sounds().is_empty());
+    }
+    assert!(
+        cue_count > 0,
+        "exercise sound production as well as the frame clock"
+    );
+}
