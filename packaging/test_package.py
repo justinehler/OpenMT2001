@@ -204,6 +204,7 @@ class PackagingTests(unittest.TestCase):
                     package.stage(root, "linux-x86_64")
                 self.assertFalse((root / "_package").exists())
 
+    @unittest.skipUnless(os.name == "posix", "Unix file modes")
     def test_linux_launcher_and_generated_icon_are_required_and_executable(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

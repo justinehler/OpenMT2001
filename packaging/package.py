@@ -262,7 +262,7 @@ def inspect(path):
             for member in members:
                 if not member.isfile() and not member.isdir():
                     raise ValueError(f"Unsafe archive member type: {member.name}")
-                if target.startswith("linux-") and member.name == f"{package_name(target)}/OpenMT2001.desktop" and member.mode != 0o755:
+                if target.startswith("linux-") and os.name != "nt" and member.name == f"{package_name(target)}/OpenMT2001.desktop" and member.mode != 0o755:
                     raise ValueError("Linux desktop launcher must have mode 0755")
     names = {name for name, _ in entries}
     if len(names) != len(entries):
