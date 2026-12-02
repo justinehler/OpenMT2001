@@ -121,7 +121,7 @@ fn strategic_secondary_captions_stay_cleared_through_right_hold() {
                 intro.inspection.as_mut().unwrap().camera_focus.advance();
                 present(intro);
                 let view = intro.inspection.as_ref().unwrap();
-                assert!(view.camera_focus.inline.is_none());
+                assert!(view.camera_focus.caption().is_none());
                 assert!(view.tooltip_state.is_none());
                 assert!(view.camera_focus.inline_caption().is_none());
             }
