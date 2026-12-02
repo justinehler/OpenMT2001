@@ -304,6 +304,13 @@ impl<'a> SaveFile<'a> {
             {
                 return Err("invalid saved player pair".into());
             }
+            let setup_kind = u32::from_le_bytes(section.payload[4..8].try_into().unwrap());
+            let player_kind = u32::from_le_bytes(payload.payload[0x150..0x154].try_into().unwrap());
+            if setup_kind != player_kind || player_kind > 2 {
+                return Err(
+                    "saved player kind disagrees with its metadata or is unsupported".into(),
+                );
+            }
             players.push(SavedPlayer {
                 metadata: section.payload.try_into().unwrap(),
                 bytes: payload.payload.try_into().unwrap(),
@@ -804,6 +811,59 @@ mod tests {
         });
         assert!(save.players().is_err());
     }
+    #[test]
+    fn player_metadata_rejects_hostile_and_truncated_pairs_without_panicking() {
+        let encoded = |metadata: &[u8], player: &[u8]| {
+            let mut bytes = Vec::new();
+            for (tag, payload) in [(0x80000u32, metadata), (0x40, player)] {
+                bytes.extend_from_slice(&tag.to_le_bytes());
+                bytes.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+                bytes.extend_from_slice(payload);
+            }
+            bytes.extend_from_slice(&u32::MAX.to_le_bytes());
+            bytes.extend_from_slice(&[0; 4]);
+            bytes
+        };
+        let mut metadata = [0; 48];
+        let mut player = [0; 440];
+        for kind in 0u32..=2 {
+            metadata[4..8].copy_from_slice(&kind.to_le_bytes());
+            player[0x150..0x154].copy_from_slice(&kind.to_le_bytes());
+            let bytes = encoded(&metadata, &player);
+            assert_eq!(SaveFile::parse(&bytes).unwrap().players().unwrap().len(), 1);
+        }
+        for (setup_kind, player_kind) in [
+            (1u32, 0u32),
+            (0, 1),
+            (2, 0),
+            (u32::MAX, 0),
+            (1, u32::MAX),
+            (3, 3),
+        ] {
+            metadata[4..8].copy_from_slice(&setup_kind.to_le_bytes());
+            player[0x150..0x154].copy_from_slice(&player_kind.to_le_bytes());
+            let bytes = encoded(&metadata, &player);
+            let error = SaveFile::parse(&bytes).unwrap().players().unwrap_err();
+            assert_eq!(
+                error,
+                "saved player kind disagrees with its metadata or is unsupported"
+            );
+        }
+        metadata.fill(0);
+        player.fill(0);
+        for length in 0..metadata.len() {
+            let bytes = encoded(&metadata[..length], &player);
+            assert!(SaveFile::parse(&bytes).unwrap().players().is_err());
+        }
+        for length in 0..player.len() {
+            let bytes = encoded(&metadata, &player[..length]);
+            assert!(SaveFile::parse(&bytes).unwrap().players().is_err());
+        }
+        // A refusal must not poison the next valid parse in the same process.
+        let bytes = encoded(&metadata, &player);
+        assert_eq!(SaveFile::parse(&bytes).unwrap().players().unwrap().len(), 1);
+    }
+
     #[test]
     fn validates_saved_category_membership() {
         let mut payload = vec![0u8; 0xb270];

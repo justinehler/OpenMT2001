@@ -661,6 +661,8 @@ impl<'data> Session<'data> {
     ) -> Result<Self, String> {
         let save = SaveFile::parse(saved_bytes)?;
         save.validate_compatibility(input.image)?;
+        // Refuse malformed player pairs before scripts or shared load state run.
+        save.players()?;
         presentation::validate_order(&save, port)?;
         if port.is_some() && save.auction()?.is_some() && save.clock()?.timing[5] == 2 {
             return Err("active auction restoration requires its synchronous scene consumer before attaching load presentation".into());
@@ -2045,7 +2047,11 @@ impl<'data> Session<'data> {
             // 48cdd2 tests kind at metadata+4, then copies difficulty+2c.
             // The character/style at+0 must not decide whether this is AI.
             if u32::from_le_bytes(metadata[4..8].try_into().unwrap()) == 1 {
-                player.bytes[0x13f4..0x13f8].copy_from_slice(&metadata[44..48]);
+                player
+                    .bytes
+                    .get_mut(0x13f4..0x13f8)
+                    .ok_or("loaded AI player is too short for its saved difficulty")?
+                    .copy_from_slice(&metadata[44..48]);
             }
         }
         // 4bbd20 invokes 485520 in category-list order. The exact walker and
