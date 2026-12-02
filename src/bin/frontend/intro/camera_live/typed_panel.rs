@@ -31,16 +31,24 @@ impl PanelOwner {
             .iter()
             .find(|e| e.id == id)
             .ok_or("Unknown Primary panel")?;
-        if !matches!(entry.descriptor, registration::Descriptor::Model(_)) {
-            return Err("Embedded descriptor requires its specialized bind producer".into());
-        }
+        let identity = match entry.descriptor {
+            registration::Descriptor::Model(_) => DescriptorIdentity::Archive(id),
+            registration::Descriptor::Special(_) if id == PanelId::OtherPrimary(17) => {
+                DescriptorIdentity::EmbeddedCityNotice
+            }
+            _ => return Err("Embedded descriptor requires its specialized bind producer".into()),
+        };
         let p = entry.object;
         builder.admit_span(p, span)?;
         builder.panel(p)?;
         builder.spans.insert(p, span);
-        builder.bind_prefix(p, Some(id), names, Group::Primary)?;
-        let descriptor = builder.resources.descriptor(id)?;
-        let (frame, position, alpha) = (descriptor.frame, descriptor.position, descriptor.alpha);
+        builder.bind_descriptor_prefix(p, identity, names, Group::Primary)?;
+        let (frame, position, alpha) = if identity == DescriptorIdentity::EmbeddedCityNotice {
+            (0, [0.; 3], u8::MAX)
+        } else {
+            let descriptor = builder.resources.descriptor(id)?;
+            (descriptor.frame, descriptor.position, descriptor.alpha)
+        };
         let c = &builder.cells;
         let panel = ui_graph::Panel {
             group: Group::Primary,
@@ -71,7 +79,7 @@ impl PanelOwner {
         Ok(Self {
             id,
             panel,
-            descriptor: DescriptorIdentity::Archive(id),
+            descriptor: identity,
             caption: super::super::super::case_zero_factories::text_owner(c, p + 0x188)?,
             events: vec![ConstructionEvent::Bound],
             complete: false,

@@ -19,6 +19,7 @@ pub mod cards;
 pub mod economy;
 pub mod fireworks;
 pub mod models;
+pub mod panel_notices;
 pub mod panels;
 pub mod players;
 pub mod process;

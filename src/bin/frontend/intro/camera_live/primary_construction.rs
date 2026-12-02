@@ -408,6 +408,8 @@ impl Primary {
 #[path = "primary_construction_tests.rs"]
 mod tests;
 
+#[path = "city_notice_construction.rs"]
+pub(crate) mod city_notice_construction;
 #[path = "typed_panel.rs"]
 pub(crate) mod typed_panel;
 #[path = "voting_construction.rs"]
