@@ -615,12 +615,12 @@ impl Session<'_> {
         {
             return Ok(());
         }
-        let mut late = self
+        let mut received = self
             .connected
             .as_mut()
             .and_then(|c| c.commands.take_late_ready());
-        let resume_late = late.is_some();
-        if self.world.pause.has_reason() && late.is_none() {
+        let resume_receive = received.is_some();
+        if self.world.pause.has_reason() && !resume_receive {
             return Ok(());
         }
         let image = assets.image;
@@ -1218,6 +1218,12 @@ impl Session<'_> {
                             }
                         }
                         scheduler::Event::Helper(0x480ec0) => {
+                            // A receive-only pass leaves timed work untouched. A
+                            // scheduled pass drains once, after any ready prefix.
+                            let mut drain = received.is_none();
+                            loop {
+                            let command = received.take().or_else(|| self.connected.as_mut().and_then(|c| c.commands.take_late_ready()));
+                            if command.is_none() && !drain { break; }
                             let mut clocks = clock.timing[..2].try_into().unwrap();
                             let mut runtime = live_commands::Runtime {
                                 city,
@@ -1293,9 +1299,10 @@ impl Session<'_> {
                                 announcement.context.update_clock(command_context.clock);
                                 result
                             };
-                            if let Some(command) = late.take() {
+                            if let Some(command) = command {
                                 self.live_commands.apply_immediate(&command, &clocks, &mut apply)?;
                             } else {
+                                drain = false;
                                 self.live_commands.drain_scheduling(&mut clocks, &mut apply)?;
                             }
                             if let Some(connection)=&mut self.connected {
@@ -1312,6 +1319,7 @@ impl Session<'_> {
                             // iteration its global tick and command drain, then
                             // ends the batch before any normal-time work.
                             scheduler.abort = runtime.city.pause.bytes[8] != 0;
+                            }
                         }
                         scheduler::Event::Helper(0x4b0810) => {
                             let mut removed = false;
@@ -1637,7 +1645,7 @@ impl Session<'_> {
             // Resume 450a30 at the receive tick before any scheduler step,
             // including while reason-1 or script pauses disable timed work.
             let result = (|| {
-                if resume_late {
+                if resume_receive {
                     dispatch_command(
                         crate::level_runtime::Event::Scheduled(scheduler::Event::Helper(0x480ec0)),
                         &mut self.world.clock,
