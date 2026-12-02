@@ -173,6 +173,28 @@ impl Stream {
     pub(super) fn has_unread_input(&self) -> bool {
         self.socket.peek(&mut [0]).is_ok_and(|count| count > 0)
     }
+    #[cfg(test)]
+    pub(super) fn has_unread_message(&self, message: &super::Message) -> bool {
+        // Peek past keepalives as well: any readable byte alone does not prove
+        // that the application frame whose gate is under test has arrived.
+        let mut bytes = [0; MAX_FRAME * super::SLOTS];
+        let Ok(count) = self.socket.peek(&mut bytes) else {
+            return false;
+        };
+        let mut unread = &bytes[..count];
+        while unread.len() >= HEADER {
+            let length = u32::from_le_bytes(unread[8..12].try_into().unwrap()) as usize;
+            if length > MAX_FRAME - HEADER || unread.len() < HEADER + length {
+                return false;
+            }
+            let frame = super::codec::decode(&unread[..HEADER + length]).unwrap();
+            if &frame.message == message {
+                return true;
+            }
+            unread = &unread[HEADER + length..];
+        }
+        false
+    }
 }
 
 #[cfg(test)]
