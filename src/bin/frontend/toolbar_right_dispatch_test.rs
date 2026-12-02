@@ -484,7 +484,10 @@ fn modal_arrow_releases_retire_held_state_and_preserve_admitted_taps() {
                     })
                     .unwrap();
             }
-            for code in [KeyCode::Tab, KeyCode::Home] {
+            // Home keeps the engine's camera-control admission. Tab follows
+            // 0x4ba643 instead: selected-level busy is distinct from 0x920889.
+            {
+                let code = KeyCode::Home;
                 let view = intro.inspection.as_mut().unwrap();
                 view.live_status
                     .as_mut()
@@ -505,8 +508,15 @@ fn modal_arrow_releases_retire_held_state_and_preserve_admitted_taps() {
                 assert!(!intro.inspection.as_ref().unwrap().strategic);
                 sample(&mut intro, code, false, false);
             }
+            // 0x4ba643 and 0x4b5370/0x4baf10 do not test the tutorial
+            // camera-input byte. Its 0x482620/0x481fe0 gates stop orbit input,
+            // while Tab can still enter and return from strategic view.
+            intro.inspection.as_mut().unwrap().live_status.as_mut().unwrap()
+                .tutorial_controls.camera_disabled = true;
             let before = camera_producer::Controls::read(intro.inspection.as_ref().unwrap());
             sample(&mut intro, KeyCode::Tab, true, false);
+            assert!(intro.inspection.as_ref().unwrap().strategic);
+            sample(&mut intro, KeyCode::Tab, true, true);
             assert!(intro.inspection.as_ref().unwrap().strategic);
             sample(&mut intro, KeyCode::Tab, false, false);
             sample(&mut intro, KeyCode::Tab, true, false);
@@ -520,6 +530,8 @@ fn modal_arrow_releases_retire_held_state_and_preserve_admitted_taps() {
             assert_eq!(view.controls.height, before.controls.height);
             assert_eq!(view.controls.radius, before.controls.radius);
             assert_eq!(view.selected, before.selected);
+            intro.inspection.as_mut().unwrap().live_status.as_mut().unwrap()
+                .tutorial_controls.camera_disabled = false;
             let hit = intro
                 .inspection
                 .as_ref()
