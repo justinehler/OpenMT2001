@@ -6,8 +6,7 @@ use winit::{event::MouseButton, keyboard::NamedKey};
 /// Inputs that 4b1980 tests while the sequence permits interruption: held
 /// Escape, Return, Space, keypad Enter, and the left or right button. They
 /// are levels, not edges, so an input held when bypass becomes enabled ends
-/// the cut scene too. A press released before the next service tick still
-/// counts once.
+/// the cut scene too. Inputs released before service do not bypass it.
 #[derive(Default)]
 pub(super) struct BypassInputs {
     escape: bool,
@@ -16,7 +15,6 @@ pub(super) struct BypassInputs {
     // stays correct under key auto-repeat.
     enter: bool,
     buttons: [bool; 2],
-    pressed: bool,
 }
 
 impl BypassInputs {
@@ -28,7 +26,6 @@ impl BypassInputs {
             NamedKey::Enter => self.enter = pressed,
             _ => return false,
         }
-        self.pressed |= pressed;
         true
     }
 
@@ -40,14 +37,12 @@ impl BypassInputs {
             _ => return false,
         };
         self.buttons[index] = pressed;
-        self.pressed |= pressed;
         true
     }
 
     /// The level seen by one 50 Hz sequence service tick.
-    pub(super) fn sample(&mut self) -> bool {
-        let held = self.escape || self.space || self.enter || self.buttons.contains(&true);
-        std::mem::take(&mut self.pressed) || held
+    pub(super) fn sample(&self) -> bool {
+        self.escape || self.space || self.enter || self.buttons.contains(&true)
     }
 
     /// Focus loss delivers no release events.
@@ -106,7 +101,7 @@ mod tests {
     }
 
     #[test]
-    fn original_bypass_inputs_end_a_bypass_enabled_cut_scene() {
+    fn released_taps_stay_inert_and_held_inputs_end_a_bypass_enabled_cut_scene() {
         #[derive(Clone, Copy, Debug)]
         enum Input {
             Key(NamedKey),
@@ -131,11 +126,25 @@ mod tests {
                 for _ in 0..100 {
                     assert!(!controller.tick(sampler.sample()));
                 }
-                // A click released before the next service tick still counts.
+                // These are the same key/button producers used by Intro input.
+                // Releasing entirely between services must not start retraction.
                 assert!(send(&mut sampler, input, true));
                 assert!(send(&mut sampler, input, false));
+                let height = controller.letterbox_height();
+                for _ in 0..20 {
+                    assert!(!controller.tick(sampler.sample()));
+                    assert_eq!(controller.letterbox_height(), height, "released {input:?}");
+                }
+                // Nor may a released tap survive until bypass becomes eligible.
+                controller.set_bypass(true);
+                assert!(!controller.tick(sampler.sample()));
+                assert_eq!(controller.letterbox_height(), height);
+                controller.set_bypass(bypass);
+                assert!(send(&mut sampler, input, true));
                 let ended = (0..200).find(|_| controller.tick(sampler.sample()));
-                assert_eq!(ended.is_some(), bypass, "{input:?}, bypass {bypass}");
+                assert_eq!(ended.is_some(), bypass, "held {input:?}, bypass {bypass}");
+                assert!(send(&mut sampler, input, false));
+                assert!(!sampler.sample());
             }
         }
     }
@@ -162,6 +171,13 @@ mod tests {
         assert!(sampler.sample());
         assert!(sampler.sample());
         sampler.key(NamedKey::Enter, false);
+        assert!(!sampler.sample());
+        // Releasing one input cannot clear another held key or mouse button.
+        sampler.key(NamedKey::Space, true);
+        sampler.button(MouseButton::Right, true);
+        sampler.key(NamedKey::Space, false);
+        assert!(sampler.sample());
+        sampler.button(MouseButton::Right, false);
         assert!(!sampler.sample());
         sampler.key(NamedKey::Space, true);
         sampler.clear();
