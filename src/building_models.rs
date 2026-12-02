@@ -110,7 +110,7 @@ impl Models {
 }
 impl ModelRegistrar for Models {
     fn register(&mut self, building: &SceneBuilding) -> Result<RegisteredModel, String> {
-        let prepared = crate::geometry::prepare(&building.layers);
+        let prepared = crate::geometry::prepare_building(&building.layers, building.spec.kind);
         let mut positions: Vec<_> = crate::geometry::facade_positions(&prepared)
             .into_iter()
             .map(|p| building.local_position(p))

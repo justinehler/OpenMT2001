@@ -178,6 +178,28 @@ pub fn facade_vertices_with_seed(
     vertices
 }
 
+/// Prepare a resolved building's profile for its category.
+pub fn prepare_building(layers: &[BuildingLayer], kind: u8) -> Vec<PreparedLayer> {
+    prepare_building_with_precision(layers, kind, Precision::Pc64)
+}
+
+pub fn prepare_building_with_precision(
+    layers: &[BuildingLayer],
+    kind: u8,
+    precision: Precision,
+) -> Vec<PreparedLayer> {
+    if kind == 2 {
+        // 00488230 resets landscape bases before 00485900 prepares edges.
+        let mut flattened = layers.to_vec();
+        for layer in &mut flattened {
+            layer.base = 0.;
+        }
+        prepare_with_precision(&flattened, precision)
+    } else {
+        prepare_with_precision(layers, precision)
+    }
+}
+
 pub fn prepare(layers: &[BuildingLayer]) -> Vec<PreparedLayer> {
     prepare_with_precision(layers, Precision::Pc64)
 }
@@ -307,6 +329,41 @@ fn redundant(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn landscape_layers_share_the_ground_plane_before_edge_merging() {
+        use crate::build_file::OutlinePoint;
+        let outline = [[0., 0.], [3., 0.], [3., 2.], [0., 2.], [0., 0.]]
+            .map(|position| OutlinePoint {
+                position,
+                attributes: [1, 0],
+            })
+            .to_vec();
+        let layers = [(0., 3.), (3., 2.)].map(|(base, height)| BuildingLayer {
+            base,
+            height,
+            repetitions: 1,
+            kind: 1,
+            surface: 2,
+            repeat_weight: 1,
+            flags: 0,
+            parameters: [0; 2],
+            outline: outline.clone(),
+        });
+        let ordinary = prepare_building(&layers, 0);
+        let landscape = prepare_building(&layers, 2);
+        assert_eq!(ordinary[1].base, 3.);
+        assert!(landscape.iter().all(|layer| layer.base == 0.));
+        assert!(
+            landscape
+                .iter()
+                .flat_map(|layer| &layer.points)
+                .all(|point| point.edge != -1)
+        );
+        let vertices = facade_vertices(&landscape);
+        assert!(vertices.iter().all(|vertex| vertex.position[1] <= 3.));
+        assert!(vertices.iter().any(|vertex| vertex.position[1] == 2.));
+    }
+
     #[test]
     #[ignore = "requires original BuildFile and native facade UV observations"]
     fn matches_native_facade_uvs() {

@@ -154,3 +154,9 @@ pub const WATER_PHASE_TICK_STEP: f32 = f32::from_bits(0x3983126f);
 
 /// Mode-3 detail alpha comparison reference, normalized to the texture domain.
 pub const DETAIL_ALPHA_REF: f64 = 128.0 / 255.0;
+
+/// Landscape material rows used by the building constructor.
+pub const LANDSCAPE_FACADE_BASE: usize = 0;
+pub const LANDSCAPE_FLAT_ROOF: usize = 1;
+pub const LANDSCAPE_SECOND_ROOF: usize = 2;
+pub const LANDSCAPE_PITCHED_ROOF: usize = 7;

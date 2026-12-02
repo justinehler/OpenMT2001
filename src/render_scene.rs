@@ -747,11 +747,39 @@ fn assemble_with_style_internal(
     let mut runtime_spans = Vec::<RuntimeSpan>::new();
     let mut lighting_spans = Vec::<CityLightingSpan>::new();
     let mut fallback_texture = None;
+    let mut landscape_family = None;
+    let mut landscape_roof_family = None;
     let mut category_model_heights = BTreeMap::<usize, f32>::new();
     let mut inspection_buildings = Vec::new();
     for (ordinal, (profile, variation, building)) in inputs.into_iter().enumerate() {
-        let layers = geometry::prepare(&profile);
-        let selection = materials.as_ref().map(|m| m.select(variation));
+        let kind = building.as_ref().map_or(0, |b| b.spec.kind);
+        let landscape = kind == 2;
+        let layers = geometry::prepare_building(&profile, kind);
+        if landscape && materials.is_some() && landscape_family.is_none() {
+            let archive = archive.unwrap();
+            let index = ArchiveIndex::parse(directory.unwrap(), archive.len() as u64)
+                .map_err(|error| error.to_string())?;
+            let entry = index
+                .find("gamedata2/landscapetextures/textures.gtd")
+                .ok_or("missing landscape texture collection")?;
+            let textures = TextureSet::parse(
+                &archive[entry.offset as usize..(entry.offset + entry.length) as usize],
+            )
+            .map_err(|error| error.to_string())?;
+            // Separate facade and roof batches even when they share an image:
+            // only the facade carries secondary UVs and its environment state.
+            landscape_family = Some(sets.len() + 1);
+            sets.push(textures.clone());
+            landscape_roof_family = Some(sets.len() + 1);
+            sets.push(textures);
+        }
+        let selection = materials.as_ref().map(|m| {
+            if landscape {
+                crate::material::MaterialSelection::landscape(variation)
+            } else {
+                m.select(variation)
+            }
+        });
         let base = selection.as_ref().and_then(|s| s.facade_base);
         if selection.is_some() && base.is_none() && fallback_texture.is_none() {
             let image = PeImage::parse(executable.unwrap())?;
@@ -895,7 +923,9 @@ fn assemble_with_style_internal(
             triangles.extend([[0, 1, 3], [0, 3, 2]].map(|t| t.map(|i| i + quad as u32 * 4)));
         }
         for (material, triangles) in facade_parts {
-            let key = if let Some(base) = base {
+            let key = if landscape && let Some(family) = landscape_family {
+                (family, base.unwrap() + material % 16)
+            } else if let Some(base) = base {
                 (1, base + material)
             } else if selection.is_some() {
                 (1, fallback_texture.unwrap())
@@ -915,13 +945,33 @@ fn assemble_with_style_internal(
                 },
             )?;
         }
-        let roof = roof::mesh(&layers);
-        for (triangles, pitched) in [
-            (&roof.triangles[..roof.pitched_triangle_start], false),
-            (&roof.triangles[roof.pitched_triangle_start..], true),
+        let roof = roof::mesh_with_split_materials(&layers, landscape);
+        for (triangles, pitched, secondary) in [
+            (
+                &roof.triangles[..roof.secondary_triangle_count],
+                false,
+                true,
+            ),
+            (
+                &roof.triangles[roof.secondary_triangle_count..roof.pitched_triangle_start],
+                false,
+                false,
+            ),
+            (&roof.triangles[roof.pitched_triangle_start..], true, false),
         ] {
             let key = selection.as_ref().map_or((0, 0), |s| {
-                (2, if pitched { s.pitched_roof } else { s.flat_roof })
+                if landscape && !pitched {
+                    (
+                        landscape_roof_family.unwrap(),
+                        if secondary {
+                            crate::gameplay_values::render::LANDSCAPE_SECOND_ROOF
+                        } else {
+                            s.flat_roof
+                        },
+                    )
+                } else {
+                    (2, if pitched { s.pitched_roof } else { s.flat_roof })
+                }
             });
             emit(
                 &roof.positions,
@@ -1460,7 +1510,11 @@ fn assemble_with_style_internal(
     let mut maximum = Vec3::splat(f32::NEG_INFINITY);
     for (&(family, _), vertices) in &batches {
         // Frame buildings and block ground; distant landscape still renders.
-        if scene_mode && family > 3 {
+        if scene_mode
+            && family > 3
+            && Some(family) != landscape_family
+            && Some(family) != landscape_roof_family
+        {
             continue;
         }
         for v in vertices {
@@ -1785,7 +1839,9 @@ fn assemble_with_style_internal(
                 .ok_or("material exceeds original texture collection")?;
             (texture.width, texture.height, texture.texels)
         };
-        let secondary = if family == 1 {
+        let secondary = if family == 1
+            || Some(family) == landscape_family && facade_uvs.contains_key(&(family, index))
+        {
             facade_material.map(|m| {
                 let texture = if m.texture == 0 && m.camera_coordinates {
                     cached_daylight_secondary
@@ -1813,6 +1869,8 @@ fn assemble_with_style_internal(
             secondary,
             // 004c10f0 registers these square GTD images with dedicated-page flag1.
             mipmaps: (1..=3).contains(&family)
+                || Some(family) == landscape_family
+                || Some(family) == landscape_roof_family
                 || fallback_family == Some(family)
                 || scenery_page.is_some()
                 || (family > 3
@@ -3678,6 +3736,104 @@ mod tests {
                     );
                 }
                 assert!(count > 0, "fixture must submit actual facade geometry");
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires player-supplied landscape texture collection"]
+    fn landscape_preview_uses_dedicated_materials_at_day_and_night() {
+        // Invented two-layer profile and placement, with player-supplied images.
+        use crate::build_file::{BuildingLayer, ModelMatch, OutlinePoint};
+        let read = |key| std::fs::read(crate::fixtures::path(key)).unwrap();
+        let executable = read("EXE");
+        let directory = read("ARCHIVE_DIR");
+        let archive = read("ARCHIVE_BIN");
+        let build_file = read("BUILD_FILE");
+        let suncols = read("SUNCOLS");
+        let layer = |extent, base, height| BuildingLayer {
+            base,
+            height,
+            repetitions: 1,
+            kind: 1,
+            surface: 1,
+            repeat_weight: 1,
+            flags: 0,
+            parameters: [0; 2],
+            outline: [
+                [0., 0.],
+                [extent, 0.],
+                [extent, extent],
+                [0., extent],
+                [0., 0.],
+            ]
+            .map(|position| OutlinePoint {
+                position,
+                attributes: [1, 0],
+            })
+            .to_vec(),
+        };
+        let building = SceneBuilding {
+            spec: scene::BuildingSpec {
+                block: "Invented garden".into(),
+                lot: [0, 0, 3, 3],
+                height: 3,
+                kind: 2,
+                variation: 0xabcd_1234,
+                quality: 0,
+                businesses: Vec::new(),
+            },
+            block_id: 0,
+            center: [17., 23.],
+            selected: ModelMatch {
+                index: 0,
+                transposed: false,
+            },
+            model_variants: 1,
+            angle: 0.,
+            mirror: false,
+            canonical_size: [3, 3],
+            layers: vec![layer(3., 0., 3.), layer(2., 3., 2.)],
+        };
+        let index = ArchiveIndex::parse(&directory, archive.len() as u64).unwrap();
+        let entry = index
+            .find("gamedata2/landscapetextures/textures.gtd")
+            .unwrap();
+        let textures = TextureSet::parse(
+            &archive[entry.offset as usize..(entry.offset + entry.length) as usize],
+        )
+        .unwrap();
+        for phase in [9, 21] {
+            let scene = assemble(Request {
+                build_file: &build_file,
+                source: Source::Preview(building.clone()),
+                original: Some(OriginalAssets {
+                    executable: &executable,
+                    directory: &directory,
+                    archive: &archive,
+                }),
+                suncols: Some(&suncols),
+                phase: Some(phase),
+                camera: None,
+                width: 640,
+                height: 480,
+                animated: true,
+            })
+            .unwrap();
+            let facade = scene
+                .draws
+                .iter()
+                .find(|draw| draw.mode == SurfaceMode::FacadeBlend && !draw.vertices.is_empty())
+                .unwrap();
+            assert_eq!(facade.rgba.as_ref(), textures.textures[1].texels);
+            assert!(facade.vertices.iter().all(|vertex| vertex[1] <= 3.5));
+            for row in [
+                crate::gameplay_values::render::LANDSCAPE_FLAT_ROOF,
+                crate::gameplay_values::render::LANDSCAPE_SECOND_ROOF,
+            ] {
+                assert!(scene.draws.iter().any(|draw| draw.secondary.is_none()
+                    && !draw.vertices.is_empty()
+                    && draw.rgba.as_ref() == textures.textures[row].texels));
             }
         }
     }
