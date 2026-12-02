@@ -424,7 +424,9 @@ fn original_category_hyperlinks_keep_native_identity() {
 }
 
 #[test]
-fn construction_snapshot_cadence_is_bounded_to_active_growth() {
+fn construction_structural_snapshot_cadence_is_bounded_to_active_growth() {
+    // 0x4b0cb0 reads current logic progress each render. This interval now
+    // governs structural replacement only; Layer::step tests cover animation.
     assert_eq!(
         city_snapshot_interval(true),
         std::time::Duration::from_millis(250)

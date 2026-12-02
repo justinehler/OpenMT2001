@@ -172,6 +172,7 @@ impl Intro {
                                     // The native pending-world entry begins at scale zero.
                                     // Show its growth before the idle one-second refresh.
                                     view.construction_active = true;
+                                    planning.restore_property_mode = true;
                                     planning.close = true;
                                 }
                                 Ok(Some(quote)) => {
@@ -221,6 +222,12 @@ impl Intro {
                     planning.submit = false;
                 }
                 if planning.close {
+                    if planning.restore_property_mode {
+                        // Matched 0x424600 -> 0x404b50; toolbar ingress
+                        // 0x404630 is DRAFT, so do not infer entry behavior.
+                        view.utility_report.restore_property_information();
+                        view.title_state = None;
+                    }
                     view.planning = None;
                 }
             }

@@ -291,14 +291,6 @@ impl Intro {
                             &self.renderer,
                             status.cash_arrow,
                         )?;
-                        view.dust.update(
-                            &self.assets.dust,
-                            &self.renderer,
-                            &status.demolition_points,
-                            view.camera,
-                            view.scene.camera,
-                            view.scene.fog,
-                        )?;
                         if let Some(error) = &status.failure {
                             if let Some(state) = &mut view.camera_ui {
                                 state.reject_save_captures(error);

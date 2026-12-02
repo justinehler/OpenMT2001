@@ -84,6 +84,7 @@ pub(crate) fn inspection_products(
         last_status_query: now,
         last_snapshot: now,
         construction_active: false,
+        construction: None,
         snapshot_tick: 0,
         card_input: Default::default(),
         card_selection: None,

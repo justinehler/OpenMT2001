@@ -315,6 +315,7 @@ impl Intro {
                         last_status_query: Instant::now() - std::time::Duration::from_secs(1),
                         last_snapshot: Instant::now(),
                         construction_active: loaded.construction_active,
+                        construction: loaded.construction,
                         snapshot_tick: 0,
                         card_input: crate::card_panel::Input::default(),
                         card_selection: None,
