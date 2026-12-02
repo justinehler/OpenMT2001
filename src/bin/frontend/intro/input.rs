@@ -230,10 +230,7 @@ impl Intro {
             }
             // The worker's pause latch, 0x8b22d8. Its status counts every
             // held reason, so it reads the same while the window has focus.
-            let pause_active = view
-                .live_status
-                .as_ref()
-                .is_some_and(|status| status.script_paused);
+            let pause_active = view.pause_blocks_options();
             if view.save_visible() {
                 match key {
                     NamedKey::Escape => {
@@ -594,10 +591,11 @@ impl Intro {
                 .is_some_and(|status| status.auction.is_some());
             let time_hit = time_pointer
                 .and_then(|point| view.time_target(&self.assets.time_panel, point, auction_time));
-            if view
-                .time_panel
-                .graph_cursor(time_hit, time_input && view.mouse_buttons[0])
-                .is_some()
+            if view.interface_input_enabled()
+                && view
+                    .time_panel
+                    .graph_cursor(time_hit, time_input && view.mouse_buttons[0])
+                    .is_some()
                 && let Err(error) = view
                     .gameplay_sound_player
                     .apply(crate::gameplay_sound::Operation::UiLightClick)
@@ -1300,44 +1298,8 @@ impl Intro {
                 && !tutorial_auction_hit
                 && !tutorial_navigator_hit
             {
-                if let Some(menu) = &self.menu
-                    && let Some(snapshot) = view.prompts.snapshot(
-                        view.pointer
-                            .map(|p| p.map(|v| v as f32 * 0.5))
-                            .unwrap_or([-1.; 2]),
-                    )
-                    && button == winit::event::MouseButton::Left
-                {
-                    if let Some(dialog) = snapshot.state().request().and_then(|r| r.dialog) {
-                        let offset = view.live_status.as_ref().map_or([0.; 2], |status| {
-                            status.tutorial_interaction.prompt_offset()
-                        });
-                        let buttons = menu
-                            .prompt_assets()
-                            .dialog_buttons(dialog.button_count)
-                            .into_iter()
-                            .map(|b| {
-                                [
-                                    b[0] + offset[0],
-                                    b[1] + offset[1],
-                                    b[2] + offset[0],
-                                    b[3] + offset[1],
-                                ]
-                            })
-                            .collect::<Vec<_>>();
-                        view.prompts
-                            .dialog_mouse(snapshot.generation(), pressed, &buttons);
-                    } else if let Some(id) = view.prompts.request_left_button(
-                        snapshot.generation(),
-                        pressed,
-                        menu.prompt_assets().button_at(
-                            view.live_status.as_ref().map_or([0.; 2], |status| {
-                                status.tutorial_interaction.prompt_offset()
-                            }),
-                        ),
-                    ) {
-                        let _ = view.dismiss_prompt(id);
-                    }
+                if let Some(menu) = &self.menu {
+                    view.prompt_mouse(menu.prompt_assets(), button, pressed);
                 }
                 return;
             }
@@ -1402,34 +1364,10 @@ impl Intro {
                 view.double_click.clear();
                 return;
             }
-            if let (Some(menu), Some(status)) = (&self.menu, &view.live_status) {
-                let pointer = view.pointer.map(|p| p.map(|v| v as f32 * 0.5));
-                let [l, t, r, b] = menu.card_assets().entry;
-                let entry_hit = pointer.is_some_and(|[x, y]| x >= l && x <= r && y >= t && y <= b);
-                if status.card.is_some() && menu.card_assets().contains(pointer)
-                    || entry_hit
-                    || view.card_input.captured()
-                {
-                    if button == winit::event::MouseButton::Left
-                        && let Some(action) = view.card_input.mouse(
-                            menu.card_assets(),
-                            status.card,
-                            status.card_entry,
-                            pointer,
-                            pressed,
-                        )
-                        && let Some(sender) = &view._fresh_session
-                    {
-                        let _ = sender.stall_send(
-                            FreshRequest::Card(action),
-                            openmt2001::stall_site!("channel send"),
-                        );
-                        view.last_status_query = Instant::now() - std::time::Duration::from_secs(1);
-                    }
-                    view.mouse_buttons = [false; 2];
-                    view.drag = [0; 2];
-                    return;
-                }
+            if let Some(menu) = &self.menu
+                && view.card_mouse(menu.card_assets(), button, pressed)
+            {
+                return;
             }
             if button == winit::event::MouseButton::Left
                 && view._fresh_session.is_some()
@@ -1447,65 +1385,7 @@ impl Intro {
                 if view.time_occupied(&self.assets.time_panel, pointer, auction)
                     || view.time_pressed.is_some()
                 {
-                    view.time_panel.graph_cursor(hit, false);
-                    if view.time_panel.mouse(pressed).is_some()
-                        && let Err(error) = view
-                            .gameplay_sound_player
-                            .apply(crate::gameplay_sound::Operation::UiLightClick)
-                    {
-                        eprintln!("Time button press sound: {error}");
-                    }
-                    if pressed {
-                        view.time_pressed = hit;
-                    } else if hit.is_some() && hit == view.time_pressed {
-                        match hit.unwrap() {
-                            crate::time_panel::Button::Speed => {
-                                if let Some(sender) = &view._fresh_session {
-                                    let _ = sender.stall_send(
-                                        FreshRequest::ToggleSpeed,
-                                        openmt2001::stall_site!("channel send"),
-                                    );
-                                    view.last_status_query =
-                                        Instant::now() - std::time::Duration::from_secs(1);
-                                }
-                            }
-                            crate::time_panel::Button::Options => {
-                                if let Err(error) = view.open_options() {
-                                    eprintln!("[Options] {error}");
-                                }
-                            }
-                            crate::time_panel::Button::ScenarioReminder => {
-                                if let Some(sender) = &view._fresh_session {
-                                    let _ = sender.stall_send(
-                                        FreshRequest::ScenarioReminder,
-                                        openmt2001::stall_site!("channel send"),
-                                    );
-                                    view.keys = [false; 4];
-                                    view.taps = [false; 4];
-                                    view.drag = [0; 2];
-                                    view.last_status_query =
-                                        Instant::now() - std::time::Duration::from_secs(1);
-                                }
-                            }
-                            crate::time_panel::Button::Manager => {
-                                if let Some(sender) = &view._fresh_session {
-                                    let _ = sender.stall_send(
-                                        FreshRequest::Stats(openmt2001::stats_panel::Action::Open),
-                                        openmt2001::stall_site!("channel send"),
-                                    );
-                                    view.stats_requested = true;
-                                    view.keys = [false; 4];
-                                    view.taps = [false; 4];
-                                    view.drag = [0; 2];
-                                    view.last_status_query =
-                                        Instant::now() - std::time::Duration::from_secs(1);
-                                }
-                            }
-                        }
-                    }
-                    if !pressed {
-                        view.time_pressed = None;
-                    }
+                    view.time_mouse(hit, pressed);
                     view.mouse_buttons = [false; 2];
                     view.drag = [0; 2];
                     return;
@@ -2353,3 +2233,193 @@ mod property_focus_tests {
             .unwrap();
     }
 }
+
+impl Inspection {
+    pub(super) fn apply_player_pause_reason(&mut self, reason3: i8, suppressed: bool) {
+        let enabled = reason3 <= 0 && !suppressed;
+        if let Some(status) = &mut self.live_status {
+            status.interface_input_enabled = enabled;
+        }
+        // Keep every effect from an older queued status, but do not let its
+        // admission overwrite the reason already delivered by the pause prefix.
+        self.pending_input_admission = self.status_pending.as_ref().map(|_| enabled);
+        self.last_status_query = Instant::now() - std::time::Duration::from_secs(1);
+    }
+    pub(super) fn apply_pending_input_admission(&mut self, status: &mut crate::live_host::Status) {
+        if let Some(enabled) = self.pending_input_admission.take() {
+            status.interface_input_enabled = enabled;
+        }
+    }
+    pub(super) fn pause_blocks_options(&self) -> bool {
+        self.live_status
+            .as_ref()
+            .is_some_and(|status| status.script_paused || !status.interface_input_enabled)
+    }
+    pub(super) fn interface_input_enabled(&self) -> bool {
+        self.live_status
+            .as_ref()
+            .is_none_or(|status| status.interface_input_enabled)
+    }
+    pub(super) fn dialog_key_event1(
+        &mut self,
+        keys: &mut dialog_keys::Input,
+    ) -> Result<(), String> {
+        // Consume paused edges too: a released press must not become a reply
+        // when 0x4ba580 resumes the primary group's event-1 delivery.
+        if !self.interface_input_enabled() {
+            keys.event1(None);
+        } else {
+            let callback = keys.event1(Some(&mut self.prompts.lock()));
+            if let Some(id) = callback {
+                self.dismiss_prompt(id)?;
+            }
+        }
+        Ok(())
+    }
+    pub(super) fn prompt_mouse(
+        &mut self,
+        assets: &crate::prompt::Assets,
+        button: winit::event::MouseButton,
+        pressed: bool,
+    ) {
+        if self.interface_input_enabled()
+            && let Some(snapshot) = self.prompts.snapshot(
+                self.pointer
+                    .map(|p| p.map(|v| v as f32 * 0.5))
+                    .unwrap_or([-1.; 2]),
+            )
+            && button == winit::event::MouseButton::Left
+        {
+            if let Some(dialog) = snapshot.state().request().and_then(|r| r.dialog) {
+                let offset = self.live_status.as_ref().map_or([0.; 2], |status| {
+                    status.tutorial_interaction.prompt_offset()
+                });
+                let buttons = assets
+                    .dialog_buttons(dialog.button_count)
+                    .into_iter()
+                    .map(|b| {
+                        [
+                            b[0] + offset[0],
+                            b[1] + offset[1],
+                            b[2] + offset[0],
+                            b[3] + offset[1],
+                        ]
+                    })
+                    .collect::<Vec<_>>();
+                self.prompts
+                    .dialog_mouse(snapshot.generation(), pressed, &buttons);
+            } else if let Some(id) = self.prompts.request_left_button(
+                snapshot.generation(),
+                pressed,
+                assets.button_at(self.live_status.as_ref().map_or([0.; 2], |status| {
+                    status.tutorial_interaction.prompt_offset()
+                })),
+            ) {
+                let _ = self.dismiss_prompt(id);
+            }
+        }
+    }
+    pub(super) fn card_mouse(
+        &mut self,
+        assets: &crate::card_panel::Assets,
+        button: winit::event::MouseButton,
+        pressed: bool,
+    ) -> bool {
+        if let Some(status) = &self.live_status {
+            let pointer = self.pointer.map(|p| p.map(|v| v as f32 * 0.5));
+            let [l, t, r, b] = assets.entry;
+            let entry_hit = pointer.is_some_and(|[x, y]| x >= l && x <= r && y >= t && y <= b);
+            if status.card.is_some() && assets.contains(pointer)
+                || entry_hit
+                || self.card_input.captured()
+            {
+                if self.interface_input_enabled()
+                    && button == winit::event::MouseButton::Left
+                    && let Some(action) = self.card_input.mouse(
+                        assets,
+                        status.card,
+                        status.card_entry,
+                        pointer,
+                        pressed,
+                    )
+                    && let Some(sender) = &self._fresh_session
+                {
+                    let _ = sender.stall_send(
+                        FreshRequest::Card(action),
+                        openmt2001::stall_site!("channel send"),
+                    );
+                    self.last_status_query = Instant::now() - std::time::Duration::from_secs(1);
+                }
+                self.mouse_buttons = [false; 2];
+                self.drag = [0; 2];
+                return true;
+            }
+        }
+        false
+    }
+    pub(super) fn time_mouse(&mut self, hit: Option<crate::time_panel::Button>, pressed: bool) {
+        if !self.interface_input_enabled() {
+            return;
+        }
+        self.time_panel.graph_cursor(hit, false);
+        if self.time_panel.mouse(pressed).is_some()
+            && let Err(error) = self
+                .gameplay_sound_player
+                .apply(crate::gameplay_sound::Operation::UiLightClick)
+        {
+            eprintln!("Time button press sound: {error}");
+        }
+        if pressed {
+            self.time_pressed = hit;
+        } else if hit.is_some() && hit == self.time_pressed {
+            match hit.unwrap() {
+                crate::time_panel::Button::Speed => {
+                    if let Some(sender) = &self._fresh_session {
+                        let _ = sender.stall_send(
+                            FreshRequest::ToggleSpeed,
+                            openmt2001::stall_site!("channel send"),
+                        );
+                        self.last_status_query = Instant::now() - std::time::Duration::from_secs(1);
+                    }
+                }
+                crate::time_panel::Button::Options => {
+                    if let Err(error) = self.open_options() {
+                        eprintln!("[Options] {error}");
+                    }
+                }
+                crate::time_panel::Button::ScenarioReminder => {
+                    if let Some(sender) = &self._fresh_session {
+                        let _ = sender.stall_send(
+                            FreshRequest::ScenarioReminder,
+                            openmt2001::stall_site!("channel send"),
+                        );
+                        self.keys = [false; 4];
+                        self.taps = [false; 4];
+                        self.drag = [0; 2];
+                        self.last_status_query = Instant::now() - std::time::Duration::from_secs(1);
+                    }
+                }
+                crate::time_panel::Button::Manager => {
+                    if let Some(sender) = &self._fresh_session {
+                        let _ = sender.stall_send(
+                            FreshRequest::Stats(openmt2001::stats_panel::Action::Open),
+                            openmt2001::stall_site!("channel send"),
+                        );
+                        self.stats_requested = true;
+                        self.keys = [false; 4];
+                        self.taps = [false; 4];
+                        self.drag = [0; 2];
+                        self.last_status_query = Instant::now() - std::time::Duration::from_secs(1);
+                    }
+                }
+            }
+        }
+        if !pressed {
+            self.time_pressed = None;
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "pause_gate_tests.rs"]
+mod pause_gate_tests;
