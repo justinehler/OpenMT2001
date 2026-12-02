@@ -3,21 +3,8 @@
 //! camera-provider acceptance. No fallback handler admits unknown simulation work.
 use super::*;
 use crate::fresh_city::{CommandAssets, Inputs, Policy};
-use std::{
-    path::{Path, PathBuf},
-    sync::Arc,
-};
-struct Scratch(PathBuf);
-impl Scratch {
-    fn new() -> Self {
-        Self(openmt2001::fixtures::unique_scratch("TEST_SCRATCH"))
-    }
-}
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        std::fs::remove_dir_all(&self.0).unwrap();
-    }
-}
+use openmt2001::fixtures::ScratchDirectory;
+use std::{path::Path, sync::Arc};
 
 use openmt2001::scheduler;
 
@@ -192,7 +179,7 @@ fn run(era: bool) {
         assert_eq!(recovering.world.clock.calendar,[0,1,0,24,1]);
         assert!(matches!(real_host.autosave_status,Some(crate::save_menu::AutosaveStatus::Failed{
             error:crate::save_menu::AutosaveFailure::MissingSelectedProfile,..})));
-        let scratch=Scratch::new();let root=crate::save_menu::selected_profile_root(&scratch.0,b"Selected");
+        let scratch=ScratchDirectory::new("TEST_SCRATCH");let root=crate::save_menu::selected_profile_root(&scratch.0,b"Selected");
         let prior=crate::save_menu::PreparedAutosave::prepare(&root).unwrap().publish(bytes.clone()).unwrap();
         real_host.autosave_profile_root=Some(root);
         recovering.world.clock.calendar=[23,0,0,23,0];recovering.world.clock.timing=[1000,624,624,14999,0,1];
@@ -334,7 +321,7 @@ fn tutorial_midnight_publishes_overwrites_and_restarts_original_scripts() {
             eye: [100., 120., 100.], target: [0.; 3], up: [0., 1., 0.], vertical_fov: 0.7,
         };
         let cameras = crate::save_menu::cameras(None, camera).unwrap();
-        let scratch = Scratch::new();
+        let scratch = ScratchDirectory::new("TEST_SCRATCH");
         let root = crate::save_menu::selected_profile_root(&scratch.0, b"Tutorial autosave");
         source.campaign_profile = Some(crate::campaign_store::profile_path(&scratch.0, b"Tutorial autosave"));
         let mut host = crate::live_host::Host::new(camera.eye);
