@@ -77,6 +77,7 @@ pub struct Assets {
     property_title_text_bounds: [f32; 4],
     navigator_title_bounds: [f32; 4],
     property_title_icon: Surface,
+    citizen_title_icon: Surface,
     property_title_fonts: Vec<Surface>,
     property_title_tab: Vec<u8>,
     icon: Surface,
@@ -430,6 +431,22 @@ impl Assets {
             [[0., 0.], [0., 1.], [1., 1.], [1., 0.]],
             [0xffffffff; 4],
         );
+        // 0x41ee70 selects the mode-5 image from the player's texture set.
+        let mut citizen_title_icon = Surface::from_cached_texture(&generic.textures[68]);
+        let [width, height] = [
+            citizen_title_icon.width as f32,
+            citizen_title_icon.height as f32,
+        ];
+        citizen_title_icon.quad(
+            [
+                [35., 5.],
+                [35., 5. + height],
+                [35. + width, 5. + height],
+                [35. + width, 5.],
+            ],
+            [[0., 0.], [0., 1.], [1., 1.], [1., 0.]],
+            [0xffffffff; 4],
+        );
         // Original533764: P_MAIN_ICON4, texture198, tooltip1148(Locator), event22.
         let mut icon = Surface::from_cached_texture(&generic.textures[198]);
         let [l, t, r, b] = regions[16];
@@ -702,6 +719,7 @@ impl Assets {
             property_title_text_bounds,
             navigator_title_bounds,
             property_title_icon,
+            citizen_title_icon,
             property_title_fonts,
             property_title_tab,
             icon,
@@ -8270,6 +8288,7 @@ impl Assets {
             property_title_text_bounds: std::array::from_fn(|_| Default::default()),
             navigator_title_bounds: std::array::from_fn(|_| Default::default()),
             property_title_icon: crate::ui::Surface::solid(),
+            citizen_title_icon: crate::ui::Surface::solid(),
             property_title_fonts: Default::default(),
             property_title_tab: Default::default(),
             icon: crate::ui::Surface::solid(),

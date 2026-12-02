@@ -61,6 +61,8 @@ impl Assets {
                 .ok_or_else(|| format!("citizen language row {id} missing"))
         };
         let mut surfaces = self.property_background(self.text_palette[17]);
+        // The background's final surface is the mode-specific title image.
+        *surfaces.last_mut().unwrap() = self.citizen_title_icon.clone();
         let mut title = Vec::new();
         for (line, id) in report.name.into_iter().enumerate() {
             let mut fonts = self.rights_fonts.clone();
@@ -163,6 +165,8 @@ mod tests {
     fn resident_names_render_as_separate_font_zero_widgets() {
         let mut assets = crate::locator::people_entry_tests::synthetic_assets();
         assets.bounds = [30., 40., 190., 300.];
+        assets.property_title_icon.pixels = vec![11, 22, 33, 255];
+        assets.citizen_title_icon.pixels = vec![44, 55, 66, 255];
         assets.property_title_text_bounds = [40., 6., 180., 24.];
         assets.property_title_tab = ui::synthetic_text_font(6, 9);
         assets.property_title_fonts = vec![Surface::solid()];
@@ -187,6 +191,8 @@ mod tests {
             desires: vec![],
         };
         let (surfaces, _, _) = assets.citizen_surfaces(&report, 0).unwrap();
+        assert!(surfaces.iter().any(|s| s.pixels == [44, 55, 66, 255]));
+        assert!(surfaces.iter().all(|s| s.pixels != [11, 22, 33, 255]));
         let names: Vec<_> = surfaces
             .iter()
             .filter(|s| s.pixels == [71, 81, 91, 255] && !s.vertices.is_empty())
