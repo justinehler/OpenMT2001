@@ -9,7 +9,7 @@ fn with_intro(test: impl FnOnce(&mut Intro) + Send + 'static) {
         .spawn(move || {
             let scratch = openmt2001::fixtures::ScratchDirectory::new("PANEL_FEEDBACK");
             let path = openmt2001::fixtures::path;
-            let assets = Assets::load(Paths {
+            let mut assets = Assets::load(Paths {
                 compatibility: crate::compatibility::Mode::Modern,
                 installer: path("INSTALLER"),
                 ffmpeg: openmt2001::fixtures::ffmpeg(),
@@ -22,6 +22,7 @@ fn with_intro(test: impl FnOnce(&mut Intro) + Send + 'static) {
                 save_root: scratch.0.join("saves"),
             })
             .unwrap();
+            let menu = crate::menu::Menu::new(assets.menu.take().unwrap());
             let mut intro = city_click_pointer_tests::input_host(assets, &scratch.0);
             intro.inspection = Some(
                 camera_live::host_primary_containing_tests::inspection_products(
@@ -35,7 +36,7 @@ fn with_intro(test: impl FnOnce(&mut Intro) + Send + 'static) {
                     crate::gameplay_sound::Assets::default(),
                 ),
             );
-            intro.menu = Some(crate::menu::Menu::routing_test_fixture(&scratch.0));
+            intro.menu = Some(menu);
             test(&mut intro);
         })
         .unwrap()
@@ -76,6 +77,93 @@ fn main_toggle_backing_follows_live_pointer_edges() {
             let view = intro.inspection.as_ref().unwrap();
             assert_eq!(view.details_visible, !open);
             assert_eq!(view.detail_scene_index(), usize::from(!open) * 3 + 2);
+        }
+    });
+}
+
+impl Intro {
+    // The same UI delivery used by app.rs; no draw loop drives animation.
+    fn feedback_pass(&mut self) {
+        self.dialog_ui_event1().unwrap();
+    }
+}
+
+#[test]
+#[ignore = "requires supplied host assets and an offscreen GPU; invented controls through Intro input"]
+fn main_collapse_steps_each_interface_pass_and_delays_body_activation() {
+    with_intro(|intro| {
+        intro.inspection.as_mut().unwrap().detail_bounds = [40., 40., 70., 70.];
+        intro.inspection_cursor([110., 110.], [1280, 960]);
+        for open in [false, true] {
+            for down in [true, false] {
+                intro.inspection_mouse(MouseButton::Left, down);
+            }
+            assert_eq!(intro.inspection.as_ref().unwrap().details_visible, open);
+            if !open {
+                assert!(!intro.inspection.as_ref().unwrap().main_body_active());
+            }
+            for step in 1..=9 {
+                intro.feedback_pass();
+                let view = intro.inspection.as_ref().unwrap();
+                assert_eq!(
+                    view.details_transition.frame(),
+                    if open { step } else { 9 - step }
+                );
+                assert_eq!(view.main_body_active(), open && step == 9);
+            }
+        }
+    });
+}
+
+#[test]
+#[ignore = "requires supplied host assets and an offscreen GPU; invented rows through Intro input"]
+fn comparison_collapse_preserves_frames_across_live_pointer_release() {
+    with_intro(|intro| {
+        let comparison = crate::comparison::View::new(crate::comparison::Data {
+            objective: 0,
+            rows: vec![(0, [37.; 9])],
+        });
+        let at = (600..960)
+            .flat_map(|y| (0..400).map(move |x| [x, y]))
+            .find(|&p| {
+                intro
+                    .menu
+                    .as_ref()
+                    .unwrap()
+                    .comparison_assets()
+                    .button_at(&comparison.state, p)
+                    == Some(0)
+            })
+            .unwrap();
+        intro.inspection.as_mut().unwrap().comparison = Some(comparison);
+        intro.inspection_cursor(at.map(f64::from), [1280, 960]);
+        for open in [false, true] {
+            for down in [true, false] {
+                intro.inspection_mouse(MouseButton::Left, down);
+            }
+            assert_eq!(
+                intro
+                    .inspection
+                    .as_ref()
+                    .unwrap()
+                    .comparison
+                    .as_ref()
+                    .unwrap()
+                    .state
+                    .open,
+                open
+            );
+            for step in 1..=9 {
+                intro.feedback_pass();
+                let comparison = intro
+                    .inspection
+                    .as_ref()
+                    .unwrap()
+                    .comparison
+                    .as_ref()
+                    .unwrap();
+                assert_eq!(comparison.model_frame(), if open { step } else { 9 - step });
+            }
         }
     });
 }

@@ -1473,6 +1473,7 @@ struct Inspection {
     reframe_pending: bool,
     information: Option<(PreparedScene, [f32; 4])>,
     details_visible: bool,
+    details_transition: crate::ui::PanelTransition,
     details_pressed: bool,
     toolbar_input: crate::locator::toolbar_collapse::Input,
     city_click: city_click::Input,
@@ -1768,6 +1769,7 @@ impl Intro {
     }
     pub(crate) fn dialog_ui_event1(&mut self) -> Result<(), String> {
         self.navigator_pointer_pass()?;
+        self.advance_panel_transitions();
         let active = !self.focus_pending() && self.loading.is_none();
         let Some(view) = self.inspection.as_mut().filter(|view| {
             active

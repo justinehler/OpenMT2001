@@ -809,7 +809,7 @@ impl Intro {
         if let Some(view) = &mut self.inspection
             && !view.strategic
             && view.main_panel_visible()
-            && view.details_visible
+            && view.main_body_active()
             && view.over_details()
             && view.utility_report.details
             && let Some(category) = view.utility_category(&self.assets.selection.blocks)
@@ -1238,7 +1238,7 @@ impl Intro {
                 || button == winit::event::MouseButton::Left
                     && !view.strategic
                     && view.main_panel_visible()
-                    && view.details_visible
+                    && view.main_body_active()
                     && self
                         .menu
                         .as_ref()
@@ -1275,7 +1275,7 @@ impl Intro {
                         adjustment.tutorial_control_at(menu.adjustment_assets(), view.pointer)
                     } else if !view.strategic
                         && view.main_panel_visible()
-                        && view.details_visible
+                        && view.main_body_active()
                         && view.operations.building.is_some()
                     {
                         view.operations.tutorial_control_at(
@@ -1327,7 +1327,7 @@ impl Intro {
             let tutorial_go_to_block_hit = button == winit::event::MouseButton::Left
                 && !view.toolbar_right_held
                 && view.main_panel_visible()
-                && view.details_visible
+                && view.main_body_active()
                 && !view.strategic
                 && view.selected.is_some_and(|hit| hit.building.is_some())
                 && view
@@ -1545,7 +1545,7 @@ impl Intro {
             if view.citizen.active.is_some() {
                 let point = view.pointer.filter(|_| {
                     view.main_panel_visible()
-                        && view.details_visible
+                        && view.main_body_active()
                         && !view.strategic
                         && !view.toolbar_right_held
                 });
@@ -1623,7 +1623,7 @@ impl Intro {
             }
             if !view.strategic
                 && view.main_panel_visible()
-                && view.details_visible
+                && view.main_body_active()
                 && view._fresh_session.is_some()
                 && view
                     .ordinary_toolbar_category(&self.assets.selection.blocks)
@@ -1943,7 +1943,7 @@ impl Intro {
                     }
                     if !view.strategic
                         && view.main_panel_visible()
-                        && view.details_visible
+                        && view.main_body_active()
                         && view
                             .utility_category(&self.assets.selection.blocks)
                             .is_some()

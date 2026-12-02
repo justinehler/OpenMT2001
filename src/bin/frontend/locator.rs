@@ -92,6 +92,7 @@ pub struct Assets {
     property_side_icons: [Surface; 3],
     pub property_side_bounds: [[f32; 4]; 3],
     toolbar_closed_base: Vec<Surface>,
+    toolbar_transition_frames: Vec<Vec<Surface>>,
     toolbar_disabled: Surface,
     offer_buttons: [[Surface; 3]; 3],
     display: [u32; 2],
@@ -378,6 +379,27 @@ impl Assets {
         let mut strip_backing = Surface::solid();
         strip_backing.rect(strip, [0xff777777, 0x66777777, 0x66777777, 0xff777777]);
         toolbar_closed_base.push(strip_backing);
+        let toolbar_transition_frames = (1..=9)
+            .map(|frame| {
+                let (mut surfaces, _) = ui::panel_frame_base(
+                    index,
+                    archive,
+                    "gamedata2/brand_new_panels/main_panel_v2.tm",
+                    &(0..12).collect::<Vec<_>>(),
+                    frame,
+                )?;
+                let regions = openmt2001::ui_mesh::regions(&panel_mesh, frame)?;
+                let strip = regions
+                    .iter()
+                    .find(|r| r.name == "P_MAIN_VERTCAL_BAR_BACKING")
+                    .ok_or("toolbar transition strip missing")?
+                    .bounds;
+                let mut backing = Surface::solid();
+                backing.rect(strip, [0xff777777, 0x66777777, 0x66777777, 0xff777777]);
+                surfaces.push(backing);
+                Ok(surfaces)
+            })
+            .collect::<Result<Vec<_>, String>>()?;
         let property_title_bounds = openmt2001::ui_mesh::regions(&panel_mesh, 9)?
             .into_iter()
             .find(|r| r.name == "P_MAIN_TITLE_AREA_BACKING")
@@ -739,6 +761,7 @@ impl Assets {
                 .map(|i| Surface::from_cached_texture(&generic.textures[i])),
             property_side_bounds: [regions[14], regions[15], regions[16]],
             toolbar_closed_base,
+            toolbar_transition_frames,
             // Original mode images[2]=68ae6c => generic17 for blocked(+333).
             toolbar_disabled: Surface::from_cached_texture(&generic.textures[17]),
             offer_buttons: offer_buttons
@@ -1916,7 +1939,45 @@ impl Assets {
         state: &crate::utility_report::View,
         body_open: bool,
     ) -> Result<PreparedScene, String> {
-        let surfaces = self.toolbar_surfaces(policy, input, state, body_open);
+        self.ordinary_toolbar_frame_scene(renderer, policy, input, state, (!body_open).then_some(0))
+    }
+    pub fn ordinary_toolbar_frame_scene(
+        &self,
+        renderer: &Renderer,
+        policy: toolbar_collapse::Policy,
+        input: &toolbar_collapse::Input,
+        state: &crate::utility_report::View,
+        transition_frame: Option<usize>,
+    ) -> Result<PreparedScene, String> {
+        let mut surfaces = self.toolbar_surfaces(policy, input, state, transition_frame.is_none());
+        if let Some(frame) = transition_frame
+            && policy.shown
+        {
+            surfaces.splice(
+                ..self.toolbar_closed_base.len(),
+                self.main_frame_surfaces(frame).iter().cloned(),
+            );
+        }
+        self.prepare_toolbar_surfaces(renderer, &surfaces)
+    }
+    fn main_frame_surfaces(&self, frame: usize) -> &[Surface] {
+        frame
+            .checked_sub(1)
+            .and_then(|i| self.toolbar_transition_frames.get(i))
+            .unwrap_or(&self.toolbar_closed_base)
+    }
+    pub fn ordinary_transition_scene(
+        &self,
+        renderer: &Renderer,
+        frame: usize,
+    ) -> Result<PreparedScene, String> {
+        self.prepare_toolbar_surfaces(renderer, self.main_frame_surfaces(frame))
+    }
+    fn prepare_toolbar_surfaces(
+        &self,
+        renderer: &Renderer,
+        surfaces: &[Surface],
+    ) -> Result<PreparedScene, String> {
         renderer.prepare(
             &surfaces.iter().map(Surface::draw).collect::<Vec<_>>(),
             [
@@ -8366,6 +8427,7 @@ impl Assets {
                 std::array::from_fn(|_| Default::default())
             }),
             toolbar_closed_base: Default::default(),
+            toolbar_transition_frames: Default::default(),
             toolbar_disabled: crate::ui::Surface::solid(),
             offer_buttons: std::array::from_fn(|_| {
                 std::array::from_fn(|_| crate::ui::Surface::solid())

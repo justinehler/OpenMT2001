@@ -345,7 +345,7 @@ impl Intro {
                 });
                 let point = if !view.strategic
                     && view.main_panel_visible()
-                    && view.details_visible
+                    && view.main_body_active()
                     && view.adjustment.is_none()
                     && view
                         .utility_category(&self.assets.selection.blocks)
@@ -359,7 +359,7 @@ impl Intro {
                     .utility_pointer(&mut view.utility_report, point);
                 if !view.strategic
                     && view.main_panel_visible()
-                    && view.details_visible
+                    && view.main_body_active()
                     && view.adjustment.is_none()
                     && !view.options_visible()
                     && view.prompts.request().is_none()
@@ -401,7 +401,7 @@ impl Intro {
                 if view.utility_report.property_offer_open()
                     && !view.strategic
                     && view.main_panel_visible()
-                    && view.details_visible
+                    && view.main_body_active()
                     && view.adjustment.is_none()
                     && view.planning.is_none()
                     && !view.options_visible()
@@ -1008,7 +1008,24 @@ impl Intro {
                 // planner's translucent body.
                 let base_panel_visible = view.main_panel_visible() && view.planning.is_none();
                 if base_panel_visible
-                    && view.details_visible
+                    && !view.main_body_active()
+                    && let Some(menu) = &self.menu
+                    && view
+                        .toolbar_policy(menu, &self.assets.selection.blocks, false)
+                        .is_none()
+                {
+                    let panel = menu.locator_assets().ordinary_transition_scene(
+                        &self.renderer,
+                        view.details_transition.frame(),
+                    )?;
+                    self.renderer.draw_overlay(
+                        &self.frame_target.color_view,
+                        &self.frame_target.depth_view,
+                        &panel,
+                    );
+                }
+                if base_panel_visible
+                    && view.main_body_active()
                     && view.citizen.active.is_some()
                     && let Some(menu) = &self.menu
                 {
@@ -1021,7 +1038,7 @@ impl Intro {
                 }
                 if view.citizen.active.is_none()
                     && base_panel_visible
-                    && view.details_visible
+                    && view.main_body_active()
                     && !view.strategic
                     && view.operations.building.is_none()
                     && let Some((panel, _)) = &view.information
@@ -1034,7 +1051,7 @@ impl Intro {
                 }
                 if view.citizen.active.is_none()
                     && base_panel_visible
-                    && view.details_visible
+                    && view.main_body_active()
                     && !view.strategic
                     && view.adjustment.is_none()
                     && view.operations.building.is_some()
@@ -1062,12 +1079,12 @@ impl Intro {
                         .active
                         .as_ref()
                         .map(|_| crate::utility_report::View::default());
-                    let panel = menu.locator_assets().ordinary_toolbar_scene(
+                    let panel = menu.locator_assets().ordinary_toolbar_frame_scene(
                         &self.renderer,
                         policy,
                         &view.toolbar_input,
                         resident_report.as_ref().unwrap_or(&view.utility_report),
-                        view.details_visible,
+                        (!view.main_body_active()).then_some(view.details_transition.frame()),
                     )?;
                     self.renderer.draw_overlay(
                         &self.frame_target.color_view,
@@ -1232,7 +1249,7 @@ impl Intro {
                         }
                     } else if !view.strategic
                         && view.main_panel_visible()
-                        && view.details_visible
+                        && view.main_body_active()
                         && view
                             .ordinary_toolbar_category(&self.assets.selection.blocks)
                             .is_none()

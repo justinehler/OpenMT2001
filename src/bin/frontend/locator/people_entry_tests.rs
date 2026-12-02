@@ -24,6 +24,7 @@ pub(super) fn synthetic_assets() -> Assets {
         property_tabs: std::array::from_fn(|_| Surface::solid()),
         property_side_icons: std::array::from_fn(|_| Surface::solid()),
         property_side_bounds: std::array::from_fn(|_| std::array::from_fn(|_| 0.)),
+        toolbar_transition_frames: Default::default(),
         toolbar_closed_base: Vec::new(),
         toolbar_disabled: Surface::solid(),
         offer_buttons: std::array::from_fn(|_| std::array::from_fn(|_| Surface::solid())),

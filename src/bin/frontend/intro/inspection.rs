@@ -392,7 +392,7 @@ impl Inspection {
                 ));
             }
             if !self.strategic
-                && self.details_visible
+                && self.main_body_active()
                 && self.operations.building.is_some()
                 && let Some((target, id)) = self
                     .operations
@@ -409,7 +409,7 @@ impl Inspection {
                     return Some((ChildKey::BusinessControl(target), id));
                 }
             }
-            if !self.strategic && self.details_visible && self.operations.building.is_none() {
+            if !self.strategic && self.main_body_active() && self.operations.building.is_none() {
                 let tab = self.utility_category(blocks).and_then(|category| {
                     menu.locator_assets().property_tab_tooltip_at(
                         &self.utility_report,
@@ -1445,7 +1445,7 @@ impl Inspection {
             ) {
                 return true;
             }
-            if !self.strategic && self.details_visible {
+            if !self.strategic && self.main_body_active() {
                 if self.operations.building.is_some() {
                     if self.operations.enabled_cursor_hover(
                         menu.business_assets(),
@@ -1543,6 +1543,9 @@ impl Inspection {
                 let y = y as f32 * 0.5;
                 x >= l && x <= r && y >= t && y <= b
             })
+    }
+    pub(super) fn main_body_active(&self) -> bool {
+        self.details_transition.body_active(self.details_visible)
     }
     pub(super) fn detail_scene_index(&self) -> usize {
         let target =
@@ -1710,14 +1713,14 @@ impl Inspection {
                         .is_some_and(|c| c.contains([*x, *y])))
                 || (self.operations.building.is_some()
                     && self.main_panel_visible()
-                    && self.details_visible
+                    && self.main_body_active()
                     && !self.strategic
                     && *x >= 0
                     && *x <= 392
                     && *y >= 0
                     && *y <= 640)
                 || (self.citizen.active.is_some()
-                    && self.details_visible
+                    && self.main_body_active()
                     && *x >= 0
                     && *x <= 392
                     && *y >= 0
@@ -1740,7 +1743,7 @@ impl Inspection {
             }
             self.information
                 .iter()
-                .filter(|_| self.main_panel_visible() && self.details_visible && !self.strategic)
+                .filter(|_| self.main_panel_visible() && self.main_body_active() && !self.strategic)
                 .all(|(_, [l, t, r, b])| {
                     let x = *x as f32 * 0.5;
                     let y = *y as f32 * 0.5;
@@ -1996,5 +1999,26 @@ mod locator_property_link_tests {
             .unwrap()
             .join()
             .unwrap();
+    }
+}
+
+impl Intro {
+    pub(super) fn advance_panel_transitions(&mut self) {
+        let active = !self.focus_pending() && self.loading.is_none();
+        if let Some(view) = &mut self.inspection
+            && active
+            && view.city_layers().hud_visible()
+        {
+            if view.main_panel_visible() {
+                view.details_transition.advance(view.details_visible);
+            }
+            let city_view = view.city_view();
+            if view.statistics_visible()
+                && let Some(comparison) = &mut view.comparison
+            {
+                comparison.set_city_view(city_view);
+                comparison.advance_animation();
+            }
+        }
     }
 }

@@ -138,9 +138,17 @@ fn synthetic_assets() -> Assets {
         record[36..40].copy_from_slice(&6i32.to_le_bytes());
         tab.extend(record);
     }
+    let transition_frames = (1..9)
+        .map(|frame| {
+            let (mut surfaces, regions) = panel_frame(&index, &archive, frame).unwrap();
+            add_background(&mut surfaces, &regions, frame, 0xbb000a28).unwrap();
+            (surfaces, regions)
+        })
+        .collect();
     Assets {
         base: base.try_into().ok().unwrap(),
         regions: bounds.try_into().ok().unwrap(),
+        transition_frames,
         generic: vec![Surface::solid(); 300],
         fonts: vec![Surface::solid(); 2],
         tab,
@@ -1364,4 +1372,46 @@ fn negative_money_targets_color_the_amount_before_interpolation_crosses_zero() {
             );
         }
     }
+}
+
+#[test]
+fn transition_frames_keep_portraits_and_withhold_report_body() {
+    let assets = synthetic_assets();
+    let state = State::new(0);
+    let mut player = [0u8; 440];
+    player[0x154] = b'Q';
+    let rows = [(0, 43.)];
+    let presentation = Presentation::new(&rows);
+    for frame in 0..9 {
+        let surfaces = assets
+            .surfaces_at_frame(
+                &state,
+                &[player],
+                &rows,
+                &[true; 6],
+                &presentation,
+                None,
+                None,
+                true,
+                frame,
+            )
+            .unwrap();
+        // Model, toggle backing/glyph, retained portrait, row placeholder
+        // surface and fonts; the report controls and amounts are absent.
+        assert_eq!(surfaces.len(), assets.model_surfaces(frame).len() + 6);
+    }
+    let open = assets
+        .surfaces_at_frame(
+            &state,
+            &[player],
+            &rows,
+            &[true; 6],
+            &presentation,
+            None,
+            None,
+            true,
+            9,
+        )
+        .unwrap();
+    assert!(open.len() > assets.model_surfaces(9).len() + 6);
 }

@@ -24,7 +24,7 @@ pub(in crate::intro) fn mouse(
     pressed: bool,
 ) -> bool {
     if !(view.main_panel_visible()
-        && view.details_visible
+        && view.main_body_active()
         && !view.strategic
         && view.adjustment.is_none()
         && view.operations.building.is_some()
@@ -51,7 +51,7 @@ pub(in crate::intro) fn held(view: &mut Inspection, assets: &Assets) {
             .map(|p| p.map(|v| v as f32 * 0.5)),
     );
     if view.main_panel_visible()
-        && view.details_visible
+        && view.main_body_active()
         && !view.strategic
         && view.adjustment.is_none()
         && !view.options_visible()
@@ -70,7 +70,7 @@ pub(in crate::intro) fn held(view: &mut Inspection, assets: &Assets) {
 
 pub(super) fn wheel(view: &mut Inspection, assets: &Assets, delta: i32) -> bool {
     if !(view.main_panel_visible()
-        && view.details_visible
+        && view.main_body_active()
         && !view.strategic
         && view.operations.building.is_some()
         && view.operations.mode == 3
