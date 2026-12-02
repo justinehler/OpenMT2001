@@ -343,3 +343,60 @@ fn resident_selection_click_retains_collapsed_and_expanded_main_panel() {
         .unwrap();
 }
 
+#[test]
+fn repeated_resident_selection_click_preserves_camera_report_and_follow_mode() {
+    std::thread::Builder::new()
+        .stack_size(16 * 1024 * 1024)
+        .spawn(|| {
+            let (mut view, requests) = resident_input_view();
+            let (pool, snapshot) = citizen::snapshot_fixture();
+            let binding = snapshot.binding.clone();
+            resident_click(&mut view, false);
+            reply_resident(&mut view, &requests, snapshot);
+            let before = view.camera_producer.as_ref().unwrap().capture();
+            let report = view
+                .citizen
+                .active
+                .as_ref()
+                .unwrap()
+                .snapshot
+                .report
+                .clone();
+            view.citizen.scroll = 3;
+            view.reframe_pending = false;
+            for ctrl in [false, true] {
+                let (_other_pool, mut same) = citizen::snapshot_fixture();
+                same.binding = binding.clone();
+                // A repeated selection must not rebuild even a changed report.
+                same.report.cash = Some(901.);
+                resident_click(&mut view, ctrl);
+                reply_resident(&mut view, &requests, same);
+                assert_eq!(view.camera_producer.as_ref().unwrap().capture(), before);
+                assert_eq!(view.citizen.scroll, 3);
+                assert!(!view.citizen.active.as_ref().unwrap().first_person);
+                assert_eq!(
+                    view.citizen.active.as_ref().unwrap().snapshot.report,
+                    report
+                );
+                assert!(!view.reframe_pending);
+            }
+            let (_other_pool, mut replacement) = citizen::snapshot_fixture();
+            replacement.source = view
+                .citizen
+                .active
+                .as_ref()
+                .unwrap()
+                .snapshot
+                .source
+                .clone();
+            replacement.binding = pool.bind(1).unwrap();
+            resident_click(&mut view, true);
+            reply_resident(&mut view, &requests, replacement);
+            assert!(view.citizen.active.as_ref().unwrap().first_person);
+            assert_eq!(view.citizen.scroll, 0);
+            assert!(view.reframe_pending);
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}

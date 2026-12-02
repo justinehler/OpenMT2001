@@ -334,6 +334,14 @@ impl Inspection {
             match result {
                 Ok(Some(snapshot)) => {
                     if let Some(first_person) = select {
+                        // 0x4c3a20 publishes only a changed descriptor/related object.
+                        if self.citizen.active.as_ref().is_some_and(|active| {
+                            active.snapshot.binding == snapshot.binding
+                                && active.snapshot.query.id == snapshot.query.id
+                                && active.snapshot.query.kind == snapshot.query.kind
+                        }) {
+                            return Ok(());
+                        }
                         let controls = camera_producer::Controls::read(self);
                         let producer = self
                             .camera_producer
