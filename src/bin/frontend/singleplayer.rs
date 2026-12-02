@@ -137,6 +137,176 @@ mod campaign_picker_tests {
         }
     }
 
+    mod tutorial_catalog_tests {
+        use super::*;
+
+        fn open(catalog: Catalog) -> SinglePlayer {
+            let mut picker = panel();
+            picker.scenario_list_tab = tutorial_test_font();
+            picker.tutorial_panel.bounds.fill([700., 500., 710., 510.]);
+            picker.tutorial_panel.bounds[8] = [32., 97., 316., 445.];
+            picker.open_tutorial("Player", catalog, PathBuf::from("profile.lua"));
+            picker
+        }
+
+        #[test]
+        fn registered_flags_order_count_and_launch_targets() {
+            let mut records = catalog(&[100042, 200021, 100019, 300017, 100085, 100006]);
+            // Flags, rather than the identifier family or unlock state, decide
+            // membership. A network-only record must still be excluded.
+            records.levels[1].bytes[0x85c] = 1;
+            records.levels[1].bytes[2] = 1;
+            records.levels[2].bytes[0x85c] = 0;
+            records.levels[3].bytes[0x85c] = 1;
+            records.levels[4].bytes[1] = 0;
+            records.levels[0].bytes[0x86c..0x870].fill(0);
+            for (row, id) in [100042, 200021, 100006].into_iter().enumerate() {
+                let mut picker = open(records.clone());
+                assert_eq!(picker.count(), 5);
+                assert_eq!(picker.hit([80., 105. + row as f32 * 12.]), Some(2 + row));
+                picker.activate(2 + row);
+                assert!(!picker.hover_pulses(Some(2 + row)));
+                picker.activate(0);
+                let setup = picker.request.take().expect("registered tutorial launches");
+                assert!(matches!(setup.preview, Preview::Scenario(actual) if actual == id));
+                assert!(matches!(setup.difficulty, Difficulty::Easy));
+                assert_eq!(setup.character_index, 0);
+            }
+            let mut picker = open(records);
+            assert_eq!(picker.hit([80., 141.]), None);
+            assert!(!picker.hover_pulses(Some(5)));
+            picker.activate(5);
+            assert_eq!(picker.tutorial_index, Some(0));
+        }
+
+        #[test]
+        fn populated_catalog_without_tutorials_stays_empty() {
+            let mut picker = open(catalog(&[200021, 300017]));
+            assert_eq!(picker.count(), 2);
+            assert_eq!(picker.hit([80., 105.]), None);
+            assert!(!picker.keyboard_enabled(0));
+            picker.activate(2);
+            picker.activate(0);
+            assert!(picker.request.is_none());
+        }
+
+        #[test]
+        fn expanded_catalog_launches_beyond_fallback_count() {
+            let ids = (100100..100117).rev().collect::<Vec<_>>();
+            let mut picker = open(catalog(&ids));
+            assert_eq!(picker.count(), ids.len() + 2);
+            let row = ids.len() - 1;
+            assert_eq!(picker.hit([80., 105. + row as f32 * 12.]), Some(2 + row));
+            picker.activate(2 + row);
+            picker.activate(0);
+            assert!(matches!(
+                picker.request.unwrap().preview,
+                Preview::Scenario(100100)
+            ));
+        }
+
+        #[test]
+        fn fixed_list_is_only_a_fallback_when_no_records_are_available() {
+            let mut picker = open(Catalog::default());
+            assert_eq!(picker.count(), 2 + crate::scenarios::TUTORIALS.len());
+            picker.activate(3);
+            picker.activate(0);
+            assert!(
+                matches!(picker.request.take().unwrap().preview, Preview::Scenario(id)
+                if id == crate::scenarios::TUTORIALS[1].id)
+            );
+            picker.catalog = None;
+            assert_eq!(picker.count(), 2 + crate::scenarios::TUTORIALS.len());
+        }
+
+        #[test]
+        fn registered_literal_and_localized_rows_paint_their_own_details() {
+            let mut records = catalog(&[100091, 100033]);
+            records.levels[1].bytes[0x87c] = 1;
+            records.levels[1].bytes[0x44..0x48].copy_from_slice(&21u32.to_le_bytes());
+            records.levels[1].bytes[0x854..0x858].copy_from_slice(&22u32.to_le_bytes());
+            let mut picker = open(records);
+            picker.tab = picker.scenario_list_tab.clone();
+            picker.title_tab = picker.tab.clone();
+            picker.fonts = vec![Surface::solid(), Surface::solid()];
+            picker.scenario_list_fonts = picker.fonts.clone();
+            picker.title_fonts = picker.fonts.clone();
+            picker.tutorial_panel.bounds[10] = [340., 97., 600., 117.];
+            picker.tutorial_panel.bounds[11] = [340., 120., 600., 270.];
+            picker.strings[21] = ascii("Silver lantern");
+            picker.strings[22] = ascii("Follow the winding river.");
+            let titles = [ascii("Title 100091"), picker.strings[21].clone()];
+            let descriptions = [ascii("Description 100091"), picker.strings[22].clone()];
+            for selected in 0..2 {
+                picker.activate(2 + selected);
+                let surfaces = picker.tutorial_surfaces(None, false).unwrap();
+                let mut list = picker.scenario_list_fonts.clone();
+                for (row, title) in titles.iter().enumerate() {
+                    ui::list_text(
+                        &mut list,
+                        &picker.scenario_list_tab,
+                        title,
+                        picker.tutorial_list_layout().unwrap(),
+                        row,
+                    )
+                    .unwrap();
+                }
+                CampaignDescription::child(
+                    &picker.scenario_list_tab,
+                    &descriptions[selected],
+                    picker.tutorial_panel.bounds[11],
+                )
+                .unwrap()
+                .paint(&mut list, &picker.scenario_list_tab, 0)
+                .unwrap();
+                let mut heading = picker.fonts.clone();
+                ui::text(
+                    &mut heading,
+                    &picker.tab,
+                    &titles[selected],
+                    picker.tutorial_panel.bounds[10],
+                    true,
+                    0xffffffff,
+                )
+                .unwrap();
+                for page in 0..2 {
+                    assert_eq!(surfaces[1 + page].vertices, heading[page].vertices);
+                    assert_eq!(surfaces[3 + page].vertices, list[page].vertices);
+                }
+            }
+        }
+
+        #[test]
+        fn open_and_reload_preselect_first_unfinished_registered_row() {
+            let scratch = Scratch::new();
+            let mut records = catalog(&[100099, 100044, 100033]);
+            records.set_level_info(100099, 0, [0, 1, 0]);
+            records.set_level_info(100044, 0, [1, 0, 0]);
+            crate::campaign_store::save_progress(&records, &scratch.profile()).unwrap();
+            let mut picker = open(records);
+            picker.profile_path = Some(scratch.profile());
+            assert_eq!(picker.tutorial_index, Some(2));
+            picker.activate(2);
+            picker.reload_progress().unwrap();
+            assert_eq!(picker.tutorial_index, Some(2));
+            assert_eq!(
+                tutorial_tick_rows(picker.catalog.as_ref()).collect::<Vec<_>>(),
+                [1]
+            );
+            picker.activate(0);
+            assert!(matches!(
+                picker.request.take().unwrap().preview,
+                Preview::Scenario(100033)
+            ));
+            let mut records = picker.catalog.take().unwrap();
+            records.set_level_info(100033, 0, [0, 0, 1]);
+            picker.open_tutorial("Player", records, scratch.profile());
+            assert!(!picker.keyboard_enabled(0));
+            picker.activate(0);
+            assert!(picker.request.is_none());
+        }
+    }
+
     #[test]
     fn participant_back_reopens_campaign_picker() {
         let scratch = Scratch::new();
@@ -379,8 +549,8 @@ mod campaign_picker_tests {
         menu.mouse_button(false);
         assert_eq!(menu.single.difficulty, 1);
 
-        menu.single.custom = None;
-        menu.single.tutorial_screen = true;
+        menu.single
+            .open_tutorial("Player", catalog(&[100018, 100044]), scratch.profile());
         menu.single
             .tutorial_panel
             .bounds
@@ -494,7 +664,7 @@ mod campaign_picker_tests {
             assert!(held_sample(&mut panel, &mut input, p, true));
             assert_eq!(panel.scenario_id, Some(id));
         }
-        panel.tutorial_screen = true;
+        panel.open_tutorial("Player", catalog(&[100018, 100044]), scratch.profile());
         panel.tutorial_panel.bounds.fill([700., 500., 710., 510.]);
         panel.tutorial_panel.bounds[8] = [32., 97., 316., 445.];
         for (p, index) in [([80., 105.], 0), ([80., 117.], 1)] {
@@ -1326,10 +1496,8 @@ mod tutorial_progress_tests {
 
     fn catalog() -> Catalog {
         let mut catalog = Catalog::default();
-        // Deliberately differ from picker order and include a completed scenario.
-        for id in
-            std::iter::once(200003).chain(crate::scenarios::TUTORIALS.iter().rev().map(|t| t.id))
-        {
+        // Include a completed scenario ahead of the registered tutorial rows.
+        for id in std::iter::once(200003).chain(crate::scenarios::TUTORIALS.iter().map(|t| t.id)) {
             catalog
                 .register(
                     Registration {
@@ -1974,11 +2142,32 @@ fn tutorial_completed(catalog: Option<&openmt2001::level_catalog::Catalog>, id: 
         .unwrap_or([false; 3])
 }
 
+fn tutorial_rows(
+    catalog: Option<&openmt2001::level_catalog::Catalog>,
+) -> impl Iterator<Item = u32> {
+    // 49c800 preserves registration order, taking only single-player records
+    // with the tutorial flag. Unlock and custom flags do not filter this list.
+    let registered = catalog.into_iter().flat_map(|catalog| {
+        catalog
+            .levels
+            .iter()
+            .filter(|level| level.single_player() && level.tutorial())
+            .map(|level| level.id())
+    });
+    // Fixed-list fallback only when no records are available. A populated
+    // catalog with no tutorial registrations intentionally produces no rows.
+    let fallback = crate::scenarios::TUTORIALS
+        .iter()
+        .filter(move |_| catalog.is_none_or(|catalog| catalog.levels.is_empty()))
+        .map(|tutorial| tutorial.id);
+    registered.chain(fallback)
+}
+
 fn tutorial_preselection(catalog: &openmt2001::level_catalog::Catalog) -> Option<usize> {
     // 49c890 skips tutorials completed at any difficulty. When all are done,
     // the original requests the row past the list, leaving no visible selection.
-    crate::scenarios::TUTORIALS.iter().position(|t| {
-        !tutorial_completed(Some(catalog), t.id)
+    tutorial_rows(Some(catalog)).position(|id| {
+        !tutorial_completed(Some(catalog), id)
             .into_iter()
             .any(|done| done)
     })
@@ -1988,10 +2177,9 @@ fn tutorial_tick_rows(
     catalog: Option<&openmt2001::level_catalog::Catalog>,
 ) -> impl Iterator<Item = usize> {
     // 49cb0a reads only the Easy flag, unlike the open-time selection rule.
-    crate::scenarios::TUTORIALS
-        .iter()
+    tutorial_rows(catalog)
         .enumerate()
-        .filter_map(move |(row, t)| tutorial_completed(catalog, t.id)[0].then_some(row))
+        .filter_map(move |(row, id)| tutorial_completed(catalog, id)[0].then_some(row))
 }
 
 fn tutorial_tick_rect(row: usize) -> [f32; 4] {
@@ -2169,7 +2357,8 @@ impl SinglePlayer {
         };
         if self.tutorial_screen {
             return hovered.checked_sub(2).is_some_and(|row| {
-                row < crate::scenarios::TUTORIALS.len() && self.tutorial_index != Some(row)
+                row < tutorial_rows(self.catalog.as_ref()).count()
+                    && self.tutorial_index != Some(row)
             });
         }
         if let Some(custom) = &self.custom {
@@ -2469,7 +2658,7 @@ impl SinglePlayer {
             return self.custom_count();
         }
         if self.tutorial_screen {
-            2 + crate::scenarios::TUTORIALS.len()
+            2 + tutorial_rows(self.catalog.as_ref()).count()
         } else if self.character_screen {
             4
         } else {
@@ -2713,6 +2902,18 @@ impl SinglePlayer {
                 .collect(),
         }
     }
+    fn tutorial_record_text(&self, title: bool) -> Vec<u8> {
+        self.tutorial_index
+            .and_then(|row| tutorial_rows(self.catalog.as_ref()).nth(row))
+            .map(|id| self.scenario_record_text_at(id, title))
+            .unwrap_or_else(|| {
+                if title {
+                    self.strings.get(0x66e).cloned().unwrap_or_default()
+                } else {
+                    vec![]
+                }
+            })
+    }
     /// Record an engine-side failure. The original panel has no status line
     /// for these, so it is logged rather than drawn.
     pub fn fail(&mut self, error: String) {
@@ -2784,11 +2985,9 @@ impl SinglePlayer {
                     let Some(row) = self.tutorial_index else {
                         return;
                     };
-                    let tutorial = crate::scenarios::TUTORIALS[row];
-                    if !crate::scenarios::live_tutorial(tutorial.id) {
-                        self.fail("This tutorial's live session is not yet available.".into());
+                    let Some(id) = tutorial_rows(self.catalog.as_ref()).nth(row) else {
                         return;
-                    }
+                    };
                     let Some(catalog) = self.catalog.clone() else {
                         self.fail("Selected profile catalog is unavailable".into());
                         return;
@@ -2798,7 +2997,7 @@ impl SinglePlayer {
                         return;
                     };
                     self.request = Some(Setup {
-                        preview: Preview::Scenario(tutorial.id),
+                        preview: Preview::Scenario(id),
                         difficulty: Difficulty::Easy,
                         character_index: 0,
                         profile_name: self.name.clone(),
@@ -2947,14 +3146,16 @@ impl SinglePlayer {
         } else {
             vec![]
         };
+        let tutorial_text = if self.tutorial_screen {
+            self.tutorial_record_text(false)
+        } else {
+            vec![]
+        };
         let (text, b) = if self.tutorial_screen {
-            let Some(row) = self.tutorial_index else {
+            if self.tutorial_index.is_none() {
                 return;
-            };
-            (
-                &self.strings[level_labels(crate::scenarios::TUTORIALS[row].id).unwrap().1],
-                self.tutorial_panel.bounds[11],
-            )
+            }
+            (&tutorial_text, self.tutorial_panel.bounds[11])
         } else if self.character_screen {
             (
                 &self.strings[self.characters[self.biography_character()].description],
@@ -3026,7 +3227,7 @@ impl SinglePlayer {
             return self
                 .tutorial_list_layout()
                 .ok()?
-                .hit(p, 0, crate::scenarios::TUTORIALS.len())
+                .hit(p, 0, tutorial_rows(self.catalog.as_ref()).count())
                 .map(|row| 2 + row);
         } else if self.character_screen {
             for (i, part) in [70, 69, 53, 54].iter().enumerate() {
@@ -3142,19 +3343,16 @@ impl SinglePlayer {
             0xffffffff,
         )?;
         ui::text_widget_style9(&mut fonts, &self.tab, &self.strings[1668], b[9], 0xffffffff)?;
-        let labels = self
-            .tutorial_index
-            .and_then(|row| level_labels(crate::scenarios::TUTORIALS[row].id));
         ui::text(
             &mut fonts,
             &self.tab,
-            &self.strings[labels.map_or(1646, |(title, _)| title)],
+            &self.tutorial_record_text(true),
             b[10],
             true,
             0xffffffff,
         )?;
         let layout = self.tutorial_list_layout()?;
-        for (row, tutorial) in crate::scenarios::TUTORIALS.iter().enumerate() {
+        for (row, id) in tutorial_rows(self.catalog.as_ref()).enumerate() {
             ui::list_highlight(
                 &mut shapes,
                 layout,
@@ -3166,18 +3364,22 @@ impl SinglePlayer {
             ui::list_text(
                 &mut list_fonts,
                 &self.scenario_list_tab,
-                &self.strings[level_labels(tutorial.id).unwrap().0],
+                &self.scenario_record_text_at(id, true),
                 layout,
                 row,
             )?;
         }
-        if let Some((_, description)) = labels {
-            CampaignDescription::child(&self.scenario_list_tab, &self.strings[description], b[11])?
-                .paint(
-                    &mut list_fonts,
-                    &self.scenario_list_tab,
-                    self.description_first,
-                )?;
+        if self.tutorial_index.is_some() {
+            CampaignDescription::child(
+                &self.scenario_list_tab,
+                &self.tutorial_record_text(false),
+                b[11],
+            )?
+            .paint(
+                &mut list_fonts,
+                &self.scenario_list_tab,
+                self.description_first,
+            )?;
         }
         for (i, part, label, color) in [(0, 13, 1435, [80, 148, 34]), (1, 12, 1439, [175, 6, 6])] {
             ui::button(
