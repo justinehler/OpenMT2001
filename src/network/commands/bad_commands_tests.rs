@@ -1209,3 +1209,82 @@ fn authority_drops_terms_transfers_and_offers_no_player_sends() {
     let received: Vec<_> = std::iter::from_fn(|| adapter.next_player_message()).collect();
     assert_eq!(received, offers);
 }
+
+/// Retained computed amounts can exceed the arrow ceiling; hostile amounts
+/// still have to fit the property's possible valuation history.
+#[test]
+fn property_offer_validation_admits_retained_values_above_arrow_maximum() {
+    let bytes = image_bytes();
+    let image = crate::game_data::test_support::session_image(&bytes).unwrap();
+    let mut data = crate::game_data::test_support::session_defaults_for_image(&image);
+    crate::game_data::test_support::author(
+        &mut data,
+        crate::game_data::ai::OFFER_VALUATION,
+        crate::game_data::ai::OfferValuation {
+            prestige_scale: 1.,
+            prestige_offset: 0.,
+            property_scale: 1.,
+            value_scale: 1.,
+            rounding_offset: 0.,
+            integer_scale: 1.,
+        },
+    );
+    let image = crate::pe::PeImage::with_test_game_data(&bytes, data).unwrap();
+    let board = crate::board::Board::from_v14(&image).unwrap();
+    let mut session = TestSession::new(&image, &board);
+    let city = &mut session.world.city;
+    let category = 7;
+    let retained = 287_600;
+    city.categories[category][0x84..0x88].copy_from_slice(&(retained as f32).to_le_bytes());
+    let mut base = city.definitions.reset_values();
+    base[category] = (retained as f32).to_bits();
+    let quotes = Quotes::new(
+        &image,
+        &city.building_parameters,
+        &city.catalog,
+        &city.commodities,
+        &city.categories,
+        base,
+    )
+    .unwrap();
+    let mut targets = Targets::new(&city.buildings, &city.ledgers.businesses, &city.categories);
+    targets.quotes = Some(quotes);
+    let mut panel = property_offer::Panel {
+        visible: 1,
+        ..Default::default()
+    };
+    property_offer::display(&mut panel, &city.categories[category], 0, false, &image).unwrap();
+    assert!(retained > panel.maximum as i32);
+    // Increment clamps to maximum even when minimum lies above it.
+    for (amount, admitted) in [
+        (retained, true),
+        (panel.maximum as i32, true),
+        (retained * 2, false),
+        (i32::MAX, false),
+        (i32::MIN, false),
+        (-1, false),
+        (0, false),
+    ] {
+        let mut packet = [0; 48];
+        put(&mut packet, 4, 0x23);
+        put(&mut packet, 0x18, category as u32);
+        put(&mut packet, 0x1c, amount as u32);
+        assert_eq!(
+            !targets.dishonest_offer(&packet),
+            admitted,
+            "offer {amount}"
+        );
+        let mut descriptor = [0; 52];
+        descriptor[16] = 1;
+        put(&mut descriptor, 4, 0x1d);
+        put(&mut descriptor, 20, category as u32);
+        put(&mut descriptor, 24, 0);
+        put(&mut descriptor, 28, amount as u32);
+        let request = Request::auction(0, 2, descriptor, 0);
+        assert_eq!(
+            !targets.dishonest(&request, &[Some(0)]).unwrap(),
+            admitted,
+            "acceptance {amount}"
+        );
+    }
+}

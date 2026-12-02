@@ -108,7 +108,7 @@ impl<'a> Quotes<'a> {
     }
 
     /// Whether the property panel can have sent this amount: its computed price
-    /// for selling to the city, or a bid from its minimum to its maximum.
+    /// for selling to the city, or an amount retained by its numeric control.
     pub fn offer(&self, category: u32, amount: i32, sale: bool) -> bool {
         self.offer_checked(category, amount, sale).unwrap_or(false)
     }
@@ -134,7 +134,15 @@ impl<'a> Quotes<'a> {
         let (a, b) = if sale {
             (low.amount, high.amount)
         } else {
-            (low.minimum.min(high.minimum), high.maximum)
+            // 42efb0 stores limits without clamping the retained value.
+            // Selection/404d90 can assign the computed price above maximum;
+            // 42efe0 clamps increment to maximum and decrement to minimum.
+            // Include both limits even when their usual ordering is reversed,
+            // while retaining the finite valuation envelope against garbage.
+            (
+                low.minimum.min(high.minimum).min(high.maximum),
+                low.minimum.max(high.minimum).max(high.maximum),
+            )
         };
         let (a, b) = (a as i32, b as i32);
         Ok(if sale {
