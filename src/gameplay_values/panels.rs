@@ -232,3 +232,9 @@ pub const STRATEGIC_LABEL_BASELINE: i32 = 0;
 
 /// Left and right business detail arrows, each in normal/hover/held order.
 pub const BUSINESS_DETAIL_ARROW_IMAGES: [usize; 6] = [97, 98, 99, 101, 102, 103];
+
+/// Frame-clock mask and exclusive threshold for the comparison cash warning.
+pub const COMPARISON_CASH_FLASH_MASK: u32 = 31;
+pub const COMPARISON_CASH_FLASH_THRESHOLD: u32 = 16;
+/// Generic warning overlay used above the normal per-player cash icon.
+pub const COMPARISON_CASH_WARNING_IMAGE: usize = 180;

@@ -1256,3 +1256,71 @@ fn comparison_token_press_survives_refresh_but_still_checks_the_released_player(
     reordered.retain_ui_from(&old);
     assert_eq!(reordered.chat_mouse(&assets, point, false), None);
 }
+
+#[test]
+fn cash_warning_overlay_follows_manager_identity_clock_and_open_state() {
+    let mut assets = synthetic_assets();
+    let warning_image = openmt2001::gameplay_values::panels::COMPARISON_CASH_WARNING_IMAGE;
+    assets.generic[warning_image].pixels = vec![71, 83, 97, 255];
+    assets.generic[10].pixels = vec![13, 29, 43, 255];
+    let mut players = [[0u8; 440]; 3];
+    for p in &mut players {
+        p[0x154] = b'Z';
+    }
+    // Manager 2 leads the ranking; manager 0 is in the second screen slot.
+    let rows = [(0, 30.), (2, 80.), (1, 10.)];
+    let mut presentation = Presentation::new(&rows);
+    let mut view = View::new(Data {
+        objective: 0,
+        rows: rows.iter().map(|&(p, value)| (p, [value; 9])).collect(),
+    });
+    for clock in [0, 16, 17, 31, 32, 49] {
+        presentation.observe_cash_status(&[0, 0, 7, 0, 0, 0], clock);
+        let mut snapshot = Runtime::new(view.data.clone()).snapshot;
+        snapshot.presentation = presentation.clone();
+        view.dirty = false;
+        view.apply_live(&snapshot);
+        assert_eq!(
+            view.presentation.cash_warnings[2],
+            matches!(clock, 17 | 31 | 49)
+        );
+        for open in [true, false] {
+            view.state.open = open;
+            let surfaces = assets
+                .surfaces(
+                    &view.state,
+                    &players,
+                    &rows,
+                    &[true; 6],
+                    &view.presentation,
+                    None,
+                    None,
+                    true,
+                )
+                .unwrap();
+            let overlays: Vec<_> = surfaces
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| s.pixels == [71, 83, 97, 255] && !s.vertices.is_empty())
+                .collect();
+            let visible = open && matches!(clock, 17 | 31 | 49);
+            assert_eq!(
+                overlays.len(),
+                usize::from(visible),
+                "clock {clock}, open {open}"
+            );
+            if visible {
+                let (index, overlay) = overlays[0];
+                let normal = &surfaces[index - 1];
+                assert_eq!(normal.pixels, [13, 29, 43, 255]);
+                assert_eq!(
+                    normal.vertices, overlay.vertices,
+                    "overlay uses the exact cash-icon rectangle"
+                );
+                assert_eq!(overlay.vertices[0][1], assets.regions[1][13][1]);
+            }
+        }
+    }
+    presentation.observe_cash_status(&[0; 6], 17);
+    assert_eq!(presentation.cash_warnings, [false; 6]);
+}
