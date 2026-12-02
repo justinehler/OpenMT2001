@@ -98,7 +98,7 @@ impl Inspection {
         }
     }
 
-    pub(super) fn sync_business_report_selection(&mut self) {
+    pub(in crate::intro) fn sync_business_report_selection(&mut self) {
         let building = self
             .selected
             .and_then(|hit| hit.building)

@@ -733,3 +733,53 @@ fn unlinked_actor_selection_and_action_keep_active_resident_until_valid_admissio
         .join()
         .unwrap();
 }
+
+#[test]
+fn business_world_click_keeps_retained_selector_through_permission_reply() {
+    use openmt2001::business_permissions::{Inputs, evaluate};
+    for (mode, class, owner) in [(4, 0u32, 200), (3, 2, 100)] {
+        for reserved in [0, 1] {
+            let (mut view, assets) = fixture();
+            let (_, mut old) = crate::business_view::candidate_input_fixture();
+            let mut next = old.inspection.take().unwrap();
+            next.building = 7;
+            next.owned = owner == 100;
+            next.permissions = evaluate(&Inputs {
+                building_present: true,
+                business_class: Some(class),
+                business_kind: 9,
+                business_owner: owner,
+                category_owner: 200,
+                current_player: 100,
+                category_reserved: reserved,
+                pending: [0; 3],
+            });
+            assert!(!next.permissions.modes[mode]);
+            old.building = Some(99);
+            old.mode = mode;
+            old.info = 1;
+            old.detail = 2;
+            view.operations = old;
+            view.selected = None;
+            view.scene.inspection_buildings[0]
+                .saved_business
+                .as_mut()
+                .unwrap()
+                .record[..4]
+                .copy_from_slice(&class.to_le_bytes());
+            view.world_pointer = Some([640, 480]);
+            click(&mut view, &assets, false);
+            view.sync_business_report_selection();
+            let (reply, result) = mpsc::channel();
+            view.operations.pending = Some(result);
+            reply.send(Ok(next)).unwrap();
+            view.operations.poll();
+            assert_eq!(view.operations.building, Some(7));
+            assert_eq!(view.operations.mode, if reserved == 1 { 0 } else { mode });
+            assert_eq!(view.operations.info, 1);
+            assert_eq!(view.operations.detail, 2);
+            let data = view.operations.inspection.as_ref().unwrap();
+            assert!(!data.permissions.convert && !data.permissions.demolish);
+        }
+    }
+}

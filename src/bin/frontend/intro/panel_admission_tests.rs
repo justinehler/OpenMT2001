@@ -179,6 +179,7 @@ fn business_view() -> Inspection {
         rent_age: 0,
         permissions: openmt2001::business_permissions::Permissions {
             modes: [true; 6],
+            reset_management_mode: false,
             trade: Some(openmt2001::business_permissions::Trade::Sell),
             convert: true,
             demolish: true,

@@ -1125,7 +1125,7 @@ impl View {
     fn apply_inspection(&mut self, result: Result<Inspection, String>) {
         match result {
             Ok(inspection) if Some(inspection.building) == self.building => {
-                if !inspection.permissions.modes[self.mode] {
+                if inspection.permissions.reset_management_mode && matches!(self.mode, 2..=4) {
                     self.mode = 0;
                 }
                 self.inspection = Some(inspection);
@@ -1144,7 +1144,7 @@ impl View {
             *self = Self {
                 building,
                 // 407970 restores the selector/information/detail choices;
-                // poll revalidates management permissions for the new target.
+                // poll applies the new target's independent action/visibility gates.
                 mode: self.mode,
                 info: self.info,
                 detail: self.detail,
@@ -1661,6 +1661,7 @@ mod tests {
             rent_age: 0,
             permissions: openmt2001::business_permissions::Permissions {
                 modes: [true; 6],
+                reset_management_mode: false,
                 trade: Some(openmt2001::business_permissions::Trade::Sell),
                 convert: true,
                 demolish: true,
@@ -1752,7 +1753,7 @@ mod tests {
         }
     }
     #[test]
-    fn new_selection_revalidates_retained_mode_against_its_worker_reply() {
+    fn new_selection_keeps_retained_mode_despite_disabled_tab() {
         for permitted in [false, true] {
             let (_, mut view) = input_fixture();
             let mut next = view.inspection.as_ref().unwrap().clone();
@@ -1768,7 +1769,7 @@ mod tests {
             view.pending = Some(answer);
             reply.send(Ok(next)).unwrap();
             view.poll();
-            assert_eq!(view.mode, if permitted { 3 } else { 0 });
+            assert_eq!(view.mode, 3);
             assert_eq!(view.info, 1);
             assert_eq!(view.detail, 2);
             assert_eq!(view.scroll, 8);
@@ -2233,6 +2234,7 @@ mod tests {
                 owner_character: Some(0),
                 permissions: openmt2001::business_permissions::Permissions {
                     modes: [true; 6],
+                    reset_management_mode: false,
                     trade: Some(openmt2001::business_permissions::Trade::Sell),
                     convert: true,
                     demolish: true,
@@ -2787,6 +2789,7 @@ pub fn candidate_input_fixture() -> (Assets, View) {
             rent_age: 0,
             permissions: openmt2001::business_permissions::Permissions {
                 modes: [true; 6],
+                reset_management_mode: false,
                 trade: None,
                 convert: true,
                 demolish: true,
