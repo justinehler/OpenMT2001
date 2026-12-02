@@ -145,6 +145,8 @@ mod tests {
     use super::*;
 
     pub(super) fn test_root() -> openmt2001::fixtures::ScratchDirectory {
+        // Keep each test isolated and leave cleanup to the owner: on Windows,
+        // a transient external handle can make immediate removal fail (#435).
         openmt2001::fixtures::ScratchDirectory::new("TEST_SCRATCH")
     }
 
@@ -234,11 +236,15 @@ mod tests {
         let path = profile_path(&root, b"Keep");
         let published = Snapshot::default();
         published.save(&path).unwrap();
+        let published_bytes = fs::read(&path).unwrap();
         let temporary = path.with_extension("tmp");
         fs::create_dir(&temporary).unwrap();
         let mut changed = published;
         changed.audio.effects = 12;
-        assert!(changed.save(&path).is_err());
+        let error = changed.save(&path).unwrap_err();
+        assert!(error.starts_with(&format!("{}: ", temporary.display())));
+        assert!(temporary.is_dir());
+        assert_eq!(fs::read(&path).unwrap(), published_bytes);
         assert_eq!(Snapshot::load(&path).unwrap(), published);
     }
 }
