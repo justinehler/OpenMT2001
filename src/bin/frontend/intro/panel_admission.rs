@@ -47,6 +47,7 @@ impl Inspection {
             }
             // 0x43c8e0 drops the selected child during the override. Retire
             // captures immediately, including when a modal swallows this edge.
+            self.card_input.cancel_press();
             self.operations.cancel_press();
             self.auction_panel.cancel_press();
             self.tutorial_go_to_block_pressed = false;

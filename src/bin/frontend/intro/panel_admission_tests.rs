@@ -502,3 +502,68 @@ fn auction_drag_keeps_captured_feedback_and_cancels_an_outside_release() {
         }
     }
 }
+
+fn card_event(
+    view: &mut Inspection,
+    assets: &crate::card_panel::Assets,
+    button: MouseButton,
+    pressed: bool,
+) {
+    view.track_panel_right_button(button, pressed);
+    view.card_mouse(assets, button, pressed);
+}
+
+#[test]
+fn card_right_override_blocks_entry_and_actions_and_retires_interrupted_presses() {
+    use openmt2001::session::cards::Action as CardAction;
+    let assets = crate::card_panel::Assets::mouse_admission_test_fixture();
+    for index in 0..5 {
+        for interrupt in [false, true] {
+            let mut view = view();
+            let (sender, requests) = mpsc::channel();
+            view._fresh_session = Some(sender);
+            let mut status = crate::live_host::Status::routing_test_fixture();
+            status.card_entry = crate::card_panel::Entry {
+                enabled: true,
+                mode: 1,
+                target: false,
+            };
+            status.card = Some(crate::card_panel::Panel {
+                card: 9,
+                body: 7,
+                amount: None,
+                buttons: [true; 4],
+            });
+            view.live_status = Some(status);
+            view.pointer = Some([if index == 4 { 210 } else { index * 40 + 10 }, 30]);
+            if interrupt {
+                card_event(&mut view, &assets, MouseButton::Left, true);
+                assert!(view.card_input.captured());
+            }
+            card_event(&mut view, &assets, MouseButton::Right, true);
+            assert!(!view.card_input.captured());
+            for pressed in [true, false] {
+                card_event(&mut view, &assets, MouseButton::Left, pressed);
+            }
+            assert!(requests.try_recv().is_err());
+            card_event(&mut view, &assets, MouseButton::Right, false);
+            card_event(&mut view, &assets, MouseButton::Left, false);
+            assert!(requests.try_recv().is_err());
+            for pressed in [true, false] {
+                card_event(&mut view, &assets, MouseButton::Left, pressed);
+            }
+            let FreshRequest::Card(action) = requests.try_recv().unwrap() else {
+                panic!("expected card action")
+            };
+            match action {
+                CardAction::Open => assert_eq!(index, 4),
+                CardAction::Button { event, button } => {
+                    assert_eq!(event, 12);
+                    assert_eq!(button, index as u32);
+                }
+                _ => panic!("unexpected card action"),
+            }
+            assert!(requests.try_recv().is_err());
+        }
+    }
+}

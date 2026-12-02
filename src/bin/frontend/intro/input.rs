@@ -2337,7 +2337,11 @@ impl Inspection {
                 || entry_hit
                 || self.card_input.captured()
             {
+                if self.toolbar_right_held {
+                    self.card_input.cancel_press();
+                }
                 if self.interface_input_enabled()
+                    && !self.toolbar_right_held
                     && button == winit::event::MouseButton::Left
                     && let Some(action) = self.card_input.mouse(
                         assets,
