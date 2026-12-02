@@ -682,7 +682,22 @@ pub fn ui_cursor_pass(
     // pointer over a panel or an actionable control) leaves the pick empty
     // and skips the pass, so a control's own cursor stands.
     let hover = if world_pass && view.scene_pointer().is_some() {
-        view.hovered.map(super::cursor::WorldPick::from_hit)
+        view.hovered
+            .map(super::cursor::WorldPick::from_hit)
+            .or_else(|| {
+                // The resident scan publishes its descriptor to the world owner and
+                // deliberately clears the property-only hit (0x4c2ba0/0x4c2f80).
+                view.world_caption_pointer(&assets.time_panel, menu)?;
+                view.camera_focus
+                    .world_target()
+                    .filter(|target| {
+                        matches!(
+                            target,
+                            crate::tooltip::world::Target::Descriptor { kind: 1 | 2, .. }
+                        )
+                    })
+                    .map(super::cursor::WorldPick::from_target)
+            })
     } else {
         None
     };

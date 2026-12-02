@@ -311,3 +311,51 @@ fn chat_pointer_move_requests_control_cursor_for_children_and_editor() {
         }
     });
 }
+
+#[test]
+#[ignore = "requires supplied host assets and an offscreen GPU; no window or session"]
+fn native_pointer_move_keeps_the_published_resident_cursor() {
+    with_intro(|intro| {
+        for kind in [1, 2] {
+            let target = crate::tooltip::world::Target::Descriptor { kind, id: 72 };
+            let view = intro.inspection.as_mut().unwrap();
+            view.hovered = None;
+            // Same retained publication as the draw path's resident scan; the
+            // regression concerns the native cursor consumer, not ray picking.
+            view.camera_focus
+                .show_world(Some((target, b"Zeta".to_vec())), false);
+            assert_eq!(point(intro, [320., 240.], true), 6);
+            assert_eq!(
+                point(intro, [230., 430.], true),
+                3,
+                "HUD wins over retained world target"
+            );
+            // The primary can be retained while a disabled HUD child occupies the pointer.
+            let at = time_point(intro, crate::time_panel::Button::Speed);
+            intro
+                .inspection
+                .as_mut()
+                .unwrap()
+                .live_status
+                .as_mut()
+                .unwrap()
+                .network_enabled = true;
+            assert_eq!(
+                point(intro, at, true),
+                0,
+                "occupied HUD excludes retained resident"
+            );
+            intro
+                .inspection
+                .as_mut()
+                .unwrap()
+                .live_status
+                .as_mut()
+                .unwrap()
+                .network_enabled = false;
+            let view = intro.inspection.as_mut().unwrap();
+            view.camera_focus.show_world(None, false);
+            assert_eq!(point(intro, [320., 240.], true), 0, "resident scan cleared");
+        }
+    });
+}
