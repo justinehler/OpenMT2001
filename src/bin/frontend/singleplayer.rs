@@ -501,7 +501,7 @@ mod campaign_picker_tests {
         let target = panel
             .hit(p)
             .and_then(|i| panel.held_control(i).map(|kind| ((7, i), kind)));
-        let pulse = input.sample_target(target, service);
+        let pulse = input.sample_target(target, service, !service);
         if let Some((_, i)) = pulse {
             panel.activate(i);
         }

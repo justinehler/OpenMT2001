@@ -891,6 +891,7 @@ impl Route {
             self.browser_input = BrowserInput::default();
             return;
         }
+        let press = !self.browser_input.down;
         self.browser_input.down = down;
         self.browser_input.point = p;
         if !self.visible
@@ -937,7 +938,11 @@ impl Route {
             )),
             _ => None,
         };
-        if let Some((_, id)) = self.browser_input.picker.sample_target(arrow, service) {
+        if let Some((_, id)) = self
+            .browser_input
+            .picker
+            .sample_target(arrow, service, press)
+        {
             self.activate(
                 Some(Target::BrowserScroll(browser_panel::ScrollAction {
                     description: id / 2 != 0,

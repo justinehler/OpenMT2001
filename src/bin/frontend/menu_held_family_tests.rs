@@ -192,3 +192,54 @@ fn load_rows_require_a_ui_held_sample() {
         "release adds no sample"
     );
 }
+
+#[test]
+fn uncaptured_arrow_entry_waits_for_a_held_ui_sample() {
+    let scratch = tempfile::tempdir().unwrap();
+    for page in 0..3 {
+        let mut menu = Menu::routing_test_fixture(scratch.path());
+        menu.profile.visible = false;
+        let arrow = match page {
+            0 => {
+                menu.load = crate::load::Load::held_arrow_test_fixture();
+                let bounds = crate::load::Load::held_arrow_test_bounds()[0];
+                super::held_routing_tests::center(ui::slider_arrows(bounds, true)[1])
+            }
+            1 => {
+                menu.profile.store.names =
+                    (0..40).map(|i| format!("Invented identity {i}")).collect();
+                menu.profile.open_selection();
+                (0..480)
+                    .find_map(|y| {
+                        (0..640).find_map(|x| {
+                            let p = [x as f32, y as f32];
+                            (menu.profile.hit(p) == Some(45)).then_some(p)
+                        })
+                    })
+                    .unwrap()
+            }
+            _ => {
+                menu.single = crate::singleplayer::SinglePlayer::held_overflow_test_fixture();
+                [310., 438.]
+            }
+        };
+        let first = |menu: &Menu| match page {
+            0 => menu.load.held_arrow_test_positions()[0],
+            1 => menu.profile.selection_layout_for_test().1,
+            _ => menu.single.held_overflow_test_position(),
+        };
+        menu.pointer([-20.; 2]);
+        menu.mouse_button(true);
+        menu.pointer(arrow);
+        assert_eq!(first(&menu), 0, "page {page}: motion is not a held sample");
+        menu.mouse_button(false);
+        tick(&mut menu);
+        assert_eq!(first(&menu), 0, "an unserviced tap adds no scroll");
+        menu.pointer([-20.; 2]);
+        menu.mouse_button(true);
+        menu.pointer(arrow);
+        tick(&mut menu);
+        assert_eq!(first(&menu), 1, "a held sample can acquire the arrow");
+        menu.mouse_button(false);
+    }
+}

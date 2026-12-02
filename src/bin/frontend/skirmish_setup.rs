@@ -127,7 +127,7 @@ impl Input {
             };
             Some(((0, action.cue_id().unwrap_or(20)), kind))
         });
-        if self.picker.sample_target(held, service).is_some() {
+        if self.picker.sample_target(held, service, press).is_some() {
             let action = self.button.or(target).unwrap();
             if held.is_some_and(|(_, kind)| {
                 matches!(kind, PickerControl::Repeat | PickerControl::ScrollArrow(_))

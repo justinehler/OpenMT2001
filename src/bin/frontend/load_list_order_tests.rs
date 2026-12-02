@@ -448,7 +448,7 @@ fn load_held_scroll_arrows_repeat_pause_clamp_and_stay_inert_without_overflow() 
     };
     let sample = |load: &mut Load, picker: &mut PickerInput, hit: Option<usize>, service: bool| {
         let tgt = target(load, hit);
-        if let Some((_, i)) = picker.sample_target(tgt, service) {
+        if let Some((_, i)) = picker.sample_target(tgt, service, !service) {
             load.activate(i);
             true
         } else {
@@ -549,7 +549,7 @@ fn save_and_load_arrow_pointer_routes_have_identical_ui_tick_traces() {
             load.scroll_arrow_bar(i)
                 .map(|bar| ((13, i), PickerControl::ScrollArrow(bar)))
         });
-        if let Some((_, i)) = picker.sample_target(target, service) {
+        if let Some((_, i)) = picker.sample_target(target, service, !service) {
             load.activate(i);
         }
     };

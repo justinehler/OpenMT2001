@@ -464,12 +464,13 @@ impl PickerInput {
         target: Option<((u8, usize), PickerControl)>,
         service: bool,
     ) -> bool {
-        self.sample_target(target, service).is_some()
+        self.sample_target(target, service, !service).is_some()
     }
     pub(crate) fn sample_target(
         &mut self,
         target: Option<((u8, usize), PickerControl)>,
         service: bool,
+        press: bool,
     ) -> Option<(u8, usize)> {
         if let Some((key, repeat)) = &mut self.repeat_capture {
             return (service && repeat.held()).then_some(*key);
@@ -483,6 +484,10 @@ impl PickerInput {
                     page == key.0 && kind == PickerControl::ScrollArrow(*scrollbar)
                 }))
             .then_some(*key);
+        }
+        // 0x43c8e0 dispatches a press or held service, never physical motion.
+        if !press && !service {
+            return None;
         }
         let previous = self.radio;
         self.radio = target
@@ -655,7 +660,7 @@ impl Menu {
                 &mut self.settings_audio,
             );
         }
-        self.service_picker_controls(true);
+        self.service_picker_controls(true, false);
         self.skirmish.service_held();
         self.multiplayer.service_held();
         self.skirmish.advance_highlight();
@@ -983,7 +988,7 @@ impl Menu {
         self.profile.pointer(p);
         self.single.pointer(p);
         self.select(self.hit(p), self.pressed);
-        self.service_picker_controls(false);
+        self.service_picker_controls(false, false);
     }
     fn picker_target(&self) -> Option<((u8, usize), PickerControl)> {
         if self.pending.is_some()
@@ -1012,7 +1017,7 @@ impl Menu {
             None
         }
     }
-    fn service_picker_controls(&mut self, service: bool) {
+    fn service_picker_controls(&mut self, service: bool, press: bool) {
         if !self.pressed {
             self.picker_input.cancel();
             return;
@@ -1054,7 +1059,7 @@ impl Menu {
             }
         }
         let target = self.picker_target();
-        if let Some((page, i)) = self.picker_input.sample_target(target, service) {
+        if let Some((page, i)) = self.picker_input.sample_target(target, service, press) {
             match page {
                 6 => self.profile.activate(i),
                 13 => self.load.activate(i),
@@ -1401,7 +1406,7 @@ impl Menu {
             self.activate();
         }
         self.select(self.selected, pressed);
-        self.service_picker_controls(false);
+        self.service_picker_controls(false, pressed);
     }
     pub fn activate(&mut self) {
         self.activate_inner();
