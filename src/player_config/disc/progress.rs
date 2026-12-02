@@ -203,9 +203,11 @@ impl ApplicationHandler<Update> for App {
                     (done as f64 / total as f64).clamp(0., 1.) as f32
                 };
                 if let Some(g) = &self.graphics {
-                    g.window.set_title(&format!(
-                        "{}% — {done}/{total} bytes — {path} — Escape cancels",
-                        (self.fraction * 100.) as u32
+                    g.window.set_title(&progress_title(
+                        (self.fraction * 100.) as u32,
+                        done,
+                        total,
+                        &path,
                     ));
                     g.window.request_redraw();
                 }
@@ -231,6 +233,10 @@ impl ApplicationHandler<Update> for App {
             _ => {}
         }
     }
+}
+fn progress_title(percent: u32, done: u64, total: u64, path: &str) -> String {
+    let path = super::super::setup_report::compact_path(std::path::Path::new(path));
+    format!("{percent}% — Escape cancels — {done}/{total} bytes — {path}")
 }
 struct Graphics {
     window: Arc<Window>,
@@ -361,5 +367,15 @@ impl Graphics {
         }
         self.queue.submit([encoder.finish()]);
         self.queue.present(frame);
+    }
+}
+#[cfg(test)]
+mod title_tests {
+    #[test]
+    fn cancellation_stays_visible_before_a_long_file_name() {
+        let title = super::progress_title(25, 1024, 4096, &"invented-folder/".repeat(1000));
+        assert!(title.starts_with("25% — Escape cancels"));
+        assert!(title.chars().count() < 150);
+        assert!(title.contains('…'));
     }
 }

@@ -5,6 +5,9 @@ use std::path::{Path, PathBuf};
 mod linux;
 
 pub(super) trait Backend {
+    fn record_message_details(&mut self, _title: &str, _text: &str) -> Option<PathBuf> {
+        None
+    }
     fn open_folder(&mut self, _path: &Path) -> Result<(), String> {
         Err("Your desktop does not provide a folder opener".into())
     }
@@ -56,6 +59,7 @@ impl MessageDialog {
         self
     }
     pub fn show(mut self, backend: &mut impl Backend) -> MessageDialogResult {
+        self.shorten_if_needed(backend);
         if cfg!(windows) {
             self.explain_standard_buttons();
         }
@@ -70,6 +74,18 @@ impl MessageDialog {
             (reply, _) => reply,
         }
     }
+    fn shorten_if_needed(&mut self, backend: &mut impl Backend) {
+        if let Some(prefix) = shortened_description(&self.description) {
+            let more = match backend.record_message_details(&self.title, &self.description) {
+                Some(path) => format!(
+                    "More details were saved to:\n{}",
+                    crate::player_config::setup_report::compact_path(&path)
+                ),
+                None => "More details are in the terminal output.".into(),
+            };
+            self.description = format!("{prefix}\n\nThis message was shortened. {more}");
+        }
+    }
     pub(super) fn explain_standard_buttons(&mut self) {
         // rfd's MessageBoxW backend returns Yes/No and cannot rename buttons.
         if let MessageButtons::YesNoCancelCustom(first, second, cancel) = &self.buttons {
@@ -78,6 +94,44 @@ impl MessageDialog {
             ));
         }
     }
+}
+
+fn shortened_description(text: &str) -> Option<String> {
+    let mut lines = Vec::new();
+    for line in text.split('\n') {
+        let mut chars = line.chars().peekable();
+        loop {
+            lines.push(chars.by_ref().take(40).collect::<String>());
+            if lines.len() > 26 {
+                // Keep the final recovery paragraph as well as the diagnosis.
+                let ending = text.rsplit("\n\n").next().unwrap_or("");
+                let ending_lines: usize = ending
+                    .lines()
+                    .map(|line| line.chars().count().div_ceil(40).max(1))
+                    .sum();
+                if ending != text && ending_lines <= 5 {
+                    return Some(format!("{}\n…\n{ending}", lines[..14].join("\n")));
+                }
+                return Some(lines[..20].join("\n"));
+            }
+            if chars.peek().is_none() {
+                break;
+            }
+        }
+    }
+    None
+}
+fn save_message_details(directory: &Path, title: &str, text: &str) -> std::io::Result<PathBuf> {
+    let file = directory.join("setup-message.txt");
+    let mut details = format!("{title}\n\n{text}");
+    if details.chars().count() > 32_000 {
+        details = details.chars().take(31_800).collect();
+        details.push_str(
+            "\n\nFurther details were omitted because this message exceeded the log limit.\n",
+        );
+    }
+    crate::durable_write::write(&file, details.as_bytes())?;
+    Ok(file)
 }
 
 pub(super) struct FileDialog {
@@ -121,6 +175,21 @@ pub(super) struct SystemBackend {
     failure: Option<String>,
 }
 impl Backend for SystemBackend {
+    fn record_message_details(&mut self, title: &str, text: &str) -> Option<PathBuf> {
+        let result = crate::player_config::disc::data_directory().and_then(|data| {
+            let directory = data
+                .parent()
+                .ok_or("Cannot locate the setup message folder")?;
+            save_message_details(directory, title, text).map_err(|error| error.to_string())
+        });
+        match result {
+            Ok(file) => Some(file),
+            Err(error) => {
+                eprintln!("{title}: {text}\nCould not save message details: {error}");
+                None
+            }
+        }
+    }
     fn open_folder(&mut self, path: &Path) -> Result<(), String> {
         if !path.is_dir() {
             return Err("This folder is not available yet".into());
@@ -222,6 +291,7 @@ pub(super) mod tests {
     use std::collections::VecDeque;
     #[derive(Default)]
     pub(in super::super) struct FakeBackend {
+        pub recorded_details: Vec<(String, String)>,
         pub opened_folders: Vec<PathBuf>,
         pub failure: Option<String>,
         pub statuses: Vec<String>,
@@ -231,6 +301,10 @@ pub(super) mod tests {
         pub pickers: Vec<(FileDialog, bool)>,
     }
     impl Backend for FakeBackend {
+        fn record_message_details(&mut self, title: &str, text: &str) -> Option<PathBuf> {
+            self.recorded_details.push((title.into(), text.into()));
+            Some("engine/setup-message.txt".into())
+        }
         fn open_folder(&mut self, path: &Path) -> Result<(), String> {
             self.opened_folders.push(path.into());
             Ok(())
@@ -256,6 +330,73 @@ pub(super) mod tests {
             self.pickers.push((request, folder));
             self.picks.pop_front().expect("unexpected picker")
         }
+    }
+    #[test]
+    fn long_messages_keep_the_action_mapping_and_record_the_complete_body() {
+        let original = format!(
+            "Setup could not use this folder.\n{}\n\nChoose a different folder, or cancel setup.",
+            "/invented-long-folder".repeat(2000)
+        );
+        let mut backend = FakeBackend {
+            replies: [MessageDialogResult::No].into(),
+            ..Default::default()
+        };
+        let result = MessageDialog::new()
+            .set_title("Engine setup")
+            .set_description(&original)
+            .set_buttons(MessageButtons::YesNoCancelCustom(
+                "Try again".into(),
+                "Choose other files".into(),
+                "Cancel setup".into(),
+            ))
+            .show(&mut backend);
+        assert_eq!(
+            result,
+            MessageDialogResult::Custom("Choose other files".into())
+        );
+        assert_eq!(backend.recorded_details[0].1, original);
+        assert_eq!(
+            shortened_description(&"x".repeat(2000))
+                .unwrap()
+                .lines()
+                .count(),
+            20
+        );
+        let mut request = backend.messages.pop().unwrap();
+        assert!(request.description.contains("message was shortened"));
+        assert!(
+            request
+                .description
+                .contains("Choose a different folder, or cancel setup.")
+        );
+        assert!(request.description.contains("setup-message.txt"));
+        if !cfg!(windows) {
+            request.explain_standard_buttons();
+        }
+        assert!(request.description.contains("Yes: Try again"));
+        let lines: usize = request
+            .description
+            .lines()
+            .map(|line| line.chars().count().div_ceil(40).max(1))
+            .sum();
+        assert!(lines <= 30, "{lines} wrapped lines");
+    }
+    #[test]
+    fn message_logs_are_bounded_and_leave_other_files_unchanged() {
+        let temp = tempfile::tempdir().unwrap();
+        let keep = temp.path().join("keep.txt");
+        std::fs::write(&keep, "proof-qv8-nx3").unwrap();
+        let file = save_message_details(
+            &temp.path().join("engine"),
+            "Engine title",
+            &"message-xq7 ".repeat(10_000),
+        )
+        .unwrap();
+        assert!(std::fs::metadata(&file).unwrap().len() <= 32_000);
+        let text = std::fs::read_to_string(file).unwrap();
+        assert!(text.starts_with("Engine title"));
+        assert!(text.contains("Further details were omitted"));
+        assert_eq!(std::fs::read_to_string(keep).unwrap(), "proof-qv8-nx3");
     }
     #[test]
     fn fake_backend_records_message_and_picker_without_native_ui() {
