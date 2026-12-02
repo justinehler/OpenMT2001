@@ -204,22 +204,12 @@ impl Intro {
                         }
                     }
                 }
-                if !planning.close
-                    && planning.pending.is_none()
-                    && (planning.needs_quote || planning.submit)
-                {
-                    match planning.request() {
-                        Ok(form) => {
-                            planning.quote_request = Some(form.clone());
-                            build_request = Some((form, planning.submit));
-                        }
-                        Err(error) => {
-                            planning.fail(error);
-                            planning.dirty = true;
-                        }
+                match planning.take_build_request() {
+                    Ok(request) => build_request = request,
+                    Err(error) => {
+                        planning.fail(error);
+                        planning.dirty = true;
                     }
-                    planning.needs_quote = false;
-                    planning.submit = false;
                 }
                 if planning.close {
                     if planning.restore_property_mode {
