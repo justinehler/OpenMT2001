@@ -251,6 +251,28 @@ pub fn rights_message_bounds([l, t, r, _]: [f32; 4]) -> [f32; 4] {
     [l + 5., t + 80., r - 5., t + 180.]
 }
 
+/// Page+0xc4 caption refreshed by 405540, using synthetic-testable drawing.
+pub fn paint_selection_status(
+    fonts: &mut [Surface],
+    tab: &[u8],
+    bounds: [f32; 4],
+    strings: &[Vec<u8>],
+    state: &crate::utility_report::View,
+    color: u32,
+) -> Result<(), String> {
+    if let Some(id) = state.selection_caption() {
+        paint_title(
+            fonts,
+            tab,
+            rights_message_bounds(bounds),
+            &strings[id as usize],
+            Align::Left,
+            color,
+        )?;
+    }
+    Ok(())
+}
+
 /// A 43e9a0 text control with 440540's defaults (no insets, no line gap,
 /// palette row colour), wrapped to its width by 4e7a90 and placed by 4406a0.
 /// The line advance is the font's W height (nine units for font3). Returns
@@ -363,6 +385,41 @@ mod tests {
             bytes[at..at + 4].copy_from_slice(&0.25f32.to_le_bytes());
         }
         bytes
+    }
+
+    #[test]
+    fn pending_auction_notice_only_paints_on_lease_page() {
+        let tab = ui::synthetic_text_font(6, 9);
+        let strings = vec![vec![33, 34, 35]; 1408];
+        let mut state = crate::utility_report::View::default();
+        state.select(Some(4));
+        state.apply_property_status(&[4]);
+        let paint = |state: &crate::utility_report::View| {
+            let mut pages = vec![Surface::solid(); 2];
+            paint_selection_status(
+                &mut pages,
+                &tab,
+                [20., 30., 160., 300.],
+                &strings,
+                state,
+                0xffffffff,
+            )
+            .unwrap();
+            pages.iter().map(|page| page.vertices.len()).sum::<usize>()
+        };
+        for report in 0..5 {
+            state.property_tab = report;
+            assert_eq!(paint(&state), 0, "report page {report}");
+        }
+        state.open_property_rights(4, 0);
+        assert_eq!(paint(&state), 0, "rights explanation owns its page");
+        state.open_property_offer(4);
+        assert!(paint(&state) > 0, "inactive lease page shows the notice");
+        state.close_property_offer();
+        assert_eq!(paint(&state), 0, "returning to the retained report");
+        state.open_property_offer(4);
+        state.apply_property_status(&[]);
+        assert_eq!(paint(&state), 0, "auction cleanup clears the notice");
     }
 
     #[test]
