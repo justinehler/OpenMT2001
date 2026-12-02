@@ -464,7 +464,6 @@ impl Assets {
             pressed: None,
             button_down: false,
             list_selected: false,
-            unserviced_press: None,
             scroll_repeat: Default::default(),
             click_latch: None,
             slider_capture: None,
@@ -1151,7 +1150,6 @@ pub struct State {
     button_down: bool,
     list_selected: bool,
     /// Press no frame has serviced yet; still held here after a quick release.
-    unserviced_press: Option<[f32; 2]>,
     scroll_repeat: ui::ButtonRepeat,
     click_latch: Option<u8>,
     // Original432360 event5 retains the slider until event6, including
@@ -1679,14 +1677,10 @@ impl State {
         if p != self.pointer {
             self.pointer = p;
             self.track_plate();
-            if self.step == 1
-                && let Some(id) = self.hovered_business()
-            {
-                self.preview_business = Some(id);
-            }
             self.dirty = true;
         }
         self.sample_captured_slider();
+        self.refresh_business_preview();
     }
     /// 0x443350/0x43c8e0 retain the enabled pressed child until release.
     pub fn enabled_cursor_hover(&self) -> bool {
@@ -1830,12 +1824,24 @@ impl State {
                 -1
             });
         }
+        self.refresh_business_preview();
     }
     pub fn scroll(&mut self, delta: i32) {
         if self.step == 1 {
             self.scroll = (self.scroll as i64 - i64::from(delta))
                 .clamp(0, self.business_scroll_maximum() as i64) as usize;
             self.dirty = true;
+            self.refresh_business_preview();
+        }
+    }
+    // 424600 refreshes the commodity list from the current use row every service.
+    fn refresh_business_preview(&mut self) {
+        if self.step == 1 {
+            let next = self.hovered_business();
+            if self.preview_business != next {
+                self.preview_business = next;
+                self.dirty = true;
+            }
         }
     }
     fn hovered_business(&self) -> Option<u32> {
@@ -1885,11 +1891,8 @@ impl State {
     /// One phase5 input service, including a stationary hold. The list handlers
     /// 0x42eae0/0x431c90 notify 0x424600 before release; consume this press so
     /// the newly displayed step cannot select a second row from the same hold.
-    /// A click that ended before any frame gets this one service too. The
-    /// original drops it; touchpad taps can deliver both edges together.
     pub fn service_held(&mut self) -> bool {
-        let tap = self.unserviced_press.take().filter(|_| !self.button_down);
-        if (!self.button_down && tap.is_none())
+        if !self.button_down
             || self.list_selected
             || self.close
             || self.message.is_some()
@@ -1899,7 +1902,7 @@ impl State {
         {
             return false;
         }
-        let Some(p) = tap.or(self.pointer) else {
+        let Some(p) = self.pointer else {
             return false;
         };
         match self.step {
@@ -1973,7 +1976,6 @@ impl State {
         self.button_down = false;
         self.pressed = None;
         self.list_selected = true;
-        self.unserviced_press = None;
         self.click_latch = None;
         self.slider_capture = None;
         self.drag = None;
@@ -1986,11 +1988,8 @@ impl State {
         }
         let press = down && !self.button_down;
         self.button_down = down;
-        // Release actions below return early, which drops the unserviced press.
-        let unserviced = self.unserviced_press.take();
         if down {
             self.list_selected = false;
-            self.unserviced_press = if press { self.pointer } else { unserviced };
         }
         if !down {
             self.scroll_repeat.cancel();
@@ -2102,7 +2101,7 @@ impl State {
             return true;
         }
         match self.step {
-            0 | 1 => self.unserviced_press = unserviced,
+            0 | 1 => (),
             2 => {
                 if let (Some(first), Some(grid)) = (self.drag.take(), &self.grid)
                     && !self.parent_hit(p)
@@ -4015,7 +4014,6 @@ mod plate_readout_tests {
             pressed: None,
             button_down: false,
             list_selected: false,
-            unserviced_press: None,
             scroll_repeat: Default::default(),
             click_latch: None,
             slider_capture: None,
@@ -4858,6 +4856,54 @@ mod type_list_tests {
     }
 
     #[test]
+    fn use_preview_clears_on_headings_separators_and_pointer_exit() {
+        let mut state = planner(1);
+        state.step = 1;
+        state.display_rows = vec![
+            BusinessRow::Business(7),
+            BusinessRow::Heading(101),
+            BusinessRow::Separator,
+            BusinessRow::Business(9),
+        ];
+        for (row, expected) in [(0, Some(7)), (1, None), (3, Some(9)), (2, None)] {
+            state.pointer(Some([
+                100,
+                (2. * (BUSINESS_ROW_TOP + row as f32 * BUSINESS_ROW_HEIGHT + 2.)) as i32,
+            ]));
+            assert_eq!(state.preview_business, expected);
+        }
+        state.pointer(Some([100, (2. * (BUSINESS_ROW_TOP + 2.)) as i32]));
+        assert_eq!(state.preview_business, Some(7));
+        state.pointer(None);
+        assert_eq!(state.preview_business, None);
+    }
+    #[test]
+    fn use_preview_follows_stationary_pointer_after_scroll_and_service() {
+        let mut state = planner(1);
+        state.step = 1;
+        state.display_rows = (0..20).map(BusinessRow::Business).collect();
+        state.pointer(Some([100, (2. * (BUSINESS_ROW_TOP + 2.)) as i32]));
+        assert_eq!(state.preview_business, Some(0));
+        state.scroll(-1);
+        assert_eq!(state.preview_business, Some(1));
+        // A current row can also change during the parent service.
+        state.display_rows[1] = BusinessRow::Heading(102);
+        state.held_update();
+        assert_eq!(state.preview_business, None);
+        state.pointer(Some([
+            (BUSINESS_DOWN[0] + BUSINESS_DOWN[2]) as i32,
+            (BUSINESS_DOWN[1] + BUSINESS_DOWN[3]) as i32,
+        ]));
+        state.mouse(true);
+        state.held_update();
+        assert_eq!(
+            state.preview_business, None,
+            "scroll-arrow hover has no commodity preview"
+        );
+        state.mouse(false);
+    }
+
+    #[test]
     fn planner_keeps_supplied_styles_for_late_and_invalid_eras() {
         let mut assets = assets();
         assets.styles = (0..8)
@@ -5142,27 +5188,26 @@ mod type_list_tests {
     }
 
     #[test]
-    fn click_ending_before_a_frame_selects_its_row_once() {
+    fn click_ending_before_a_frame_never_selects_a_row() {
         let mut state = planner(1);
         state.pointer(Some([200, 100]));
         state.mouse(true);
         assert!(!state.mouse(false));
-        assert_eq!(state.step, 0, "release itself selects nothing");
         state.pointer(Some([700, 700]));
-        assert!(state.service_held(), "the next frame sees the click");
-        assert_eq!((state.kind, state.step), (0, 1));
-        assert_eq!(state.take_tutorial_control(), Some(86));
-        assert!(!state.service_held());
-
+        assert!(
+            !state.service_held(),
+            "the held phase never sampled this press"
+        );
+        assert_eq!(state.step, 0);
+        assert_eq!(state.take_tutorial_control(), None);
+        state.step = 1;
         state.display_rows = vec![BusinessRow::Business(0)];
-        let row = business_row_points().next().unwrap();
-        state.pointer(Some(row));
+        state.pointer(Some(business_row_points().next().unwrap()));
         state.mouse(true);
         state.mouse(false);
-        assert!(state.service_held());
-        assert_eq!((state.step, state.business), (2, Some(0)));
-        assert_eq!(state.take_tutorial_control(), Some(87));
         assert!(!state.service_held());
+        assert_eq!((state.step, state.business), (1, None));
+        assert_eq!(state.take_tutorial_control(), None);
     }
 
     #[test]

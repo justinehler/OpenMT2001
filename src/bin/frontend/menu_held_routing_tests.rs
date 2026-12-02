@@ -7,7 +7,7 @@ pub(crate) fn center(b: [f32; 4]) -> [f32; 2] {
 }
 
 /// Drive the same Menu edges/motion and cue sampler consumed by App. Sound
-/// admission is separate from armed release, including crossing another button.
+/// admission retains the captured child while armed release still checks its bounds.
 pub(crate) fn sequence(menu: &mut Menu, point: [f32; 2], across: [f32; 2]) {
     menu.pointer(point);
     assert!(!menu.light_click_on_held_entry(), "hover is silent");
@@ -19,20 +19,20 @@ pub(crate) fn sequence(menu: &mut Menu, point: [f32; 2], across: [f32; 2]) {
     }
     menu.pointer(across);
     assert!(
-        menu.light_click_on_held_entry(),
-        "cross another enabled button"
+        !menu.light_click_on_held_entry(),
+        "captured button suppresses other entries"
     );
     assert!(!menu.light_click_on_held_entry());
     menu.pointer(point);
     assert!(
-        menu.light_click_on_held_entry(),
+        !menu.light_click_on_held_entry(),
         "held re-entry after crossing"
     );
     menu.pointer(OFF);
     assert!(!menu.light_click_on_held_entry(), "non-button leave");
     menu.pointer(point);
     assert!(
-        menu.light_click_on_held_entry(),
+        !menu.light_click_on_held_entry(),
         "held re-entry after leave"
     );
     menu.pointer(OFF);
@@ -92,7 +92,7 @@ fn mode3_registration_menu_route_respects_empty_and_mandatory_gates() {
             menu.pointer(OFF);
             assert!(!menu.light_click_on_held_entry());
             menu.pointer(ok);
-            assert!(menu.light_click_on_held_entry());
+            assert!(!menu.light_click_on_held_entry());
             menu.pointer(OFF);
             menu.mouse_button(false);
             assert!(!menu.light_click_on_held_entry());
@@ -151,7 +151,7 @@ fn mode3_profile_prompt_menu_route_preserves_delete_and_duplicate_replies() {
     menu.pointer(OFF);
     assert!(!menu.light_click_on_held_entry());
     menu.pointer(ok);
-    assert!(menu.light_click_on_held_entry());
+    assert!(!menu.light_click_on_held_entry());
     menu.pointer(OFF);
     menu.mouse_button(false);
     assert!(!menu.light_click_on_held_entry());
@@ -177,7 +177,7 @@ pub(crate) fn one_button_sequence(menu: &mut Menu, point: [f32; 2]) {
     menu.pointer(OFF);
     assert!(!menu.light_click_on_held_entry());
     menu.pointer(point);
-    assert!(menu.light_click_on_held_entry());
+    assert!(!menu.light_click_on_held_entry());
     menu.pointer(OFF);
     assert!(!menu.light_click_on_held_entry());
     menu.mouse_button(false);

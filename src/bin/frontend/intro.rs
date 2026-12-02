@@ -18,6 +18,9 @@ mod camera_producer;
 mod citizen;
 #[path = "intro/city_click.rs"]
 mod city_click;
+#[cfg(test)]
+#[path = "intro/city_click_pointer_tests.rs"]
+mod city_click_pointer_tests;
 #[path = "intro/city_keys.rs"]
 mod city_keys;
 #[path = "intro/city_ui.rs"]
@@ -1293,6 +1296,10 @@ enum FreshRequest {
     },
     ToggleSpeed,
     ComparisonMode(usize),
+    PropertyReportCompletion {
+        category: usize,
+        today: bool,
+    },
     DismissPrompt(u32, Option<mpsc::Sender<Vec<crate::prompt::Request>>>),
     TutorialControl(u32),
     TutorialProducer {

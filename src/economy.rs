@@ -1495,26 +1495,51 @@ pub fn purchase_business_record(
     let stock = u16::from_le_bytes(record[at + 0x80..at + 0x82].try_into().unwrap());
     let float = |offset| f32::from_le_bytes(record[offset..offset + 4].try_into().unwrap());
     let price = float(0x1c4 + slot * 4);
-    let q = crate::x87::Sum::from_i32(quantity);
-    let mut proceeds = q;
-    proceeds.mul_f32(price)?;
-    let mut profit = crate::x87::Sum::from_f32(price)?;
-    profit.add(crate::x87::Sum::from_f32(unit_cost)?.negated());
-    profit.mul(q);
-    profit.add_f32(float(at + 0x94))?;
-    let add_proceeds = |old| -> Result<f32, String> {
-        let mut sum = proceeds;
-        sum.add_f32(old)?;
-        Ok(sum.to_f32())
+    use crate::x87::{Sum, exceptional};
+    let q = Sum::from_i32(quantity);
+    let proceeds = Sum::from_f32(price).map(|mut value| {
+        value.mul(q);
+        value
+    });
+    let extended_proceeds = proceeds
+        .map(Sum::to_f64)
+        .unwrap_or_else(|_| exceptional::mul(f64::from(quantity), f64::from(price)));
+    let rounded_proceeds = proceeds
+        .map(Sum::to_f32)
+        .unwrap_or(extended_proceeds as f32);
+    let profit = (|| -> Result<f32, &'static str> {
+        let mut profit = Sum::from_f32(price)?;
+        profit.add(Sum::from_f32(unit_cost)?.negated());
+        profit.mul(q);
+        profit.add_f32(float(at + 0x94))?;
+        Ok(profit.to_f32())
+    })()
+    .unwrap_or_else(|_| {
+        exceptional::add(
+            exceptional::mul(
+                exceptional::sub(f64::from(price), f64::from(unit_cost)),
+                f64::from(quantity),
+            ),
+            f64::from(float(at + 0x94)),
+        ) as f32
+    });
+    let add_proceeds = |old| {
+        proceeds
+            .and_then(|mut sum| {
+                sum.add_f32(old)?;
+                Ok(sum.to_f32())
+            })
+            .unwrap_or_else(|_| exceptional::add(extended_proceeds, f64::from(old)) as f32)
     };
     // FST at 004626b8 rounds the argument without discarding the x87 value.
+    // Masked exceptional arithmetic still reaches stock, history and cash stores.
     let updates = [
-        (at + 0x94, profit.to_f32()),
-        (at + 0xa4, add_proceeds(float(at + 0xa4))?),
-        (0x24, add_proceeds(float(0x24))?),
+        (at + 0x94, profit),
+        (at + 0xa4, add_proceeds(float(at + 0xa4))),
+        (0x24, add_proceeds(float(0x24))),
         (
             0x1c,
-            (f64::from(proceeds.to_f32()) + f64::from(float(0x1c))) as f32,
+            exceptional::add(f64::from(rounded_proceeds), f64::from(float(0x1c))) as f32,
         ),
     ];
     for (offset, value) in updates {
@@ -1534,7 +1559,7 @@ pub fn purchase_business_record(
         .copy_from_slice(&sold.wrapping_add(quantity as i16).to_le_bytes());
     let posted = owner.is_some();
     if let Some(owner) = owner {
-        owner.post(proceeds.to_f32(), 0x23)?;
+        owner.post(rounded_proceeds, 0x23)?;
         owner.retail_counters[0] = owner.retail_counters[0].wrapping_add(quantity.wrapping_mul(20));
         owner.retail_counters[1] = owner.retail_counters[1].wrapping_add(quantity);
     }
@@ -1543,7 +1568,7 @@ pub fn purchase_business_record(
     if elapsed >= 100 || elapsed == 0 {
         record[0x214..0x218].copy_from_slice(&tick.to_le_bytes());
     }
-    Ok(posted.then(|| proceeds.to_f32()))
+    Ok(posted.then_some(rounded_proceeds))
 }
 
 /// Apply 00461c40 to a loaded business record. Prices retain runtime catalog
@@ -2844,6 +2869,52 @@ mod tests {
         );
         // Retail turnover is a ledger-only record, never a cash notification.
         assert_eq!(players[0].ledger(0x13), Some(-10.));
+    }
+
+    #[test]
+    fn purchase_oversized_price_preserves_sale_mutations() {
+        for (quantity, expected_stock) in [(3, 8), (0, 11)] {
+            let mut record = [0; 0x220];
+            record[0x80..0x82].copy_from_slice(&11u16.to_le_bytes());
+            record[0x218..0x21c].copy_from_slice(&11i32.to_le_bytes());
+            record[0x1c4..0x1c8].copy_from_slice(&f32::INFINITY.to_le_bytes());
+            let mut owner = daily_test_players().remove(0);
+            let result =
+                purchase_business_record(&mut record, 0, 2, 7., quantity, 137, Some(&mut owner));
+            assert!(result.is_ok(), "exceptional sale must complete: {result:?}");
+            assert_eq!(
+                u16::from_le_bytes(record[0x80..0x82].try_into().unwrap()),
+                expected_stock
+            );
+            assert_eq!(
+                i32::from_le_bytes(record[0x218..0x21c].try_into().unwrap()),
+                i32::from(expected_stock)
+            );
+            assert_eq!(
+                u16::from_le_bytes(record[0x82..0x84].try_into().unwrap()),
+                quantity as u16
+            );
+            for at in [0x94, 0xa4, 0x24, 0x1c] {
+                let value = f32::from_le_bytes(record[at..at + 4].try_into().unwrap());
+                if quantity == 0 {
+                    assert!(value.is_nan(), "field {at:x}");
+                } else {
+                    assert_eq!(value, f32::INFINITY, "field {at:x}");
+                }
+            }
+            assert_eq!(owner.retail_counters, [quantity * 20, quantity]);
+            assert_eq!(
+                u32::from_le_bytes(record[0x214..0x218].try_into().unwrap()),
+                137
+            );
+            if quantity == 0 {
+                assert!(owner.cash.is_nan());
+                assert!(owner.ledger(0x23).unwrap().is_nan());
+            } else {
+                assert_eq!(owner.cash, f32::INFINITY);
+                assert_eq!(owner.ledger(0x23), Some(f32::INFINITY));
+            }
+        }
     }
 
     #[test]

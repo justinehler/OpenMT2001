@@ -484,3 +484,78 @@ mod synthetic_economy {
         "/../../tests/support/economy_defaults.rs"
     ));
 }
+
+#[test]
+fn resident_escape_input_keeps_inspection_and_camera_with_the_pause_gate() {
+    use camera_producer::{Controls, Initial, Producer, new_process_owner};
+    for paused in [true, false] {
+        let epoch = epoch();
+        let (camera, controls) = super::super::fresh_city_camera();
+        let fresh = Controls {
+            camera,
+            controls,
+            inertia: openmt2001::camera::BlockCameraInertia::new(camera.eye, camera.target),
+            saved: false,
+            building: false,
+            building_angle: 0.,
+            selected: None,
+        };
+        let initial = Initial::prepare(None, None, fresh).unwrap();
+        let (publisher, _reader) = crate::save_menu::camera_source::channel(epoch);
+        let mut parked = Some(new_process_owner().unwrap());
+        let mut producer = Producer::attach(&mut parked, publisher, &initial).unwrap();
+        let before = producer.capture();
+        let (_pool, snapshot) = snapshot_fixture();
+        let selection = producer.select_citizen(&snapshot, false).unwrap();
+        let selected_camera = producer.capture();
+        assert_ne!(selected_camera, before);
+        let mut view = Box::new(
+            camera_live::host_primary_containing_tests::inspection_products(
+                openmt2001::render_scene::Scene::routing_test_fixture(),
+                [0.; 4],
+                [0.; 4],
+                [0.; 4],
+                crate::auction_audio::Assets::routing_test_fixture(),
+                crate::transport_audio::Assets::routing_test_fixture(),
+                crate::era_audio::Assets::routing_test_fixture(),
+                crate::gameplay_sound::Assets::default(),
+            ),
+        );
+        view.camera_producer = Some(producer);
+        view.citizen.select(
+            snapshot,
+            false,
+            Return {
+                controls: fresh,
+                raw: before,
+                selection,
+                details: false,
+            },
+        );
+        let (sender, requests) = mpsc::channel();
+        view._fresh_session = Some(sender);
+        super::super::input::escape_in_city(
+            &mut view,
+            super::super::city_keys::EscapePanel::Resident,
+            paused,
+        )
+        .unwrap();
+        assert!(
+            view.citizen.active.is_some(),
+            "Escape retains the resident under Options and pause"
+        );
+        assert_eq!(
+            view.camera_producer.as_ref().unwrap().capture(),
+            selected_camera
+        );
+        assert_eq!(view.game_options.open, !paused);
+        if paused {
+            assert!(requests.try_recv().is_err());
+        } else {
+            assert!(matches!(
+                requests.try_recv().unwrap(),
+                FreshRequest::Options { open: true, .. }
+            ));
+        }
+    }
+}

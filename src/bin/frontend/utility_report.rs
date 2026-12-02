@@ -251,6 +251,7 @@ pub struct View {
     pub property_control_hover: Option<u32>,
     property_control_pressed: Option<u32>,
     property_amount_repeat: ui::ButtonRepeat,
+    property_decrement_disabled: bool,
     property_initialize_amount: bool,
 }
 impl View {
@@ -375,6 +376,12 @@ impl View {
         if self.property_control_hover.is_some() || self.property_control_pressed.is_some() {
             if down {
                 self.property_control_pressed = self.property_control_hover;
+                if self.property_control_pressed == Some(PROPERTY_TITLE_CONTROL) {
+                    // The title keeps 442600's mode 2: 443360 publishes on
+                    // press. Dragging outside cannot cancel this selection.
+                    self.property_reselect = self.category;
+                    self.refresh_property_offer();
+                }
                 if let Some(control @ (100 | 101)) = self.property_control_pressed {
                     self.property_amount_repeat.press();
                     self.adjust_property_amount(control == 101);
@@ -383,12 +390,6 @@ impl View {
                 && self.property_control_hover == Some(control)
             {
                 match control {
-                    PROPERTY_TITLE_CONTROL => {
-                        // 404460 forces selection publication even for the same
-                        // block; 41f290/4024b0 re-enter the retained report/mode.
-                        self.property_reselect = self.category;
-                        self.refresh_property_offer();
-                    }
                     9 => {
                         self.close_property_offer();
                         self.close_property_rights();
@@ -646,11 +647,8 @@ impl View {
                     && !request.initialize_amount
                 {
                     if inspection.panel.visible != 0 && inspection.panel.amount_visible != 0 {
-                        inspection.panel.amount = self
-                            .property_panel
-                            .amount
-                            .max(inspection.panel.minimum)
-                            .min(inspection.panel.maximum);
+                        inspection.panel.amount =
+                            self.property_panel.amount.max(inspection.panel.minimum);
                     }
                     request.panel = inspection.panel;
                 }
@@ -667,7 +665,11 @@ impl View {
     pub fn property_error(&self) -> Option<&str> {
         self.property_error.as_deref()
     }
+    pub fn property_control_enabled(&self, control: u32) -> bool {
+        control != 100 || !self.property_decrement_disabled
+    }
     pub fn property_control_pointer(&mut self, control: Option<u32>) {
+        let control = control.filter(|&id| self.property_control_enabled(id));
         self.dirty |= self.property_control_hover != control;
         self.property_control_hover = control;
         if control.is_some() || self.property_offer_open {
@@ -682,12 +684,27 @@ impl View {
         if !self.property_offer_open
             || self.property_panel.visible == 0
             || self.property_panel.amount_visible == 0
+            || !self.property_control_enabled(if increase { 101 } else { 100 })
         {
             return;
         }
         let panel = &mut self.property_panel;
         let delta = if increase { panel.step } else { -panel.step };
-        panel.amount = (panel.amount + delta).max(panel.minimum).min(panel.maximum);
+        panel.amount = if increase {
+            (panel.amount + delta).min(panel.maximum)
+        } else {
+            (panel.amount + delta).max(panel.minimum)
+        };
+        if increase {
+            self.property_decrement_disabled = false;
+        } else if panel.amount <= panel.minimum {
+            self.property_decrement_disabled = true;
+            self.property_amount_repeat.cancel();
+            self.property_control_pressed = None;
+            if self.property_control_hover == Some(100) {
+                self.property_control_hover = None;
+            }
+        }
         if let Some(inspection) = &mut self.property_inspection {
             inspection.panel = *panel;
         }
@@ -809,6 +826,93 @@ mod tests {
         );
         view
     }
+    #[test]
+    fn property_amount_above_maximum_keeps_directional_clamps_and_pending_reply() {
+        let mut view = offer_view();
+        let mut reply = *view.property_panel_state().unwrap();
+        reply.panel.minimum = 287_600.;
+        reply.panel.amount = 288_200.;
+        view.apply_property_inspection(0, Ok(reply));
+        view.property_control_pointer(Some(100));
+        assert!(view.mouse(true));
+        assert_eq!(view.property_panel.amount, 288_100.);
+        // An older response keeps the newer amount, above the arrow maximum.
+        view.apply_property_inspection(0, Ok(reply));
+        assert_eq!(view.property_panel.amount, 288_100.);
+        assert_eq!(view.property_request.unwrap().panel.amount, 288_100.);
+        for _ in 0..20 {
+            view.held_update();
+        }
+        assert_eq!(view.property_panel.amount, 287_600.);
+        view.mouse(false);
+        view.property_control_pointer(Some(101));
+        assert!(view.mouse(true));
+        assert_eq!(view.property_panel.amount, reply.panel.maximum);
+        view.mouse(false);
+        // A decrement jumps back to the minimum without clamping to maximum.
+        view.property_control_pointer(Some(100));
+        assert!(view.mouse(true));
+        assert_eq!(view.property_panel.amount, 287_600.);
+        view.mouse(false);
+        view.property_control_pointer(Some(35));
+        view.mouse(true);
+        view.mouse(false);
+        let submitted = view.take_property_request().unwrap();
+        assert!(submitted.submit);
+        assert_eq!(submitted.panel.amount, 287_600.);
+    }
+
+    #[test]
+    fn property_decrement_disables_at_minimum_until_increment() {
+        let mut view = offer_view();
+        view.property_panel.amount = 1100.;
+        view.property_control_pointer(Some(100));
+        assert!(view.mouse(true));
+        assert_eq!(view.property_panel.amount, 1000.);
+        view.take_property_request().unwrap();
+        for _ in 0..30 {
+            view.held_update();
+        }
+        assert!(
+            view.take_property_request().is_none(),
+            "a disabled captured child stops repeating"
+        );
+        view.mouse(false);
+        view.property_control_pointer(Some(100));
+        assert_eq!(
+            view.property_control_hover, None,
+            "disabled child is not hoverable"
+        );
+        assert!(!view.mouse(true));
+        view.mouse(false);
+        view.property_control_pointer(Some(101));
+        assert!(view.mouse(true));
+        assert_eq!(view.property_panel.amount, 1100.);
+        view.mouse(false);
+        view.property_control_pointer(Some(100));
+        assert_eq!(view.property_control_hover, Some(100));
+        assert!(view.mouse(true));
+        assert_eq!(view.property_panel.amount, 1000.);
+    }
+
+    #[test]
+    fn property_decrement_keeps_an_assigned_minimum_above_the_upper_bound() {
+        let mut view = offer_view();
+        view.property_panel.amount = 176500.;
+        view.property_panel.minimum = 176500.;
+        view.property_panel.maximum = 100000.;
+        view.property_control_pointer(Some(100));
+        assert!(view.mouse(true));
+        assert_eq!(view.property_panel.amount, 176500.);
+        view.mouse(false);
+        view.property_control_pointer(Some(35));
+        view.mouse(true);
+        view.mouse(false);
+        let request = view.take_property_request().unwrap();
+        assert!(request.submit);
+        assert_eq!(request.panel.amount, 176500.);
+    }
+
     #[test]
     fn property_amount_arrows_press_repeat_and_release() {
         for (control, delta) in [(100, -100.), (101, 100.)] {
@@ -1170,9 +1274,8 @@ mod tests {
                 view.dirty = false;
                 view.property_control_pointer(Some(PROPERTY_TITLE_CONTROL));
                 assert!(view.mouse(true));
-                assert_eq!(view.take_property_reselect(), None);
-                assert!(view.mouse(false));
                 assert_eq!(view.take_property_reselect(), Some(7));
+                assert!(view.mouse(false));
                 assert_eq!(view.take_property_reselect(), None);
                 assert!(view.dirty);
                 assert_eq!(view.property_tab, 3);
@@ -1193,16 +1296,18 @@ mod tests {
         }
     }
     #[test]
-    fn property_title_release_outside_or_after_selection_change_does_not_reselect() {
+    fn property_title_press_reselects_before_release_outside_or_selection_change() {
         let mut view = View::default();
         view.select(Some(7));
         view.property_control_pointer(Some(PROPERTY_TITLE_CONTROL));
         assert!(view.mouse(true));
         view.property_control_pointer(None);
         assert!(view.mouse(false));
+        assert_eq!(view.take_property_reselect(), Some(7));
         assert_eq!(view.take_property_reselect(), None);
         view.property_control_pointer(Some(PROPERTY_TITLE_CONTROL));
         assert!(view.mouse(true));
+        assert_eq!(view.take_property_reselect(), Some(7));
         view.select(Some(2));
         view.property_control_pointer(Some(PROPERTY_TITLE_CONTROL));
         assert!(view.mouse(false));

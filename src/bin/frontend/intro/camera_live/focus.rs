@@ -178,7 +178,9 @@ impl Focus {
     }
     /// 0x43e750/43e0a0: a control's literal name takes the inline text path.
     fn show_inline_child(&mut self, key: ChildKey, glyphs: Vec<u8>) {
-        if self.child.is_some_and(|c| c.key == key) && self.inline.as_ref() == Some(&glyphs) {
+        if self.child.is_some_and(|c| c.key == key) {
+            // 43e750 changes the child's name, but 43e310 returns for the
+            // retained child. Keep both prepared text and dwell until re-entry.
             return;
         }
         self.visible = true;
@@ -393,6 +395,36 @@ mod panel_tests {
             focus.clear_child();
             assert_eq!(focus.inline_caption(), None);
         }
+    }
+
+    #[test]
+    fn portrait_name_reassignment_retains_caption_and_dwell_until_focus_change() {
+        let language = (0..224).collect::<Vec<u8>>();
+        let mut focus = Focus::default();
+        focus.show_player_hint(2, b"Arden", &language);
+        let first = focus.inline.clone().unwrap();
+        for _ in 0..19 {
+            focus.advance();
+        }
+        focus.show_player_hint(2, b"Briar", &language);
+        assert_eq!(focus.dwell, 19);
+        assert_eq!(focus.inline, Some(first.clone()));
+        for _ in 0..7 {
+            focus.advance();
+        }
+        assert_eq!(focus.inline_caption(), Some(first.as_slice()));
+        focus.show_player_hint(2, b"Cove", &language);
+        assert_eq!(focus.dwell, 26);
+        assert_eq!(focus.inline_caption(), Some(first.as_slice()));
+        focus.clear_child();
+        focus.show_player_hint(2, b"Cove", &language);
+        assert_eq!(focus.dwell, 0);
+        let next = openmt2001::prompt_format::map_text_lossy(b"Cove", &language);
+        assert_eq!(focus.inline, Some(next.clone()));
+        for _ in 0..26 {
+            focus.advance();
+        }
+        assert_eq!(focus.inline_caption(), Some(next.as_slice()));
     }
 
     fn world_target(building: Option<usize>) -> crate::tooltip::world::Target {

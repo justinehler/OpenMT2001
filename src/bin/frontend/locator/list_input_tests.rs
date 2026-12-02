@@ -86,7 +86,7 @@ fn all_six_lists_pulse_arrows_on_press_then_after_ten_held_services() {
         assert_eq!(state.mouse_action(Action::Scroll(1), false), None);
         service(&mut state, &layout, Action::Scroll(1), 360);
         assert_eq!(offset(&state), 3, "release adds no pulse");
-        // The opposite arrow has its own counter; the next press resets both.
+        // A new press may choose the opposite direction with a fresh counter.
         press(&mut state, &layout, Action::Scroll(-1));
         assert_eq!(offset(&state), 2);
         for _ in 0..60 {
@@ -176,6 +176,7 @@ fn captured_track_keeps_sampling_across_rows_and_outside_the_panel() {
         state.selected = Some(7);
         assert_eq!(assets.hit(&state, press), Action::ScrollTrack);
         state.mouse_input(&assets, Some(press), true);
+        state.service_held(&assets, Some(press)); // first held sample captures track
         // Crossing the row column must scroll the indicator, never select a row.
         let row = [100, 300];
         assert!(matches!(assets.hit(&state, row), Action::Select(_)));
@@ -188,5 +189,72 @@ fn captured_track_keeps_sampling_across_rows_and_outside_the_panel() {
         state.service_held(&assets, Some(row));
         assert_eq!(state.scroll, 0, "release retires the indicator capture");
         assert_eq!(state.selected, Some(7));
+    }
+}
+
+#[test]
+fn public_pointer_capture_keeps_arrow_direction_and_delays_track_capture() {
+    let mut assets = super::people_entry_tests::synthetic_assets();
+    let layout = layout();
+    assets.list = layout.list.bounds;
+    assets.scrollbar = layout.scrollbar;
+    let scene = Scene::routing_test_fixture();
+    let center = |b: [f32; 4]| [(b[0] + b[2]) as i32, (b[1] + b[3]) as i32];
+    let arrows = ui::slider_arrows(assets.scrollbar, true);
+    let (up, down) = (center(arrows[0]), center(arrows[1]));
+    let track = center(ui::slider_track(assets.scrollbar, true));
+    let row = [100, 180];
+    let pause = openmt2001::gameplay_values::panels::BUTTON_REPEAT_PAUSE_TICKS;
+    for index in 0..2 {
+        let mut state = page(index);
+        state.rows = (0..50).map(|kind| Row { label: kind, kind }).collect();
+        state.selected = Some(7);
+        assert_eq!(assets.hit(&state, down), Action::Scroll(1));
+        state.pointer(&assets, Some(down));
+        state.mouse(&assets, &scene, Some(down), true);
+        assert_eq!(state.scroll, 1);
+        assert!(matches!(assets.hit(&state, row), Action::Select(_)));
+        state.pointer(&assets, Some(row));
+        for _ in 0..pause + 2 {
+            state.service_held(&assets, Some(row));
+        }
+        assert_eq!(state.scroll, 1, "physical row suppresses scrolling");
+        assert_eq!(state.selected, Some(7), "captured arrow cannot select rows");
+        state.pointer(&assets, Some(up));
+        state.service_held(&assets, Some(up));
+        assert_eq!(
+            state.scroll, 2,
+            "opposite arrow preserves captured direction and elapsed delay"
+        );
+        state.mouse(&assets, &scene, Some(up), false);
+        state.service_held(&assets, Some(up));
+        assert_eq!(state.scroll, 2, "release ends repeat");
+        state.mouse(&assets, &scene, Some(up), true);
+        assert_eq!(state.scroll, 1, "new press changes direction");
+        state.mouse(&assets, &scene, Some(up), false);
+
+        state.scroll = 0;
+        state.mouse(&assets, &scene, Some(track), true);
+        assert_eq!(state.scroll, 0, "press does not sample track");
+        state.pointer(&assets, Some(row));
+        state.service_held(&assets, Some(row));
+        assert_eq!(state.scroll, 0, "uncaptured track can repick a row");
+        assert_ne!(state.selected, Some(7));
+        state.mouse(&assets, &scene, Some(row), false);
+        let selected = state.selected;
+        state.mouse(&assets, &scene, Some(track), true);
+        state.service_held(&assets, Some(track));
+        assert!(state.scroll > 0);
+        state.pointer(&assets, Some(row));
+        state.service_held(&assets, Some(row));
+        assert_eq!(state.scroll, layout.selection(row[1] as f32 * 0.5, 50));
+        assert_eq!(
+            state.selected, selected,
+            "captured track cannot select rows"
+        );
+        let last = state.scroll;
+        state.mouse(&assets, &scene, Some([800, 0]), false);
+        state.service_held(&assets, Some([800, 0]));
+        assert_eq!(state.scroll, last, "release does not sample track");
     }
 }

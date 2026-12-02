@@ -7,6 +7,9 @@ use crate::{
     },
 };
 
+/// Maximum encoded directory-name bytes admitted by the profile picker (498850).
+pub const PROFILE_PICKER_NAME_MAX_BYTES: usize = 31;
+
 /// Held UI services skipped after a mode-4 button's initial press (443360).
 pub const BUTTON_REPEAT_PAUSE_TICKS: u8 = 10;
 
@@ -232,3 +235,16 @@ pub const STRATEGIC_LABEL_BASELINE: i32 = 0;
 
 /// Left and right business detail arrows, each in normal/hover/held order.
 pub const BUSINESS_DETAIL_ARROW_IMAGES: [usize; 6] = [97, 98, 99, 101, 102, 103];
+
+/// Frame-clock mask and exclusive threshold for the comparison cash warning.
+pub const COMPARISON_CASH_FLASH_MASK: u32 = 31;
+pub const COMPARISON_CASH_FLASH_THRESHOLD: u32 = 16;
+/// Generic warning overlay used above the normal per-player cash icon.
+pub const COMPARISON_CASH_WARNING_IMAGE: usize = 180;
+
+/// Disabled lower child of the property amount spinner.
+pub const PROPERTY_AMOUNT_DISABLED_IMAGE: usize = 121;
+
+/// Resident name widgets share the title area's left/right edges.
+pub const RESIDENT_NAME_HEIGHT: f32 = 7.;
+pub const RESIDENT_NAME_LINE_STEP: f32 = 10.;

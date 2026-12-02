@@ -374,8 +374,12 @@ impl State {
         self.rows.iter().filter(|row| row.style != 2).count()
     }
     pub fn refresh(&mut self) -> Result<(), String> {
-        self.rows = if let Some(&index) = self.players.get(self.selected) {
-            report(&self.records[index], self.today)?
+        self.rows = if let Some(record) = self
+            .players
+            .get(self.selected)
+            .and_then(|&index| self.records.get(index))
+        {
+            report(record, self.today)?
         } else {
             vec![]
         };

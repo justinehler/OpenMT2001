@@ -45,35 +45,14 @@ fn accent(
     products: &[[u32; 2]; 6],
     hour: u32,
     today: bool,
-) -> bool {
-    let count = usize::from(info[0x4c]);
-    match word(b, 0) {
-        0 => {
-            let offset = if today || hour < 6 {
-                0x80
-            } else {
-                0x8a + usize::from(b[0x209]) * 2
-            };
-            if today && hour < 6 {
-                false
-            } else {
-                (0..count).map(|i| short(b, offset + i * 0x34)).sum::<u32>() == 0
-            }
-        }
-        1 if today && hour >= 6 => {
-            let occupied = if word(b, 4) == 42 {
-                short(b, 0x10)
-            } else {
-                (0..count)
-                    .filter(|&i| products[i][0] != u32::MAX)
-                    .map(|i| short(b, 0x82 + i * 0x34 + usize::from(b[0x209]) * 2))
-                    .sum()
-            };
-            occupied == short(b, 0xe)
-        }
-        1 if !today => short(b, 0x12) == short(b, 0xe),
-        _ => false,
-    }
+) -> Result<bool, String> {
+    openmt2001::business_report::completion(
+        b,
+        usize::from(info[0x4c]),
+        products,
+        hour as i32,
+        today,
+    )
 }
 pub struct SavedInputs<'a> {
     pub categories: &'a [[u8; 380]; 52],
@@ -192,7 +171,7 @@ impl Report {
                         }
                         let label = word(info, 8);
                         let active_accent =
-                            accent(b, info, &w.products[kind], w.clock.calendar[0], today);
+                            accent(b, info, &w.products[kind], w.clock.calendar[0], today)?;
                         let amount = if today {
                             let mut amount = Sum::from_f32(
                                 image

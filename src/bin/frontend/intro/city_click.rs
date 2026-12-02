@@ -27,10 +27,17 @@ impl Input {
         &mut self,
         target: Option<Target>,
     ) -> Option<crate::gameplay_sound::Operation> {
-        let target = target.filter(|_| self.held);
-        let cue = target.is_some() && target != self.entry;
-        self.entry = target;
-        cue.then_some(crate::gameplay_sound::Operation::UiLightClick)
+        if !self.held {
+            self.entry = None;
+            return None;
+        }
+        // 0x443350/0x43c8e0 retain the first admitted visual child. A
+        // physical leave or another button does not deliver a new entry.
+        if self.entry.is_some() {
+            return None;
+        }
+        self.entry = Some(target?);
+        Some(crate::gameplay_sound::Operation::UiLightClick)
     }
 }
 
@@ -376,8 +383,8 @@ mod tests {
             }
             assert!(input.sample(None).is_none(), "leave/disable/hide");
             assert!(
-                input.sample(Some(target)).is_some(),
-                "held re-entry: {target:?}"
+                input.sample(Some(target)).is_none(),
+                "captured held re-entry: {target:?}"
             );
             input.held = false;
             assert!(input.sample(Some(target)).is_none(), "release: {target:?}");
@@ -410,6 +417,13 @@ mod tests {
         ] {
             assert!(input.sample(Some(target)).is_some());
             assert!(input.sample(Some(target)).is_none());
+            assert!(
+                input.sample(Some(Target::MainToggle)).is_none(),
+                "other visual child cannot acquire this hold"
+            );
+            input.held = false;
+            assert!(input.sample(None).is_none());
+            input.held = true;
         }
         let bounds = [[1., 2., 9., 8.], [11., 2., 19., 8.]];
         assert_eq!(button_at(Some([5., 5.]), &bounds), Some(0));

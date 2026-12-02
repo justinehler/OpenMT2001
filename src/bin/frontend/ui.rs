@@ -11,7 +11,7 @@ pub use text_entry::{text_entry, text_entry_style0};
 
 /// Original 443360 mode 4: pulse on press, skip held counts 1..=10,
 /// then pulse on every input service. Release and cancellation are silent.
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 pub struct ButtonRepeat {
     count: u8,
 }

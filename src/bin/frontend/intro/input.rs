@@ -292,7 +292,8 @@ impl Intro {
                 }
                 return Ok(());
             }
-            if key == NamedKey::Escape && view.close_citizen()? {
+            if key == NamedKey::Escape && view.citizen.active.is_some() {
+                escape_in_city(view, city_keys::EscapePanel::Resident, pause_active)?;
                 return Ok(());
             }
             if key == NamedKey::Escape && view._fresh_session.is_some() {
@@ -668,7 +669,6 @@ impl Intro {
             }
             if view.save_visible() {
                 let pointer = view.pointer.map(|p| p.map(|v| v as f32 * 0.5));
-                view.save_dialog.drag(&self.assets.save_dialog, pointer);
                 let cue = if view.save_dialog.generic_prompt().is_some() {
                     self.menu.as_ref().is_some_and(|menu| {
                         let bounds = menu.frontend_prompt_assets().frontend_dialog_buttons(2);
@@ -2577,7 +2577,7 @@ impl Intro {
 /// A new Escape press in a live city that In-Game Options and the prompt
 /// queue passed on: the central check opens Options or ignores it, and no
 /// city panel closes (see `city_keys::city_escape`).
-fn escape_in_city(
+pub(super) fn escape_in_city(
     view: &mut Inspection,
     panel: city_keys::EscapePanel,
     pause_active: bool,
