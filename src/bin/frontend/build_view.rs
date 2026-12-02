@@ -1890,6 +1890,22 @@ impl State {
         quoted.displayed_quote = 0.;
         request == quoted
     }
+    fn enter_use_stage(&mut self) {
+        // 0x423900 always repopulates through 0x4229f0, including back
+        // controls. A single listed use immediately enters footprint selection.
+        self.display_rows = display_rows_for(&self.context, self.kind, &self.businesses)
+            .expect("validated planning catalog");
+        self.scroll = 0;
+        self.business = None;
+        self.preview_business = None;
+        self.rectangle = None;
+        self.step = 1;
+        if self.display_rows.len() == 1 {
+            self.business = self.display_rows[0].business();
+            self.step = 2;
+            self.plate_cells = PlateCells::default();
+        }
+    }
     /// One phase5 input service, including a stationary hold. The list handlers
     /// 0x42eae0/0x431c90 notify 0x424600 before release; consume this press so
     /// the newly displayed step cannot select a second row from the same hold.
@@ -1919,26 +1935,11 @@ impl State {
                     }
                     if !businesses.is_empty() {
                         self.kind = kind as u32;
-                        self.display_rows =
-                            display_rows_for(&self.context, kind as u32, &businesses)
-                                .expect("validated planning catalog");
                         self.businesses = businesses;
-                        self.business = None;
-                        self.preview_business =
-                            self.display_rows.first().and_then(|row| row.business());
-                        self.rectangle = None;
-                        self.scroll = 0;
+                        self.enter_use_stage();
                         self.quote = None;
                         self.reset_preview();
                         self.tutorial_activated = Some(86);
-                        if kind != 0 && self.businesses.len() == 1 {
-                            // 422c2d auto-selects the only listed business.
-                            self.business = self.businesses.first().copied();
-                            self.step = 2;
-                            self.plate_cells = PlateCells::default();
-                        } else {
-                            self.step = 1;
-                        }
                         return true;
                     }
                 }
@@ -2089,12 +2090,7 @@ impl State {
             self.release_reservation();
             self.step = step;
             if step == 1 {
-                // 0x424600 re-enters through 0x420d00: clear the use
-                // selection and return its scrollbar to the beginning.
-                self.scroll = 0;
-                self.business = None;
-                self.preview_business = None;
-                self.rectangle = None;
+                self.enter_use_stage();
             }
             if step == 2 {
                 // 0x423a2a: re-entering step 3 resets the drag cells.

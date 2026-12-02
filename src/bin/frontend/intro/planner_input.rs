@@ -28,9 +28,15 @@ mod planner_widget_tests {
     use super::*;
 
     fn planner() -> State {
+        planner_with_businesses(0, 24)
+    }
+
+    fn planner_with_businesses(kind: u32, count: usize) -> State {
         let mut rows = [[0; openmt2001::business_pool::BUSINESS_INFO_SIZE];
             openmt2001::business_pool::BUSINESS_INFO_COUNT];
-        for row in rows.iter_mut().take(24) {
+        let first = if kind == 2 { rows.len() - 1 } else { 0 };
+        for row in rows.iter_mut().skip(first).take(count) {
+            row[0x0c..0x10].copy_from_slice(&kind.to_le_bytes());
             row[0x30] = 1;
             row[0x5c] = 9;
             row[0x44..0x48].copy_from_slice(&5u32.to_le_bytes());
@@ -128,6 +134,44 @@ mod planner_widget_tests {
                 assert_eq!(state.preview_business, None);
                 assert_eq!(state.rectangle, None);
                 assert_eq!(state.take_tutorial_control(), None);
+            }
+        }
+    }
+
+    #[test]
+    fn single_use_auto_advances_on_first_entry_and_every_back_control() {
+        for kind in [1, 2] {
+            let business = if kind == 2 {
+                openmt2001::business_pool::BUSINESS_INFO_COUNT as u32 - 1
+            } else {
+                0
+            };
+            for stage in [2, 3] {
+                for target in [STEPS[1], STEP_BACK[1], STEP_CHOICES[1]] {
+                    let mut state = planner_with_businesses(kind, 1);
+                    state.input_mouse(point(type_row_bounds(kind as usize)), true);
+                    assert!(state.service_held());
+                    state.input_mouse(None, false);
+                    assert_eq!(
+                        (state.kind, state.business, state.step),
+                        (kind, Some(business), 2)
+                    );
+                    state.take_tutorial_control();
+                    state.step = stage;
+                    state.scroll = 4;
+                    state.preview_business = Some(7);
+                    state.rectangle = Some([0, 0, 1, 1]);
+                    state.plate_cells = PlateCells { first: 3, last: 9 };
+                    state.input_mouse(point(target), true);
+                    assert!(state.input_mouse(point(target), false));
+                    assert_eq!((state.step, state.business), (2, Some(business)));
+                    assert_eq!(state.scroll, 0);
+                    assert_eq!(state.preview_business, None);
+                    assert_eq!(state.rectangle, None);
+                    assert_eq!(state.plate_cells.first, 0);
+                    assert_eq!(state.plate_cells.last, 0);
+                    assert_eq!(state.take_tutorial_control(), None);
+                }
             }
         }
     }
