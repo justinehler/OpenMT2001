@@ -35,6 +35,8 @@ impl EndRequests {
                 | FreshRequest::ScenarioReminder
                 | FreshRequest::DismissMarketShare
                 | FreshRequest::ReportActivity(_)
+                | FreshRequest::WatchOperations(_)
+                | FreshRequest::WatchResidentReport(_)
                 | FreshRequest::WatchAuctionMap(_)
                 | FreshRequest::Run(_)
                 | FreshRequest::ToggleSpeed

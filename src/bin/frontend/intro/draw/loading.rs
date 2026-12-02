@@ -315,6 +315,7 @@ impl Intro {
                         last_status_query: Instant::now() - std::time::Duration::from_secs(1),
                         last_snapshot: Instant::now(),
                         construction_active: loaded.construction_active,
+                        construction: loaded.construction,
                         snapshot_tick: 0,
                         card_input: crate::card_panel::Input::default(),
                         card_selection: None,
@@ -344,6 +345,7 @@ impl Intro {
                         transport_pending: None,
                         _fresh_session: retained_session,
                         adjustment: None,
+                        retiring_adjustments: Vec::new(),
                         operations: crate::business_view::View::default(),
                         locator,
                         locator_blocked: false,
@@ -527,6 +529,8 @@ impl Intro {
                                 view.auction = std::mem::take(&mut previous.auction);
                                 view.auction_panel = std::mem::take(&mut previous.auction_panel);
                                 view.notifications = std::mem::take(&mut previous.notifications);
+                                view.retiring_adjustments =
+                                    std::mem::take(&mut previous.retiring_adjustments);
                                 view.planning = previous.planning.take();
                                 view.planning_pending = previous.planning_pending.take();
                                 view.live_status = previous.live_status.take();
@@ -550,8 +554,7 @@ impl Intro {
                                 view.last_status_query = previous.last_status_query;
                                 view.snapshot_tick =
                                     view.live_status.as_ref().map_or(0, |s| s.ticks);
-                                view.operations = std::mem::take(&mut previous.operations);
-                                view.operations.refresh = true;
+                                view.retain_operations_report(previous);
                                 view.card_input = std::mem::take(&mut previous.card_input);
                                 view.card_selection = previous.card_selection;
                                 view.prompts = std::mem::take(&mut previous.prompts);

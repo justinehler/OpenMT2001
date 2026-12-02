@@ -1089,8 +1089,60 @@ pub struct View {
     tutorial_control: Option<u32>,
     tutorial_producer: Option<(u32, u32)>,
     pub refresh: bool,
+    activity: Option<(
+        openmt2001::primary_report_activity::OperationsQuery,
+        openmt2001::primary_report_activity::Stream<
+            openmt2001::primary_report_activity::OperationsQuery,
+            Inspection,
+        >,
+    )>,
 }
 impl View {
+    pub fn activity_frame(
+        &mut self,
+        admitted: bool,
+        bounds: [f32; 4],
+    ) -> Result<Option<openmt2001::primary_report_activity::OperationsWatch>, String> {
+        use openmt2001::primary_report_activity::{OperationsQuery, Stream};
+        let Some(building) = self.building else {
+            self.activity = None;
+            return Ok(None);
+        };
+        let query = OperationsQuery { building, bounds };
+        let watch = if self.activity.as_ref().is_none_or(|(key, _)| *key != query) {
+            let stream = Stream::new(query);
+            let watch = stream.watch();
+            self.activity = Some((query, stream));
+            Some(watch)
+        } else {
+            None
+        };
+        let update = self.activity.as_ref().unwrap().1.frame(
+            admitted && !self.refresh && self.pending.is_none() && self.action_pending.is_none(),
+        )?;
+        if let Some(update) = update {
+            self.apply_inspection(update);
+        }
+        Ok(watch)
+    }
+
+    fn apply_inspection(&mut self, result: Result<Inspection, String>) {
+        match result {
+            Ok(inspection) if Some(inspection.building) == self.building => {
+                if !inspection.permissions.modes[self.mode] {
+                    self.mode = 0;
+                }
+                self.inspection = Some(inspection);
+                self.error = None;
+            }
+            Ok(_) => (),
+            Err(error) => {
+                self.inspection = None;
+                self.error = Some(error);
+            }
+        }
+    }
+
     pub fn select(&mut self, building: Option<usize>) {
         if self.building != building {
             *self = Self {
@@ -1132,19 +1184,7 @@ impl View {
             match rx.try_recv() {
                 Ok(result) => {
                     self.pending = None;
-                    match result {
-                        Ok(i) => {
-                            if !i.permissions.modes[self.mode] {
-                                self.mode = 0;
-                            }
-                            self.inspection = Some(i);
-                            self.error = None;
-                        }
-                        Err(e) => {
-                            self.inspection = None;
-                            self.error = Some(e);
-                        }
-                    }
+                    self.apply_inspection(result);
                 }
                 Err(mpsc::TryRecvError::Empty) => {}
                 Err(mpsc::TryRecvError::Disconnected) => {

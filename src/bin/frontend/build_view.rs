@@ -490,6 +490,7 @@ impl Assets {
             needs_quote: false,
             submit: false,
             close,
+            restore_property_mode: false,
             message,
             dirty: true,
             prepared: None,
@@ -1178,6 +1179,8 @@ pub struct State {
     pub needs_quote: bool,
     pub submit: bool,
     pub close: bool,
+    /// Matched 0x424600 explicit Confirm/Cancel exit, not activity invalidation.
+    pub restore_property_mode: bool,
     message: Option<u32>,
     pub dirty: bool,
     pub prepared: Option<PreparedScene>,
@@ -2084,6 +2087,7 @@ impl State {
             return false;
         };
         if hit(CANCEL, p) && hit(CANCEL, origin) {
+            self.restore_property_mode = true;
             self.close = true;
             return true;
         }
@@ -4071,6 +4075,7 @@ mod plate_readout_tests {
             needs_quote: false,
             submit: false,
             close: false,
+            restore_property_mode: false,
             message: None,
             dirty: true,
             prepared: None,
@@ -4140,6 +4145,23 @@ mod plate_readout_tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn explicit_planner_cancel_requests_ordinary_property_mode_only_on_activation() {
+        let [l, t, r, b] = CANCEL;
+        for release_inside in [false, true] {
+            let mut state = planner();
+            state.pointer(Some([(l + r) as i32, (t + b) as i32]));
+            state.mouse(true);
+            state.service_held();
+            if !release_inside {
+                state.pointer(Some([700, 700]));
+            }
+            state.mouse(false);
+            assert_eq!(state.close, release_inside);
+            assert_eq!(state.restore_property_mode, release_inside);
         }
     }
 

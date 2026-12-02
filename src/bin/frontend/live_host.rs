@@ -14,6 +14,8 @@ mod direct_end;
 mod hover_colour_timer;
 #[path = "live_host/planner_activity.rs"]
 mod planner_activity;
+#[path = "live_host/primary_report_activity.rs"]
+mod primary_report_activity;
 #[path = "live_host/strategic_activity.rs"]
 mod strategic_activity;
 use auction_camera::AuctionCamera;
@@ -387,6 +389,8 @@ pub struct Host {
     auction_map_activity:
         Option<std::sync::Weak<std::sync::Mutex<openmt2001::auction_panel::map_hover::Activity>>>,
     pub report_activity: Option<openmt2001::business_report::activity::Subscription>,
+    operations_activity: Option<openmt2001::primary_report_activity::OperationsWatch>,
+    resident_activity: Option<openmt2001::primary_report_activity::ResidentWatch>,
     market_share: openmt2001::market_share_panel::State,
     pub cash_arrow: openmt2001::cash_arrow::State,
     player_panels: [bool; 2],
@@ -665,6 +669,8 @@ impl Host {
             planner_activity: None,
             auction_map_activity: None,
             report_activity: None,
+            operations_activity: None,
+            resident_activity: None,
             market_share: Default::default(),
             cash_arrow: openmt2001::cash_arrow::State::default(),
             player_panels: [true; 2],
@@ -4094,6 +4100,7 @@ impl Host {
                     // of logic speed, rendering, and asynchronous status polls.
                     0x4baa10 => self
                         .refresh_reports(session, assets)
+                        .and_then(|()| self.refresh_primary_reports(session, assets))
                         .and_then(|()| self.refresh_comparison(session, assets))
                         .and_then(|()| self.refresh_planner(session, assets))
                         .and_then(|()| self.refresh_auction_map(session))

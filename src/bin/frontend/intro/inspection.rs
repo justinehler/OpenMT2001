@@ -126,7 +126,10 @@ impl Inspection {
                     continue;
                 }
             };
-            if matches!(payload.input, camera_producer::Resolved::Suppressed) {
+            if matches!(
+                payload.input,
+                camera_producer::Resolved::Suppressed | camera_producer::Resolved::UnlinkedBlock(_)
+            ) {
                 payload.receipt.complete(Ok(Vec::new()));
                 continue;
             }
@@ -199,6 +202,14 @@ impl Inspection {
                 selection,
                 std::mem::take(&mut pending.posts),
                 |state| {
+                    if state.strategic && !view.strategic {
+                        view.hide_adjustment();
+                        view.planning = None;
+                        view.planning_pending = None;
+                    }
+                    if state.active.selected != view.selected {
+                        view.hide_adjustment();
+                    }
                     state.put(view);
                     if let Some(adjustment) = pending.adjustment.take() {
                         view.adjustment = Some(adjustment);
@@ -693,12 +704,13 @@ impl Inspection {
         }
     }
     pub(super) fn toggle_navigation(&mut self, navigation: &crate::navigation::Navigation) {
+        self.toggle_navigation_camera(navigation.camera);
+    }
+    pub(super) fn toggle_navigation_camera(&mut self, strategic: CameraSample) {
         if self.camera_producer.is_some() {
             let post = self.camera_control_post(73);
             match self.queue_camera_event(
-                camera_producer::Event::Compass {
-                    strategic: navigation.camera,
-                },
+                camera_producer::Event::Compass { strategic },
                 None,
                 None,
                 false,
@@ -717,7 +729,10 @@ impl Inspection {
             self.strategic = false;
         } else {
             self.return_camera = Some(current);
-            self.camera = navigation.camera;
+            self.hide_adjustment();
+            self.planning = None;
+            self.planning_pending = None;
+            self.camera = strategic;
             self.selected = None;
             self.strategic = true;
         }
@@ -1134,7 +1149,12 @@ impl Inspection {
         input: bool,
     ) -> Option<crate::locator::toolbar_collapse::Policy> {
         use crate::locator::toolbar_collapse::Action;
-        let category = self.ordinary_toolbar_category(blocks)?;
+        let resident = self.citizen.active.as_ref().filter(|_| !self.strategic);
+        let category = if let Some(active) = resident {
+            blocks.len() + active.snapshot.query.id
+        } else {
+            self.ordinary_toolbar_category(blocks)?
+        };
         let mut shown = self.main_panel_visible()
             && !self.game_options.open
             && self.planning.is_none()
@@ -1190,6 +1210,16 @@ impl Inspection {
             {
                 shown = false;
             }
+        }
+        if resident.is_some() {
+            return Some(crate::locator::toolbar_collapse::Policy {
+                category,
+                shown,
+                nonzero_kind: false,
+                lease_available: false,
+                build_allowed: false,
+                tutorial_allowed: allowed,
+            });
         }
         let build = self.block_information.as_ref()?.build_available[category]
             && self._fresh_session.is_some()
@@ -1648,17 +1678,43 @@ impl Inspection {
         });
         self.scene_pointer().is_none() || time_covered || panel_covered
     }
+    /// 0x4c3a20 hides adjustments when a different world target is committed.
+    /// Keep the hidden edit owner alive until its queued edits and Apply reply finish.
+    pub(super) fn hide_adjustment(&mut self) {
+        if let Some(mut state) = self.adjustment.take() {
+            state.cancel_press();
+            state.activity = None;
+            if !state.request_close() {
+                self.retiring_adjustments.push(state);
+            }
+        }
+    }
+    pub(super) fn poll_retiring_adjustments(&mut self) {
+        let sender = self._fresh_session.as_ref();
+        self.retiring_adjustments.retain_mut(|state| {
+            !state.poll_edits(|target, action, reply| {
+                sender
+                    .ok_or("Business session unavailable")?
+                    .send(FreshRequest::EditBusiness {
+                        target,
+                        action,
+                        reply,
+                    })
+                    .map_err(|e| e.to_string())
+            })
+        });
+    }
     pub(super) fn scene_pointer(&self) -> Option<[i32; 2]> {
         if self.pointer.is_none() {
             return self.world_pointer.filter(|_| {
-                self.adjustment.is_none()
-                    && self.planning.is_none()
-                    && self.planning_pending.is_none()
-                    && !self.locator_blocked
+                self.planning.is_none() && self.planning_pending.is_none() && !self.locator_blocked
             });
         }
         let point = self.pointer.filter(|[x, y]| {
-            if self.adjustment.is_some()
+            if self
+                .adjustment
+                .as_ref()
+                .is_some_and(|s| s.contains([*x, *y]) || s.captured())
                 || self.planning.is_some()
                 || self.planning_pending.is_some()
                 || (self.statistics_visible()

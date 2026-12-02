@@ -25,6 +25,30 @@ impl State {
 }
 
 #[cfg(test)]
+impl State {
+    pub(crate) fn widget_test_fixture(kind: u32, count: usize) -> Self {
+        planner_widget_tests::planner_with_businesses(kind, count)
+    }
+    pub(crate) fn widget_test_design() -> Self {
+        planner_widget_tests::design_planner(false, 1)
+    }
+    pub(crate) fn widget_test_use_list() -> Self {
+        let mut state = Self::widget_test_fixture(0, 24);
+        state.input_mouse(Some([200, 100]), true);
+        assert!(state.service_held());
+        state.input_mouse(Some([200, 100]), false);
+        assert_eq!(state.step, 1);
+        state
+    }
+    pub(crate) fn widget_test_scroll(&self) -> usize {
+        self.scroll
+    }
+    pub(crate) fn widget_test_slider_captured(&self) -> bool {
+        self.slider_capture.is_some()
+    }
+}
+
+#[cfg(test)]
 mod planner_widget_tests {
     use super::*;
 
@@ -292,21 +316,5 @@ mod planner_widget_tests {
             }
             assert_eq!(state.scroll, before_cancel);
         }
-    }
-}
-
-#[cfg(test)]
-impl State {
-    pub(crate) fn widget_test_fixture(kind: u32, count: usize) -> Self {
-        planner_widget_tests::planner_with_businesses(kind, count)
-    }
-    pub(crate) fn widget_test_design() -> Self {
-        planner_widget_tests::design_planner(false, 1)
-    }
-    pub(crate) fn widget_test_scroll(&self) -> usize {
-        self.scroll
-    }
-    pub(crate) fn widget_test_slider_captured(&self) -> bool {
-        self.slider_capture.is_some()
     }
 }

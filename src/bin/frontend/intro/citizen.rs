@@ -93,7 +93,7 @@ impl Snapshot {
                 position: [f(auxiliary, 4), f(auxiliary, 8), f(auxiliary, 12)],
                 heading: f(auxiliary, 0x14),
                 local_xz: [f(node, 0xac), f(node, 0xb4)],
-                category_xz: [f(category, 0x54), f(category, 0x58)],
+                category_xz: category_center(category),
             },
             indoor_category: matches!(activity, 2 | 5)
                 .then(|| u32::from_le_bytes(category[..4].try_into().unwrap())),
@@ -101,6 +101,10 @@ impl Snapshot {
             query,
         })
     }
+}
+// 0x481a90 reads the current category's world center.
+fn category_center(category: &[u8]) -> [f32; 2] {
+    [0xe0, 0xe4].map(|at| f32::from_le_bytes(category[at..at + 4].try_into().unwrap()))
 }
 pub(super) struct Return {
     pub controls: camera_producer::Controls,
@@ -133,6 +137,12 @@ pub(super) struct State {
     pub scroll: usize,
     pending: Option<Pending>,
     last_query: Option<Instant>,
+    report_activity: Option<
+        openmt2001::primary_report_activity::Stream<
+            openmt2001::primary_report_activity::ResidentQuery,
+            openmt2001::citizen::Report,
+        >,
+    >,
     panel: Option<Panel>,
     next_presses: usize,
     link_pressed: Option<openmt2001::citizen::Link>,
@@ -141,6 +151,7 @@ pub(super) struct State {
 impl State {
     pub(super) fn cancel_pending(&mut self) {
         self.pending = None;
+        self.report_activity = None;
         self.next_presses = 0;
         self.link_pressed = None;
         self.shortcut_input.clear();
@@ -156,6 +167,7 @@ impl State {
         Some(self.active.as_ref().map(|active| active.snapshot.query.id))
     }
     fn select(&mut self, snapshot: Snapshot, first_person: bool, prior: Return) {
+        self.report_activity = None;
         let prior = self.active.take().map_or(prior, |active| active.prior);
         self.active = Some(Active {
             snapshot,
@@ -168,6 +180,53 @@ impl State {
         self.cancel_pending();
         self.panel = None;
         self.active.take().map(|active| active.prior)
+    }
+    fn refresh_pose(&mut self, mut snapshot: Snapshot) -> Result<(), String> {
+        if let Some(active) = &mut self.active {
+            if snapshot.binding != active.snapshot.binding {
+                return Err("citizen refresh changed allocation".into());
+            }
+            // Camera samples keep their existing cadence (H06 is separate).
+            // Only entry and the registered activity consumer replace fields.
+            snapshot.report = active.snapshot.report.clone();
+            active.snapshot = snapshot;
+        }
+        Ok(())
+    }
+
+    fn report_frame(
+        &mut self,
+        admitted: bool,
+    ) -> Result<Option<openmt2001::primary_report_activity::ResidentWatch>, String> {
+        use openmt2001::primary_report_activity::{ResidentQuery, Stream};
+        let Some(active) = &self.active else {
+            self.report_activity = None;
+            return Ok(None);
+        };
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|pending| pending.select.is_some())
+        {
+            self.report_activity = None;
+            return Ok(None);
+        }
+        let watch = if self.report_activity.is_none() {
+            let stream = Stream::new(ResidentQuery {
+                id: active.snapshot.query.id,
+                kind: active.snapshot.query.kind,
+                binding: active.snapshot.binding.clone(),
+            });
+            let watch = stream.watch();
+            self.report_activity = Some(stream);
+            Some(watch)
+        } else {
+            None
+        };
+        if let Some(update) = self.report_activity.as_ref().unwrap().frame(admitted)? {
+            self.active.as_mut().unwrap().snapshot.report = update?;
+        }
+        Ok(watch)
     }
     fn take_reply(
         &mut self,
@@ -330,6 +389,14 @@ impl Inspection {
             match result {
                 Ok(Some(snapshot)) => {
                     if let Some(first_person) = select {
+                        // 0x4c3a20 publishes only a changed descriptor/related object.
+                        if self.citizen.active.as_ref().is_some_and(|active| {
+                            active.snapshot.binding == snapshot.binding
+                                && active.snapshot.query.id == snapshot.query.id
+                                && active.snapshot.query.kind == snapshot.query.kind
+                        }) {
+                            return Ok(());
+                        }
                         let controls = camera_producer::Controls::read(self);
                         let producer = self
                             .camera_producer
@@ -348,16 +415,12 @@ impl Inspection {
                             },
                         );
                         self.selected = None;
-                        self.details_visible = true;
                         self.hovered = None;
                         self.information = None;
                         self.title_state = None;
                         self.reframe_pending = true;
-                    } else if let Some(active) = &mut self.citizen.active {
-                        if snapshot.binding != active.snapshot.binding {
-                            return Err("citizen refresh changed allocation".into());
-                        }
-                        active.snapshot = snapshot;
+                    } else {
+                        self.citizen.refresh_pose(snapshot)?;
                     }
                 }
                 Ok(None) => (), // No eligible resident: retain selection and camera.
@@ -394,6 +457,21 @@ impl Inspection {
             let mut query = active.snapshot.query.clone();
             query.binding = Some(active.snapshot.binding.clone());
             self.request_citizen(query, None)?;
+        }
+        let admitted = self.primary_reports_admitted();
+        match self.citizen.report_frame(admitted) {
+            Ok(Some(watch)) => {
+                self._fresh_session
+                    .as_ref()
+                    .ok_or("citizen Session closed")?
+                    .send(FreshRequest::WatchResidentReport(watch))
+                    .map_err(|e| e.to_string())?;
+            }
+            Ok(None) => (),
+            Err(error) => {
+                self.close_citizen()?;
+                self.save_dialog.message = Some(error);
+            }
         }
         Ok(())
     }
