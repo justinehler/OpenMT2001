@@ -52,7 +52,7 @@ fn plate_text_keeps_full_glyphs_and_bottom_aligns_cash_using_font_metrics() {
     }
 }
 
-fn assets(tokens: Vec<Surface>) -> Assets {
+fn assets(tokens: [Vec<Surface>; 3]) -> Assets {
     let panel = || Panel {
         base: vec![],
         fill: Surface::solid(),
@@ -91,24 +91,34 @@ fn assets(tokens: Vec<Surface>) -> Assets {
 
 #[test]
 fn all_seat_plates_draw_supplied_bare_tokens_instead_of_title_portraits() {
-    let pixels = (0..10).map(|i| [i, 23, 47, 255]).collect::<Vec<_>>();
-    let generic = TextureSet {
-        textures: pixels
+    // Each bank has authored, deliberately different dimensions and pixels.
+    let sizes = [[5, 7], [9, 11], [13, 17]];
+    let pixels = sizes.map(|[width, height]| {
+        (0..10)
+            .map(|i| [i, width as u8, height as u8, 255].repeat((width * height) as usize))
+            .collect::<Vec<_>>()
+    });
+    let generics = std::array::from_fn::<_, 3, _>(|bank| TextureSet {
+        textures: pixels[bank]
             .iter()
             .map(|p| openmt2001::texture::TextureRecord {
                 header: [0; 14],
-                width: 1,
-                height: 1,
+                width: sizes[bank][0],
+                height: sizes[bank][1],
                 texels: p,
             })
             .collect(),
-    };
+    });
     let art = openmt2001::game_data::presentation::CharacterArt {
         badges: [0; 10],
         portraits: std::array::from_fn(|i| (9 - i) as u32),
         outcome_portraits: [0; 14],
     };
-    let assets = assets(participant_images(&generic, &art).unwrap());
+    let assets = assets(
+        generics
+            .each_ref()
+            .map(|generic| participant_images(generic, &art).unwrap()),
+    );
     let participants = (0..6)
         .map(|character| crate::auction_labels::Participant {
             name: b"Alpha".to_vec(),
@@ -124,30 +134,88 @@ fn all_seat_plates_draw_supplied_bare_tokens_instead_of_title_portraits() {
             winner: false,
         })
         .collect::<Vec<_>>();
-    let mut surfaces = vec![];
-    assets
-        .participant_surfaces(&mut surfaces, &participants, Projection::default())
-        .unwrap();
-    assert_eq!(surfaces.len(), participants.len() * 3);
-    for (slot, plate) in surfaces.as_chunks::<3>().0.iter().enumerate() {
-        let icon = &plate[1];
-        assert_eq!(icon.pixels, pixels[art.portraits[slot] as usize]);
-        assert_ne!(icon.pixels, assets.portraits[slot].pixels);
-        let extent = |axis| {
-            icon.vertices
-                .iter()
-                .map(|v| v[axis])
-                .fold(f32::NEG_INFINITY, f32::max)
-                - icon
-                    .vertices
+    for (display, bank, expected_size) in [
+        ([800, 600], 1, [9, 11]),
+        ([1024, 768], 2, [13, 17]),
+        ([640, 480], 0, [5, 7]),
+        ([1600, 1200], 1, [9, 11]),
+        ([1280, 960], 0, [5, 7]),
+        ([1920, 1080], 2, [13, 17]),
+    ] {
+        let mut surfaces = vec![];
+        let projection = Projection::new(
+            [1280., 960.],
+            crate::render_settings::FrameLayout::Stretch,
+            display,
+        );
+        assets
+            .participant_surfaces(&mut surfaces, &participants, projection)
+            .unwrap();
+        assert_eq!(surfaces.len(), participants.len() * 3);
+        for (slot, plate) in surfaces.as_chunks::<3>().0.iter().enumerate() {
+            let icon = &plate[1];
+            assert_eq!([icon.width, icon.height], expected_size, "{display:?}");
+            assert_eq!(icon.pixels, pixels[bank][9 - slot]);
+            assert_ne!(icon.pixels, assets.portraits[slot].pixels);
+            let extent = |axis| {
+                icon.vertices
                     .iter()
                     .map(|v| v[axis])
-                    .fold(f32::INFINITY, f32::min)
-        };
-        let height =
-            crate::auction_labels::Bounds::from_projected([0., 0.], [37, 29], false, false)
-                .name_cash[3];
-        assert!((extent(0) - height).abs() < 0.001);
-        assert!((extent(1) - height).abs() < 0.001);
+                    .fold(f32::NEG_INFINITY, f32::max)
+                    - icon
+                        .vertices
+                        .iter()
+                        .map(|v| v[axis])
+                        .fold(f32::INFINITY, f32::min)
+            };
+            let height =
+                crate::auction_labels::Bounds::from_projected([0., 0.], [37, 29], false, false)
+                    .name_cash[3];
+            assert!((extent(0) - height).abs() < 0.001);
+            assert!((extent(1) - height).abs() < 0.001);
+        }
+    }
+}
+
+#[test]
+fn participant_frame_alpha_preserves_character_word_arithmetic() {
+    let mut assets = assets(std::array::from_fn(|_| vec![Surface::solid(); 10]));
+    let participant = crate::auction_labels::Participant {
+        name: b"Alpha".to_vec(),
+        character: 0,
+        seated: true,
+        label: crate::auction_labels::Label {
+            status: crate::auction_labels::Text::Empty,
+            status_font: 0,
+            cash: 123,
+            cash_color: 0,
+        },
+        high_bidder: false,
+        winner: false,
+    };
+    // Invented non-opaque colours independently exercise ordinary and wrapping
+    // byte arithmetic. RGB must survive; outlines stay separately opaque.
+    for (color, expected) in [
+        (0x71345678, [112, 112, 240, 112, 240, 240]),
+        (0x00345678, [255, 255, 127, 255, 127, 127]),
+    ] {
+        assets.character_colors[0] = color;
+        let mut surfaces = vec![];
+        assets
+            .participant_surfaces(
+                &mut surfaces,
+                std::slice::from_ref(&participant),
+                Projection::default(),
+            )
+            .unwrap();
+        let fill = &surfaces[0];
+        assert_eq!(fill.alpha.len(), 6 + 2 * 30);
+        for frame in fill.alpha[6..].as_chunks::<30>().0 {
+            assert_eq!(&frame[..6], &expected);
+            assert!(frame[6..].iter().all(|&alpha| alpha == 255));
+        }
+        for vertex in &fill.vertices[6..12] {
+            assert_eq!(&vertex[3..6], &[52. / 255., 86. / 255., 120. / 255.]);
+        }
     }
 }
