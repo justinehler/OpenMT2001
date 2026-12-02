@@ -109,6 +109,8 @@ pub struct Primary {
     current_chat: Option<PanelId>,
     cards: Option<cards_construction::Cards>,
     prompt: Option<prompt_construction::Prompt>,
+    retained: Option<Primitives>,
+    navigator: Option<navigator_transfer::Navigator>,
     group: Option<PointerGroup>,
     events: Vec<Event>,
 }
@@ -156,6 +158,8 @@ impl Primary {
             current_chat: None,
             cards: None,
             prompt: None,
+            retained: None,
+            navigator: None,
             group: None,
             events,
         })
@@ -656,3 +660,6 @@ pub(crate) mod cards_construction;
 
 #[path = "prompt_construction.rs"]
 pub(crate) mod prompt_construction;
+
+#[path = "navigator_transfer.rs"]
+pub(crate) mod navigator_transfer;

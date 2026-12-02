@@ -41,10 +41,28 @@ impl PanelOwner {
         builder.panel(p)?;
         builder.spans.insert(p, span);
         builder.bind_prefix(p, Some(id), names, Group::Primary)?;
-        let descriptor = builder.resources.descriptor(id)?;
-        let (frame, position, alpha) = (descriptor.frame, descriptor.position, descriptor.alpha);
         let c = &builder.cells;
-        let panel = ui_graph::Panel {
+        let panel = Self::bound_fields(c, &builder.resources, id, p)?;
+        Ok(Self {
+            id,
+            panel,
+            descriptor: DescriptorIdentity::Archive(id),
+            caption: super::super::super::case_zero_factories::text_owner(c, p + 0x188)?,
+            hit_mode: c.word(p + 0x350)?,
+            events: vec![ConstructionEvent::Bound],
+            complete: false,
+            registered: false,
+        })
+    }
+    pub(super) fn bound_fields(
+        c: &Cells,
+        resources: &CpuResources,
+        id: PanelId,
+        p: u32,
+    ) -> Result<ui_graph::Panel, String> {
+        let descriptor = resources.descriptor(id)?;
+        let (frame, position, alpha) = (descriptor.frame, descriptor.position, descriptor.alpha);
+        Ok(ui_graph::Panel {
             group: Group::Primary,
             requested: c.byte(p + 0x345)?,
             moving: c.byte(p + 0x344)?,
@@ -72,17 +90,49 @@ impl PanelOwner {
             alpha,
             fading: c.byte(p + 0x349)?,
             fade_step: c.byte(p + 0x34a)? as i8,
-        };
-        Ok(Self {
-            id,
-            panel,
-            descriptor: DescriptorIdentity::Archive(id),
-            caption: super::super::super::case_zero_factories::text_owner(c, p + 0x188)?,
-            hit_mode: c.word(p + 0x350)?,
-            events: vec![ConstructionEvent::Bound],
-            complete: false,
-            registered: false,
         })
+    }
+    /// Transfer the actual caption and primitive metadata after layout returned.
+    /// Frozen construction cells are read once; live consumers use this owner.
+    pub(super) fn take_bound(
+        primitives: &mut Primitives,
+        id: PanelId,
+    ) -> Result<(Self, super::super::Panel), String> {
+        let p = registration::PRIMARY
+            .iter()
+            .find(|e| e.id == id)
+            .ok_or("Unknown panel transfer")?
+            .object;
+        let primitive = primitives
+            .panels
+            .get(&p)
+            .ok_or("Retained primitive absent")?;
+        if primitive.phase != super::super::Phase::Bound
+            || primitive.descriptor != Some(DescriptorIdentity::Archive(id))
+            || primitives.cells().byte(p + 0x184)? != 1
+        {
+            return Err("Transfer requires actual bound primitive".into());
+        }
+        let panel = Self::bound_fields(primitives.cells(), &primitives.resources, id, p)?;
+        let hit_mode = primitives.cells().word(p + 0x350)?;
+        let caption = primitives
+            .texts
+            .remove(&(p + 0x188))
+            .ok_or("Actual caption already transferred")?;
+        let primitive = primitives.panels.remove(&p).unwrap();
+        Ok((
+            Self {
+                id,
+                panel,
+                descriptor: DescriptorIdentity::Archive(id),
+                caption,
+                hit_mode,
+                events: vec![ConstructionEvent::Bound, ConstructionEvent::LayoutReturned],
+                complete: true,
+                registered: false,
+            },
+            primitive,
+        ))
     }
     pub fn child(&mut self, key: u32) -> WidgetId {
         let id = WidgetId {

@@ -2,7 +2,7 @@ use super::super::super::case_zero_text::fixtures as test_support;
 use super::super::tests as primitive;
 use super::*;
 
-fn catalog() -> (Arc<ConstructionData>, Vec<CpuModel>) {
+pub(super) fn catalog() -> (Arc<ConstructionData>, Vec<CpuModel>) {
     let mut data = (*primitive::data()).clone();
     let mut models = Vec::new();
     for entry in registration::PRIMARY {
