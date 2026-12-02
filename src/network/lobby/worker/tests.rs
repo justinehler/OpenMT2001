@@ -336,10 +336,12 @@ fn rapid_two_client_steps_resolve_competing_tokens_in_order() {
                 .unwrap()
         );
         chat_lines(&host, index + 1);
+        // The chat fence must leave this roster publication available, and
+        // every competing step must resolve against the preceding result.
+        assert_eq!(lobby_revision(&host, expected.revision).snapshot, expected);
     }
     assert_eq!(expected.rows[first_row].player.token, 5);
     assert_eq!(expected.rows[second_row].player.token, 6);
-    assert_eq!(lobby_revision(&host, expected.revision).snapshot, expected);
     first_relay.held.store(false, Ordering::Relaxed);
     second_relay.held.store(false, Ordering::Relaxed);
     assert_eq!(lobby_revision(&first, expected.revision).snapshot, expected);
@@ -995,6 +997,25 @@ fn validate_peers(
     (host, clients)
 }
 
+/// Retry nonblocking test-peer I/O without resetting its overall deadline.
+fn standby_io<T>(end: Instant, operation: &str, mut io: impl FnMut() -> std::io::Result<T>) -> T {
+    loop {
+        assert!(Instant::now() < end, "standby {operation} timed out");
+        match io() {
+            Ok(value) => return value,
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted
+                ) =>
+            {
+                thread::sleep(Duration::from_millis(1));
+            }
+            Err(error) => panic!("standby {operation}: {error}"),
+        }
+    }
+}
+
 /// Replace one advertised standby address with a raw peer that reads Resume
 /// and then either closes or sends an explicit rejection. The other peers keep
 /// their real workers and the original admission ranks.
@@ -1017,43 +1038,50 @@ pub(crate) fn replace_standby_candidate(
             .unwrap()
             .2 = address;
     }
-    let count = clients.len();
+    let mut expected: Vec<_> = clients
+        .iter()
+        .map(|client| client.chat_view().unwrap().local_peer)
+        .collect();
     thread::spawn(move || {
         let end = Instant::now() + WAIT;
-        for _ in 0..count {
-            let mut socket = loop {
-                match listener.accept() {
-                    Ok((socket, _)) => break socket,
-                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                        assert!(Instant::now() < end, "candidate was not contacted");
-                        thread::sleep(Duration::from_millis(1));
-                    }
-                    Err(error) => panic!("{error}"),
-                }
-            };
-            // Accepted sockets can inherit the listener's nonblocking mode
-            // on Windows/macOS. This raw responder uses blocking read_exact
-            // and write_all, bounded by the timeouts below.
-            socket.set_nonblocking(false).unwrap();
-            socket.set_read_timeout(Some(WAIT)).unwrap();
-            socket.set_write_timeout(Some(WAIT)).unwrap();
+        while !expected.is_empty() {
+            let (mut socket, _) = standby_io(end, "accept", || listener.accept());
+            // Do not depend on whether accept inherits the listener's mode.
+            // Preserve partial progress across WouldBlock, under one deadline
+            // for all expected survivors rather than a timeout per syscall.
+            socket.set_nonblocking(true).unwrap();
             let mut bytes = [0; network::codec::HEADER + 13];
-            socket.read_exact(&mut bytes).unwrap();
+            let mut filled = 0;
+            while filled < bytes.len() {
+                let count = standby_io(end, "read Resume", || socket.read(&mut bytes[filled..]));
+                assert_ne!(count, 0, "standby closed before its complete Resume");
+                filled += count;
+            }
             let frame = network::codec::decode(&bytes).unwrap();
             assert_eq!(frame.session, session);
             assert_eq!(frame.sequence, 0);
-            assert!(matches!(frame.message, Message::Resume { .. }));
+            let Message::Resume { slot, .. } = frame.message else {
+                panic!("expected standby Resume");
+            };
+            let index = expected
+                .iter()
+                .position(|&peer| peer == slot)
+                .expect("unexpected or duplicate standby survivor");
+            expected.swap_remove(index);
             if let Some(message) = &reply {
-                socket
-                    .write_all(
-                        &network::codec::encode(&network::Frame {
-                            session,
-                            sequence: 0,
-                            message: message.clone(),
-                        })
-                        .unwrap(),
-                    )
-                    .unwrap();
+                let bytes = network::codec::encode(&network::Frame {
+                    session,
+                    sequence: 0,
+                    message: message.clone(),
+                })
+                .unwrap();
+                let mut written = 0;
+                while written < bytes.len() {
+                    let count =
+                        standby_io(end, "write rejection", || socket.write(&bytes[written..]));
+                    assert_ne!(count, 0, "standby stopped writing its rejection");
+                    written += count;
+                }
             }
         }
     })
@@ -2342,31 +2370,36 @@ fn resumed_synchronization_waits_for_the_simulation_promotion_acknowledgment() {
         assert!(Instant::now() < end, "survivor did not adopt its authority");
         thread::sleep(Duration::from_millis(5));
     }
+    let sample = Message::StateSample(Sample {
+        sender: 2,
+        tick: 200,
+        sums: [0; 5],
+        round: 0,
+        precision: 0,
+        available: 0,
+    });
     assert!(
-        late.send_synchronization(
-            lb,
-            Some(early_slot),
-            Message::StateSample(Sample {
-                sender: 2,
-                tick: 200,
-                sums: [0; 5],
-                round: 0,
-                precision: 0,
-                available: 0,
-            })
-        )
-        .unwrap()
+        late.send_synchronization(lb, Some(early_slot), sample.clone())
+            .unwrap()
     );
-    let held_until = Instant::now() + Duration::from_millis(100);
-    while Instant::now() < held_until {
+    // Prove the sample reached the resumed socket before acknowledging the
+    // promotion. A fixed delay could pass without exercising the gate at all
+    // when the sending worker was descheduled.
+    let end = Instant::now() + WAIT;
+    while !early.owner.has_unread_message(late_slot, &sample) {
         assert!(early.poll_synchronization().is_none());
+        early.validate_binding(eb).unwrap();
+        assert!(Instant::now() < end, "sample did not reach the successor");
         thread::sleep(Duration::from_millis(5));
     }
+    assert!(early.poll_synchronization().is_none());
     early.set_authority(eb, early_slot).unwrap();
+    let end = Instant::now() + WAIT;
     loop {
         if let Some(ingress) = early.poll_synchronization() {
+            assert_eq!(ingress.binding, eb);
             assert_eq!(ingress.connection.slot(), late_slot);
-            assert!(matches!(ingress.message, Message::StateSample(_)));
+            assert_eq!(ingress.message, sample);
             break;
         }
         assert!(Instant::now() < end);
