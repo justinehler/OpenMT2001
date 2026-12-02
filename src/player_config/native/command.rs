@@ -369,7 +369,7 @@ mod tests {
         assert!(
             ui.error
                 .unwrap()
-                .contains("Cannot read a complete game disc")
+                .contains("Cannot read complete game files")
         );
         assert!(!file.exists());
     }
