@@ -347,6 +347,10 @@ impl Producer {
     pub(super) fn capture(&self) -> Capture {
         self.core.capture()
     }
+    pub(super) fn navigator_pose(&self) -> ([f32; 2], f32) {
+        let (eye, yaw) = self.core.owner.upper_logic_words();
+        (eye.map(f32::from_bits), f32::from_bits(yaw))
+    }
     pub(super) fn script(
         &mut self,
         request: openmt2001::camera::script_api::Request,

@@ -559,3 +559,83 @@ fn resident_escape_input_keeps_inspection_and_camera_with_the_pause_gate() {
         }
     }
 }
+
+#[test]
+fn resident_follow_scene_updates_supply_current_minimap_eye_and_yaw() {
+    std::thread::Builder::new()
+        .stack_size(8 * 1024 * 1024)
+        .spawn(|| {
+            use camera_producer::{Controls, Initial, Producer, new_process_owner};
+            let epoch = epoch();
+            let (camera, controls) = super::super::fresh_city_camera();
+            let fresh = Controls {
+                camera,
+                controls,
+                inertia: openmt2001::camera::BlockCameraInertia::new(camera.eye, camera.target),
+                saved: false,
+                building: false,
+                building_angle: 0.,
+                selected: None,
+            };
+            for first_person in [false, true] {
+                let initial = Initial::prepare(None, None, fresh).unwrap();
+                let (publisher, _reader) = crate::save_menu::camera_source::channel(epoch);
+                let mut parked = Some(new_process_owner().unwrap());
+                let mut producer = Producer::attach(&mut parked, publisher, &initial).unwrap();
+                let before = producer.capture();
+                let (_pool, snapshot) = snapshot_fixture();
+                let selection = producer.select_citizen(&snapshot, first_person).unwrap();
+                let mut view = Box::new(
+                    camera_live::host_primary_containing_tests::inspection_products(
+                        openmt2001::render_scene::Scene::routing_test_fixture(),
+                        [0.; 4],
+                        [0.; 4],
+                        [0.; 4],
+                        crate::auction_audio::Assets::routing_test_fixture(),
+                        crate::transport_audio::Assets::routing_test_fixture(),
+                        crate::era_audio::Assets::routing_test_fixture(),
+                        crate::gameplay_sound::Assets::default(),
+                    ),
+                );
+                view.camera_producer = Some(producer);
+                let block_pose = view.navigator_arrow_pose().unwrap();
+                view.citizen.select(
+                    snapshot,
+                    first_person,
+                    Return {
+                        controls: fresh,
+                        raw: before,
+                        selection,
+                        details: false,
+                    },
+                );
+                let assets = crate::selection::Assets::descriptor_test_assets(vec![], [0; 116]);
+                let mut prior = block_pose;
+                for (position, heading) in [([17., 0., 29.], 0.3), ([42., 0., 76.], 1.1)] {
+                    let active = view.citizen.active.as_mut().unwrap();
+                    active.snapshot.follow.position = position;
+                    active.snapshot.follow.local_xz = [position[0], position[2]];
+                    active.snapshot.follow.heading = heading;
+                    view.update_citizen_camera(&assets, 0.5).unwrap();
+                    let raw = view.camera_producer.as_ref().unwrap().capture();
+                    let primary =
+                        openmt2001::camera::primary::Primary::decode(raw.records()[0]).unwrap();
+                    let live = primary.view();
+                    let pose = view.navigator_arrow_pose().unwrap();
+                    assert_eq!(pose, ([live.current[0][0], live.current[0][2]], live.yaw));
+                    assert_ne!(pose, prior);
+                    assert_ne!(pose, block_pose);
+                    assert_eq!(
+                        view.controls.angle, controls.angle,
+                        "return controls are retained"
+                    );
+                    prior = pose;
+                }
+                view.close_citizen().unwrap();
+                assert_eq!(view.navigator_arrow_pose().unwrap(), block_pose);
+            }
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
