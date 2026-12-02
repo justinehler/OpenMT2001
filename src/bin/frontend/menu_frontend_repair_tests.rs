@@ -131,3 +131,54 @@ fn settings_defaults_restore_the_installed_board_through_menu_clicks() {
     click(&mut menu, bounds);
     assert_eq!(menu.settings.board, changed);
 }
+
+#[test]
+#[ignore = "requires supplied menu assets; board catalog is invented"]
+fn held_board_arrow_repeats_through_menu_timer_deliveries() {
+    use crate::board_selection::{Entry, Name};
+    use crate::settings_menu::{Button, Page};
+    let scratch = openmt2001::fixtures::ScratchDirectory::new("BOARD_REPEAT_ROUTE");
+    let mut menu = menu(&scratch.0);
+    let names = (0..80)
+        .map(|row| Name::parse(format!("q{row:02}").as_bytes()).unwrap())
+        .collect::<Vec<_>>();
+    menu.assets.settings.set_board_list_for_test(
+        names
+            .iter()
+            .map(|&name| Entry {
+                name,
+                label: vec![33],
+            })
+            .collect(),
+    );
+    menu.settings.open();
+    let bounds = menu
+        .assets
+        .settings
+        .bounds(Page::Main, Button::Board)
+        .unwrap();
+    click(&mut menu, bounds);
+    assert_eq!(menu.settings.page, Some(Page::Board));
+    let bounds = menu.assets.settings.board_scroll_bounds_for_test();
+    let arrow = ui::slider_arrows(bounds, true)[1];
+    menu.pointer([(arrow[0] + arrow[2]) / 2., (arrow[1] + arrow[3]) / 2.]);
+    menu.mouse_button(true);
+    let mut keys = desktop_quit::Keys::default();
+    let pause = usize::from(openmt2001::gameplay_values::panels::BUTTON_REPEAT_PAUSE_TICKS);
+    for _ in 0..pause + 3 {
+        tick(&mut menu, &mut keys);
+    }
+    menu.mouse_button(false);
+    // Accept the first visible row to observe the scrolled list through input.
+    let point = menu.assets.settings.board_point_for_test(names[0]).unwrap();
+    menu.pointer(point);
+    menu.mouse_button(true);
+    menu.mouse_button(false);
+    let bounds = menu
+        .assets
+        .settings
+        .bounds(Page::Board, Button::Back)
+        .unwrap();
+    click(&mut menu, bounds);
+    assert_eq!(menu.settings.board, names[4]);
+}

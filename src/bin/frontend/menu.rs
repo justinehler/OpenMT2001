@@ -626,6 +626,13 @@ impl Menu {
         if before_session {
             self.observe_ui_tick(self.ui_tick.wrapping_add(1));
         }
+        if !self.desktop_quit.active() && self.settings.page.is_some() {
+            self.settings.drag(
+                &self.assets.settings,
+                self.pointer_position,
+                &mut self.settings_audio,
+            );
+        }
         self.service_picker_controls(true);
         self.skirmish.service_held();
         self.multiplayer.service_held();

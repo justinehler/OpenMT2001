@@ -1164,6 +1164,8 @@ pub struct View {
     saved_board: crate::board_selection::Name,
     board_row: Option<usize>,
     board_scroll: usize,
+    board_arrow_repeat: crate::ui::ButtonRepeat,
+    board_arrow_tick: u32,
     reset_enabled: bool,
     reset_pending: bool,
     credits_pending: bool,
@@ -1192,6 +1194,7 @@ impl View {
         self.button_down = false;
         self.click_latch = None;
         self.held_choice = None;
+        self.board_arrow_repeat.cancel();
         self.shown = None;
     }
     pub fn open(&mut self) {
@@ -1203,6 +1206,7 @@ impl View {
         self.button_down = false;
         self.click_latch = None;
         self.held_choice = None;
+        self.board_arrow_repeat.cancel();
         self.shown = None;
     }
     /// Original 496950 disables Default while a city is active.
@@ -1233,6 +1237,7 @@ impl View {
         self.button_down = false;
         self.click_latch = None;
         self.held_choice = None;
+        self.board_arrow_repeat.cancel();
         self.shown = None;
         self.prepared = None;
     }
@@ -1337,6 +1342,7 @@ impl View {
         pointer: Option<[f32; 2]>,
         levels: &mut Levels,
     ) -> bool {
+        self.service_board_arrow_repeat(assets, pointer);
         self.service_held_choice(assets, pointer);
         let Some(pointer) = pointer else {
             return false;
@@ -1397,10 +1403,17 @@ impl View {
         self.button_down = pressed;
         if !pressed {
             self.held_choice = None;
+            self.board_arrow_repeat.cancel();
         }
         let hit = pointer.and_then(|p| self.hit(assets, page, p));
         if pressed {
             self.pressed = hit;
+            self.board_arrow_repeat.cancel();
+            self.board_arrow_tick = self.ui_tick;
+            if matches!(hit, Some(Button::BoardUp | Button::BoardDown)) {
+                self.board_arrow_repeat.press();
+                self.scroll_boards(assets, if hit == Some(Button::BoardUp) { 1 } else { -1 });
+            }
             //42eae0 stages the list row on mouse-down;492590 waits for Ok
             //before changing the profile's board or any city text.
             if let Some(Button::BoardRow(row)) = hit {
@@ -1434,8 +1447,8 @@ impl View {
                 self.shown = None;
             }
             Some(Button::BoardTrack) => {}
-            Some(Button::BoardUp) => self.scroll_boards(assets, 1),
-            Some(Button::BoardDown) => self.scroll_boards(assets, -1),
+            // Vertical arrows already pulse on press and held input ticks.
+            Some(Button::BoardUp | Button::BoardDown) => {}
             Some(Button::Reset) => {
                 // 496add calls 4c1c50 then 4c25d0 without leaving Settings
                 // or opening a confirmation. SysSetup Multitexture is not

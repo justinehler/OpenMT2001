@@ -682,15 +682,15 @@ impl Load {
             }
             1 => self.visible = false,
             2 => {
-                if let Some(entry) = self.chosen.and_then(|index| self.entries.get(index)) {
-                    if let Some(id) = &entry.writable_id {
-                        self.delete_confirmation = Some(id.clone());
-                        self.prompt_keys.open(self.pointer_position);
-                        self.message = None;
-                    }
-                    // Imported original saves stay read-only; like a press
-                    // on an inactive control, Delete then does nothing.
+                if let Some(entry) = self.chosen.and_then(|index| self.entries.get(index))
+                    && let Some(id) = &entry.writable_id
+                {
+                    self.delete_confirmation = Some(id.clone());
+                    self.prompt_keys.open(self.pointer_position);
+                    self.message = None;
                 }
+                // Imported original saves stay read-only; like a press
+                // on an inactive control, Delete then does nothing.
             }
             i => {
                 if i - 3 < self.entries.len() {
