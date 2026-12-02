@@ -28,6 +28,9 @@ not launch it.
 
 ## Nightly alpha builds
 
+Start with the [alpha tester guide](docs/ALPHA.md) for downloads, checksum
+verification, setup, version limits, saved-data locations and safe bug reports.
+
 Untested alpha builds of `main` for macOS (Apple Silicon), Windows and Linux
 are published every night as the
 [`nightly` pre-release](https://github.com/justinehler/OpenMT2001/releases/tag/nightly).
