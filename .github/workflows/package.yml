@@ -227,6 +227,47 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  linux-packages:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install native packaging tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y rpm
+      - uses: actions/download-artifact@v4
+        with:
+          name: openmt2001-linux-x86_64
+          path: linux-artifact
+      - name: Build Debian and RPM installers
+        run: |
+          mkdir -p _linux-package dist
+          tar -xzf linux-artifact/openmt2001-linux-x86_64.tar.gz -C _linux-package
+          python packaging/build-linux-packages.py _linux-package/openmt2001-linux-x86_64
+      - name: Inspect native packages
+        run: |
+          dpkg-deb --info dist/openmt2001-linux-x86_64.deb
+          dpkg-deb --contents dist/openmt2001-linux-x86_64.deb
+          rpm -qpl dist/openmt2001-linux-x86_64.rpm
+          rpm -qp --requires dist/openmt2001-linux-x86_64.rpm
+          python packaging/package.py inspect-linux-packages dist/*.deb dist/*.rpm
+          if command -v lintian >/dev/null 2>&1; then
+            lintian dist/openmt2001-linux-x86_64.deb
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: openmt2001-linux-x86_64-packages
+          path: |
+            dist/openmt2001-linux-x86_64.deb
+            dist/openmt2001-linux-x86_64.rpm
+          if-no-files-found: error
+          retention-days: 14
+
   checksums:
     needs: build
     runs-on: ubuntu-24.04

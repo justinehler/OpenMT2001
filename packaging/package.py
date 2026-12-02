@@ -284,6 +284,16 @@ def inspect(path):
     return names
 
 
+def inspect_deb(path):
+    from linux_packages import inspect_deb as inspect_native
+    return inspect_native(path)
+
+
+def inspect_rpm(path):
+    from linux_packages import inspect_rpm as inspect_native
+    return inspect_native(path)
+
+
 def checksums(directory):
     archives = sorted(directory.glob("openmt2001-*"))
     if {path.name for path in archives} != {archive_name(target) for target in TARGETS}:
@@ -304,6 +314,7 @@ def main():
         command = commands.add_parser(name)
         command.add_argument("--target", choices=TARGETS, required=True)
     commands.add_parser("inspect").add_argument("archives", nargs="+", type=Path)
+    commands.add_parser("inspect-linux-packages").add_argument("packages", nargs="+", type=Path)
     commands.add_parser("checksums").add_argument("directory", type=Path)
     args = parser.parse_args()
     root = Path.cwd()
@@ -316,6 +327,14 @@ def main():
     elif args.command == "inspect":
         for path in args.archives:
             inspect(path)
+    elif args.command == "inspect-linux-packages":
+        for path in args.packages:
+            if path.suffix == ".deb":
+                inspect_deb(path)
+            elif path.suffix == ".rpm":
+                inspect_rpm(path)
+            else:
+                raise ValueError(f"Unexpected native Linux package: {path.name}")
     elif args.command == "checksums":
         checksums(args.directory)
 
