@@ -515,3 +515,17 @@ pub const FRONTEND_TUTORIAL_LABEL_FONTS: [u32; 3] = [4, 1, 1];
 pub const FRONTEND_SCENARIO_EMPTY_DETAILS: u32 = 0x66e;
 pub const FRONTEND_SCENARIO_INSET: i32 = 3;
 pub const FRONTEND_TUTORIAL_LATE_LABELS: [(u32, usize, usize); 2] = [(3, 3, 1), (4, 4, 2)];
+
+// Secondary custom scenarios and difficulty triggers.
+pub const FRONTEND_CUSTOM_SPAN: u32 = 0x4bc;
+pub const FRONTEND_CUSTOM_TITLE: u32 = 0x8c0;
+pub const FRONTEND_CUSTOM_CAPTIONS: [u32; 4] = [0x66d, 0x66e, 0x757, 0x75b];
+pub const FRONTEND_CUSTOM_RADIO_ORDINALS: [u32; 3] = [11, 13, 15];
+pub const FRONTEND_CUSTOM_RADIO_IMAGES: [u32; 2] = [174, 175];
+pub const FRONTEND_CUSTOM_RADIO_LABELS: [u32; 3] = [0x754, 0x753, 0x752];
+pub const FRONTEND_CUSTOM_RADIO_LABEL_STYLE: u32 = 3;
+pub const FRONTEND_CUSTOM_PEERS: [[usize; 2]; 3] = [[1, 2], [0, 2], [0, 1]];
+pub const FRONTEND_CUSTOM_INITIAL_RADIOS: [u8; 3] = [1, 0, 0];
+pub const FRONTEND_CUSTOM_LEVEL_KIND: u32 = 1;
+pub const FRONTEND_CUSTOM_PATH_LIMIT: usize = 260;
+pub const FRONTEND_CUSTOM_GROUP_LIMIT: usize = 35;
