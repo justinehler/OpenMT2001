@@ -264,6 +264,66 @@ impl OrdinaryList {
         }
         Ok(())
     }
+    /// Rect2 add_pair / add_pair_text. Packed input clears the third Text first;
+    /// row metadata, range callback and both column layouts precede padding.
+    pub fn add_pair(
+        &mut self,
+        fonts: &mut Fonts,
+        caption: &super::super::property_child::Caption,
+        packed: bool,
+        space: &[u8],
+        mut scroll: Option<&mut Scroll>,
+    ) -> Result<(), String> {
+        use super::super::property_child::Caption;
+        let list = self.product.as_mut().ok_or("Ordinary list incomplete")?;
+        if packed {
+            list.scratch.reset(fonts)?;
+        }
+        list.ensure()?;
+        let old = list.primary.group.count;
+        list.value = 2;
+        match caption {
+            Caption::Empty => list.primary.literal(fonts, b"", &[])?,
+            Caption::Id(id) => list.primary.identifier(fonts, *id)?,
+            Caption::Bytes(bytes) => {
+                fonts.select(list.primary.font)?;
+                let glyphs = fonts.map(bytes)?;
+                list.primary.append_glyphs(fonts, &glyphs)?;
+            }
+            Caption::Glyphs(glyphs) => list.primary.append_glyphs(fonts, glyphs)?,
+        }
+        list.ensure()?;
+        for row in old..list.primary.group.count {
+            list.markers[row as usize] = list.value;
+            list.primary.colors[row as usize] = 0;
+        }
+        if let Some(id) = self.indicator {
+            let maximum = list.primary.group.count.max(list.secondary.group.count);
+            if (maximum as i32).wrapping_sub(list.primary.visible as i32) >= 0 {
+                scroll
+                    .as_deref_mut()
+                    .filter(|s| s.id == id)
+                    .ok_or("Ordinary list growth requires actual indicator")?
+                    .recalculate_list(&list.range())?;
+            }
+        }
+        list.primary.clear_view(fonts)?;
+        list.secondary.clear_view(fonts)?;
+        let missing = list
+            .primary
+            .group
+            .count
+            .wrapping_sub(list.secondary.group.count)
+            .wrapping_sub(1) as i32;
+        if missing >= 0 {
+            for _ in 0..missing {
+                fonts.select(list.secondary.font)?;
+                let glyphs = fonts.map(space)?;
+                list.secondary.append_glyphs(fonts, &glyphs)?;
+            }
+        }
+        Ok(())
+    }
 }
 
 pub struct ScrollResources {

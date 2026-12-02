@@ -23,6 +23,7 @@ pub struct Secondary {
     audio_settings: Option<audio_settings_construction::AudioSettings>,
     gameplay_settings: Option<gameplay_settings_construction::GameplaySettings>,
     graphics_settings: Option<graphics_settings_construction::GraphicsSettings>,
+    scenario_selector: Option<scenario_selector_construction::ScenarioSelector>,
 }
 impl Secondary {
     pub fn new(
@@ -75,6 +76,7 @@ impl Secondary {
             audio_settings: None,
             gameplay_settings: None,
             graphics_settings: None,
+            scenario_selector: None,
         })
     }
     pub fn group(&self) -> &PointerGroup {
@@ -188,3 +190,6 @@ pub(crate) mod gameplay_settings_construction;
 
 #[path = "graphics_settings_construction.rs"]
 pub(crate) mod graphics_settings_construction;
+
+#[path = "scenario_selector_construction.rs"]
+pub(crate) mod scenario_selector_construction;
