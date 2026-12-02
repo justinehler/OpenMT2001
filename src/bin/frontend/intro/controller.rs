@@ -11,6 +11,7 @@ struct Input {
     scene: u32,
     strategic: bool,
     selected: Option<selection::Hit>,
+    selected_descriptor: Option<openmt2001::hover_colour::DescriptorId>,
     right_held: bool,
     footprint: bool,
 }
@@ -54,9 +55,11 @@ fn update(
     }
     state.clock.finish_controller(
         state.target.map(descriptor),
-        input
-            .selected
-            .map(|hit| selection::hover_colour::property(hit.category)),
+        input.selected_descriptor.or_else(|| {
+            input
+                .selected
+                .map(|hit| selection::hover_colour::property(hit.category))
+        }),
     )?;
     if !input.right_held {
         state.cursor = camera_live::pick_status_host_index(
@@ -129,6 +132,13 @@ impl Inspection {
             scene: request.scene,
             strategic: self.strategic,
             selected: self.selected,
+            selected_descriptor: self.citizen.active.as_ref().map(|active| {
+                let query = &active.snapshot.query;
+                openmt2001::hover_colour::DescriptorId {
+                    kind: query.kind,
+                    id: query.id,
+                }
+            }),
             right_held: self.mouse_buttons[1],
             footprint: self.planning.as_ref().is_some_and(|form| form.step == 2),
         };
@@ -257,6 +267,7 @@ mod tests {
             scene: 1,
             strategic: false,
             selected: None,
+            selected_descriptor: None,
             right_held: false,
             footprint: false,
         }
@@ -501,6 +512,57 @@ mod tests {
         assert_eq!(focus.world_target(), person);
         assert_eq!(state.cursor, cursor);
         assert!(state.clock.output().unwrap().is_some());
+    }
+    #[test]
+    fn selected_resident_keeps_caption_and_cursor_without_hover_pulse() {
+        for kind in [1, 2] {
+            let mut focus = camera_live::focus::Focus::default();
+            let mut state = selection::hover_colour::State::default();
+            let picked = Target::Descriptor { kind, id: 91 };
+            let selected_descriptor = Some(descriptor(picked));
+            update(
+                &mut focus,
+                &mut state,
+                Input {
+                    selected_descriptor,
+                    ..input()
+                },
+                || sample(Some(picked)),
+                text,
+            )
+            .unwrap();
+            assert_eq!(state.target, Some(picked));
+            assert_eq!(focus.world_target(), Some(picked));
+            assert_eq!(
+                state.clock.output().unwrap(),
+                None,
+                "the committed resident must not pulse"
+            );
+            assert_eq!(
+                state.cursor,
+                camera_live::pick_status_host_index(
+                    Some(camera_live::WorldPick::from_target(picked)),
+                    false,
+                    false
+                )
+            );
+            let other = Target::Descriptor { kind, id: 92 };
+            update(
+                &mut focus,
+                &mut state,
+                Input {
+                    selected_descriptor,
+                    ..input()
+                },
+                || sample(Some(other)),
+                text,
+            )
+            .unwrap();
+            assert!(
+                state.clock.output().unwrap().is_some(),
+                "another resident still pulses"
+            );
+        }
     }
     #[test]
     fn noncity_scene_runs_footer_without_query_or_caption_and_right_hold_retains_cursor() {
