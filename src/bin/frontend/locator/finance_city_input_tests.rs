@@ -91,17 +91,35 @@ fn click(state: &mut Locator, assets: &Assets, scene: &Scene, point: [i32; 2]) {
 }
 
 #[test]
-fn active_finance_and_city_tabs_keep_the_body_and_retained_choices() {
+fn all_side_tabs_keep_selection_and_leave_parent_visibility_independent() {
     let (assets, mut state, scene) = fixture();
     state.city_people = Some(crate::city_people::Report {
         initialized: true,
         markers: vec![],
         rows: vec![],
     });
-    for (point, city) in [([32, 178], false), ([32, 130], true), ([32, 178], false)] {
+    state.saved_panels = true;
+    state.polls = Some(std::array::from_fn(|_| openmt2001::consumer_poll::Poll {
+        counts: [0; 32],
+        residents: 0,
+    }));
+    for (point, action) in [
+        ([32, 178], Action::Player),
+        ([32, 130], Action::City),
+        ([32, 226], Action::Toggle),
+        ([32, 274], Action::Poll),
+        ([32, 178], Action::Player),
+    ] {
         click(&mut state, &assets, &scene, point);
         assert!(state.body_open());
-        assert_eq!((state.city_info, state.player_info), (city, !city));
+        assert_eq!(
+            (state.city_info, state.player_info, state.poll_info),
+            (
+                action == Action::City,
+                action == Action::Player,
+                action == Action::Poll
+            )
+        );
         state.people_mode = 2;
         state.player.scroll = 2;
         state.player.today = false;
@@ -111,12 +129,20 @@ fn active_finance_and_city_tabs_keep_the_body_and_retained_choices() {
             assert_eq!(state.people_mode, 2);
             assert_eq!(state.player.scroll, 2);
             assert!(!state.player.today);
+            assert_eq!(
+                state.take_tutorial_control(),
+                None,
+                "0x411860 returns before a duplicate parent notification"
+            );
         }
-        // Independent body visibility must also survive reselecting the tab.
+        // Emulate the separate parent owner (0x43bf70) closing/reopening it.
+        // A child tab action must neither perform nor undo that transition.
         state.open = false;
         click(&mut state, &assets, &scene, point);
         assert!(!state.open);
         state.open = true;
+        click(&mut state, &assets, &scene, point);
+        assert!(state.open);
     }
 }
 
