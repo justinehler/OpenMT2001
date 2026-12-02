@@ -2373,6 +2373,11 @@ enum CityLightingInputs {
         color: u32,
         count: usize,
     },
+    ModelNormals {
+        normals: Vec<[f32; 3]>,
+        matrix: [[f32; 3]; 4],
+        view_specular: bool,
+    },
 }
 /// Normals of a generated appearance surface, in its descriptor's model space.
 pub struct DetailLighting {
@@ -2395,6 +2400,31 @@ impl DetailLighting {
     }
 }
 
+/// Model-space inputs retained for a static detail or scaffold material span.
+pub struct ModelDetailLighting {
+    pub draw: usize,
+    pub start: usize,
+    pub normals: Vec<[f32; 3]>,
+    pub matrix: [[f32; 3]; 4],
+    pub view_specular: bool,
+}
+
+impl ModelDetailLighting {
+    fn into_span(self) -> CityLightingSpan {
+        CityLightingSpan {
+            key: (0, 0),
+            draw: self.draw,
+            start: self.start,
+            inputs: CityLightingInputs::ModelNormals {
+                normals: self.normals,
+                matrix: self.matrix,
+                view_specular: self.view_specular,
+            },
+            runtime: None,
+        }
+    }
+}
+
 #[derive(Clone)]
 struct CityLightingSpan {
     key: (usize, usize),
@@ -2410,11 +2440,20 @@ struct FacadeImage {
     rgba: Arc<[u8]>,
 }
 
-fn relight_city(
+fn model_light_direction(matrix: &[[f32; 3]; 4], direction: [f32; 3]) -> [f32; 3] {
+    std::array::from_fn(|i| {
+        (f64::from(direction[2]) * f64::from(matrix[i][2])
+            + (f64::from(direction[1]) * f64::from(matrix[i][1])
+                + f64::from(direction[0]) * f64::from(matrix[i][0]))) as f32
+    })
+}
+
+fn relight_city<'a>(
     draws: &mut [OwnedDraw],
-    spans: &[CityLightingSpan],
+    spans: impl IntoIterator<Item = &'a CityLightingSpan>,
     palette: &crate::lighting::Palette,
     sun: [f32; 3],
+    eye: [f32; 3],
 ) -> Result<Vec<usize>, String> {
     let unpack = |color: u32| [16, 8, 0].map(|shift| ((color >> shift) & 255) as f32 / 255.);
     // Compute and validate every affected span before changing any city colors.
@@ -2434,7 +2473,8 @@ fn relight_city(
         }
         let count = match &span.inputs {
             CityLightingInputs::Normals(normals)
-            | CityLightingInputs::OrientedNormals { normals, .. } => normals.len(),
+            | CityLightingInputs::OrientedNormals { normals, .. }
+            | CityLightingInputs::ModelNormals { normals, .. } => normals.len(),
             CityLightingInputs::Constant { color, count } => {
                 // Preserve the source-selected constant branch, including its
                 // sentinel distinction; no normal or material is fabricated.
@@ -2458,17 +2498,46 @@ fn relight_city(
         specular
             .get(span.start..end)
             .ok_or("retained lighting specular span leaves draw")?;
-        let (normals, direction) = match &span.inputs {
+        let (normals, direction, static_detail, half) = match &span.inputs {
             CityLightingInputs::Normals(normals) => (
                 normals,
                 span.runtime.map_or(sun, |(_, pose)| pose.sunlight(sun)),
+                false,
+                None,
             ),
-            CityLightingInputs::OrientedNormals { normals, pose } => (normals, pose.sunlight(sun)),
+            CityLightingInputs::OrientedNormals { normals, pose } => {
+                (normals, pose.sunlight(sun), false, None)
+            }
+            CityLightingInputs::ModelNormals {
+                normals,
+                matrix,
+                view_specular,
+            } => {
+                let direction = model_light_direction(matrix, sun);
+                let half = if *view_specular {
+                    let eye = crate::lighting::eye_direction(eye, matrix[3])?;
+                    Some(crate::lighting::specular_half_vector(
+                        direction,
+                        model_light_direction(matrix, eye),
+                    ))
+                } else {
+                    None
+                };
+                (normals, direction, true, half)
+            }
             CityLightingInputs::Constant { .. } => continue,
         };
         let colors = normals
             .iter()
-            .map(|&normal| palette.shade_static(normal, direction))
+            .map(|&normal| {
+                if let Some(half) = half {
+                    palette.shade_specular(normal, direction, half)
+                } else if static_detail {
+                    palette.shade_static_detail(normal, direction)
+                } else {
+                    palette.shade_static(normal, direction)
+                }
+            })
             .collect::<Result<Vec<_>, _>>()?;
         pending.push((span.draw, span.start, colors));
     }
@@ -2590,7 +2659,56 @@ impl Scene {
             .into_iter()
             .map(DetailLighting::into_span)
             .collect::<Vec<_>>();
-        relight_city(&mut self.draws, &spans, &palette, light.direction)?;
+        relight_city(
+            &mut self.draws,
+            &spans,
+            &palette,
+            light.direction,
+            state.camera,
+        )?;
+        state.lighting.extend(spans);
+        Ok(())
+    }
+
+    /// Shade new static model spans at the retained clock and keep their full
+    /// object basis, including scale, for daylight and utility-view updates.
+    pub fn retain_model_detail_lighting(
+        &mut self,
+        details: Vec<ModelDetailLighting>,
+    ) -> Result<(), String> {
+        if details.is_empty() {
+            return Ok(());
+        }
+        let state = self
+            .animation
+            .as_mut()
+            .ok_or("model lighting requires animated scene")?;
+        let (phase, counter) = state
+            .daylight_time
+            .ok_or("model lighting requires scene time")?;
+        let light = state
+            .suncolors
+            .as_ref()
+            .ok_or("model lighting requires sun colors")?
+            .sample(phase, counter)?;
+        let palette = crate::lighting::Palette::new(
+            light.diffuse,
+            light.ambient,
+            light.diffuse,
+            0,
+            light.scale,
+        );
+        let spans = details
+            .into_iter()
+            .map(ModelDetailLighting::into_span)
+            .collect::<Vec<_>>();
+        relight_city(
+            &mut self.draws,
+            &spans,
+            &palette,
+            light.direction,
+            state.camera,
+        )?;
         state.lighting.extend(spans);
         Ok(())
     }
@@ -3049,7 +3167,8 @@ impl Scene {
             0,
             light.scale,
         );
-        let mut changed = relight_city(&mut self.draws, &state.lighting, &palette, sun)?;
+        let mut changed =
+            relight_city(&mut self.draws, &state.lighting, &palette, sun, camera.eye)?;
         if let Some(layer) = &mut self.halos {
             layer.threshold = light.night_threshold;
             layer.camera = camera;
@@ -3281,6 +3400,40 @@ impl Scene {
         let sky_camera =
             (Mat4::from_cols_array(&projection) * Mat4::from_cols_array(&sky_view)).to_cols_array();
         let mut changed = Vec::new();
+        state.camera = sample.eye;
+        let view_dependent = |span: &CityLightingSpan| {
+            matches!(
+                span.inputs,
+                CityLightingInputs::ModelNormals {
+                    view_specular: true,
+                    ..
+                }
+            )
+        };
+        if state.lighting.iter().any(view_dependent) {
+            let (phase, counter) = state
+                .daylight_time
+                .ok_or("model lighting requires scene time")?;
+            let light = state
+                .suncolors
+                .as_ref()
+                .ok_or("model lighting requires sun colors")?
+                .sample(phase, counter)?;
+            let palette = crate::lighting::Palette::new(
+                light.diffuse,
+                light.ambient,
+                light.diffuse,
+                0,
+                light.scale,
+            );
+            changed.extend(relight_city(
+                &mut self.draws,
+                state.lighting.iter().filter(|span| view_dependent(span)),
+                &palette,
+                light.direction,
+                sample.eye,
+            )?);
+        }
         for (index, inputs) in &state.facades {
             let uv = &mut self.draws[*index].secondary.as_mut().unwrap().uv;
             for (out, &(position, original_uv)) in uv.iter_mut().zip(inputs) {
@@ -4735,6 +4888,54 @@ mod temporal_city_lighting_regressions {
                 pose,
             }])
             .unwrap();
+        scene.draws.extend([page(), page()]);
+        scene.animation.as_mut().unwrap().camera = camera().eye;
+        let light = colors.sample(8, 0).unwrap();
+        let eye = crate::lighting::eye_direction(camera().eye, [0.; 3]).unwrap();
+        let shiny_normal = crate::lighting::specular_half_vector(light.direction, eye);
+        let matrix = [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.], [0.; 3]];
+        scene
+            .retain_model_detail_lighting(vec![
+                ModelDetailLighting {
+                    draw: 2,
+                    start: 0,
+                    normals: vec![[0., 1., 0.]; 3],
+                    matrix,
+                    view_specular: false,
+                },
+                ModelDetailLighting {
+                    draw: 3,
+                    start: 0,
+                    normals: vec![shiny_normal; 3],
+                    matrix,
+                    view_specular: true,
+                },
+            ])
+            .unwrap();
+        assert_ne!(
+            &scene.draws[2].vertices[0][3..6],
+            &[1.; 3],
+            "new static details must be shaded immediately"
+        );
+        let static_before = scene.draws[2].vertices.clone();
+        scene.advance_daylight(8, 512, camera()).unwrap();
+        assert_ne!(
+            scene.draws[2].vertices, static_before,
+            "static details must change within the hour"
+        );
+        scene.advance_daylight(8, 0, camera()).unwrap();
+        let shine = scene.draws[3].specular.clone();
+        let moved = crate::flyby::CameraSample {
+            eye: [-600., 400., -600.],
+            ..camera()
+        };
+        scene.reframe(moved).unwrap();
+        assert_ne!(
+            scene.draws[3].specular, shine,
+            "utility highlights must follow the camera at the same clock sample"
+        );
+        scene.reframe(camera()).unwrap();
+        assert_eq!(scene.draws[3].specular, shine);
         let first_day = scene.draws[1].vertices.clone();
         for time in [(8, 0), (21, 0), (21, 37), (8, 0)] {
             let changed = scene.advance_daylight(time.0, time.1, camera()).unwrap();
@@ -4912,7 +5113,9 @@ mod temporal_city_lighting_regressions {
             for span in &state.lighting {
                 let draw = &scene.draws[span.draw];
                 match &span.inputs {
-                    CityLightingInputs::Normals(_) | CityLightingInputs::OrientedNormals { .. } => {
+                    CityLightingInputs::Normals(_)
+                    | CityLightingInputs::OrientedNormals { .. }
+                    | CityLightingInputs::ModelNormals { .. } => {
                         assert!(changed.contains(&span.draw))
                     }
                     CityLightingInputs::Constant { count, .. } => {

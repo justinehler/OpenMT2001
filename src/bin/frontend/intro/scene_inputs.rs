@@ -1831,11 +1831,11 @@ impl SceneInputs {
             )?);
         }
         let load_elapsed = started.elapsed();
-        let (draws, spans) = cache.static_details.as_ref().unwrap().draws_with_spans(
-            &instances,
-            &self.suncols,
-            context.hour,
-        )?;
+        let (draws, spans, mut lighting) = cache
+            .static_details
+            .as_ref()
+            .unwrap()
+            .draws_with_lighting(&instances, &self.suncols, context.hour)?;
         if std::env::var_os("OPENMT2001_PROFILE_SNAPSHOTS").is_some() {
             eprintln!(
                 "Live static details: instances={} load={load_elapsed:?} draws={:?} total={:?}",
@@ -1847,6 +1847,10 @@ impl SceneInputs {
         scene.vertex_count += draws.iter().map(|draw| draw.vertices.len()).sum::<usize>();
         let first = scene.draws.len();
         scene.draws.extend(draws);
+        for inputs in &mut lighting {
+            inputs.draw += first;
+        }
+        scene.retain_model_detail_lighting(lighting)?;
         for span in spans {
             if scene
                 .city_structures
