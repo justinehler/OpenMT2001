@@ -100,6 +100,7 @@ fn save_final_scroll_step_and_pointer_bins_include_the_empty_bottom_slot() {
         // the 113..364 track into maximum+1 bins.
         for y in 113..=364 {
             view.mouse(&assets, Some([311., y as f32]), true);
+            service_tick(&mut view, &assets, Some([311., y as f32]));
             let expected = (((y - 113) as usize * (maximum + 1)) / 251).min(maximum);
             assert_eq!(view.first, expected, "rows={rows}, y={y}");
             view.mouse(&assets, None, false);
@@ -138,6 +139,7 @@ fn save_hover_pulses_on_unselected_rows_and_selection_keeps_its_color() {
         );
     }
     view.mouse(&assets, Some([311., 240.]), true);
+    service_tick(&mut view, &assets, Some([311., 240.]));
     let surfaces = assets.surfaces(&view, Some([700., 700.]), 255).unwrap();
     let rects = solid_rects(&surfaces[1]);
     assert!(rects[2..5].iter().all(|(_, c)| *c == 0xff104790));
@@ -350,4 +352,28 @@ fn held_arrow_capture_cannot_transfer_between_overflowing_scrollbars() {
         );
         view.mouse(&assets, None, false);
     }
+}
+
+#[test]
+fn save_track_waits_for_held_capture_and_can_repick_before_it() {
+    let assets = synthetic_assets();
+    let mut view = view(80);
+    let track = Some([311., 250.]);
+    view.mouse(&assets, track, true);
+    assert_eq!(view.first, 0, "press does not sample track");
+    let row = Some([40., 114.]);
+    view.drag(&assets, row);
+    service_tick(&mut view, &assets, row);
+    assert_eq!(view.first, 0, "uncaptured track permits repick");
+    assert_eq!(view.selected, Some(1));
+    view.mouse(&assets, row, false);
+    view.mouse(&assets, track, true);
+    service_tick(&mut view, &assets, track);
+    assert!(view.first > 0);
+    view.drag(&assets, Some([700., 700.]));
+    service_tick(&mut view, &assets, Some([700., 700.]));
+    let bottom = view.first;
+    view.mouse(&assets, Some([700., -100.]), false);
+    service_tick(&mut view, &assets, Some([700., -100.]));
+    assert_eq!(view.first, bottom, "release does not sample");
 }

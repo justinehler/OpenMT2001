@@ -499,6 +499,7 @@ impl Load {
         if !self.visible || self.busy || self.prompt_pending() || !self.is_scroll_track(origin) {
             return false;
         }
+        self.unserviced_press = false;
         let index = usize::from(origin == Some(3 + self.entries.len() + 5));
         let maximum = self.scroll_maximum(index);
         let next = ui::slider_selection(
@@ -548,7 +549,9 @@ impl Load {
     /// A click that ends before any held service gets one before its release.
     /// The original drops it; a tap can deliver both edges at once.
     pub fn release_unserviced(&mut self, origin: Option<usize>, p: [f32; 2]) -> bool {
-        std::mem::take(&mut self.unserviced_press) && self.held_pointer(origin, p)
+        std::mem::take(&mut self.unserviced_press)
+            && !self.is_scroll_track(origin)
+            && self.held_pointer(origin, p)
     }
     pub fn is_list_row(&self, hit: Option<usize>) -> bool {
         hit.is_some_and(|i| i >= 3 && i < 3 + self.entries.len())

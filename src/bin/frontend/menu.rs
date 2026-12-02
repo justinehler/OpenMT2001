@@ -443,12 +443,14 @@ pub(crate) struct PickerInput {
     // Entry-repeat state for the other picker control families.
     repeats: Vec<((u8, usize), ui::ButtonRepeat)>,
     scroll_capture: Option<((u8, usize), usize, ui::ButtonRepeat)>,
+    track: Option<(u8, usize)>,
 }
 impl PickerInput {
     pub(crate) fn cancel(&mut self) {
         self.radio = None;
         self.repeats.clear();
         self.scroll_capture = None;
+        self.track = None;
     }
     pub(crate) fn sample(
         &mut self,
@@ -647,8 +649,9 @@ impl Menu {
             && self.load.visible
             && self.pressed
             && self.picker_input.scroll_capture.is_none()
+            && self.picker_input.track.is_none()
             && let Some(point) = self.pointer_position
-            && self.load.held_pointer(self.pressed_origin, point)
+            && self.load.held_pointer(None, point)
         {
             self.dirty = true;
         }
@@ -945,18 +948,13 @@ impl Menu {
         if self.load.visible
             && self.pressed
             && self.picker_input.scroll_capture.is_none()
-            && self.load.held_pointer(self.pressed_origin, p)
+            && self.picker_input.track.is_none()
+            && self.load.held_pointer(None, p)
         {
             self.dirty = true;
         }
         self.profile.pointer(p);
         self.single.pointer(p);
-        if self.profile.visible && self.pressed && self.profile.drag_track(self.pressed_origin, p) {
-            self.dirty = true;
-        }
-        if self.single.visible && self.pressed && self.single.drag_track(self.pressed_origin, p) {
-            self.dirty = true;
-        }
         self.select(self.hit(p), self.pressed);
         if self.profile.visible && self.profile.list_mouse(self.pressed, self.selected) {
             self.dirty = true;
@@ -972,12 +970,7 @@ impl Menu {
         {
             return None;
         }
-        // Captured tracks keep ownership outside their rectangle (432360).
-        if self.pressed
-            && (self.load.visible && self.load.is_scroll_track(self.pressed_origin)
-                || self.profile.visible && self.profile.is_scroll_track(self.pressed_origin)
-                || self.single.visible && self.single.is_scroll_track(self.pressed_origin))
-        {
+        if self.picker_input.track.is_some() {
             return None;
         }
         let i = self.pointer_position.and_then(|p| self.hit(p))?;
@@ -999,6 +992,30 @@ impl Menu {
         if !self.pressed {
             self.picker_input.cancel();
             return;
+        }
+        // 0x432360/0x432980 capture a track on its first held sample.
+        if service && self.picker_input.scroll_capture.is_none() {
+            if self.picker_input.track.is_none() {
+                let hit = self.pointer_position.and_then(|p| self.hit(p));
+                self.picker_input.track = if self.load.visible && self.load.is_scroll_track(hit) {
+                    hit.map(|i| (13, i))
+                } else if self.profile.visible && self.profile.is_scroll_track(hit) {
+                    hit.map(|i| (6, i))
+                } else if self.single.visible && self.single.is_scroll_track(hit) {
+                    hit.map(|i| (7, i))
+                } else {
+                    None
+                };
+            }
+            if let Some((page, i)) = self.picker_input.track
+                && let Some(point) = self.pointer_position
+            {
+                self.dirty |= match page {
+                    13 => self.load.drag_track(Some(i), point),
+                    6 => self.profile.drag_track(Some(i), point),
+                    _ => self.single.drag_track(Some(i), point),
+                };
+            }
         }
         let target = self.picker_target();
         if let Some((page, i)) = self.picker_input.sample_target(target, service) {
@@ -1232,6 +1249,7 @@ impl Menu {
         self.sync_main_panel();
     }
     fn mouse_button_inner(&mut self, pressed: bool, participant_down: bool) {
+        let retained_track = self.picker_input.track.is_some();
         if !pressed {
             self.picker_input.cancel();
         }
@@ -1313,34 +1331,17 @@ impl Menu {
         }
         if pressed {
             self.pressed_origin = self.selected;
-            if self.load.visible
-                && let Some(point) = self.pointer_position
-                && self.load.drag_track(self.pressed_origin, point)
-            {
-                self.dirty = true;
-            }
-            if self.profile.visible
-                && let Some(point) = self.pointer_position
-                && self.profile.drag_track(self.pressed_origin, point)
-            {
-                self.dirty = true;
-            }
-            if self.single.visible
-                && let Some(point) = self.pointer_position
-                && self.single.drag_track(self.pressed_origin, point)
-            {
-                self.dirty = true;
-            }
         } else if !profile_row
+            && !(self.load.visible && self.load.is_scroll_track(self.selected)
+                || self.profile.visible && self.profile.is_scroll_track(self.selected)
+                || self.single.visible && self.single.is_scroll_track(self.selected))
             && self.picker_target().is_none()
             && !(self.load.visible && self.load.is_list_row(self.selected))
             && release_activates_without_track(
                 self.pressed,
                 self.pressed_origin,
                 self.selected,
-                self.load.visible && self.load.is_scroll_track(self.pressed_origin)
-                    || self.profile.visible && self.profile.is_scroll_track(self.pressed_origin)
-                    || self.single.visible && self.single.is_scroll_track(self.pressed_origin),
+                retained_track,
             )
         {
             self.activate();
@@ -2841,3 +2842,7 @@ impl Menu {
 #[cfg(test)]
 #[path = "menu_held_routing_tests.rs"]
 pub(crate) mod held_routing_tests;
+
+#[cfg(test)]
+#[path = "menu_held_family_tests.rs"]
+mod held_family_tests;

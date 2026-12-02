@@ -932,6 +932,21 @@ impl View {
         if !self.visible || !self.held || self.busy || self.modal.is_some() {
             return false;
         }
+        if service
+            && self.scroll_capture.is_none()
+            && !self
+                .arrow_repeats
+                .iter()
+                .flatten()
+                .any(ui::ButtonRepeat::active)
+            && let Some(point) = pointer
+            && let Some(index) = [LIST_SCROLL, INFO_SCROLL]
+                .into_iter()
+                .position(|bounds| inside(ui::slider_track(bounds, true), point))
+            && assets.scroll_maximum(self, index) > 0
+        {
+            self.scroll_capture = Some((index, point));
+        }
         if let Some((index, origin)) = self.scroll_capture {
             let track = ui::slider_track([LIST_SCROLL, INFO_SCROLL][index], true);
             if inside(track, origin) {
@@ -1033,9 +1048,13 @@ impl View {
                     .find(|(_, bounds)| inside(*bounds, point))
                     .map(|(index, _)| (index, point))
             }) {
-                self.scroll_capture = Some((index, point));
                 self.pressed = None;
-                self.drag(assets, pointer);
+                // 0x432360 ignores phase 4 on the track. Arrow children
+                // capture immediately; the track waits for a held service.
+                if self.scroll_arrow_hit(assets, pointer).is_some() {
+                    self.scroll_capture = Some((index, point));
+                    self.drag(assets, pointer);
+                }
                 return None;
             }
         } else if self.scroll_capture.take().is_some() {
@@ -1230,7 +1249,9 @@ mod tests {
             };
             view.mouse(&assets, Some(point), true);
             let middle = ui::slider_selection(track, point[1], maximum as i32, true) as usize;
-            assert_eq!(first(&view), middle, "press samples before release");
+            view.ui_tick = view.ui_tick.wrapping_add(1);
+            view.service_held(&assets, Some(point));
+            assert_eq!(first(&view), middle, "first held sample captures track");
             assert!(middle > 0 && middle < maximum);
             view.drag(&assets, Some([700., track[3] + 50.]));
             assert_eq!(first(&view), maximum, "held drag clamps outside the track");
