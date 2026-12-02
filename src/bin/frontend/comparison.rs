@@ -164,8 +164,8 @@ impl View {
         self.pressed = old.pressed.filter(|&button| self.button_enabled(button));
         self.hover = old.hover.filter(|&button| self.button_enabled(button));
         self.dirty = true;
-        // Replacing the scene does not release a held portrait. chat_mouse
-        // still requires the release to resolve to the same player.
+        // Replacing the scene keeps the ranked portrait child armed;
+        // 0x427210 resolves its current player only at release.
         self.chat_pressed = old.chat_pressed;
         self.prepared = None;
     }
@@ -264,12 +264,13 @@ impl View {
         point: Option<[i32; 2]>,
         down: bool,
     ) -> Option<usize> {
-        let player = point.and_then(|p| assets.player_at(self, p));
+        let slot = point.and_then(|p| assets.player_slot_at(self, p));
         if down {
-            self.chat_pressed = player;
+            self.chat_pressed = slot;
             None
         } else {
-            self.chat_pressed.take().filter(|p| Some(*p) == player)
+            self.chat_pressed.take().filter(|p| Some(*p) == slot)?;
+            point.and_then(|p| assets.player_at(self, p))
         }
     }
     pub fn mouse(&mut self, down: bool) -> Option<usize> {
@@ -529,17 +530,17 @@ impl Assets {
         &self.chat_art.layout
     }
     pub fn player_at(&self, view: &View, point: [i32; 2]) -> Option<usize> {
-        let [x, y] = point.map(|v| v as f32 * 0.5);
+        let slot = self.player_slot_at(view, point)?;
         let values = view.data.values(view.state.mode);
         let amounts: Vec<_> = values.iter().map(|r| r.1).collect();
-        let order = order(&amounts);
-        for (slot, &row) in order.iter().enumerate() {
+        Some(values[order(&amounts)[slot]].0)
+    }
+    fn player_slot_at(&self, view: &View, point: [i32; 2]) -> Option<usize> {
+        let [x, y] = point.map(|v| v as f32 * 0.5);
+        (0..view.data.rows.len()).find(|&slot| {
             let [l, t, r, b] = self.regions[usize::from(view.state.open)][59 + slot];
-            if x >= l && x <= r && y >= t && y <= b {
-                return Some(values[row].0);
-            }
-        }
-        None
+            x >= l && x <= r && y >= t && y <= b
+        })
     }
     fn chat_glyphs(&self, text: &[u8]) -> Result<Vec<u8>, String> {
         // 41a510's editor and chat history both draw through 4e7690.

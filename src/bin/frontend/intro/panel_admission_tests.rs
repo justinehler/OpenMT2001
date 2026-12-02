@@ -870,3 +870,59 @@ fn tutorial_comparison_mouse_retires_a_press_if_the_child_is_disabled_before_rel
         (None, None)
     );
 }
+
+#[test]
+fn comparison_portrait_release_resolves_the_current_player_in_the_armed_rank_slot() {
+    let assets = crate::comparison::Assets::mouse_admission_test_fixture();
+    for chat_only in [false, true] {
+        for replace_scene in [false, true] {
+            for same_slot in [false, true] {
+                let mut view = view();
+                let mut comparison = comparison_view();
+                comparison.state.open = true;
+                let mode = comparison.state.mode;
+                view.comparison = Some(comparison);
+                let point = [144, 630]; // First ranked portrait in invented geometry.
+                view.pointer = Some(point);
+                let old_player = assets
+                    .player_at(view.comparison.as_ref().unwrap(), point)
+                    .unwrap();
+                comparison_event(&mut view, &assets, MouseButton::Left, true, chat_only);
+                let mut data = view.comparison.as_ref().unwrap().data.clone();
+                for (player, values) in &mut data.rows {
+                    *values = [(20 - *player) as f32; 9];
+                }
+                if replace_scene {
+                    let mut fresh = crate::comparison::View::new(data);
+                    fresh.retain_ui_from(view.comparison.as_ref().unwrap());
+                    view.comparison = Some(fresh);
+                } else {
+                    let presentation =
+                        openmt2001::comparison::Presentation::new(&data.values(mode));
+                    view.comparison.as_mut().unwrap().apply_live(
+                        &openmt2001::comparison::Snapshot {
+                            data,
+                            mode,
+                            up: [[true; 6]; 9],
+                            presentation,
+                        },
+                    );
+                }
+                let current_player = assets
+                    .player_at(view.comparison.as_ref().unwrap(), point)
+                    .unwrap();
+                assert_ne!(current_player, old_player);
+                if !same_slot {
+                    view.pointer = Some([182, 630]);
+                }
+                let (_, player) =
+                    comparison_event(&mut view, &assets, MouseButton::Left, false, chat_only);
+                assert_eq!(player, same_slot.then_some(current_player));
+                assert_eq!(
+                    comparison_event(&mut view, &assets, MouseButton::Left, false, chat_only),
+                    (None, None)
+                );
+            }
+        }
+    }
+}
