@@ -122,10 +122,10 @@ impl Bank {
     pub fn set_target_words(&mut self, eye: [u32; 3]) {
         let raw = &mut self.records[0];
         raw[0x70..0x73].copy_from_slice(&[1, 1, 0]);
-        put(raw, 0x74, 10);
+        put(raw, 0x74, camera_values::SETTER_SMOOTHING_TICKS);
         triple(raw, 0x34, eye);
         triple(raw, 0x40, [0; 3]);
-        triple(raw, 0x7c, [0x3fc90fdb, 0, 0]);
+        triple(raw, 0x7c, camera_values::TARGET_ROTATION_WORDS);
     }
     /// 004e0260, finite Z arithmetic at PC64 then binary32 store. X/Y are
     /// raw MOV words. Clears smoothing but does not snap current or sampled.
@@ -133,10 +133,10 @@ impl Bank {
     /// arithmetic implementation; rejection is atomic, not a save restriction.
     pub fn set_immediate_words(&mut self, eye: [u32; 3]) -> Result<(), &'static str> {
         let mut z = Sum::from_f32(f32::from_bits(eye[2]))?;
-        z.add(Sum::from_f32(f32::from_bits(0x3dcccccd))?.negated());
+        z.add(Sum::from_f32(camera_values::IMMEDIATE_Z_BIAS)?.negated());
         let raw = &mut self.records[0];
         raw[0x70..0x73].fill(0);
-        put(raw, 0x74, 10);
+        put(raw, 0x74, camera_values::SETTER_SMOOTHING_TICKS);
         triple(raw, 0x34, [eye[0], eye[1], z.to_f32().to_bits()]);
         triple(raw, 0x40, [eye[0], 0, eye[2]]);
         Ok(())
@@ -159,9 +159,9 @@ impl Bank {
             value.div(Sum::from_i32(width))?;
             Ok(value.to_f32().to_bits())
         };
-        let scale = divide(10000)?;
-        let scale_8_over_width = divide(8)?;
-        let scale_80_over_width = divide(80)?;
+        let scale = divide(camera_values::INIT_SCALE_NUMERATOR)?;
+        let scale_8_over_width = divide(camera_values::INIT_EXTERNAL_SCALE_NUMERATORS[0])?;
+        let scale_80_over_width = divide(camera_values::INIT_EXTERNAL_SCALE_NUMERATORS[1])?;
         put(&mut self.records[0], 0xa8, parameter);
         self.set_kind(0, external_kind_dirty);
         self.set_target_words(camera_values::LOAD_TARGET_EYE.map(f32::to_bits));
@@ -178,7 +178,11 @@ impl Bank {
     }
     /// 00483e10 only. Does not repair caches or reconstruct an orbit.
     pub fn reset_yaw(&mut self) {
-        put(&mut self.records[0], 0x7c, 0xbfc90fdb);
+        put(
+            &mut self.records[0],
+            0x7c,
+            camera_values::WORLD_RESET_YAW_WORD,
+        );
     }
     /// Final 004b9d40 camera stores after its earlier yaw helper and external
     /// reset operations. Does not perform those intervening service/UI calls.

@@ -158,3 +158,21 @@ pub const RESIDENT_THIRD_PERSON_EYE_OFFSET_Y: f32 = 35.0;
 
 /// Distance threshold stored during third-person resident follow updates.
 pub const RESIDENT_THIRD_PERSON_THRESHOLD: f32 = 30.0;
+
+/// Default yaw words installed by the target setter.
+pub const TARGET_ROTATION_WORDS: [u32; 3] = [0x3fc90fdb, 0, 0];
+
+/// Yaw word installed by the world-reset helper.
+pub const WORLD_RESET_YAW_WORD: u32 = 0xbfc90fdb;
+
+/// Smoothing count written by the target and immediate setters.
+pub const SETTER_SMOOTHING_TICKS: u32 = 10;
+
+/// Z displacement subtracted by the immediate camera setter.
+pub const IMMEDIATE_Z_BIAS: f32 = f32::from_bits(0x3dcccccd);
+
+/// Numerator used for the process camera scale divided by configured width.
+pub const INIT_SCALE_NUMERATOR: i32 = 10000;
+
+/// Numerators used for the two external camera scales divided by width.
+pub const INIT_EXTERNAL_SCALE_NUMERATORS: [i32; 2] = [8, 80];
