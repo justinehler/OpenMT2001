@@ -772,7 +772,13 @@ impl Assets {
         .ok()??;
         Some(Hit {
             category: category_indices[hit.category],
-            building: hit.building.map(|i| building_indices[hit.category][i]),
+            // 0x4c2ba0/0x4c3020: ordinary business inspection belongs to
+            // the committed property. A neighbouring property stays the
+            // descriptor target, including when the committed box is culled.
+            building: hit
+                .building
+                .filter(|_| strategic || previous.is_none_or(|current| current == hit.category))
+                .map(|i| building_indices[hit.category][i]),
         })
     }
 }
@@ -1507,6 +1513,9 @@ mod tests {
             category: scene.inspection_buildings[index].category,
             building: Some(index),
         };
+        // Raw submission keeps independent descriptor/related identities for
+        // strategic and uncommitted views. Ordinary city admission is covered
+        // through the live hover producer in intro/draw/hover_tests.rs.
         let cases = [
             (None, building(0), vec![property(0), building(0)]),
             (Some(property(0)), building(0), vec![building(0)]),

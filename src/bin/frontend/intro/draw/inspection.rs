@@ -150,20 +150,8 @@ impl Intro {
             let mode = picking.hover_mode();
             let picking_disabled = mode == openmt2001::picking::HoverMode::Disabled;
             let person_pool = mode.person_pool(view.strategic, self.camera_physical.left_shift());
-            let hovered = mode.update_hover(view.hovered, || {
-                view.scene_pointer()
-                    .filter(|_| !person_pool)
-                    .and_then(|point| {
-                        self.assets.selection.pick_with_policy(
-                            view.camera,
-                            &view.scene,
-                            point,
-                            view.selected,
-                            picking,
-                            view.strategic,
-                        )
-                    })
-            });
+            let hovered = view
+                .pick_inspection_hover(&self.assets.selection, self.camera_physical.left_shift());
             let world_occupied =
                 view.world_caption_panel_occupied(&self.assets.time_panel, self.menu.as_ref());
             let world_visible = view.strategic
