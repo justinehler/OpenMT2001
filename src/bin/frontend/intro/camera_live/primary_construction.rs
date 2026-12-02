@@ -101,6 +101,7 @@ pub struct Primary {
     world: Option<World>,
     voting: Option<voting_construction::Voting>,
     clock: Option<clock_construction::Clock>,
+    bottom: Option<bottom_construction::Bottom>,
     group: Option<PointerGroup>,
     events: Vec<Event>,
 }
@@ -144,6 +145,7 @@ impl Primary {
             world: None,
             voting: None,
             clock: None,
+            bottom: None,
             group: None,
             events,
         })
@@ -486,3 +488,6 @@ impl Primary {
 }
 #[path = "clock_construction.rs"]
 pub(crate) mod clock_construction;
+
+#[path = "bottom_construction.rs"]
+pub(crate) mod bottom_construction;

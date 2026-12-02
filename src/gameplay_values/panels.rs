@@ -268,3 +268,20 @@ pub const CLOCK_ICON_LAYOUT: [(usize, [usize; 4], Option<u32>, Option<u32>); 3] 
     (3, [usize::MAX; 4], None, Some(1141)),
     (11, [285; 4], None, Some(1489)),
 ];
+
+/// Bottom-navigation source layout and control parameters.
+pub const BOTTOM_REGIONS: [u32; 2] = [0, 3];
+pub const BOTTOM_CONTROL_SHIFTS: [f32; 3] = [0., 75., -37.];
+pub const BOTTOM_CONTROL_IMAGES: [[usize; 4]; 3] = [
+    [117, 115, usize::MAX, 116],
+    [191, 193, 17, 192],
+    [191, 193, 17, 192],
+];
+pub const BOTTOM_FAST_IMAGES: [usize; 4] = [193, 191, 17, 194];
+pub const BOTTOM_SPEED_ALTERNATE_IMAGES: [usize; 2] = [194, 192];
+pub const BOTTOM_OVERLAYS: [Option<usize>; 3] = [None, Some(303), Some(65)];
+pub const BOTTOM_MANAGER_CAPTION: u32 = 1681;
+pub const BOTTOM_MODE_CAPTIONS: [u32; 2] = [1142, 1143];
+pub const BOTTOM_SPEED_CAPTIONS: [u32; 2] = [1144, 1145];
+pub const BOTTOM_STRATEGIC_MODE: u32 = 3;
+pub const BOTTOM_CONTROL_MODE: u32 = 3;
