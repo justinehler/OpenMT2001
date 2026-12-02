@@ -4459,3 +4459,59 @@ mod campaign_description_tests {
         assert!(panel.request.is_none() && panel.profile_path.is_none());
     }
 }
+
+// Inert resources for CPU input routing; never rendered or played.
+#[cfg(any(test, feature = "test-support"))]
+impl SinglePlayer {
+    pub fn routing_test_fixture() -> Self {
+        Self {
+            custom: Default::default(),
+            scenario: Panel {
+                base: Default::default(),
+                bounds: Default::default(),
+            },
+            tutorial_panel: Panel {
+                base: Default::default(),
+                bounds: Default::default(),
+            },
+            character_panel: Panel {
+                base: Default::default(),
+                bounds: Default::default(),
+            },
+            highlight: Default::default(),
+            generic: Default::default(),
+            characters: Default::default(),
+            fonts: Default::default(),
+            tab: Default::default(),
+            scenario_list_fonts: Default::default(),
+            scenario_list_tab: Default::default(),
+            slot_fonts: Default::default(),
+            slot_tab: Default::default(),
+            title_fonts: Default::default(),
+            title_tab: Default::default(),
+            strings: Default::default(),
+            visible: Default::default(),
+            character_screen: Default::default(),
+            tutorial_screen: Default::default(),
+            sandbox: Default::default(),
+            difficulty: Default::default(),
+            scenario_id: Default::default(),
+            scenario_rows: Default::default(),
+            tutorial_index: Default::default(),
+            character: Default::default(),
+            inspected_slot: Default::default(),
+            biography_first: Default::default(),
+            name: Default::default(),
+            catalog: Default::default(),
+            scripts_root: Default::default(),
+            roster: Default::default(),
+            profile_path: Default::default(),
+            request: Default::default(),
+            busy: Default::default(),
+            message: Default::default(),
+            description_first: Default::default(),
+            pointer_position: Default::default(),
+            ui_tick: Default::default(),
+        }
+    }
+}

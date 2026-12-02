@@ -2147,3 +2147,43 @@ mod tests {
         );
     }
 }
+
+#[cfg(any(test, feature = "test-support"))]
+impl Profile {
+    pub fn routing_test_fixture(root: &std::path::Path, names: Vec<String>) -> Self {
+        let (tab, glyph_map) = (ui::synthetic_text_font(8, 12), (0..95).collect());
+        let mut confirm = vec![[0.; 4]; 7];
+        confirm[4] = [200., 265., 300., 290.];
+        confirm[6] = [340., 265., 440., 290.];
+        let mut bounds = vec![[0.; 4]; 14];
+        for (i, part) in [11, 10, 13, 12].into_iter().enumerate() {
+            bounds[part] = [50. + i as f32 * 100., 350., 130. + i as f32 * 100., 380.];
+        }
+        Self::from_store(
+            Assets {
+                base: vec![],
+                modal: vec![],
+                bounds,
+                confirm,
+                fonts: vec![],
+                tab,
+                glyph_map,
+                list_fonts: vec![],
+                list_tab: vec![],
+                list_layout: openmt2001::frontend_list::Layout::new(
+                    [198., 200., 440., 250.],
+                    11.,
+                    0.,
+                )
+                .unwrap(),
+                labels: vec![],
+                slider_textures: vec![],
+            },
+            Profiles {
+                current: (!names.is_empty()).then_some(0),
+                names,
+                path: root.join("profiles.txt"),
+            },
+        )
+    }
+}

@@ -2929,3 +2929,178 @@ mod tests {
 #[cfg(test)]
 #[path = "multiplayer_join_tests.rs"]
 mod join_tests;
+
+#[cfg(test)]
+impl Route {
+    pub(super) fn routing_test_fixture() -> Self {
+        let mut route = tests::test_route();
+        route.visible = false;
+        route
+    }
+}
+
+#[cfg(test)]
+mod held_routing_tests {
+    use super::*;
+    use crate::menu::{
+        Menu,
+        held_routing_tests::{center, one_button_sequence, sequence, silent},
+    };
+
+    #[test]
+    fn mode3_network_host_and_lobby_menu_route_obeys_row_authority() {
+        let scratch = tempfile::tempdir().unwrap();
+        let mut menu = Menu::routing_test_fixture(scratch.path());
+        let mut route = tests::test_route();
+        let (mut panel, state) = setup::held_fixture();
+        panel.network_mode();
+        route.setup_panel = panel;
+        route.setup = Some(state);
+        route.page = Page::Setup;
+        menu.multiplayer = route;
+        for (point, across) in [([525., 415.], [585., 415.]), ([585., 415.], [525., 415.])] {
+            sequence(&mut menu, point, across);
+            assert!(menu.multiplayer.page == Page::Setup);
+            assert!(menu.multiplayer.worker.is_none());
+        }
+        silent(&mut menu, [320., 70.]); // editable name
+        menu.multiplayer.busy = true;
+        silent(&mut menu, [525., 415.]);
+        menu.multiplayer.busy = false;
+
+        let mut snapshot = tests::probe_selection(b"trial.lua", 2300).snapshot;
+        for (row, slot) in snapshot.rows.iter_mut().enumerate() {
+            slot.player.kind = if row == 0 {
+                RowKind::Human
+            } else {
+                RowKind::Ai
+            };
+            slot.player.token = row as i8;
+            slot.player.ready = true;
+            slot.player.name = format!("Trial{row}").into_bytes();
+            slot.peer = (row == 0).then_some(0);
+        }
+        snapshot.validate().unwrap();
+        menu.multiplayer.page = Page::Lobby;
+        menu.multiplayer.roster_panel.test_lobby_controls();
+        menu.multiplayer.view = Some(View {
+            snapshot: snapshot.clone(),
+            host: true,
+            local_peer: 0,
+            address: "127.0.0.1:2300".parse().unwrap(),
+        });
+        for id in (0..12).chain(13..19).chain([24, 25]) {
+            let point = center(menu.multiplayer.roster_panel.action_bounds(id).unwrap());
+            let across = center(
+                menu.multiplayer
+                    .roster_panel
+                    .action_bounds(if id == 24 { 25 } else { 24 })
+                    .unwrap(),
+            );
+            sequence(&mut menu, point, across);
+            assert_eq!(menu.multiplayer.view.as_ref().unwrap().snapshot, snapshot);
+            assert!(menu.multiplayer.page == Page::Lobby);
+            assert!(menu.multiplayer.request.is_none());
+        }
+        for id in [12, 19, 20, 21, 22, 23] {
+            let point = center(menu.multiplayer.roster_panel.action_bounds(id).unwrap());
+            silent(&mut menu, point);
+        }
+        silent(&mut menu, [150., 110.]); // name
+        silent(&mut menu, [150., 310.]); // chat
+        // Each remote local player gets its own Ready and character controls;
+        // other rows, type toggles and Start remain outside client authority.
+        for local in 1..6 {
+            let mut client = snapshot.clone();
+            for (row, slot) in client.rows.iter_mut().enumerate() {
+                slot.player.kind = RowKind::Human;
+                slot.peer = Some(row as u8);
+                slot.player.ready = row != local;
+            }
+            client.validate().unwrap();
+            let view = menu.multiplayer.view.as_mut().unwrap();
+            view.snapshot = client.clone();
+            view.host = false;
+            view.local_peer = local as u8;
+            let back = center(menu.multiplayer.roster_panel.action_bounds(24).unwrap());
+            for id in [local * 2, local * 2 + 1, 18 + local] {
+                let point = center(menu.multiplayer.roster_panel.action_bounds(id).unwrap());
+                sequence(&mut menu, point, back);
+                assert_eq!(menu.multiplayer.view.as_ref().unwrap().snapshot, client);
+            }
+            for id in [0, 1, 12 + local, 18, 25] {
+                let point = center(menu.multiplayer.roster_panel.action_bounds(id).unwrap());
+                silent(&mut menu, point);
+            }
+            menu.multiplayer.view.as_mut().unwrap().snapshot.rows[local]
+                .player
+                .ready = true;
+            for id in [local * 2, local * 2 + 1] {
+                let point = center(menu.multiplayer.roster_panel.action_bounds(id).unwrap());
+                silent(&mut menu, point);
+            }
+        }
+        let back = center(menu.multiplayer.roster_panel.action_bounds(24).unwrap());
+        menu.pointer(back);
+        menu.mouse_button(true);
+        assert!(menu.light_click_on_held_entry());
+        assert!(menu.multiplayer.page == Page::Lobby);
+        menu.mouse_button(false);
+        assert!(!menu.light_click_on_held_entry());
+        assert!(menu.multiplayer.page == Page::Browser);
+    }
+
+    #[test]
+    fn mode3_browser_and_map_popup_menu_route_preserves_release_cancellation() {
+        let scratch = tempfile::tempdir().unwrap();
+        let mut menu = Menu::routing_test_fixture(scratch.path());
+        let mut route = tests::test_route();
+        route.browser_panel = BrowserPanel::input_fixture();
+        let selection = tests::probe_selection(b"trial.lua", 2300);
+        route.browser.address = selection.address.to_string();
+        route.browser.results.push(selection);
+        route.browser.selected = Some(0);
+        menu.multiplayer = route;
+        let before = menu.multiplayer.browser.results[0].snapshot.clone();
+        for id in [0, 4, 5] {
+            let point = center(menu.multiplayer.browser_panel.control_bounds(id));
+            let across =
+                center(
+                    menu.multiplayer
+                        .browser_panel
+                        .control_bounds(if id == 5 { 0 } else { 5 }),
+                );
+            sequence(&mut menu, point, across);
+            assert!(menu.multiplayer.page == Page::Browser);
+            assert!(menu.multiplayer.worker.is_none());
+            assert_eq!(menu.multiplayer.browser.results[0].snapshot, before);
+        }
+        silent(&mut menu, [30., 58.]); // session row
+        silent(&mut menu, [30., 350.]); // blank list/information
+        menu.multiplayer.browser.selected = None;
+        silent(&mut menu, [160., 415.]); // disabled Join
+        menu.multiplayer.browser.join_only = true;
+        silent(&mut menu, [60., 415.]); // hidden Host
+        menu.multiplayer.visible = false;
+        silent(&mut menu, [260., 415.]); // hidden browser
+        menu.multiplayer.visible = true;
+        menu.multiplayer.page = Page::Waiting;
+        for status in [MapStatus::Overwrite, MapStatus::Downloading] {
+            menu.multiplayer.map_prompt = Some(status);
+            let controls = menu.multiplayer.waiting_controls();
+            for (index, (_, bounds, _, _)) in controls.iter().enumerate() {
+                if controls.len() == 2 {
+                    sequence(&mut menu, center(*bounds), center(controls[1 - index].1));
+                } else {
+                    one_button_sequence(&mut menu, center(*bounds));
+                }
+                assert_eq!(menu.multiplayer.map_prompt, Some(status));
+                assert!(menu.multiplayer.page == Page::Waiting);
+            }
+            silent(&mut menu, [320., 200.]); // popup body
+            menu.multiplayer.busy = true;
+            silent(&mut menu, center(controls[0].1));
+            menu.multiplayer.busy = false;
+        }
+    }
+}

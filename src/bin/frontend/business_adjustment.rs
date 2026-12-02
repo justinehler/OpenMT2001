@@ -3944,3 +3944,34 @@ mod tests {
         assert_eq!(at, bytes.len());
     }
 }
+
+// Inert resources for CPU input routing; never rendered or played.
+#[cfg(any(test, feature = "test-support"))]
+impl Assets {
+    pub fn routing_test_fixture() -> Self {
+        Self {
+            base: Default::default(),
+            retail_bounds: Default::default(),
+            apartment_bounds: Default::default(),
+            body_color: Default::default(),
+            owner_colors: std::array::from_fn(|_| Default::default()),
+            apartment_base: Default::default(),
+            apartment_regions: Default::default(),
+            fonts: Default::default(),
+            tab: Default::default(),
+            strings: Default::default(),
+            regions: Default::default(),
+            products: Default::default(),
+            buttons: Default::default(),
+            apply_buttons: Default::default(),
+            commodity_icons: Default::default(),
+            housing_icon: crate::ui::Surface::solid(),
+            arrows: Default::default(),
+            retail_numeric: Default::default(),
+            apartment_numeric: Default::default(),
+            numeric_arrows: Default::default(),
+            block_names: Default::default(),
+            remembered_row: Default::default(),
+        }
+    }
+}

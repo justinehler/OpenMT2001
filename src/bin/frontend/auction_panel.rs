@@ -1643,3 +1643,64 @@ fn auction_map_renderer_skips_poisoned_observation_without_changing_hover() {
     assert_eq!(view.map_hover(), before);
     assert!(view.map_request.is_none());
 }
+
+// Inert resources for CPU input routing; never rendered or played.
+#[cfg(any(test, feature = "test-support"))]
+impl Assets {
+    pub fn routing_test_fixture() -> Self {
+        Self {
+            bid: Panel {
+                base: Default::default(),
+                fill: crate::ui::Surface::solid(),
+                title: std::array::from_fn(|_| Default::default()),
+                regions: Default::default(),
+                backing: std::array::from_fn(|_| Default::default()),
+            },
+            timer: Panel {
+                base: Default::default(),
+                fill: crate::ui::Surface::solid(),
+                title: std::array::from_fn(|_| Default::default()),
+                regions: Default::default(),
+                backing: std::array::from_fn(|_| Default::default()),
+            },
+            top: Panel {
+                base: Default::default(),
+                fill: crate::ui::Surface::solid(),
+                title: std::array::from_fn(|_| Default::default()),
+                regions: Default::default(),
+                backing: std::array::from_fn(|_| Default::default()),
+            },
+            layout: Panel {
+                base: Default::default(),
+                fill: crate::ui::Surface::solid(),
+                title: std::array::from_fn(|_| Default::default()),
+                regions: Default::default(),
+                backing: std::array::from_fn(|_| Default::default()),
+            },
+            map: Panel {
+                base: Default::default(),
+                fill: crate::ui::Surface::solid(),
+                title: std::array::from_fn(|_| Default::default()),
+                regions: Default::default(),
+                backing: std::array::from_fn(|_| Default::default()),
+            },
+            map_texture: crate::ui::Surface::solid(),
+            ownership_texture: crate::ui::Surface::solid(),
+            background: Default::default(),
+            category_titles: Default::default(),
+            character_colors: Default::default(),
+            portraits: Default::default(),
+            buttons: std::array::from_fn(|_| std::array::from_fn(|_| Default::default())),
+            hidden_bid_toggle: std::array::from_fn(|_| Default::default()),
+            textures: std::array::from_fn(|_| std::array::from_fn(|_| crate::ui::Surface::solid())),
+            toggle_indicators: std::array::from_fn(|_| crate::ui::Surface::solid()),
+            fonts: std::array::from_fn(|_| Default::default()),
+            tabs: std::array::from_fn(|_| Default::default()),
+            label_font: Default::default(),
+            label_tab: Default::default(),
+            text_colors: Default::default(),
+            strings: Default::default(),
+            timer_labels: std::array::from_fn(|_| Default::default()),
+        }
+    }
+}

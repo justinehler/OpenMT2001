@@ -660,3 +660,23 @@ mod tests {
         }
     }
 }
+
+// Inert resources for CPU input routing; never rendered or played.
+#[cfg(any(test, feature = "test-support"))]
+impl Assets {
+    pub fn routing_test_fixture() -> Self {
+        Self {
+            main: std::array::from_fn(|_| Default::default()),
+            base: Default::default(),
+            textures: Default::default(),
+            fonts: std::array::from_fn(|_| Default::default()),
+            tabs: std::array::from_fn(|_| Default::default()),
+            strings: Default::default(),
+            title: std::array::from_fn(|_| Default::default()),
+            body: std::array::from_fn(|_| Default::default()),
+            portrait: std::array::from_fn(|_| Default::default()),
+            entry: std::array::from_fn(|_| Default::default()),
+            buttons: std::array::from_fn(|_| std::array::from_fn(|_| Default::default())),
+        }
+    }
+}

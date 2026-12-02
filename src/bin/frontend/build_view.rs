@@ -5265,3 +5265,27 @@ mod type_list_tests {
         );
     }
 }
+
+// Inert resources for CPU input routing; never rendered or played.
+#[cfg(any(test, feature = "test-support"))]
+impl Assets {
+    pub fn routing_test_fixture() -> Self {
+        Self {
+            base: Default::default(),
+            textures: Default::default(),
+            fonts: std::array::from_fn(|_| Default::default()),
+            tabs: std::array::from_fn(|_| Default::default()),
+            strings: Default::default(),
+            styles: Default::default(),
+            order: std::array::from_fn(|_| Default::default()),
+            block_titles: std::array::from_fn(|_| Default::default()),
+            title_bounds: std::array::from_fn(|_| Default::default()),
+            special_residential_groups: std::array::from_fn(|_| {
+                std::array::from_fn(|_| Default::default())
+            }),
+            text_colors: std::array::from_fn(|_| Default::default()),
+            entry_bounds: std::array::from_fn(|_| Default::default()),
+            input_bounds: std::array::from_fn(|_| Default::default()),
+        }
+    }
+}

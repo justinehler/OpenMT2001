@@ -2176,3 +2176,33 @@ pub(crate) mod facing_fixture {
 #[cfg(test)]
 #[path = "business_action_tests.rs"]
 mod action_tests;
+
+// Inert resources for CPU input routing; never rendered or played.
+#[cfg(any(test, feature = "test-support"))]
+impl Assets {
+    pub fn routing_test_fixture() -> Self {
+        Self {
+            base: Default::default(),
+            title_backgrounds: Default::default(),
+            textures: Default::default(),
+            fonts: std::array::from_fn(|_| Default::default()),
+            tabs: std::array::from_fn(|_| Default::default()),
+            title_fonts: Default::default(),
+            title_tab: Default::default(),
+            strings: Default::default(),
+            modes: std::array::from_fn(|_| std::array::from_fn(|_| Default::default())),
+            bounds: std::array::from_fn(|_| Default::default()),
+            title_text_bounds: std::array::from_fn(|_| Default::default()),
+            layout: Layout::new([0.; 4], [0; 2]),
+            detail_buttons: std::array::from_fn(|_| std::array::from_fn(|_| Default::default())),
+            information: ui::MppModes {
+                buttons: [[0.; 4]; 6],
+                icons: [[0.; 4]; 4],
+                header: [0.; 4],
+            },
+            color: Default::default(),
+            palette: Default::default(),
+            report_line_height: Default::default(),
+        }
+    }
+}
