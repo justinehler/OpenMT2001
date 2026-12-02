@@ -747,6 +747,11 @@ impl Intro {
             return;
         }
         if self.inspection.as_ref().is_some_and(|view| {
+            view.options_visible() || view.settings_visible() || view.chat_panel.open
+        }) {
+            return;
+        }
+        if self.inspection.as_ref().is_some_and(|view| {
             view.stats_requested
                 || view
                     .live_status

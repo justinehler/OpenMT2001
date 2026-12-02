@@ -70,6 +70,47 @@ fn install_conversion(intro: &mut Intro) {
     view.pointer = Some(point);
 }
 
+#[derive(Clone, Copy, Debug)]
+enum List {
+    Planner,
+    Conversion,
+    Finance,
+    City,
+}
+impl List {
+    const ALL: [Self; 4] = [Self::Planner, Self::Conversion, Self::Finance, Self::City];
+
+    fn install(self, intro: &mut Intro) -> [i32; 2] {
+        let view = intro.inspection.as_mut().unwrap();
+        view.planning = None;
+        view.strategic = false;
+        view.locator = None;
+        match self {
+            Self::Planner => install_planner(intro),
+            Self::Conversion => install_conversion(intro),
+            Self::Finance | Self::City => {
+                let (assets, locator, list, _) =
+                    crate::locator::Assets::wheel_test_fixture(matches!(self, Self::Finance));
+                *intro.menu.as_mut().unwrap().locator_caption_test_assets() = assets;
+                let view = intro.inspection.as_mut().unwrap();
+                view.strategic = true;
+                view.locator = Some(locator);
+                view.pointer = Some(list);
+            }
+        }
+        intro.inspection.as_ref().unwrap().pointer.unwrap()
+    }
+
+    fn scroll(self, intro: &Intro) -> usize {
+        let view = intro.inspection.as_ref().unwrap();
+        match self {
+            Self::Planner => view.planning.as_ref().unwrap().widget_test_scroll(),
+            Self::Conversion => view.operations.scroll,
+            Self::Finance | Self::City => view.locator.as_ref().unwrap().wheel_test_scroll(),
+        }
+    }
+}
+
 #[test]
 #[ignore = "requires supplied host assets and an offscreen GPU; invented lists through window wheel entry"]
 fn window_wheel_direction_matches_native_list_order() {
@@ -104,5 +145,43 @@ fn window_wheel_direction_matches_native_list_order() {
         assert_eq!(intro.inspection.as_ref().unwrap().operations.scroll, end);
         intro.inspection_scroll(i32::MIN);
         assert_eq!(intro.inspection.as_ref().unwrap().operations.scroll, 0);
+    });
+}
+
+#[test]
+#[ignore = "requires supplied host assets and an offscreen GPU; invented lists through window wheel entry"]
+fn window_wheel_leaves_retained_lists_stationary_under_overlays() {
+    with_intro(|intro| {
+        for list in List::ALL {
+            list.install(intro);
+            intro.inspection_scroll(1);
+            assert_eq!(list.scroll(intro), 1, "{list:?} is initially admitted");
+
+            intro.inspection.as_mut().unwrap().open_options().unwrap();
+            intro.inspection_scroll(1);
+            assert_eq!(list.scroll(intro), 1, "{list:?} underneath Options");
+            intro.inspection.as_mut().unwrap().close_options().unwrap();
+            intro.inspection_scroll(1);
+            assert_eq!(list.scroll(intro), 2, "{list:?} after Options closes");
+
+            intro
+                .inspection
+                .as_mut()
+                .unwrap()
+                .settings_menu
+                .open_in_game();
+            intro.inspection_scroll(1);
+            assert_eq!(list.scroll(intro), 2, "{list:?} underneath Settings");
+            intro.inspection.as_mut().unwrap().settings_menu.page = None;
+            intro.inspection_scroll(1);
+            assert_eq!(list.scroll(intro), 3, "{list:?} after Settings closes");
+
+            intro.inspection.as_mut().unwrap().chat_panel.open = true;
+            intro.inspection_scroll(-1);
+            assert_eq!(list.scroll(intro), 3, "{list:?} underneath chat");
+            intro.inspection.as_mut().unwrap().chat_panel.close();
+            intro.inspection_scroll(-1);
+            assert_eq!(list.scroll(intro), 2, "{list:?} after chat closes");
+        }
     });
 }
