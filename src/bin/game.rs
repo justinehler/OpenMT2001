@@ -61,6 +61,26 @@ mod skirmish_setup;
 #[path = "frontend/time_panel.rs"]
 pub mod time_panel;
 fn main() -> std::process::ExitCode {
+    // Information flags return before any log, setup helper or game-file access.
+    let options = if std::env::args().nth(1).as_deref() == Some("headless") {
+        None
+    } else {
+        match app::parse_args(std::env::args().skip(1)) {
+            Ok(app::CommandLine::Version) => {
+                println!("{}", app::version_line());
+                return std::process::ExitCode::SUCCESS;
+            }
+            Ok(app::CommandLine::Help) => {
+                println!("{}", app::HELP);
+                return std::process::ExitCode::SUCCESS;
+            }
+            Ok(app::CommandLine::Run(options)) => Some(*options),
+            Err(error) => {
+                eprintln!("{error}");
+                return std::process::ExitCode::FAILURE;
+            }
+        }
+    };
     if let Some(result) = openmt2001::player_config::disc::progress::process() {
         return result;
     }
@@ -76,7 +96,7 @@ fn main() -> std::process::ExitCode {
     if std::env::args().nth(1).as_deref() == Some("headless") {
         std::process::exit(headless::main(std::env::args().skip(2)));
     }
-    match app::run(&mut launch) {
+    match app::run(&mut launch, options.expect("native launch options")) {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("{error}");

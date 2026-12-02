@@ -164,6 +164,8 @@ paths; use all five path flags for that as well.
 Use `openmt2001.exe` on Windows or the app's `Contents/MacOS/openmt2001` on
 macOS where examples use `openmt2001`. `--help` lists all options.
 
+- `--version` (or `-V`): print the engine name, crate version and build commit,
+  then exit without opening the game or reading game files.
 - `--setup`: select source/patch again, or save unattended preparation.
 - `--source PATH --non-interactive --setup`: prepare/validate and exit, saving
   setup; omit `--setup` to leave saved config unchanged. Optional `--patch PATH`,
@@ -191,7 +193,8 @@ options for unattended preparation.
 ## Report a bug safely
 
 Open an [issue](https://github.com/justinehler/OpenMT2001/issues) with the nightly
-date and `COMMIT`, OS/version/architecture, GPU/driver, detected game version,
+date and the complete line from `openmt2001 --version` (engine name, version
+and commit), OS/version/architecture, GPU/driver, detected game version,
 language, source type, whether a patch was applied, relevant flags, reproducible
 steps, and expected versus actual behavior. For multiplayer, include each
 peer's build/content version and whether the problem occurs offline too.
