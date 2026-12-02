@@ -194,6 +194,7 @@ fn save_confirmation_right_button_suppresses_left_reply() {
             let path = openmt2001::fixtures::path;
             let assets = Assets::load(Paths {
                 compatibility: crate::compatibility::Mode::Modern,
+                offline_seed: None,
                 installer: path("INSTALLER"),
                 ffmpeg: openmt2001::fixtures::ffmpeg(),
                 scene: path("SCENE"),

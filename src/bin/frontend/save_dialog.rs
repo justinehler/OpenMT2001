@@ -598,6 +598,7 @@ pub struct View {
     held: bool,
     cue_latch: Option<CueTarget>,
     modal: Option<Modal>,
+    prompt_keys: crate::desktop_quit::Modal,
     modal_pressed: Option<bool>,
     name: String,
     /// The last engine-side failure. The original has no failure text for
@@ -794,6 +795,38 @@ impl View {
     fn name_button_enabled(&self, save: bool) -> bool {
         !save || !self.name.is_empty()
     }
+    /// 0x42a1f0 arms on the opening service, then admits physical reply edges.
+    pub fn ui_event1(&mut self, sample: crate::desktop_quit::Sample) -> Option<Action> {
+        if !self.visible
+            || self.busy
+            || !matches!(self.modal, Some(Modal::Overwrite | Modal::Delete))
+        {
+            return None;
+        }
+        let edges = self.prompt_keys.event1(sample);
+        if edges[0] {
+            self.confirm()
+        } else {
+            if edges[1] {
+                self.erase();
+            }
+            None
+        }
+    }
+    /// Logical editor input delivered by the city's Save route.
+    pub fn key(&mut self, key: winit::keyboard::NamedKey) -> Option<Action> {
+        if matches!(self.modal, Some(Modal::Overwrite | Modal::Delete)) {
+            return None;
+        }
+        match key {
+            winit::keyboard::NamedKey::Backspace => {
+                self.erase();
+                None
+            }
+            winit::keyboard::NamedKey::Enter => self.enter(),
+            _ => None,
+        }
+    }
     pub fn enter(&mut self) -> Option<Action> {
         if self.modal == Some(Modal::Name) {
             self.submit_name(true)
@@ -819,6 +852,7 @@ impl View {
             self.info_first = 0;
             self.message = None;
             self.modal = Some(Modal::Overwrite);
+            self.prompt_keys.open(None);
             return None;
         }
         // The original's direct write replaces an existing file whose name
@@ -1095,8 +1129,14 @@ impl View {
                     self.name.clear();
                     self.modal = Some(Modal::Name);
                 }
-                Button::Save if self.selected.is_some() => self.modal = Some(Modal::Overwrite),
-                Button::Delete if self.selected.is_some() => self.modal = Some(Modal::Delete),
+                Button::Save if self.selected.is_some() => {
+                    self.modal = Some(Modal::Overwrite);
+                    self.prompt_keys.open(None);
+                }
+                Button::Delete if self.selected.is_some() => {
+                    self.modal = Some(Modal::Delete);
+                    self.prompt_keys.open(None);
+                }
                 Button::Back => {
                     self.close();
                     return Some(Action::Back);

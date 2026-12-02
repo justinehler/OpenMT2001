@@ -448,7 +448,7 @@ fn load_held_scroll_arrows_repeat_pause_clamp_and_stay_inert_without_overflow() 
     };
     let sample = |load: &mut Load, picker: &mut PickerInput, hit: Option<usize>, service: bool| {
         let tgt = target(load, hit);
-        if let Some((_, i)) = picker.sample_target(tgt, service) {
+        if let Some((_, i)) = picker.sample_target(tgt, service, !service) {
             load.activate(i);
             true
         } else {
@@ -549,7 +549,7 @@ fn save_and_load_arrow_pointer_routes_have_identical_ui_tick_traces() {
             load.scroll_arrow_bar(i)
                 .map(|bar| ((13, i), PickerControl::ScrollArrow(bar)))
         });
-        if let Some((_, i)) = picker.sample_target(target, service) {
+        if let Some((_, i)) = picker.sample_target(target, service, !service) {
             load.activate(i);
         }
     };
@@ -639,5 +639,21 @@ impl Load {
 
     pub(crate) fn held_arrow_test_positions(&self) -> [usize; 2] {
         [self.first, self.description_first]
+    }
+}
+
+impl Load {
+    pub(crate) fn scoped_import_test_fixture(root: &Path, imports: &Path) -> Self {
+        let mut load = synthetic_load(root, root, imports);
+        load.bounds[23] = [400., 400., 450., 430.];
+        load.bounds[24] = [460., 400., 510., 430.];
+        load.bounds[22] = [520., 400., 570., 430.];
+        load
+    }
+    pub(crate) fn import_test_paths(&self) -> Vec<PathBuf> {
+        self.entries
+            .iter()
+            .map(|entry| entry.path.clone())
+            .collect()
     }
 }

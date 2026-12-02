@@ -446,3 +446,71 @@ fn save_rows_require_a_ui_held_sample() {
     view.mouse(&assets, a, false);
     assert_eq!(view.selected, Some(1), "release adds no sample");
 }
+
+#[test]
+fn save_confirmation_keys_wait_for_physical_sampled_modal_arming() {
+    use winit::keyboard::{KeyCode, NamedKey, PhysicalKey};
+    let mut assets = synthetic_assets();
+    assets.bounds[23] = [100., 400., 190., 420.];
+    assets.bounds[22] = [210., 400., 300., 420.];
+    for button in [Button::Save, Button::Delete] {
+        for key in [NamedKey::Enter, NamedKey::Backspace] {
+            let mut view = view(1);
+            let row = Some([40., 100.]);
+            view.mouse(&assets, row, true);
+            service_tick(&mut view, &assets, row);
+            view.mouse(&assets, row, false);
+            let bounds = assets.bounds(button);
+            let point = Some([(bounds[0] + bounds[2]) / 2., (bounds[1] + bounds[3]) / 2.]);
+            view.mouse(&assets, point, true);
+            view.mouse(&assets, point, false);
+            assert!(view.generic_prompt().is_some());
+            assert!(
+                view.key(key).is_none(),
+                "logical key cannot bypass modal arming"
+            );
+            assert!(view.generic_prompt().is_some(), "logical key cannot reply");
+            let mut keys = crate::desktop_quit::Keys::default();
+            let code = if key == NamedKey::Enter {
+                KeyCode::Enter
+            } else {
+                KeyCode::Backspace
+            };
+            keys.physical(PhysicalKey::Code(code), true, false);
+            assert!(
+                view.ui_event1(keys.sample()).is_none(),
+                "first service only arms"
+            );
+            assert!(
+                view.ui_event1(keys.sample()).is_none(),
+                "held opening key is not a new edge"
+            );
+            assert!(view.generic_prompt().is_some());
+            keys.physical(PhysicalKey::Code(code), false, false);
+            assert!(view.ui_event1(keys.sample()).is_none());
+            keys.physical(PhysicalKey::Code(code), true, false);
+            keys.physical(PhysicalKey::Code(code), false, false);
+            assert!(
+                view.ui_event1(keys.sample()).is_none(),
+                "tap between services is dropped"
+            );
+            keys.physical(PhysicalKey::Code(KeyCode::NumpadEnter), true, false);
+            assert!(view.key(NamedKey::Enter).is_none());
+            assert!(view.ui_event1(keys.sample()).is_none());
+            assert!(view.generic_prompt().is_some(), "keypad Enter cannot reply");
+            keys.physical(PhysicalKey::Code(code), true, false);
+            assert_eq!(
+                view.ui_event1(keys.sample()),
+                (key == NamedKey::Enter).then(|| match button {
+                    Button::Save => Action::ExistingSlot("0.sav".into()),
+                    Button::Delete => Action::DeleteSlot("0.sav".into()),
+                    _ => unreachable!(),
+                })
+            );
+            assert!(
+                view.generic_prompt().is_none(),
+                "fresh sampled edge replies"
+            );
+        }
+    }
+}

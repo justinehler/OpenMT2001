@@ -313,6 +313,7 @@ impl App {
         // edge only once, while held state remains available on later ticks.
         let sample = self.desktop_keys.sample();
         if let Some(intro) = &mut self.intro {
+            intro.save_ui_event1(sample);
             intro.dialog_ui_event1()?;
             if let Some(menu) = &mut intro.menu {
                 menu.desktop_ui_event1(sample, before_session);

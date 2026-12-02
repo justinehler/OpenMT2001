@@ -979,6 +979,41 @@ mod held_routing_tests {
     };
 
     #[test]
+    fn button_origin_hold_cannot_edit_setup_controls() {
+        let scratch = tempfile::tempdir().unwrap();
+        let mut menu = Menu::routing_test_fixture(scratch.path());
+        let (panel, state) = setup::held_fixture();
+        menu.skirmish.setup_panel = panel;
+        menu.skirmish.setup = Some(state);
+        for button in [[525., 415.], [585., 415.]] {
+            let setup::Outcome::Roster(before) = menu.skirmish.setup.as_mut().unwrap().confirm()
+            else {
+                panic!("setup")
+            };
+            menu.pointer(button);
+            menu.mouse_button(true);
+            for point in [[350., 150.], [348., 108.], [30., 98.]] {
+                menu.pointer(point);
+                for _ in 0..16 {
+                    menu.desktop_ui_event1(Default::default(), true);
+                }
+            }
+            menu.mouse_button(false);
+            assert_eq!(
+                menu.skirmish.setup.as_mut().unwrap().confirm(),
+                setup::Outcome::Roster(before)
+            );
+        }
+        menu.pointer([350., 150.]);
+        menu.mouse_button(true);
+        menu.mouse_button(false);
+        let setup::Outcome::Roster(after) = menu.skirmish.setup.as_mut().unwrap().confirm() else {
+            panic!("setup")
+        };
+        assert_eq!(after.objective_target, 1100.);
+    }
+
+    #[test]
     fn setup_tracks_capture_on_the_first_held_tick_and_ignore_release_position() {
         let scratch = tempfile::tempdir().unwrap();
         let mut menu = Menu::routing_test_fixture(scratch.path());

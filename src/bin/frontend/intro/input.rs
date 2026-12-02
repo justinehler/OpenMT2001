@@ -236,9 +236,8 @@ impl Intro {
                     NamedKey::Escape => {
                         escape_in_city(view, city_keys::EscapePanel::SavePage, pause_active)?;
                     }
-                    NamedKey::Backspace => view.save_dialog.erase(),
-                    NamedKey::Enter => {
-                        if let Some(action) = view.save_dialog.enter() {
+                    NamedKey::Backspace | NamedKey::Enter => {
+                        if let Some(action) = view.save_dialog.key(key) {
                             Self::submit_save_dialog_action(view, action);
                         }
                     }
@@ -400,6 +399,17 @@ impl Intro {
             && view.save_visible()
         {
             view.save_dialog.input(&self.assets.save_dialog, text);
+        }
+    }
+    pub(crate) fn save_ui_event1(&mut self, sample: crate::desktop_quit::Sample) {
+        let active = !self.focus_pending() && self.loading.is_none();
+        if let Some(view) = self
+            .inspection
+            .as_mut()
+            .filter(|view| active && view.save_visible())
+            && let Some(action) = view.save_dialog.ui_event1(sample)
+        {
+            Self::submit_save_dialog_action(view, action);
         }
     }
     pub(super) fn submit_save_dialog_action(

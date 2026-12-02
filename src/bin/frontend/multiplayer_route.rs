@@ -198,6 +198,7 @@ pub struct Route {
     map: Vec<u8>,
     token_names: [Vec<u8>; 10],
     name: Vec<u8>,
+    save_root: PathBuf,
     token: i8,
     press: Option<Target>,
     browser_panel: BrowserPanel,
@@ -300,6 +301,7 @@ impl Route {
             map,
             token_names,
             name: vec![],
+            save_root: PathBuf::new(),
             token: 0,
             press: None,
             browser_panel: BrowserPanel::new(index, archive, installer)?,
@@ -316,7 +318,8 @@ impl Route {
         self.browser.port = options.port;
         self.launch = options;
     }
-    pub fn open(&mut self, catalog: Catalog, name: &[u8], token: usize) {
+    pub fn open(&mut self, catalog: Catalog, name: &[u8], token: usize, save_root: PathBuf) {
+        self.save_root = save_root;
         if let Some(cancellation) = self.cancellation.take() {
             cancellation.cancel();
         }
@@ -411,9 +414,18 @@ impl Route {
     }
     fn open_host_setup(&mut self) -> Result<(), String> {
         let maps = crate::skirmish_maps::Catalog::discover(&self.scripts)?;
+        // 0x4a3c10/0x4a4630 share the profile session buffer with offline setup.
+        let session_name = if self.save_root.as_os_str().is_empty() {
+            self.name.clone()
+        } else {
+            crate::profile_settings::load_session_name(
+                &crate::profile_settings::session_name_path(&self.save_root),
+                &self.name,
+            )?
+        };
         let mut state = setup::State::open(
             self.catalog.clone(),
-            &self.name,
+            &session_name,
             None,
             self.setup_panel.options(),
             |l| objective(&self.executable, &self.scripts, l),
@@ -891,6 +903,7 @@ impl Route {
             self.browser_input = BrowserInput::default();
             return;
         }
+        let press = !self.browser_input.down;
         self.browser_input.down = down;
         self.browser_input.point = p;
         if !self.visible
@@ -914,6 +927,12 @@ impl Route {
             return; // 0x42e410 retains the whole list until release.
         }
         let target = p.and_then(|p| self.target(p));
+        if self.browser_input.picker.retain_button(
+            matches!(target, Some(Target::Browser(0 | 4 | 5 | 7))),
+            press || service,
+        ) {
+            return;
+        }
         if !self.browser_input.picker.captured() && service {
             if let Some(Target::BrowserScroll(a)) = target
                 && a.part == 2
@@ -937,7 +956,11 @@ impl Route {
             )),
             _ => None,
         };
-        if let Some((_, id)) = self.browser_input.picker.sample_target(arrow, service) {
+        if let Some((_, id)) = self
+            .browser_input
+            .picker
+            .sample_target(arrow, service, press)
+        {
             self.activate(
                 Some(Target::BrowserScroll(browser_panel::ScrollAction {
                     description: id / 2 != 0,
@@ -1091,6 +1114,12 @@ impl Route {
                 match outcome {
                     setup::Outcome::Back => self.page = Page::Browser,
                     setup::Outcome::Roster(h) => {
+                        if !self.save_root.as_os_str().is_empty() {
+                            crate::profile_settings::save_session_name(
+                                &crate::profile_settings::session_name_path(&self.save_root),
+                                &h.session_name,
+                            )?;
+                        }
                         self.lobby_objective = Some((h.level_id, Ok(h.objective_kind)));
                         let settings = Settings {
                             name: h.session_name,
@@ -1184,6 +1213,15 @@ impl Route {
             }
             Page::Setup => {
                 if let Some(setup) = &mut self.setup {
+                    if setup.name_focused
+                        && !self.save_root.as_os_str().is_empty()
+                        && let Err(error) = crate::profile_settings::save_session_name(
+                            &crate::profile_settings::session_name_path(&self.save_root),
+                            setup.session_name(),
+                        )
+                    {
+                        fail(error);
+                    }
                     setup.name_focused = false;
                 }
             }
@@ -1573,13 +1611,13 @@ mod tests {
             port: 2510,
             session_name: Some(b"Game night".to_vec()),
         });
-        route.open(Catalog::default(), b"Player", 2);
+        route.open(Catalog::default(), b"Player", 2, PathBuf::new());
         assert!(route.page == Page::Setup);
         assert!(route.setup.is_some());
         assert_eq!(host_address(route.browser.port).port(), 2510);
         assert!(route.notice.is_none());
         // The launch redirect runs once; later manual entry opens the browser.
-        route.open(Catalog::default(), b"Player", 2);
+        route.open(Catalog::default(), b"Player", 2, PathBuf::new());
         assert!(route.page == Page::Browser);
     }
     #[test]
@@ -1593,7 +1631,7 @@ mod tests {
             port: 2510,
             ..Options::default()
         });
-        route.open(Catalog::default(), b"Player", 2);
+        route.open(Catalog::default(), b"Player", 2, PathBuf::new());
         assert!(route.page == Page::Browser);
         assert_eq!(route.browser.address, "127.0.0.1:2510");
         assert!(route.worker.is_some());
@@ -1614,7 +1652,7 @@ mod tests {
             .activate_inner(Some(Target::BrowserRow(0)), None)
             .unwrap();
         assert!(route.browser.selection().is_some());
-        route.open(Catalog::default(), b"Player", 2);
+        route.open(Catalog::default(), b"Player", 2, PathBuf::new());
         assert!(
             route
                 .browser_controls()
@@ -2266,6 +2304,7 @@ mod tests {
             map: (0..95).collect(),
             token_names: std::array::from_fn(|i| vec![b'A' + i as u8]),
             name: b"Host".to_vec(),
+            save_root: PathBuf::new(),
             token: 1,
             press: None,
             browser_panel: BrowserPanel::inert(),
@@ -3087,6 +3126,162 @@ mod held_routing_tests {
         Menu,
         held_routing_tests::{center, one_button_sequence, sequence, silent},
     };
+
+    #[test]
+    fn button_origin_hold_cannot_select_browser_rows_or_edit_network_setup() {
+        let scratch = tempfile::tempdir().unwrap();
+        let mut menu = Menu::routing_test_fixture(scratch.path());
+        let mut route = tests::test_route();
+        route.browser_panel = BrowserPanel::input_fixture();
+        route.catalog = setup::held_fixture().1.catalog;
+        route.browser.results = (0..40)
+            .map(|i| tests::probe_selection(b"invented.lua", 2300 + i))
+            .collect();
+        route.browser.selected = Some(0);
+        menu.multiplayer = route;
+        let button = center(menu.multiplayer.browser_panel.control_bounds(0));
+        menu.pointer(button);
+        menu.mouse_button(true);
+        menu.pointer([30., 70.]);
+        menu.desktop_ui_event1(Default::default(), true);
+        assert_eq!(
+            menu.multiplayer.browser.selected,
+            Some(0),
+            "Host retains the dispatcher target"
+        );
+        menu.mouse_button(false);
+        assert!(menu.multiplayer.page == Page::Browser);
+        menu.pointer([30., 70.]);
+        menu.mouse_button(true);
+        menu.desktop_ui_event1(Default::default(), true);
+        menu.mouse_button(false);
+        assert_eq!(
+            menu.multiplayer.browser.selected,
+            Some(1),
+            "release admits another child"
+        );
+
+        let (mut panel, state) = setup::held_fixture();
+        panel.network_mode();
+        menu.multiplayer.setup_panel = panel;
+        menu.multiplayer.setup = Some(state);
+        menu.multiplayer.page = Page::Setup;
+        let setup::Outcome::Roster(before) = menu.multiplayer.setup.as_mut().unwrap().confirm()
+        else {
+            panic!("setup")
+        };
+        menu.pointer([525., 415.]);
+        menu.mouse_button(true);
+        menu.pointer([350., 150.]);
+        for _ in 0..16 {
+            menu.desktop_ui_event1(Default::default(), true);
+        }
+        menu.mouse_button(false);
+        assert_eq!(
+            menu.multiplayer.setup.as_mut().unwrap().confirm(),
+            setup::Outcome::Roster(before)
+        );
+    }
+
+    #[test]
+    fn network_session_name_shares_the_profile_preference_on_commit_and_confirmation() {
+        let scratch = tempfile::tempdir().unwrap();
+        let saved = crate::save_menu::selected_profile_root(scratch.path(), b"Trial");
+        let path = crate::profile_settings::session_name_path(&saved);
+        crate::profile_settings::save_session_name(&path, b"Offline table").unwrap();
+        let mut menu = Menu::routing_test_fixture(scratch.path());
+        menu.profile.visible = false;
+        let mut route = tests::test_route();
+        route.scripts = scratch.path().join("scripts");
+        route.browser_panel = BrowserPanel::input_fixture();
+        let (mut panel, state) = setup::held_fixture();
+        panel.network_mode();
+        route.setup_panel = panel;
+        let catalog = state.catalog;
+        for level in &catalog.levels {
+            let dir = route
+                .scripts
+                .join(std::str::from_utf8(level.directory()).unwrap());
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("hub.lua"), b"").unwrap();
+        }
+        std::fs::create_dir_all(route.scripts.join("MAPS/Multiplayer")).unwrap();
+        for dir in ["MAPS", "MAPS/Multiplayer"] {
+            std::fs::write(
+                route.scripts.join(dir).join("empty.lua"),
+                b"-- invented map",
+            )
+            .unwrap();
+        }
+        route.open(catalog.clone(), b"Trial", 0, saved.clone());
+        menu.multiplayer = route;
+        let click = |menu: &mut Menu, point| {
+            menu.pointer(point);
+            menu.mouse_button(true);
+            menu.mouse_button(false);
+        };
+        let host = center(menu.multiplayer.browser_panel.control_bounds(0));
+        click(&mut menu, host);
+        let name = |menu: &Menu| {
+            menu.multiplayer
+                .setup
+                .as_ref()
+                .unwrap()
+                .session_name()
+                .to_vec()
+        };
+        assert_eq!(name(&menu), b"Offline table");
+        let rename = |menu: &mut Menu, text| {
+            click(menu, [320., 70.]);
+            for _ in 0..32 {
+                menu.erase();
+            }
+            menu.input(text);
+        };
+        rename(&mut menu, "Network table");
+        menu.key(
+            &winit::keyboard::Key::Named(winit::keyboard::NamedKey::Enter),
+            false,
+            false,
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), b"Network table");
+        click(&mut menu, [585., 415.]);
+        click(&mut menu, host);
+        assert_eq!(name(&menu), b"Network table");
+        rename(&mut menu, "Confirmed table");
+        menu.multiplayer.browser.port = 0;
+        click(&mut menu, [525., 415.]);
+        assert_eq!(std::fs::read(&path).unwrap(), b"Confirmed table");
+        let mut relaunched = tests::test_route();
+        relaunched.scripts = menu.multiplayer.scripts.clone();
+        relaunched.browser_panel = BrowserPanel::input_fixture();
+        let (mut panel, _) = setup::held_fixture();
+        panel.network_mode();
+        relaunched.setup_panel = panel;
+        relaunched.open(catalog.clone(), b"Trial", 0, saved.clone());
+        menu.multiplayer = relaunched;
+        click(&mut menu, host);
+        assert_eq!(name(&menu), b"Confirmed table");
+        menu.multiplayer.open(
+            catalog.clone(),
+            b"Spare",
+            1,
+            crate::save_menu::selected_profile_root(scratch.path(), b"Spare"),
+        );
+        click(&mut menu, host);
+        assert_eq!(name(&menu), b"Spare");
+        menu.multiplayer.configure_launch(Options {
+            mode: Some(Mode::Host),
+            session_name: Some(b"Launch table".to_vec()),
+            ..Options::default()
+        });
+        menu.multiplayer.open(catalog, b"Trial", 0, saved);
+        assert_eq!(
+            name(&menu),
+            b"Launch table",
+            "explicit launch keeps precedence"
+        );
+    }
 
     #[test]
     fn mode3_network_host_and_lobby_menu_route_obeys_row_authority() {
