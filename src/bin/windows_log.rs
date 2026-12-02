@@ -174,7 +174,9 @@ mod tests {
             fs::read(directory.join("openmt2001.log")).unwrap(),
             b"first run\nsecond run\n"
         );
-        log.set_len(ROTATE_BYTES).unwrap();
+        // Append-only handles cannot be resized on Windows: write the rotation threshold instead.
+        log.write_all(&vec![b'x'; ROTATE_BYTES as usize - 21])
+            .unwrap();
         drop(log);
         fs::write(directory.join("openmt2001.previous.log"), b"older run").unwrap();
         let log = open_log(&directory).unwrap();
