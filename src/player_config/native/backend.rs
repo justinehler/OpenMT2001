@@ -222,7 +222,7 @@ impl Backend for SystemBackend {
     ) -> Option<crate::player_config::disc::progress::ProgressWindow> {
         eprintln!("{message}");
         match crate::player_config::disc::progress::ProgressWindow::open_titled(&format!(
-            "{message} — close cancels after this check"
+            "{message} — Escape cancels setup"
         )) {
             Ok(window) => Some(window),
             Err(_) => {

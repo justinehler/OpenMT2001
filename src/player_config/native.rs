@@ -11,6 +11,7 @@ mod destination;
 #[cfg(test)]
 mod feedback_tests;
 mod language;
+mod planning;
 mod publication;
 mod storage;
 #[cfg(test)]
@@ -318,10 +319,6 @@ impl<B: Backend> Dialogs for NativeDialogs<'_, B> {
             == MessageDialogResult::Ok
     }
 }
-fn work_finished(mut window: Option<super::disc::progress::ProgressWindow>) -> bool {
-    window.as_mut().is_none_or(|window| window.is_running())
-}
-
 fn finish(
     mut paths: GamePaths,
     config: &mut Config,
@@ -331,11 +328,15 @@ fn finish(
     dialogs: &mut impl Dialogs,
 ) -> Result<Option<GamePaths>, String> {
     let busy = dialogs.working("Checking game files before starting");
-    let checked = paths.validate().and_then(|()| version_notice(&paths));
-    if !work_finished(busy) {
+    let checked_paths = paths.clone();
+    let Some(notice) = planning::run(busy, move || {
+        checked_paths
+            .validate()
+            .and_then(|()| version_notice(&checked_paths))
+    })?
+    else {
         return Ok(None);
-    }
-    let notice = checked?;
+    };
     let mut updated = config.clone();
     let mut changed = save_game;
     let acknowledged = notice.as_ref().is_some_and(|notice| {
@@ -431,23 +432,27 @@ fn optional_patch(
         match dialogs.pick_patch(&source.description()) {
             PatchChoice::Cancel => return Ok(None),
             PatchChoice::Skip => {
-                return finish(
-                    paths.clone(),
-                    config,
-                    file,
-                    true,
-                    Some(SetupReport::inspect(source, &paths)?),
-                    dialogs,
-                );
+                let busy = dialogs.working("Checking files for the setup report");
+                let report_paths = paths.clone();
+                let report_source = source.clone();
+                let Some(report) = planning::run(busy, move || {
+                    SetupReport::inspect(report_source, &report_paths)
+                })?
+                else {
+                    return Ok(None);
+                };
+                return finish(paths.clone(), config, file, true, Some(report), dialogs);
             }
             PatchChoice::File(patch) => {
                 let busy = dialogs.working("Checking the selected patch");
-                let planned = super::patch_overlay::OverlayPlan::open(&paths, &patch);
-                if !work_finished(busy) {
-                    return Ok(None);
-                }
+                let plan_paths = paths.clone();
+                let plan_patch = patch.clone();
+                let planned = planning::run(busy, move || {
+                    super::patch_overlay::OverlayPlan::open(&plan_paths, &plan_patch)
+                });
                 let plan = match planned {
-                    Ok(plan) => plan,
+                    Ok(Some(plan)) => plan,
+                    Ok(None) => return Ok(None),
                     Err(error) => {
                         if dialogs.retry_patch(&error) {
                             continue;
@@ -480,7 +485,15 @@ fn optional_patch(
                 };
                 let mut updated = config.clone();
                 staged.record(&mut updated);
-                let mut report = SetupReport::inspect(source, &staged.paths)?;
+                let busy = dialogs.working("Checking files for the setup report");
+                let report_paths = staged.paths.clone();
+                let report_source = source.clone();
+                let Some(mut report) = planning::run(busy, move || {
+                    SetupReport::inspect(report_source, &report_paths)
+                })?
+                else {
+                    return Ok(None);
+                };
                 report.findings.push(staged.report());
                 let result = finish(
                     staged.paths.clone(),
@@ -665,21 +678,20 @@ fn resolve_workflow(
             return Ok(None);
         };
         let busy = dialogs.working("Checking the selected game files");
-        let prepared = (|| -> Result<_, String> {
-            let detected = super::disc::detect(&folder)?;
+        let check_folder = folder.clone();
+        let prepared = planning::run(busy, move || -> Result<_, String> {
+            let detected = super::disc::detect(&check_folder)?;
             let source = match &detected {
                 super::disc::Detected::Installed(paths) => {
-                    Some(SourceSpec::inspect(&folder, paths, true)?)
+                    Some(SourceSpec::inspect(&check_folder, paths, true)?)
                 }
                 super::disc::Detected::Disc(_) => None,
             };
             Ok((detected, source))
-        })();
-        if !work_finished(busy) {
-            return Ok(None);
-        }
+        });
         let (detected, mut source) = match prepared {
-            Ok(prepared) => prepared,
+            Ok(Some(prepared)) => prepared,
+            Ok(None) => return Ok(None),
             Err(error) => {
                 if dialogs.retry(&error) {
                     continue;
@@ -733,7 +745,15 @@ fn resolve_workflow(
                         return Ok(None);
                     }
                     let mut staged = dialogs.extract_disc(&plan, &data)?;
-                    let mut source = SourceSpec::inspect(&folder, &staged.paths, false)?;
+                    let busy = dialogs.working("Checking the copied game files");
+                    let check_folder = folder.clone();
+                    let check_paths = staged.paths.clone();
+                    let Some(mut source) = planning::run(busy, move || {
+                        SourceSpec::inspect(&check_folder, &check_paths, false)
+                    })?
+                    else {
+                        return Ok(None);
+                    };
                     for (flag, value) in overrides {
                         staged.paths.set_path(flag, value.clone());
                     }

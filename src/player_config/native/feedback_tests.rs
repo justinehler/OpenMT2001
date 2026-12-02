@@ -41,6 +41,7 @@ fn installed_setup_reports_checking_phases_through_the_fake_backend() {
         ui.backend.statuses,
         [
             "Checking the selected game files",
+            "Checking files for the setup report",
             "Checking game files before starting"
         ]
     );
