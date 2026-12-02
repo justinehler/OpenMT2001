@@ -49,6 +49,8 @@ mod full_day_tests;
 mod incoming_offers;
 #[path = "headless/property_actions.rs"]
 mod property_actions;
+#[path = "headless/save_output.rs"]
+mod save_output;
 
 const USAGE: &str = "\
 usage: game headless (--scenario TOKEN | --save FILE) [options]
@@ -944,8 +946,16 @@ fn run_city(
     out: &mut dyn Write,
     elapsed_ticks: &mut u32,
 ) -> Result<End, String> {
-    let files = Files::load(&options.paths)?;
     let paths = &options.paths;
+    openmt2001::durable_write::source_paths::protect(&[
+        paths.installer.clone(),
+        paths.scene.clone(),
+        paths.executable.clone(),
+        paths.scripts.clone(),
+        paths.language.clone(),
+    ])
+    .map_err(|e| e.to_string())?;
+    let files = Files::load(paths)?;
     let game_data = std::sync::Arc::new(openmt2001::executable::game_data::extract(
         &openmt2001::pe::PeImage::parse(&files.executable)?.with_source_language(
             &openmt2001::packed_language::PackedLanguage::load(
@@ -1139,7 +1149,8 @@ fn run_city(
         None
     };
     if let Some(dir) = &options.autosave_dir {
-        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        openmt2001::durable_write::create_directories(dir)
+            .map_err(|e| format!("{}: {e}", dir.display()))?;
     }
     if session.connected.is_some() {
         // The session worker opens the first tick-ceiling window this way.
@@ -1203,7 +1214,7 @@ fn write_save(
     // A save during an auction also carries the Host's auction widgets, as the
     // live autosave and manual save do.
     let bytes = session.save_v2_with_auction(image, cameras, mode, host.auction_save_state())?;
-    std::fs::write(path, bytes).map_err(|e| format!("{}: {e}", path.display()))
+    save_output::write(path, &bytes)
 }
 
 /// One output line, flushed so a watcher (`tools/mp-soak`) sees it at once.
@@ -1228,7 +1239,8 @@ fn report_checkpoint(
     if let Some(dir) = &options.checkpoint_saves
         && !session.world.city.result_notice
     {
-        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        openmt2001::durable_write::create_directories(dir)
+            .map_err(|e| format!("{}: {e}", dir.display()))?;
         write_save(
             host,
             session,
@@ -1412,7 +1424,7 @@ fn collect_autosave(
     *count += 1;
     let file = if let Some(dir) = &options.autosave_dir {
         let copy = dir.join(format!("autosave-{count}.sav"));
-        std::fs::copy(&path, &copy).map_err(|e| format!("{}: {e}", copy.display()))?;
+        save_output::copy(&path, &copy)?;
         format!(",\"file\":{:?}", copy.display().to_string())
     } else {
         String::new()
@@ -2579,7 +2591,12 @@ mod tests {
         assert_eq!(end, End::Autosaves { count: 1 }, "{straight_report}");
         let mut announcements = 0;
         for entry in std::fs::read_dir(root.join("checkpoints")).unwrap() {
-            let bytes = std::fs::read(entry.unwrap().path()).unwrap();
+            let path = entry.unwrap().path();
+            // The durable writer keeps its lock file beside the saves.
+            if path.extension().is_none_or(|extension| extension != "sav") {
+                continue;
+            }
+            let bytes = std::fs::read(path).unwrap();
             let save = openmt2001::save::SaveFile::parse(&bytes).unwrap();
             if let Some(record) = save.auction().unwrap() {
                 assert_eq!(save.clock().unwrap().timing[5], 1);

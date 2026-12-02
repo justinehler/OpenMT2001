@@ -1,9 +1,9 @@
 //! Multiplayer map download. A joining player whose copy of the selected map
 //! is missing asks the authority for it (kind 13, 0x4509c0); the authority
 //! reads its `MAPS/Multiplayer/<name>` and sends it in 2048-byte pieces
-//! (kind 14, 0x450870); the player writes each piece as it arrives and installs
-//! the map only on the final one (0x450a30). Files are handled by
-//! `skirmish_maps`; this module is the wire shape and the authority's reader.
+//! (kind 14, 0x450870). The engine currently refuses received pieces because
+//! supplied scripts are read-only; joining requires a matching local map.
+//! This module retains the wire shape and the authority's reader.
 use super::{Error, Result};
 
 /// Bytes of map data per piece (0x450870 reads at most 0x800 per loop).

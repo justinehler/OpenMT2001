@@ -192,6 +192,18 @@ impl Config {
                     let parent = path
                         .parent()
                         .ok_or("Configuration has no parent directory")?;
+                    crate::durable_write::source_paths::check(path)?;
+                    crate::durable_write::sync_directory(parent)?;
+                    if !fs::symlink_metadata(path)?.file_type().is_file() {
+                        return Err("Configuration recovery requires a regular file".into());
+                    }
+                    // Flush the bytes being preserved, as well as both renamed
+                    // directory entries. Windows needs write access to flush.
+                    fs::OpenOptions::new()
+                        .read(true)
+                        .write(true)
+                        .open(path)?
+                        .sync_all()?;
                     let filename = path.file_name().ok_or("Configuration has no filename")?;
                     let timestamp = std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)?
@@ -202,9 +214,14 @@ impl Config {
                     let directory = tempfile::Builder::new()
                         .prefix(&prefix)
                         .tempdir_in(parent)?;
+                    crate::durable_write::sync_directory(directory.path())?;
                     let backup = directory.path().join(filename);
                     fs::rename(path, &backup)?;
-                    let _ = directory.keep();
+                    // Retain the backup before any fallible post-rename work;
+                    // RAII cleanup must never remove the preserved bytes.
+                    let directory = directory.keep();
+                    crate::durable_write::sync_directory(&directory)?;
+                    crate::durable_write::sync_directory(parent)?;
                     Ok(backup)
                 };
                 let backup = preserve().map_err(|error| {

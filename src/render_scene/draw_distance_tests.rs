@@ -18,7 +18,7 @@ fn synthetic_suncolors() -> crate::lighting::SunColors {
     crate::lighting::SunColors::parse(&bytes).unwrap()
 }
 
-fn scene() -> Scene {
+pub(super) fn scene() -> Scene {
     Scene {
         descriptor_spans: Vec::new(),
         world_size: [1280., 960.],
@@ -36,6 +36,7 @@ fn scene() -> Scene {
         vertex_count: 0,
         diagnostics: Vec::new(),
         animation: Some(Animation {
+            effects_enabled: true,
             draw_distance_scale: 1.,
             original_fog: None,
             fog_enabled: true,

@@ -28,6 +28,7 @@ pub struct Profiles {
     pub names: Vec<String>,
     pub current: Option<usize>,
     path: PathBuf,
+    observed: std::cell::RefCell<Option<Vec<u8>>>,
 }
 impl Profiles {
     /// The selected player's name as original code-page bytes: the identity
@@ -85,7 +86,9 @@ impl Profiles {
                 Some(current)
             }
         });
-        self.save()?;
+        let _lock = self.save_and_hold()?;
+        // Hold the index lock until cleanup finishes, so another instance
+        // cannot re-register this identity while its files are being removed.
         // Once the profile list is published, a cleanup error must not roll
         // the in-memory selection back to a deleted profile. Cleanup belongs
         // only to this confirmed deletion, never to later registration.
@@ -109,21 +112,54 @@ impl Profiles {
                 return Ok(Self {
                     names: vec![],
                     current: None,
+                    observed: Default::default(),
                     path,
                 });
             }
             Err(e) => return Err(e.to_string()),
         };
         let mut lines = raw.lines();
-        if lines.next() != Some("OpenMT2001 profiles 1") {
-            return Err("unsupported V2 profile file".into());
+        let version = lines.next().ok_or("missing profile file header")?;
+        let framed = match version {
+            "OpenMT2001 profiles 1" => false,
+            "OpenMT2001 profiles 2" => true,
+            _ => return Err("unsupported V2 profile file".into()),
+        };
+        if framed && lines.next().is_none_or(str::is_empty) {
+            return Err("missing profile revision".into());
         }
         let selected = lines
             .next()
             .ok_or("missing selected profile")?
             .parse::<i32>()
             .map_err(|e| e.to_string())?;
-        let names: Vec<String> = lines.map(str::to_owned).collect();
+        let names: Vec<String> = if framed {
+            use sha2::{Digest, Sha256};
+            let count = lines
+                .next()
+                .ok_or("missing profile count")?
+                .parse::<usize>()
+                .map_err(|e| e.to_string())?;
+            let names: Vec<_> = lines.by_ref().take(count).map(str::to_owned).collect();
+            let checksum = lines.next().ok_or("incomplete profile index")?;
+            if names.len() != count || lines.next().is_some() {
+                return Err("invalid profile count".into());
+            }
+            let (body, _) = raw
+                .strip_suffix('\n')
+                .and_then(|raw| raw.rsplit_once('\n'))
+                .ok_or("incomplete profile index")?;
+            let expected = format!(
+                "sha256:{:x}",
+                Sha256::digest(format!("{body}\n").as_bytes())
+            );
+            if checksum != expected {
+                return Err("profile index checksum mismatch".into());
+            }
+            names
+        } else {
+            lines.map(str::to_owned).collect()
+        };
         if names.iter().any(|n| !valid_name(n))
             || names
                 .iter()
@@ -143,19 +179,56 @@ impl Profiles {
         Ok(Self {
             names,
             current,
+            observed: std::cell::RefCell::new(Some(raw.into_bytes())),
             path,
         })
     }
     fn save(&self) -> Result<(), String> {
-        let raw = format!(
-            "OpenMT2001 profiles 1\n{}\n{}",
+        self.save_and_hold().map(drop)
+    }
+    fn save_and_hold(&self) -> Result<fs::File, String> {
+        use sha2::{Digest, Sha256};
+        let mut stage =
+            openmt2001::durable_write::PreparedWrite::new(&self.path).map_err(|e| e.to_string())?;
+        let latest = match fs::read(stage.destination()) {
+            Ok(bytes) => Some(bytes),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error.to_string()),
+        };
+        if latest != *self.observed.borrow() {
+            return Err(
+                "Player list changed in another instance; restart this instance before editing players"
+                    .into(),
+            );
+        }
+        // A fresh revision also distinguishes delete/re-registration of the
+        // same name. Count and checksum detect complete-line truncation. The
+        // legacy reader above remains available for existing profile indexes.
+        static SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let timestamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|e| e.to_string())?
+            .as_nanos();
+        let revision = SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let mut raw = format!(
+            "OpenMT2001 profiles 2\n{}-{timestamp}-{revision}\n{}\n{}\n{}",
+            std::process::id(),
             self.current.map_or(-1, |i| i as i32),
+            self.names.len(),
             self.names
                 .iter()
                 .map(|n| format!("{n}\n"))
                 .collect::<String>()
         );
-        openmt2001::durable_write::write(&self.path, raw.as_bytes()).map_err(|e| e.to_string())
+        let checksum = format!("sha256:{:x}\n", Sha256::digest(raw.as_bytes()));
+        raw.push_str(&checksum);
+        let bytes = raw.into_bytes();
+        stage.write_and_sync(&bytes).map_err(|e| e.to_string())?;
+        stage
+            .publish_and_hold(true, || {
+                self.observed.replace(Some(bytes));
+            })
+            .map_err(|e| e.to_string())
     }
 }
 /// A stored or entered profile name: printable Windows-1252 text within the
@@ -1191,6 +1264,60 @@ mod tests {
     }
 
     #[test]
+    fn stale_profile_deletion_cannot_remove_a_reregistered_identity() {
+        let scratch = Scratch::new();
+        let mut first = scratch.load();
+        first.input("Cedar");
+        first.activate(0);
+        let mut stale = scratch.load();
+        first.store.delete_chosen(0).unwrap();
+        let mut replacement = scratch.load();
+        replacement.input("Cedar");
+        replacement.activate(0);
+        assert!(replacement.error.is_none());
+        let progress = crate::campaign_store::profile_path(&scratch.0, b"Cedar");
+        fs::create_dir_all(progress.parent().unwrap()).unwrap();
+        fs::write(&progress, b"Pk4!fresh#n7").unwrap();
+        assert!(stale.store.delete_chosen(0).is_err());
+        assert_eq!(fs::read(&progress).unwrap(), b"Pk4!fresh#n7");
+        assert_eq!(scratch.load().store.names, ["Cedar"]);
+    }
+    #[test]
+    fn framed_profile_index_refuses_a_complete_line_truncated_prefix() {
+        let scratch = Scratch::new();
+        let mut profile = scratch.load();
+        profile.input("Cedar");
+        profile.activate(0);
+        let path = scratch.0.join("profiles.txt");
+        let raw = fs::read_to_string(&path).unwrap();
+        let prefix = raw
+            .lines()
+            .take(5)
+            .map(|line| format!("{line}\n"))
+            .collect::<String>();
+        fs::write(&path, prefix).unwrap();
+        assert!(Profiles::load(scratch.0.clone()).is_err());
+    }
+
+    #[test]
+    fn stale_profile_registration_cannot_discard_a_newer_registration() {
+        let scratch = Scratch::new();
+        let mut first = scratch.load();
+        let mut second = scratch.load();
+        first.input("Cedar");
+        first.activate(0);
+        assert!(first.error.is_none());
+        second.input("Willow");
+        second.activate(0);
+        let reopened = scratch.load();
+        assert!(reopened.store.names.iter().any(|name| name == "Cedar"));
+        // A stale edit may be refused, but must never replace Cedar's entry.
+        if second.error.is_none() {
+            assert!(reopened.store.names.iter().any(|name| name == "Willow"));
+        }
+    }
+
+    #[test]
     fn first_launch_registration_blocks_back_and_requires_a_name() {
         let scratch = Scratch::new();
         let mut profile = scratch.load();
@@ -1290,6 +1417,9 @@ mod tests {
                 Profiles {
                     names: (0..12).map(|i| format!("Player {i}")).collect(),
                     current: Some(active),
+                    observed: std::cell::RefCell::new(
+                        fs::read(scratch.0.join("profiles.txt")).ok(),
+                    ),
                     path: scratch.0.join("profiles.txt"),
                 },
             );
@@ -1318,6 +1448,7 @@ mod tests {
             Profiles {
                 names: (0..9).map(|i| format!("Player {i}")).collect(),
                 current: Some(8),
+                observed: std::cell::RefCell::new(fs::read(scratch.0.join("profiles.txt")).ok()),
                 path: scratch.0.join("profiles.txt"),
             },
         );
@@ -1361,6 +1492,7 @@ mod tests {
             let store = Profiles {
                 names: vec!["Alice".into(), "Bob".into()],
                 current: Some(0),
+                observed: std::cell::RefCell::new(fs::read(scratch.0.join("profiles.txt")).ok()),
                 path: scratch.0.join("profiles.txt"),
             };
             store.save().unwrap();
@@ -1383,6 +1515,7 @@ mod tests {
             Profiles {
                 names: (1..=12).map(|i| format!("Player{i}")).collect(),
                 current: Some(current),
+                observed: std::cell::RefCell::new(fs::read(scratch.0.join("profiles.txt")).ok()),
                 path: scratch.0.join("profiles.txt"),
             }
             .save()
@@ -1409,6 +1542,9 @@ mod tests {
                 Profiles {
                     names: (1..=12).map(|i| format!("Player{i}")).collect(),
                     current,
+                    observed: std::cell::RefCell::new(
+                        fs::read(scratch.0.join("profiles.txt")).ok(),
+                    ),
                     path: scratch.0.join("profiles.txt"),
                 },
             );
@@ -1444,6 +1580,7 @@ mod tests {
             Profiles {
                 names: vec!["Alice".into()],
                 current: Some(0),
+                observed: std::cell::RefCell::new(fs::read(scratch.0.join("profiles.txt")).ok()),
                 path: scratch.0.join("profiles.txt"),
             },
         );
@@ -1466,6 +1603,9 @@ mod tests {
                 Profiles {
                     names: vec!["Alice".into(), "Bob".into(), "Carol".into()],
                     current: Some(2),
+                    observed: std::cell::RefCell::new(
+                        fs::read(scratch.0.join("profiles.txt")).ok(),
+                    ),
                     path: scratch.0.join("profiles.txt"),
                 },
             );
@@ -1532,6 +1672,7 @@ mod tests {
             Profiles {
                 names: (1..=count).map(|i| format!("Player{i}")).collect(),
                 current: Some(0),
+                observed: std::cell::RefCell::new(fs::read(scratch.0.join("profiles.txt")).ok()),
                 path: scratch.0.join("profiles.txt"),
             }
             .save()
@@ -1664,6 +1805,7 @@ mod tests {
             store: Profiles {
                 names: vec!["Alice".into(), "Bob".into()],
                 current: Some(0),
+                observed: std::cell::RefCell::new(fs::read(root.join("profiles.txt")).ok()),
                 path: root.join("profiles.txt"),
             },
             visible: true,
@@ -2061,6 +2203,7 @@ mod tests {
         let mut store = Profiles {
             names: vec!["Alice".into(), "Bob".into(), "Carol".into()],
             current: Some(0),
+            observed: std::cell::RefCell::new(fs::read(root.join("profiles.txt")).ok()),
             path: root.join("profiles.txt"),
         };
         store.delete_chosen(1).unwrap();
@@ -2122,6 +2265,9 @@ mod tests {
             store: Profiles {
                 names: (0..9).map(|i| format!("Player {i}")).collect(),
                 current: None,
+                observed: std::cell::RefCell::new(
+                    fs::read(PathBuf::from("unused/profiles.txt")).ok(),
+                ),
                 path: PathBuf::from("unused/profiles.txt"),
             },
             visible: true,
@@ -2309,6 +2455,7 @@ impl Profile {
             Profiles {
                 current: (!names.is_empty()).then_some(0),
                 names,
+                observed: std::cell::RefCell::new(fs::read(root.join("profiles.txt")).ok()),
                 path: root.join("profiles.txt"),
             },
         )
