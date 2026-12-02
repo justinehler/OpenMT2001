@@ -174,3 +174,55 @@ fn tab_selected_level_query_waits_for_the_worker_before_polling_the_edge() {
     );
     assert!(!view.strategic);
 }
+
+#[test]
+fn tab_live_round_trip_restores_camera_and_keeps_strategic_selection() {
+    for selected in [
+        None,
+        Some(crate::selection::Hit {
+            category: 7,
+            building: None,
+        }),
+    ] {
+        let mut view = view();
+        view.selected = Some(crate::selection::Hit {
+            category: 3,
+            building: None,
+        });
+        let original = view.camera;
+        let epoch = citizen::tests::epoch();
+        let (publisher, _reader) = crate::save_menu::camera_source::channel(epoch);
+        let initial =
+            camera_producer::Initial::prepare(None, None, camera_producer::Controls::read(&view))
+                .unwrap();
+        let mut parked = Some(camera_producer::new_process_owner().unwrap());
+        view.camera_producer =
+            Some(camera_producer::Producer::attach(&mut parked, publisher, &initial).unwrap());
+        view.camera_epoch = Some(epoch);
+        let (sender, requests) = mpsc::channel();
+        view._fresh_session = Some(sender);
+        let selection = crate::selection::Assets::descriptor_test_assets(vec![], [0; 116]);
+        let mut input = Input::default();
+        for entering in [true, false] {
+            tab(&mut input, &mut view, 0);
+            let FreshRequest::CameraTurn { turn, reply } = requests.try_recv().unwrap() else {
+                panic!("expected compass turn")
+            };
+            let (payload, completed) =
+                camera_producer::tests::selection_payload(turn, camera_producer::Resolved::Local);
+            reply.send(Ok(payload)).unwrap();
+            view.service_camera_turns(&selection, None);
+            assert!(completed.try_recv().unwrap().is_ok());
+            assert_eq!(view.strategic, entering);
+            if entering {
+                assert!(view.selected.is_none());
+                // Strategic picking commits this independently of the camera.
+                view.selected = selected;
+                input.sample(key(KeyCode::Tab, false), Gates::default());
+            }
+        }
+        assert_eq!(view.selected, selected);
+        assert_eq!(view.camera.eye, original.eye);
+        assert_eq!(view.camera.target, original.target);
+    }
+}

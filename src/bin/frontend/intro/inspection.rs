@@ -725,7 +725,9 @@ impl Inspection {
         }
         let current = camera_producer::Controls::read(self);
         if let Some(normal) = self.return_camera.take() {
+            let selected = self.selected;
             normal.put(self);
+            self.selected = selected;
             self.strategic = false;
         } else {
             self.return_camera = Some(current);
