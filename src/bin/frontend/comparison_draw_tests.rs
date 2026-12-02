@@ -1241,7 +1241,7 @@ fn comparison_token_click_selects_the_ranked_player_on_matching_release() {
 }
 
 #[test]
-fn comparison_token_press_survives_refresh_but_still_checks_the_released_player() {
+fn comparison_token_press_survives_refresh_and_resolves_the_current_ranked_player() {
     let mut assets = synthetic_assets();
     for regions in &mut assets.regions {
         regions[59] = [6., 328., 29., 352.];
@@ -1256,12 +1256,13 @@ fn comparison_token_press_survives_refresh_but_still_checks_the_released_player(
     refreshed.retain_ui_from(&old);
     assert_eq!(refreshed.chat_mouse(&assets, point, false), Some(1));
 
-    // A rank change must not redirect a held gesture to another player.
+    // 0x427210 resolves the armed rank slot against the refreshed owner order.
     let mut reordered = View::new(Data {
         objective: 0,
         rows: vec![(1, [100.; 9]), (0, [300.; 9])],
     });
     reordered.retain_ui_from(&old);
+    assert_eq!(reordered.chat_mouse(&assets, point, false), Some(0));
     assert_eq!(reordered.chat_mouse(&assets, point, false), None);
 }
 

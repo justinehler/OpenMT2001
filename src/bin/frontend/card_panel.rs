@@ -668,6 +668,13 @@ mod tests {
 // Inert resources for CPU input routing; never rendered or played.
 #[cfg(test)]
 impl Assets {
+    pub fn mouse_admission_test_fixture() -> Self {
+        let mut assets = Self::routing_test_fixture();
+        assets.main = [0., 0., 90., 40.];
+        assets.entry = [100., 10., 110., 20.];
+        assets.buttons = std::array::from_fn(|i| [i as f32 * 20., 10., i as f32 * 20. + 10., 20.]);
+        assets
+    }
     pub fn routing_test_fixture() -> Self {
         Self {
             main: std::array::from_fn(|_| Default::default()),

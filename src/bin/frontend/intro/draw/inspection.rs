@@ -185,7 +185,7 @@ impl Intro {
                 // replies. Reapply it after scene refreshes replace this view.
                 locator.observe_flash_tick(view.environment_tick);
                 locator.refresh_scene(&view.scene);
-                locator.select_poll_category(view.selected.and_then(|hit| {
+                locator.sync_poll_selection(view.selected.and_then(|hit| {
                     self.assets
                         .selection
                         .blocks
@@ -289,31 +289,24 @@ impl Intro {
                 });
                 locator.dirty = false;
             }
-            let city_view = view.city_view();
             // 4b2b60's renderer mode 3 disables CPU lighting for City View.
-            let comparison_networked = view.live_status.as_ref().is_some_and(|s| s.network_enabled);
             let comparison_lit = view
                 .ui_graph
                 .as_ref()
                 .map_or(!view.strategic, |graph| graph.world.mode != 3);
             if view.statistics_visible()
+                && let Some(menu) = &self.menu
+            {
+                view.comparison_feedback(menu.comparison_assets());
+            }
+            if view.statistics_visible()
                 && let (Some(comparison), Some(menu)) = (&mut view.comparison, &self.menu)
             {
-                comparison.set_city_view(city_view);
-                comparison.set_networked(comparison_networked);
                 comparison.set_environment(
                     menu.comparison_assets(),
                     view.environment_time,
                     comparison_lit,
                 )?;
-                comparison.pointer(
-                    menu.comparison_assets(),
-                    if view.adjustment.is_none() {
-                        view.pointer
-                    } else {
-                        None
-                    },
-                );
                 comparison.prepare(
                     menu.comparison_assets(),
                     &self.renderer,
@@ -1254,13 +1247,7 @@ impl Intro {
                             }
                         }
                         E => {
-                            let icon = if view.navigation_pressed && view.over_navigation() {
-                                2
-                            } else if view.over_navigation() {
-                                1
-                            } else {
-                                0
-                            };
+                            let icon = view.navigation_feedback();
                             if view.ui_graph.is_none()
                                 || view.graph_body(camera_live::ui_graph::PanelId::E)
                             {
@@ -1361,7 +1348,10 @@ impl Intro {
                         }
                         OtherPrimary(7) => {
                             if let (Some(menu), Some(status)) = (&self.menu, &view.live_status) {
-                                let pointer = view.pointer.map(|p| p.map(|v| v as f32 * 0.5));
+                                let pointer = view
+                                    .pointer
+                                    .filter(|_| !view.toolbar_right_held)
+                                    .map(|p| p.map(|v| v as f32 * 0.5));
                                 let entry = menu.card_assets().entry_scene(
                                     &self.renderer,
                                     status.card_entry,
@@ -1484,7 +1474,7 @@ impl Inspection {
     /// 0x43d0f0 reads current logic eye/yaw even while a resident owns the
     /// camera. The ordinary block inertia is retained only for returning.
     pub(in crate::intro) fn navigator_arrow_pose(&self) -> Result<([f32; 2], f32), String> {
-        if self.citizen.active.is_some() {
+        if !self.strategic && self.citizen.following().is_some() {
             return self
                 .camera_producer
                 .as_ref()

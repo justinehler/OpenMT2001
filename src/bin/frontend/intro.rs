@@ -2866,7 +2866,7 @@ impl Intro {
             }
             let callback_time = view.started.elapsed().as_secs_f64() * 50.;
             let tick = callback_time.floor() as usize;
-            if view.citizen.active.is_some() {
+            if !view.strategic && view.citizen.following().is_some() {
                 while view.tick <= tick {
                     view.update_citizen_camera(&self.assets.selection, 0.)?;
                     view.tick += 1;

@@ -4684,6 +4684,22 @@ impl Locator {
         self.polls = polls;
         self.dirty = true;
     }
+    pub fn poll_active(&self) -> bool {
+        self.poll_info
+    }
+    pub fn poll_entry_clears_selection(&self) -> bool {
+        !self.poll_info
+            && self
+                .strategic_state
+                .as_ref()
+                .is_none_or(|s| s.poll_phase == 0)
+    }
+    /// The native strategic owner publishes its own selected property.
+    pub fn sync_poll_selection(&mut self, category: Option<usize>) {
+        if self.poll_info && self.strategic_state.is_none() {
+            self.select_poll_category(category);
+        }
+    }
     pub fn select_poll_category(&mut self, category: Option<usize>) {
         if self.poll_category != category {
             self.poll_category = category;
@@ -4922,6 +4938,13 @@ impl Locator {
                 self.clamp_city_scroll();
             }
             Action::Poll => {
+                // 0x410ee0 waits for a new property request at phase zero.
+                if self.poll_entry_clears_selection() {
+                    self.poll_category = None;
+                    if let Some(owner) = &mut self.strategic_state {
+                        owner.field460 = u32::MAX;
+                    }
+                }
                 self.open = !self.open || !self.poll_info;
                 self.poll_info = true;
                 self.city_info = false;
@@ -8678,3 +8701,10 @@ mod property_amount_tests {
 #[cfg(test)]
 #[path = "locator/finance_city_input_tests.rs"]
 mod finance_city_input_tests;
+
+#[cfg(any(test, feature = "test-support"))]
+impl Locator {
+    pub fn poll_selection_test_value(&self) -> Option<usize> {
+        self.poll_category
+    }
+}
