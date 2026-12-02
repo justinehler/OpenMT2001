@@ -499,10 +499,14 @@ fn reply_resident(
     requests: &mpsc::Receiver<FreshRequest>,
     snapshot: citizen::Snapshot,
 ) {
-    let FreshRequest::Citizen { query, reply } =
-        requests.try_recv().expect("selection click reaches worker")
-    else {
-        panic!("expected resident query");
+    let (query, reply) = loop {
+        match requests.try_recv().expect("selection click reaches worker") {
+            // A prior accepted resident installs its report subscription before
+            // the next selection query, just as in the live worker inbox.
+            FreshRequest::WatchResidentReport(_) => (),
+            FreshRequest::Citizen { query, reply } => break (query, reply),
+            _ => panic!("expected resident query"),
+        }
     };
     assert_eq!(query.id, snapshot.query.id);
     assert_eq!(query.kind, snapshot.query.kind);
