@@ -829,3 +829,74 @@ fn resident_rendered_home_and_work_links_activate_only_the_final_physical_row() 
         }
     }
 }
+
+#[test]
+#[ignore = "requires supplied host assets and an offscreen GPU; invented resident data through actual Intro dispatch"]
+fn resident_live_intro_wheel_and_information_button_preserve_inspection() {
+    std::thread::Builder::new()
+        .stack_size(32 * 1024 * 1024)
+        .spawn(|| {
+            use super::super::{Assets, Paths, city_click_pointer_tests};
+            use winit::event::MouseButton;
+            let scratch = openmt2001::fixtures::ScratchDirectory::new("RESIDENT_LIVE_INPUT");
+            let path = openmt2001::fixtures::path;
+            let assets = Assets::load(Paths {
+                compatibility: crate::compatibility::Mode::Modern,
+                installer: path("INSTALLER"),
+                ffmpeg: openmt2001::fixtures::ffmpeg(),
+                scene: path("SCENE"),
+                executable: path("EXE"),
+                map: path("INTRO_MAP"),
+                quality: Some("low".into()),
+                language: path("LANGUAGE"),
+                profile_root: scratch.0.join("profiles"),
+                save_root: scratch.0.join("saves"),
+            })
+            .unwrap();
+            let mut intro = city_click_pointer_tests::input_host(assets, &scratch.0);
+            let (_pool, state) = linked_panel();
+            let mut view = input_view();
+            view.citizen = state;
+            view.selected = None;
+            view.details_visible = false;
+            view.toolbar_bounds = [
+                [10., 20., 30., 40.],
+                [10., 50., 30., 70.],
+                [10., 80., 30., 100.],
+            ];
+            let (sound, _mixer) = crate::gameplay_sound::Player::routing_test_fixture();
+            view.gameplay_sound_player = sound;
+            intro.inspection = Some(*view);
+            intro.menu = Some(crate::menu::Menu::routing_test_fixture(&scratch.0));
+            for expanded in [false, true] {
+                intro.inspection.as_mut().unwrap().details_visible = expanded;
+                for point in [[140., 220.], [920., 600.], [40., 60.]] {
+                    intro.inspection_cursor(point, [1280, 960]);
+                    for delta in [-7, 5] {
+                        intro.inspection_scroll(delta);
+                        let view = intro.inspection.as_ref().unwrap();
+                        assert_eq!(view.citizen.scroll, 0);
+                        assert!(view.citizen.active.is_some());
+                        assert_eq!(view.details_visible, expanded);
+                    }
+                }
+            }
+            intro.inspection.as_mut().unwrap().details_visible = false;
+            intro.inspection_cursor([40., 60.], [1280, 960]);
+            intro.inspection_mouse(MouseButton::Left, true);
+            assert!(!intro.inspection.as_ref().unwrap().details_visible);
+            intro.inspection_mouse(MouseButton::Left, false);
+            let view = intro.inspection.as_ref().unwrap();
+            assert!(view.details_visible);
+            assert!(view.citizen.active.is_some());
+            assert!(view.selected.is_none());
+            assert!(
+                view.save_dialog.message.is_none(),
+                "{:?}",
+                view.save_dialog.message
+            );
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}

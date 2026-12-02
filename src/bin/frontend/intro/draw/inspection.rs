@@ -1050,11 +1050,16 @@ impl Intro {
                         view.toolbar_policy(menu, &self.assets.selection.blocks, false)
                     && policy.shown
                 {
+                    let resident_report = view
+                        .citizen
+                        .active
+                        .as_ref()
+                        .map(|_| crate::utility_report::View::default());
                     let panel = menu.locator_assets().ordinary_toolbar_scene(
                         &self.renderer,
                         policy,
                         &view.toolbar_input,
-                        &view.utility_report,
+                        resident_report.as_ref().unwrap_or(&view.utility_report),
                         view.details_visible,
                     )?;
                     self.renderer.draw_overlay(
