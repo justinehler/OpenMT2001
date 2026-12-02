@@ -1971,15 +1971,15 @@ impl Intro {
                         view.drag = [0; 2];
                     }
                     view.mouse_buttons[0] = pressed;
-                    if let (Some(locator), Some(menu)) = (&mut view.locator, &self.menu)
+                    if view.strategic
+                        && (view.locator_blocked
+                            || view.locator.as_ref().is_some_and(|l| l.pressed()))
+                        && let (Some(locator), Some(menu)) = (&mut view.locator, &self.menu)
                         && let Some(selected) = (locator_input::Route {
                             locator,
                             assets: menu.locator_assets(),
                             point: view.pointer,
-                            enabled: view.strategic
-                                && view.ui_graph.as_ref().is_none_or(|graph| {
-                                    graph.input(camera_live::ui_graph::PanelId::C)
-                                }),
+                            enabled: true,
                             right_held: view.mouse_buttons[1],
                         })
                         .button(&view.scene, pressed)

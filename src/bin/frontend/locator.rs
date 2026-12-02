@@ -4225,14 +4225,11 @@ impl Locator {
                 .iter()
                 .enumerate()
                 .flat_map(|(slot, group)| {
-                    std::iter::once((0, slot)).chain(
-                        if group.is_empty() {
-                            vec![(1, slot)]
-                        } else {
-                            group.iter().map(|&id| (2, id)).collect()
-                        }
-                        .into_iter(),
-                    )
+                    std::iter::once((0, slot)).chain(if group.is_empty() {
+                        vec![(1, slot)]
+                    } else {
+                        group.iter().map(|&id| (2, id)).collect()
+                    })
                 })
                 .collect::<Vec<_>>()
         };
@@ -4621,6 +4618,7 @@ impl Locator {
                     | Action::PlayerSelect { .. }
                     | Action::Mode(_)
                     | Action::OwnedBusiness(_)
+                    | Action::OwnershipBlock(_)
                     | Action::Scroll(_)
                     | Action::ScrollTrack
             )

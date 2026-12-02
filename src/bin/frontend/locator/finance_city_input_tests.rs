@@ -358,3 +358,72 @@ fn city_pages_keep_independent_scroll_positions_and_clamp_hidden_lists() {
         "scene replacement retains both hidden lists"
     );
 }
+
+#[test]
+fn city_block_pointer_hover_pulses_and_selection_overrides_it() {
+    let (mut assets, mut state, scene) = fixture();
+    let encoded = |text: &str| text.bytes().map(|b| b - 32).collect::<Vec<_>>();
+    assets.short_labels = std::array::from_fn(|_| encoded("Alpha Street"));
+    assets.ownership_report_labels = std::array::from_fn(|_| encoded("Alpha District"));
+    assets.text_palette[9] = 0xff13579b;
+    assets.text_palette[3] = 0xff753159;
+    state.attach_people(crate::city_people::Report {
+        initialized: true,
+        markers: vec![],
+        rows: vec![],
+    });
+    state.attach_prestige(Some(prestige_report(1)));
+    state.attach_ownership(Some(ownership_report(1)));
+    let layout = assets.city_report_layout();
+    let painted_alpha = |state: &Locator, palette: usize| {
+        let rgb =
+            [16, 8, 0].map(|shift| ((assets.text_palette[palette] >> shift) & 255) as f32 / 255.);
+        let output = assets.city_report(state, &mut [Surface::solid()]).unwrap();
+        output[0]
+            .vertices
+            .iter()
+            .zip(&output[0].alpha)
+            .filter_map(|(vertex, &alpha)| (vertex[3..6] == rgb).then_some(alpha))
+            .collect::<Vec<_>>()
+    };
+    for (page, row) in [(1, 0), (3, 1)] {
+        click(
+            &mut state,
+            &assets,
+            &scene,
+            center(assets.city_modes.buttons[page]),
+        );
+        let point = [
+            ((layout.list.bounds[0] + 10.) * 2.) as i32,
+            ((layout.list.bounds[1] + 4. + row as f32 * report_text::ROW_PITCH) * 2.) as i32,
+        ];
+        route(&mut state, &assets, point).pointer();
+        assert_eq!(state.hover, Some(Action::OwnershipBlock(0)));
+        for tick in [4, 12] {
+            state.dirty = false;
+            state.observe_animation_ticks(tick, tick);
+            assert!(state.dirty, "animation invalidates the hovered list");
+            assert_eq!(
+                painted_alpha(&state, 9),
+                vec![openmt2001::frontend_list::pulse_alpha(tick); 6]
+            );
+        }
+        route(&mut state, &assets, [1000, 800]).pointer();
+        assert!(painted_alpha(&state, 9).is_empty());
+        click(&mut state, &assets, &scene, point);
+        assert_eq!(state.city_selection[usize::from(page == 3)], Some(0));
+        assert_eq!(painted_alpha(&state, 3), vec![255; 6]);
+        assert!(painted_alpha(&state, 9).is_empty());
+        route(&mut state, &assets, [1000, 800]).pointer();
+        assert_eq!(painted_alpha(&state, 3), vec![255; 6]);
+    }
+    // Ownership headings are inert and never receive the block's hover band.
+    route(
+        &mut state,
+        &assets,
+        [100, ((layout.list.bounds[1] + 4.) * 2.) as i32],
+    )
+    .pointer();
+    assert_eq!(state.hover, None);
+    assert!(painted_alpha(&state, 9).is_empty());
+}
