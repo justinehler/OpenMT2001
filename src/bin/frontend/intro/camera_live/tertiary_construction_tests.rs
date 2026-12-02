@@ -15,11 +15,17 @@ pub(super) fn tertiary() -> Tertiary {
             let mut model = primitive::model(2);
             model.source.panel = PanelId::Auction(i as u8);
             model.source.path = path;
-            for name in [
-                "PROMPT_MAIN_BACKING",
-                "PROMPT_TITLE_AREA",
-                "PROMPT_PORTRAIT",
-            ] {
+            let mut names = vec![
+                "PROMPT_MAIN_BACKING".to_string(),
+                "PROMPT_TITLE_AREA".to_string(),
+                "PROMPT_PORTRAIT".to_string(),
+            ];
+            crate::time_panel::retained_regions(|name| {
+                names.push(name.to_string());
+                Ok([0.; 4])
+            })
+            .unwrap();
+            for name in names {
                 let mut record = [0; 35];
                 record[..name.len()].copy_from_slice(name.as_bytes());
                 record[33] = 1;

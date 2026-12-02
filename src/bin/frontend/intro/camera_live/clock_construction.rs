@@ -134,9 +134,14 @@ impl Clock {
     /// Birth precedes binding/layout. Retaining this object before layout
     /// preserves reached child/text effects when a supplied resource refuses.
     pub fn begin(builder: &mut Builder) -> Result<Self, String> {
-        let owner = PanelOwner::bind(builder, PanelId::Clock, 0x9b0, None)?;
-        let regions =
-            crate::time_panel::retained_regions(|name| named(builder, PanelId::Clock, name))?;
+        Self::begin_for(builder, PanelId::Clock)
+    }
+    pub(crate) fn begin_for(builder: &mut Builder, id: PanelId) -> Result<Self, String> {
+        if !matches!(id, PanelId::Clock | PanelId::Auction(5)) {
+            return Err("Clock identity requires its actual registration".into());
+        }
+        let owner = PanelOwner::bind(builder, id, 0x9b0, None)?;
+        let regions = crate::time_panel::retained_regions(|name| named(builder, id, name))?;
         Ok(Self {
             owner,
             labels: std::array::from_fn(|_| RetainedText::new()),
@@ -264,7 +269,7 @@ impl Clock {
         if self.failed || self.icons.len() != values::CLOCK_ICON_LAYOUT.len() {
             return Err("Clock requires completed layout".into());
         }
-        if !self.owner.show()? {
+        if !self.owner.begin_show()? {
             return Ok(());
         }
         self.widget.visible = true;
@@ -281,7 +286,9 @@ impl Clock {
             [Some(base), Some(base + 2), None, Some(base + 1)],
         )?;
         self.events.push(Event::Show);
-        self.refresh(runtime, actual, fonts, name, currency, time)
+        self.refresh(runtime, actual, fonts, name, currency, time)?;
+        self.owner.finish_show();
+        Ok(())
     }
     fn refresh(
         &mut self,
