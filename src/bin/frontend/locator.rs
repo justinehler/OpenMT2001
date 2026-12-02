@@ -2577,6 +2577,7 @@ impl Assets {
             prestige: None,
             prestige_mode: false,
             ownership_scroll: 0,
+            prestige_scroll: 0,
             city_selection: [None; 2],
             animation_tick: 0,
             hover_tick: 0,
@@ -3944,6 +3945,7 @@ pub struct Locator {
     pub prestige: Option<crate::city_prestige::Prestige>,
     prestige_mode: bool,
     ownership_scroll: usize,
+    prestige_scroll: usize,
     city_selection: [Option<usize>; 2],
     animation_tick: u32,
     hover_tick: u32,
@@ -4205,48 +4207,41 @@ impl Locator {
             })
             .unwrap_or(0)
             .min(self.owned_rows.len().saturating_sub(owned_visible));
-        self.ownership_scroll = if self.prestige_mode {
-            match (&old.prestige, &self.prestige) {
-                (Some(a), Some(b)) => remap_scroll(
-                    &a.rows,
-                    old.ownership_scroll,
-                    &b.rows,
-                    self.city_visible_rows,
-                    Clone::clone,
-                ),
-                _ => 0,
-            }
-        } else if self.ownership_mode {
-            // Group header identity is roster slot; category identity is block ID.
-            let keys = |report: &crate::city_ownership::Ownership| {
-                report
-                    .groups
-                    .iter()
-                    .enumerate()
-                    .flat_map(|(slot, group)| {
-                        std::iter::once((0, slot)).chain(
-                            if group.is_empty() {
-                                vec![(1, slot)]
-                            } else {
-                                group.iter().map(|&id| (2, id)).collect()
-                            }
-                            .into_iter(),
-                        )
+        // Each native City list has its own retained origin, including while hidden.
+        self.prestige_scroll = match (&old.prestige, &self.prestige) {
+            (Some(a), Some(b)) => remap_scroll(
+                &a.rows,
+                old.prestige_scroll,
+                &b.rows,
+                self.city_visible_rows,
+                Clone::clone,
+            ),
+            _ => 0,
+        };
+        // Group header identity is roster slot; category identity is block ID.
+        let keys = |report: &crate::city_ownership::Ownership| {
+            report
+                .groups
+                .iter()
+                .enumerate()
+                .flat_map(|(slot, group)| {
+                    std::iter::once((0, slot)).chain(if group.is_empty() {
+                        vec![(1, slot)]
+                    } else {
+                        group.iter().map(|&id| (2, id)).collect()
                     })
-                    .collect::<Vec<_>>()
-            };
-            match (&old.ownership, &self.ownership) {
-                (Some(a), Some(b)) => remap_scroll(
-                    &keys(a),
-                    old.ownership_scroll,
-                    &keys(b),
-                    self.city_visible_rows,
-                    |r| *r,
-                ),
-                _ => 0,
-            }
-        } else {
-            0
+                })
+                .collect::<Vec<_>>()
+        };
+        self.ownership_scroll = match (&old.ownership, &self.ownership) {
+            (Some(a), Some(b)) => remap_scroll(
+                &keys(a),
+                old.ownership_scroll,
+                &keys(b),
+                self.city_visible_rows,
+                |r| *r,
+            ),
+            _ => 0,
         };
         self.city_selection = old.city_selection;
         self.animation_tick = old.animation_tick;
@@ -4548,8 +4543,43 @@ impl Locator {
     pub fn financial_records(&self) -> &[[u8; 440]] {
         &self.player.records
     }
+    fn city_scroll(&self) -> usize {
+        if self.prestige_mode {
+            self.prestige_scroll
+        } else {
+            self.ownership_scroll
+        }
+    }
+    fn city_scroll_mut(&mut self) -> &mut usize {
+        if self.prestige_mode {
+            &mut self.prestige_scroll
+        } else {
+            &mut self.ownership_scroll
+        }
+    }
+    fn clamp_city_scroll(&mut self) {
+        self.prestige_scroll = self.prestige_scroll.min(
+            self.prestige
+                .as_ref()
+                .map_or(0, |report| report.rows.len())
+                .saturating_sub(self.city_visible_rows),
+        );
+        self.ownership_scroll = self.ownership_scroll.min(
+            self.ownership
+                .as_ref()
+                .map_or(0, |report| {
+                    report
+                        .groups
+                        .iter()
+                        .map(|group| 1 + group.len().max(1))
+                        .sum::<usize>()
+                })
+                .saturating_sub(self.city_visible_rows),
+        );
+    }
     pub fn attach_prestige(&mut self, report: Option<crate::city_prestige::Prestige>) {
         self.prestige = report;
+        self.clamp_city_scroll();
         self.dirty = true;
     }
     pub fn take_category_selection(&mut self) -> Option<usize> {
@@ -4557,6 +4587,7 @@ impl Locator {
     }
     pub fn attach_ownership(&mut self, report: Option<crate::city_ownership::Ownership>) {
         self.ownership = report;
+        self.clamp_city_scroll();
         self.dirty = true;
     }
     pub fn attach_polls(&mut self, polls: Option<[openmt2001::consumer_poll::Poll; 52]>) {
@@ -4583,8 +4614,11 @@ impl Locator {
                     | Action::Poll
                     | Action::CityMode(_)
                     | Action::PeopleStep(_)
+                    | Action::PeriodStep(_)
+                    | Action::PlayerSelect { .. }
                     | Action::Mode(_)
                     | Action::OwnedBusiness(_)
+                    | Action::OwnershipBlock(_)
                     | Action::Scroll(_)
                     | Action::ScrollTrack
             )
@@ -4640,6 +4674,18 @@ impl Locator {
             })
             .collect()
     }
+    /// 0x43c8e0 delivers wheel phases to the current list or its indicator.
+    pub fn scroll_at(&mut self, assets: &Assets, point: Option<[i32; 2]>, delta: i32) {
+        if self.body_open()
+            && let Some(point) = point
+            && let Some((layout, count)) = assets.active_list(self)
+        {
+            let point = point.map(|v| v as f32 * 0.5);
+            if inside(point, layout.list.bounds) || inside(point, layout.scrollbar) {
+                self.apply_list_action(&layout, count, Action::Scroll(delta), None);
+            }
+        }
+    }
     pub fn scroll(&mut self, assets: &Assets, delta: i32) {
         if let Some((layout, count)) = assets.active_list(self) {
             self.apply_list_action(&layout, count, Action::Scroll(delta), None);
@@ -4660,7 +4706,7 @@ impl Locator {
             return;
         }
         let offset = if self.city_info {
-            &mut self.ownership_scroll
+            self.city_scroll_mut()
         } else if self.player_info {
             &mut self.player.scroll
         } else if self.my_business {
@@ -4734,6 +4780,19 @@ impl Locator {
             }
             return None;
         }
+        // 0x40d080 creates the side icons as tab children (descriptor 0x53373c
+        // names the City icon). 0x411860 returns before parent/tutorial effects
+        // for the active tab. Parent visibility belongs to 0x43bf70 separately.
+        let active_tab = match action {
+            Action::City => self.city_info,
+            Action::Player => self.player_info,
+            Action::Poll => self.poll_info,
+            Action::Toggle => !self.city_info && !self.player_info && !self.poll_info,
+            _ => false,
+        };
+        if active_tab {
+            return None;
+        }
         self.tutorial_activated = tutorial_event(action);
         match action {
             Action::OwnershipBlock(category) => {
@@ -4762,16 +4821,16 @@ impl Locator {
                 self.rights_mode = ownership == 2;
                 self.ownership_mode = ownership == 3;
                 self.prestige_mode = ownership == 1;
-                self.ownership_scroll = 0;
+                self.clamp_city_scroll();
             }
             Action::Poll => {
-                self.open = !self.open || !self.poll_info;
+                self.open = true;
                 self.poll_info = true;
                 self.city_info = false;
                 self.player_info = false;
             }
             Action::Toggle => {
-                self.open = !self.open || self.player_info || self.city_info || self.poll_info;
+                self.open = true;
                 self.poll_info = false;
                 self.player_info = false;
                 self.city_info = false;
@@ -4787,13 +4846,13 @@ impl Locator {
                     self.people_mode = 0;
                 }
                 self.poll_info = false;
-                self.open = !self.open || !self.city_info;
+                self.open = true;
                 self.city_info = true;
                 self.player_info = false;
             }
             Action::Player => {
                 self.poll_info = false;
-                self.open = !self.open || !self.player_info;
+                self.open = true;
                 self.player_info = true;
                 self.city_info = false;
                 if let Err(e) = self.player.refresh() {
@@ -6157,8 +6216,8 @@ mod tests {
             state.scroll(&assets, 100);
             let rows = super::navigator_report::city_rows(&state).len();
             assert_eq!(rows, 1 + 30 + 1 + 1);
-            assert_eq!(state.ownership_scroll, layout.maximum(rows));
-            assert!(state.ownership_scroll > 0);
+            assert_eq!(state.city_scroll(), layout.maximum(rows));
+            assert!(state.city_scroll() > 0);
             if let Some(path) = openmt2001::fixtures::optional("OWNERSHIP_SYNTHETIC") {
                 let bytes = std::fs::read(path).unwrap();
                 let diagnostic = openmt2001::save::SaveFile::parse(&bytes).unwrap();
@@ -6177,7 +6236,7 @@ mod tests {
                 );
                 state.ownership =
                     Some(crate::city_ownership::Ownership::from_save(&diagnostic).unwrap());
-                state.ownership_scroll = 0;
+                *state.city_scroll_mut() = 0;
                 // Diagnostic palette exposure: actual saved badges remain unchanged.
                 for (i, id) in state
                     .prestige
@@ -6209,7 +6268,7 @@ mod tests {
             }
             state.ownership = actual;
             state.ownership_mode = false;
-            state.ownership_scroll = 0;
+            *state.city_scroll_mut() = 0;
             state.attach_prestige(Some(
                 crate::city_prestige::Prestige::from_save(
                     &original,
@@ -6372,11 +6431,14 @@ mod tests {
                 );
             }
             let _ = people;
-            // The City Information icon is the original P_MAIN_ICON2 region.
-            for expected in [false, true] {
+            // 0x40d080 creates this region as a tab child, using descriptor
+            // 0x53373c. 0x411860 keeps the active tab selected; the separate
+            // parent toggle at 0x43bf70 does not run for this child action.
+            assert_eq!(assets.hit(&state, [32, 130]), Action::City);
+            for _ in 0..2 {
                 state.mouse(&assets, &scene, Some([32, 130]), true);
                 state.mouse(&assets, &scene, Some([32, 130]), false);
-                assert_eq!(state.open, expected);
+                assert!(state.open);
                 assert!(state.city_info);
             }
             state.mouse(&assets, &scene, Some([32, 178]), true);
@@ -7172,6 +7234,7 @@ pub mod refresh_ui_tests {
             prestige: None,
             prestige_mode: false,
             ownership_scroll: 0,
+            prestige_scroll: 0,
             city_selection: [None; 2],
             animation_tick: 0,
             hover_tick: 0,
@@ -7583,16 +7646,16 @@ pub mod refresh_ui_tests {
         old.city_info = true;
         old.prestige_mode = true;
         old.prestige = Some(prestige((0..25).map(P::Block).collect()));
-        old.ownership_scroll = 5;
+        old.prestige_scroll = 5;
         let mut new = fresh();
         new.city_people = Some(report(2));
         new.prestige = Some(prestige((5..25).map(P::Block).collect()));
         new.retain_ui_choices(&old, 19, 19).unwrap();
-        assert_eq!(new.ownership_scroll, 0);
+        assert_eq!(new.prestige_scroll, 0);
         let mut gone = fresh();
         gone.retain_ui_choices(&new, 19, 19).unwrap();
         assert!(!gone.city_info && !gone.prestige_mode);
-        assert_eq!(gone.ownership_scroll, 0);
+        assert_eq!(gone.prestige_scroll, 0);
     }
 }
 
@@ -8141,6 +8204,11 @@ mod report_decoration_tests;
 // Inert resources for CPU input routing; never rendered or played.
 #[cfg(any(test, feature = "test-support"))]
 impl Assets {
+    pub fn toolbar_admission_test_fixture() -> Self {
+        let mut assets = Self::routing_test_fixture();
+        assets.property_lease_available.fill(true);
+        assets
+    }
     pub fn routing_test_fixture() -> Self {
         Self {
             base: Default::default(),
@@ -8300,3 +8368,7 @@ mod property_amount_tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "locator/finance_city_input_tests.rs"]
+mod finance_city_input_tests;

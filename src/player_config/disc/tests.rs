@@ -34,6 +34,8 @@ pub(crate) fn synthetic(root: &Path) -> BTreeMap<String, Vec<u8>> {
                 "infogrames.mpg",
                 "sound/high/spot_any_ui_lightclick.wav",
                 "fonts/example.tab",
+                "fonts/tahoma12bldnoantip.tab",
+                "fonts/tahoma10bldnoantip.tab",
             ],
         ),
         (
@@ -107,7 +109,7 @@ pub(crate) fn synthetic(root: &Path) -> BTreeMap<String, Vec<u8>> {
         for name in *names {
             let (directory, leaf) = name.rsplit_once('/').unwrap_or(("", name));
             let path = format!("{group}/{name}");
-            let payload = format!("synthetic input {path}\n").into_bytes();
+            let payload = crate::player_config::validation::tests::bytes(&path);
             let directory_at = string(&mut table, directory);
             put32(&mut table, index * 4, directory_at);
             let name_at = string(&mut table, leaf);
@@ -144,7 +146,7 @@ pub(crate) fn synthetic(root: &Path) -> BTreeMap<String, Vec<u8>> {
         "max/archive.bin",
         "max/BuildEditorModels/BuildFile.dat",
     ] {
-        let payload = format!("synthetic loose {path}\n").into_bytes();
+        let payload = crate::player_config::validation::tests::bytes(path);
         let output = disc.join(path);
         fs::create_dir_all(output.parent().unwrap()).unwrap();
         fs::write(output, &payload).unwrap();
@@ -355,7 +357,7 @@ fn cancellation_and_crash_leftovers_redo_without_half_config() {
     fs::create_dir_all(&leftover).unwrap();
     fs::write(leftover.join(".incomplete"), b"").unwrap();
     fs::write(leftover.join("mc.exe"), b"partial").unwrap();
-    assert!(plan.description(&data).contains("interrupted extraction"));
+    assert!(plan.description(&data).contains("copy was interrupted"));
     let staged = plan.extract(&data, |_| Ok(u64::MAX), |_| true).unwrap();
     let paths = staged.save(&mut Config::default(), &config_file).unwrap();
     assert_eq!(walk(&paths.assets), expected);
@@ -518,4 +520,30 @@ fn original_disc_folder_and_iso_match_every_preserved_engine_file() {
             plan.total_bytes
         );
     }
+}
+
+#[test]
+fn bad_folder_keeps_the_installed_and_disc_diagnoses_and_explains_the_next_step() {
+    let temp = tempfile::tempdir().unwrap();
+    let folder = temp.path().join("invented downloads");
+    fs::create_dir(&folder).unwrap();
+    let error = detect(&folder).err().unwrap();
+    assert!(error.contains("Folder check:"));
+    assert!(error.contains("Disc/image check:"));
+    assert!(error.contains("containing mc.exe and gamedata"));
+    assert!(error.contains("only a patch"));
+    assert!(!error.contains("2048-byte-sector"));
+}
+#[test]
+fn copy_confirmation_uses_player_words_and_readable_space_units() {
+    let temp = tempfile::tempdir().unwrap();
+    let folder = temp.path().join("invented disc");
+    synthetic(&folder);
+    let plan = plan(&folder);
+    let text = plan.description(&temp.path().join("engine data"));
+    assert!(text.contains("copy"));
+    assert!(text.contains("MB"));
+    assert!(text.contains("original files stay unchanged"));
+    assert!(!text.contains("five game paths"));
+    assert!(!text.contains("exactly"));
 }

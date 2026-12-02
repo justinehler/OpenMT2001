@@ -1,5 +1,7 @@
 //! Host presentation of the original four planning stages. All quotes,
 //! affordability and placements are checked again by the authoritative worker.
+#[path = "intro/planner_input.rs"]
+mod input;
 use crate::{
     build_panel::{self, Context, Request, Styles},
     fresh_city::BuildInspection,
@@ -1756,13 +1758,24 @@ impl State {
                     return Some(14 + i as u8);
                 }
                 for (slider, bounds) in [FLOOR_SLIDER, STYLE_SLIDER].into_iter().enumerate() {
-                    if let Some(side) = slider_arrows(bounds).iter().position(|r| hit(*r, p)) {
+                    if self.design_slider_enabled(slider)
+                        && let Some(side) = slider_arrows(bounds).iter().position(|r| hit(*r, p))
+                    {
                         return Some(17 + slider as u8 * 2 + side as u8);
                     }
                 }
                 None
             }
             _ => None,
+        }
+    }
+    fn design_slider_enabled(&self, slider: usize) -> bool {
+        if slider == 0 {
+            self.business
+                .and_then(|id| self.context.catalog.row(id as usize))
+                .is_some_and(|row| word(row, 0x44) > word(row, 0x48))
+        } else {
+            self.design_count() > 1
         }
     }
     fn sample_captured_slider(&mut self) {
@@ -1780,7 +1793,7 @@ impl State {
             }
             return;
         }
-        if self.step != 3 || self.kind == 2 {
+        if self.step != 3 || self.kind == 2 || !self.design_slider_enabled(slider) {
             return;
         }
         if slider == 0 {
@@ -1814,25 +1827,29 @@ impl State {
         // 432360 permits it for both the arrows and the wheel.
         ui::list_slider_extent(self.display_rows.len(), BUSINESS_ROWS) as usize
     }
-    fn scroll_arrow_held(&self) -> bool {
-        self.step == 1
-            && self.message.is_none()
-            && self.button_down
-            && self.pointer.zip(self.pressed).is_some_and(|(p, origin)| {
-                [BUSINESS_UP, BUSINESS_DOWN]
-                    .iter()
-                    .any(|&r| hit(r, p) && hit(r, origin))
-            })
+    fn captured_scroll_arrow(&self) -> Option<i32> {
+        if self.step != 1 || self.message.is_some() || !self.button_down {
+            return None;
+        }
+        let origin = self.pressed?;
+        if hit(BUSINESS_UP, origin) {
+            Some(1)
+        } else if hit(BUSINESS_DOWN, origin) {
+            Some(-1)
+        } else {
+            None
+        }
     }
     pub fn held_update(&mut self) {
         if self.close || self.placement_choices_pending || self.placement_pending.is_some() {
             self.scroll_repeat.cancel();
-        } else if self.scroll_arrow_held() && self.scroll_repeat.held() {
-            self.scroll(if hit(BUSINESS_UP, self.pointer.unwrap()) {
-                1
-            } else {
-                -1
-            });
+        } else if let Some(delta) = self.captured_scroll_arrow()
+            // 0x443360 advances the captured child's count even off-arrow.
+            && self.scroll_repeat.held()
+            && self.pointer.is_some_and(|p| hit(BUSINESS_UP, p) || hit(BUSINESS_DOWN, p))
+        {
+            // 0x432360 accepts either arrow's bounds, retaining the sender.
+            self.scroll(delta);
         }
         self.refresh_business_preview();
     }
@@ -1910,6 +1927,23 @@ impl State {
         quoted.displayed_quote = 0.;
         request == quoted
     }
+    fn enter_use_stage(&mut self) {
+        // 0x423900 always repopulates through 0x4229f0, including back
+        // controls. A single listed use immediately enters footprint selection.
+        self.display_rows = display_rows_for(&self.context, self.kind, &self.businesses)
+            .expect("validated planning catalog");
+        self.scroll = 0;
+        // 0x420d00 clears the list highlight, not the retained catalog ID.
+        // 0x4229f0 replaces that ID only when it auto-selects a sole use.
+        self.preview_business = None;
+        self.rectangle = None;
+        self.step = 1;
+        if self.display_rows.len() == 1 {
+            self.business = self.display_rows[0].business();
+            self.step = 2;
+            self.plate_cells = PlateCells::default();
+        }
+    }
     /// One phase5 input service, including a stationary hold. The list handlers
     /// 0x42eae0/0x431c90 notify 0x424600 before release; consume this press so
     /// the newly displayed step cannot select a second row from the same hold.
@@ -1939,26 +1973,11 @@ impl State {
                     }
                     if !businesses.is_empty() {
                         self.kind = kind as u32;
-                        self.display_rows =
-                            display_rows_for(&self.context, kind as u32, &businesses)
-                                .expect("validated planning catalog");
                         self.businesses = businesses;
-                        self.business = None;
-                        self.preview_business =
-                            self.display_rows.first().and_then(|row| row.business());
-                        self.rectangle = None;
-                        self.scroll = 0;
+                        self.enter_use_stage();
                         self.quote = None;
                         self.reset_preview();
                         self.tutorial_activated = Some(86);
-                        if kind != 0 && self.businesses.len() == 1 {
-                            // 422c2d auto-selects the only listed business.
-                            self.business = self.businesses.first().copied();
-                            self.step = 2;
-                            self.plate_cells = PlateCells::default();
-                        } else {
-                            self.step = 1;
-                        }
                         return true;
                     }
                 }
@@ -2034,9 +2053,9 @@ impl State {
         self.dirty = true;
         if down {
             self.pressed = Some(p);
-            if self.scroll_arrow_held() {
+            if let Some(delta) = self.captured_scroll_arrow() {
                 self.scroll_repeat.press();
-                self.scroll(if hit(BUSINESS_UP, p) { 1 } else { -1 });
+                self.scroll(delta);
                 return true;
             }
             if self.step == 1 && hit(ui::slider_track(BUSINESS_SCROLL, true), p) {
@@ -2052,9 +2071,13 @@ impl State {
                     self.changed();
                     return true;
                 }
-                self.slider_capture = [FLOOR_SLIDER, STYLE_SLIDER]
-                    .iter()
-                    .position(|bounds| hit(slider_track(*bounds), p));
+                self.slider_capture =
+                    [FLOOR_SLIDER, STYLE_SLIDER]
+                        .iter()
+                        .enumerate()
+                        .position(|(slider, bounds)| {
+                            self.design_slider_enabled(slider) && hit(slider_track(*bounds), p)
+                        });
                 self.sample_captured_slider();
             }
             if self.step == 2
@@ -2108,6 +2131,9 @@ impl State {
         {
             self.release_reservation();
             self.step = step;
+            if step == 1 {
+                self.enter_use_stage();
+            }
             if step == 2 {
                 // 0x423a2a: re-entering step 3 resets the drag cells.
                 self.plate_cells = PlateCells::default();
@@ -2165,7 +2191,9 @@ impl State {
                 if self.kind == 2 {
                     return false;
                 }
-                if let Some(delta) = slider_arrow_step(FLOOR_SLIDER, p, origin) {
+                if self.design_slider_enabled(0)
+                    && let Some(delta) = slider_arrow_step(FLOOR_SLIDER, p, origin)
+                {
                     let row = self
                         .context
                         .catalog
@@ -2182,7 +2210,8 @@ impl State {
                     return true;
                 }
                 let floor_track = slider_track(FLOOR_SLIDER);
-                if hit(floor_track, p) && hit(floor_track, origin) {
+                if self.design_slider_enabled(0) && hit(floor_track, p) && hit(floor_track, origin)
+                {
                     let row = self
                         .context
                         .catalog
@@ -2198,7 +2227,9 @@ impl State {
                     self.changed();
                     return true;
                 }
-                if let Some(delta) = slider_arrow_step(STYLE_SLIDER, p, origin) {
+                if self.design_slider_enabled(1)
+                    && let Some(delta) = slider_arrow_step(STYLE_SLIDER, p, origin)
+                {
                     let count = self.design_count();
                     if count == 0 {
                         return false;
@@ -2213,7 +2244,8 @@ impl State {
                     return true;
                 }
                 let style_track = slider_track(STYLE_SLIDER);
-                if hit(style_track, p) && hit(style_track, origin) {
+                if self.design_slider_enabled(1) && hit(style_track, p) && hit(style_track, origin)
+                {
                     let count = self.design_count();
                     if count == 0 {
                         return false;
@@ -4771,7 +4803,9 @@ mod plate_readout_tests {
                 assert_eq!(state.step, 3);
                 assert_eq!(state.take_tutorial_control(), None);
                 assert!(state.mouse(false));
-                assert_eq!(state.step, step);
+                // 0x423900 -> 0x4229f0 auto-selects this fixture's sole
+                // nonretail use on re-entry; a release still fires only once.
+                assert_eq!(state.step, if step == 1 { 2 } else { step });
                 assert_eq!(state.preview_phase, None);
                 assert_eq!(state.preview_draws, 0);
                 assert_eq!(state.take_tutorial_control(), (step == 2).then_some(89));
@@ -5562,5 +5596,83 @@ impl Assets {
             entry_bounds: std::array::from_fn(|_| Default::default()),
             input_bounds: std::array::from_fn(|_| Default::default()),
         }
+    }
+}
+
+#[cfg(test)]
+impl State {
+    /// An admitted synthetic quote; no game files, geometry layers or renderer.
+    pub fn mouse_admission_test_fixture() -> Self {
+        let mut assets = Assets::routing_test_fixture();
+        assets.styles = vec![Styles {
+            qualities: std::array::from_fn(|_| vec![0]),
+        }];
+        assets.special_residential_groups = [[-1; 4]; 52];
+        assets.input_bounds = [0., 0., 200., 300.];
+        let mut category_record = [0; 380];
+        category_record[0x78..0x7c].copy_from_slice(&2u32.to_le_bytes());
+        let context = Context {
+            category: 19,
+            category_record,
+            catalog: openmt2001::business_pool::BusinessCatalog::from_rows(
+                [[0; openmt2001::business_pool::BUSINESS_INFO_SIZE];
+                    openmt2001::business_pool::BUSINESS_INFO_COUNT],
+            ),
+            products: [[[0; 2]; 6]; 45],
+            commodities: [[0; 28]; 32],
+            current_owner: 4,
+            player_active: true,
+            category_owners: [0; 52],
+            players: vec![],
+            era: 0,
+        };
+        let mut state = assets.open(context).unwrap();
+        state.step = 3;
+        state.kind = 1;
+        state.business = Some(7);
+        state.rectangle = Some([0, 0, 1, 1]);
+        state.quote = Some(BuildInspection {
+            total: 321.,
+            category_locked: false,
+            placement_allowed: true,
+            affordable: true,
+            submitted: false,
+            preview: Some(openmt2001::scene::SceneBuilding {
+                spec: openmt2001::scene::BuildingSpec {
+                    block: "Alpha Street".into(),
+                    lot: [0, 0, 2, 2],
+                    height: 1,
+                    kind: 1,
+                    variation: 0,
+                    quality: 0,
+                    businesses: vec![],
+                },
+                block_id: 19,
+                center: [0.; 2],
+                selected: openmt2001::build_file::ModelMatch {
+                    index: 0,
+                    transposed: false,
+                },
+                model_variants: 1,
+                angle: 0.,
+                mirror: false,
+                canonical_size: [2; 2],
+                layers: vec![],
+            }),
+            command: openmt2001::construction::Command {
+                category: 19,
+                rectangle: [0, 0, 1, 1],
+                height: 1,
+                kind: 1,
+                business: 7,
+                variation: 0,
+                quality: 0,
+                owner: 4,
+                components: [0.; 4],
+            },
+        });
+        state.quote_request = Some(state.request().unwrap());
+        assert!(state.can_submit());
+        state
     }
 }

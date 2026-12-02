@@ -78,7 +78,10 @@ fn main() -> std::process::ExitCode {
             windows_log::show_error(&format!("Cannot open the OpenMT2001 log: {error}"));
         }
     }
-    // Information flags return before any setup helper or game-file access.
+    // Capture the launch context before parsing or Finder log redirection, so
+    // invalid shortcut arguments still have a visible error destination.
+    let mut launch = openmt2001::player_config::native::Launch::from_process();
+    // Information flags return before any log, setup helper or game-file access.
     let options = if std::env::args().nth(1).as_deref() == Some("headless") {
         None
     } else {
@@ -95,6 +98,9 @@ fn main() -> std::process::ExitCode {
             Ok(app::CommandLine::Run(options)) => Some(*options),
             Err(error) => {
                 eprintln!("{error}");
+                if launch.show_fatal_dialog() {
+                    openmt2001::player_config::native::show_error(&error.to_string());
+                }
                 return std::process::ExitCode::FAILURE;
             }
         }
@@ -102,8 +108,6 @@ fn main() -> std::process::ExitCode {
     if let Some(result) = openmt2001::player_config::disc::progress::process() {
         return result;
     }
-    // Capture launch context before Finder redirects stderr to its log.
-    let mut launch = openmt2001::player_config::native::Launch::from_process();
     #[cfg(target_os = "macos")]
     if std::env::args().nth(1).as_deref() != Some("headless")
         && let Err(error) = macos_log::initialize()

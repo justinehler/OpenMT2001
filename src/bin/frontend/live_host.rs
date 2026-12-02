@@ -118,6 +118,8 @@ pub struct Status {
     pub network_enabled: bool,
     pub synchronization: Option<openmt2001::network::synchronization::Status>,
     pub script_paused: bool,
+    /// 0x4ba580 admits panel traversal independently of other pause reasons.
+    pub interface_input_enabled: bool,
     /// Text identifier of the 4bad40 pause banner, while the session is active.
     pub pause_banner: Option<u32>,
     pub ticks: u32,
@@ -1434,6 +1436,15 @@ impl Host {
     pub fn toggle_speed(&mut self) {
         self.set_fast(self.policy.scheduler.iterations == 1);
     }
+    /// Admit a window control using the same gate as the panel traversal.
+    pub fn toggle_speed_control(&mut self, pause: &openmt2001::pause::State) {
+        if self.interface_input_enabled(pause) {
+            self.toggle_speed();
+        }
+    }
+    pub fn interface_input_enabled(&self, pause: &openmt2001::pause::State) -> bool {
+        !self.policy.calendar.suppress_rollover_query && pause.bytes[3] as i8 <= 0
+    }
     /// Original428dc0 child1 ->428b30. This informational prompt changes
     /// neither GUI/camera mode nor any pause owner;429b50 selects offline1x.
     pub fn scenario_reminder(&mut self, level: &openmt2001::level_catalog::Level, objective: i32) {
@@ -1834,6 +1845,7 @@ impl Host {
                 .map(|c| c.synchronization.samples.status.clone()),
             network_enabled: self.policy.scheduler.network_enabled,
             script_paused: session.world.pause.has_reason(),
+            interface_input_enabled: self.interface_input_enabled(&session.world.pause),
             pause_banner: self
                 .game_active
                 .then(|| session.world.pause.banner_caption())
@@ -1985,6 +1997,9 @@ impl Host {
     ) -> Result<(), String> {
         if self.failure.is_some() {
             return Err("Stopped session cannot accept card controls".into());
+        }
+        if !self.interface_input_enabled(&session.world.pause) {
+            return Ok(());
         }
         if matches!(action, openmt2001::session::cards::Action::Open) {
             let player = session
@@ -3519,7 +3534,7 @@ impl Host {
     ) -> Result<(), String> {
         use openmt2001::ai_messages::offers::auction::announcement::Panel;
         self.collect_prompt_promotions();
-        if self.policy.calendar.suppress_rollover_query || pause.bytes[3] as i8 > 0 {
+        if !self.interface_input_enabled(pause) {
             return Ok(());
         }
         for _ in 0..self.policy.scheduler.iterations {
@@ -5571,6 +5586,7 @@ impl Status {
             network_enabled: Default::default(),
             synchronization: Default::default(),
             script_paused: Default::default(),
+            interface_input_enabled: true,
             pause_banner: Default::default(),
             ticks: Default::default(),
             interface_ticks: Default::default(),
