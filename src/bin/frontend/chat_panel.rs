@@ -28,8 +28,17 @@ pub fn inspection_key_route<'a>(
         Key::Named(NamedKey::Space) if typing && chat_focused && !synthetic => {
             Some(InspectionKey::Text(" "))
         }
+        // Held-key reconciliation restores physical state, not the character
+        // queue used by the original editor (0x4c6960/0x443aa0).
+        Key::Named(NamedKey::Backspace | NamedKey::Enter)
+            if state == ElementState::Pressed && chat_focused && synthetic =>
+        {
+            None
+        }
         Key::Named(key) => Some(InspectionKey::Named(*key)),
-        Key::Character(text) if typing => Some(InspectionKey::Text(text)),
+        Key::Character(text) if typing && (!chat_focused || !synthetic) => {
+            Some(InspectionKey::Text(text))
+        }
         _ => None,
     }
 }

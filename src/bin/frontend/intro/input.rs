@@ -265,6 +265,10 @@ impl Intro {
                     }
                     return Ok(());
                 }
+                // 0x43c8e0 keeps delivering characters to the visible editor
+                // target when an ordinary notice disables pointer controls.
+                city_keys::ModalKey::Consumed
+                    if key == NamedKey::Backspace && view.chat_panel.open && !pause_active => {}
                 // A notice's Return is the physical edge sampled by dialog_keys.
                 city_keys::ModalKey::Consumed => return Ok(()),
                 city_keys::ModalKey::Pass => (),
@@ -376,7 +380,7 @@ impl Intro {
                 && !view.options_visible()
                 && !view.settings_visible()
                 && !view.save_visible()
-                && !view.prompts.blocks_controls()
+                && (!view.prompts.blocks_controls() || !view.pause_blocks_options())
                 && !view.stats_requested
                 && view.result.is_none()
                 && view.result_pending.is_none()
@@ -1108,7 +1112,21 @@ impl Intro {
                 }
                 return;
             }
-            if view.chat_panel.open {
+            if view.chat_panel.open && !view.prompts.blocks_controls() {
+                // 0x41a920 leaves comparison portraits enabled while chat owns
+                // the other primary controls; do not dispatch its mode buttons.
+                if button == winit::event::MouseButton::Left
+                    && view.statistics_visible()
+                    && let (Some(menu), Some(comparison), Some(chat)) = (
+                        &self.menu,
+                        &mut view.comparison,
+                        view.live_status.as_ref().and_then(|s| s.chat.as_ref()),
+                    )
+                    && let Some(player) =
+                        comparison.chat_mouse(menu.comparison_assets(), view.pointer, pressed)
+                {
+                    view.chat_panel.select_player(player, chat);
+                }
                 if button == winit::event::MouseButton::Left
                     && let (Some(menu), Some(chat)) = (
                         &self.menu,
