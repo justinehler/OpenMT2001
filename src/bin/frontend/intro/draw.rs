@@ -834,9 +834,21 @@ impl Intro {
         {
             menu.observe_ui_tick(counter);
         }
+        let service_save = !self.focus_pending() && self.loading.is_none();
         if let Some(view) = &mut self.inspection {
             view.operations.ui_tick = counter;
             view.save_dialog.ui_tick = counter;
+            if view.save_visible() {
+                // Input services can outnumber central ticks at high frame
+                // rates, or skip ticks at low rates. Save consumes this same
+                // 50 Hz counter that clocks the frontend Load picker.
+                let pointer = view
+                    .pointer
+                    .filter(|_| service_save)
+                    .map(|p| p.map(|v| v as f32 * 0.5));
+                view.save_dialog
+                    .service_held(&self.assets.save_dialog, pointer);
+            }
             view.settings_menu.observe_ui_tick(counter);
         }
         if self.draw_result(presenter)? {
