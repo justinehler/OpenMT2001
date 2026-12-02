@@ -52,13 +52,16 @@ fn stats() -> openmt2001::stats_panel::State {
 
 #[test]
 fn direct_end_routes_each_offline_origin_and_counts_only_completed_attempts() {
-    for (id, option, target) in [
-        (100001, 0, ResultMenu::Tutorials),
-        (200001, 0, ResultMenu::Scenarios),
-        (500001, 3, ResultMenu::Main), // actual offline Custom start option
-        (400001, 1, ResultMenu::Main), // offline Skirmish
-        (500001, 0, ResultMenu::Custom), // native mode-0 Custom branch
-    ] {
+    for (id, option, target) in crate::scenarios::TUTORIALS
+        .into_iter()
+        .map(|tutorial| (tutorial.id as i32, 0, ResultMenu::Tutorials))
+        .chain([
+            (200001, 0, ResultMenu::Scenarios),
+            (500001, 3, ResultMenu::Main), // actual offline Custom start option
+            (400001, 1, ResultMenu::Main), // offline Skirmish
+            (500001, 0, ResultMenu::Custom), // native mode-0 Custom branch
+        ])
+    {
         for completed in [false, true] {
             let scratch = ScratchDirectory::new("DIRECT_END");
             let path = scratch.0.join("played.lua");
@@ -74,7 +77,7 @@ fn direct_end_routes_each_offline_origin_and_counts_only_completed_attempts() {
                 },
             );
             host.finish_direct_end(&mut catalog, Some(stats())).unwrap();
-            let tutorial = id == 100001;
+            let tutorial = crate::scenarios::live_tutorial(id as u32);
             assert_eq!(
                 catalog.levels[0].attempts(),
                 u32::from(completed && !tutorial)

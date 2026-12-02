@@ -1,5 +1,7 @@
 //! `impl SceneInputs`, split out of `intro.rs` (#99). Behaviour lives here unchanged.
 use super::*;
+#[path = "end_requests.rs"]
+mod end_requests;
 use openmt2001::stall::{ReceiverExt, SenderExt};
 
 impl SceneInputs {
@@ -548,6 +550,7 @@ impl SceneInputs {
                     }
                     timing.start_city();
                     let mut last_tick = Instant::now();
+                    let mut end_requests = end_requests::EndRequests::default();
                     loop {
                         openmt2001::stall::simulation(
                             session.world.clock.timing[0],
@@ -582,19 +585,12 @@ impl SceneInputs {
                             break;
                         }
                         // The native End transaction admits no intervening
-                        // edits or saves. Retire stale requests (including their
-                        // reply channels) while the UI applies pending effects.
+                        // edits or saves. Retire stale requests while the UI
+                        // applies pending effects.
                         // Observations and OS focus remain live and nonblocking.
-                        if host.direct_end_pending()
-                            && request.as_ref().is_some_and(|request| {
-                                !matches!(
-                                    request,
-                                    FreshRequest::Status { .. }
-                                        | FreshRequest::LogicTick(_)
-                                        | FreshRequest::Focus(_)
-                                )
-                            })
-                        {
+                        let received = request.is_some();
+                        let request = end_requests.admit(request, host.direct_end_pending());
+                        if received && request.is_none() {
                             continue;
                         }
                         // The original pick catch is a synchronous prelude to the

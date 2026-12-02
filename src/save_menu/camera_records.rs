@@ -71,6 +71,9 @@ fn old_headless_rows() -> Result<[RawRecord; 2], String> {
 /// is attached. Original imports are never touched.
 ///
 /// - Zero-filled records had no flight divisors: fill only those two words.
+///   An entirely empty secondary is unused until strategic entry captures the
+///   primary; process initialization deliberately leaves that storage zeroed.
+///   Preserve it while the primary is not using strategic return storage.
 /// - Records byte-identical to an old headless fresh-city view are replaced by
 ///   [`fresh_city`]. Any other record keeps every nonzero byte, so an unusable
 ///   camera is still refused by the loader.
@@ -79,7 +82,11 @@ pub fn prepare_engine(cameras: &mut [RawRecord; 2], engine_written: bool) -> Res
         return Ok(false);
     }
     let mut repaired = false;
-    for row in cameras.iter_mut() {
+    let strategic = u32::from_le_bytes(cameras[0][..4].try_into().unwrap()) == 4;
+    for (index, row) in cameras.iter_mut().enumerate() {
+        if index == 1 && !strategic && *row == [0; 196] {
+            continue;
+        }
         let zero = |at| f32::from_le_bytes(row[at..at + 4].try_into().unwrap()) == 0.;
         if !zero(0xa0) && !zero(0xa4) {
             continue;
@@ -106,6 +113,106 @@ pub fn prepare_engine(cameras: &mut [RawRecord; 2], engine_written: bool) -> Res
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn write_and_read(cameras: &[RawRecord; 2]) -> [RawRecord; 2] {
+        use crate::save::{SaveFile, writer};
+        let mut state = writer::State {
+            compatibility: &[0; 40],
+            level: 0,
+            difficulty: 0,
+            current_cash: 0.,
+            players: &[],
+            businesses: &[],
+            buildings: &[],
+            building_base: 0,
+            building_sentinel_next: 0,
+            categories: &mut [[0; 380]; 52],
+            residents: &[],
+            cameras,
+            calendar: [0; 5],
+            timing: [0; 6],
+            pending: &[0; 3588],
+            resident_accounts: &[],
+            scheduled: &[],
+            auction: None,
+            objective: &[0; 60],
+            business_info: &[[0; 116]; 45],
+            commodities: &[[0; 28]; 32],
+            history: &[0; 0x10f44],
+            session_option_word: 0,
+        };
+        let bytes = writer::encode(&mut state, 0x100, [0; 4]).unwrap();
+        SaveFile::parse(&bytes)
+            .unwrap()
+            .cameras()
+            .unwrap()
+            .map(|row| *row)
+    }
+
+    #[test]
+    fn current_writer_round_trip_preserves_camera_without_repair() {
+        // Same process allocation/reset as the live UI. The return record
+        // remains loader-zero until the player first enters strategic view.
+        let mut bank = Bank::loader_zero_storage();
+        bank.initialize_process(PROCESS_WIDTH, 0, &mut 0).unwrap();
+        bank.reset_yaw();
+        bank.set_world_reset_final_fields(&mut 0);
+        assert_eq!(bank.secondary(), &[0; 196]);
+        for mode in [6, 0, 12, 13] {
+            bank.set_kind(mode, &mut 0);
+            bank.try_update_primary::<_, ()>(|row| {
+                // Distinct current, desired and sampled positions, orbit yaw,
+                // radius (zoom) and center must all survive byte-for-byte.
+                for (at, values) in [
+                    (4, [90., 130., 45.]),
+                    (0x10, [10., 5., 20.]),
+                    (0x34, [100., 140., 50.]),
+                    (0x40, [20., 10., 25.]),
+                    (0x4c, [95., 135., 47.5]),
+                    (0x58, [15., 7.5, 22.5]),
+                    (0xb4, [20., 10., 25.]),
+                ] {
+                    for (axis, value) in values.into_iter().enumerate() {
+                        row[at + axis * 4..at + axis * 4 + 4]
+                            .copy_from_slice(&f32::to_le_bytes(value));
+                    }
+                }
+                row[0x7c..0x80].copy_from_slice(&0.75f32.to_le_bytes());
+                row[0xb0..0xb4].copy_from_slice(&85f32.to_le_bytes());
+                Ok(())
+            })
+            .unwrap();
+            let expected = bank.capture().into_records();
+            let mut restored = write_and_read(&expected);
+            assert_eq!(restored, expected);
+            assert!(
+                !prepare_engine(&mut restored, true).unwrap(),
+                "current kind {mode} save must not need repair"
+            );
+            assert_eq!(restored, expected);
+            let view = crate::camera::primary::Primary::decode(restored[0])
+                .unwrap()
+                .view();
+            assert_eq!(view.mode, mode as i32);
+            assert_eq!(view.sampled, [[95., 135., 47.5], [15., 7.5, 22.5]]);
+            assert_eq!(
+                (view.yaw, view.radius, view.center),
+                (0.75, 85., [20., 10., 25.])
+            );
+        }
+        bank.strategic_after_ui_clear(&mut 0);
+        let expected = bank.capture().into_records();
+        let mut restored = write_and_read(&expected);
+        assert!(!prepare_engine(&mut restored, true).unwrap());
+        assert_eq!(restored, expected);
+        bank.restore(crate::camera::bank::Capture::from_records(restored));
+        bank.strategic_after_ui_clear(&mut 0);
+        assert_eq!(
+            bank.primary(),
+            &expected[1],
+            "strategic return retains orbit/zoom"
+        );
+    }
 
     #[test]
     fn legacy_engine_camera_load_accepts_flight_mouse_delta() {
@@ -144,6 +251,35 @@ mod tests {
                     .flatten()
                     .all(f32::is_finite)
             );
+        }
+    }
+
+    #[test]
+    fn legacy_return_records_keep_their_divisor_repairs() {
+        let mut bank = Bank::loader_zero_storage();
+        bank.initialize_process(PROCESS_WIDTH, 0, &mut 0).unwrap();
+        // A populated secondary needs its old repair even outside strategic
+        // mode. A kind4 primary still treats an empty secondary as a return.
+        for (kind, secondary) in [(6u32, initialized(25).unwrap()), (4, [0; 196])] {
+            bank.set_kind(kind, &mut 0);
+            let mut old = bank.capture().into_records();
+            old[1] = secondary;
+            old[1][0xa0..0xa8].fill(0);
+            for engine_written in [false, true] {
+                let mut restored = write_and_read(&old);
+                assert_eq!(
+                    prepare_engine(&mut restored, engine_written).unwrap(),
+                    engine_written
+                );
+                let mut expected = old;
+                if engine_written {
+                    expected[1][0xa0..0xa4].copy_from_slice(&100f32.to_le_bytes());
+                    expected[1][0xa4..0xa8]
+                        .copy_from_slice(&(if kind == 6 { 400f32 } else { 200f32 }).to_le_bytes());
+                }
+                assert_eq!(restored, expected);
+                assert!(!prepare_engine(&mut restored, engine_written).unwrap());
+            }
         }
     }
 
