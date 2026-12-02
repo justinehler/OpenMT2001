@@ -247,6 +247,7 @@ mod windows_results {
             );
             let mut ui = NativeDialogs {
                 launch: &mut launch,
+                selected_data: None,
                 backend: FakeBackend {
                     replies: [reply].into(),
                     picks: [Some("invented game".into())].into(),
@@ -274,6 +275,7 @@ mod windows_results {
             );
             let mut ui = NativeDialogs {
                 launch: &mut launch,
+                selected_data: None,
                 backend: FakeBackend {
                     replies: [reply.clone()].into(),
                     picks: [Some("invented patch.exe".into())].into(),

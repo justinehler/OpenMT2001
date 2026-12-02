@@ -6,6 +6,7 @@ use rfd::{MessageButtons, MessageDialogResult, MessageLevel};
 mod backend;
 use std::path::{Path, PathBuf};
 mod command;
+mod destination;
 pub use command::{Options, SetupFailure, resolve_with_options};
 
 fn retry(backend: &mut impl Backend, message: &str) -> bool {
@@ -134,6 +135,9 @@ trait Dialogs {
     ) -> Result<super::disc::StagedGame, String> {
         plan.extract(data, super::disc::available_space, |_| true)
     }
+    fn data_destination(&mut self, default: &Path, _bytes: u64) -> Result<Option<PathBuf>, String> {
+        Ok(Some(default.into()))
+    }
     fn save_config(&self) -> bool {
         true
     }
@@ -141,8 +145,17 @@ trait Dialogs {
 struct NativeDialogs<'a, B = SystemBackend> {
     launch: &'a mut Launch,
     backend: B,
+    selected_data: Option<PathBuf>,
 }
 impl<B: Backend> Dialogs for NativeDialogs<'_, B> {
+    fn data_destination(&mut self, default: &Path, bytes: u64) -> Result<Option<PathBuf>, String> {
+        Ok(destination::choose(
+            &mut self.backend,
+            &mut self.selected_data,
+            default,
+            bytes,
+        ))
+    }
     fn configuration_warning(&mut self, message: &str) {
         eprintln!("{message}");
         MessageDialog::new()
@@ -408,7 +421,10 @@ fn optional_patch(
                         return Ok(None);
                     }
                 };
-                let data = data_directory()?;
+                let Some(data) = dialogs.data_destination(&data_directory()?, plan.total_bytes)?
+                else {
+                    return Ok(None);
+                };
                 let available = super::disc::available_space(
                     &super::disc::existing_ancestor(&data).map_err(|e| e.to_string())?,
                 )
@@ -477,6 +493,7 @@ pub fn resolve(
     let mut dialogs = NativeDialogs {
         launch,
         backend: SystemBackend::default(),
+        selected_data: None,
     };
     let result = resolve_setup_at(setup, &config_path()?, GamePaths::default(), &mut dialogs);
     if let Some(error) = dialogs.backend.take_failure() {
@@ -642,7 +659,11 @@ fn resolve_workflow(
             }
             super::disc::Detected::Disc(plan) => {
                 let mut import = || -> Result<Option<GamePaths>, String> {
-                    let data = data_directory()?;
+                    let Some(data) =
+                        dialogs.data_destination(&data_directory()?, plan.total_bytes)?
+                    else {
+                        return Ok(None);
+                    };
                     let available = super::disc::available_space(
                         &super::disc::existing_ancestor(&data).map_err(|e| e.to_string())?,
                     )
