@@ -2,16 +2,69 @@
 use super::*;
 use openmt2001::stall::SenderExt;
 
+impl Inspection {
+    /// Shared by the live draw and scene replacement paths. Hit categories
+    /// index geometry; report requests carry the native property identity.
+    pub(super) fn sync_property_report_selection(&mut self, blocks: &[openmt2001::board::Block]) {
+        if let Some(category) = self.utility_category(blocks) {
+            let report = self.block_information.as_ref().unwrap();
+            let special = report.utility_categories.contains(&category)
+                || report.railroad_categories.contains(&category);
+            let information_only = self
+                .selected
+                .and_then(|hit| blocks.get(hit.category))
+                .is_some_and(|block| block.kind == 0);
+            self.utility_report
+                .enter_property(category, special, information_only);
+        } else {
+            self.utility_report.select(None);
+        }
+    }
+
+    pub(super) fn sync_business_report_selection(&mut self) {
+        let building = self
+            .selected
+            .and_then(|hit| hit.building)
+            .and_then(|i| self.scene.inspection_buildings.get(i))
+            .filter(|building| building_has_management_link(building));
+        let selected = building.and_then(|building| building.runtime_slot);
+        let record = building.and_then(|building| {
+            building
+                .business()
+                .map(|business| &business.record)
+                .or_else(|| {
+                    building
+                        .initialized_apartment
+                        .as_ref()
+                        .map(|apartment| &apartment.record)
+                })
+        });
+        let reset_choices = self.operations.building != selected
+            && record.is_some_and(|record| {
+                let class = u32::from_le_bytes(record[..4].try_into().unwrap());
+                let kind = u32::from_le_bytes(record[4..8].try_into().unwrap());
+                // 407970/407dc0 explicitly use the full 409d20 reset for
+                // these incompatible classes, including information/detail.
+                self.operations.mode == 2 && class == 2
+                    || self.operations.mode == 3
+                        && (class == 1
+                            || kind
+                                == openmt2001::gameplay_values::panels::BUSINESS_CONVERSION_EXCLUDED_KIND)
+            });
+        self.operations.select(selected);
+        if reset_choices {
+            self.operations.mode = 0;
+            self.operations.info = 0;
+            self.operations.detail = 0;
+        }
+    }
+}
+
 impl Intro {
     pub(super) fn sync_management_selection(&mut self) -> Result<(), String> {
         if let Some(view) = &mut self.inspection {
-            let selected = view
-                .selected
-                .and_then(|h| h.building)
-                .and_then(|i| view.scene.inspection_buildings.get(i))
-                .filter(|b| building_has_management_link(b))
-                .and_then(|b| b.runtime_slot);
-            view.operations.select(selected);
+            view.sync_business_report_selection();
+            let selected = view.operations.building;
             //Original report blink clock822d40 advances with25Hz logic ticks.
             view.operations.logic_tick = view.live_status.as_ref().map_or(0, |s| s.ticks);
             view.operations.poll();
@@ -94,5 +147,349 @@ impl Intro {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{selection::Hit, utility_report::View};
+    use openmt2001::{board::Block, render_scene::Scene};
+
+    fn fixture() -> (Inspection, crate::selection::Assets) {
+        let blocks = [7, 12, 19, 23, 29]
+            .into_iter()
+            .enumerate()
+            .map(|(i, id)| Block {
+                id,
+                name: format!("Example property {i}"),
+                text_id: 0,
+                kind: u8::from(i != 4),
+                center: [i as f32 * 40., 0.],
+                size: [20.; 2],
+                pavement_color: 0,
+                flags: 0,
+                street_sides: 0,
+            })
+            .collect();
+        let assets = crate::selection::Assets::descriptor_test_assets(blocks, [0; 116]);
+        let mut view = camera_live::host_primary_containing_tests::inspection_products(
+            Scene::routing_test_fixture(),
+            [0.; 4],
+            [0.; 4],
+            [0.; 4],
+            crate::auction_audio::Assets::routing_test_fixture(),
+            crate::transport_audio::Assets::routing_test_fixture(),
+            crate::era_audio::Assets::routing_test_fixture(),
+            crate::gameplay_sound::Assets::default(),
+        );
+        view.block_information = Some(crate::block_information::Report {
+            initialized: true,
+            land_rent: vec![vec![]; 52],
+            utilities: crate::utility_report::Report {
+                groups: Default::default(),
+                total: [0.; 4],
+                projections: [[0.; 4]; 4],
+            },
+            utility_categories: [19, 23, 34, 35],
+            railroad_categories: [36, 37, 38, 39],
+            railroads: None,
+            owners: [0; 52],
+            leases: [0; 52],
+            categories: (0..52)
+                .map(|i| [7, 12, 29].contains(&i).then(Vec::new))
+                .collect(),
+            names: vec![],
+            title_colors: [0; 52],
+            businesses: None,
+            lease_available: [true; 52],
+        });
+        (view, assets)
+    }
+
+    fn select_property(view: &mut Inspection, assets: &crate::selection::Assets, index: usize) {
+        // This is the live hyperlink/category focus entry and the same report
+        // synchronization used by draw_inspection and scene replacement.
+        view.focus_category(index, assets);
+        view.sync_property_report_selection(&assets.blocks);
+    }
+
+    fn choose_report(view: &mut View, tab: usize) {
+        view.property_tab_count = 5;
+        view.hover = Some(tab);
+        assert!(view.mouse(true));
+        assert!(view.mouse(false));
+    }
+
+    #[test]
+    fn live_property_selection_retains_report_periods_scroll_and_offer_or_rights_mode() {
+        let (mut view, assets) = fixture();
+        for mode in 0..3 {
+            view.utility_report = View::default();
+            select_property(&mut view, &assets, 0);
+            choose_report(&mut view.utility_report, 2);
+            view.utility_report.previous_profit = true;
+            view.utility_report.previous_efficiency = true;
+            view.utility_report.scroll = 6;
+            match mode {
+                1 => view.utility_report.open_property_offer(7),
+                2 => view.utility_report.open_property_rights(7, 0),
+                _ => {}
+            }
+            select_property(&mut view, &assets, 1);
+            assert_eq!(view.utility_report.property_tab, 2);
+            assert!(!view.utility_report.details);
+            assert!(view.utility_report.previous_profit);
+            assert!(view.utility_report.previous_efficiency);
+            assert_eq!(view.utility_report.scroll, 6);
+            assert_eq!(view.utility_report.property_offer_open(), mode == 1);
+            assert_eq!(view.utility_report.property_rights_open(), mode == 2);
+            if mode == 1 {
+                assert_eq!(
+                    view.utility_report
+                        .take_property_request()
+                        .unwrap()
+                        .category,
+                    12
+                );
+            }
+            if mode == 2 {
+                assert_eq!(
+                    view.utility_report.take_rights_request().unwrap().category,
+                    12
+                );
+            }
+        }
+        // Periods belong to the retained property controller even when its
+        // panel is temporarily replaced by another selection family.
+        view.selected = None;
+        view.sync_property_report_selection(&assets.blocks);
+        select_property(&mut view, &assets, 0);
+        assert_eq!(view.utility_report.property_tab, 2);
+        assert!(view.utility_report.previous_profit);
+        assert!(view.utility_report.previous_efficiency);
+    }
+
+    #[test]
+    fn live_property_selection_revalidates_special_reports_and_information_only_properties() {
+        let (mut view, assets) = fixture();
+        select_property(&mut view, &assets, 0);
+        choose_report(&mut view.utility_report, 3);
+        view.utility_report.open_property_offer(7);
+        select_property(&mut view, &assets, 2);
+        assert_eq!(view.utility_report.property_tab, 0);
+        assert!(!view.utility_report.property_offer_open());
+        choose_report(&mut view.utility_report, 1);
+        view.utility_report.open_property_offer(19);
+        select_property(&mut view, &assets, 3);
+        assert_eq!(view.utility_report.property_tab, 1);
+        assert!(view.utility_report.details);
+        assert!(view.utility_report.property_offer_open());
+        select_property(&mut view, &assets, 1);
+        assert_eq!(view.utility_report.property_tab, 0);
+        assert!(!view.utility_report.details);
+        assert!(!view.utility_report.property_offer_open());
+        // Ordinary land report 1 and native special report 5 share the same
+        // displayed tab but must not be mistaken for compatible reports.
+        choose_report(&mut view.utility_report, 1);
+        select_property(&mut view, &assets, 2);
+        assert_eq!(view.utility_report.property_tab, 0);
+        select_property(&mut view, &assets, 0);
+        choose_report(&mut view.utility_report, 4);
+        view.utility_report.open_property_rights(7, 0);
+        select_property(&mut view, &assets, 4);
+        assert_eq!(view.utility_report.property_tab, 0);
+        assert!(!view.utility_report.property_rights_open());
+        select_property(&mut view, &assets, 0);
+        choose_report(&mut view.utility_report, 4);
+        view.utility_report.open_property_rights(7, 0);
+        select_property(&mut view, &assets, 1);
+        view.utility_report.apply_property_status(&[12]);
+        assert_eq!(view.utility_report.property_tab, 4);
+        assert!(!view.utility_report.property_rights_open());
+    }
+
+    #[test]
+    fn live_property_selection_retargets_offer_and_clamps_the_rebuilt_list() {
+        let (mut view, assets) = fixture();
+        select_property(&mut view, &assets, 0);
+        view.utility_report.open_property_offer(7);
+        assert!(
+            view.utility_report
+                .take_property_request()
+                .unwrap()
+                .initialize_amount
+        );
+        view.utility_report.apply_property_inspection(
+            7,
+            Ok(openmt2001::session::property::Inspection {
+                category: 7,
+                owned: false,
+                panel: openmt2001::property_offer::Panel {
+                    visible: 1,
+                    amount_visible: 1,
+                    action_visible: 1,
+                    amount: 3210.,
+                    ..Default::default()
+                },
+                submitted: false,
+            }),
+        );
+        select_property(&mut view, &assets, 1);
+        let request = view.utility_report.take_property_request().unwrap();
+        assert_eq!(request.category, 12);
+        assert!(!request.initialize_amount);
+        assert_eq!(request.panel.amount, 3210.);
+        assert_eq!(
+            request.panel.visible, 0,
+            "hide stale admission until the new reply"
+        );
+        assert!(view.utility_report.property_panel_state().is_none());
+        view.utility_report.close_property_offer();
+        choose_report(&mut view.utility_report, 1);
+        view.utility_report.scroll = 6;
+        select_property(&mut view, &assets, 0);
+        assert_eq!(view.utility_report.scroll, 6);
+        crate::locator::Assets::routing_test_fixture().property_scroll_pointer(
+            &mut view.utility_report,
+            None,
+            view.block_information.as_ref().unwrap(),
+            7,
+        );
+        assert_eq!(
+            view.utility_report.scroll, 0,
+            "the shorter rebuilt list clamps the retained position"
+        );
+    }
+
+    fn building(category: usize, slot: usize) -> openmt2001::render_scene::InspectionBuilding {
+        use openmt2001::render_scene::{InspectionBuilding, SavedBusinessInspection};
+        InspectionBuilding {
+            category,
+            category_position: 0,
+            saved_slot: None,
+            runtime_slot: Some(slot),
+            lot: [0; 4],
+            height: 1,
+            kind: 0,
+            quality: 0,
+            saved_business: None,
+            initialized_business: Some(SavedBusinessInspection {
+                slot,
+                record: [0; 0x220],
+                owner_character: None,
+                business_type: 0,
+                name_text_id: 0,
+                account: openmt2001::economy::BusinessAccount {
+                    cost_balance: 0.,
+                    balance: 0.,
+                },
+            }),
+            initialized_apartment: None,
+            saved_owner_character: None,
+            camera_entrance: None,
+            bounds: [[0.; 3]; 8],
+            center: [0.; 3],
+            radius: 0.,
+            translation: [0.; 3],
+        }
+    }
+
+    #[test]
+    fn live_business_selection_retains_selector_information_detail_and_scroll() {
+        let (mut view, _) = fixture();
+        view.scene.inspection_buildings = vec![building(7, 51), building(12, 67)];
+        view.selected = Some(Hit {
+            category: 0,
+            building: Some(0),
+        });
+        view.sync_business_report_selection();
+        for mode in [0, 2, 3, 4] {
+            view.operations.mode = mode;
+            view.operations.info = 1;
+            view.operations.detail = 2;
+            view.operations.scroll = 8;
+            view.operations.selected = Some(4);
+            view.operations.refresh = false;
+            let next = usize::from(view.operations.building == Some(51));
+            view.selected = Some(Hit {
+                category: next,
+                building: Some(next),
+            });
+            view.sync_business_report_selection();
+            assert_eq!(view.operations.building, Some([51, 67][next]));
+            assert_eq!(view.operations.mode, mode);
+            assert_eq!(view.operations.info, 1);
+            assert_eq!(view.operations.detail, 2);
+            assert_eq!(view.operations.scroll, 8);
+            assert_eq!(view.operations.selected, None);
+            assert!(view.operations.inspection.is_none());
+            assert!(view.operations.refresh);
+        }
+        view.scene.inspection_buildings[0].initialized_business = None;
+        view.selected = Some(Hit {
+            category: 0,
+            building: Some(0),
+        });
+        view.sync_business_report_selection();
+        assert_eq!(view.operations.building, None);
+    }
+
+    #[test]
+    fn live_business_selection_resets_incompatible_class_choices() {
+        let (mut view, _) = fixture();
+        view.scene.inspection_buildings = vec![building(7, 51), building(12, 67)];
+        for (mode, class, kind) in [
+            (2, 2u32, 0),
+            (3, 1, 0),
+            (
+                3,
+                0,
+                openmt2001::gameplay_values::panels::BUSINESS_CONVERSION_EXCLUDED_KIND,
+            ),
+        ] {
+            view.selected = Some(Hit {
+                category: 0,
+                building: Some(0),
+            });
+            view.sync_business_report_selection();
+            view.operations.mode = mode;
+            view.operations.info = 1;
+            view.operations.detail = 2;
+            view.scene.inspection_buildings[1] = building(12, 67);
+            let business = view.scene.inspection_buildings[1]
+                .initialized_business
+                .as_mut()
+                .unwrap();
+            business.record[..4].copy_from_slice(&class.to_le_bytes());
+            business.business_type = kind;
+            business.record[4..8].copy_from_slice(&kind.to_le_bytes());
+            if class == 2 {
+                let business = view.scene.inspection_buildings[1]
+                    .initialized_business
+                    .take()
+                    .unwrap();
+                view.scene.inspection_buildings[1].initialized_apartment =
+                    Some(openmt2001::render_scene::InitializedApartmentInspection {
+                        slot: business.slot,
+                        name_text_id: 0,
+                        record: business.record,
+                        owner_character: None,
+                    });
+            }
+            view.selected = Some(Hit {
+                category: 1,
+                building: Some(1),
+            });
+            view.sync_business_report_selection();
+            assert_eq!(
+                (
+                    view.operations.mode,
+                    view.operations.info,
+                    view.operations.detail
+                ),
+                (0, 0, 0)
+            );
+        }
     }
 }

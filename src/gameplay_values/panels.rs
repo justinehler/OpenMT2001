@@ -248,3 +248,6 @@ pub const PROPERTY_AMOUNT_DISABLED_IMAGE: usize = 121;
 /// Resident name widgets share the title area's left/right edges.
 pub const RESIDENT_NAME_HEIGHT: f32 = 7.;
 pub const RESIDENT_NAME_LINE_STEP: f32 = 10.;
+
+/// Catalog identity excluded from the business conversion selector (407970).
+pub const BUSINESS_CONVERSION_EXCLUDED_KIND: u32 = 43;

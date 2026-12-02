@@ -319,8 +319,7 @@ impl Intro {
                 )?;
             }
             if let Some(menu) = &self.menu {
-                view.utility_report
-                    .select(view.utility_category(&self.assets.selection.blocks));
+                view.sync_property_report_selection(&self.assets.selection.blocks);
                 view.utility_report.apply_property_status(
                     view.live_status
                         .as_ref()

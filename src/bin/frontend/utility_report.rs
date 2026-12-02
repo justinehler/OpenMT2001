@@ -221,6 +221,7 @@ pub const PROPERTY_TITLE_CONTROL: u32 = 103;
 #[derive(Default)]
 pub struct View {
     category: Option<usize>,
+    special: bool,
     selection_caption: Option<u32>,
     pub details: bool,
     pub scroll: usize,
@@ -252,7 +253,7 @@ pub struct View {
     property_control_pressed: Option<u32>,
     property_amount_repeat: ui::ButtonRepeat,
     property_decrement_disabled: bool,
-    property_initialize_amount: bool,
+    property_amount_initialized: bool,
 }
 impl View {
     pub fn click_target(&self) -> Option<usize> {
@@ -282,8 +283,6 @@ impl View {
         if self.category != category {
             self.category = category;
             self.selection_caption = None;
-            self.details = false;
-            self.scroll = 0;
             self.report_scroll.cancel();
             self.row_hover = None;
             self.row_pressed = None;
@@ -292,20 +291,39 @@ impl View {
             self.hover = None;
             self.pressed = None;
             self.tutorial_activated = None;
-            self.property_tab = 0;
-            self.property_rights_open = false;
             self.rights_inspection = None;
             self.rights_request = None;
             self.rights_open_category = None;
-            self.property_offer_open = false;
             self.property_inspection = None;
             self.property_request = None;
             self.property_error = None;
-            self.property_initialize_amount = true;
+            self.property_panel.visible = 0;
+            self.property_panel.amount_visible = 0;
+            self.property_panel.action_visible = 0;
             self.property_control_hover = None;
             self.property_control_pressed = None;
             self.property_amount_repeat.cancel();
+            if category.is_some() {
+                self.refresh_property_offer();
+            }
             self.dirty = true;
+        }
+    }
+    /// 4024b0 retains compatible report/mode choices on selection. Native
+    /// report 5 is represented by tab 1 only on the special property pages.
+    pub fn enter_property(&mut self, category: usize, special: bool, information_only: bool) {
+        let incompatible_report = self.property_tab != 0
+            && (self.special != special || special && self.property_tab != 1);
+        self.select(Some(category));
+        self.special = special;
+        if incompatible_report
+            || information_only
+                && (self.property_tab != 0 || self.property_offer_open || self.property_rights_open)
+        {
+            self.property_tab = 0;
+            self.details = false;
+            self.close_property_offer();
+            self.close_property_rights();
         }
     }
     /// Apply the authoritative 41ed10 status projection after selection and
@@ -519,7 +537,7 @@ impl View {
             category: category as u32,
             panel: self.property_panel,
             submit: false,
-            initialize_amount: self.property_initialize_amount,
+            initialize_amount: !self.property_amount_initialized,
         });
         self.dirty = true;
     }
@@ -616,7 +634,7 @@ impl View {
                 category: category as u32,
                 panel: self.property_panel,
                 submit: false,
-                initialize_amount: self.property_initialize_amount,
+                initialize_amount: !self.property_amount_initialized,
             });
         }
     }
@@ -655,7 +673,7 @@ impl View {
                 self.property_panel = inspection.panel;
                 self.property_inspection = Some(inspection);
                 self.property_error = None;
-                self.property_initialize_amount = false;
+                self.property_amount_initialized = true;
             }
             Ok(_) => return,
             Err(error) => self.property_error = Some(error),
@@ -1132,7 +1150,7 @@ mod tests {
                 "release outside cannot change report"
             );
             view.select(Some(utility + 1));
-            assert!(!view.details);
+            assert_eq!(view.details, details != 0);
         }
         assert_eq!(at, b.len());
     }
@@ -1165,7 +1183,7 @@ mod tests {
         view.mouse(true);
         view.select(Some(2));
         assert_eq!(view.report_scroll.pressed, None);
-        assert_eq!(view.scroll, 0);
+        assert_eq!(view.scroll, 1);
     }
     #[test]
     fn utility_owner_section_keeps_the_full_font3_row_pitch() {

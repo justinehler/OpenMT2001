@@ -627,8 +627,7 @@ impl Intro {
                                     comparison.retain_ui_from(old);
                                 }
                                 view.utility_report = std::mem::take(&mut previous.utility_report);
-                                view.utility_report
-                                    .select(view.utility_category(&self.assets.selection.blocks));
+                                view.sync_property_report_selection(&self.assets.selection.blocks);
                                 view.utility_report.refresh_property_offer();
                                 view.property_pending = previous.property_pending.take();
                                 view.rights_pending = previous.rights_pending.take();

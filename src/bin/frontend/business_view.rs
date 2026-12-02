@@ -1091,6 +1091,14 @@ impl View {
         if self.building != building {
             *self = Self {
                 building,
+                // 407970 restores the selector/information/detail choices;
+                // poll revalidates management permissions for the new target.
+                mode: self.mode,
+                info: self.info,
+                detail: self.detail,
+                scroll: self.scroll,
+                logic_tick: self.logic_tick,
+                ui_tick: self.ui_tick,
                 refresh: building.is_some(),
                 ..Self::default()
             };
@@ -1371,6 +1379,9 @@ impl View {
                 // Original41ff49 emits9+the admitted mode index.
                 self.tutorial_control = Some(9 + mode as u32);
                 if matches!(mode, 1 | 5) {
+                    // 408880/408810 leave the retained selector at summary
+                    // when opening adjustment or returning to the property.
+                    self.mode = 0;
                     self.navigation = Some(mode);
                 } else {
                     self.mode = mode;
@@ -1739,6 +1750,46 @@ mod tests {
     }
     fn center([l, t, r, b]: [f32; 4]) -> Option<[f32; 2]> {
         Some([(l + r) * 0.5, (t + b) * 0.5])
+    }
+    #[test]
+    fn navigation_modes_reset_only_the_retained_selector() {
+        for mode in [1, 5] {
+            let (assets, mut view) = input_fixture();
+            view.mode = 3;
+            view.info = 1;
+            view.detail = 2;
+            let point = center(assets.modes[mode]);
+            view.mouse(&assets, point, true);
+            view.mouse(&assets, point, false);
+            assert_eq!(view.navigation, Some(mode));
+            assert_eq!(view.mode, 0);
+            assert_eq!(view.info, 1);
+            assert_eq!(view.detail, 2);
+        }
+    }
+    #[test]
+    fn new_selection_revalidates_retained_mode_against_its_worker_reply() {
+        for permitted in [false, true] {
+            let (_, mut view) = input_fixture();
+            let mut next = view.inspection.as_ref().unwrap().clone();
+            next.building = 9;
+            next.permissions.modes[3] = permitted;
+            view.mode = 3;
+            view.info = 1;
+            view.detail = 2;
+            view.scroll = 8;
+            view.select(Some(9));
+            assert!(view.inspection.is_none());
+            let (reply, answer) = mpsc::channel();
+            view.pending = Some(answer);
+            reply.send(Ok(next)).unwrap();
+            view.poll();
+            assert_eq!(view.mode, if permitted { 3 } else { 0 });
+            assert_eq!(view.info, 1);
+            assert_eq!(view.detail, 2);
+            assert_eq!(view.scroll, 8);
+            assert_eq!(view.inspection.as_ref().unwrap().building, 9);
+        }
     }
     #[test]
     fn detail_right_acts_on_press_and_left_on_release() {
