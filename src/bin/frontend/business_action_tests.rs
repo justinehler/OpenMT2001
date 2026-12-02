@@ -71,7 +71,7 @@ fn assets() -> Assets {
         detail_buttons: [[0.; 4]; 2],
         information: ui::mpp_modes(bounds, [16, 16]).unwrap(),
         color: 0xffffffff,
-        palette: vec![0xff6ed1e1; 17],
+        palette: vec![0xff6ed1e1; 19],
         report_line_height: 10,
     }
 }
