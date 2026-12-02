@@ -339,3 +339,57 @@ pub const COMPARISON_TUTORIALS: [u32; 3] = [77, 78, 76];
 pub const BUILD_OWNER_SPAN: u32 = 0x790;
 pub const BUILD_STAGE_OFFSETS: [f32; 4] = [4., 7., 10., 13.];
 pub const BUILD_CONTROL_MODE: u32 = 3;
+pub const BUILD_TITLE_INSET: f32 = 10.;
+pub const BUILD_BUTTON_TOP: f32 = 235.;
+pub const BUILD_LINE_HEIGHT: f32 = 14.;
+pub const BUILD_TAB_RIGHT_INSET: f32 = 22.;
+pub const BUILD_TAB_ADVANCE: f32 = 28.;
+pub const BUILD_CATALOG_TOP: f32 = 28.;
+pub const BUILD_CATALOG_HEIGHT_SUBTRACTIONS: [f32; 3] = [126., 8., 39.];
+pub const BUILD_PRODUCTS_HEIGHT_SUBTRACTIONS: [f32; 3] = [84., 8., 42.];
+pub const BUILD_PRODUCTS_TOP: f32 = 74.;
+pub const BUILD_DIMENSIONS_TOP: f32 = 56.;
+pub const BUILD_DIMENSIONS_HEIGHT: f32 = 35.;
+pub const BUILD_KIND_HEIGHT: f32 = 35.;
+pub const BUILD_FOOTPRINT_TOP: f32 = 84.;
+pub const BUILD_FLOOR_SLIDER_TOP: f32 = 113.;
+pub const BUILD_FLOOR_HEADING_TOP: f32 = 98.;
+pub const BUILD_TIME_TOP: f32 = 214.;
+pub const BUILD_DESIGN_SLIDER_TOP: f32 = 171.;
+pub const BUILD_DESIGN_TOP: f32 = 157.;
+pub const BUILD_STOCK_TOP: f32 = 128.;
+pub const BUILD_QUALITY_TOP: f32 = 141.;
+pub const BUILD_QUALITY_LEFT: [f32; 3] = [10., 60., 110.];
+pub const BUILD_QUALITY_TEXT_WIDTH: f32 = 100.;
+pub const BUILD_HEADER_TOP: f32 = 184.;
+pub const BUILD_QUOTE_TOP: f32 = 200.;
+pub const BUILD_ARROW_TOP: [f32; 3] = [45., 73., 101.];
+pub const BUILD_ARROW_INSET: f32 = 4.;
+pub const BUILD_ARROW_FIRST_BOTTOM_INSET: f32 = 3.;
+pub const BUILD_CATALOG_BOTTOM_INSET: f32 = 4.;
+pub const BUILD_PROFILE_INSET: [f32; 2] = [2., 1.];
+pub const BUILD_PROFILE_GAP: i8 = 2;
+pub const BUILD_PROFILE_HORIZONTAL: i32 = -1;
+pub const BUILD_PROFILE_LIMIT: usize = 256;
+pub const BUILD_PRODUCTS_CAPACITY: usize = 6;
+pub const BUILD_INDICATOR_INSET: i32 = 2;
+pub const BUILD_INDICATOR_MINIMUM: f32 = 15.;
+pub const BUILD_INDICATOR_INITIAL_EXTENT: f32 = 10.;
+pub const BUILD_SLIDER_MAXIMUM: f32 = 1.;
+pub const BUILD_TEXT_FONT: u32 = 3;
+pub const BUILD_TITLE_FONT: u32 = 1;
+pub const BUILD_BUTTON_FONT: u32 = 2;
+pub const BUILD_QUALITY_FONT: u32 = 0;
+pub const BUILD_HEADING_COLOR_INDEX: u32 = 16;
+pub const BUILD_VALUE_COLOR_INDEX: u32 = 0;
+pub const BUILD_CATALOG_COLOR_INDEX: u32 = 9;
+pub const BUILD_VALUE_BACKGROUND: u32 = 0xff000a48;
+pub const BUILD_TEXT_IDS: [u32; 15] = [
+    1436, 1511, 1512, 1513, 1514, 1515, 1516, 1518, 1520, 1656, 1655, 1657, 1521, 1517, 1519,
+];
+pub const BUILD_CATALOG_TEXT_GAP: i8 = 2;
+pub const BUILD_CATALOG_STYLES: [[i32; 3]; 2] = [[0, 0, 3], [2, 3, 3]];
+pub const BUILD_INDICATOR_ARROW_IMAGES: [[[usize; 4]; 2]; 2] = [
+    [[97, 99, 100, 98], [101, 103, 104, 102]],
+    [[105, 107, 108, 106], [93, 95, 96, 94]],
+];

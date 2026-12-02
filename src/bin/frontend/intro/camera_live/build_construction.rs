@@ -24,6 +24,7 @@ pub struct Resources {
 pub enum ConstructionPhase {
     Bound,
     Stages,
+    Controls,
     Failed,
 }
 pub struct Region {
@@ -40,6 +41,7 @@ pub struct BuildManager {
     pub owner: PanelOwner,
     pub regions: Vec<Region>,
     pub stages: Vec<Box<Stage>>,
+    pub controls: Vec<Box<Control>>,
     pub phase: ConstructionPhase,
     pub category: Option<u32>,
     pub picked: Option<u32>,
@@ -50,6 +52,7 @@ impl BuildManager {
             owner: PanelOwner::bind(builder, PanelId::G, values::BUILD_OWNER_SPAN, None)?,
             regions: Vec::new(),
             stages: Vec::new(),
+            controls: Vec::new(),
             phase: ConstructionPhase::Bound,
             category: None,
             picked: None,
@@ -118,6 +121,851 @@ impl BuildManager {
         }
         self.stages.last_mut().unwrap().disabled = 1;
         self.phase = ConstructionPhase::Stages;
+        Ok(())
+    }
+}
+
+/// Scalar resource measurements are normalized by the image owner before this
+/// constructor borrows them. No duplicate image registry is created here.
+pub struct ControlResources {
+    pub space: Vec<u8>,
+    pub dimensions: Vec<u8>,
+    pub floors: Vec<u8>,
+    pub time: Vec<u8>,
+    pub design: Vec<u8>,
+    pub button_size: [i32; 2],
+    pub quality_size: [i32; 2],
+    pub arrow_size: [i32; 2],
+    pub row_size: [i32; 2],
+    pub indicator_arrow_size: [[i32; 2]; 2],
+    pub cancel_images: [usize; 5],
+    pub confirm_images: [usize; 5],
+    pub quality_image: usize,
+    pub back_images: [usize; 5],
+    pub heading_background: u32,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Role {
+    Title,
+    Cancel,
+    Confirm,
+    KindList,
+    KindHeading,
+    KindSelection,
+    Tab(usize),
+    Catalog,
+    CatalogHeading,
+    CatalogSelection,
+    CatalogScroll,
+    Products,
+    ProductsHeading,
+    DimensionsHeading,
+    Dimensions,
+    FootprintHeading,
+    FloorSlider,
+    FloorHeading,
+    Floors,
+    Time,
+    DesignSlider,
+    DesignHeading,
+    Design,
+    StockHeading,
+    Stock,
+    Footer,
+    Quality(usize),
+    QualityCaption(usize),
+    Header,
+    Quote,
+    Back(usize),
+}
+pub struct ProfileRow {
+    pub identifier: u32,
+    pub marker: i32,
+    pub separator: u8,
+    pub icon: i32,
+}
+pub struct ProfileRows {
+    pub text: RetainedText,
+    pub selected: i32,
+    pub current: i32,
+    pub count: usize,
+    pub capacity: usize,
+    pub slots: Vec<Option<ProfileRow>>,
+    pub indicator: Option<WidgetId>,
+    pub focused: u8,
+    pub latched: u8,
+    pub hover: i32,
+}
+impl ProfileRows {
+    fn born() -> Self {
+        Self {
+            text: RetainedText::new([0.; 4]),
+            selected: -1,
+            current: 0,
+            count: 0,
+            capacity: 0,
+            slots: (0..values::BUILD_PROFILE_LIMIT).map(|_| None).collect(),
+            indicator: None,
+            focused: 0,
+            latched: 0,
+            hover: 0,
+        }
+    }
+    fn initialize(&mut self, bounds: [f32; 4], fonts: &mut Fonts) -> Result<(), String> {
+        self.text.text.set_font(fonts, values::BUILD_TEXT_FONT)?;
+        self.text.text.gap = values::BUILD_PROFILE_GAP;
+        self.text.text.inset = values::BUILD_PROFILE_HORIZONTAL;
+        self.text.align(fonts)?;
+        let [x, y] = values::BUILD_PROFILE_INSET;
+        self.text.text.extent440900([
+            bounds[0] + x,
+            bounds[1] + y,
+            bounds[2] - x,
+            bounds[3] - y,
+        ])?;
+        // Empty constructor text has no X reads; measure reaches the real shared
+        // font selector and computes its retained measured extent.
+        self.text.text.measure(fonts)
+    }
+    pub fn capacity(&mut self, count: usize) -> Result<(), String> {
+        if count > self.slots.len() {
+            return Err("Build profile capacity exceeds retained storage".into());
+        }
+        self.capacity = count;
+        self.selected = -1;
+        self.count = 0;
+        self.text.clear()?;
+        for slot in self.slots.iter_mut().take(count) {
+            *slot = Some(ProfileRow {
+                identifier: u32::MAX,
+                marker: -1,
+                separator: 0,
+                icon: -1,
+            });
+        }
+        Ok(())
+    }
+    pub fn append_identifier(
+        &mut self,
+        row: usize,
+        id: u32,
+        fonts: &mut Fonts,
+    ) -> Result<(), String> {
+        if row >= self.capacity {
+            return Err("Build profile row outside active capacity".into());
+        }
+        self.slots[row]
+            .as_mut()
+            .ok_or("Build profile row uninitialized")?
+            .identifier = id;
+        self.text.identifier(fonts, id)?;
+        self.count += 1;
+        Ok(())
+    }
+    pub fn append_literal(
+        &mut self,
+        row: usize,
+        bytes: &[u8],
+        fonts: &mut Fonts,
+    ) -> Result<(), String> {
+        if row >= self.capacity {
+            return Err("Build profile row outside active capacity".into());
+        }
+        self.text
+            .text
+            .literal441770_unaligned(fonts, bytes, &mut self.text.x)?;
+        self.count += 1;
+        Ok(())
+    }
+}
+pub struct RichRows {
+    pub texts: [RetainedText; 3],
+    pub chosen: i32,
+    pub selectable: u8,
+    pub selected: Vec<u8>,
+    pub indicator: Option<WidgetId>,
+}
+pub struct Arrow {
+    pub key: u32,
+    pub visual: Visual,
+    pub disabled: u8,
+}
+pub struct Indicator {
+    pub track: [f32; 4],
+    pub bounds: [f32; 4],
+    pub vertical: bool,
+    pub position: i32,
+    pub extent: f32,
+    pub active: u8,
+    pub disabled: u8,
+    pub dragging: u8,
+    pub center: f32,
+    pub attached: Option<WidgetId>,
+    pub arrows: Vec<Box<Arrow>>,
+}
+pub enum Body {
+    Text(RetainedText),
+    Visual(Visual),
+    Profile(ProfileRows),
+    Rich(RichRows),
+    Indicator(Indicator),
+}
+pub struct Control {
+    pub id: WidgetId,
+    pub role: Role,
+    pub bounds: [f32; 4],
+    pub shown: u8,
+    pub disabled: u8,
+    pub body: Body,
+}
+impl BuildManager {
+    fn push(&mut self, role: Role, bounds: [f32; 4], body: Body) -> usize {
+        let key = self.owner.panel.children.len() as u32;
+        let id = self.owner.child(key);
+        self.controls.push(Box::new(Control {
+            id,
+            role,
+            bounds,
+            shown: 1,
+            disabled: 0,
+            body,
+        }));
+        self.controls.len() - 1
+    }
+    pub fn control(&self, role: Role) -> Result<&Control, String> {
+        self.controls
+            .iter()
+            .find(|c| c.role == role)
+            .map(|c| &**c)
+            .ok_or("Build control absent".into())
+    }
+    fn control_mut(&mut self, role: Role) -> Result<&mut Control, String> {
+        self.controls
+            .iter_mut()
+            .find(|c| c.role == role)
+            .map(|c| &mut **c)
+            .ok_or("Build control absent".into())
+    }
+    fn text_mut(&mut self, role: Role) -> Result<&mut RetainedText, String> {
+        match &mut self.control_mut(role)?.body {
+            Body::Text(t) => Ok(t),
+            _ => Err("Build control is not Text".into()),
+        }
+    }
+    fn literal(text: &mut RetainedText, fonts: &mut Fonts, bytes: &[u8]) -> Result<(), String> {
+        text.clear()?;
+        text.text.literal441770_unaligned(fonts, bytes, &mut text.x)
+    }
+    fn text(
+        &mut self,
+        role: Role,
+        bounds: [f32; 4],
+        font: u32,
+        fonts: &mut Fonts,
+    ) -> Result<(), String> {
+        let i = self.push(role, bounds, Body::Text(RetainedText::new([0.; 4])));
+        let Body::Text(t) = &mut self.controls[i].body else {
+            unreachable!()
+        };
+        t.text.extent440900(bounds)?;
+        if font == values::BUILD_QUALITY_FONT {
+            Ok(())
+        } else {
+            t.text.set_font(fonts, font)
+        }
+    }
+    fn identifier(
+        &mut self,
+        role: Role,
+        id: u32,
+        color: u32,
+        style: u32,
+        fonts: &mut Fonts,
+    ) -> Result<(), String> {
+        let t = self.text_mut(role)?;
+        t.clear()?;
+        t.identifier(fonts, id)?;
+        t.text.colors[..t.text.group.count as usize].fill(color as u8);
+        t.text.style440650(
+            style,
+            values::PANEL_KEEP_STYLE_OFFSET,
+            values::PANEL_KEEP_STYLE_OFFSET,
+        );
+        Ok(())
+    }
+    fn visual(
+        &mut self,
+        role: Role,
+        bounds: [f32; 4],
+        images: [Option<usize>; 5],
+        bank: &Resources,
+    ) -> Result<(), String> {
+        let i = self.push(role, bounds, Body::Visual(Visual::normal_fields()));
+        let Body::Visual(v) = &mut self.controls[i].body else {
+            unreachable!()
+        };
+        v.initialize442600(bounds)?;
+        for (offset, index) in [0x300, 0x304, 0x308, 0x30c, 0x310].into_iter().zip(images) {
+            v.images.insert(
+                offset,
+                match index {
+                    Some(i) => *bank.images.get(&i).ok_or("Build control image absent")?,
+                    None => ImageRef::Invalid,
+                },
+            );
+        }
+        v.images.insert(0x348, v.images[&0x300]);
+        if !matches!(role, Role::Quality(_)) {
+            v.scalars.insert(0x13c, values::BUILD_CONTROL_MODE);
+        }
+        Ok(())
+    }
+    fn visual_caption(&mut self, role: Role, id: u32, fonts: &mut Fonts) -> Result<(), String> {
+        let Body::Visual(v) = &mut self.control_mut(role)?.body else {
+            unreachable!()
+        };
+        v.caption.set_font(fonts, values::BUILD_BUTTON_FONT)?;
+        v.caption.style440650(
+            values::PANEL_CENTER_STYLE,
+            values::PANEL_KEEP_STYLE_OFFSET,
+            values::PANEL_KEEP_STYLE_OFFSET,
+        );
+        if role == Role::Confirm {
+            v.caption_identifier442960(fonts, id)
+        } else {
+            let x = v.caption_x.get_or_insert_with(Vec::new);
+            v.caption.identifier441220_unaligned(fonts, id, x)
+        }
+    }
+    fn line(&self, top: f32) -> [f32; 4] {
+        let b = self.regions[0].bounds;
+        [
+            b[0],
+            b[1] + top,
+            b[2],
+            b[1] + top + values::BUILD_LINE_HEIGHT,
+        ]
+    }
+    fn row(
+        &mut self,
+        list: Option<Role>,
+        heading: Role,
+        selection: Option<Role>,
+        top: f32,
+        height: f32,
+        fonts: &mut Fonts,
+        r: &ControlResources,
+    ) -> Result<(), String> {
+        let title = self.line(top);
+        let body = [title[0], title[3], title[2], title[3] + height];
+        if let Some(role) = list {
+            let i = self.push(role, body, Body::Profile(ProfileRows::born()));
+            let Body::Profile(p) = &mut self.controls[i].body else {
+                unreachable!()
+            };
+            p.initialize(body, fonts)?;
+        }
+        self.text(heading, title, values::BUILD_TEXT_FONT, fonts)?;
+        {
+            let t = self.text_mut(heading)?;
+            t.text.background = 1;
+            t.text.background_color = r.heading_background;
+        }
+        if let Some(role) = selection {
+            let bounds = [
+                body[0],
+                body[1],
+                body[2],
+                body[1] + values::BUILD_LINE_HEIGHT,
+            ];
+            self.text(role, bounds, values::BUILD_QUALITY_FONT, fonts)?;
+            let t = self.text_mut(role)?;
+            Self::literal(t, fonts, &r.space)?;
+            t.text.set_font(fonts, values::BUILD_TEXT_FONT)?;
+            t.text.background = 1;
+            t.text.background_color = values::BUILD_VALUE_BACKGROUND;
+        }
+        Ok(())
+    }
+    fn indicator(
+        &mut self,
+        role: Role,
+        x: i32,
+        y: i32,
+        length: i32,
+        vertical: bool,
+        bank: &Resources,
+        r: &ControlResources,
+    ) -> Result<(), String> {
+        let [w, h] = r.row_size;
+        let inset = values::BUILD_INDICATOR_INSET;
+        let track = if vertical {
+            [
+                x as f32,
+                (y + h + inset) as f32,
+                (x + w) as f32,
+                (y - h + length - inset) as f32,
+            ]
+        } else {
+            [
+                (x + w) as f32,
+                (y + inset) as f32,
+                (x - w + length) as f32,
+                (y + h - inset) as f32,
+            ]
+        };
+        let i = self.push(
+            role,
+            track,
+            Body::Indicator(Indicator {
+                track,
+                bounds: track,
+                vertical,
+                position: 0,
+                extent: values::BUILD_INDICATOR_INITIAL_EXTENT,
+                active: 1,
+                disabled: 0,
+                dragging: 0,
+                center: 0.,
+                attached: None,
+                arrows: Vec::new(),
+            }),
+        );
+        let Body::Indicator(s) = &mut self.controls[i].body else {
+            unreachable!()
+        };
+        let [aw, ah] = r.indicator_arrow_size[usize::from(vertical)];
+        for key in 0..2 {
+            let (left, top) = if key == 0 {
+                (x, y)
+            } else if vertical {
+                (x, y - h + length)
+            } else {
+                (x - w + length, y)
+            };
+            let bounds = [
+                left as f32,
+                top as f32,
+                (left + aw) as f32,
+                (top + ah) as f32,
+            ];
+            s.arrows.push(Box::new(Arrow {
+                key: key as u32,
+                visual: Visual::normal_fields(),
+                disabled: 0,
+            }));
+            let a = s.arrows.last_mut().unwrap();
+            a.visual.initialize442600(bounds)?;
+            let indices = values::BUILD_INDICATOR_ARROW_IMAGES[usize::from(vertical)][key];
+            super::clock_construction::assign_images(
+                &mut a.visual,
+                &bank.images,
+                indices.map(Some),
+            )?;
+            a.visual.scalars.insert(
+                0x13c,
+                if vertical {
+                    values::PANEL_CENTER_STYLE
+                } else {
+                    values::BUILD_CONTROL_MODE
+                },
+            );
+        }
+        if track[3] - track[1] < values::BUILD_INDICATOR_MINIMUM {
+            let grow = (values::BUILD_INDICATOR_MINIMUM - (track[3] - track[1])) * 0.5;
+            s.bounds[1] -= grow;
+            s.bounds[3] += grow;
+        }
+        Ok(())
+    }
+    /// Completes the remaining allocation graph. Texts are separate allocated
+    /// owners; embedded captions and indicator arrows never enter the root list.
+    pub fn construct_controls(
+        &mut self,
+        bank: &Resources,
+        r: &ControlResources,
+        fonts: &mut Fonts,
+    ) -> Result<(), String> {
+        if self.phase != ConstructionPhase::Stages {
+            return Err("Build controls require the retained stage frontier".into());
+        }
+        self.phase = ConstructionPhase::Failed;
+        self.controls_inner(bank, r, fonts)?;
+        self.phase = ConstructionPhase::Controls;
+        Ok(())
+    }
+    fn controls_inner(
+        &mut self,
+        bank: &Resources,
+        r: &ControlResources,
+        fonts: &mut Fonts,
+    ) -> Result<(), String> {
+        let mut title = self.regions[3].bounds;
+        title[0] += values::BUILD_TITLE_INSET;
+        title[2] += values::BUILD_TITLE_INSET;
+        title[3] = self.regions[4].bounds[3];
+        self.text(Role::Title, title, values::BUILD_QUALITY_FONT, fonts)?;
+        Self::literal(self.text_mut(Role::Title)?, fonts, &r.space)?;
+        self.text_mut(Role::Title)?.text.style440650(
+            values::PANEL_CENTER_STYLE,
+            values::PANEL_KEEP_STYLE_OFFSET,
+            values::PANEL_KEEP_STYLE_OFFSET,
+        );
+        self.text_mut(Role::Title)?
+            .text
+            .set_font(fonts, values::BUILD_TITLE_FONT)?;
+        let b = self.regions[0].bounds;
+        let [w, h] = r.button_size.map(|v| v as f32);
+        let y = b[1] + values::BUILD_BUTTON_TOP;
+        let x = b[2] - w - values::BUILD_TITLE_INSET;
+        self.visual(
+            Role::Cancel,
+            [x, y, x + w, y + h],
+            r.cancel_images.map(Some),
+            bank,
+        )?;
+        self.visual_caption(Role::Cancel, values::BUILD_TEXT_IDS[0], fonts)?;
+        let x = b[0] + values::BUILD_TITLE_INSET;
+        self.visual(
+            Role::Confirm,
+            [x, y, x + w, y + h],
+            r.confirm_images.map(Some),
+            bank,
+        )?;
+        self.visual_caption(Role::Confirm, values::BUILD_TEXT_IDS[1], fonts)?;
+        self.row(
+            Some(Role::KindList),
+            Role::KindHeading,
+            Some(Role::KindSelection),
+            0.,
+            values::BUILD_KIND_HEIGHT,
+            fonts,
+            r,
+        )?;
+        self.identifier(
+            Role::KindHeading,
+            values::BUILD_TEXT_IDS[2],
+            values::BUILD_HEADING_COLOR_INDEX,
+            values::PANEL_CENTER_STYLE,
+            fonts,
+        )?;
+        for i in 0..3 {
+            let mut bounds =
+                self.line(values::BUILD_LINE_HEIGHT + i as f32 * values::BUILD_TAB_ADVANCE);
+            bounds[2] -= values::BUILD_TAB_RIGHT_INSET;
+            self.visual(Role::Tab(i), bounds, [None; 5], bank)?;
+            self.control_mut(Role::Tab(i))?.shown = 0;
+        }
+        let span = values::BUILD_CATALOG_HEIGHT_SUBTRACTIONS
+            .into_iter()
+            .fold(b[3] - b[1], |v, s| v - s)
+            .trunc();
+        let title = self.line(values::BUILD_CATALOG_TOP);
+        let body = [
+            b[0],
+            title[3],
+            b[2] - r.row_size[0] as f32,
+            title[3] + span - values::BUILD_CATALOG_BOTTOM_INSET,
+        ];
+        let i = self.push(
+            Role::Catalog,
+            body,
+            Body::Rich(RichRows {
+                texts: std::array::from_fn(|_| RetainedText::new([0.; 4])),
+                chosen: -1,
+                selectable: 0,
+                selected: Vec::new(),
+                indicator: None,
+            }),
+        );
+        let Body::Rich(c) = &mut self.controls[i].body else {
+            unreachable!()
+        };
+        for t in &mut c.texts {
+            t.text.extent440900(body)?;
+            t.clear()?;
+        }
+        for (t, style) in c.texts.iter_mut().zip(values::BUILD_CATALOG_STYLES) {
+            t.text.style440650(style[0] as u32, style[1], style[2]);
+            t.text.gap = values::BUILD_CATALOG_TEXT_GAP;
+            t.text.set_font(fonts, values::BUILD_TEXT_FONT)?;
+        }
+        c.selectable = 1;
+        self.text(Role::CatalogHeading, title, values::BUILD_TEXT_FONT, fonts)?;
+        {
+            let t = self.text_mut(Role::CatalogHeading)?;
+            t.text.background = 1;
+            t.text.background_color = r.heading_background;
+        }
+        self.text(
+            Role::CatalogSelection,
+            [b[0], body[1], b[2], body[1] + values::BUILD_LINE_HEIGHT],
+            values::BUILD_QUALITY_FONT,
+            fonts,
+        )?;
+        {
+            let t = self.text_mut(Role::CatalogSelection)?;
+            Self::literal(t, fonts, &r.space)?;
+            t.text.set_font(fonts, values::BUILD_TEXT_FONT)?;
+            t.text.background = 1;
+            t.text.background_color = values::BUILD_VALUE_BACKGROUND;
+        }
+        self.indicator(
+            Role::CatalogScroll,
+            (b[2] - r.row_size[0] as f32).trunc() as i32,
+            body[1].trunc() as i32,
+            (body[3] - body[1] + values::BUILD_CATALOG_BOTTOM_INSET).trunc() as i32,
+            true,
+            bank,
+            r,
+        )?;
+        let catalog_id = self.control(Role::Catalog)?.id;
+        let scroll_id = self.control(Role::CatalogScroll)?.id;
+        if let Body::Rich(c) = &mut self.control_mut(Role::Catalog)?.body {
+            c.indicator = Some(scroll_id);
+        }
+        if let Body::Indicator(s) = &mut self.control_mut(Role::CatalogScroll)?.body {
+            s.attached = Some(catalog_id);
+            s.active = 0;
+            s.disabled = 1;
+            for a in &mut s.arrows {
+                a.disabled = 1;
+            }
+        }
+        let span = values::BUILD_PRODUCTS_HEIGHT_SUBTRACTIONS
+            .into_iter()
+            .fold(b[3] - b[1], |v, s| v - s)
+            .trunc();
+        self.row(
+            Some(Role::Products),
+            Role::ProductsHeading,
+            None,
+            span,
+            values::BUILD_PRODUCTS_TOP,
+            fonts,
+            r,
+        )?;
+        if let Body::Profile(p) = &mut self.control_mut(Role::Products)?.body {
+            p.capacity(values::BUILD_PRODUCTS_CAPACITY)?;
+        }
+        self.identifier(
+            Role::ProductsHeading,
+            values::BUILD_TEXT_IDS[3],
+            values::BUILD_HEADING_COLOR_INDEX,
+            values::PANEL_CENTER_STYLE,
+            fonts,
+        )?;
+        self.row(
+            None,
+            Role::DimensionsHeading,
+            Some(Role::Dimensions),
+            values::BUILD_DIMENSIONS_TOP,
+            values::BUILD_DIMENSIONS_HEIGHT,
+            fonts,
+            r,
+        )?;
+        self.identifier(
+            Role::DimensionsHeading,
+            values::BUILD_TEXT_IDS[4],
+            values::BUILD_HEADING_COLOR_INDEX,
+            values::PANEL_CENTER_STYLE,
+            fonts,
+        )?;
+        Self::literal(self.text_mut(Role::Dimensions)?, fonts, &r.dimensions)?;
+        self.row(
+            None,
+            Role::FootprintHeading,
+            None,
+            values::BUILD_FOOTPRINT_TOP,
+            values::BUILD_LINE_HEIGHT,
+            fonts,
+            r,
+        )?;
+        self.identifier(
+            Role::FootprintHeading,
+            values::BUILD_TEXT_IDS[5],
+            values::BUILD_HEADING_COLOR_INDEX,
+            values::PANEL_CENTER_STYLE,
+            fonts,
+        )?;
+        self.indicator(
+            Role::FloorSlider,
+            b[0].trunc() as i32,
+            (b[1] + values::BUILD_FLOOR_SLIDER_TOP).trunc() as i32,
+            (b[2] - b[0]).trunc() as i32,
+            false,
+            bank,
+            r,
+        )?;
+        if let Body::Indicator(s) = &mut self.control_mut(Role::FloorSlider)?.body {
+            s.extent = values::BUILD_SLIDER_MAXIMUM;
+        }
+        self.text(
+            Role::FloorHeading,
+            self.line(values::BUILD_FLOOR_HEADING_TOP),
+            values::BUILD_TEXT_FONT,
+            fonts,
+        )?;
+        self.text(
+            Role::Floors,
+            self.line(values::BUILD_FLOOR_HEADING_TOP),
+            values::BUILD_TEXT_FONT,
+            fonts,
+        )?;
+        self.identifier(
+            Role::FloorHeading,
+            values::BUILD_TEXT_IDS[6],
+            values::BUILD_HEADING_COLOR_INDEX,
+            values::PANEL_LEFT_STYLE,
+            fonts,
+        )?;
+        Self::literal(self.text_mut(Role::Floors)?, fonts, &r.floors)?;
+        self.text_mut(Role::Floors)?.text.style440650(
+            values::COMPARISON_AMOUNT_STYLE,
+            values::PANEL_KEEP_STYLE_OFFSET,
+            values::PANEL_KEEP_STYLE_OFFSET,
+        );
+        self.text(
+            Role::Time,
+            self.line(values::BUILD_TIME_TOP),
+            values::BUILD_TEXT_FONT,
+            fonts,
+        )?;
+        Self::literal(self.text_mut(Role::Time)?, fonts, &r.time)?;
+        {
+            let t = self.text_mut(Role::Time)?;
+            t.text.background = 1;
+            t.text.background_color = values::BUILD_VALUE_BACKGROUND;
+            t.text.style = values::PANEL_CENTER_STYLE;
+        }
+        self.indicator(
+            Role::DesignSlider,
+            b[0].trunc() as i32,
+            (b[1] + values::BUILD_DESIGN_SLIDER_TOP).trunc() as i32,
+            (b[2] - b[0]).trunc() as i32,
+            false,
+            bank,
+            r,
+        )?;
+        if let Body::Indicator(s) = &mut self.control_mut(Role::DesignSlider)?.body {
+            s.extent = values::BUILD_SLIDER_MAXIMUM;
+        }
+        for (head, value, top, id, bytes) in [
+            (
+                Role::DesignHeading,
+                Role::Design,
+                values::BUILD_DESIGN_TOP,
+                values::BUILD_TEXT_IDS[7],
+                &r.design,
+            ),
+            (
+                Role::StockHeading,
+                Role::Stock,
+                values::BUILD_STOCK_TOP,
+                values::BUILD_TEXT_IDS[8],
+                &r.space,
+            ),
+        ] {
+            self.text(head, self.line(top), values::BUILD_TEXT_FONT, fonts)?;
+            self.text(value, self.line(top), values::BUILD_TEXT_FONT, fonts)?;
+            self.identifier(
+                head,
+                id,
+                values::BUILD_HEADING_COLOR_INDEX,
+                values::PANEL_LEFT_STYLE,
+                fonts,
+            )?;
+            Self::literal(self.text_mut(value)?, fonts, bytes)?;
+            self.text_mut(value)?.text.style = values::COMPARISON_AMOUNT_STYLE;
+        }
+        self.text(
+            Role::Footer,
+            self.line(values::BUILD_STOCK_TOP + values::BUILD_LINE_HEIGHT),
+            values::BUILD_QUALITY_FONT,
+            fonts,
+        )?;
+        {
+            let t = self.text_mut(Role::Footer)?;
+            Self::literal(t, fonts, &r.space)?;
+            t.text.background = 1;
+            t.text.background_color = values::BUILD_VALUE_BACKGROUND;
+        }
+        let [w, h] = r.quality_size.map(|v| v as f32);
+        for i in 0..3 {
+            let x = b[0] + values::BUILD_QUALITY_LEFT[i];
+            let y = b[1] + values::BUILD_QUALITY_TOP;
+            self.visual(
+                Role::Quality(i),
+                [x, y, x + w, y + h],
+                [Some(r.quality_image), None, None, None, None],
+                bank,
+            )?;
+            if i != 0 {
+                self.control_mut(Role::Quality(i))?.shown = 0;
+            }
+            self.text(
+                Role::QualityCaption(i),
+                [x + w, y, x + w + values::BUILD_QUALITY_TEXT_WIDTH, y + h],
+                values::BUILD_QUALITY_FONT,
+                fonts,
+            )?;
+            self.text_mut(Role::QualityCaption(i))?
+                .text
+                .set_font(fonts, values::BUILD_QUALITY_FONT)?;
+            self.identifier(
+                Role::QualityCaption(i),
+                values::BUILD_TEXT_IDS[9 + i],
+                if i == 1 {
+                    values::BUILD_HEADING_COLOR_INDEX
+                } else {
+                    values::BUILD_VALUE_COLOR_INDEX
+                },
+                values::PANEL_LEFT_STYLE,
+                fonts,
+            )?;
+        }
+        self.text(
+            Role::Header,
+            self.line(values::BUILD_HEADER_TOP),
+            values::BUILD_TEXT_FONT,
+            fonts,
+        )?;
+        self.identifier(
+            Role::Header,
+            values::BUILD_TEXT_IDS[12],
+            values::BUILD_HEADING_COLOR_INDEX,
+            values::PANEL_CENTER_STYLE,
+            fonts,
+        )?;
+        self.text(
+            Role::Quote,
+            self.line(values::BUILD_QUOTE_TOP),
+            values::BUILD_TEXT_FONT,
+            fonts,
+        )?;
+        {
+            let t = self.text_mut(Role::Quote)?;
+            Self::literal(t, fonts, &r.space)?;
+            t.text.background = 1;
+            t.text.background_color = values::BUILD_VALUE_BACKGROUND;
+            t.text.style = values::PANEL_CENTER_STYLE;
+        }
+        let [w, h] = r.arrow_size.map(|v| v as f32);
+        let x = b[2] - w - values::BUILD_ARROW_INSET;
+        for (i, y) in values::BUILD_ARROW_TOP.into_iter().enumerate() {
+            let inset = if i == 0 {
+                values::BUILD_ARROW_FIRST_BOTTOM_INSET
+            } else {
+                values::BUILD_ARROW_INSET
+            };
+            self.visual(
+                Role::Back(i),
+                [x, y, x + w - values::BUILD_ARROW_INSET, y + h - inset],
+                r.back_images.map(Some),
+                bank,
+            )?;
+            self.control_mut(Role::Back(i))?.shown = 0;
+        }
         Ok(())
     }
 }
@@ -193,6 +1041,158 @@ mod tests {
         assert_eq!(g.owner.panel.children.len(), 1);
         assert!(g.stages[0].visual.images.contains_key(&0x304));
         assert!(g.construct_stages(&mut p.builder, &resources()).is_err());
+        assert!(!g.owner.layout_complete());
+    }
+    fn fonts() -> Fonts {
+        let mut f = crate::ui_text::case_zero_text::fixtures::fonts();
+        let base = f.fonts[&0].clone();
+        for font in 1..=3 {
+            f.fonts.insert(font, base.clone());
+        }
+        f.language = crate::ui_text::resources::PackedLanguage::test_rows(
+            std::iter::once((0..=255).collect())
+                .chain((1..1900).map(|_| b"Q".to_vec()))
+                .collect(),
+        );
+        f
+    }
+    fn control_resources() -> ControlResources {
+        ControlResources {
+            space: b" ".to_vec(),
+            dimensions: b"7 by 9".to_vec(),
+            floors: b"3 of 8".to_vec(),
+            time: b"41 ticks".to_vec(),
+            design: b"8 forms".to_vec(),
+            button_size: [19, 11],
+            quality_size: [7, 9],
+            arrow_size: [8, 10],
+            row_size: [6, 8],
+            indicator_arrow_size: [[6, 8], [6, 8]],
+            cancel_images: [0, 1, 2, 3, 4],
+            confirm_images: [1, 2, 3, 4, 0],
+            quality_image: 5,
+            back_images: [2, 3, 4, 5, 6],
+            heading_background: 0xffabcdea,
+        }
+    }
+    fn controls() -> (Primary, BuildManager, Fonts, Resources, ControlResources) {
+        let mut p = primary();
+        let mut g = BuildManager::begin(&mut p.builder).unwrap();
+        let mut bank = resources();
+        bank.images = (0..200).map(|i| (i, ImageRef::Invalid)).collect();
+        g.construct_stages(&mut p.builder, &bank).unwrap();
+        // Deliberately authored large extents exercise nonempty text/slider layout.
+        for region in &mut g.regions {
+            region.bounds = [11., 17., 251., 337.];
+        }
+        let mut f = fonts();
+        let r = control_resources();
+        g.construct_controls(&bank, &r, &mut f).unwrap();
+        (p, g, f, bank, r)
+    }
+    #[test]
+    fn controls_retain_full_root_order_and_distinct_nested_arrows_and_texts() {
+        let (_, g, _, _, _) = controls();
+        assert_eq!(g.phase, ConstructionPhase::Controls);
+        assert_eq!(g.owner.panel.children.len(), 43);
+        let expected = [
+            Role::Title,
+            Role::Cancel,
+            Role::Confirm,
+            Role::KindList,
+            Role::KindHeading,
+            Role::KindSelection,
+            Role::Tab(0),
+            Role::Tab(1),
+            Role::Tab(2),
+            Role::Catalog,
+            Role::CatalogHeading,
+            Role::CatalogSelection,
+            Role::CatalogScroll,
+            Role::Products,
+            Role::ProductsHeading,
+            Role::DimensionsHeading,
+            Role::Dimensions,
+            Role::FootprintHeading,
+            Role::FloorSlider,
+            Role::FloorHeading,
+            Role::Floors,
+            Role::Time,
+            Role::DesignSlider,
+            Role::DesignHeading,
+            Role::Design,
+            Role::StockHeading,
+            Role::Stock,
+            Role::Footer,
+            Role::Quality(0),
+            Role::QualityCaption(0),
+            Role::Quality(1),
+            Role::QualityCaption(1),
+            Role::Quality(2),
+            Role::QualityCaption(2),
+            Role::Header,
+            Role::Quote,
+            Role::Back(0),
+            Role::Back(1),
+            Role::Back(2),
+        ];
+        assert_eq!(
+            g.controls.iter().map(|c| c.role).collect::<Vec<_>>(),
+            expected
+        );
+        for (i, c) in g.controls.iter().enumerate() {
+            assert_eq!(c.id.kind, WidgetKind::PrimaryChild((i + 4) as u32));
+        }
+        for role in [Role::CatalogScroll, Role::FloorSlider, Role::DesignSlider] {
+            let Body::Indicator(s) = &g.control(role).unwrap().body else {
+                panic!()
+            };
+            assert_eq!(s.arrows.iter().map(|a| a.key).collect::<Vec<_>>(), [0, 1]);
+        }
+        let Body::Rich(c) = &g.control(Role::Catalog).unwrap().body else {
+            panic!()
+        };
+        assert_eq!(c.texts.len(), 3);
+        assert_eq!(c.selectable, 1);
+        assert_eq!(
+            c.indicator,
+            Some(g.control(Role::CatalogScroll).unwrap().id)
+        );
+        assert!(!g.owner.layout_complete());
+    }
+    #[test]
+    fn controls_keep_supplied_labels_and_partial_failures_without_replay() {
+        let (_, g, _, _, _) = controls();
+        let Body::Text(dimensions) = &g.control(Role::Dimensions).unwrap().body else {
+            panic!()
+        };
+        assert!(dimensions.text.group.count > 0);
+        assert_eq!(dimensions.text.font, values::BUILD_TEXT_FONT);
+        let Body::Profile(p) = &g.control(Role::Products).unwrap().body else {
+            panic!()
+        };
+        assert_eq!(p.capacity, values::BUILD_PRODUCTS_CAPACITY);
+        assert_eq!(p.selected, -1);
+        let mut p = primary();
+        let mut g = BuildManager::begin(&mut p.builder).unwrap();
+        let mut bank = resources();
+        g.construct_stages(&mut p.builder, &bank).unwrap();
+        bank.images.clear();
+        let mut f = fonts();
+        assert!(
+            g.construct_controls(&bank, &control_resources(), &mut f)
+                .is_err()
+        );
+        assert_eq!(g.controls.len(), 2);
+        assert_eq!(
+            g.control(Role::Cancel).unwrap().id.kind,
+            WidgetKind::PrimaryChild(5)
+        );
+        assert_eq!(g.phase, ConstructionPhase::Failed);
+        assert!(
+            g.construct_controls(&resources(), &control_resources(), &mut f)
+                .is_err()
+        );
         assert!(!g.owner.layout_complete());
     }
 }
