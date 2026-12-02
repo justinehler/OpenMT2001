@@ -335,3 +335,7 @@ pub const COMPARISON_AMOUNT_STYLE: u32 = 5;
 pub const COMPARISON_CAPTION_STYLE: u32 = 4;
 pub const COMPARISON_NAME_WIDTH_IMAGE: usize = 110;
 pub const COMPARISON_TUTORIALS: [u32; 3] = [77, 78, 76];
+
+pub const BUILD_OWNER_SPAN: u32 = 0x790;
+pub const BUILD_STAGE_OFFSETS: [f32; 4] = [4., 7., 10., 13.];
+pub const BUILD_CONTROL_MODE: u32 = 3;
