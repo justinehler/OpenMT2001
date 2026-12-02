@@ -1,3 +1,7 @@
+#![cfg_attr(
+    all(windows, not(debug_assertions), not(test)),
+    windows_subsystem = "windows"
+)]
 //! Native boot host. Shared simulation and asset modules do not depend on it.
 // Session dependencies that moved into the library (#99); kept nameable as
 // crate::<module> in the binary.
@@ -60,8 +64,19 @@ mod skirmish_roster;
 mod skirmish_setup;
 #[path = "frontend/time_panel.rs"]
 pub mod time_panel;
+#[cfg(any(windows, test))]
+mod windows_log;
+
 fn main() -> std::process::ExitCode {
-    // Information flags return before any log, setup helper or game-file access.
+    // Attach before even --help/headless parsing; preserve inherited pipes/files.
+    #[cfg(windows)]
+    if let Err(error) = windows_log::initialize() {
+        eprintln!("Cannot open the OpenMT2001 log: {error}");
+        if openmt2001::player_config::native::Launch::from_process().show_fatal_dialog() {
+            windows_log::show_error(&format!("Cannot open the OpenMT2001 log: {error}"));
+        }
+    }
+    // Information flags return before any setup helper or game-file access.
     let options = if std::env::args().nth(1).as_deref() == Some("headless") {
         None
     } else {
@@ -101,6 +116,9 @@ fn main() -> std::process::ExitCode {
         Err(error) => {
             eprintln!("{error}");
             if launch.show_fatal_dialog() {
+                #[cfg(windows)]
+                windows_log::show_error(&error.to_string());
+                #[cfg(not(windows))]
                 openmt2001::player_config::native::show_error(&error.to_string());
             }
             std::process::ExitCode::from(

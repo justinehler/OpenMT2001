@@ -189,6 +189,37 @@ jobs:
             echo 'Gatekeeper assessment rejected the archived app (expected for ad-hoc signing).'
           fi
           xattr -lr "$app"
+      - name: Check packaged Windows CLI output
+        if: runner.os == 'Windows'
+        shell: python
+        run: |
+          import os
+          from pathlib import Path
+          import subprocess
+          import tempfile
+          import zipfile
+          import tomllib
+
+          version = tomllib.loads(Path("crates/game/Cargo.toml").read_text(encoding="utf-8"))["package"]["version"]
+          with tempfile.TemporaryDirectory() as temporary:
+              root = Path(temporary)
+              with zipfile.ZipFile("dist/openmt2001-windows-x86_64.zip") as archive:
+                  archive.extractall(root)
+              executable = root / "openmt2001-windows-x86_64/openmt2001.exe"
+              for flag in ("--version", "--help"):
+                  output = root / (flag[2:] + ".txt")
+                  with output.open("wb") as stdout:
+                      subprocess.run([str(executable), flag], stdout=stdout, check=True,
+                                     timeout=30)
+                  text = output.read_text(encoding="utf-8")
+                  assert text.strip(), f"{flag} produced no redirected output"
+                  if flag == "--version":
+                      expected = f"OpenMT2001 {version} (commit {os.environ['OPENMT_COMMIT']})"
+                      assert text.strip() == expected, repr(text)
+                  piped = subprocess.run([str(executable), flag], stdout=subprocess.PIPE,
+                                         check=True, timeout=30)
+                  assert piped.stdout.decode("utf-8").strip() == text.strip()
+                  print(text)
       - uses: actions/upload-artifact@v4
         with:
           name: openmt2001-${{ matrix.target }}
