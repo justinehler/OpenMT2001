@@ -1679,14 +1679,10 @@ impl State {
         if p != self.pointer {
             self.pointer = p;
             self.track_plate();
-            if self.step == 1
-                && let Some(id) = self.hovered_business()
-            {
-                self.preview_business = Some(id);
-            }
             self.dirty = true;
         }
         self.sample_captured_slider();
+        self.refresh_business_preview();
     }
     /// 0x443350/0x43c8e0 retain the enabled pressed child until release.
     pub fn enabled_cursor_hover(&self) -> bool {
@@ -1830,12 +1826,24 @@ impl State {
                 -1
             });
         }
+        self.refresh_business_preview();
     }
     pub fn scroll(&mut self, delta: i32) {
         if self.step == 1 {
             self.scroll = (self.scroll as i64 - i64::from(delta))
                 .clamp(0, self.business_scroll_maximum() as i64) as usize;
             self.dirty = true;
+            self.refresh_business_preview();
+        }
+    }
+    // 424600 refreshes the commodity list from the current use row every service.
+    fn refresh_business_preview(&mut self) {
+        if self.step == 1 {
+            let next = self.hovered_business();
+            if self.preview_business != next {
+                self.preview_business = next;
+                self.dirty = true;
+            }
         }
     }
     fn hovered_business(&self) -> Option<u32> {
@@ -4855,6 +4863,54 @@ mod type_list_tests {
             entry_bounds: [0.; 4],
             input_bounds: [0., 0., 200., 300.],
         }
+    }
+
+    #[test]
+    fn use_preview_clears_on_headings_separators_and_pointer_exit() {
+        let mut state = planner(1);
+        state.step = 1;
+        state.display_rows = vec![
+            BusinessRow::Business(7),
+            BusinessRow::Heading(101),
+            BusinessRow::Separator,
+            BusinessRow::Business(9),
+        ];
+        for (row, expected) in [(0, Some(7)), (1, None), (3, Some(9)), (2, None)] {
+            state.pointer(Some([
+                100,
+                (2. * (BUSINESS_ROW_TOP + row as f32 * BUSINESS_ROW_HEIGHT + 2.)) as i32,
+            ]));
+            assert_eq!(state.preview_business, expected);
+        }
+        state.pointer(Some([100, (2. * (BUSINESS_ROW_TOP + 2.)) as i32]));
+        assert_eq!(state.preview_business, Some(7));
+        state.pointer(None);
+        assert_eq!(state.preview_business, None);
+    }
+    #[test]
+    fn use_preview_follows_stationary_pointer_after_scroll_and_service() {
+        let mut state = planner(1);
+        state.step = 1;
+        state.display_rows = (0..20).map(BusinessRow::Business).collect();
+        state.pointer(Some([100, (2. * (BUSINESS_ROW_TOP + 2.)) as i32]));
+        assert_eq!(state.preview_business, Some(0));
+        state.scroll(-1);
+        assert_eq!(state.preview_business, Some(1));
+        // A current row can also change during the parent service.
+        state.display_rows[1] = BusinessRow::Heading(102);
+        state.held_update();
+        assert_eq!(state.preview_business, None);
+        state.pointer(Some([
+            (BUSINESS_DOWN[0] + BUSINESS_DOWN[2]) as i32,
+            (BUSINESS_DOWN[1] + BUSINESS_DOWN[3]) as i32,
+        ]));
+        state.mouse(true);
+        state.held_update();
+        assert_eq!(
+            state.preview_business, None,
+            "scroll-arrow hover has no commodity preview"
+        );
+        state.mouse(false);
     }
 
     #[test]
