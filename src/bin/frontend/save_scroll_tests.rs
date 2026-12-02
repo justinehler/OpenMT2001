@@ -173,19 +173,15 @@ fn save_held_scroll_arrows_repeat_pause_clamp_and_stay_inert_without_overflow() 
         assert!(!service_tick(&mut view, &assets, Some(down)));
         assert_eq!(view.first, 1);
     }
-    // Moving off the arrow pauses the counter without resetting it.
-    for _ in 0..5 {
+    // Off-arrow services advance the counter while suppressing scrolling.
+    let pause = usize::from(openmt2001::gameplay_values::panels::BUTTON_REPEAT_PAUSE_TICKS);
+    for _ in 0..pause {
         assert!(!service_tick(&mut view, &assets, Some(off)));
         assert_eq!(view.first, 1);
     }
     // Re-entering the arrow on pointer move does not pulse or skip ticks.
     assert!(!view.drag(&assets, Some(down)));
     assert_eq!(view.first, 1);
-    // Remaining skipped counts 5..=10 produce no step.
-    for _ in 5..=10 {
-        assert!(!service_tick(&mut view, &assets, Some(down)));
-        assert_eq!(view.first, 1);
-    }
     // After count 10, every service tick steps by one.
     assert!(service_tick(&mut view, &assets, Some(down)));
     assert_eq!(view.first, 2);
@@ -243,5 +239,115 @@ fn save_held_scroll_arrows_repeat_pause_clamp_and_stay_inert_without_overflow() 
         }
         short.mouse(&assets, Some(arrow), false);
         assert_eq!(short.first, 0);
+    }
+}
+
+#[test]
+fn held_arrow_capture_keeps_its_direction_when_dragged_to_the_opposite_arrow() {
+    let assets = synthetic_assets();
+    let arrows = ui::slider_arrows(LIST_SCROLL, true);
+    let center = |b: [f32; 4]| [(b[0] + b[2]) / 2., (b[1] + b[3]) / 2.];
+    let pause = usize::from(openmt2001::gameplay_values::panels::BUTTON_REPEAT_PAUSE_TICKS);
+    for part in 0..2 {
+        let mut view = view(80);
+        view.scroll(&assets, 15);
+        let start = view.first;
+        let pressed = center(arrows[part]);
+        let opposite = center(arrows[1 - part]);
+        view.mouse(&assets, Some(pressed), true);
+        let step = |value: usize| if part == 0 { value - 1 } else { value + 1 };
+        assert_eq!(view.first, step(start));
+        assert!(
+            !view.drag(&assets, Some(opposite)),
+            "move cannot switch the owner"
+        );
+        for _ in 0..pause {
+            assert!(!service_tick(&mut view, &assets, Some(opposite)));
+            assert_eq!(view.first, step(start));
+        }
+        assert!(service_tick(&mut view, &assets, Some(opposite)));
+        assert_eq!(
+            view.first,
+            step(step(start)),
+            "pulse belongs to pressed arrow"
+        );
+        view.mouse(&assets, Some(opposite), false);
+        assert!(!service_tick(&mut view, &assets, Some(opposite)));
+        assert_eq!(view.first, step(step(start)));
+        view.mouse(&assets, Some(opposite), true);
+        assert_eq!(view.first, step(start), "new press may change direction");
+        view.mouse(&assets, None, false);
+    }
+}
+
+#[test]
+fn held_arrow_capture_cannot_transfer_between_overflowing_scrollbars() {
+    let mut assets = synthetic_assets();
+    assets.bounds[21] = [338., 287., 588., 379.];
+    let mut catalog = openmt2001::level_catalog::Catalog::default();
+    catalog
+        .register(
+            openmt2001::level_catalog::Registration {
+                id: 77,
+                directory: b"invented".to_vec(),
+                checksum: 0,
+                labels: openmt2001::level_catalog::Labels::Literal {
+                    title: b"Invented trial".to_vec(),
+                    description: "Invented description for scrolling. "
+                        .repeat(24)
+                        .into_bytes(),
+                },
+            },
+            true,
+            true,
+        )
+        .unwrap();
+    assets.set_level_catalog(&catalog);
+    let pause = usize::from(openmt2001::gameplay_values::panels::BUTTON_REPEAT_PAUSE_TICKS);
+    let center = |b: [f32; 4]| [(b[0] + b[2]) / 2., (b[1] + b[3]) / 2.];
+    let bars = [LIST_SCROLL, INFO_SCROLL];
+    for bar in 0..2 {
+        let mut view = view(80);
+        for slot in &mut view.slots {
+            slot.metadata = Ok([77, 5, 9, 12]);
+        }
+        let row = Some([40., 102.]);
+        view.mouse(&assets, row, true);
+        view.drag(&assets, row);
+        view.mouse(&assets, row, false);
+        assert!(assets.scroll_maximum(&view, 0) > 0);
+        assert!(assets.scroll_maximum(&view, 1) > 0);
+        let pressed = Some(center(ui::slider_arrows(bars[bar], true)[1]));
+        let other = Some(center(ui::slider_arrows(bars[1 - bar], true)[1]));
+        view.mouse(&assets, pressed, true);
+        let mut expected = [view.first, view.info_first];
+        assert_eq!(expected[bar], 1);
+        view.drag(&assets, other);
+        for _ in 0..pause + 2 {
+            service_tick(&mut view, &assets, other);
+        }
+        assert_eq!(
+            [view.first, view.info_first],
+            expected,
+            "other scrollbar cannot capture or scroll"
+        );
+        assert!(!view.drag(&assets, pressed));
+        assert!(service_tick(&mut view, &assets, pressed));
+        expected[bar] += 1;
+        assert_eq!(
+            [view.first, view.info_first],
+            expected,
+            "captured delay advanced outside its scrollbar"
+        );
+        view.mouse(&assets, other, false);
+        assert!(!service_tick(&mut view, &assets, other));
+        view.mouse(&assets, other, true);
+        expected[1 - bar] += 1;
+        assert_eq!(
+            [view.first, view.info_first],
+            expected,
+            "new press may capture another scrollbar"
+        );
+        view.mouse(&assets, None, false);
     }
 }
