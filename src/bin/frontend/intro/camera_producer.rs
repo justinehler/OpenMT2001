@@ -836,7 +836,6 @@ pub(super) enum Event {
         center: [u32; 3],
     },
     FreeCamera,
-    Deselect,
     Block {
         category: u32,
         selected: crate::selection::Hit,
@@ -1039,10 +1038,6 @@ impl Core {
                 });
                 bank.set_target_words(eye);
                 kind = Some(0);
-            }
-            Event::Deselect => {
-                view.active.selected = None;
-                raw = RawCommit::None;
             }
             Event::Block {
                 selected,
