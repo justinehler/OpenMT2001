@@ -40,7 +40,7 @@ fn auction_event(
 }
 
 impl TestSession {
-    fn receive_ready(
+    pub(super) fn receive_ready(
         &mut self,
         image: &crate::pe::PeImage<'_>,
         board: &crate::board::Board,

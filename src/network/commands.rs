@@ -661,9 +661,9 @@ impl<'a> Targets<'a> {
                 if business[0xa] != request.owner {
                     return Err(Error::Peer);
                 }
-                if crate::player_manager::word(business, 4) == command.kind {
-                    return Err(Error::Row);
-                }
+                // A prior conversion may already have selected this kind by
+                // admission. 0x450a30 still charges and reopens it. The live
+                // building link and current owner must continue to match.
             }
             0x13 => {
                 let command = request.business_sale_payload()?;
@@ -699,6 +699,8 @@ impl<'a> Targets<'a> {
 /// Simulation-thread command adapter. All simulation storage is borrowed from
 /// the actual Session; this object owns neither a shadow queue nor a clock.
 pub struct Adapter {
+    /// Receive-time prefix awaiting the Session's live consumer, never timed
+    /// work in either clock domain. Local producers can emit a whole batch.
     #[cfg(feature = "lua4")]
     ready: std::collections::VecDeque<crate::live_commands::Command>,
     /// The native dispatcher blocks receipt until this warning is acknowledged.
