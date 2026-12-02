@@ -201,3 +201,9 @@ pub const AUCTION_FRAMES: AuctionFrames = AuctionFrames {
         [[1, 20], [21, 70], [71, 239]],
     ],
 };
+
+/// Salmon separator shared by report lists.
+pub const REPORT_SUBTOTAL_RULE_COLOR: u32 = 0xffe55f49;
+
+/// Shared side-button backing images: normal, selected, hover and disabled.
+pub const SIDE_BUTTON_IMAGES: [usize; 4] = [191, 192, 193, 194];

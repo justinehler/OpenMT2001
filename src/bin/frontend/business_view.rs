@@ -227,7 +227,7 @@ impl Assets {
                 .game_data()?
                 .get(openmt2001::game_data::panels::TEXT_PALETTE)
                 .map_err(|e| e.to_string())?
-                .colors[..17]
+                .colors[..18]
                 .to_vec(),
             //4406a0 measures font3's W, then adds the explicit +144 gap2.
             report_line_height: i32::from_le_bytes(
@@ -387,9 +387,9 @@ impl Assets {
                 let mut backing = self.textures[if i == 5 {
                     111
                 } else if state.mode == i {
-                    193
+                    openmt2001::gameplay_values::panels::SIDE_BUTTON_IMAGES[1]
                 } else {
-                    191
+                    openmt2001::gameplay_values::panels::SIDE_BUTTON_IMAGES[0]
                 }]
                 .clone();
                 quad(&mut backing, self.modes[i], 0xffffffff);
@@ -402,7 +402,7 @@ impl Assets {
                 // Shared MPP constructor 40dbd2 enables this text widget's
                 // native green background before its heading glyphs.
                 let mut heading_fill = Surface::solid();
-                heading_fill.rect(self.information.header, [0xff01762f; 4]);
+                heading_fill.rect(self.information.header, [self.palette[17]; 4]);
                 surfaces.push(heading_fill);
                 // 0x409d00 draws the two-tab strip and its band with 0x41f990.
                 surfaces.extend(ui::tab_strip_surfaces(
@@ -517,6 +517,17 @@ impl Assets {
                     let y = self.bounds[1]
                         + 33.
                         + (slot + extra_rows) as f32 * self.report_line_height as f32;
+                    if slot >= 12 && row.label == 66 {
+                        // 406d00/406e50 mark the next (total) row; 430ff2
+                        // draws its rule after all preceding wrapped rows.
+                        let mut rule = Surface::solid();
+                        rule.line(
+                            [self.bounds[0] + 1., y + 2.],
+                            [self.bounds[2] - 1., y + 2.],
+                            openmt2001::gameplay_values::panels::REPORT_SUBTOTAL_RULE_COLOR,
+                        );
+                        surfaces.push(rule);
+                    }
                     text(
                         &mut font,
                         &self.strings[row.label as usize],
@@ -565,13 +576,26 @@ impl Assets {
                     let y = self.bounds[1]
                         + 33.
                         + (11 + summary_overflows) as f32 * self.report_line_height as f32;
+                    // 430e8d backs the heading from the next row's origin.
+                    let bottom = y + self.report_line_height as f32;
+                    let mut band = Surface::solid();
+                    band.rect(
+                        [
+                            self.bounds[0] + 1.,
+                            bottom - 10.,
+                            self.bounds[2] - 1.,
+                            bottom,
+                        ],
+                        [self.palette[17]; 4],
+                    );
+                    surfaces.push(band);
                     ui::text_fit(
                         &mut font,
                         &self.tabs[0],
                         &self.strings[header],
                         [self.bounds[0], y, self.bounds[2], self.bounds[3]],
                         false,
-                        self.palette[10],
+                        self.palette[16],
                     )?;
                 }
             }
@@ -681,16 +705,20 @@ impl Assets {
                     quad(&mut arrow, *rect, 0xffffffff);
                     surfaces.push(arrow);
                 }
-                text(
+                // 407b07 creates a font3/style4 widget, centered on both axes.
+                let width = self.textures[97].width;
+                let top = self.detail_buttons[0][1] - 2.;
+                ui::text_widget_style4(
                     &mut font,
+                    &self.tabs[0],
                     &self.strings[1502 + state.detail],
                     [
-                        self.detail_buttons[0][2],
-                        self.bounds[1] + 138.,
-                        self.detail_buttons[1][0],
-                        self.bounds[1] + 154.,
+                        self.bounds[0] + 2. * width as f32 - 5.,
+                        top,
+                        self.bounds[2] - width as f32 - (width / 2) as f32 - 5.,
+                        top + self.textures[97].height as f32,
                     ],
-                    false,
+                    self.color,
                 )?;
             }
             let sell = data.owned;
@@ -1685,6 +1713,178 @@ mod tests {
         view.mouse(&assets, None, false);
         assert_eq!(view.selected, Some(0));
     }
+    fn draw_fixture() -> (Assets, View) {
+        let (mut assets, mut view) = input_fixture();
+        let mut tab = vec![0; 4 + 128 * 44];
+        tab[..4].copy_from_slice(&128u32.to_le_bytes());
+        for i in 0..128 {
+            let at = 4 + i * 44;
+            tab[at + 32..at + 36].copy_from_slice(&6i32.to_le_bytes());
+            tab[at + 36..at + 40].copy_from_slice(&7i32.to_le_bytes());
+        }
+        assets.tabs = std::array::from_fn(|_| tab.clone());
+        assets.fonts = std::array::from_fn(|_| vec![Surface::solid(), Surface::solid()]);
+        assets.title_fonts = vec![Surface::solid(), Surface::solid()];
+        assets.title_tab = tab;
+        assets.title_backgrounds = vec![Surface::solid()];
+        assets.textures = (0..300)
+            .map(|i| {
+                let mut surface = Surface::solid();
+                surface.width = 12;
+                surface.height = 18;
+                surface.pixels = (i as u32).to_le_bytes().to_vec();
+                surface
+            })
+            .collect();
+        assets.strings = vec![Vec::new(); 2300];
+        assets.strings[9] = b"Alpha %s Beta %s".iter().map(|b| b - 32).collect();
+        for (id, text) in [
+            (65, "Alpha"),
+            (72, "Beta"),
+            (1503, "Gamma"),
+            (1504, "Delta"),
+        ] {
+            assets.strings[id] = text.bytes().map(|b| b - 32).collect();
+        }
+        assets.color = 0xffffffff;
+        assets.palette = (0..19).map(|i| 0xff000000 | (i + 1) * 0x010307).collect();
+        assets.information = ui::mpp_modes(assets.bounds, [12, 18]).unwrap();
+        assets.modes = std::array::from_fn(|i| [-30., i as f32 * 24., -12., i as f32 * 24. + 18.]);
+        assets.detail_buttons = [[18., 140., 30., 158.], [160., 140., 172., 158.]];
+        view.detail = 1;
+        view.inspection.as_mut().unwrap().conversions.clear();
+        (assets, view)
+    }
+
+    #[test]
+    fn detail_heading_band_rule_and_centered_caption_reach_draw_list() {
+        use openmt2001::business_report::{Row, Value};
+        let (mut assets, mut view) = draw_fixture();
+        // A wrapping summary and detail value must move decorations with their rows.
+        for wrap in [false, true] {
+            assets.strings[3] = vec![1; if wrap { 38 } else { 1 }];
+            let data = view.inspection.as_mut().unwrap();
+            data.report.summary = vec![Row {
+                label: 3,
+                value: Value::Integer(123),
+            }];
+            data.report.income = vec![
+                Row {
+                    label: 3,
+                    value: Value::Integer(123),
+                },
+                Row {
+                    label: 66,
+                    value: Value::Empty,
+                },
+            ];
+            data.report.expenses = data.report.income.clone();
+            for detail in [1, 2] {
+                view.detail = detail;
+                let output = assets.surfaces(&view, 0).unwrap();
+                let y = assets.bounds[1]
+                    + 33.
+                    + (11 + usize::from(wrap)) as f32 * assets.report_line_height as f32;
+                let bottom = y + assets.report_line_height as f32;
+                let mut band = Surface::solid();
+                band.rect(
+                    [
+                        assets.bounds[0] + 1.,
+                        bottom - 10.,
+                        assets.bounds[2] - 1.,
+                        bottom,
+                    ],
+                    [assets.palette[17]; 4],
+                );
+                assert!(
+                    output.iter().any(|s| s.vertices == band.vertices),
+                    "detail heading band"
+                );
+                let total_y = assets.bounds[1]
+                    + 33.
+                    + (13 + 2 * usize::from(wrap)) as f32 * assets.report_line_height as f32;
+                let mut rule = Surface::solid();
+                // Derive the shared rule's colour and rasterization from the block report painter.
+                crate::locator::report_text::Layout {
+                    bounds: [
+                        assets.bounds[0] - 1.,
+                        total_y - 3.,
+                        assets.bounds[2] + 2.,
+                        assets.bounds[3],
+                    ],
+                }
+                .paint_subtotal_rule(&mut rule, 0);
+                assert!(
+                    output.iter().any(|s| s.vertices == rule.vertices),
+                    "detail subtotal rule"
+                );
+                let mut heading = [Surface::solid(), Surface::solid()];
+                ui::text_fit(
+                    &mut heading,
+                    &assets.tabs[0],
+                    &assets.strings[if detail == 1 { 65 } else { 72 }],
+                    [assets.bounds[0], y, assets.bounds[2], assets.bounds[3]],
+                    false,
+                    assets.palette[16],
+                )
+                .unwrap();
+                let mut caption = [Surface::solid(), Surface::solid()];
+                let width = assets.textures[97].width as f32;
+                let top = assets.detail_buttons[0][1] - 2.;
+                ui::text_widget_style4(
+                    &mut caption,
+                    &assets.tabs[0],
+                    &assets.strings[1502 + detail],
+                    [
+                        assets.bounds[0] + 2. * width - 5.,
+                        top,
+                        assets.bounds[2] - width - (assets.textures[97].width / 2) as f32 - 5.,
+                        top + assets.textures[97].height as f32,
+                    ],
+                    assets.color,
+                )
+                .unwrap();
+                for expected in [heading, caption] {
+                    assert!(!expected[0].vertices.is_empty());
+                    assert!(
+                        output.iter().any(|s| s
+                            .vertices
+                            .windows(expected[0].vertices.len())
+                            .any(|vertices| vertices == expected[0].vertices)),
+                        "heading or caption glyphs"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn business_side_icons_use_lit_selection_and_unmodified_art() {
+        let (assets, mut view) = draw_fixture();
+        for mode in [0, 3] {
+            view.mode = mode;
+            let output = assets.surfaces(&view, 0).unwrap();
+            for i in 0..6 {
+                let backing = &output[2 + i * 2];
+                let expected = if i == 5 {
+                    111
+                } else {
+                    openmt2001::gameplay_values::panels::SIDE_BUTTON_IMAGES[usize::from(i == mode)]
+                };
+                assert_eq!(
+                    backing.pixels, assets.textures[expected].pixels,
+                    "mode {mode}, button {i}"
+                );
+                let icon = &output[3 + i * 2];
+                assert!(icon.vertices.iter().all(|v| v[3..6] == [1.; 3]));
+                assert!(icon.alpha.iter().all(|&alpha| alpha == 255));
+                if i == 2 {
+                    assert_eq!(icon.pixels, assets.textures[67].pixels);
+                }
+            }
+        }
+    }
+
     #[test]
     fn landscape_report_numbers_have_two_decimals() {
         // 407010's size row is volume * 0.1f32; prestige is a promoted f32.
