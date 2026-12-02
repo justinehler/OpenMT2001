@@ -99,6 +99,14 @@ fn original_tutorial_one_minimap_window_press_v10() {
                 &intro.assets.navigation,
             );
             view.camera_ui = None;
+            view.block_information = loaded.block_information;
+            view.comparison = loaded.comparison.map(crate::comparison::View::new);
+            view.toolbar_bounds = intro
+                .menu
+                .as_ref()
+                .unwrap()
+                .locator_assets()
+                .ordinary_toolbar_bounds();
             view.navigator_bounds = intro.assets.navigator.bounds;
             view.navigator_input = loaded.navigator_input;
             view.camera_epoch = loaded.camera_epoch;
@@ -163,9 +171,17 @@ fn original_tutorial_one_minimap_window_press_v10() {
                 .unwrap();
             intro.inspection_cursor(point.map(f64::from), [1280, 960]);
             intro.inspection_mouse(MouseButton::Left, true);
+            let view = intro.inspection.as_ref().unwrap();
             assert!(
-                intro.inspection.as_ref().unwrap().navigator_pressed,
-                "window press was intercepted"
+                view.navigator_pressed,
+                "window press intercepted: over={}, interface={}, prompt_capture={}, graph={}, strategic={}, controls={:?}, enabled={:?}",
+                view.over_navigator(),
+                view.interface_input_enabled(),
+                view.prompts.input_captured(),
+                view.ui_graph.is_some(),
+                view.strategic,
+                view.live_status.as_ref().unwrap().tutorial_controls,
+                view.live_status.as_ref().unwrap().tutorial_enabled_controls,
             );
             let until = Instant::now() + Duration::from_secs(10);
             loop {
