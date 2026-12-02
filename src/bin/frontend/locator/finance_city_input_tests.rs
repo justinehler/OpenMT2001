@@ -118,3 +118,70 @@ fn active_finance_and_city_tabs_keep_the_body_and_retained_choices() {
         state.open = true;
     }
 }
+
+#[test]
+fn wheel_follows_the_current_list_target_without_a_click_and_respects_right_override() {
+    let (assets, mut state, scene) = fixture();
+    state.player.rows = vec![
+        crate::player_info::Row {
+            style: 0,
+            label: 1,
+            amount: 123f32.to_bits()
+        };
+        40
+    ];
+    let list = center(assets.finance_layout().list.bounds);
+    let scrollbar = center(assets.finance_layout().scrollbar);
+    route(&mut state, &assets, list).pointer();
+    route(&mut state, &assets, list).wheel(2);
+    assert_eq!(state.player.scroll, 2, "no preceding click is required");
+    click(&mut state, &assets, &scene, [32, 178]);
+    for point in [
+        center(assets.player_period_rects()[0]),
+        center(assets.city_modes.buttons[1]),
+        [1000, 800],
+    ] {
+        route(&mut state, &assets, point).pointer();
+        route(&mut state, &assets, point).wheel(1);
+        assert_eq!(
+            state.player.scroll, 2,
+            "wheel over {point:?} must not reach the list"
+        );
+    }
+    route(&mut state, &assets, scrollbar).wheel(1);
+    assert_eq!(state.player.scroll, 3);
+    let mut input = route(&mut state, &assets, list);
+    input.right_held = true;
+    input.pointer();
+    input.wheel(1);
+    assert_eq!(state.player.scroll, 3);
+    let mut input = route(&mut state, &assets, list);
+    input.enabled = false;
+    input.wheel(1);
+    assert_eq!(state.player.scroll, 3);
+    state.open = false;
+    route(&mut state, &assets, list).wheel(1);
+    assert_eq!(state.player.scroll, 3);
+
+    state.open = true;
+    state.city_info = true;
+    state.player_info = false;
+    state.prestige_mode = true;
+    state.prestige = Some(crate::city_prestige::Prestige {
+        rows: (0..40).map(crate::city_prestige::Row::Block).collect(),
+        values: [0.; 52],
+        overlay_categories: vec![],
+    });
+    let list = center(assets.city_report_layout().list.bounds);
+    route(&mut state, &assets, list).pointer();
+    route(&mut state, &assets, list).wheel(2);
+    assert_eq!(state.ownership_scroll, 2);
+    route(&mut state, &assets, center(assets.city_modes.buttons[0])).wheel(1);
+    assert_eq!(state.ownership_scroll, 2);
+    route(&mut state, &assets, [1000, 800]).wheel(1);
+    assert_eq!(state.ownership_scroll, 2);
+    let mut input = route(&mut state, &assets, list);
+    input.right_held = true;
+    input.wheel(1);
+    assert_eq!(state.ownership_scroll, 2);
+}

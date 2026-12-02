@@ -4642,6 +4642,18 @@ impl Locator {
             })
             .collect()
     }
+    /// 0x43c8e0 delivers wheel phases to the current list or its indicator.
+    pub fn scroll_at(&mut self, assets: &Assets, point: Option<[i32; 2]>, delta: i32) {
+        if self.body_open()
+            && let Some(point) = point
+            && let Some((layout, count)) = assets.active_list(self)
+        {
+            let point = point.map(|v| v as f32 * 0.5);
+            if inside(point, layout.list.bounds) || inside(point, layout.scrollbar) {
+                self.apply_list_action(&layout, count, Action::Scroll(delta), None);
+            }
+        }
+    }
     pub fn scroll(&mut self, assets: &Assets, delta: i32) {
         if let Some((layout, count)) = assets.active_list(self) {
             self.apply_list_action(&layout, count, Action::Scroll(delta), None);

@@ -17,6 +17,12 @@ impl Route<'_> {
         self.locator.pointer(self.assets, point);
     }
 
+    pub fn wheel(&mut self, delta: i32) {
+        if self.enabled && !self.right_held {
+            self.locator.scroll_at(self.assets, self.point, delta);
+        }
+    }
+
     /// An admitted release may select a building; the outer Option means consumed.
     pub fn button(&mut self, scene: &Scene, pressed: bool) -> Option<Option<usize>> {
         if !self.enabled

@@ -831,10 +831,22 @@ impl Intro {
         }
         if let (Some(view), Some(menu)) = (&mut self.inspection, &self.menu)
             && view.strategic
-            && view.locator_blocked
+            && view.adjustment.is_none()
+            && !view.options_visible()
+            && view.planning.is_none()
             && let Some(locator) = &mut view.locator
         {
-            locator.scroll(menu.locator_assets(), delta);
+            locator_input::Route {
+                locator,
+                assets: menu.locator_assets(),
+                point: view.pointer,
+                enabled: view
+                    .ui_graph
+                    .as_ref()
+                    .is_none_or(|graph| graph.input(camera_live::ui_graph::PanelId::C)),
+                right_held: view.mouse_buttons[1],
+            }
+            .wheel(delta);
         }
     }
     pub fn inspection_mouse(&mut self, button: winit::event::MouseButton, pressed: bool) {
