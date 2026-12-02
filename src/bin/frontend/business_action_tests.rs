@@ -575,6 +575,19 @@ fn refurbish_quote_tracks_selection_and_hides_after_reset() {
     click(&mut view, &assets, list.highlight(0));
     let (tx, rx) = std::sync::mpsc::channel();
     view.action_pending = Some(rx);
+    tx.send(Ok(false)).unwrap();
+    view.poll();
+    assert_eq!(view.selected, Some(0));
+    assert_quote(&view, "Price for repaint:$920.00");
+    assert!(view.enabled_cursor_hover(
+        &assets,
+        Some([
+            (assets.layout.action[0] + assets.layout.action[2]) * 0.5,
+            (assets.layout.action[1] + assets.layout.action[3]) * 0.5,
+        ])
+    ));
+    let (tx, rx) = std::sync::mpsc::channel();
+    view.action_pending = Some(rx);
     tx.send(Ok(true)).unwrap();
     view.poll();
     assert_eq!(view.selected, None);
@@ -732,6 +745,7 @@ fn refurbish_short_lists_disable_scrollbar_and_full_lists_admit_blank_slot() {
         view.mouse(&assets, point, true);
         let bottom = Some([(track[0] + track[2]) * 0.5, track[3] + 30.]);
         view.pointer(&assets, bottom);
+        view.held_update(&assets);
         view.mouse(&assets, bottom, false);
         assert_eq!(view.scroll, maximum);
         if enabled {

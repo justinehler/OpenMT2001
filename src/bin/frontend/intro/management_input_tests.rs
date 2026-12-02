@@ -195,3 +195,50 @@ fn wheel_uses_the_same_physical_row_range_as_the_live_track() {
         .join()
         .unwrap();
 }
+
+#[test]
+fn refused_candidate_action_keeps_quote_and_allows_retry_then_acceptance_clears_it() {
+    std::thread::Builder::new()
+        .stack_size(16 * 1024 * 1024)
+        .spawn(|| {
+            let (assets, mut view) = fixture();
+            view.operations.inspection.as_mut().unwrap().conversions[1].price = 456.75;
+            pointer(&mut view, [20, assets.layout.list_top as i32 + 15]);
+            mouse(&mut view, &assets, MouseButton::Left, true);
+            held(&mut view, &assets);
+            mouse(&mut view, &assets, MouseButton::Left, false);
+            assert_eq!(view.operations.selected, Some(1));
+            let [l, t, r, b] = assets.layout.action;
+            let action_point = [((l + r) * 0.5) as i32, ((t + b) * 0.5) as i32];
+            pointer(&mut view, action_point);
+            let expected = openmt2001::business_controls::Action::Convert { selected_label: 1 };
+            for submitted in [false, true] {
+                mouse(&mut view, &assets, MouseButton::Left, true);
+                mouse(&mut view, &assets, MouseButton::Left, false);
+                assert_eq!(view.operations.action.take(), Some(expected));
+                let (reply, answer) = mpsc::channel();
+                view.operations.action_pending = Some(answer);
+                assert!(
+                    !view
+                        .operations
+                        .enabled_cursor_hover(&assets, Some(action_point.map(|p| p as f32)))
+                );
+                reply.send(Ok(submitted)).unwrap();
+                // This is the reply poll used by the live draw's management sync.
+                view.operations.poll();
+                assert_eq!(view.operations.selected, (!submitted).then_some(1));
+                assert_eq!(
+                    view.operations.inspection.as_ref().unwrap().conversions[1].price,
+                    456.75
+                );
+                assert_eq!(
+                    view.operations
+                        .enabled_cursor_hover(&assets, Some(action_point.map(|p| p as f32))),
+                    !submitted
+                );
+            }
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}

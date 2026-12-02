@@ -1146,9 +1146,12 @@ impl View {
                 Ok(result) => {
                     self.action_pending = None;
                     match result {
-                        Ok(_) => {
+                        Ok(submitted) => {
                             self.refresh = true;
-                            self.selected = None;
+                            // 4073a0 clears the candidate only after acceptance.
+                            if submitted {
+                                self.selected = None;
+                            }
                         }
                         Err(e) => self.error = Some(e),
                     }
@@ -1337,12 +1340,9 @@ impl View {
         if down && matches!(self.hovered, Some(200..=202)) {
             self.pressed = self.hovered;
             self.scroll_capture = point;
-            match self.hovered {
-                Some(arrow @ 200..=201) => {
-                    self.scroll_repeat.press();
-                    self.scroll_arrow(assets, arrow);
-                }
-                _ => {}
+            if let Some(arrow @ 200..=201) = self.hovered {
+                self.scroll_repeat.press();
+                self.scroll_arrow(assets, arrow);
             }
             return;
         }
