@@ -3,6 +3,22 @@ use super::*;
 use openmt2001::stall::SenderExt;
 
 impl Inspection {
+    /// The loaded city's pause override precedes every cursor requester (0x4391e0).
+    pub(super) fn cursor_paused(&self) -> bool {
+        self.live_status
+            .as_ref()
+            .is_some_and(|s| s.running && s.script_paused)
+    }
+
+    pub(super) fn refresh_cursor_pause(&mut self) {
+        if self.live_status.is_some() {
+            let paused = self.cursor_paused();
+            if let Some(state) = &mut self.camera_ui {
+                state.globals.force_default_cursor = paused;
+            }
+        }
+    }
+
     pub(super) fn pick_policy(&self) -> crate::selection::PickPolicy {
         let Some(status) = &self.live_status else {
             return Default::default();

@@ -156,3 +156,92 @@ fn hud_pointer_move_requests_control_cursor() {
         }
     });
 }
+
+#[test]
+#[ignore = "requires supplied host assets and an offscreen GPU; no window or session"]
+fn pause_overrides_controls_drags_and_native_requests() {
+    with_intro(|intro| {
+        use openmt2001::camera::primary::CursorRequest;
+        for native in [true, false] {
+            if !native {
+                intro.inspection.as_mut().unwrap().camera_ui = None;
+            }
+            let at = time_point(intro, crate::time_panel::Button::Options);
+            for paused in [false, true, false] {
+                let view = intro.inspection.as_mut().unwrap();
+                let status = view.live_status.as_mut().unwrap();
+                status.running = true;
+                status.script_paused = paused;
+                assert_eq!(point(intro, at, native), if paused { 0 } else { 3 });
+                intro.inspection.as_mut().unwrap().game_options.open(true);
+                let b = intro.assets.game_options.bounds()[0];
+                let modal = [f64::from(b[0] + b[2]) * 0.5, f64::from(b[1] + b[3]) * 0.5];
+                assert_eq!(
+                    point(intro, modal, native),
+                    if paused { 0 } else { 3 },
+                    "modal control"
+                );
+                intro.inspection.as_mut().unwrap().game_options.close();
+                intro.inspection.as_mut().unwrap().hovered = Some(crate::selection::Hit {
+                    category: 0,
+                    building: None,
+                });
+                assert_eq!(
+                    point(intro, [320., 240.], native),
+                    if paused { 0 } else { 4 },
+                    "world request"
+                );
+                intro.inspection.as_mut().unwrap().hovered = None;
+                for left in [false, true] {
+                    let view = intro.inspection.as_mut().unwrap();
+                    view.mouse_buttons = [left, true];
+                    view.toolbar_right_held = true;
+                    point(intro, [320., 240.], native);
+                    if native {
+                        // Same retained arbiter entry as the camera producer, after
+                        // the UI pass refreshed its pause input.
+                        intro
+                            .inspection
+                            .as_mut()
+                            .unwrap()
+                            .camera_ui
+                            .as_mut()
+                            .unwrap()
+                            .ui_cursor(CursorRequest {
+                                state: if left { 3 } else { 2 },
+                                priority: 1,
+                            })
+                            .unwrap();
+                    }
+                    assert_eq!(
+                        intro.inspection_cursor_kind().unwrap(),
+                        if paused {
+                            0
+                        } else if left {
+                            2
+                        } else {
+                            1
+                        }
+                    );
+                    let view = intro.inspection.as_mut().unwrap();
+                    view.mouse_buttons = [false; 2];
+                    view.toolbar_right_held = false;
+                }
+                if native {
+                    assert_eq!(
+                        intro
+                            .inspection
+                            .as_ref()
+                            .unwrap()
+                            .camera_ui
+                            .as_ref()
+                            .unwrap()
+                            .globals
+                            .force_default_cursor,
+                        paused
+                    );
+                }
+            }
+        }
+    });
+}

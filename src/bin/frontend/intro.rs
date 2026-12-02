@@ -2372,6 +2372,9 @@ impl Intro {
             return Some(crate::cursor::control_kind(hover));
         }
         self.inspection.as_ref().map(|view| {
+            if view.cursor_paused() {
+                return 0;
+            }
             if let Some(state) = &view.camera_ui {
                 return state.cursor_index();
             }
@@ -2459,11 +2462,7 @@ impl Intro {
                     .map(camera_live::WorldPick::from_hit)
             };
             let choosing_footprint = view.planning.as_ref().is_some_and(|form| form.step == 2);
-            let paused = view
-                .live_status
-                .as_ref()
-                .is_some_and(|status| status.running && status.script_paused);
-            camera_live::pick_status_host_index(pick, choosing_footprint, paused)
+            camera_live::pick_status_host_index(pick, choosing_footprint, false)
         })
     }
     /// Submit or inspect a form on the thread that owns the retained Lua/world state.

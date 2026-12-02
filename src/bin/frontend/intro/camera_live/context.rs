@@ -205,6 +205,7 @@ impl<'a> UiContext<'a> {
         joins: &'a UiJoins,
         sound: SoundBoundary,
     ) -> Result<Self, String> {
+        view.refresh_cursor_pause();
         let state = view
             .camera_ui
             .as_ref()
@@ -646,6 +647,7 @@ pub fn ui_cursor_pass(
     assets: &Assets,
     menu: Option<&crate::menu::Menu>,
 ) -> Result<(), String> {
+    view.refresh_cursor_pause();
     let Some(state) = view.camera_ui.as_ref() else {
         return Ok(());
     };
