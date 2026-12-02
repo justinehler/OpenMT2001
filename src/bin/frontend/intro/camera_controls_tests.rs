@@ -253,3 +253,68 @@ fn flight_keeps_physical_controls_through_chat_text_focus_and_modals_but_ctrl_st
         }
     }
 }
+
+#[test]
+fn district_camera_services_held_radius_and_height_keys_only_when_enabled() {
+    use openmt2001::camera::{bank::Capture, primary::Primary};
+    for (code, radius_direction, height_direction) in [
+        (KeyCode::Period, 1., 0.),
+        (KeyCode::Comma, -1., 0.),
+        (KeyCode::PageDown, -1., -1.),
+        (KeyCode::PageUp, 1., 1.),
+    ] {
+        let mut owner = camera_producer::new_process_owner().unwrap();
+        let mut rows = owner.capture().into_records();
+        rows[0][..4].copy_from_slice(&11_u32.to_le_bytes());
+        for (at, value) in [(0x38, 93_f32), (0xb0, 67.), (0xb4, 23.), (0xbc, -37.)] {
+            rows[0][at..at + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        owner.restore(Capture::from_records(rows));
+        let mut physical = physical(&[code], [false; 2], [0.; 2]);
+        let initial = Primary::decode(owner.capture().records()[0])
+            .unwrap()
+            .view();
+        for enabled in [false, true, true] {
+            let (keys, buttons, drag) = physical.snapshot().unwrap();
+            let mut input = camera_producer::script::input(
+                CameraCallbackInput {
+                    keys,
+                    buttons,
+                    drag,
+                },
+                enabled,
+                43,
+                false,
+                false,
+            );
+            input.mode13.district_keys = physical.district_keys();
+            let before = Primary::decode(owner.capture().records()[0])
+                .unwrap()
+                .view();
+            owner.central(input).unwrap();
+            let after = Primary::decode(owner.capture().records()[0])
+                .unwrap()
+                .view();
+            let sign = if enabled { radius_direction } else { 0. };
+            assert_eq!(
+                (after.radius - before.radius).partial_cmp(&0.),
+                sign.partial_cmp(&0.),
+                "{code:?} radius"
+            );
+            let sign = if enabled { height_direction } else { 0. };
+            assert_eq!(
+                (after.desired[0][1] - before.desired[0][1]).partial_cmp(&0.),
+                sign.partial_cmp(&0.),
+                "{code:?} height"
+            );
+            // Consuming one poll clears taps but preserves the held key.
+            physical.consumed();
+        }
+        let after = Primary::decode(owner.capture().records()[0])
+            .unwrap()
+            .view();
+        assert_ne!(after.radius, initial.radius);
+        physical.unfocus();
+        assert_eq!(physical.district_keys(), [false; 4]);
+    }
+}

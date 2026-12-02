@@ -441,6 +441,7 @@ impl super::endpoint::Context for UiContext<'_> {
                 low_height,
             },
             mode13: Mode13Input {
+                district_keys: self.physical.district_keys(),
                 enable_translation: enabled,
                 enable_keyboard: enabled,
                 enable_zoom: enabled,

@@ -2934,13 +2934,15 @@ impl Intro {
                 if let Some(producer) = &mut view.camera_producer
                     && producer.raw_camera_enabled(view.strategic)
                 {
-                    producer.raw_central(camera_producer::script::input(
+                    let mut raw_input = camera_producer::script::input(
                         input,
                         !input_disabled,
                         i32::from(gameplay.mouse_sensitivity),
                         gameplay.invert_vertical,
                         low_height,
-                    ))?;
+                    );
+                    raw_input.mode13.district_keys = self.camera_physical.district_keys();
+                    producer.raw_central(raw_input)?;
                     self.camera_physical.consumed();
                     view.drag = [0; 2];
                     view.taps = [false; 4];
