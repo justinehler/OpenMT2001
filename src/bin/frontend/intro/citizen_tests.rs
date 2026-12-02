@@ -746,3 +746,33 @@ fn resident_information_button_reopens_report_through_intro_mouse_route() {
             .is_none()
     );
 }
+
+#[test]
+fn resident_wheel_input_keeps_report_rows_in_city_and_collapsed_panel() {
+    let (_pool, state) = linked_panel();
+    let mut view = input_view();
+    view.citizen = state;
+    for expanded in [false, true] {
+        view.details_visible = expanded;
+        for point in [None, Some([140, 220]), Some([920, 600]), Some([40, 60])] {
+            view.pointer = point;
+            for delta in [-7, -1, 1, 5] {
+                assert!(super::super::input::resident_report_wheel(&mut view, delta));
+                assert_eq!(view.citizen.scroll, 0);
+                assert_eq!(view.citizen.panel.as_ref().unwrap().scroll, 0);
+                assert_eq!(
+                    view.citizen.panel.as_ref().unwrap().report,
+                    view.citizen.active.as_ref().unwrap().snapshot.report
+                );
+            }
+        }
+    }
+    view.strategic = true;
+    assert!(!super::super::input::resident_report_wheel(&mut view, -1));
+    assert_eq!(view.citizen.scroll, 0);
+    view.strategic = false;
+    view.planning = Some(crate::build_view::State::widget_test_fixture(0, 12));
+    assert!(!super::super::input::resident_report_wheel(&mut view, -1));
+    assert_eq!(view.citizen.scroll, 0);
+}
+

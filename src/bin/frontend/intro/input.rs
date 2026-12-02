@@ -770,14 +770,8 @@ impl Intro {
             return;
         }
         if let Some(view) = &mut self.inspection
-            && let Some(active) = &view.citizen.active
+            && resident_report_wheel(view, delta)
         {
-            let max = active.snapshot.report.desires.len() + 8;
-            view.citizen.scroll = view
-                .citizen
-                .scroll
-                .saturating_add_signed(-(delta as isize))
-                .min(max.saturating_sub(1));
             return;
         }
 
@@ -2399,3 +2393,9 @@ impl Inspection {
 #[cfg(test)]
 #[path = "pause_gate_tests.rs"]
 mod pause_gate_tests;
+
+/// 0x409ec0 builds this report without a wheel indicator. Other overlays
+/// retain their own wheel recipient when the resident body is not active.
+pub(super) fn resident_report_wheel(view: &mut Inspection, _delta: i32) -> bool {
+    view.citizen.active.is_some() && !view.strategic && view.planning.is_none()
+}
