@@ -4,10 +4,12 @@
 import argparse
 import hashlib
 import os
+import mmap
 from pathlib import Path
 import re
 import shutil
 import stat
+import struct
 import tarfile
 import tomllib
 import zipfile
@@ -291,6 +293,59 @@ def inspect(path):
     return names
 
 
+def inspect_appimage(path):
+    """Check the outer x86_64 type-2 ELF and an embedded SquashFS superblock.
+
+    This structural gate is complemented by executing --version in CI; it does
+    not claim to validate every compressed file inside the SquashFS payload.
+    """
+    path = Path(path)
+    if path.is_symlink() or not path.is_file():
+        raise ValueError("AppImage must be a regular file")
+    info = path.stat()
+    if not info.st_mode & 0o111:
+        raise ValueError("AppImage must be executable")
+    if not 1024 * 1024 <= info.st_size <= 2 * 1024**3:
+        raise ValueError("AppImage size outside 1 MiB–2 GiB sanity bounds")
+    with path.open("rb") as source, mmap.mmap(source.fileno(), 0, access=mmap.ACCESS_READ) as data:
+        if (data[:7] != b"\x7fELF\x02\x01\x01" or data[8:11] != b"AI\x02"
+                or struct.unpack_from("<HHI", data, 16) not in ((2, 62, 1), (3, 62, 1))
+                or struct.unpack_from("<H", data, 52)[0] != 64):
+            raise ValueError("Expected an x86_64 ELF type-2 AppImage")
+        # The payload must follow the ELF tables and all file-backed sections.
+        phoff, shoff = struct.unpack_from("<QQ", data, 32)
+        phsize, phnum, shsize, shnum = struct.unpack_from("<4H", data, 54)
+        extent = 64
+        for offset, width, count, expected in ((phoff, phsize, phnum, 56), (shoff, shsize, shnum, 64)):
+            if count and (width != expected or offset < 64 or offset + width * count > len(data)):
+                raise ValueError("Invalid AppImage ELF table")
+            extent = max(extent, offset + width * count if count else 64)
+        for index in range(phnum):
+            program = phoff + phsize * index
+            start = struct.unpack_from("<Q", data, program + 8)[0]
+            size = struct.unpack_from("<Q", data, program + 32)[0]
+            if size:
+                extent = max(extent, start + size)
+        for index in range(shnum):
+            section = shoff + shsize * index
+            if struct.unpack_from("<I", data, section + 4)[0] != 8:  # SHT_NOBITS has no file bytes.
+                start, size = struct.unpack_from("<QQ", data, section + 24)
+                extent = max(extent, start + size)
+        offset = data.find(b"hsqs", extent)
+        while offset != -1 and offset + 96 <= len(data):
+            inodes, _, block_size = struct.unpack_from("<III", data, offset + 4)
+            compression, block_log = struct.unpack_from("<HH", data, offset + 20)
+            major, minor = struct.unpack_from("<HH", data, offset + 28)
+            used = struct.unpack_from("<Q", data, offset + 40)[0]
+            if (inodes and major == 4 and minor == 0 and 1 <= compression <= 6
+                    and 12 <= block_log <= 20 and block_size == 1 << block_log
+                    and 96 <= used <= len(data) - offset):
+                print(f"{path.name}: executable x86_64 AppImage, SquashFS at {offset}, {info.st_size} bytes")
+                return offset
+            offset = data.find(b"hsqs", offset + 4)
+        raise ValueError("Missing or truncated embedded SquashFS filesystem")
+
+
 def checksums(directory):
     archives = sorted(directory.glob("openmt2001-*"))
     if {path.name for path in archives} != {archive_name(target) for target in TARGETS}:
@@ -311,6 +366,7 @@ def main():
         command = commands.add_parser(name)
         command.add_argument("--target", choices=TARGETS, required=True)
     commands.add_parser("inspect").add_argument("archives", nargs="+", type=Path)
+    commands.add_parser("inspect-appimage").add_argument("path", type=Path)
     commands.add_parser("checksums").add_argument("directory", type=Path)
     args = parser.parse_args()
     root = Path.cwd()
@@ -323,6 +379,8 @@ def main():
     elif args.command == "inspect":
         for path in args.archives:
             inspect(path)
+    elif args.command == "inspect-appimage":
+        inspect_appimage(args.path)
     elif args.command == "checksums":
         checksums(args.directory)
 
