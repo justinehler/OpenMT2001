@@ -43,6 +43,7 @@ fn synthetic_load(root: &Path, profile: &Path, imports: &Path) -> Load {
         delete_confirmation: None,
         refusal_messages: refusal::Messages::default(),
         refusal_prompt: None,
+        prompt_keys: Default::default(),
     }
 }
 

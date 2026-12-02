@@ -89,6 +89,7 @@ pub struct Load {
     delete_confirmation: Option<String>,
     refusal_messages: refusal::Messages,
     refusal_prompt: Option<crate::prompt::Request>,
+    prompt_keys: crate::desktop_quit::Modal,
 }
 impl Load {
     pub fn hover_pulses(&self, hovered: Option<usize>) -> bool {
@@ -224,6 +225,7 @@ impl Load {
             delete_confirmation: None,
             refusal_messages: refusal::Messages::from_original(image)?,
             refusal_prompt: None,
+            prompt_keys: Default::default(),
         })
     }
     /// Retain registered metadata using this panel's active language glyphs.
@@ -258,6 +260,7 @@ impl Load {
         self.message = None;
         self.delete_confirmation = None;
         self.refusal_prompt = None;
+        self.prompt_keys = Default::default();
         self.entries.clear();
         self.first = 0;
         self.description_first = 0;
@@ -364,6 +367,18 @@ impl Load {
     pub fn prompt_pending(&self) -> bool {
         self.refusal_prompt.is_some() || self.delete_confirmation.is_some()
     }
+    /// 0x42a1f0 samples physical reply edges only after the opening UI tick.
+    pub fn ui_event1(&mut self, sample: crate::desktop_quit::Sample) -> bool {
+        let edges = self.prompt_keys.event1(sample);
+        let mut replied = false;
+        for (button, edge) in edges.into_iter().enumerate() {
+            if edge && self.prompt_pending() {
+                self.activate(button);
+                replied = true;
+            }
+        }
+        replied
+    }
     pub fn prompt_request(&self) -> Option<crate::prompt::Request> {
         self.refusal_prompt.clone().or_else(|| {
             let dialog = self.generic_prompt()?;
@@ -381,6 +396,9 @@ impl Load {
         self.busy = false;
         self.request = None;
         self.refusal_prompt = self.refusal_messages.prompt(&failure);
+        if self.refusal_prompt.is_some() {
+            self.prompt_keys.open(self.pointer_position);
+        }
         self.message = None;
         // Storage errors have no notice, and neither does a refusal whose
         // notice this version of the game does not carry.
@@ -595,12 +613,14 @@ impl Load {
     }
     pub fn activate(&mut self, i: usize) {
         if self.refusal_prompt.is_some() {
-            if i == 0 {
+            if i <= 1 {
                 self.refusal_prompt = None;
+                self.prompt_keys = Default::default();
             }
             return;
         }
         if let Some(id) = self.delete_confirmation.take() {
+            self.prompt_keys = Default::default();
             if i == 0 {
                 match crate::save_menu::delete_slot(&self.profile_root, &id) {
                     Ok(()) => self.open(),
@@ -665,6 +685,7 @@ impl Load {
                 if let Some(entry) = self.chosen.and_then(|index| self.entries.get(index)) {
                     if let Some(id) = &entry.writable_id {
                         self.delete_confirmation = Some(id.clone());
+                        self.prompt_keys.open(self.pointer_position);
                         self.message = None;
                     }
                     // Imported original saves stay read-only; like a press
@@ -1195,6 +1216,7 @@ mod tests {
             delete_confirmation: None,
             refusal_messages: refusal::Messages::default(),
             refusal_prompt: None,
+            prompt_keys: Default::default(),
         };
         load.open();
         assert_eq!(
@@ -1616,6 +1638,7 @@ impl Load {
             delete_confirmation: Default::default(),
             refusal_messages: Default::default(),
             refusal_prompt: Default::default(),
+            prompt_keys: Default::default(),
         }
     }
 }

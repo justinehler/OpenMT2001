@@ -36,6 +36,10 @@ mod profile_original_tests;
 #[path = "menu_held_arrow_tests.rs"]
 mod held_arrow_tests;
 
+#[cfg(test)]
+#[path = "menu_frontend_repair_tests.rs"]
+mod frontend_repair_tests;
+
 pub struct Assets {
     skirmish: Option<skirmish_route::Route>,
     multiplayer: Option<multiplayer_route::Route>,
@@ -640,6 +644,10 @@ impl Menu {
             }
         }
         if !self.desktop_quit.active() && self.profile.visible && self.profile.ui_event1(sample) {
+            self.selected = None;
+            self.dirty = true;
+        }
+        if !self.desktop_quit.active() && self.load.visible && self.load.ui_event1(sample) {
             self.selected = None;
             self.dirty = true;
         }

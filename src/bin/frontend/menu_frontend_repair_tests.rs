@@ -1,0 +1,101 @@
+//! Invented state through the same pointer and event1 routes as the window.
+use super::*;
+use winit::keyboard::{KeyCode, PhysicalKey};
+
+fn menu(root: &Path) -> Menu {
+    let read = |key| fs::read(openmt2001::fixtures::path(key)).unwrap();
+    let directory = read("ARCHIVE_DIR");
+    let archive = read("ARCHIVE_BIN");
+    let executable = read("EXE");
+    let index = ArchiveIndex::parse(&directory, archive.len() as u64).unwrap();
+    let parameter = openmt2001::fixtures::path("PARAMETERS");
+    let exe = openmt2001::fixtures::path("EXE");
+    let mut menu = Menu::new(
+        Assets::load(
+            &index,
+            &archive,
+            parameter.parent().unwrap().parent().unwrap(),
+            &exe.parent()
+                .unwrap()
+                .parent()
+                .unwrap()
+                .join("US/language/usa"),
+            &openmt2001::fixtures::path("SCRIPTS"),
+            root.to_path_buf(),
+            root.join("imports"),
+            &executable,
+        )
+        .unwrap(),
+    );
+    menu.participant_test_named_profile("Zev");
+    menu
+}
+fn click(menu: &mut Menu, bounds: [f32; 4]) {
+    menu.pointer([(bounds[0] + bounds[2]) / 2., (bounds[1] + bounds[3]) / 2.]);
+    menu.mouse_button(true);
+    menu.mouse_button(false);
+}
+fn tick(menu: &mut Menu, keys: &mut desktop_quit::Keys) {
+    menu.desktop_ui_event1(keys.sample(), true);
+}
+fn key(keys: &mut desktop_quit::Keys, code: KeyCode, down: bool) {
+    keys.physical(PhysicalKey::Code(code), down, false);
+}
+
+#[test]
+#[ignore = "requires supplied menu assets; save data is invented"]
+fn load_prompts_consume_physical_replies_after_arming() {
+    let scratch = openmt2001::fixtures::ScratchDirectory::new("LOAD_MODAL_KEYS");
+    let mut menu = menu(&scratch.0);
+    let profile = crate::save_menu::selected_profile_root(&scratch.0, b"Zev");
+    let bytes = [0x2000u32, 16, 77, 5, 9, 12, u32::MAX, 0]
+        .into_iter()
+        .flat_map(u32::to_le_bytes)
+        .collect::<Vec<_>>();
+    crate::save_menu::write_target(
+        &profile,
+        &crate::save_menu::Target::NewName("Invented slot".into()),
+        &bytes,
+    )
+    .unwrap();
+    let bounds = menu.assets.bounds[4];
+    click(&mut menu, bounds);
+    assert!(menu.load.visible);
+    let mut keys = desktop_quit::Keys::default();
+    for cancel in [true, false] {
+        menu.load.activate(3);
+        menu.load.activate(2);
+        assert!(menu.load.prompt_pending());
+        let code = if cancel {
+            KeyCode::Backspace
+        } else {
+            KeyCode::Enter
+        };
+        key(&mut keys, code, true);
+        tick(&mut menu, &mut keys);
+        assert!(menu.load.prompt_pending(), "opening tick only arms");
+        tick(&mut menu, &mut keys);
+        assert!(menu.load.prompt_pending(), "held opening key cannot reply");
+        key(&mut keys, code, false);
+        tick(&mut menu, &mut keys);
+        key(&mut keys, code, true);
+        tick(&mut menu, &mut keys);
+        assert!(!menu.load.prompt_pending());
+        assert_eq!(profile.join("saves/Invented slot.sav").exists(), cancel);
+        key(&mut keys, code, false);
+        tick(&mut menu, &mut keys);
+    }
+    for code in [KeyCode::Backspace, KeyCode::Enter] {
+        menu.load.refuse(crate::load::Failure::UnavailableLevel(77));
+        assert!(menu.load.prompt_pending());
+        tick(&mut menu, &mut keys);
+        key(&mut keys, code, true);
+        tick(&mut menu, &mut keys);
+        assert!(
+            !menu.load.prompt_pending(),
+            "one-button refusal also accepts a negative reply"
+        );
+        key(&mut keys, code, false);
+        tick(&mut menu, &mut keys);
+    }
+}
