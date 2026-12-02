@@ -4268,7 +4268,7 @@ fn run_unrestricted_ai(
             let scripts=settings.parent().unwrap().parent().unwrap();
             // Scenario6 (mode 4) and Scenario11 (mode 5) continue a campaign whose
             // earlier levels were won; build that profile instead of reading one.
-            let natural_win_source=crate::campaign_store::checkpoint_profile(&image,scripts,if capacity_mode==5 {200011} else {200006});
+            let (_checkpoint_scratch, natural_win_source)=crate::campaign_store::checkpoint_profile(&image,scripts,if capacity_mode==5 {200011} else {200006});
             let profile_scratch=(capacity_mode>=3).then(|| openmt2001::fixtures::ScratchDirectory::new("VALIDATION"));
             let profile_path=profile_scratch.as_ref().map(|scratch| {
                 crate::campaign_store::profile_path(&scratch.0,b"Natural Win Validation")

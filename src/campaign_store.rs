@@ -308,9 +308,14 @@ pub fn save_progress(catalog: &Catalog, path: &Path) -> Result<(), String> {
 /// level before `level_id` in the original catalog's campaign order has been
 /// won once on Easy, through the same `Catalog::finish` path a real Win takes.
 /// Each call writes its own file, so tests never depend on another test's
-/// output or share progress. Test support: panics on any failure.
+/// output or share progress. Keep the returned directory owner alive while using
+/// the profile. Test support: panics on any failure.
 #[cfg(any(test, feature = "test-support"))]
-pub fn checkpoint_profile(image: &PeImage<'_>, scripts: &Path, level_id: u32) -> PathBuf {
+pub fn checkpoint_profile(
+    image: &PeImage<'_>,
+    scripts: &Path,
+    level_id: u32,
+) -> (crate::fixtures::ScratchDirectory, PathBuf) {
     let mut catalog = load_catalog(image, scripts).unwrap();
     catalog.reset_progress();
     catalog.unlock_first();
@@ -339,16 +344,10 @@ pub fn checkpoint_profile(image: &PeImage<'_>, scripts: &Path, level_id: u32) ->
         "the campaign never unlocks {level_id}"
     );
     catalog.select(u32::MAX, false);
-    let nonce = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let path = crate::fixtures::scratch("CAMPAIGN_CHECKPOINTS").join(format!(
-        "before-{level_id}-{}-{nonce}.lua",
-        std::process::id()
-    ));
+    let scratch = crate::fixtures::ScratchDirectory::new("CAMPAIGN_CHECKPOINTS");
+    let path = scratch.0.join(format!("before-{level_id}.lua"));
     save_progress(&catalog, &path).unwrap();
-    path
+    (scratch, path)
 }
 /// Apply original 4ba2a4 only once, even if writing the V2 profile fails and
 /// the caller retries after fixing host storage. `applied` belongs to one
@@ -388,18 +387,7 @@ mod tests {
     struct Fixture(PathBuf);
     impl Fixture {
         fn new() -> Self {
-            // macOS clocks can repeat a nanosecond value across back-to-back
-            // calls, so a per-process counter keeps parallel tests apart.
-            static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-            let nonce = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos();
-            let serial = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let root = crate::fixtures::scratch("CUSTOM_IMPORT").join(format!(
-                "custom-import-{}-{nonce}-{serial}",
-                std::process::id()
-            ));
+            let root = crate::fixtures::unique_scratch("CUSTOM_IMPORT");
             fs::create_dir_all(root.join("GAMESTART")).unwrap();
             fs::write(root.join("GAMESTART/hub.lua"), b"-- base").unwrap();
             Self(root)
@@ -759,9 +747,8 @@ mod tests {
         catalog.unlock_first();
         assert!(catalog.select(200003, false));
         catalog.difficulty = 2;
-        let root = crate::fixtures::scratch("ECONOMY")
-            .join(format!("campaign-write-retry-{}", std::process::id()));
-        fs::create_dir_all(&root).unwrap();
+        let scratch = crate::fixtures::ScratchDirectory::new("ECONOMY");
+        let root = scratch.0.clone();
         let occupied = root.join("occupied");
         fs::write(&occupied, b"not a directory").unwrap();
         let mut applied = false;
@@ -909,7 +896,8 @@ mod tests {
                 .map(|level| level.id())
                 .collect::<Vec<_>>()
         );
-        let root = crate::fixtures::scratch("ECONOMY").join("catalog-profile-roundtrip");
+        let scratch = crate::fixtures::ScratchDirectory::new("ECONOMY");
+        let root = scratch.0.clone();
         let path = profile_path(&root, b"Campaign / Test");
         assert_eq!(path.parent(), Some(root.join("campaign").as_path()));
         catalog.reset_progress();

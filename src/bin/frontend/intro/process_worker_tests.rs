@@ -2,19 +2,9 @@
 //! inputs. CPU only: no App window, GPU, decoder or original execution.
 use super::*;
 use camera_producer::{Controls, Initial, Producer};
+use openmt2001::fixtures::ScratchDirectory;
 use process_frontend::{Owner, Phase, ProcessFrontend, Provider};
 use std::time::Duration;
-struct Scratch(PathBuf);
-impl Scratch {
-    fn new() -> Self {
-        Self(openmt2001::fixtures::unique_scratch("TEST_SCRATCH"))
-    }
-}
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
 fn inputs(root: PathBuf) -> (Arc<SceneInputs>, Owner) {
     let mut inputs = camera_producer_live_tests::inputs(root);
     let (process, mut activity) =
@@ -190,7 +180,7 @@ impl Drop for Running {
 #[ignore = "private supplied inputs and owned disk scratch; actual joined CPU worker"]
 fn all_three_start_routes_full_join_and_warm_settings_keep_process_ownership() {
     use openmt2001::skirmish::roster::{Kind, Participant};
-    let scratch = Scratch::new();
+    let scratch = ScratchDirectory::new("TEST_SCRATCH");
     let (inputs, owner) = inputs(scratch.0.join("profiles"));
     let setup = camera_producer_live_tests::setup(&inputs);
     let image = openmt2001::pe::PeImage::parse(&inputs.executable).unwrap();
@@ -284,7 +274,7 @@ fn all_three_start_routes_full_join_and_warm_settings_keep_process_ownership() {
 #[test]
 #[ignore = "private supplied inputs and owned disk scratch; actual cold record12 and joined CPU worker"]
 fn cold_record12_keeps_process_dispatch_input_wrapper_and_audio() {
-    let scratch = Scratch::new();
+    let scratch = ScratchDirectory::new("TEST_SCRATCH");
     let (inputs, owner) = inputs(scratch.0.join("profiles"));
     let (camera, _) = fresh_city_camera();
     let mut cache = SnapshotCache::default();
@@ -393,7 +383,7 @@ fn cold_record12_keeps_process_dispatch_input_wrapper_and_audio() {
 #[test]
 #[ignore = "requires supplied original assets; joined city switches after Options"]
 fn options_quit_then_load_and_start_in_one_process_advances_clock() {
-    let scratch = Scratch::new();
+    let scratch = ScratchDirectory::new("TEST_SCRATCH");
     let (inputs, owner) = inputs(scratch.0.join("profiles"));
     let mut save = None;
     let mut route = focus::Route::default();
@@ -496,7 +486,7 @@ fn options_quit_then_load_and_start_in_one_process_advances_clock() {
 #[test]
 #[ignore = "private supplied inputs and owned disk scratch; refused saves return the menu's controllers"]
 fn refused_saves_return_the_same_custody_and_the_next_save_loads() {
-    let scratch = Scratch::new();
+    let scratch = ScratchDirectory::new("TEST_SCRATCH");
     let (inputs, owner) = inputs(scratch.0.join("profiles"));
     fs::create_dir_all(&scratch.0).unwrap();
     let save = openmt2001::fixtures::path("SAVE_ONE");
@@ -566,7 +556,7 @@ fn refused_saves_return_the_same_custody_and_the_next_save_loads() {
 #[test]
 #[ignore = "private supplied inputs and owned disk scratch; cancellation and full OS join"]
 fn joined_cancelled_loading_returns_actual_custody_after_full_join() {
-    let scratch = Scratch::new();
+    let scratch = ScratchDirectory::new("TEST_SCRATCH");
     let (inputs, owner) = inputs(scratch.0.join("profiles"));
     let setup = camera_producer_live_tests::setup(&inputs);
     let custody = owner.borrow_mut().take_custody(true).unwrap();
@@ -605,7 +595,7 @@ fn joined_cancelled_loading_returns_actual_custody_after_full_join() {
 #[test]
 #[ignore = "private supplied original save; actual Ready/current-focus/logic and named load completion"]
 fn original_save_releases_one_startup_hold_and_advances_after_ready_focus() {
-    let scratch = Scratch::new();
+    let scratch = ScratchDirectory::new("TEST_SCRATCH");
     let (inputs, owner) = inputs(scratch.0.join("profiles"));
     let save = openmt2001::fixtures::path("SAVE_ONE");
     let started = Instant::now();
@@ -691,7 +681,7 @@ fn original_save_releases_one_startup_hold_and_advances_after_ready_focus() {
 #[ignore = "private supplied original save; F1/P player pause in the joined worker"]
 fn original_save_pauses_and_resumes_with_p_and_f1() {
     use winit::keyboard::{KeyCode, PhysicalKey};
-    let scratch = Scratch::new();
+    let scratch = ScratchDirectory::new("TEST_SCRATCH");
     let (inputs, owner) = inputs(scratch.0.join("profiles"));
     let process = inputs.process_runtime.clone().unwrap();
     let save = openmt2001::fixtures::path("SAVE_ONE");
@@ -756,7 +746,7 @@ fn original_save_pauses_and_resumes_with_p_and_f1() {
 #[test]
 #[ignore = "requires developed 2010 save and supplied v1.4 assets"]
 fn developed_2010_menu_load() {
-    let scratch = Scratch::new();
+    let scratch = ScratchDirectory::new("TEST_SCRATCH");
     let (inputs, owner) = inputs(scratch.0.join("profiles"));
     let save = scratch.0.join("developed.sav");
     fs::copy(openmt2001::fixtures::path("DEVELOPED_2010_SAVE"), &save).unwrap();

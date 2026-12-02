@@ -8,17 +8,7 @@ use std::{thread::JoinHandle, time::Duration};
 // Supplied-data startup parses and builds a real city before publishing readiness.
 // Shared build hosts may spend well over 30 seconds here under nightly load.
 const STARTUP_WAIT: Duration = Duration::from_secs(120);
-struct Scratch(PathBuf);
-impl Scratch {
-    fn new() -> Self {
-        Self(openmt2001::fixtures::unique_scratch("TEST_SCRATCH"))
-    }
-}
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).unwrap();
-    }
-}
+use openmt2001::fixtures::ScratchDirectory;
 pub(super) fn inputs(root: PathBuf) -> Arc<SceneInputs> {
     let read = |key| fs::read(openmt2001::fixtures::path(key)).unwrap();
     let map = openmt2001::fixtures::path("MAP");
@@ -125,7 +115,7 @@ impl Drop for Worker {
 #[test]
 #[ignore = "private supplied assets/scripts, CPU actual worker, explicit disk scratch"]
 fn worker_source_attachment_manual_save_warm_refresh_and_retirement() {
-    let scratch = Scratch::new();
+    let scratch = ScratchDirectory::new("TEST_SCRATCH");
     let inputs = inputs(scratch.0.join("profiles"));
     let (camera, _) = fresh_city_camera();
     let source = Arc::clone(&inputs);
@@ -265,7 +255,7 @@ fn worker_source_attachment_manual_save_warm_refresh_and_retirement() {
 #[test]
 #[ignore = "private supplied assets/scripts, CPU actual worker, explicit disk scratch"]
 fn worker_rejects_ready_without_completed_publication_before_any_following_request() {
-    let scratch = Scratch::new();
+    let scratch = ScratchDirectory::new("TEST_SCRATCH");
     let inputs = inputs(scratch.0.join("profiles"));
     let (camera, _) = fresh_city_camera();
     let launch = setup(&inputs);
@@ -323,7 +313,7 @@ fn completed_cold_return_producer_feeds_real_manual_and_autosave_and_new_world_e
     std::thread::Builder::new()
         .stack_size(32 * 1024 * 1024)
         .spawn(|| {
-            let scratch = Scratch::new();
+            let scratch = ScratchDirectory::new("TEST_SCRATCH");
             let inputs = inputs(scratch.0.join("profiles"));
             let initial = fresh_controls();
             let (loaded, mut session) = inputs
@@ -556,7 +546,7 @@ fn shared_ui_scene_locator_adjustment_hyperlink_tutorial_and_navigator_keep_save
         .stack_size(32 * 1024 * 1024)
         .spawn(|| {
             use camera_producer::{ActorOrigin, BlockOrigin, Event, Resolved, Turn, View};
-            let scratch = Scratch::new();
+            let scratch = ScratchDirectory::new("TEST_SCRATCH");
             let inputs = inputs(scratch.0.join("profiles"));
             let fresh = fresh_controls();
             let (mut loaded, mut session) = inputs
@@ -826,7 +816,7 @@ impl focus::Effects for OrderedEffects {
 #[ignore = "supplied data, actual CPU worker selection/Ready/focus/frame/save FIFO, explicit scratch"]
 fn actual_worker_pending_selection_precedes_focus_due_frame_and_mode13_save() {
     use camera_producer::{ActorOrigin, Event, Turn};
-    let scratch = Scratch::new();
+    let scratch = ScratchDirectory::new("TEST_SCRATCH");
     let inputs = inputs(scratch.0.join("profiles"));
     let assets = selection_assets(&inputs);
     let mut parked = Some(camera_producer::new_process_owner().unwrap());
@@ -965,7 +955,7 @@ fn actual_worker_pending_selection_precedes_focus_due_frame_and_mode13_save() {
 #[ignore = "supplied data, actual CPU worker stale/error/cancel/retire/new World protocol, explicit scratch"]
 fn actual_worker_selection_stale_preflight_cancel_retire_and_new_world_preserve_source() {
     use camera_producer::{ActorOrigin, Event, Turn};
-    let scratch = Scratch::new();
+    let scratch = ScratchDirectory::new("TEST_SCRATCH");
     let inputs = inputs(scratch.0.join("profiles"));
     let assets = selection_assets(&inputs);
     let mut parked = Some(camera_producer::new_process_owner().unwrap());
@@ -1190,7 +1180,7 @@ fn actual_cold_adoption_absence_explicit_city_view_raw4_and_mismatch_first_retur
         .stack_size(32 * 1024 * 1024)
         .spawn(|| {
             use camera_producer::{Attachment, Event, View};
-            let scratch = Scratch::new();
+            let scratch = ScratchDirectory::new("TEST_SCRATCH");
             let inputs = inputs(scratch.0.join("profiles"));
             let fresh = fresh_controls();
             let assets = selection_assets(&inputs);
@@ -1352,7 +1342,7 @@ fn shared_plan_standalone_city_view_save_compass_tutorial2_order_and_unknown_ret
         .stack_size(32 * 1024 * 1024)
         .spawn(|| {
             use camera_producer::{BlockOrigin, Event, View};
-            let scratch = Scratch::new();
+            let scratch = ScratchDirectory::new("TEST_SCRATCH");
             let inputs = inputs(scratch.0.join("profiles"));
             let fresh = fresh_controls();
             let assets = selection_assets(&inputs);
@@ -1559,7 +1549,7 @@ fn wait_terminal(worker: &mut camera_producer::WorkerExit) -> Result<(), String>
 #[ignore = "supplied data, controlled real tutorial Host/post-actions/shared picking + joined startup fence, CPU"]
 fn shared_tutorial_posts_retirement_waits_for_joined_cleanup_before_actual_new_world_reset() {
     use camera_producer::{BlockOrigin, Event, Post, Turn, View};
-    let scratch = Scratch::new();
+    let scratch = ScratchDirectory::new("TEST_SCRATCH");
     let inputs = inputs(scratch.0.join("profiles"));
     let process = crate::live_host::process_runtime::test_fixture();
     let process_worker = process.clone();
@@ -1799,7 +1789,7 @@ fn shared_tutorial_posts_retirement_waits_for_joined_cleanup_before_actual_new_w
 #[ignore = "supplied data, real Lua post callback error/partial commit and joined terminal, CPU"]
 fn real_post_callback_error_keeps_committed_camera_and_continues_without_retry() {
     use camera_producer::{Event, Post, Turn, View};
-    let scratch = Scratch::new();
+    let scratch = ScratchDirectory::new("TEST_SCRATCH");
     let inputs = inputs(scratch.0.join("profiles"));
     let failures = camera_producer::ExitFailures::default();
     let errors = Arc::clone(&failures);
@@ -1875,7 +1865,7 @@ fn real_post_callback_error_keeps_committed_camera_and_continues_without_retry()
 #[test]
 #[ignore = "supplied data, actual cancelled loading worker including teardown/join before replacement, CPU"]
 fn cancelled_inflight_loading_retains_start_intent_until_actual_terminal_join() {
-    let scratch = Scratch::new();
+    let scratch = ScratchDirectory::new("TEST_SCRATCH");
     let inputs = inputs(scratch.0.join("profiles"));
     let (tx, rx) = mpsc::channel();
     let mut slot = Some(
@@ -1986,7 +1976,7 @@ fn actual_status_camera_suffix_survives_delayed_refresh_rejection_and_warm_commi
     std::thread::Builder::new()
         .stack_size(32 * 1024 * 1024)
         .spawn(|| {
-            let scratch = Scratch::new();
+            let scratch = ScratchDirectory::new("TEST_SCRATCH");
             let inputs = inputs(scratch.0.join("profiles"));
             let (first_status, later_status) = refresh_authored_statuses(&inputs);
             let (selection, navigation) = refresh_ui_resources(&inputs);
@@ -2301,7 +2291,7 @@ fn original_tutorial_one_and_four_start_in_pacific_block_view() {
         .stack_size(32 * 1024 * 1024)
         .spawn(|| {
             let _warnings = openmt2001::lua4::deny_warnings();
-            let scratch = Scratch::new();
+            let scratch = ScratchDirectory::new("TEST_SCRATCH");
             let inputs = inputs(scratch.0.join("profiles"));
             let image = openmt2001::pe::PeImage::parse(&inputs.executable).unwrap();
             let board = inputs.styled_board(&image).unwrap();
@@ -2403,7 +2393,7 @@ fn original_tutorial_one_holds_pacific_block_view_through_second_prompt() {
         .stack_size(32 * 1024 * 1024)
         .spawn(|| {
             let _warnings = openmt2001::lua4::deny_warnings();
-            let scratch = Scratch::new();
+            let scratch = ScratchDirectory::new("TEST_SCRATCH");
             let inputs = inputs(scratch.0.join("profiles"));
             let image = openmt2001::pe::PeImage::parse(&inputs.executable).unwrap();
             let board = inputs.styled_board(&image).unwrap();

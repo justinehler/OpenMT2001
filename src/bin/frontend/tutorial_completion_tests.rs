@@ -96,14 +96,8 @@ fn short_tutorial_body(id: u32) {
     )
     .unwrap();
     // Direct lesson admission does not claim earlier menu/profile progression.
-    let profile = openmt2001::fixtures::scratch("ECONOMY").join(format!(
-        "tutorial{id}-standalone-{}-{}.profile",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
+    let profile_scratch = openmt2001::fixtures::ScratchDirectory::new("ECONOMY");
+    let profile = profile_scratch.0.join("progress.lua");
     crate::campaign_store::save_progress(&session.catalog, &profile).unwrap();
     session.campaign_profile = Some(profile.clone());
     let assets = crate::fresh_city::CommandAssets {

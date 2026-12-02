@@ -696,17 +696,10 @@ fn raw_capture_is_exact_and_does_not_run_central_or_publish_pending_save() {
 fn camera_sample_and_ready_result_keep_pcm_behind_unavailable_newer_focus_prefix() {
     use crate::fresh_city::result::ResultPresentation;
     use crate::intro::{FreshRequest, ResultSnapshot, focus, process_frontend::Provider};
-    let scratch = openmt2001::fixtures::scratch("TEST_SCRATCH")
-        .join(format!("pf-audio-fence-{}", std::process::id()));
+    let scratch_owner = openmt2001::fixtures::ScratchDirectory::new("TEST_SCRATCH");
+    let scratch = scratch_owner.0.join("pf-audio-fence");
     assert!(!scratch.exists());
     std::fs::create_dir_all(&scratch).unwrap();
-    struct Cleanup(std::path::PathBuf);
-    impl Drop for Cleanup {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-    let _cleanup = Cleanup(scratch.clone());
     let (mut view, owner) =
         crate::intro::process_review_tests::boxed_audio_view(scratch.join("profiles"));
     let custody = owner.borrow_mut().take_custody(false).unwrap();

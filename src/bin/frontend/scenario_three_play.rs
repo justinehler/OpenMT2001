@@ -449,7 +449,7 @@ fn campaign_continuation(
         let exe = openmt2001::fixtures::path("EXE");
         let scripts = exe.parent().unwrap().join("scripts");
         let names = character_names(&image, &exe.parent().unwrap().parent().unwrap().join("US/language/usa")).unwrap();
-        let profile = crate::campaign_store::checkpoint_profile(&image, &scripts, level_id);
+        let (_checkpoint_scratch, profile) = crate::campaign_store::checkpoint_profile(&image, &scripts, level_id);
         let profile_before = fs::read(&profile).unwrap();
         let mut catalog = crate::campaign_store::load_catalog(&image, &scripts).unwrap();
         crate::campaign_store::load_progress(&mut catalog, &profile).unwrap();

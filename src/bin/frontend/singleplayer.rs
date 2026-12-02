@@ -1423,8 +1423,8 @@ mod tutorial_title_tests {
         let mut panel =
             SinglePlayer::new(&index, &archive, &installer, scripts, &refs, &exe).unwrap();
         let mut catalog = crate::campaign_store::load_catalog(&image, scripts).unwrap();
-        let fresh =
-            openmt2001::fixtures::scratch("FRONTEND").join("capture-fresh-profile-missing.lua");
+        let scratch = openmt2001::fixtures::ScratchDirectory::new("FRONTEND");
+        let fresh = scratch.0.join("capture-fresh-profile-missing.lua");
         assert!(!fresh.exists());
         crate::campaign_store::load_progress(&mut catalog, &fresh).unwrap();
         assert_eq!(super::scenario_rows_for(&catalog).len(), 1);
@@ -3498,7 +3498,8 @@ mod preferred_flow_tests {
     #[ignore = "requires original v1.4 Custom scripts, language, fonts and mesh"]
     fn original_custom_entry_and_empire_description_wrap() {
         let (mut panel, catalog) = supplied();
-        let root = openmt2001::fixtures::scratch("CUSTOM_PICKER");
+        let scratch = openmt2001::fixtures::ScratchDirectory::new("CUSTOM_PICKER");
+        let root = scratch.0.clone();
         let scripts = openmt2001::fixtures::path("MAP")
             .parent()
             .unwrap()

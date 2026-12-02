@@ -6,28 +6,7 @@ use crate::{
     session::result::ResultPresentation,
 };
 
-struct Scratch(PathBuf);
-impl Scratch {
-    fn new() -> Self {
-        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let nonce = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let serial = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let root = crate::fixtures::scratch("SKIRMISH_PROGRESS").join(format!(
-            "skirmish-progress-{}-{nonce}-{serial}",
-            std::process::id()
-        ));
-        fs::create_dir_all(&root).unwrap();
-        Self(root)
-    }
-}
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).unwrap();
-    }
-}
+use crate::fixtures::ScratchDirectory;
 
 fn catalog() -> Catalog {
     let mut catalog = Catalog::default();
@@ -113,7 +92,7 @@ fn finish_sequence(catalog: &mut Catalog, profile: &Path, sequence: Sequence) {
 
 #[test]
 fn skirmish_result_sequence_persists_win_then_loss_in_selected_profile() {
-    let scratch = Scratch::new();
+    let scratch = ScratchDirectory::new("SKIRMISH_PROGRESS");
     let profile = profile_path(&scratch.0, b"Selected profile");
     let save_root = crate::save_menu::selected_profile_root(&scratch.0, b"Selected profile");
     // The offline worker uses this identity even if the roster name is edited.
@@ -145,7 +124,7 @@ fn skirmish_result_sequence_persists_win_then_loss_in_selected_profile() {
 
 #[test]
 fn skirmish_loss_records_attempt_without_completion_or_unlocking_next() {
-    let scratch = Scratch::new();
+    let scratch = ScratchDirectory::new("SKIRMISH_PROGRESS");
     let profile = profile_path(&scratch.0, b"Loss");
     let mut catalog = catalog();
     catalog.unlock(300000);
@@ -160,7 +139,7 @@ fn skirmish_loss_records_attempt_without_completion_or_unlocking_next() {
 
 #[test]
 fn skirmish_loss_on_locked_registration_keeps_original_profile_filter() {
-    let scratch = Scratch::new();
+    let scratch = ScratchDirectory::new("SKIRMISH_PROGRESS");
     let profile = profile_path(&scratch.0, b"Locked loss");
     let mut catalog = catalog();
     finish_sequence(&mut catalog, &profile, Sequence::Lose);
@@ -209,7 +188,7 @@ fn skirmish_written_rows_match_original_profile_format() {
         .id();
     assert!(catalog.select(skirmish_id, true));
     catalog.difficulty = difficulty as u32;
-    let scratch = Scratch::new();
+    let scratch = ScratchDirectory::new("SKIRMISH_PROGRESS");
     let profile = profile_path(&scratch.0, b"Original format comparison");
     finish_sequence(&mut catalog, &profile, Sequence::Win);
     let written = fs::read_to_string(&profile).unwrap();

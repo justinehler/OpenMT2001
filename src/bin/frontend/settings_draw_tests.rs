@@ -419,7 +419,8 @@ fn settings_draw_engine_page_round_trip_leaves_original_main_and_graphics_byte_i
         bytes
     }
     let assets = synthetic_assets();
-    let root = openmt2001::fixtures::scratch("engine-page-draw-noop").join("unused-profile");
+    let scratch = openmt2001::fixtures::ScratchDirectory::new("engine-page-draw-noop");
+    let root = scratch.0.join("unused-profile");
     for page in [Page::Main, Page::Graphics] {
         let before = bytes(&assets.surfaces(state(page)).unwrap());
         // Baseline from the unchanged original Settings surface generator.

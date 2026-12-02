@@ -317,8 +317,10 @@ fn shared_text_partial_failure_preserves_retained_owner_and_actual_error_writer_
     let fonts = resources.fonts_mut();
     let table = fonts.fonts[&0].table.clone();
     let scratch = fonts.scratch.clone();
-    let missing =
-        openmt2001::fixtures::scratch("TEXT_SCRATCH").join("deliberately-absent-original-font.tab");
+    let missing_scratch = openmt2001::fixtures::ScratchDirectory::new("TEXT_SCRATCH");
+    let missing = missing_scratch
+        .0
+        .join("deliberately-absent-original-font.tab");
     assert!(!missing.exists());
     assert!(fonts.load_table(0, &missing).unwrap_err().contains("font0"));
     assert_eq!(fonts.fonts[&0].table, table);
@@ -355,6 +357,8 @@ fn shared_text_partial_failure_preserves_retained_owner_and_actual_error_writer_
 #[ignore = "all actual Intro asset inputs/ffmpeg; root owns heavy execution lane"]
 fn shared_text_real_intro_asset_load_retains_process_resource_and_default_ret() {
     //No abbreviated provider: this traverses the real application boundary.
+    let profile_scratch = openmt2001::fixtures::ScratchDirectory::new("TEXT_PROFILE");
+    let save_scratch = openmt2001::fixtures::ScratchDirectory::new("TEXT_SAVES");
     let paths = crate::intro::Paths {
         compatibility: crate::compatibility::Mode::StrictV14,
         installer: path("OPENMT2001_INSTALLER"),
@@ -364,8 +368,8 @@ fn shared_text_real_intro_asset_load_retains_process_resource_and_default_ret() 
         map: path("OPENMT2001_INTRO_MAP"),
         quality: Some("low".into()),
         language: path("OPENMT2001_LANGUAGE"),
-        profile_root: openmt2001::fixtures::scratch("TEXT_PROFILE"),
-        save_root: openmt2001::fixtures::scratch("TEXT_SAVES"),
+        profile_root: profile_scratch.0.clone(),
+        save_root: save_scratch.0.clone(),
     };
     let assets = crate::intro::Assets::load(paths).unwrap();
     let pointer = assets.ui_text.fonts() as *const _;

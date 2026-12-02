@@ -11,12 +11,13 @@ fn capture_saved_preview_manager_stats() {
         let exe_path=openmt2001::fixtures::path("EXE");
         let parameter=openmt2001::fixtures::path("PARAMETERS");
         let language=exe_path.parent().unwrap().parent().unwrap().join("US/language/usa");
+        let profile_scratch = openmt2001::fixtures::ScratchDirectory::new("FRONTEND");
         let inputs=SceneInputs {
         game_data: test_game_data(&executable),
         capabilities: openmt2001::executable::notice::Report::current(),
             process_runtime: None, //legacy fixture, not a process-owner assertion
             compatibility: crate::compatibility::Mode::StrictV14,style:test_board_style(&executable),time_runtime:Default::default(),
-            profile_root:openmt2001::fixtures::scratch("FRONTEND").join("stats-capture-profile"),
+            profile_root: profile_scratch.0.clone(),
             character_names:crate::fresh_city::character_names(&openmt2001::pe::PeImage::parse(&executable).unwrap(),&language).unwrap(),
             installer:parameter.parent().unwrap().parent().unwrap().to_path_buf(),language,
             maps:openmt2001::fixtures::path("MAP").parent().unwrap().to_path_buf(),
@@ -68,6 +69,7 @@ fn capture_saved_preview_strategic_composition() {
         let exe_path = openmt2001::fixtures::path("EXE");
         let parameter = openmt2001::fixtures::path("PARAMETERS");
         let language = exe_path.parent().unwrap().parent().unwrap().join("US/language/usa");
+        let profile_scratch = openmt2001::fixtures::ScratchDirectory::new("FRONTEND");
         let inputs = SceneInputs {
         game_data: test_game_data(&executable),
         capabilities: openmt2001::executable::notice::Report::current(),
@@ -75,7 +77,7 @@ fn capture_saved_preview_strategic_composition() {
             compatibility: crate::compatibility::Mode::StrictV14,
             style: test_board_style(&executable),
             time_runtime: Default::default(),
-            profile_root: openmt2001::fixtures::scratch("FRONTEND").join("strategic-capture-profile"),
+            profile_root: profile_scratch.0.clone(),
             character_names: crate::fresh_city::character_names(
                 &openmt2001::pe::PeImage::parse(&executable).unwrap(), &language).unwrap(),
             installer: parameter.parent().unwrap().parent().unwrap().to_path_buf(),

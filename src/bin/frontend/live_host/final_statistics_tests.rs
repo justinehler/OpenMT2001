@@ -4,30 +4,7 @@ use openmt2001::{
     outcome_notice::Sequence,
 };
 
-struct Scratch(std::path::PathBuf);
-impl Scratch {
-    fn new() -> Self {
-        // Parallel tests share the process id, and macOS clocks tick in
-        // microseconds, so the time alone can repeat. The counter keeps names unique.
-        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let path = std::env::temp_dir().join(format!(
-            "openmt-final-statistics-{}-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos(),
-            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-        ));
-        std::fs::create_dir(&path).unwrap();
-        Self(path)
-    }
-}
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        std::fs::remove_dir_all(&self.0).unwrap();
-    }
-}
+use openmt2001::fixtures::ScratchDirectory;
 fn catalog(id: i32) -> Catalog {
     let mut catalog = Catalog::default();
     for id in [id, id + 1] {
@@ -63,7 +40,7 @@ fn pending(sequence: Sequence) -> Host {
 
 #[test]
 fn final_statistics_result_close_menu_commits_progression_once() {
-    let scratch = Scratch::new();
+    let scratch = ScratchDirectory::new("FINAL_STATISTICS");
     for (sequence, end, won) in [
         (Sequence::Win, 1, true),
         (Sequence::Lose, 2, false),
@@ -209,7 +186,7 @@ fn skirmish_profile_results_preserve_campaign_and_return_to_main() {
 
 #[test]
 fn final_statistics_persistence_retry_does_not_repeat_progression() {
-    let scratch = Scratch::new();
+    let scratch = ScratchDirectory::new("FINAL_STATISTICS");
     let parent = scratch.0.join("blocked");
     std::fs::write(&parent, b"blocked parent").unwrap();
     let path = parent.join("profile.lua");

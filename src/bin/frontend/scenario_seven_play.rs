@@ -161,7 +161,8 @@ fn scenario_seven_requires_natural_scenario_eleven_campaign_unlock() {
         .parent()
         .unwrap()
         .join("scripts");
-    let profile = crate::campaign_store::checkpoint_profile(&image, &scripts, 200011);
+    let (_checkpoint_scratch, profile) =
+        crate::campaign_store::checkpoint_profile(&image, &scripts, 200011);
     let mut catalog = crate::campaign_store::load_catalog(&image, &scripts).unwrap();
     crate::campaign_store::load_progress(&mut catalog, &profile).unwrap();
     for id in [200003, 200004, 200005, 200002, 200012, 200001, 200006] {

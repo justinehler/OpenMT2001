@@ -2,28 +2,7 @@ use super::*;
 use level_script::Hooks as _;
 use openmt2001::level_catalog::{Labels, Registration};
 
-struct Scratch(std::path::PathBuf);
-impl Scratch {
-    fn new() -> Self {
-        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let path = openmt2001::fixtures::scratch("DIRECT_END").join(format!(
-            "direct-end-{}-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos(),
-            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
-        ));
-        std::fs::create_dir_all(&path).unwrap();
-        Self(path)
-    }
-}
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        std::fs::remove_dir_all(&self.0).unwrap();
-    }
-}
+use openmt2001::fixtures::ScratchDirectory;
 fn catalog(id: i32) -> Catalog {
     let mut catalog = Catalog::default();
     for id in [id, id + 1, 200010] {
@@ -81,7 +60,7 @@ fn direct_end_routes_each_offline_origin_and_counts_only_completed_attempts() {
         (500001, 0, ResultMenu::Custom), // native mode-0 Custom branch
     ] {
         for completed in [false, true] {
-            let scratch = Scratch::new();
+            let scratch = ScratchDirectory::new("DIRECT_END");
             let path = scratch.0.join("played.lua");
             let mut catalog = catalog(id);
             let mut host = Host::new([0.; 3]);
@@ -132,7 +111,7 @@ fn direct_end_routes_each_offline_origin_and_counts_only_completed_attempts() {
 
 #[test]
 fn direct_end_awards_once_to_launch_registration_difficulty_and_profile() {
-    let scratch = Scratch::new();
+    let scratch = ScratchDirectory::new("DIRECT_END");
     let profile = scratch.0.join("played.lua");
     let other = scratch.0.join("other.lua");
     let mut catalog = catalog(200001);
@@ -179,7 +158,7 @@ fn direct_end_non_winning_secondary_counts_attempt_without_awarding_win() {
 
 #[test]
 fn direct_end_failed_persistence_retains_award_and_original_request() {
-    let scratch = Scratch::new();
+    let scratch = ScratchDirectory::new("DIRECT_END");
     let parent = scratch.0.join("blocked");
     std::fs::write(&parent, b"file").unwrap();
     let mut catalog = catalog(200001);
@@ -407,7 +386,7 @@ fn public_effect_receipts_precede_cleanup_profile_and_completion() {
     use Step::*;
     use camera_bridge::EndPresentation as Ui;
     for fail_frontend in [false, true] {
-        let scratch = Scratch::new();
+        let scratch = ScratchDirectory::new("DIRECT_END");
         let profile = scratch.0.join("profile.lua");
         let mut catalog = catalog(200001);
         let mut host = Host::new([0.; 3]);

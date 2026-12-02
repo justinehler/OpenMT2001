@@ -23,16 +23,10 @@ fn key(code: KeyCode, down: bool, repeat: bool) -> PhysicalSample {
     }
 }
 
-fn scratch(name: &str) -> PathBuf {
-    let dir = openmt2001::fixtures::scratch("screenshot").join(name);
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).unwrap();
-    dir
-}
-
 #[test]
 fn names_start_at_zero_and_skip_existing_files() {
-    let dir = scratch("names");
+    let scratch = openmt2001::fixtures::ScratchDirectory::new("screenshot");
+    let dir = scratch.0.clone();
     let (first, _) = create_next(&dir).unwrap();
     assert_eq!(first, dir.join("tycoon0000.tga"));
     fs::write(dir.join("tycoon0002.tga"), b"kept").unwrap();
@@ -79,7 +73,8 @@ fn header_stores_low_and_high_dimension_bytes() {
 
 #[test]
 fn save_writes_the_encoded_frame_to_the_next_name() {
-    let dir = scratch("save");
+    let scratch = openmt2001::fixtures::ScratchDirectory::new("screenshot");
+    let dir = scratch.0.clone();
     fs::write(dir.join("tycoon0000.tga"), b"existing").unwrap();
     let path = save(&dir, 1, 1, &[1, 2, 3, 4]).unwrap();
     assert_eq!(path, dir.join("tycoon0001.tga"));
@@ -230,7 +225,8 @@ fn capture_is_window_sized_whatever_the_frame_texture_size() {
     // Surfaces are usually BGRA; the capture target is RGBA either way.
     let blit = Blit::new(&device, wgpu::TextureFormat::Bgra8Unorm);
     let frame = quadrant_frame(&device, &queue, &blit);
-    let dir = scratch("window_size");
+    let scratch = openmt2001::fixtures::ScratchDirectory::new("screenshot");
+    let dir = scratch.0.clone();
 
     // A 1024x768 window: the 1280x960 frame is scaled down to fill it.
     let shot = blit.capture(&device, &queue, &frame, 1024, 768).unwrap();

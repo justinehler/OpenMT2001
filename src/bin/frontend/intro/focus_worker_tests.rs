@@ -4,17 +4,7 @@
 use super::*;
 use std::{cell::RefCell, rc::Rc, thread::JoinHandle, time::Duration};
 
-struct Scratch(PathBuf);
-impl Scratch {
-    fn new() -> Self {
-        Self(openmt2001::fixtures::unique_scratch("TEST_SCRATCH"))
-    }
-}
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
+use openmt2001::fixtures::ScratchDirectory;
 
 fn inputs(profile_root: PathBuf) -> Arc<SceneInputs> {
     let read = |key| fs::read(openmt2001::fixtures::path(key)).unwrap();
@@ -111,7 +101,7 @@ impl Drop for Running {
 }
 
 fn worker_case(fail_loss: bool) {
-    let scratch = Scratch::new();
+    let scratch = ScratchDirectory::new("TEST_SCRATCH");
     let inputs = inputs(scratch.0.join("profiles"));
     let image = openmt2001::pe::PeImage::parse(&inputs.executable).unwrap();
     let catalog =

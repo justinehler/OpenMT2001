@@ -86,19 +86,12 @@ pub fn check_ffmpeg(ffmpeg: &Path) -> Result<(), PlayerFacingError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
 
     struct Install(PathBuf);
 
     impl Install {
         fn new() -> Self {
-            static NEXT: AtomicUsize = AtomicUsize::new(0);
-            let root = std::env::temp_dir().join(format!(
-                "openmt-startup-{}-{}",
-                std::process::id(),
-                NEXT.fetch_add(1, Ordering::Relaxed)
-            ));
-            std::fs::create_dir(&root).unwrap();
+            let root = crate::fixtures::unique_scratch("PLAYER_STARTUP");
             for name in ["assets", "max", "usa"] {
                 std::fs::create_dir(root.join(name)).unwrap();
             }

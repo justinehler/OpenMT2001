@@ -272,7 +272,8 @@ fn exercise_original_bonus_initialization() {
     // Since bb775e1 the character screen starts from the profile's preferred
     // character token (absent: 0, the 4c1c50 profile default) instead of a
     // fixed 4. Store token 4 for this profile so launch carries it through.
-    let profile_root = openmt2001::fixtures::scratch("BONUS_MENU_PROFILE");
+    let profile_scratch = openmt2001::fixtures::ScratchDirectory::new("BONUS_MENU_PROFILE");
+    let profile_root = profile_scratch.0.clone();
     let profile_name = "Bonus initialization";
     crate::menu::preferred_token::Token::new(4)
         .unwrap()
@@ -1813,14 +1814,8 @@ fn tutorial_three_to_five_body(
     // Tutorial 3 starts on Pacific Avenue and reuses the wired compass
     // control before opening the Strategic View information sequence.
     let tutorial_three = crate::scenarios::find(100002).unwrap();
-    let profile = openmt2001::fixtures::scratch("ECONOMY").join(format!(
-        "tutorial3-{}-{}.profile",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
+    let profile_scratch = openmt2001::fixtures::ScratchDirectory::new("ECONOMY");
+    let profile = profile_scratch.0.join("progress.lua");
     if profile.exists() {
         fs::remove_file(&profile).unwrap();
     }
@@ -3221,14 +3216,8 @@ fn tutorial_six_management_flow(hover_only: bool) {
         board: &board,
         file: &file,
     };
-    let profile = openmt2001::fixtures::scratch("ECONOMY").join(format!(
-        "tutorial6-lifecycle-{}-{}.lua",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
+    let profile_scratch = openmt2001::fixtures::ScratchDirectory::new("ECONOMY");
+    let profile = profile_scratch.0.join("progress.lua");
     crate::campaign_store::save_progress(&session.catalog, &profile).unwrap();
     session.campaign_profile = Some(profile.clone());
     let prompt_assets =
@@ -4215,14 +4204,8 @@ fn original_tutorial_twelve_lease_auction_flow() {
         },
     )
     .unwrap();
-    let profile = openmt2001::fixtures::scratch("ECONOMY").join(format!(
-        "tutorial12-{}-{}.profile",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
+    let profile_scratch = openmt2001::fixtures::ScratchDirectory::new("ECONOMY");
+    let profile = profile_scratch.0.join("progress.lua");
     crate::campaign_store::save_progress(&session.catalog, &profile).unwrap();
     session.campaign_profile = Some(profile.clone());
     let assets = super::super::CommandAssets {
@@ -4978,14 +4961,8 @@ fn original_tutorial_ten_eleven_utility_railroad_flow() {
             },
         )
         .unwrap();
-        let profile = openmt2001::fixtures::scratch("ECONOMY").join(format!(
-            "tutorial{id}-{}-{}.profile",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let profile_scratch = openmt2001::fixtures::ScratchDirectory::new("ECONOMY");
+        let profile = profile_scratch.0.join("progress.lua");
         crate::campaign_store::save_progress(&session.catalog, &profile).unwrap();
         session.campaign_profile = Some(profile.clone());
         let mut host = crate::live_host::Host::new([0., 20., 0.]);
@@ -5243,14 +5220,8 @@ fn tutorial_nine_auction_flow(lease_only: bool) {
         board: &board,
         file: &file,
     };
-    let profile = openmt2001::fixtures::scratch("ECONOMY").join(format!(
-        "tutorial9-lifecycle-{}-{}.lua",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
+    let profile_scratch = openmt2001::fixtures::ScratchDirectory::new("ECONOMY");
+    let profile = profile_scratch.0.join("progress.lua");
     crate::campaign_store::save_progress(&session.catalog, &profile).unwrap();
     session.campaign_profile = Some(profile.clone());
     let prompt_assets =

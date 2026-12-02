@@ -288,7 +288,8 @@ fn unaligned_capture_rows_are_tightly_packed_in_png() {
     let empty = renderer
         .prepare(&[], glam::Mat4::IDENTITY.to_cols_array(), None)
         .unwrap();
-    let path = output_path(&format!("frontend/unaligned-{}.png", std::process::id()));
+    let scratch = openmt2001::fixtures::ScratchDirectory::new("CAPTURE");
+    let path = scratch.0.join("unaligned.png");
     capture_impl_at_size(
         &renderer,
         &[],
