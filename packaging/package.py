@@ -216,7 +216,8 @@ def archive(root, target):
     package = staging / ("OpenMT2001.app" if target.startswith("macos-") else package_name(target))
     required, allowed = package_files(target)
     validate_tree(staging, allowed, required)
-    if target.startswith("linux-") and stat.S_IMODE((package / "OpenMT2001.desktop").stat().st_mode) != 0o755:
+    # Windows file systems carry no Unix modes: the archive member mode is checked by inspect().
+    if target.startswith("linux-") and os.name != "nt" and stat.S_IMODE((package / "OpenMT2001.desktop").stat().st_mode) != 0o755:
         raise ValueError("Linux desktop launcher must have mode 0755")
     if target.startswith("windows-"):
         check_windows_binaries(package)

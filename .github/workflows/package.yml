@@ -42,12 +42,17 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           apt-get update
-          DEBIAN_FRONTEND=noninteractive apt-get install -y build-essential pkg-config git curl ca-certificates python3 libasound2-dev libxkbcommon-dev nasm
+          DEBIAN_FRONTEND=noninteractive apt-get install -y build-essential pkg-config git curl ca-certificates python3 libasound2-dev libxkbcommon-dev nasm software-properties-common
+          # setup-python's cached builds need the host's newer glibc, so take Python 3.12 from deadsnakes
+          # (the packaging scripts use tomllib) and make it the default python/python3.
+          add-apt-repository -y ppa:deadsnakes/ppa
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y python3.12 python3.12-venv
+          ln -sf /usr/bin/python3.12 /usr/local/bin/python
+          ln -sf /usr/bin/python3.12 /usr/local/bin/python3
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
-        env:
-          # The host's cached Python was linked against ubuntu-24.04 libraries.
-          RUNNER_TOOL_CACHE: ${{ matrix.container && format('{0}/python-ubuntu22', runner.temp) || runner.tool_cache }}
+        if: ${{ !matrix.container }}
         with:
           python-version: '3.12'
       - name: Build identity

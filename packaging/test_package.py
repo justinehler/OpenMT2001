@@ -168,6 +168,29 @@ class PackagingTests(unittest.TestCase):
                 self.assertEqual(bundle.extractfile("OpenMT2001.app/Contents/_CodeSignature/CodeResources").read(),
                                  signature.read_bytes())
 
+    @unittest.skipUnless(os.name == "posix", "POSIX executable modes")
+    def test_macos_archive_preserves_modes_and_has_no_appledouble_entries(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.fixture(root)
+            with patch.dict(os.environ, OPENMT_COMMIT="a" * 40):
+                app = package.stage(root, "macos-arm64")
+            (app / "Contents/Info.plist").write_text("synthetic metadata\n")
+            (app / "Contents/Resources/OpenMT2001.icns").write_text("synthetic icon\n")
+            signature = app / "Contents/_CodeSignature/CodeResources"
+            signature.parent.mkdir()
+            signature.write_bytes(b"synthetic resource seal\n")
+            for name in ("openmt2001", "ffmpeg"):
+                (app / "Contents/MacOS" / name).chmod(0o755)
+            with tarfile.open(package.archive(root, "macos-arm64")) as bundle:
+                self.assertFalse(any(part.startswith("._") for name in bundle.getnames()
+                                     for part in Path(name).parts))
+                for name in ("openmt2001", "ffmpeg"):
+                    member = bundle.getmember(f"OpenMT2001.app/Contents/MacOS/{name}")
+                    self.assertEqual(member.mode, 0o755)
+                self.assertEqual(bundle.extractfile("OpenMT2001.app/Contents/_CodeSignature/CodeResources").read(),
+                                 signature.read_bytes())
+
     def test_staging_rejects_unexpected_decoder_files(self):
         for name in ("licenses/invented-player-data.bin", "licenses/nested/invented.txt",
                      "licenses/ffmpeg-invented.tar.xz", "invented-local-data.bin"):
