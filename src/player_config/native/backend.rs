@@ -1,10 +1,15 @@
 //! A data-only boundary for setup dialogs, also used by invented-data tests.
 use rfd::{MessageButtons, MessageDialogResult, MessageLevel};
 use std::path::{Path, PathBuf};
+#[cfg(any(target_os = "linux", test))]
+mod linux;
 
 pub(super) trait Backend {
     fn message(&mut self, request: MessageDialog) -> MessageDialogResult;
     fn pick(&mut self, request: FileDialog, folder: bool) -> Option<PathBuf>;
+    fn take_failure(&mut self) -> Option<String> {
+        None
+    }
 }
 
 pub(super) struct MessageDialog {
@@ -99,16 +104,35 @@ impl FileDialog {
     }
 }
 
-pub(super) struct SystemBackend;
+#[derive(Default)]
+pub(super) struct SystemBackend {
+    failure: Option<String>,
+}
 impl Backend for SystemBackend {
-    fn message(&mut self, request: MessageDialog) -> MessageDialogResult {
-        rfd::MessageDialog::new()
-            .set_title(request.title)
-            .set_description(request.description)
-            .set_level(request.level)
-            .set_buttons(request.buttons)
-            .show()
+    fn take_failure(&mut self) -> Option<String> {
+        self.failure.take()
     }
+    fn message(&mut self, request: MessageDialog) -> MessageDialogResult {
+        #[cfg(target_os = "linux")]
+        {
+            let mut runtime = linux::SystemRuntime::default();
+            let result = linux::message(&request, &mut runtime);
+            if let Some(error) = runtime.failure {
+                self.failure = Some(error);
+            }
+            result
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            rfd::MessageDialog::new()
+                .set_title(request.title)
+                .set_description(request.description)
+                .set_level(request.level)
+                .set_buttons(request.buttons)
+                .show()
+        }
+    }
+
     fn pick(&mut self, request: FileDialog, folder: bool) -> Option<PathBuf> {
         let mut dialog = rfd::FileDialog::new().set_title(request.title);
         if let Some(directory) = request.directory {

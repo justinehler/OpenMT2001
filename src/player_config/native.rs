@@ -25,7 +25,7 @@ pub fn show_error(message: &str) {
         .set_level(MessageLevel::Error)
         .set_description(message)
         .set_buttons(MessageButtons::Ok)
-        .show(&mut SystemBackend);
+        .show(&mut SystemBackend::default());
 }
 /// Modal errors belong only to a double-click launch or a setup flow that
 /// actually opened a picker. Console/automation launches keep stderr + exit code.
@@ -474,15 +474,15 @@ pub fn resolve(
         })
         .map(Some);
     }
-    resolve_setup_at(
-        setup,
-        &config_path()?,
-        GamePaths::default(),
-        &mut NativeDialogs {
-            launch,
-            backend: SystemBackend,
-        },
-    )
+    let mut dialogs = NativeDialogs {
+        launch,
+        backend: SystemBackend::default(),
+    };
+    let result = resolve_setup_at(setup, &config_path()?, GamePaths::default(), &mut dialogs);
+    if let Some(error) = dialogs.backend.take_failure() {
+        return Err(error);
+    }
+    result
 }
 
 fn resolve_console(
