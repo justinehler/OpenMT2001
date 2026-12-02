@@ -59,7 +59,10 @@ pub fn quote(
         .ok_or("quote owner leaves roster")?
         .reference;
     let mut utility_owners = [0; 4];
-    for (result, index) in utility_owners.iter_mut().zip([2, 35, 39, 42]) {
+    for (result, index) in utility_owners
+        .iter_mut()
+        .zip(crate::gameplay_values::board_blocks::UTILITY_BLOCKS)
+    {
         let id = city.categories[index][5];
         if id != 0 {
             *result = roster
@@ -905,7 +908,8 @@ impl Runtime<'_> {
                     &context.read(),
                     |call| event(call, &*context.clock),
                 );
-                self.utilities.owners = [2, 35, 39, 42].map(|i| self.city.categories[i][5]);
+                self.utilities.owners = crate::gameplay_values::board_blocks::UTILITY_BLOCKS
+                    .map(|i| self.city.categories[i][5]);
                 result
             }
             0x1d => {
@@ -1116,7 +1120,8 @@ impl Runtime<'_> {
                     &context.read(),
                     |call| event(call, &*context.clock),
                 );
-                self.utilities.owners = [2, 35, 39, 42].map(|i| self.city.categories[i][5]);
+                self.utilities.owners = crate::gameplay_values::board_blocks::UTILITY_BLOCKS
+                    .map(|i| self.city.categories[i][5]);
                 result
             }
             Command::EventCard(command) => {
@@ -2038,7 +2043,8 @@ fn bind_open(
         players: &identities,
         resident_count: city.ledgers.residents.active_count as usize,
     };
-    utilities.owners = [2, 35, 39, 42].map(|i| world.categories[i][5]);
+    utilities.owners =
+        crate::gameplay_values::board_blocks::UTILITY_BLOCKS.map(|i| world.categories[i][5]);
     let mut runtime = business_binding::Runtime {
         building_base: 0x591318,
         products: &city.catalog.products,

@@ -24,26 +24,28 @@ impl Halo {
 
 /// 00449360 initializes this local RNG independently of the simulation streams.
 pub fn lamps(blocks: &[Block]) -> Vec<Halo> {
-    let mut random = 0x016569bf_u32;
+    use crate::gameplay_values::street;
+    let mut random = street::STREET_LAMP_RNG_SEED;
     crate::street_furniture::lamps(blocks)
         .into_iter()
         .map(|pose| {
             random = random.wrapping_mul(0x343fd).wrapping_add(0x269ec3);
             let mut position = pose.position;
+            let inward = street::STREET_LAMP_GLOW_INWARD_OFFSET;
             // Glow centers are at +/-38; the model bases are at +/-41.
             match pose.yaw as u32 {
-                270 => position[2] -= 3.,
-                180 => position[0] -= 3.,
-                90 => position[2] += 3.,
-                _ => position[0] += 3.,
+                270 => position[2] -= inward,
+                180 => position[0] -= inward,
+                90 => position[2] += inward,
+                _ => position[0] += inward,
             }
-            position[1] = 17.;
+            position[1] = street::STREET_LAMP_GLOW_HEIGHT;
             Halo {
                 position,
                 threshold: (((random >> 16) & 0x7fff) % 257) as i16,
-                radius: 5.,
-                depth_offset: -1.,
-                argb: 0xffffffff,
+                radius: street::STREET_LAMP_GLOW_RADIUS,
+                depth_offset: street::STREET_LAMP_GLOW_DEPTH_OFFSET,
+                argb: street::STREET_LAMP_GLOW_ARGB,
             }
         })
         .collect()
@@ -52,6 +54,7 @@ pub fn lamps(blocks: &[Block]) -> Vec<Halo> {
 /// 004b5860 admits locator i only below executable table545568[i&15].
 /// The comparison is strict here, unlike the street lamps' inclusive threshold.
 pub fn road_lights(mesh: &CachedMesh<'_>, thresholds: &[u8; 16]) -> Result<Vec<Halo>, String> {
+    use crate::gameplay_values::street;
     mesh.opaque_records_28
         .as_chunks::<28>()
         .0
@@ -70,9 +73,9 @@ pub fn road_lights(mesh: &CachedMesh<'_>, thresholds: &[u8; 16]) -> Result<Vec<H
             Ok(Halo {
                 position,
                 threshold: i16::from(thresholds[i & 15]) - 1,
-                radius: 5.,
-                depth_offset: -2.,
-                argb: 0xafffffaf,
+                radius: street::ROAD_LIGHT_RADIUS,
+                depth_offset: street::ROAD_LIGHT_DEPTH_OFFSET,
+                argb: street::ROAD_LIGHT_ARGB,
             })
         })
         .collect()
@@ -562,21 +565,23 @@ mod tests {
             flags: 0,
             street_sides: 1 | 4,
         };
+        use crate::gameplay_values::street;
         let halos = lamps(&[block]);
+        let y = street::STREET_LAMP_GLOW_HEIGHT;
         assert_eq!(
             halos.iter().map(|h| h.position).collect::<Vec<_>>(),
             [
-                [84., 17., -162.],
-                [116., 17., -162.],
-                [116., 17., -238.],
-                [84., 17., -238.]
+                [84., y, -162.],
+                [116., y, -162.],
+                [116., y, -238.],
+                [84., y, -238.]
             ]
         );
-        assert!(
-            halos
-                .iter()
-                .all(|h| h.radius == 5. && h.argb == 0xffffffff && h.depth_offset == -1.)
-        );
+        assert!(halos.iter().all(|h| {
+            h.radius == street::STREET_LAMP_GLOW_RADIUS
+                && h.argb == street::STREET_LAMP_GLOW_ARGB
+                && h.depth_offset == street::STREET_LAMP_GLOW_DEPTH_OFFSET
+        }));
         for halo in halos {
             assert!(halo.visible(0, true));
             assert!(halo.visible(halo.threshold.min(254) as u8, true));
@@ -628,7 +633,11 @@ mod tests {
         assert_eq!(halo.position, [12., 10., -30.]);
         assert_eq!(
             (halo.radius, halo.depth_offset, halo.argb),
-            (5., -2., 0xafffffaf)
+            (
+                crate::gameplay_values::street::ROAD_LIGHT_RADIUS,
+                crate::gameplay_values::street::ROAD_LIGHT_DEPTH_OFFSET,
+                crate::gameplay_values::street::ROAD_LIGHT_ARGB,
+            )
         );
         assert!(halo.visible(99, true));
         assert!(!halo.visible(100, true));

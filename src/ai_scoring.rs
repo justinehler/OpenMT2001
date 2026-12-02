@@ -48,6 +48,7 @@ pub fn contribute(
     scores: &mut [i32; 2],
     mut query: impl FnMut(Query) -> Result<Reply, String>,
 ) -> Result<(), String> {
+    use crate::gameplay_values::ai_weights::STRATEGIC_SCORING as W;
     let mut total = 0i32;
     match entry {
         0x47a140 => {
@@ -55,7 +56,7 @@ pub fn contribute(
                 let size = query(Query::GroupSize(index))?.value as i32;
                 let owned = query(Query::OwnedInGroup(index))?.value as i32;
                 if size.wrapping_sub(owned) == 1 {
-                    total = total.wrapping_add(100);
+                    total = total.wrapping_add(W.near_monopoly_bonus);
                 }
             }
         }
@@ -68,7 +69,7 @@ pub fn contribute(
                 let size = query(Query::GroupSize(index))?.value;
                 let owned = query(Query::OwnedInGroup(index))?.value;
                 if matches!((size, owned), (3, 1) | (4, 2)) {
-                    total = total.wrapping_add(60);
+                    total = total.wrapping_add(W.partial_utility_group_bonus);
                 }
             }
         }
@@ -94,15 +95,15 @@ pub fn contribute(
                     && player.bytes[0x178 + category as usize] != 0
                 {
                     let area = query(Query::OccupiedArea(category))?.value as i32;
-                    total = total.wrapping_add(49i32.wrapping_sub(area));
+                    total = total.wrapping_add(W.max_buildable_area.wrapping_sub(area));
                 }
             }
         }
         0x47a3b0 | 0x47a3f0 => {
             let (wanted, weight) = if entry == 0x47a3b0 {
-                (0, 200)
+                (0, W.zero_landscape_bonus)
             } else {
-                (1, 100)
+                (1, W.one_landscape_bonus)
             };
             for group in 0..12 {
                 if query(Query::OwnsGroup(group))?.value as u8 != 0
@@ -115,8 +116,9 @@ pub fn contribute(
         0x47a430 => {
             let cash =
                 crate::economy::ftol_low_word(f64::from(f32::from_bits(word(&player.bytes, 4))));
-            if query(Query::OwnedCategories)?.value == 0 && cash > 2000 {
-                total = (cash - 2000) / 1000 + 50;
+            if query(Query::OwnedCategories)?.value == 0 && cash > W.landless_cash_threshold {
+                total = (cash - W.landless_cash_threshold) / W.landless_cash_divisor
+                    + W.landless_cash_base_bonus;
             }
         }
         0x47a490 => {
@@ -132,7 +134,7 @@ pub fn contribute(
                     && peer.bytes[0x1bc] != player.bytes[0x1bc]
                     && owned < (query(Query::BusinessCount(slot as u32))?.value as i32)
                 {
-                    total = total.wrapping_add(40);
+                    total = total.wrapping_add(W.rival_ahead_bonus);
                 }
             }
         }
@@ -154,7 +156,10 @@ fn income_weight(mut amount: Sum, image: &PeImage<'_>) -> Result<i32, String> {
     if amount.compare(Sum::from_i32(value)).is_gt() {
         value = value.wrapping_add(1);
     }
-    Ok(value.wrapping_mul(50).min(300))
+    let weights = crate::gameplay_values::ai_weights::STRATEGIC_SCORING;
+    Ok(value
+        .wrapping_mul(weights.income_weight_step)
+        .min(weights.income_weight_cap))
 }
 
 ///467820/467840. Stage2 weights use the first score; stage1 the second.
@@ -193,9 +198,18 @@ fn choose_with(
     if player.bytes[0x1e44] > 1 {
         return Ok(1);
     }
+    use crate::gameplay_values::ai_weights::STRATEGIC_SCORING as W;
     let first_day = evaluate(None, player, &mut [0; 2])? as u8 != 0;
-    let mut stage2 = if first_day { -50i32 } else { 0 };
-    let mut stage1 = if first_day { 30i32 } else { 0 };
+    let mut stage2 = if first_day {
+        W.first_day_stage2_bias
+    } else {
+        0
+    };
+    let mut stage1 = if first_day {
+        W.first_day_stage1_bias
+    } else {
+        0
+    };
     for (entry, target_stage2) in [
         (0x47a140, true),
         (0x47a1c0, true),
@@ -219,7 +233,7 @@ fn choose_with(
         }
     }
     if mode == 6 {
-        stage1 = stage1.wrapping_add(100);
+        stage1 = stage1.wrapping_add(W.mode6_stage1_bonus);
     }
     if let Some(tick) = crate::ai_trace::tick() {
         eprintln!(
@@ -409,5 +423,191 @@ mod tests {
             assert_eq!(player.bytes, after, "{name} full player/RNG");
         }
         assert!(r.0.is_empty());
+    }
+
+    #[test]
+    fn strategic_scoring_uses_gameplay_value_weights() {
+        use crate::gameplay_values::ai_weights::STRATEGIC_SCORING as W;
+
+        let mut bytes = [0u8; 128];
+        bytes[..2].copy_from_slice(b"MZ");
+        put(&mut bytes, 0x3c, 64);
+        bytes[64..68].copy_from_slice(b"PE\0\0");
+        bytes[68..70].copy_from_slice(&0x14cu16.to_le_bytes());
+        bytes[84..86].copy_from_slice(&32u16.to_le_bytes());
+        bytes[88..90].copy_from_slice(&0x10bu16.to_le_bytes());
+        let mut builder = crate::game_data::StoreBuilder::new(Default::default());
+        builder
+            .declare(
+                crate::game_data::world::GROUP_MEMBERSHIP,
+                crate::game_data::SourceId(0),
+                0,
+                vec![],
+                vec![],
+            )
+            .unwrap();
+        builder
+            .insert(
+                crate::game_data::world::GROUP_MEMBERSHIP,
+                crate::game_data::world::GroupMembership {
+                    categories: [[0i32; 4]; 12],
+                },
+                false,
+            )
+            .unwrap();
+        builder
+            .declare(
+                TARGET_PARAMETERS,
+                crate::game_data::SourceId(0),
+                0,
+                vec![],
+                vec![],
+            )
+            .unwrap();
+        builder
+            .insert(
+                TARGET_PARAMETERS,
+                crate::game_data::ai::TargetParameters {
+                    shortfall_base: 100.0,
+                    income_percent: 0.01,
+                    income_floor: 0.0,
+                    surplus_bias: 50.0,
+                    cutoff_scale: 1.0,
+                    history_start: 0.0,
+                    utility_percent: 1.0,
+                    utility_categories: [[0; 4]; 2],
+                },
+                false,
+            )
+            .unwrap();
+        let data = builder.finish().unwrap();
+        let image = PeImage::with_game_data(&bytes, &data).unwrap();
+        let mut player = Player {
+            reference: 1,
+            bytes: vec![0; 0x1e50],
+            auxiliaries: vec![],
+        };
+        player.bytes[0x1bc] = 0;
+        player.bytes[0x178] = 1;
+        put(&mut player.bytes, 4, 4000.0f32.to_bits());
+        let mut peer = Player {
+            reference: 2,
+            bytes: vec![0; 0x1e50],
+            auxiliaries: vec![],
+        };
+        peer.bytes[0x10] = 1;
+        peer.bytes[0x1bc] = 1;
+        let peers = [None, Some(&peer)];
+
+        // 0x47a140: one group with size - owned == 1
+        let mut scores = [0, 0];
+        contribute(0x47a140, &player, &peers, 2, &image, &mut scores, |q| {
+            Ok(match q {
+                Query::GroupSize(0) => Reply::from(3),
+                Query::OwnedInGroup(0) => Reply::from(2),
+                _ => Reply::from(0),
+            })
+        })
+        .unwrap();
+        assert_eq!(scores[0], W.near_monopoly_bonus);
+
+        // 0x47a1c0: one utility/transport group with (3, 1)
+        let mut scores = [0, 0];
+        contribute(0x47a1c0, &player, &peers, 2, &image, &mut scores, |q| {
+            Ok(match q {
+                Query::UtilityOrTransport(_) => Reply::from(1),
+                Query::GroupSize(0) => Reply::from(3),
+                Query::OwnedInGroup(0) => Reply::from(1),
+                _ => Reply::from(0),
+            })
+        })
+        .unwrap();
+        assert_eq!(scores[0], W.partial_utility_group_bonus);
+
+        // 0x47a360: owned category 0 with occupied area 9
+        let mut scores = [0, 0];
+        contribute(0x47a360, &player, &peers, 2, &image, &mut scores, |q| {
+            Ok(match q {
+                Query::OccupiedArea(0) => Reply::from(9),
+                _ => Reply::from(0),
+            })
+        })
+        .unwrap();
+        assert_eq!(scores[0], W.max_buildable_area - 9);
+
+        // 0x47a3b0 & 0x47a3f0
+        let mut scores = [0, 0];
+        contribute(0x47a3b0, &player, &peers, 2, &image, &mut scores, |q| {
+            Ok(match q {
+                Query::OwnsGroup(0) => Reply::from(1),
+                _ => Reply::from(0),
+            })
+        })
+        .unwrap();
+        assert_eq!(scores[0], W.zero_landscape_bonus);
+
+        let mut scores = [0, 0];
+        contribute(0x47a3f0, &player, &peers, 2, &image, &mut scores, |q| {
+            Ok(match q {
+                Query::OwnsGroup(0) => Reply::from(1),
+                Query::LandscapeCount(0) => Reply::from(1),
+                _ => Reply::from(0),
+            })
+        })
+        .unwrap();
+        assert_eq!(scores[0], W.one_landscape_bonus);
+
+        // 0x47a430: landless with cash 4000
+        let mut scores = [0, 0];
+        contribute(0x47a430, &player, &peers, 2, &image, &mut scores, |_| {
+            Ok(Reply::from(0))
+        })
+        .unwrap();
+        assert_eq!(
+            scores[0],
+            (4000 - W.landless_cash_threshold) / W.landless_cash_divisor
+                + W.landless_cash_base_bonus
+        );
+
+        // 0x47a490: one rival with more businesses
+        let mut scores = [0, 0];
+        contribute(0x47a490, &player, &peers, 2, &image, &mut scores, |q| {
+            Ok(match q {
+                Query::BusinessCount(1) => Reply::from(3),
+                _ => Reply::from(0),
+            })
+        })
+        .unwrap();
+        assert_eq!(scores[0], W.rival_ahead_bonus);
+
+        // income_weight cap
+        assert_eq!(
+            income_weight(Sum::from_i32(10_000), &image).unwrap(),
+            W.income_weight_cap
+        );
+        assert_eq!(
+            income_weight(Sum::from_i32(100), &image).unwrap(),
+            W.income_weight_step
+        );
+
+        // choose_with: first day + mode 6 -> stage2 = first_day_stage2_bias (<0),
+        // stage1 = first_day_stage1_bias + mode6_stage1_bonus (>0) => returns 1
+        let mut seen = None;
+        let choice = choose_with(&mut player, 6, |entry, _, pair| {
+            if entry.is_none() {
+                Ok(1)
+            } else {
+                if entry == Some(0x47a140) {
+                    seen = Some(*pair);
+                }
+                Ok(0)
+            }
+        })
+        .unwrap();
+        assert_eq!(
+            seen,
+            Some([W.first_day_stage2_bias, W.first_day_stage1_bias])
+        );
+        assert_eq!(choice, 1);
     }
 }

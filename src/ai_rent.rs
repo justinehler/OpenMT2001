@@ -34,7 +34,7 @@ impl<'a, 'b> Inputs<'a, 'b> {
 }
 
 /// Telecom, gas, water and electrical categories, in `Utilities` order.
-const UTILITY_CATEGORIES: [usize; 4] = [2, 35, 39, 42];
+const UTILITY_CATEGORIES: [usize; 4] = crate::gameplay_values::board_blocks::UTILITY_BLOCKS;
 
 /// Snapshot residential candidates before adjusting any settings. Duplicate
 /// ownership entries remain duplicate visits, as in original46b270.

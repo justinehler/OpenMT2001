@@ -935,24 +935,28 @@ impl Menu {
             || self.settings.page.is_some()
             || self.multiplayer.visible
             || self.skirmish.visible()
-            || self.load.visible
         {
             return None;
         }
         // Captured tracks keep ownership outside their rectangle (432360).
         if self.pressed
-            && (self.profile.visible && self.profile.is_scroll_track(self.pressed_origin)
+            && (self.load.visible && self.load.is_scroll_track(self.pressed_origin)
+                || self.profile.visible && self.profile.is_scroll_track(self.pressed_origin)
                 || self.single.visible && self.single.is_scroll_track(self.pressed_origin))
         {
             return None;
         }
         let i = self.pointer_position.and_then(|p| self.hit(p))?;
-        if self.profile.visible {
+        if self.single.visible {
+            self.single.held_control(i).map(|kind| ((7, i), kind))
+        } else if self.load.visible {
+            self.load
+                .scroll_arrow(i)
+                .then_some(((13, i), PickerControl::Repeat))
+        } else if self.profile.visible {
             self.profile
                 .scroll_arrow(i)
                 .then_some(((6, i), PickerControl::Repeat))
-        } else if self.single.visible {
-            self.single.held_control(i).map(|kind| ((7, i), kind))
         } else {
             None
         }
@@ -965,10 +969,10 @@ impl Menu {
         let target = self.picker_target();
         if self.picker_input.sample(target, service) {
             let ((page, i), _) = target.unwrap();
-            if page == 6 {
-                self.profile.activate(i);
-            } else {
-                self.single.activate(i);
+            match page {
+                6 => self.profile.activate(i),
+                13 => self.load.activate(i),
+                _ => self.single.activate(i),
             }
             self.dirty = true;
         }

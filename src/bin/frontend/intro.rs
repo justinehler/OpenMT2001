@@ -1746,7 +1746,8 @@ impl Intro {
         let active = !self.focus_pending() && self.loading.is_none();
         if active && let Some(view) = self.inspection.as_mut().filter(|view| view.save_visible()) {
             let pointer = view.pointer.map(|p| p.map(|v| v as f32 * 0.5));
-            view.save_dialog.drag(&self.assets.save_dialog, pointer);
+            view.save_dialog
+                .service_held(&self.assets.save_dialog, pointer);
         }
         let Some(view) = self.inspection.as_mut().filter(|view| {
             active

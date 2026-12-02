@@ -33,9 +33,6 @@ pub struct DrawSpan {
 struct Source {
     descriptors: &'static [u32],
     path: ModelPath,
-    vertices: usize,
-    parts: usize,
-    triangles: usize,
 }
 
 #[derive(Debug)]
@@ -44,6 +41,13 @@ enum ModelPath {
     Static(usize),
 }
 impl ModelPath {
+    fn counts(&self) -> openmt2001::gameplay_values::models::StaticModelCounts {
+        match *self {
+            Self::Roof(row) => openmt2001::gameplay_values::models::ROOF_MODEL_COUNTS[row],
+            Self::Static(row) => openmt2001::gameplay_values::models::STATIC_MODEL_COUNTS[row],
+        }
+    }
+
     fn resolve<'a>(&'a self, image: &'a PeImage<'_>) -> Result<Option<&'a str>, String> {
         match self {
             Self::Roof(row) => {
@@ -79,261 +83,150 @@ const SOURCES: &[Source] = &[
     Source {
         descriptors: &[0x0200_0002],
         path: ModelPath::Static(0),
-        vertices: 52,
-        parts: 3,
-        triangles: 24,
     },
     Source {
         descriptors: &[0x0200_0003],
         path: ModelPath::Static(1),
-        vertices: 162,
-        parts: 5,
-        triangles: 84,
     },
     Source {
         descriptors: &[0x0200_0005],
         path: ModelPath::Roof(0),
-        vertices: 48,
-        parts: 3,
-        triangles: 26,
     },
     Source {
         descriptors: &[0x0200_0006],
         path: ModelPath::Roof(1),
-        vertices: 77,
-        parts: 6,
-        triangles: 38,
     },
     Source {
         descriptors: &[0x0200_0007],
         path: ModelPath::Roof(2),
-        vertices: 25,
-        parts: 2,
-        triangles: 12,
     },
     Source {
         descriptors: &[0x0200_0008],
         path: ModelPath::Roof(3),
-        vertices: 40,
-        parts: 4,
-        triangles: 20,
     },
     Source {
         descriptors: &[0x0200_0009],
         path: ModelPath::Roof(4),
-        vertices: 40,
-        parts: 3,
-        triangles: 20,
     },
     Source {
         descriptors: &[0x0200_000a],
         path: ModelPath::Roof(5),
-        vertices: 50,
-        parts: 3,
-        triangles: 24,
     },
     Source {
         descriptors: &[0x0200_000b],
         path: ModelPath::Roof(6),
-        vertices: 109,
-        parts: 2,
-        triangles: 54,
     },
     Source {
         descriptors: &[0x0200_000c],
         path: ModelPath::Roof(7),
-        vertices: 29,
-        parts: 4,
-        triangles: 13,
     },
     Source {
         descriptors: &[0x0200_000d],
         path: ModelPath::Roof(8),
-        vertices: 56,
-        parts: 3,
-        triangles: 22,
     },
     Source {
         descriptors: &[0x0200_000e],
         path: ModelPath::Roof(9),
-        vertices: 55,
-        parts: 2,
-        triangles: 28,
     },
     Source {
         descriptors: &[ROOFTOP11_DESCRIPTOR],
         path: ModelPath::Roof(10),
-        vertices: 20,
-        parts: 2,
-        triangles: 10,
     },
     Source {
         descriptors: &[0x0200_0010],
         path: ModelPath::Roof(11),
-        vertices: 44,
-        parts: 2,
-        triangles: 28,
     },
     Source {
         descriptors: &[0x0200_0011],
         path: ModelPath::Roof(12),
-        vertices: 96,
-        parts: 4,
-        triangles: 68,
     },
     Source {
         descriptors: &[0x0200_0012],
         path: ModelPath::Roof(13),
-        vertices: 46,
-        parts: 2,
-        triangles: 34,
     },
     Source {
         descriptors: &[0x0200_0013],
         path: ModelPath::Roof(14),
-        vertices: 38,
-        parts: 2,
-        triangles: 18,
     },
     Source {
         descriptors: &[0x0200_0014],
         path: ModelPath::Roof(15),
-        vertices: 25,
-        parts: 2,
-        triangles: 12,
     },
     Source {
         descriptors: &[0x0200_0015],
         path: ModelPath::Roof(16),
-        vertices: 40,
-        parts: 2,
-        triangles: 20,
     },
     Source {
         descriptors: &[0x0200_0016],
         path: ModelPath::Roof(17),
-        vertices: 40,
-        parts: 2,
-        triangles: 20,
     },
     Source {
         descriptors: &[0x0200_0017],
         path: ModelPath::Roof(18),
-        vertices: 34,
-        parts: 2,
-        triangles: 28,
     },
     Source {
         descriptors: &[0x0200_0018],
         path: ModelPath::Roof(19),
-        vertices: 40,
-        parts: 3,
-        triangles: 20,
     },
     Source {
         descriptors: &[0x0200_0026],
         path: ModelPath::Static(2),
-        vertices: 185,
-        parts: 5,
-        triangles: 132,
     },
     Source {
         descriptors: &[0x0200_0037],
         path: ModelPath::Static(3),
-        vertices: 104,
-        parts: 6,
-        triangles: 60,
     },
     Source {
         descriptors: &[0x0200_003b],
         path: ModelPath::Static(4),
-        vertices: 173,
-        parts: 2,
-        triangles: 124,
     },
     Source {
         descriptors: &[0x0200_003e],
         path: ModelPath::Static(5),
-        vertices: 166,
-        parts: 7,
-        triangles: 126,
     },
     Source {
         descriptors: &[0x0200_003f],
         path: ModelPath::Static(6),
-        vertices: 175,
-        parts: 6,
-        triangles: 126,
     },
     Source {
         descriptors: &[0x0200_0041],
         path: ModelPath::Static(7),
-        vertices: 391,
-        parts: 8,
-        triangles: 314,
     },
     Source {
         descriptors: &[0x0200_0042],
         path: ModelPath::Static(8),
-        vertices: 353,
-        parts: 6,
-        triangles: 254,
     },
     Source {
         descriptors: &[0x44, 0x0200_0044],
         path: ModelPath::Static(9),
-        vertices: 20,
-        parts: 2,
-        triangles: 10,
     },
     Source {
         descriptors: &[0x0200_0049],
         path: ModelPath::Static(10),
-        vertices: 154,
-        parts: 2,
-        triangles: 90,
     },
     Source {
         descriptors: &[0x0200_004a],
         path: ModelPath::Static(11),
-        vertices: 118,
-        parts: 4,
-        triangles: 64,
     },
     Source {
         descriptors: &[0x0200_004b],
         path: ModelPath::Static(12),
-        vertices: 147,
-        parts: 6,
-        triangles: 98,
     },
     Source {
         descriptors: &[0x0200_004c],
         path: ModelPath::Static(13),
-        vertices: 29,
-        parts: 2,
-        triangles: 34,
     },
     Source {
         descriptors: &[0x0200_004d],
         path: ModelPath::Static(14),
-        vertices: 619,
-        parts: 6,
-        triangles: 354,
     },
     Source {
         descriptors: &[0x0200_004e],
         path: ModelPath::Static(15),
-        vertices: 696,
-        parts: 7,
-        triangles: 432,
     },
     Source {
         descriptors: &[0x0200_004f],
         path: ModelPath::Static(16),
-        vertices: 696,
-        parts: 7,
-        triangles: 432,
     },
 ];
 
@@ -369,15 +262,16 @@ impl Resources {
                 .get(entry.offset as usize..(entry.offset + entry.length) as usize)
                 .ok_or_else(|| format!("original static TM exceeds archive: {path}"))?;
             let mesh = CachedMesh::parse(data)?;
+            let counts = source.path.counts();
             if mesh.frames != 1
-                || mesh.vertex_count != source.vertices
-                || mesh.parts.len() != source.parts
+                || mesh.vertex_count != counts.vertices
+                || mesh.parts.len() != counts.parts
                 || mesh
                     .parts
                     .iter()
                     .map(|part| part.indices.len() / 6)
                     .sum::<usize>()
-                    != source.triangles
+                    != counts.triangles
             {
                 return Err(format!("static TM topology changed: {path}"));
             }
@@ -650,14 +544,15 @@ mod tests {
         let index = ArchiveIndex::parse(&directory, archive.len() as u64).unwrap();
         let resources = Resources::load(&image, &index, &archive).unwrap();
         let rooftop = &resources.models[resources.descriptor_models[&ROOFTOP11_DESCRIPTOR]];
-        assert_eq!(rooftop.parts.len(), 2);
+        let rooftop_counts = openmt2001::gameplay_values::models::ROOF_MODEL_COUNTS[10];
+        assert_eq!(rooftop.parts.len(), rooftop_counts.parts);
         assert_eq!(
             rooftop
                 .parts
                 .iter()
                 .map(|part| part.vertices.len())
                 .sum::<usize>(),
-            30
+            rooftop_counts.triangles * 3
         );
 
         let building = SceneBuilding {
@@ -769,14 +664,15 @@ mod tests {
         assert_eq!(resources.models.len(), SOURCES.len());
         for source in SOURCES {
             let model = &resources.models[resources.descriptor_models[&source.descriptors[0]]];
-            assert_eq!(model.parts.len(), source.parts, "{:?}", source.path);
+            let counts = source.path.counts();
+            assert_eq!(model.parts.len(), counts.parts, "{:?}", source.path);
             assert_eq!(
                 model
                     .parts
                     .iter()
                     .map(|part| part.vertices.len())
                     .sum::<usize>(),
-                source.triangles * 3,
+                counts.triangles * 3,
                 "{:?}",
                 source.path
             );

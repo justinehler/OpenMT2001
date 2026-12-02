@@ -146,7 +146,8 @@ pub fn owned_area(player: &Player, id: usize, mode: i32, w: &World<'_>) -> Resul
         if i32::from(business[10] as i8) != i32::from(player.bytes[0x1bc]) + 1 {
             return Ok(());
         }
-        let day = catalog(word(business, 4), w)?[0x5c] < 18;
+        let day = catalog(word(business, 4), w)?[0x5c]
+            < crate::gameplay_values::ai_weights::DEVELOPED_TARGETS.day_open_hour_cutoff;
         if (mode == 0 && day) || (mode == 1 && !day) || mode == 2 {
             area = area.wrapping_add(
                 (i32::from(b[7]) - i32::from(b[5]) + 1)
@@ -176,6 +177,7 @@ pub fn score(
     if state != 2 && (state != 1 || player.bytes[0x178 + id] == 0) {
         return Ok(0);
     }
+    use crate::gameplay_values::ai_weights::DEVELOPED_TARGETS as W;
     let (mut result, mut possible) = (0i32, 0i32);
     for kind in 0..45u32 {
         if kind == 44 || catalog(kind, w)?[0x30] == 0 || !probe(player, id as u32, kind, &mut plan)?
@@ -201,22 +203,24 @@ pub fn score(
         })?;
         let owned = owned_kind(player, kind, w)?;
         if count == 0 {
-            result = result
-                .wrapping_add((i32::from(catalog(kind, w)?[0x4c]) - owned + 10).wrapping_mul(10));
+            result = result.wrapping_add(
+                (i32::from(catalog(kind, w)?[0x4c]) - owned + W.demand_offset)
+                    .wrapping_mul(W.empty_slot_weight),
+            );
         } else if count == 1 {
             let b = &w.businesses[last as usize];
             let kind = word(b, 4);
             let owned = owned_kind(player, kind, w)?;
             let owner = b[10] as i8;
             let factor = if owner == 0 {
-                5
+                W.city_competitor_weight
             } else if i32::from(owner) != i32::from(player.bytes[0x1bc]) + 1 {
-                3
+                W.rival_competitor_weight
             } else {
                 0
             };
             result = result.wrapping_add(
-                (i32::from(catalog(kind, w)?[0x4c]) - owned + 10).wrapping_mul(factor),
+                (i32::from(catalog(kind, w)?[0x4c]) - owned + W.demand_offset).wrapping_mul(factor),
             );
         }
     }
@@ -225,12 +229,16 @@ pub fn score(
     }
     let group = group_owned(player, id as u32, w)?;
     if player.bytes[0x178 + id] != 0 {
-        result = result.wrapping_add(250);
+        result = result.wrapping_add(W.owned_block_bonus);
         if group > 1 {
-            result = result.wrapping_add(group.wrapping_mul(50).wrapping_sub(50));
+            result = result.wrapping_add(
+                group
+                    .wrapping_mul(W.group_peer_bonus)
+                    .wrapping_sub(W.group_peer_bonus),
+            );
         }
     } else if group > 0 {
-        result = result.wrapping_add(group.wrapping_mul(50));
+        result = result.wrapping_add(group.wrapping_mul(W.group_peer_bonus));
     }
     let (mut matching, mut opposite) = (0i32, 0i32);
     q::visit_chain(category, w.buildings, |b| {
@@ -240,7 +248,7 @@ pub fn score(
                 .businesses
                 .get(index as usize)
                 .ok_or("AI score time-class business missing")?;
-            let day = catalog(word(row, 4), w)?[0x5c] < 18;
+            let day = catalog(word(row, 4), w)?[0x5c] < W.day_open_hour_cutoff;
             if (mode == 0 && day) || (mode == 1 && !day) {
                 matching += 1;
             } else {
@@ -251,9 +259,9 @@ pub fn score(
     })?;
     result = result.wrapping_add(
         matching
-            .wrapping_mul(6)
+            .wrapping_mul(W.matching_time_weight)
             .wrapping_add(opposite)
-            .wrapping_mul(25),
+            .wrapping_mul(W.time_class_scale),
     );
     crate::consumer_poll::start(
         player,
@@ -325,19 +333,20 @@ pub fn fill(
             if player.bytes[0x178 + id] == 0 && business_count <= 0 {
                 continue;
             }
-            let mut value = business_count.wrapping_mul(10);
+            use crate::gameplay_values::ai_weights::DEVELOPED_TARGETS as W;
+            let mut value = business_count.wrapping_mul(W.fill_business_weight);
             let area = owned_area(player, id, mode, w)?;
             if area > 0 {
-                value = value.wrapping_add(area.wrapping_mul(10));
+                value = value.wrapping_add(area.wrapping_mul(W.fill_area_weight));
             }
             if player.bytes[0x178 + id] != 0 {
-                value = value.wrapping_add(20);
+                value = value.wrapping_add(W.fill_ownership_delta);
             } else if row[5] != 0 {
-                value = value.wrapping_sub(20);
+                value = value.wrapping_sub(W.fill_ownership_delta);
             }
             let group = group_owned(player, id as u32, w)?;
             if group > 0 {
-                value = value.wrapping_add(group.wrapping_mul(10));
+                value = value.wrapping_add(group.wrapping_mul(W.fill_group_weight));
             }
             if value > threshold && value > best {
                 best = value;
@@ -569,4 +578,82 @@ fn cleared_ownership_rows_use_the_adjacent_timetable_kind() {
     world.removed_business = crate::business_pool::RemovedBusiness::from_live(&timetables, 0);
     assert_eq!(owned_kind(&player, 0, &world).unwrap(), 2);
     assert_eq!(owned_kind(&player, 3, &world).unwrap(), 1);
+}
+
+#[test]
+fn developed_target_score_uses_gameplay_value_weights() {
+    use crate::gameplay_values::ai_weights::DEVELOPED_TARGETS as W;
+
+    let mut bytes = vec![0u8; 0x150000];
+    bytes[..2].copy_from_slice(b"MZ");
+    put(&mut bytes, 0x3c, 0x80);
+    bytes[0x80..0x84].copy_from_slice(b"PE\0\0");
+    bytes[0x84..0x86].copy_from_slice(&0x14cu16.to_le_bytes());
+    bytes[0x86..0x88].copy_from_slice(&1u16.to_le_bytes());
+    bytes[0x94..0x96].copy_from_slice(&32u16.to_le_bytes());
+    bytes[0x98..0x9a].copy_from_slice(&0x10bu16.to_le_bytes());
+    put(&mut bytes, 0xb4, 0x400000);
+    put(&mut bytes, 0xc8, 0x14f000);
+    put(&mut bytes, 0xcc, 0x1000);
+    // Group 0 contains categories 0 and 1 (at VA 0x5397ac).
+    let group_off = 0x5397acusize - 0x400000 + 0x1000;
+    put(&mut bytes, group_off, 0);
+    put(&mut bytes, group_off + 4, 1);
+    put(&mut bytes, group_off + 8, u32::MAX);
+    put(&mut bytes, group_off + 12, u32::MAX);
+    let data = crate::game_data::testing::authored_ai(&bytes).unwrap();
+    let image = PeImage::with_game_data(&bytes, &data).unwrap();
+
+    let mut player = Player {
+        reference: 1,
+        bytes: vec![0; 0x1e50],
+        auxiliaries: vec![],
+    };
+    player.bytes[0x1bc] = 0;
+    player.bytes[0x178] = 1; // owns category 0
+    let mut categories = [[0u8; 380]; 52];
+    put(&mut categories[0], 0x78, 2); // state == 2
+    categories[0][5] = 1; // owner = player 0 (+1)
+    categories[1][5] = 1; // owns second block in group 0 => group_owned == 2
+    // Link one building in category 0 with a daytime business of kind 1 owned by city (owner 0)
+    put(&mut categories[0], 0x15c, 0x591318);
+    let mut buildings = vec![[0u8; 916]; 600];
+    put(&mut buildings[0], 0x1c, 0); // business 0
+    put(&mut buildings[0], 0x35c, 0); // end of chain
+    let mut businesses = vec![[0u8; 544]; 1];
+    put(&mut businesses[0], 4, 1); // kind 1
+    businesses[0][10] = 0; // city owner
+    let mut catalog_rows = [[0u8; 116]; 45];
+    catalog_rows[0][0x30] = 1; // active
+    catalog_rows[0][0x4c] = 4; // priority 4
+    catalog_rows[1][0x30] = 1;
+    catalog_rows[1][0x4c] = 2;
+    catalog_rows[1][0x5c] = W.day_open_hour_cutoff - 1; // daytime
+    let catalog = BusinessCatalog::from_rows(catalog_rows);
+    let ownership = crate::ai_ownership::Storage::default();
+    let residents = crate::economy::ResidentAccounts {
+        active_count: 0,
+        nodes: vec![],
+        accounts: vec![],
+    };
+    let world = World {
+        image: &image,
+        profiles: &[],
+        hour: 12,
+        categories: &categories,
+        buildings: &buildings,
+        businesses: &businesses,
+        catalog: &catalog,
+        ownership: &ownership,
+        removed_business: Default::default(),
+        residents: &residents,
+        commodity_active: &[false; 32],
+    };
+    let got = score(&mut player, 0, 0, &world, |_, _| Ok(true)).unwrap();
+    let expected = (4 + W.demand_offset) * W.empty_slot_weight
+        + (2 + W.demand_offset) * W.city_competitor_weight
+        + W.owned_block_bonus
+        + (2 * W.group_peer_bonus - W.group_peer_bonus)
+        + W.matching_time_weight * W.time_class_scale;
+    assert_eq!(got, expected);
 }

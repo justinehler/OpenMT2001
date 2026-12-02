@@ -2,7 +2,9 @@
 //!
 //! The launch particle at emitter+1c shares storage with the emitter's
 //! activity flag, random counter, and vertical-velocity burst threshold.
-use openmt2001::{game_data::presentation::FIREWORK_FADES, pe::PeImage};
+use openmt2001::{
+    game_data::presentation::FIREWORK_FADES, gameplay_values::fireworks as values, pe::PeImage,
+};
 
 const EMITTER_LIMIT: usize = 30;
 const PARTICLES_PER_KIND: usize = 90;
@@ -98,21 +100,19 @@ pub struct Fireworks {
 
 impl Fireworks {
     pub fn new(image: &PeImage<'_>, setting: u32, rng: u32) -> Result<Self, String> {
-        let (emitter_count, origin, spawn_width) = match setting {
-            // 4b16d0 initializes type 2, with 20 or 30 concurrent emitters.
-            0 => (20, [-170., 0., -100.], [80., 9.]),
-            1 => (30, [-172., 0., 201.], [310., 9.]),
-            _ => return Err("unsupported original result fireworks setting".into()),
-        };
+        // 4b16d0 initializes type 2, with 20 or 30 concurrent emitters.
+        let config = values::RESULT_SETTINGS
+            .get(setting as usize)
+            .ok_or("unsupported original result fireworks setting")?;
         let alpha = image
             .game_data()?
             .get(FIREWORK_FADES)
             .map_err(|error| error.to_string())?
             .tables;
         Ok(Self {
-            emitter_count,
-            spawn_width,
-            origin,
+            emitter_count: config.emitter_count,
+            spawn_width: config.spawn_width,
+            origin: config.origin,
             rng,
             emitters: vec![None; EMITTER_LIMIT],
             alpha,
@@ -140,14 +140,7 @@ impl Fireworks {
     fn initial_launch(&mut self, kind: u8, origin: [f32; 3]) -> Particle {
         // 454650 stores color 6 = white before drawing a launch spark.
         let random = self.next() & 0x3ff;
-        let multiplier = match kind {
-            0 | 2 => 0.7,
-            1 => 0.8,
-            3 => 0.85,
-            4 => 1.,
-            5 => 0.9,
-            _ => unreachable!(),
-        };
+        let multiplier = values::LAUNCH_SPEED_MULTIPLIERS[usize::from(kind)];
         let speed = (((random as f32 * (1. / 1024.)) * 0.1 + 1.) * 6.) * multiplier;
         let mut velocity = [0., speed, 0.];
         for (a, b) in [(1, 2), (0, 2), (0, 1)] {
@@ -183,17 +176,13 @@ impl Fireworks {
     }
 
     fn color(&mut self, kind: u8) -> [u8; 3] {
-        let mut random = |mask: u32, offset: u8| (self.next() & mask) as u8 + offset;
-        match kind {
-            0 => [random(0x1f, 60), random(0x1f, 60), 255],
-            1 => [255, random(0x1f, 60), random(0x1f, 60)],
-            2 => [random(0x1f, 60), 255, random(0x1f, 60)],
-            3 => [255, 170, random(0x1f, 40)],
-            4 => [255, 255, random(0x1f, 50)],
-            5 => [255, random(0x3f, 60), 255],
-            6 => [255; 3],
-            _ => unreachable!(),
-        }
+        values::COLOR_RANGES[usize::from(kind)].map(|channel| {
+            if channel.mask == 0 {
+                channel.base
+            } else {
+                (self.next() & channel.mask) as u8 + channel.base
+            }
+        })
     }
 
     fn launch_trail(&mut self, emitter: &mut Emitter) {
@@ -261,17 +250,22 @@ impl Fireworks {
             3..=5 => Cue::Launch1,
             _ => unreachable!(),
         });
+        let kind_index = usize::from(kind);
         if kind == 4 {
-            let palette = [1, 0, 2, 5][(self.next() & 3) as usize];
-            for _ in 0..50 {
+            let palette = values::SHARED_PALETTE_KINDS[(self.next() & 3) as usize];
+            for _ in 0..values::BURST_SPARK_COUNTS[kind_index] {
                 let speed_random = self.next() & 0x3ff;
-                let speed = ((20. * 0.01 * speed_random as f32 * (1. / 1024.)) + 1.)
-                    * (emitter.size * 0.25);
+                let speed = ((values::BURST_SPEED_VARIATIONS[kind_index]
+                    * speed_random as f32
+                    * (1. / 1024.))
+                    + 1.)
+                    * (emitter.size * values::BURST_SPEED_SCALES[kind_index]);
                 let velocity = self.random_velocity(speed);
                 let rgb = self.color(palette);
-                let life = 127 - (self.next() & 7) as i32;
+                let life = values::BURST_LIFE_DEFAULT - (self.next() & 7) as i32;
                 let size_random = self.next() & 0x3ff;
-                let size = ((50. * 0.01 * size_random as f32 * (1. / 1024.)) + 1.) * 2.5;
+                let size = ((50. * 0.01 * size_random as f32 * (1. / 1024.)) + 1.)
+                    * values::BURST_SIZE_MULTIPLIER_KIND_4;
                 Self::insert_burst(
                     emitter,
                     Particle {
@@ -289,39 +283,38 @@ impl Fireworks {
             return;
         }
         let palette = if matches!(kind, 2 | 3 | 5) {
-            Some([1, 0, 2, 5][(self.next() & 3) as usize])
+            Some(values::SHARED_PALETTE_KINDS[(self.next() & 3) as usize])
         } else {
             None
         };
-        let count = match kind {
-            0 | 3 | 5 => 30,
-            1 => 60,
-            2 => 20,
-            _ => unreachable!(),
-        };
+        let count = values::BURST_SPARK_COUNTS[kind_index];
         for _ in 0..count {
             let speed_random = self.next() & 0x3ff;
-            let speed_scale = if kind == 2 { 0.2 } else { 0.25 };
-            let variation = if kind == 0 { 0.1 } else { 0.15 };
+            let speed_scale = values::BURST_SPEED_SCALES[kind_index];
+            let variation = values::BURST_SPEED_VARIATIONS[kind_index];
             let speed = ((speed_random as f32 * (1. / 1024.)) * variation + 1.)
                 * (emitter.size * speed_scale);
             let velocity = self.random_velocity(speed);
             let color_kind = if let Some(palette) = palette {
                 palette
             } else if kind == 1 {
-                [4, 3, 6][(self.next() % 3) as usize]
+                values::CRACKLE_PALETTE_KINDS[(self.next() % 3) as usize]
             } else if self.next() & 1 == 0 {
                 4
             } else {
                 3
             };
             let rgb = self.color(color_kind);
-            let size = (self.next() & 0x3ff) as f32 * (1. / 1024.) + 2.;
+            let size = (self.next() & 0x3ff) as f32 * (1. / 1024.) + values::BURST_SIZE_BASE_OTHER;
             Self::insert_burst(
                 emitter,
                 Particle {
                     active: 1,
-                    life: if kind == 1 { 100 } else { 127 },
+                    life: if kind == 1 {
+                        values::BURST_LIFE_CRACKLE
+                    } else {
+                        values::BURST_LIFE_DEFAULT
+                    },
                     decrement: 2,
                     position: origin,
                     velocity,
@@ -523,10 +516,11 @@ mod tests {
     fn controlled_effect(kind: u8, rng: u32) -> Fireworks {
         let mut emitters = vec![None; EMITTER_LIMIT];
         emitters[0] = Some(Emitter::new(kind, 6., controlled_particle()));
+        let setting = values::RESULT_SETTINGS[0];
         Fireworks {
             emitter_count: 1,
-            spawn_width: [80., 9.],
-            origin: [-170., 0., -100.],
+            spawn_width: setting.spawn_width,
+            origin: setting.origin,
             rng,
             emitters,
             alpha: [[255; ALPHA_PREFIX + 256]; 2],
@@ -655,10 +649,11 @@ mod tests {
                 *target = Some(emitter);
             }
             assert_eq!((next_id, remaining), (count, 0));
+            let setting = values::RESULT_SETTINGS[0];
             Fireworks {
-                emitter_count: 20,
-                spawn_width: [80., 9.],
-                origin: [-170., 0., -100.],
+                emitter_count: setting.emitter_count,
+                spawn_width: setting.spawn_width,
+                origin: setting.origin,
                 rng: 0x12345678,
                 emitters,
                 alpha: [
@@ -863,7 +858,10 @@ mod tests {
             let frames = word();
             let emitter_count = word() as usize;
             assert!(frames > 200);
-            assert_eq!(emitter_count, if setting == 0 { 20 } else { 30 });
+            assert_eq!(
+                emitter_count,
+                values::RESULT_SETTINGS[setting as usize].emitter_count
+            );
             let mut effect = Fireworks::new(&image, setting, seed).unwrap();
             let mut previous = vec![[0; 6]; emitter_count];
             let mut penultimate = previous.clone();

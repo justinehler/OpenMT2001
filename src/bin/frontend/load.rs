@@ -474,6 +474,20 @@ impl Load {
     pub fn is_scroll_track(&self, origin: Option<usize>) -> bool {
         origin.is_some_and(|i| i == 3 + self.entries.len() + 2 || i == 3 + self.entries.len() + 5)
     }
+    // 4945c6 constructs the vertical scrollbars; 431f50 gives their arrows mode 4.
+    pub fn scroll_arrow(&self, i: usize) -> bool {
+        if !self.visible || self.busy || self.prompt_pending() {
+            return false;
+        }
+        let Some(control) = i.checked_sub(3 + self.entries.len()) else {
+            return false;
+        };
+        if control >= 6 {
+            return false;
+        }
+        let (index, part) = (control / 3, control % 3);
+        part < 2 && self.scroll_maximum(index) > 0
+    }
     /// 0x43c8e0 sends held event 5 to 0x432360; 0x432260 samples and
     /// clamps the pointer before 0x432600 synchronizes the attached list.
     /// Retain the pressed track even when the pointer leaves its bounds.

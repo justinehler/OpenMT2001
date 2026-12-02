@@ -510,7 +510,10 @@ impl Bindings {
             // Reborrow current resident storage for every map command. A map
             // mutation after People.Create therefore invalidates real residents.
             let mut utility_owners = [0; 4];
-            for (result, category) in utility_owners.iter_mut().zip([2, 35, 39, 42]) {
+            for (result, category) in utility_owners
+                .iter_mut()
+                .zip(crate::gameplay_values::board_blocks::UTILITY_BLOCKS)
+            {
                 let owner = state.categories[category][5] as i8;
                 if owner != 0 {
                     let index = usize::try_from(i32::from(owner) - 1)

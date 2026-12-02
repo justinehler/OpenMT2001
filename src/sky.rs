@@ -256,8 +256,11 @@ impl Sky {
     pub fn colors(&self, sun: [f32; 3]) -> Vec<u32> {
         let mut colors = vec![0; self.positions.len()];
         for (position, color) in self.positions[64..].iter().zip(&mut colors[64..]) {
-            let direction =
-                position.map(|v| (f64::from(v) * f64::from(f32::from_bits(0x3ba3d70a))) as f32);
+            let direction = position.map(|v| {
+                (f64::from(v)
+                    * f64::from(crate::gameplay_values::behaviour::SKY_DOME_DIRECTION_SCALE))
+                    as f32
+            });
             let [r, g, b] = crate::water::sky_color(direction, sun);
             *color = 0xff000000 | ((r as u32) << 16) | ((g as u32) << 8) | b as u32;
         }
@@ -304,6 +307,22 @@ mod tests {
                 assert_eq!(visible_strips(upper).unwrap(), 16);
             }
         }
+    }
+
+    #[test]
+    fn sky_colors_scales_dome_positions_into_directions() {
+        let sky = super::Sky::original();
+        let sun = [0.0, 1.0, 0.0];
+        let colors = sky.colors(sun);
+        assert_eq!(colors.len(), sky.positions.len());
+        assert_eq!(&colors[..64], &colors[64..128]);
+        let direction = sky.positions[64].map(|v| {
+            (f64::from(v) * f64::from(crate::gameplay_values::behaviour::SKY_DOME_DIRECTION_SCALE))
+                as f32
+        });
+        let [r, g, b] = crate::water::sky_color(direction, sun);
+        let expected = 0xff000000 | ((r as u32) << 16) | ((g as u32) << 8) | b as u32;
+        assert_eq!(colors[64], expected);
     }
 
     #[test]
