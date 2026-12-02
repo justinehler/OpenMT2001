@@ -921,6 +921,14 @@ impl Intro {
                     view.utility_report.mouse(false);
                     view.double_click.clear();
                 }
+                if view.navigator_pressed
+                    && let Err(error) = view.release_navigator_pointer(
+                        self.assets.navigator.bounds,
+                        &self.assets.selection.blocks,
+                    )
+                {
+                    view.save_dialog.fail(error);
+                }
                 let navigator_captured =
                     navigator_input::button(&mut view.navigator_pressed, false, false);
                 if report_captured || navigator_captured {

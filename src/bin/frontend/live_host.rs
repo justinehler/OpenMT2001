@@ -5636,3 +5636,7 @@ fn dismiss_network_auction_options(network: bool, options_resume: &mut Option<bo
         *options_resume = None;
     }
 }
+
+#[cfg(test)]
+#[path = "live_host/navigator_tutorial_tests.rs"]
+mod navigator_tutorial_tests;
