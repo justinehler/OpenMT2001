@@ -8,6 +8,8 @@ mod construction;
 mod event_cards;
 mod held_cards;
 mod openings;
+#[cfg(test)]
+mod player_metadata_tests;
 pub mod presentation;
 #[cfg(test)]
 mod profile_table_tests;

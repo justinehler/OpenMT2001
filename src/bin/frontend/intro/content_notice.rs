@@ -170,10 +170,7 @@ mod tests {
             assert_eq!(lines[1], error);
             assert!(lines[2].contains("Save Game"));
         }
-        assert_eq!(
-            std::fs::read(profile.join("saves")).unwrap(),
-            b"qz8-elm"
-        );
+        assert_eq!(std::fs::read(profile.join("saves")).unwrap(), b"qz8-elm");
         std::fs::remove_file(profile.join("saves")).unwrap();
         let written: Vec<_> = [u32::MAX, 0]
             .into_iter()
