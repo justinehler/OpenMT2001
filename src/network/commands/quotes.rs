@@ -137,10 +137,11 @@ impl<'a> Quotes<'a> {
             // 42efb0 stores limits without clamping the retained value.
             // Selection/404d90 can assign the computed price above maximum;
             // 42efe0 clamps increment to maximum and decrement to minimum.
-            // Include both limits even when their usual ordering is reversed,
-            // while retaining the finite valuation envelope against garbage.
+            // Keep the finite valuation envelope against garbage. If its
+            // minimum exceeds maximum, increment can jump to maximum but
+            // cannot produce the intervening gap.
             (
-                low.minimum.min(high.minimum).min(high.maximum),
+                low.minimum.min(high.minimum),
                 low.minimum.max(high.minimum).max(high.maximum),
             )
         };
@@ -148,7 +149,7 @@ impl<'a> Quotes<'a> {
         Ok(if sale {
             (a.min(b)..=a.max(b)).contains(&amount)
         } else {
-            (a..=b).contains(&amount)
+            (a..=b).contains(&amount) || amount == high.maximum as i32
         })
     }
 

@@ -1259,6 +1259,7 @@ fn property_offer_validation_admits_retained_values_above_arrow_maximum() {
     for (amount, admitted) in [
         (retained, true),
         (panel.maximum as i32, true),
+        (retained / 2, false),
         (retained * 2, false),
         (i32::MAX, false),
         (i32::MIN, false),
