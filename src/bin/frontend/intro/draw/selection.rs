@@ -18,7 +18,9 @@ impl Intro {
             if let Some(menu) = &self.menu {
                 view.operations.pointer(
                     menu.business_assets(),
-                    view.pointer.map(|p| p.map(|v| v as f32 * 0.5)),
+                    view.pointer
+                        .filter(|_| !view.toolbar_right_held)
+                        .map(|p| p.map(|v| v as f32 * 0.5)),
                 );
                 if view.main_panel_visible()
                     && view.details_visible
@@ -29,6 +31,7 @@ impl Intro {
                     && !view.save_visible()
                     && !view.prompts.blocks_controls()
                     && !view.stats_requested
+                    && !view.toolbar_right_held
                 {
                     view.operations.held_update(menu.business_assets());
                 } else {

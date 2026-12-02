@@ -5437,3 +5437,81 @@ impl Assets {
         }
     }
 }
+
+#[cfg(test)]
+impl State {
+    /// An admitted synthetic quote; no game files, geometry layers or renderer.
+    pub fn mouse_admission_test_fixture() -> Self {
+        let mut assets = Assets::routing_test_fixture();
+        assets.styles = vec![Styles {
+            qualities: std::array::from_fn(|_| vec![0]),
+        }];
+        assets.special_residential_groups = [[-1; 4]; 52];
+        assets.input_bounds = [0., 0., 200., 300.];
+        let mut category_record = [0; 380];
+        category_record[0x78..0x7c].copy_from_slice(&2u32.to_le_bytes());
+        let context = Context {
+            category: 19,
+            category_record,
+            catalog: openmt2001::business_pool::BusinessCatalog::from_rows(
+                [[0; openmt2001::business_pool::BUSINESS_INFO_SIZE];
+                    openmt2001::business_pool::BUSINESS_INFO_COUNT],
+            ),
+            products: [[[0; 2]; 6]; 45],
+            commodities: [[0; 28]; 32],
+            current_owner: 4,
+            player_active: true,
+            category_owners: [0; 52],
+            players: vec![],
+            era: 0,
+        };
+        let mut state = assets.open(context).unwrap();
+        state.step = 3;
+        state.kind = 1;
+        state.business = Some(7);
+        state.rectangle = Some([0, 0, 1, 1]);
+        state.quote = Some(BuildInspection {
+            total: 321.,
+            category_locked: false,
+            placement_allowed: true,
+            affordable: true,
+            submitted: false,
+            preview: Some(openmt2001::scene::SceneBuilding {
+                spec: openmt2001::scene::BuildingSpec {
+                    block: "Alpha Street".into(),
+                    lot: [0, 0, 2, 2],
+                    height: 1,
+                    kind: 1,
+                    variation: 0,
+                    quality: 0,
+                    businesses: vec![],
+                },
+                block_id: 19,
+                center: [0.; 2],
+                selected: openmt2001::build_file::ModelMatch {
+                    index: 0,
+                    transposed: false,
+                },
+                model_variants: 1,
+                angle: 0.,
+                mirror: false,
+                canonical_size: [2; 2],
+                layers: vec![],
+            }),
+            command: openmt2001::construction::Command {
+                category: 19,
+                rectangle: [0, 0, 1, 1],
+                height: 1,
+                kind: 1,
+                business: 7,
+                variation: 0,
+                quality: 0,
+                owner: 4,
+                components: [0.; 4],
+            },
+        });
+        state.quote_request = Some(state.request().unwrap());
+        assert!(state.can_submit());
+        state
+    }
+}

@@ -25,6 +25,58 @@ impl Inspection {
     }
 }
 
+impl Inspection {
+    pub(super) fn track_panel_right_button(&mut self, button: MouseButton, pressed: bool) {
+        if button == MouseButton::Right && self.toolbar_right_held != pressed {
+            self.toolbar_right_held = pressed;
+            self.toolbar_input.cancel();
+            // 0x43c8e0 drops the selected child during the override. Retire
+            // captures immediately, including when a modal swallows this edge.
+            self.operations.cancel_press();
+            self.tutorial_go_to_block_pressed = false;
+            if let Some(planning) = &mut self.planning {
+                planning.cancel_press();
+            }
+        }
+    }
+
+    pub(super) fn business_panel_mouse(
+        &mut self,
+        assets: &crate::business_view::Assets,
+        button: MouseButton,
+        pressed: bool,
+    ) {
+        if self.toolbar_right_held {
+            self.operations.cancel_press();
+            self.operations.pointer(assets, None);
+        } else if button == MouseButton::Left {
+            self.operations.mouse(
+                assets,
+                self.pointer.map(|p| p.map(|v| v as f32 * 0.5)),
+                pressed,
+            );
+        }
+    }
+}
+
+/// Returns whether a left edge was delivered, independently of activation.
+pub(super) fn planning_mouse(
+    planning: &mut crate::build_view::State,
+    right_held: bool,
+    button: MouseButton,
+    pressed: bool,
+) -> bool {
+    if right_held {
+        planning.cancel_press();
+        false
+    } else if button == MouseButton::Left {
+        planning.mouse(pressed);
+        true
+    } else {
+        false
+    }
+}
+
 #[cfg(test)]
 #[path = "panel_admission_tests.rs"]
 mod tests;

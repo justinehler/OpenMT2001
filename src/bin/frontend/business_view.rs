@@ -2597,6 +2597,24 @@ mod action_tests;
 // Inert resources for CPU input routing; never rendered or played.
 #[cfg(any(test, feature = "test-support"))]
 impl Assets {
+    pub fn mouse_admission_test_fixture() -> Self {
+        let mut assets = Self::routing_test_fixture();
+        assets.bounds = [0., 0., 196., 300.];
+        assets.modes = std::array::from_fn(|i| {
+            let left = 8. + i as f32 * 28.;
+            [left, 10., left + 20., 25.]
+        });
+        assets.information.buttons[..2]
+            .copy_from_slice(&[[8., 35., 28., 48.], [36., 35., 56., 48.]]);
+        assets.detail_buttons = [[8., 55., 28., 68.], [36., 55., 56., 68.]];
+        assets.layout.action = [100., 75., 170., 90.];
+        assets.layout.list_top = 100.;
+        assets.tabs[0] = ui::synthetic_text_font(5, 8);
+        assets.strings = vec![vec![]; 2250];
+        assets.strings[7] = b"Test Shop".iter().map(|b| b - 32).collect();
+        assets.report_line_height = 10;
+        assets
+    }
     pub fn routing_test_fixture() -> Self {
         Self {
             base: Default::default(),

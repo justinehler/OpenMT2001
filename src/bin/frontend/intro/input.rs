@@ -891,10 +891,7 @@ impl Intro {
 
             // Capture both edges BEFORE stats/save/settings/prompt/card/auction
             // returns. Do not move the camera dispatcher's late Right assignment.
-            if button == winit::event::MouseButton::Right && view.toolbar_right_held != pressed {
-                view.toolbar_right_held = pressed;
-                view.toolbar_input.cancel();
-            }
+            view.track_panel_right_button(button, pressed);
             // The result sequence replaces city input; 4b1980 tests both
             // buttons as cut-scene bypass input.
             if view.result.is_some()
@@ -1339,6 +1336,7 @@ impl Intro {
                 return;
             }
             let tutorial_go_to_block_hit = button == winit::event::MouseButton::Left
+                && !view.toolbar_right_held
                 && view.main_panel_visible()
                 && view.details_visible
                 && !view.strategic
@@ -1568,8 +1566,12 @@ impl Intro {
             }
             if let Some(planning) = &mut view.planning {
                 planning.pointer(view.pointer.filter(|_| !event_list_occupied));
-                if button == winit::event::MouseButton::Left {
-                    planning.mouse(pressed);
+                if panel_admission::planning_mouse(
+                    planning,
+                    view.toolbar_right_held,
+                    button,
+                    pressed,
+                ) {
                     let control = planning.take_tutorial_control();
                     if planning.take_placement_request() {
                         let (reply, receiver) = mpsc::channel();
@@ -1779,11 +1781,7 @@ impl Intro {
                     }))
             {
                 if button == winit::event::MouseButton::Left {
-                    view.operations.mouse(
-                        menu.business_assets(),
-                        view.pointer.map(|p| p.map(|v| v as f32 * 0.5)),
-                        pressed,
-                    );
+                    view.business_panel_mouse(menu.business_assets(), button, pressed);
                     if let Some((control, event)) = view.operations.take_tutorial_producer() {
                         view.send_tutorial_producer(control, event);
                     }
