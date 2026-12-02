@@ -23,9 +23,73 @@ pub(super) fn prepare(paths: &mut GamePaths, config_directory: &Path) -> Result<
         "{:x}",
         Sha256::digest(source.as_os_str().as_encoded_bytes())
     );
-    let view = config_directory.join("installations").join(key);
-    crate::durable_write::create_directories(&view)
-        .map_err(|e| format!("Cannot create '{}': {e}", view.display()))?;
+    let parent = config_directory.join("installations");
+    crate::durable_write::create_directories(&parent).map_err(|e| prepare_failed(&parent, e))?;
+    let preferred = parent.join(&key);
+    let attempt = || -> Result<(), String> {
+        crate::durable_write::source_paths::check(&preferred).map_err(|e| e.to_string())?;
+        match fs::create_dir(&preferred) {
+            Ok(()) => write_owner(&preferred, &key)?,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                if !owned(&preferred, &key) {
+                    return Err("An existing private wrapper needs rebuilding".into());
+                }
+            }
+            Err(error) => return Err(error.to_string()),
+        }
+        build_view(&source, &preferred)
+    };
+    let view = if attempt().is_ok() {
+        preferred
+    } else {
+        // Preserve legacy/unknown contents and every old link. A new owned
+        // wrapper also recovers from a junction operation that left a plain
+        // directory behind. The shorter name helps with deep config paths.
+        let prefix = format!("{}-repair-", &key[..16]);
+        let fresh = tempfile::Builder::new()
+            .prefix(&prefix)
+            .tempdir_in(&parent)
+            .map_err(|e| prepare_failed(&parent, e))?;
+        write_owner(fresh.path(), &key).map_err(|e| prepare_failed(&parent, e))?;
+        // Retain before adding links, so cleanup never traverses user inputs.
+        let view = fresh.keep();
+        build_view(&source, &view).map_err(|e| prepare_failed(&view, e))?;
+        view
+    };
+    paths.assets = view;
+    Ok(())
+}
+const OWNER: &str = ".openmt2001-view-owner";
+fn owned(view: &Path, key: &str) -> bool {
+    let Ok(metadata) = fs::symlink_metadata(view) else {
+        return false;
+    };
+    if !metadata.is_dir() || metadata.file_type().is_symlink() {
+        return false;
+    }
+    #[cfg(windows)]
+    if junction::exists(view).unwrap_or(true) {
+        return false;
+    }
+    let owner = view.join(OWNER);
+    let Ok(metadata) = fs::symlink_metadata(&owner) else {
+        return false;
+    };
+    metadata.is_file()
+        && !metadata.file_type().is_symlink()
+        && metadata.len() == key.len() as u64
+        && fs::read_to_string(owner).is_ok_and(|found| found == key)
+}
+fn write_owner(view: &Path, key: &str) -> Result<(), String> {
+    crate::durable_write::write(&view.join(OWNER), key.as_bytes()).map_err(|e| e.to_string())
+}
+fn prepare_failed(path: &Path, error: impl std::fmt::Display) -> String {
+    format!(
+        "OpenMT2001 could not prepare its private game-file folder at '{}': {error}. Check free disk space and folder permissions, then try setup again. Your original game files are unchanged.",
+        path.display()
+    )
+}
+fn build_view(source: &Path, view: &Path) -> Result<(), String> {
     for name in ["parameters", "scripts", "profiles", "US"] {
         let target = source.content_join(name);
         if target.is_dir() {
@@ -39,7 +103,6 @@ pub(super) fn prepare(paths: &mut GamePaths, config_directory: &Path) -> Result<
     } else {
         link_directory(&installed, &view.join("Standard"))?;
     }
-    paths.assets = view;
     Ok(())
 }
 
@@ -82,7 +145,7 @@ fn merge(under: &Path, over: &Path, view: &Path) -> Result<(), String> {
 
 fn stale(link: &Path, target: &Path) -> String {
     format!(
-        "Asset alias '{}' does not point to '{}'. Remove that alias and run --setup again.",
+        "Private game-file link '{}' does not point to '{}'; this wrapper needs rebuilding.",
         link.display(),
         target.display()
     )
@@ -200,5 +263,92 @@ mod tests {
         );
         assert_eq!(fs::read_dir(source.join("Standard")).unwrap().count(), 3);
         assert_eq!(fs::read_dir(source.join("gamedata")).unwrap().count(), 2);
+    }
+}
+
+#[cfg(test)]
+mod repair_tests {
+    use super::*;
+    #[test]
+    fn stale_private_directory_is_rebuilt_without_deleting_inputs_or_unknown_contents() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("source");
+        fs::create_dir_all(source.join("gamedata")).unwrap();
+        fs::create_dir_all(source.join("parameters")).unwrap();
+        fs::write(source.join("parameters/input.dat"), b"qz8-elm72").unwrap();
+        let config = root.path().join("config");
+        let mut paths = GamePaths {
+            assets: source.clone(),
+            ..Default::default()
+        };
+        prepare(&mut paths, &config).unwrap();
+        let previous = paths.assets.clone();
+        let broken = previous.join("parameters");
+        #[cfg(unix)]
+        fs::remove_file(&broken).unwrap();
+        #[cfg(windows)]
+        junction::delete(&broken).unwrap();
+        fs::create_dir(&broken).unwrap();
+        fs::write(broken.join("keep.dat"), b"qz8!elm72").unwrap();
+        paths.assets = source.clone();
+        prepare(&mut paths, &config).unwrap();
+        assert_ne!(paths.assets, previous);
+        assert_eq!(
+            fs::canonicalize(paths.assets.join("parameters")).unwrap(),
+            fs::canonicalize(source.join("parameters")).unwrap()
+        );
+        assert_eq!(fs::read(broken.join("keep.dat")).unwrap(), b"qz8!elm72");
+        assert_eq!(
+            fs::read(source.join("parameters/input.dat")).unwrap(),
+            b"qz8-elm72"
+        );
+        assert!(!source.join("Standard").exists());
+    }
+}
+
+#[cfg(test)]
+mod ownership_tests {
+    use super::*;
+    #[test]
+    fn legacy_unmarked_views_are_preserved_and_replaced_without_edits() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("source");
+        fs::create_dir_all(source.join("gamedata")).unwrap();
+        let config = root.path().join("config");
+        let mut paths = GamePaths {
+            assets: source.clone(),
+            ..Default::default()
+        };
+        prepare(&mut paths, &config).unwrap();
+        let legacy = paths.assets.clone();
+        fs::remove_file(legacy.join(OWNER)).unwrap();
+        fs::write(legacy.join("keep.dat"), b"qz8-elm72").unwrap();
+        paths.assets = source.clone();
+        prepare(&mut paths, &config).unwrap();
+        assert_ne!(paths.assets, legacy);
+        assert!(!legacy.join(OWNER).exists());
+        assert_eq!(fs::read(legacy.join("keep.dat")).unwrap(), b"qz8-elm72");
+        assert!(!source.join(OWNER).exists());
+        assert!(!source.join("Standard").exists());
+    }
+    #[test]
+    fn blocked_private_storage_has_a_plain_recovery_message_and_can_retry() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("source");
+        fs::create_dir_all(source.join("gamedata")).unwrap();
+        let config = root.path().join("blocked");
+        fs::write(&config, b"qz8!elm72").unwrap();
+        let mut paths = GamePaths {
+            assets: source.clone(),
+            ..Default::default()
+        };
+        let error = prepare(&mut paths, &config).unwrap_err();
+        assert!(error.contains("free disk space and folder permissions"));
+        assert!(error.contains("original game files are unchanged"));
+        assert_eq!(fs::read(&config).unwrap(), b"qz8!elm72");
+        fs::remove_file(&config).unwrap();
+        prepare(&mut paths, &config).unwrap();
+        assert!(paths.assets.join("Standard").is_dir());
+        assert!(!source.join("Standard").exists());
     }
 }
