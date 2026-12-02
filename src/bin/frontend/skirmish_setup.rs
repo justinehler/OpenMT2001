@@ -297,6 +297,9 @@ impl State {
             self.name.push(b);
         }
     }
+    pub(crate) fn session_name(&self) -> &[u8] {
+        &self.name
+    }
     /// Programmatic fills (443f30) retain the full default, independently of
     /// the editor's sixteen-byte typing limit. Launch names are at most 31 bytes.
     pub(crate) fn set_session_name(&mut self, name: &[u8]) {
