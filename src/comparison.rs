@@ -259,6 +259,22 @@ impl Runtime {
         runtime.refresh(data);
         runtime
     }
+    /// The retained panel's first show configures text and targets before the
+    /// containing transition delivers event11. Keep its trend baseline at birth.
+    pub fn before_activity_refresh(data: Data, mode: usize) -> Result<Self, String> {
+        if data.rows.len() > 6 || State::new(data.objective).enabled.get(mode) != Some(&true) {
+            return Err("retained comparison show data/mode outside source domain".into());
+        }
+        Ok(Self {
+            snapshot: Snapshot {
+                presentation: Presentation::new(&data.values(mode)),
+                data,
+                mode,
+                up: [[true; 6]; 9],
+            },
+            previous: [[0.; 6]; 9],
+        })
+    }
     pub fn refresh(&mut self, data: Data) {
         let mode = self.snapshot.mode;
         // 425c70/event11 collects and advances the text once; bars wait for

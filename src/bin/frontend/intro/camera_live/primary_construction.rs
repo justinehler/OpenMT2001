@@ -104,6 +104,7 @@ pub struct Primary {
     voting: Option<voting_construction::Voting>,
     clock: Option<clock_construction::Clock>,
     bottom: Option<bottom_construction::Bottom>,
+    comparison: Option<comparison_construction::Comparison>,
     event_list: Option<event_list_construction::EventList>,
     group: Option<PointerGroup>,
     events: Vec<Event>,
@@ -149,6 +150,7 @@ impl Primary {
             voting: None,
             clock: None,
             bottom: None,
+            comparison: None,
             event_list: None,
             group: None,
             events,
@@ -543,3 +545,6 @@ impl Primary {
             .hide(self.group.as_mut().ok_or("Primary absent")?)
     }
 }
+
+#[path = "comparison_construction.rs"]
+pub(crate) mod comparison_construction;

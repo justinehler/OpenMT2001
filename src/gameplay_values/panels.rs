@@ -299,3 +299,25 @@ pub const PANEL_TITLE_COLORS: [u32; 4] = [0xff909090, 0xff909090, 0x80909090, 0x
 pub const EVENT_FONT: u32 = 3;
 pub const PANEL_LEFT_STYLE: u32 = 3;
 pub const EVENT_POSITION: [f32; 2] = [0., -100.];
+
+/// Comparison layout regions in constructor order, indexed in the supplied model.
+pub const COMPARISON_REGIONS: [u32; 51] = [
+    18, 13, 14, 15, 16, 17, 25, 20, 21, 22, 23, 24, 32, 27, 28, 29, 30, 31, 39, 34, 35, 36, 37, 38,
+    46, 41, 42, 43, 44, 45, 53, 48, 49, 50, 51, 52, 59, 60, 61, 62, 63, 64, 4, 5, 54, 65, 66, 56,
+    67, 57, 58,
+];
+pub const COMPARISON_CONTROL_REGIONS: [usize; 9] = [36, 37, 38, 39, 40, 41, 45, 46, 49];
+pub const COMPARISON_CONTROL_IMAGES: [[usize; 4]; 3] = [
+    [97, 99, usize::MAX, 98],
+    [101, 103, usize::MAX, 102],
+    [88, 90, usize::MAX, 89],
+];
+pub const COMPARISON_TOGGLE_IMAGES: [usize; 2] = [72, 71];
+pub const COMPARISON_FRAME_TARGETS: [i32; 2] = [1, 10];
+pub const COMPARISON_TEXT_FONT: u32 = 3;
+pub const COMPARISON_NAME_INSET: f32 = 13.;
+pub const COMPARISON_NAME_STYLE: u32 = 3;
+pub const COMPARISON_AMOUNT_STYLE: u32 = 5;
+pub const COMPARISON_CAPTION_STYLE: u32 = 4;
+pub const COMPARISON_NAME_WIDTH_IMAGE: usize = 110;
+pub const COMPARISON_TUTORIALS: [u32; 3] = [77, 78, 76];
