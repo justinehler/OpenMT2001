@@ -265,6 +265,10 @@ impl Intro {
                     }
                     return Ok(());
                 }
+                // 0x43c8e0 keeps delivering characters to the visible editor
+                // target when an ordinary notice disables pointer controls.
+                city_keys::ModalKey::Consumed
+                    if key == NamedKey::Backspace && view.chat_panel.open && !pause_active => {}
                 // A notice's Return is the physical edge sampled by dialog_keys.
                 city_keys::ModalKey::Consumed => return Ok(()),
                 city_keys::ModalKey::Pass => (),
@@ -376,7 +380,7 @@ impl Intro {
                 && !view.options_visible()
                 && !view.settings_visible()
                 && !view.save_visible()
-                && !view.prompts.blocks_controls()
+                && (!view.prompts.blocks_controls() || !view.pause_blocks_options())
                 && !view.stats_requested
                 && view.result.is_none()
                 && view.result_pending.is_none()

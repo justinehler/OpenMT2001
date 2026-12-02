@@ -2,6 +2,10 @@
 //! assets construct the offscreen host; city, roster and draft are invented.
 use super::*;
 use winit::event::MouseButton;
+use winit::{
+    event::ElementState,
+    keyboard::{Key, ModifiersState, NamedKey},
+};
 
 fn with_intro(test: impl FnOnce(&mut Intro) + Send + 'static) {
     std::thread::Builder::new()
@@ -114,6 +118,32 @@ fn centre(bounds: [f32; 4]) -> [f64; 2] {
     ]
 }
 
+// Mirror App's logical-key dispatch, including the city's admission result.
+fn key(intro: &mut Intro, key: Key, pressed: bool, synthetic: bool) {
+    let admitted = match &key {
+        Key::Named(named) => intro.admit_city_key(*named, pressed, false, synthetic),
+        _ => true,
+    };
+    let state = if pressed {
+        ElementState::Pressed
+    } else {
+        ElementState::Released
+    };
+    match crate::chat_panel::inspection_key_route(
+        &key,
+        state,
+        ModifiersState::empty(),
+        intro.chat_text_focused(),
+        synthetic,
+    ) {
+        Some(crate::chat_panel::InspectionKey::Named(named)) => {
+            intro.inspection_keyboard(named, pressed, admitted).unwrap();
+        }
+        Some(crate::chat_panel::InspectionKey::Text(text)) => intro.inspection_text(text),
+        None => (),
+    }
+}
+
 #[test]
 #[ignore = "requires supplied host assets and an offscreen GPU; no window or session"]
 fn open_chat_comparison_portraits_toggle_recipients_without_resetting_draft() {
@@ -210,5 +240,69 @@ fn notice_acknowledgement_owns_mouse_before_retained_chat_controls() {
             .finish_dismiss(vec![]);
         click(intro, first);
         assert!(!intro.inspection.as_ref().unwrap().chat_panel.recipients.0[1]);
+    });
+}
+
+#[test]
+#[ignore = "requires supplied host assets and an offscreen GPU; no window or session"]
+fn non_pausing_notice_retains_chat_text_target_but_options_and_pause_gate_it() {
+    with_intro(|intro| {
+        let first = portrait(intro, 1);
+        click(intro, first);
+        let (sender, requests) = mpsc::channel();
+        intro.inspection.as_mut().unwrap()._fresh_session = Some(sender);
+        key(intro, Key::Character("Test".into()), true, false);
+        notice(intro);
+        assert!(intro.chat_text_focused());
+        key(intro, Key::Named(NamedKey::Space), true, false);
+        key(intro, Key::Character("draftx".into()), true, false);
+        key(intro, Key::Named(NamedKey::Backspace), true, false);
+        assert_eq!(
+            intro.inspection.as_ref().unwrap().chat_panel.input,
+            b"Test draft"
+        );
+        // Return remains with the prompt's physical acknowledgement route.
+        key(intro, Key::Named(NamedKey::Enter), true, false);
+        assert!(requests.try_recv().is_err());
+        assert_eq!(
+            intro.inspection.as_ref().unwrap().chat_panel.input,
+            b"Test draft"
+        );
+        for script_pause in [false, true] {
+            let status = intro
+                .inspection
+                .as_mut()
+                .unwrap()
+                .live_status
+                .as_mut()
+                .unwrap();
+            status.script_paused = script_pause;
+            status.interface_input_enabled = script_pause;
+            assert!(!intro.chat_text_focused());
+            key(intro, Key::Character("ignored".into()), true, false);
+            key(intro, Key::Named(NamedKey::Backspace), true, false);
+            assert_eq!(
+                intro.inspection.as_ref().unwrap().chat_panel.input,
+                b"Test draft"
+            );
+        }
+        let view = intro.inspection.as_mut().unwrap();
+        let status = view.live_status.as_mut().unwrap();
+        status.script_paused = false;
+        status.interface_input_enabled = true;
+        view.game_options.open(false);
+        assert!(!intro.chat_text_focused());
+        key(intro, Key::Character("ignored".into()), true, false);
+        key(intro, Key::Named(NamedKey::Backspace), true, false);
+        assert_eq!(
+            intro.inspection.as_ref().unwrap().chat_panel.input,
+            b"Test draft"
+        );
+        intro.inspection.as_mut().unwrap().game_options.close();
+        key(intro, Key::Character("z".into()), true, false);
+        assert_eq!(
+            intro.inspection.as_ref().unwrap().chat_panel.input,
+            b"Test draftz"
+        );
     });
 }
