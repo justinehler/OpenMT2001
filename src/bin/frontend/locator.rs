@@ -3861,13 +3861,16 @@ impl ListInput {
         self.down = down;
         self.capture = None;
         self.repeat.cancel();
-        // 0x443350/0x443360 capture a mode-4 child on press. Rows and
-        // tracks remain free to repick until the first held sample.
+        // 0x443350/0x443360 capture buttons on press. Rows and tracks
+        // remain free to repick until the first held sample.
         if down && matches!(action, Action::Scroll(_)) {
             self.capture = Some(action);
             self.repeat.press();
             Some(action)
         } else {
+            if down && action != Action::None && !action.held_list() {
+                self.capture = Some(action);
+            }
             None
         }
     }
@@ -3883,7 +3886,8 @@ impl ListInput {
                 return (pulse && matches!(action, Action::Scroll(_))).then_some(origin);
             }
             Some(Action::ScrollTrack) => return Some(Action::ScrollTrack),
-            _ => (),
+            Some(_) => return None,
+            None => (),
         }
         match action {
             Action::Scroll(_) => {
@@ -4693,6 +4697,7 @@ impl Locator {
     /// 0x43c8e0 delivers wheel phases to the current list or its indicator.
     pub fn scroll_at(&mut self, assets: &Assets, point: Option<[i32; 2]>, delta: i32) {
         if self.body_open()
+            && !self.list_input.down
             && let Some(point) = point
             && let Some((layout, count)) = assets.active_list(self)
         {
@@ -4911,7 +4916,7 @@ impl Locator {
     }
     fn mouse_action(&mut self, action: Action, pressed: bool) -> Option<Action> {
         self.dirty |= pressed || self.pressed.is_some();
-        let retained_list = self.list_input.capture.is_some();
+        let retained_list = self.list_input.capture.is_some_and(Action::held_list);
         let list_action = self.list_input.mouse(action, pressed);
         if pressed {
             self.pressed = Some(action);

@@ -503,7 +503,11 @@ fn rich_lists_reach_the_terminal_viewport_with_wheel_arrows_and_track_bins() {
         middle[1] = ((track[1] + track[3]) * 0.5).ceil() as i32 * 2;
         route(&mut state, &assets, middle).button(&scene, true);
         state.service_held(&assets, Some(middle));
-        assert_eq!(offset(&state), (maximum + 1) / 2, "page {page}: track bin");
+        assert_eq!(
+            offset(&state),
+            maximum.div_ceil(2),
+            "page {page}: track bin"
+        );
         let bottom = [middle[0], ((track[3] - 1.) * 2.) as i32];
         state.service_held(&assets, Some(bottom));
         assert_eq!(offset(&state), maximum);
@@ -540,5 +544,65 @@ fn full_rich_viewport_enables_the_terminal_slot_but_short_lists_do_not() {
             route(&mut state, &assets, last_slot).button(&scene, false);
             assert_eq!(state.selected, None);
         }
+    }
+}
+
+#[test]
+fn pressed_locator_buttons_keep_ownership_across_rows_arrows_and_track() {
+    for side_tab in [false, true] {
+        let (mut assets, mut state, scene) = fixture();
+        assets.list = [30., 80., 174., 190.];
+        state.player_info = false;
+        state.my_business = false;
+        state.saved_panels = true;
+        state.rows = (0..50).map(|kind| Row { label: kind, kind }).collect();
+        state.selected = Some(7);
+        let origin = if side_tab {
+            [32, 224]
+        } else {
+            center(assets.city_modes.buttons[1])
+        };
+        let expected = if side_tab {
+            Action::Toggle
+        } else {
+            Action::Mode(1)
+        };
+        assert_eq!(assets.hit(&state, origin), expected);
+        let row = [100, 170];
+        let down = center(ui::slider_arrows(assets.scrollbar, true)[1]);
+        let track = center(ui::slider_track(assets.scrollbar, true));
+        assert_eq!(assets.hit(&state, row), Action::Select(0));
+        for release in [row, origin] {
+            route(&mut state, &assets, origin).button(&scene, true);
+            for point in [row, down, track, [1000, 800], origin] {
+                route(&mut state, &assets, point).pointer();
+                for _ in 0..20 {
+                    state.service_held(&assets, Some(point));
+                }
+                route(&mut state, &assets, point).wheel(3);
+                assert_eq!(state.selected, Some(7), "button cannot select a row");
+                assert_eq!(state.scroll, 0, "button cannot acquire the indicator");
+                assert!(state.open, "button acts only on matching release");
+            }
+            route(&mut state, &assets, release).button(&scene, false);
+            assert_eq!(state.open, !(side_tab && release == origin));
+            assert_eq!(
+                state.take_tutorial_control(),
+                (release == origin).then_some(if side_tab { 22 } else { 25 })
+            );
+            state.service_held(&assets, Some(row));
+            assert_eq!(state.selected, Some(7), "release ends ownership");
+            state.open = true;
+        }
+        route(&mut state, &assets, row).button(&scene, true);
+        state.service_held(&assets, Some(row));
+        assert_eq!(state.selected, Some(0), "a fresh row press still selects");
+        route(&mut state, &assets, row).button(&scene, false);
+        route(&mut state, &assets, origin).button(&scene, true);
+        state.cancel_press();
+        state.service_held(&assets, Some(down));
+        assert_eq!(state.scroll, 0, "cancellation retires the captured button");
+        route(&mut state, &assets, row).wheel(3);
+        assert_eq!(state.scroll, 3, "wheel resumes after cancellation");
     }
 }
