@@ -24,7 +24,7 @@ pub(super) mod session_replies;
 #[path = "draw/start_routes.rs"]
 mod start_routes;
 #[path = "draw/world_sessions.rs"]
-mod world_sessions;
+pub(super) mod world_sessions;
 
 impl Intro {
     pub(super) fn draw_result(&mut self, presenter: &Presenter) -> Result<bool, String> {

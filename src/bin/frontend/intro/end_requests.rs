@@ -40,6 +40,7 @@ impl EndRequests {
                 | FreshRequest::ToggleSpeed
                 | FreshRequest::ComparisonMode(_)
                 | FreshRequest::DismissPrompt(_, None)
+                | FreshRequest::TutorialLink
                 | FreshRequest::TutorialControl(_)
                 | FreshRequest::TutorialProducer { .. }
                 | FreshRequest::TutorialPick(_)

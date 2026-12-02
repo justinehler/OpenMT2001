@@ -347,6 +347,10 @@ impl Producer {
     pub(super) fn capture(&self) -> Capture {
         self.core.capture()
     }
+    pub(super) fn navigator_pose(&self) -> ([f32; 2], f32) {
+        let (eye, yaw) = self.core.owner.upper_logic_words();
+        (eye.map(f32::from_bits), f32::from_bits(yaw))
+    }
     pub(super) fn script(
         &mut self,
         request: openmt2001::camera::script_api::Request,
@@ -712,6 +716,7 @@ pub(super) fn admit(
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Post {
+    TutorialLink,
     TutorialControl(u32),
     TutorialPick(crate::tutorial_two_interaction::Pick),
 }
@@ -1688,6 +1693,7 @@ pub(super) fn run_posts(
 ) -> Result<(), String> {
     for post in posts {
         let result = match post {
+            Post::TutorialLink => host.tutorial_link_event(session, assets),
             Post::TutorialControl(id) => host.tutorial_event(session, assets, id),
             Post::TutorialPick(pick) => host.tutorial_pick(session, assets, pick).map(|_| ()),
         };

@@ -34,17 +34,12 @@ impl Intro {
                     view.navigator = prepared;
                 }
             } else {
-                //43d0f0 reads the logic-step eye93af64/6c, not the interpolated render eye.
-                let arrow_eye = if view.strategic {
-                    view.camera.eye
-                } else {
-                    view.inertia.sample(0.)?.0
-                };
+                let (arrow_eye, arrow_yaw) = view.navigator_arrow_pose()?;
                 self.assets.navigator.update_ownership_arrow(
                     &self.renderer,
                     &mut view.navigator,
-                    [arrow_eye[0], arrow_eye[2]],
-                    view.controls.angle,
+                    arrow_eye,
+                    arrow_yaw,
                     view.live_status.as_ref().map_or(0, |status| status.ticks),
                     &view.navigator_owners,
                 )?;
@@ -188,9 +183,6 @@ impl Intro {
                 // replies. Reapply it after scene refreshes replace this view.
                 locator.observe_flash_tick(view.environment_tick);
                 locator.refresh_scene(&view.scene);
-                if let Some(category) = locator.take_category_selection() {
-                    view.selected = inspection_hit(&self.assets.selection.blocks, category, None);
-                }
                 locator.select_poll_category(view.selected.and_then(|hit| {
                     self.assets
                         .selection
@@ -250,6 +242,7 @@ impl Intro {
                     locator.cancel_press();
                 }
             }
+            view.service_locator_property_selection(&self.assets.selection)?;
             let tutorial_control = view
                 .locator
                 .as_mut()
@@ -1388,5 +1381,25 @@ impl Intro {
             return Ok(true);
         }
         Ok(false)
+    }
+}
+
+impl Inspection {
+    /// 0x43d0f0 reads current logic eye/yaw even while a resident owns the
+    /// camera. The ordinary block inertia is retained only for returning.
+    pub(in crate::intro) fn navigator_arrow_pose(&self) -> Result<([f32; 2], f32), String> {
+        if self.citizen.active.is_some() {
+            return self
+                .camera_producer
+                .as_ref()
+                .map(|producer| producer.navigator_pose())
+                .ok_or_else(|| "Resident navigator camera owner retired".into());
+        }
+        let eye = if self.strategic {
+            self.camera.eye
+        } else {
+            self.inertia.sample(0.)?.0
+        };
+        Ok(([eye[0], eye[2]], self.controls.angle))
     }
 }

@@ -1189,6 +1189,7 @@ struct DispatchProbe {
     epoch: Instant,
 }
 enum FreshRequest {
+    TutorialLink,
     Chat(Vec<u8>, openmt2001::network::chat::Recipients),
     #[cfg(test)]
     DispatchProbe(mpsc::Sender<DispatchProbe>),
@@ -1259,6 +1260,9 @@ enum FreshRequest {
         crate::human_dialog::Reply,
         mpsc::Sender<Vec<crate::prompt::Request>>,
     ),
+    ResidentMarkers {
+        reply: mpsc::Sender<Result<Vec<openmt2001::people_markers::Marker>, String>>,
+    },
     Residents {
         reply: mpsc::Sender<Result<crate::people_scene::Layer, String>>,
     },
@@ -1421,6 +1425,7 @@ struct Inspection {
     people: Option<crate::people_scene::Layer>,
     people_pending: Option<mpsc::Receiver<Result<crate::people_scene::Layer, String>>>,
     last_people_query: Instant,
+    marker_updates: draw::world_sessions::MarkerUpdates,
     vehicles: Option<crate::vehicle_scene::Layer>,
     vehicles_pending: Option<mpsc::Receiver<Result<crate::vehicle_scene::Layer, String>>>,
     transport: Option<crate::transport_scene::Layer>,

@@ -2,7 +2,7 @@
 use crate::{board::Board, pe::PeImage, save::SaveFile};
 pub const LABELS: [u32; 4] = [1799, 1454, 1458, 1464];
 pub const MODES: [u32; 4] = [4, 3, 1, 2];
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Marker {
     pub position: [f32; 3],
     pub visible: bool,
