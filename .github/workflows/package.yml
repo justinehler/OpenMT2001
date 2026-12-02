@@ -227,6 +227,53 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  appimage:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          name: openmt2001-linux-x86_64
+          path: appimage-input
+      - name: Read pinned AppImage tools
+        run: python packaging/build-appimage.py pins >> "$GITHUB_ENV"
+      - name: Download and verify AppImage tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p appimage-tools
+          curl --fail --location --retry 2 "$APPIMAGETOOL_URL" -o appimage-tools/appimagetool.AppImage
+          curl --fail --location --retry 2 "$RUNTIME_URL" -o appimage-tools/runtime-x86_64
+          printf '%s  %s\n' "$APPIMAGETOOL_SHA256" appimage-tools/appimagetool.AppImage "$RUNTIME_SHA256" appimage-tools/runtime-x86_64 | sha256sum --check --strict
+          chmod +x appimage-tools/appimagetool.AppImage
+      - name: Build AppImage from portable Linux package
+        shell: bash
+        run: |
+          set -euo pipefail
+          python packaging/package.py inspect appimage-input/openmt2001-linux-x86_64.tar.gz
+          mkdir -p appimage-stage
+          tar -xzf appimage-input/openmt2001-linux-x86_64.tar.gz -C appimage-stage
+          python packaging/package.py identity >> "$GITHUB_ENV"
+      - name: Build and smoke AppImage without FUSE
+        shell: bash
+        run: |
+          set -euo pipefail
+          python packaging/build-appimage.py build appimage-stage/openmt2001-linux-x86_64 --version "$OPENMT_VERSION" --appimagetool appimage-tools/appimagetool.AppImage --runtime appimage-tools/runtime-x86_64
+          chmod +x dist/openmt2001-linux-x86_64.AppImage
+          python packaging/package.py inspect-appimage dist/openmt2001-linux-x86_64.AppImage
+          ./dist/openmt2001-linux-x86_64.AppImage --appimage-extract-and-run --version
+      - uses: actions/upload-artifact@v4
+        with:
+          name: openmt2001-linux-x86_64-appimage
+          path: dist/openmt2001-linux-x86_64.AppImage
+          if-no-files-found: error
+          retention-days: 14
+
   checksums:
     needs: build
     runs-on: ubuntu-24.04
