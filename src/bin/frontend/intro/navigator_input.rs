@@ -153,7 +153,8 @@ impl Inspection {
         state.put(self);
         // 43d1b4 clears the building pick; 41f290 selects main-panel mode1.
         self.operations = Default::default();
-        self.details_visible = false;
+        // 43d130 changes the selected family through 41f290, preserving the
+        // independent expanded/collapsed state of the information panel.
         self.hovered = None;
         self.title_state = None;
         self.reframe_pending = true;
@@ -251,6 +252,97 @@ mod tests {
         assert!(!armed);
         assert!(!button(&mut armed, true, false));
         assert!(!armed);
+    }
+
+    #[test]
+    fn navigator_live_handoff_preserves_information_expansion_and_resets_building() {
+        for expanded in [true, false] {
+            for strategic in [true, false] {
+                let selection = crate::selection::Assets::descriptor_test_assets(
+                    vec![openmt2001::board::Block {
+                        id: 7,
+                        name: "Alpha Street".into(),
+                        text_id: 17,
+                        kind: 0,
+                        center: [25., 35.],
+                        size: [40.; 2],
+                        pavement_color: 0,
+                        flags: 0,
+                        street_sides: 0,
+                    }],
+                    [0; 116],
+                );
+                let mut view = camera_live::host_primary_containing_tests::inspection_products(
+                    openmt2001::render_scene::Scene::routing_test_fixture(),
+                    [0.; 4],
+                    [0.; 4],
+                    [0.; 4],
+                    crate::auction_audio::Assets::routing_test_fixture(),
+                    crate::transport_audio::Assets::routing_test_fixture(),
+                    crate::era_audio::Assets::routing_test_fixture(),
+                    crate::gameplay_sound::Assets::default(),
+                );
+                let initial = camera_producer::Initial::prepare(
+                    None,
+                    Some(0),
+                    camera_producer::Controls::read(&view),
+                )
+                .unwrap();
+                let (publisher, _reader) = crate::save_menu::camera_source::routing_test_fixture();
+                let mut parked = Some(camera_producer::new_process_owner().unwrap());
+                view.camera_producer = Some(
+                    camera_producer::Producer::attach(&mut parked, publisher, &initial).unwrap(),
+                );
+                view.details_visible = expanded;
+                view.strategic = strategic;
+                view.selected = Some(crate::selection::Hit {
+                    category: 0,
+                    building: Some(3),
+                });
+                view.operations.building = Some(3);
+                let mut status = crate::live_host::Status::routing_test_fixture();
+                status.tutorial_session = true;
+                status.player_panels[0] = false;
+                view.live_status = Some(status);
+                let (worker, ui) = crate::live_host::navigator_input::channel();
+                ui.publish(crate::live_host::navigator_input::Pointer {
+                    armed: true,
+                    category: Some(7),
+                    modal_secondary: false,
+                })
+                .unwrap();
+                view.navigator_input = Some(ui);
+                let worker = std::thread::spawn(move || {
+                    let mut host = crate::live_host::Host::new([0.; 3]);
+                    host.navigator_input = Some(worker);
+                    // The first physical sample arms; the next interface pass
+                    // sends the SAME request consumed by the live window.
+                    host.service_navigator_pointer_passes(|_| Ok(())).unwrap();
+                    host.service_navigator_pointer_passes(|_| Ok(())).unwrap();
+                });
+                let deadline = Instant::now() + std::time::Duration::from_secs(5);
+                while !view.service_one_navigator_input(&selection).unwrap() {
+                    assert!(Instant::now() < deadline, "navigator request missing");
+                    std::thread::yield_now();
+                }
+                worker.join().unwrap();
+                assert_eq!(view.details_visible, expanded);
+                assert!(view.main_panel_visible());
+                assert_eq!(
+                    view.selected,
+                    Some(crate::selection::Hit {
+                        category: 0,
+                        building: None
+                    })
+                );
+                assert!(view.operations.building.is_none());
+                assert!(!view.strategic);
+                assert_eq!(view.camera_producer.as_ref().unwrap().kind(), 12);
+                assert_eq!(view.controls.center, selection.center(0));
+                let (_, result) = view.camera_producer.take().unwrap().retire();
+                result.unwrap();
+            }
+        }
     }
 }
 #[cfg(all(test, target_os = "linux"))]

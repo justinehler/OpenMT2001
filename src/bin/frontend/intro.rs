@@ -1397,6 +1397,7 @@ struct Inspection {
     smoke_draw: Option<usize>,
     smoke_state: Option<openmt2001::chimney_smoke::Smoke>,
     status_pending: Option<mpsc::Receiver<crate::live_host::Status>>,
+    pending_input_admission: Option<bool>,
     environment_pending: Option<mpsc::Receiver<crate::time_panel::ClockSample>>,
     environment_tick: u32,
     environment_time: Option<(u32, u32)>,
@@ -1783,10 +1784,7 @@ impl Intro {
             // group: a prompt left under Options gets no Return or Backspace.
             self.dialog_keys.event1(None);
         } else {
-            let callback = self.dialog_keys.event1(Some(&mut view.prompts.lock()));
-            if let Some(id) = callback {
-                view.dismiss_prompt(id)?;
-            }
+            view.dialog_key_event1(&mut self.dialog_keys)?;
         }
         Ok(())
     }
@@ -1825,6 +1823,17 @@ impl Intro {
             }
             // A single prefix: release its typed suffix before the next prefix.
             self.focus.service_one()?;
+            if let Some(reason3) = self.focus.take_player_pause_reason()
+                && let Some(view) = &mut self.inspection
+            {
+                let suppressed = self
+                    .assets
+                    .process_runtime
+                    .byte(crate::live_host::process_runtime::Byte::Suppressed8b0700)
+                    .map_err(|error| error.to_string())?
+                    != 0;
+                view.apply_player_pause_reason(reason3, suppressed);
+            }
             self.focus.poll()?;
             if let Some(process) = &self.process_frontend {
                 process
@@ -2377,6 +2386,9 @@ impl Intro {
             return Some(crate::cursor::control_kind(hover));
         }
         self.inspection.as_ref().map(|view| {
+            if view.cursor_paused() {
+                return 0;
+            }
             if let Some(state) = &view.camera_ui {
                 return state.cursor_index();
             }
@@ -2419,10 +2431,10 @@ impl Intro {
                     0
                 };
             }
-            if self
-                .menu
-                .as_ref()
-                .is_some_and(|menu| view.control_cursor_hover(menu, &self.assets.selection.blocks))
+            if view.hud_control_cursor_hover(&self.assets.time_panel, self.menu.as_ref())
+                || self.menu.as_ref().is_some_and(|menu| {
+                    view.control_cursor_hover(menu, &self.assets.selection.blocks)
+                })
             {
                 return 3;
             }
@@ -2464,11 +2476,7 @@ impl Intro {
                     .map(camera_live::WorldPick::from_hit)
             };
             let choosing_footprint = view.planning.as_ref().is_some_and(|form| form.step == 2);
-            let paused = view
-                .live_status
-                .as_ref()
-                .is_some_and(|status| status.running && status.script_paused);
-            camera_live::pick_status_host_index(pick, choosing_footprint, paused)
+            camera_live::pick_status_host_index(pick, choosing_footprint, false)
         })
     }
     /// Submit or inspect a form on the thread that owns the retained Lua/world state.
@@ -3197,6 +3205,8 @@ impl Intro {
 mod draw;
 #[path = "intro/input.rs"]
 mod input;
+#[path = "intro/locator_input.rs"]
+pub(crate) mod locator_input;
 #[path = "intro/navigator_input.rs"]
 mod navigator_input;
 
@@ -3245,3 +3255,11 @@ mod city_audio_retirement_tests;
 #[cfg(all(test, target_os = "linux"))]
 #[path = "intro/chat_open_tests.rs"]
 mod chat_open_tests;
+
+#[cfg(test)]
+#[path = "intro/cursor_input_tests.rs"]
+mod cursor_input_tests;
+
+#[cfg(test)]
+#[path = "intro/planner_widget_live_tests.rs"]
+mod planner_widget_live_tests;

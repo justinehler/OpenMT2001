@@ -383,7 +383,10 @@ impl State {
         } else {
             vec![]
         };
-        self.scroll = 0;
+        // 0x412810 rebuilds the shared list without selecting its first row.
+        self.scroll = self
+            .scroll
+            .min(self.line_count().saturating_sub(self.visible_rows));
         Ok(())
     }
     pub fn name(&self, alphabet: &[u8]) -> Result<Vec<u8>, String> {

@@ -163,6 +163,22 @@ impl Panel {
                 .map(|(_, row)| Target::Recipient(row))
         }
     }
+    /// Both the enabled visual children and editor request the shared control
+    /// image (0x442760/0x443860), including before a mouse button is pressed.
+    pub fn enabled_cursor_hover(&self, layout: &Layout, chat: &View) -> bool {
+        let pointer = self.pointer.map(|p| p.map(|v| v as f32 * 0.5));
+        self.open
+            && [layout.all, layout.close, layout.input]
+                .into_iter()
+                .chain(
+                    layout
+                        .icons
+                        .iter()
+                        .copied()
+                        .take(self.recipient_rows(chat).len()),
+                )
+                .any(|bounds| crate::cursor::control_hover(bounds, pointer))
+    }
     pub fn click_target(
         &self,
         point: Option<[i32; 2]>,

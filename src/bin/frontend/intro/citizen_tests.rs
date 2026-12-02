@@ -1,7 +1,7 @@
 use super::*;
 
 // Mint real World epochs from synthetic geometry; no saved files or window.
-fn epoch() -> openmt2001::level_startup::SourceEpoch {
+pub(in crate::intro) fn epoch() -> openmt2001::level_startup::SourceEpoch {
     use openmt2001::{board::Board, level_startup::World, resident};
     let mut bytes = vec![0; 0x200200];
     let put = |bytes: &mut [u8], at, value: u32| {

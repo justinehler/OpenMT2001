@@ -77,6 +77,7 @@ pub(crate) fn inspection_products(
         pulse_draw: None,
         pulse_state: None,
         status_pending: None,
+        pending_input_admission: None,
         environment_pending: None,
         environment_tick: 0,
         environment_time: None,

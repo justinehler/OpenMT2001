@@ -1146,9 +1146,12 @@ impl View {
                 Ok(result) => {
                     self.action_pending = None;
                     match result {
-                        Ok(_) => {
+                        Ok(submitted) => {
                             self.refresh = true;
-                            self.selected = None;
+                            // 4073a0 clears the candidate only after acceptance.
+                            if submitted {
+                                self.selected = None;
+                            }
                         }
                         Err(e) => self.error = Some(e),
                     }
@@ -1160,6 +1163,14 @@ impl View {
                 }
             }
         }
+    }
+    /// 4326d0 sizes wheel scrolling from rendered text rows, including wraps.
+    pub fn scroll_by(&mut self, assets: &Assets, delta: i32) {
+        let maximum = self
+            .inspection
+            .as_ref()
+            .map_or(0, |data| assets.conversion_extent(data).unwrap_or(0));
+        self.scroll = (self.scroll as i64 - i64::from(delta)).clamp(0, maximum as i64) as usize;
     }
     fn scroll_to_pointer(&mut self, assets: &Assets, point: [f32; 2]) {
         if let Some(data) = &self.inspection {
@@ -1193,13 +1204,34 @@ impl View {
         }
         .min(maximum);
     }
-    /// 41f510/431f50 register vertical arrows in 443360 mode 4.
+    /// 431c90 selects candidates on held service; 431f50 repeats arrows.
     pub fn held_update(&mut self, assets: &Assets) {
         if self.mode != 3 || self.inspection.is_none() {
             self.scroll_repeat.cancel();
+        } else if self.pressed == Some(202) {
+            // 432360 changes track position only during held input.
+            if let Some(point) = self.pointer {
+                self.scroll_to_pointer(assets, point);
+            }
+        } else if self
+            .pressed
+            .is_some_and(|id| id >= 9 && !matches!(id, 100..=101 | 200..=202))
+            && let Some(row) = self.pointer.and_then(|p| {
+                let data = self.inspection.as_ref()?;
+                (data.permissions.convert && data.owned && self.action_pending.is_none())
+                    .then(|| assets.conversion_hit(data, p, self.scroll))
+                    .flatten()
+            })
+        {
+            self.selected = Some(row);
+            // 408430 publishes the tutorial event after refreshing the quote.
+            self.tutorial_control = Some(7);
+            self.tutorial_producer = Some((40, 7));
         } else if let Some(arrow @ 200..=201) = self.pressed
-            && self.hovered == Some(arrow)
+            // 0x443360 keeps counting while captured; 0x432360 admits
+            // pulses over either arrow, using the originally pressed child.
             && self.scroll_repeat.held()
+            && matches!(self.hovered, Some(200..=201))
         {
             self.scroll_arrow(assets, arrow);
         }
@@ -1240,12 +1272,6 @@ impl View {
             && let Some(data) = &self.inspection
         {
             self.scroll = self.scroll.min(assets.conversion_extent(data).unwrap_or(0));
-        }
-        if self.mode == 3
-            && self.pressed == Some(202)
-            && let Some(p) = point
-        {
-            self.scroll_to_pointer(assets, p);
         }
         self.hovered = self.cursor_target(assets, point);
     }
@@ -1316,17 +1342,9 @@ impl View {
         if down && matches!(self.hovered, Some(200..=202)) {
             self.pressed = self.hovered;
             self.scroll_capture = point;
-            match self.hovered {
-                Some(arrow @ 200..=201) => {
-                    self.scroll_repeat.press();
-                    self.scroll_arrow(assets, arrow);
-                }
-                Some(202) => {
-                    if let Some(p) = point {
-                        self.scroll_to_pointer(assets, p);
-                    }
-                }
-                _ => {}
+            if let Some(arrow @ 200..=201) = self.hovered {
+                self.scroll_repeat.press();
+                self.scroll_arrow(assets, arrow);
             }
             return;
         }
@@ -1346,18 +1364,6 @@ impl View {
             if self.hovered == Some(8) {
                 self.detail = (self.detail + 1) % 3;
                 self.tutorial_control = Some(37);
-            }
-            if self.mode == 3
-                && data.permissions.convert
-                && data.owned
-                && self.action_pending.is_none()
-                && let Some(p) = point
-                && let Some(row) = assets.conversion_hit(data, p, self.scroll)
-            {
-                self.selected = Some(row);
-                // 408430 emits7 after an eligible candidate quote is shown.
-                self.tutorial_control = Some(7);
-                self.tutorial_producer = Some((40, 7));
             }
             return;
         }
@@ -1661,81 +1667,7 @@ mod tests {
 
     use super::*;
     fn input_fixture() -> (Assets, View) {
-        let bounds = [0., 0., 196., 320.];
-        let mut tab = ui::synthetic_text_font(0, 8);
-        let at = 4 + usize::from(b'W' - 32) * 44 + 36;
-        tab[at..at + 4].copy_from_slice(&8i32.to_le_bytes());
-        let assets = Assets {
-            base: vec![],
-            title_backgrounds: vec![],
-            textures: vec![],
-            action_buttons: std::array::from_fn(|_| std::array::from_fn(|_| Surface::solid())),
-            detail_arrows: std::array::from_fn(|_| std::array::from_fn(|_| Surface::solid())),
-            display: [640, 480],
-            fonts: Default::default(),
-            tabs: [tab, vec![], vec![]],
-            title_fonts: vec![],
-            title_tab: vec![],
-            strings: vec![vec![]; 2245],
-            modes: [[-10.; 4]; 6],
-            bounds,
-            title_text_bounds: bounds,
-            layout: Layout::new(bounds, [20, 10]),
-            detail_buttons: [[20., 140., 30., 150.], [160., 140., 170., 150.]],
-            information: ui::MppModes {
-                buttons: [[-10.; 4]; 6],
-                icons: [[-10.; 4]; 4],
-                header: bounds,
-            },
-            color: 0,
-            palette: vec![],
-            report_line_height: 10,
-        };
-        let view = View {
-            building: Some(0),
-            inspection: Some(Inspection {
-                building: 0,
-                business_label: 0,
-                demolition_label: 0,
-                owned: true,
-                owner_name: [0; 96],
-                owner_character: Some(0),
-                report: openmt2001::business_report::Report {
-                    summary: vec![],
-                    income: vec![],
-                    expenses: vec![openmt2001::business_report::Row {
-                        label: 0,
-                        value: openmt2001::business_report::Value::Empty,
-                    }],
-                    highlight: [0; 3],
-                },
-                graph: openmt2001::business_report::Graph {
-                    points: [[0.; 2]; 4],
-                    rect: bounds,
-                    plot: bounds,
-                    domain: [0., 0., 1., 1.],
-                },
-                base_value: 0.,
-                rent_age: 0,
-                permissions: openmt2001::business_permissions::Permissions {
-                    modes: [true; 6],
-                    trade: None,
-                    convert: true,
-                    demolish: true,
-                },
-                trade_price: None,
-                demolition_price: None,
-                conversions: (0..50)
-                    .map(|kind| crate::business_operations::Conversion {
-                        kind,
-                        label: kind,
-                        price: 0.,
-                    })
-                    .collect(),
-            }),
-            ..Default::default()
-        };
-        (assets, view)
+        candidate_input_fixture()
     }
     fn center([l, t, r, b]: [f32; 4]) -> Option<[f32; 2]> {
         Some([(l + r) * 0.5, (t + b) * 0.5])
@@ -1814,14 +1746,55 @@ mod tests {
         }
     }
     #[test]
+    fn refurbish_arrow_capture_counts_outside_and_repeats_over_either_arrow() {
+        let (assets, _) = input_fixture();
+        let arrows = ui::slider_arrows(assets.conversion_scrollbar(), true);
+        for (index, delta) in [(0, -1isize), (1, 1)] {
+            let (_, mut view) = input_fixture();
+            view.mode = 3;
+            view.scroll = 6;
+            view.selected = Some(12);
+            let origin = center(arrows[index]);
+            let opposite = center(arrows[1 - index]);
+            view.mouse(&assets, origin, true);
+            assert_eq!(view.scroll, (6 + delta) as usize);
+            view.pointer(&assets, None);
+            for _ in 0..openmt2001::gameplay_values::panels::BUTTON_REPEAT_PAUSE_TICKS {
+                view.held_update(&assets);
+            }
+            assert_eq!(view.scroll, (6 + delta) as usize);
+            view.pointer(&assets, opposite);
+            view.held_update(&assets);
+            assert_eq!(view.scroll, (6 + 2 * delta) as usize);
+            view.pointer(
+                &assets,
+                center(ui::slider_track(assets.conversion_scrollbar(), true)),
+            );
+            view.held_update(&assets);
+            assert_eq!(view.scroll, (6 + 2 * delta) as usize);
+            view.pointer(&assets, origin);
+            view.held_update(&assets);
+            assert_eq!(view.scroll, (6 + 3 * delta) as usize);
+            view.mouse(&assets, opposite, false);
+            view.held_update(&assets);
+            assert_eq!(view.scroll, (6 + 3 * delta) as usize);
+            assert_eq!(view.selected, Some(12));
+        }
+    }
+    #[test]
     fn refurbish_track_drag_and_candidate_selection_keep_their_input_paths() {
         let (assets, mut view) = input_fixture();
         view.mode = 3;
         let track = ui::slider_track(assets.conversion_scrollbar(), true);
         let point = center(track);
         view.mouse(&assets, point, true);
+        assert_eq!(view.scroll, 0);
+        view.held_update(&assets);
         assert!(view.scroll > 0);
+        let prior = view.scroll;
         view.pointer(&assets, Some([track[0], track[3] + 50.]));
+        assert_eq!(view.scroll, prior);
+        view.held_update(&assets);
         // 4326d0: the final step leaves one empty slot below the last choice.
         let maximum = 50 - assets.conversion_list().unwrap().visible_rows() + 1;
         assert_eq!(view.scroll, maximum);
@@ -1832,6 +1805,8 @@ mod tests {
         assert_eq!(view.scroll, maximum);
         view.scroll = 0;
         view.mouse(&assets, Some([20., assets.layout.list_top + 5.]), true);
+        assert_eq!(view.selected, None);
+        view.held_update(&assets);
         assert_eq!(view.selected, Some(0));
         assert_eq!(view.take_tutorial_producer(), Some((40, 7)));
         view.mouse(&assets, None, false);
@@ -2629,4 +2604,101 @@ impl Assets {
             }),
         }
     }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn candidate_input_fixture() -> (Assets, View) {
+    let bounds = [0., 0., 196., 320.];
+    let mut tab = ui::synthetic_text_font(0, 8);
+    let at = 4 + usize::from(b'W' - 32) * 44 + 36;
+    tab[at..at + 4].copy_from_slice(&8i32.to_le_bytes());
+    let assets = Assets {
+        base: vec![],
+        title_backgrounds: vec![],
+        textures: vec![],
+        action_buttons: std::array::from_fn(|_| std::array::from_fn(|_| Surface::solid())),
+        detail_arrows: std::array::from_fn(|_| std::array::from_fn(|_| Surface::solid())),
+        display: [640, 480],
+        fonts: Default::default(),
+        tabs: [tab, vec![], vec![]],
+        title_fonts: vec![],
+        title_tab: vec![],
+        strings: vec![vec![]; 2245],
+        modes: [[-10.; 4]; 6],
+        bounds,
+        title_text_bounds: bounds,
+        layout: Layout::new(bounds, [20, 10]),
+        detail_buttons: [[20., 140., 30., 150.], [160., 140., 170., 150.]],
+        information: ui::MppModes {
+            buttons: [[-10.; 4]; 6],
+            icons: [[-10.; 4]; 4],
+            header: bounds,
+        },
+        color: 0,
+        palette: vec![],
+        report_line_height: 10,
+    };
+    let view = View {
+        building: Some(0),
+        inspection: Some(Inspection {
+            building: 0,
+            business_label: 0,
+            demolition_label: 0,
+            owned: true,
+            owner_name: [0; 96],
+            owner_character: Some(0),
+            report: openmt2001::business_report::Report {
+                summary: vec![],
+                income: vec![],
+                expenses: vec![openmt2001::business_report::Row {
+                    label: 0,
+                    value: openmt2001::business_report::Value::Empty,
+                }],
+                highlight: [0; 3],
+            },
+            graph: openmt2001::business_report::Graph {
+                points: [[0.; 2]; 4],
+                rect: bounds,
+                plot: bounds,
+                domain: [0., 0., 1., 1.],
+            },
+            base_value: 0.,
+            rent_age: 0,
+            permissions: openmt2001::business_permissions::Permissions {
+                modes: [true; 6],
+                trade: None,
+                convert: true,
+                demolish: true,
+            },
+            trade_price: None,
+            demolition_price: None,
+            conversions: (0..50)
+                .map(|kind| crate::business_operations::Conversion {
+                    kind,
+                    label: kind,
+                    price: 0.,
+                })
+                .collect(),
+        }),
+        ..Default::default()
+    };
+    (assets, view)
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn wrapped_candidate_input_fixture() -> (Assets, View) {
+    let (mut assets, mut view) = candidate_input_fixture();
+    assets.bounds = [0., 0., 100., 140.];
+    assets.layout = Layout::new(assets.bounds, [20, 10]);
+    assets.tabs[0] = ui::synthetic_text_font(6, 8);
+    assets.strings[0] = "Amber Birch Cedar Dogwood Elm"
+        .bytes()
+        .map(|b| b - 32)
+        .collect();
+    let data = view.inspection.as_mut().unwrap();
+    data.conversions.truncate(8);
+    for conversion in &mut data.conversions {
+        conversion.label = 0;
+    }
+    (assets, view)
 }

@@ -2,6 +2,11 @@
 use super::*;
 use openmt2001::stall::SenderExt;
 
+#[path = "management_input.rs"]
+pub(super) mod management;
+#[path = "scene_mouse.rs"]
+mod scene_mouse;
+
 impl Intro {
     /// Engine controls consume events before either original Settings route.
     /// Physical process input is still sampled by App before this modal route.
@@ -227,10 +232,7 @@ impl Intro {
             }
             // The worker's pause latch, 0x8b22d8. Its status counts every
             // held reason, so it reads the same while the window has focus.
-            let pause_active = view
-                .live_status
-                .as_ref()
-                .is_some_and(|status| status.script_paused);
+            let pause_active = view.pause_blocks_options();
             if view.save_visible() {
                 match key {
                     NamedKey::Escape => {
@@ -591,10 +593,11 @@ impl Intro {
                 .is_some_and(|status| status.auction.is_some());
             let time_hit = time_pointer
                 .and_then(|point| view.time_target(&self.assets.time_panel, point, auction_time));
-            if view
-                .time_panel
-                .graph_cursor(time_hit, time_input && view.mouse_buttons[0])
-                .is_some()
+            if view.interface_input_enabled()
+                && view
+                    .time_panel
+                    .graph_cursor(time_hit, time_input && view.mouse_buttons[0])
+                    .is_some()
                 && let Err(error) = view
                     .gameplay_sound_player
                     .apply(crate::gameplay_sound::Operation::UiLightClick)
@@ -778,33 +781,19 @@ impl Intro {
             return;
         }
 
-        if let Some(view) = &mut self.inspection
-            && view.main_panel_visible()
-            && view.details_visible
-            && !view.strategic
-            && view.operations.building.is_some()
-            && view.operations.mode == 3
-            && let Some(menu) = &self.menu
-            && view
-                .pointer
-                .is_some_and(|p| menu.business_assets().contains(p.map(|v| v as f32 * 0.5)))
+        if let (Some(view), Some(menu)) = (&mut self.inspection, &self.menu)
+            && management::wheel(view, menu.business_assets(), delta)
         {
-            let rows = view
-                .operations
-                .inspection
-                .as_ref()
-                .map_or(0, |d| d.conversions.len());
-            view.operations.scroll = (view.operations.scroll as i64 - i64::from(delta))
-                .clamp(0, rows.saturating_sub(1) as i64)
-                as usize;
             return;
         }
-        if let Some(planning) = self
-            .inspection
-            .as_mut()
-            .and_then(|view| view.planning.as_mut())
+        if let Some(view) = &mut self.inspection
+            && let Some(planning) = &mut view.planning
         {
-            planning.scroll(delta);
+            planning.input_scroll(
+                view.pointer,
+                [view.mouse_buttons[0], view.toolbar_right_held],
+                delta,
+            );
             return;
         }
         if let Some(view) = &mut self.inspection
@@ -831,10 +820,22 @@ impl Intro {
         }
         if let (Some(view), Some(menu)) = (&mut self.inspection, &self.menu)
             && view.strategic
-            && view.locator_blocked
+            && view.adjustment.is_none()
+            && !view.options_visible()
+            && view.planning.is_none()
             && let Some(locator) = &mut view.locator
         {
-            locator.scroll(menu.locator_assets(), delta);
+            locator_input::Route {
+                locator,
+                assets: menu.locator_assets(),
+                point: view.pointer,
+                enabled: view
+                    .ui_graph
+                    .as_ref()
+                    .is_none_or(|graph| graph.input(camera_live::ui_graph::PanelId::C)),
+                right_held: view.mouse_buttons[1],
+            }
+            .wheel(delta);
         }
     }
     pub fn inspection_mouse(&mut self, button: winit::event::MouseButton, pressed: bool) {
@@ -1297,44 +1298,8 @@ impl Intro {
                 && !tutorial_auction_hit
                 && !tutorial_navigator_hit
             {
-                if let Some(menu) = &self.menu
-                    && let Some(snapshot) = view.prompts.snapshot(
-                        view.pointer
-                            .map(|p| p.map(|v| v as f32 * 0.5))
-                            .unwrap_or([-1.; 2]),
-                    )
-                    && button == winit::event::MouseButton::Left
-                {
-                    if let Some(dialog) = snapshot.state().request().and_then(|r| r.dialog) {
-                        let offset = view.live_status.as_ref().map_or([0.; 2], |status| {
-                            status.tutorial_interaction.prompt_offset()
-                        });
-                        let buttons = menu
-                            .prompt_assets()
-                            .dialog_buttons(dialog.button_count)
-                            .into_iter()
-                            .map(|b| {
-                                [
-                                    b[0] + offset[0],
-                                    b[1] + offset[1],
-                                    b[2] + offset[0],
-                                    b[3] + offset[1],
-                                ]
-                            })
-                            .collect::<Vec<_>>();
-                        view.prompts
-                            .dialog_mouse(snapshot.generation(), pressed, &buttons);
-                    } else if let Some(id) = view.prompts.request_left_button(
-                        snapshot.generation(),
-                        pressed,
-                        menu.prompt_assets().button_at(
-                            view.live_status.as_ref().map_or([0.; 2], |status| {
-                                status.tutorial_interaction.prompt_offset()
-                            }),
-                        ),
-                    ) {
-                        let _ = view.dismiss_prompt(id);
-                    }
+                if let Some(menu) = &self.menu {
+                    view.prompt_mouse(menu.prompt_assets(), button, pressed);
                 }
                 return;
             }
@@ -1399,34 +1364,10 @@ impl Intro {
                 view.double_click.clear();
                 return;
             }
-            if let (Some(menu), Some(status)) = (&self.menu, &view.live_status) {
-                let pointer = view.pointer.map(|p| p.map(|v| v as f32 * 0.5));
-                let [l, t, r, b] = menu.card_assets().entry;
-                let entry_hit = pointer.is_some_and(|[x, y]| x >= l && x <= r && y >= t && y <= b);
-                if status.card.is_some() && menu.card_assets().contains(pointer)
-                    || entry_hit
-                    || view.card_input.captured()
-                {
-                    if button == winit::event::MouseButton::Left
-                        && let Some(action) = view.card_input.mouse(
-                            menu.card_assets(),
-                            status.card,
-                            status.card_entry,
-                            pointer,
-                            pressed,
-                        )
-                        && let Some(sender) = &view._fresh_session
-                    {
-                        let _ = sender.stall_send(
-                            FreshRequest::Card(action),
-                            openmt2001::stall_site!("channel send"),
-                        );
-                        view.last_status_query = Instant::now() - std::time::Duration::from_secs(1);
-                    }
-                    view.mouse_buttons = [false; 2];
-                    view.drag = [0; 2];
-                    return;
-                }
+            if let Some(menu) = &self.menu
+                && view.card_mouse(menu.card_assets(), button, pressed)
+            {
+                return;
             }
             if button == winit::event::MouseButton::Left
                 && view._fresh_session.is_some()
@@ -1444,65 +1385,7 @@ impl Intro {
                 if view.time_occupied(&self.assets.time_panel, pointer, auction)
                     || view.time_pressed.is_some()
                 {
-                    view.time_panel.graph_cursor(hit, false);
-                    if view.time_panel.mouse(pressed).is_some()
-                        && let Err(error) = view
-                            .gameplay_sound_player
-                            .apply(crate::gameplay_sound::Operation::UiLightClick)
-                    {
-                        eprintln!("Time button press sound: {error}");
-                    }
-                    if pressed {
-                        view.time_pressed = hit;
-                    } else if hit.is_some() && hit == view.time_pressed {
-                        match hit.unwrap() {
-                            crate::time_panel::Button::Speed => {
-                                if let Some(sender) = &view._fresh_session {
-                                    let _ = sender.stall_send(
-                                        FreshRequest::ToggleSpeed,
-                                        openmt2001::stall_site!("channel send"),
-                                    );
-                                    view.last_status_query =
-                                        Instant::now() - std::time::Duration::from_secs(1);
-                                }
-                            }
-                            crate::time_panel::Button::Options => {
-                                if let Err(error) = view.open_options() {
-                                    eprintln!("[Options] {error}");
-                                }
-                            }
-                            crate::time_panel::Button::ScenarioReminder => {
-                                if let Some(sender) = &view._fresh_session {
-                                    let _ = sender.stall_send(
-                                        FreshRequest::ScenarioReminder,
-                                        openmt2001::stall_site!("channel send"),
-                                    );
-                                    view.keys = [false; 4];
-                                    view.taps = [false; 4];
-                                    view.drag = [0; 2];
-                                    view.last_status_query =
-                                        Instant::now() - std::time::Duration::from_secs(1);
-                                }
-                            }
-                            crate::time_panel::Button::Manager => {
-                                if let Some(sender) = &view._fresh_session {
-                                    let _ = sender.stall_send(
-                                        FreshRequest::Stats(openmt2001::stats_panel::Action::Open),
-                                        openmt2001::stall_site!("channel send"),
-                                    );
-                                    view.stats_requested = true;
-                                    view.keys = [false; 4];
-                                    view.taps = [false; 4];
-                                    view.drag = [0; 2];
-                                    view.last_status_query =
-                                        Instant::now() - std::time::Duration::from_secs(1);
-                                }
-                            }
-                        }
-                    }
-                    if !pressed {
-                        view.time_pressed = None;
-                    }
+                    view.time_mouse(hit, pressed);
                     view.mouse_buttons = [false; 2];
                     view.drag = [0; 2];
                     return;
@@ -1569,7 +1452,7 @@ impl Intro {
             if let Some(planning) = &mut view.planning {
                 planning.pointer(view.pointer.filter(|_| !event_list_occupied));
                 if button == winit::event::MouseButton::Left {
-                    planning.mouse(pressed);
+                    planning.input_mouse(view.pointer.filter(|_| !event_list_occupied), pressed);
                     let control = planning.take_tutorial_control();
                     if planning.take_placement_request() {
                         let (reply, receiver) = mpsc::channel();
@@ -1771,36 +1654,9 @@ impl Intro {
                     return;
                 }
             }
-            if view.main_panel_visible()
-                && view.details_visible
-                && !view.strategic
-                && view.adjustment.is_none()
-                && view.operations.building.is_some()
-                && let Some(menu) = &self.menu
-                && (view.operations.captured()
-                    || view.pointer.is_some_and(|p| {
-                        menu.business_assets().contains(p.map(|v| v as f32 * 0.5))
-                    }))
+            if let Some(menu) = &self.menu
+                && management::mouse(view, menu.business_assets(), button, pressed)
             {
-                if button == winit::event::MouseButton::Left {
-                    view.operations.mouse(
-                        menu.business_assets(),
-                        view.pointer.map(|p| p.map(|v| v as f32 * 0.5)),
-                        pressed,
-                    );
-                    if let Some((control, event)) = view.operations.take_tutorial_producer() {
-                        view.send_tutorial_producer(control, event);
-                    }
-                    if let Some(id) = view.operations.take_tutorial_control()
-                        && view
-                            .live_status
-                            .as_ref()
-                            .is_some_and(|s| s.tutorial_enabled_controls.contains(&id))
-                    {
-                        view.send_tutorial_control(id);
-                    }
-                }
-                view.mouse_buttons = [false; 2];
                 return;
             }
             if let Some(adjustment) = &mut view.adjustment {
@@ -1960,18 +1816,19 @@ impl Intro {
                     }
                     view.mouse_buttons[0] = pressed;
                     if view.strategic
-                        && !view.mouse_buttons[1]
                         && (view.locator_blocked
                             || view.locator.as_ref().is_some_and(|l| l.pressed()))
                         && let (Some(locator), Some(menu)) = (&mut view.locator, &self.menu)
+                        && let Some(selected) = (locator_input::Route {
+                            locator,
+                            assets: menu.locator_assets(),
+                            point: view.pointer,
+                            enabled: true,
+                            right_held: view.mouse_buttons[1],
+                        })
+                        .button(&view.scene, pressed)
                     {
                         view.double_click.clear();
-                        let selected = locator.mouse(
-                            menu.locator_assets(),
-                            &view.scene,
-                            view.pointer,
-                            pressed,
-                        );
                         let tutorial_control = locator.take_tutorial_control();
                         if let Some(id) = tutorial_control
                             && view.live_status.as_ref().is_some_and(|status| {
@@ -2210,304 +2067,14 @@ impl Intro {
                         }
                         return;
                     }
-                    if pressed
-                        && !view.mouse_buttons[1]
-                        // Tutorial restrictions take precedence over the
-                        // Shift person pool, and disabled picking admits none.
-                        && view
-                            .pick_policy()
-                            .hover_mode()
-                            .person_pool(view.strategic, self.camera_physical.left_shift())
-                        && let Some(point) = view.scene_pointer()
-                    {
-                        let picked = crate::selection::person_pick(
-                            view.people.as_ref(),
-                            view.camera,
-                            &view.scene,
-                            u32::from(view.settings_menu.graphics.distance),
-                            point,
-                            true,
-                        );
-                        match picked {
-                            Ok(Some(crate::tooltip::world::Target::Descriptor {
-                                kind: kind @ (1 | 2),
-                                id,
-                            })) => {
-                                if let Err(error) =
-                                    view.pick_citizen(id, kind, self.camera_physical.left_ctrl())
-                                {
-                                    view.save_dialog.fail(error);
-                                }
-                            }
-                            Err(error) => view.save_dialog.fail(error),
-                            _ => (),
-                        }
-                        view.double_click.clear();
-                        return;
-                    }
-                    if pressed
-                        && !view.mouse_buttons[1]
-                        && !view
-                            .pick_policy()
-                            .hover_mode()
-                            .person_pool(view.strategic, self.camera_physical.left_shift())
-                        && !view
-                            .live_status
-                            .as_ref()
-                            .is_some_and(|status| status.tutorial_controls.picking_disabled)
-                        && view.scene_pointer().is_some()
-                    {
-                        let mut picked = view.scene_pointer().and_then(|point| {
-                            self.assets.selection.pick_with_policy(
-                                view.camera,
-                                &view.scene,
-                                point,
-                                view.selected,
-                                view.pick_policy(),
-                                view.strategic,
-                            )
-                        });
-                        if let Err(error) = view.close_citizen() {
-                            view.save_dialog.fail(error);
-                            return;
-                        }
-                        let tutorial_pick = picked.and_then(|hit| {
-                            let category_id = self.assets.selection.blocks[hit.category].id as u32;
-                            let slot = hit.building.map(|index| {
-                                let building = &view.scene.inspection_buildings[index];
-                                building
-                                    .runtime_slot
-                                    .or(building.saved_slot)
-                                    .unwrap_or(index)
-                            });
-                            let selected_category = view.selected.map(|selected| {
-                                self.assets.selection.blocks[selected.category].id as u32
-                            });
-                            let status = view.live_status.as_ref()?;
-                            let pick = status.tutorial_interaction.scene_pick(
-                                category_id,
-                                slot,
-                                view.strategic,
-                                selected_category,
-                            )?;
-                            if !matches!(
-                                pick,
-                                crate::tutorial_two_interaction::Pick::Building { .. }
-                            ) {
-                                picked = Some(crate::selection::Hit {
-                                    building: None,
-                                    ..hit
-                                });
-                            }
-                            Some(pick)
-                        });
-                        if view
-                            .live_status
-                            .as_ref()
-                            .is_some_and(|status| status.tutorial_interaction.has_pick_gate())
-                            && tutorial_pick.is_none()
-                        {
-                            view.double_click.clear();
-                            return;
-                        }
-                        let double = view.cursor.is_some_and(|point| {
-                            view.double_click.press(view.started.elapsed(), point)
-                        });
-                        let selected = if view.strategic {
-                            picked.map(|hit| crate::selection::Hit {
-                                category: hit.category,
-                                building: None,
-                            })
-                        } else {
-                            picked
-                        };
-                        let changed = view.selected != selected;
-                        if !view.strategic && view.camera_producer.is_some() {
-                            if let Some(hit) = selected {
-                                for action in [false, true] {
-                                    if (!action && !changed) || (action && !double) {
-                                        continue;
-                                    }
-                                    let picks = tutorial_pick
-                                        .map(|pick| if action { pick.action() } else { pick })
-                                        .into_iter()
-                                        .collect();
-                                    let open_adjustment = action
-                                        && !view.live_status.as_ref().is_some_and(|s| {
-                                            s.auction_locked_categories.contains(
-                                                &self.assets.selection.blocks[hit.category].id,
-                                            )
-                                        });
-                                    let expected = if hit.building.is_some() {
-                                        camera_producer::identity_for_hit(
-                                            &view.scene,
-                                            &self.assets.selection,
-                                            hit,
-                                        )
-                                        .map(Some)
-                                    } else {
-                                        Ok(None)
-                                    };
-                                    let event = if hit.building.is_some() {
-                                        camera_producer::Event::Actor {
-                                            selected: hit,
-                                            auto_rotate: view.settings_menu.gameplay.auto_rotate,
-                                            origin: if action {
-                                                camera_producer::ActorOrigin::Action
-                                            } else {
-                                                camera_producer::ActorOrigin::Scene
-                                            },
-                                        }
-                                    } else {
-                                        camera_producer::Event::Block {
-                                            category: self.assets.selection.blocks[hit.category].id
-                                                as u32,
-                                            selected: hit,
-                                            origin: if action {
-                                                camera_producer::BlockOrigin::Action
-                                            } else {
-                                                camera_producer::BlockOrigin::Selection
-                                            },
-                                        }
-                                    };
-                                    if let Err(error) = expected.and_then(|expected| {
-                                        view.queue_camera_event_with_picks(
-                                            event,
-                                            expected,
-                                            None,
-                                            open_adjustment,
-                                            picks,
-                                        )
-                                    }) {
-                                        view.save_dialog.fail(error);
-                                        break;
-                                    }
-                                }
-                                return;
-                            } else {
-                                if let Err(error) = view.queue_camera_event(
-                                    camera_producer::Event::Deselect,
-                                    None,
-                                    None,
-                                    false,
-                                ) {
-                                    view.save_dialog.fail(error);
-                                }
-                                return;
-                            }
-                        }
-                        view.selected = selected;
-                        if view.strategic {
-                            if changed
-                                && !double
-                                && let Some(pick) = tutorial_pick
-                            {
-                                view.send_tutorial_pick(pick);
-                            }
-                            if double && let Some(hit) = view.selected {
-                                if view.camera_producer.is_some() {
-                                    let event = camera_producer::Event::Block {
-                                        category: self.assets.selection.blocks[hit.category].id
-                                            as u32,
-                                        selected: hit,
-                                        origin: camera_producer::BlockOrigin::StrategicDoubleClick,
-                                    };
-                                    let picks = tutorial_pick
-                                        .map_or_else(Vec::new, |pick| pick.inputs(changed, true));
-                                    if let Err(error) = view.queue_camera_event_with_picks(
-                                        event, None, None, false, picks,
-                                    ) {
-                                        view.save_dialog.fail(error);
-                                    }
-                                    return;
-                                }
-                                if let Some(pick) = tutorial_pick {
-                                    for pick in pick.inputs(changed, true) {
-                                        view.send_tutorial_pick(pick);
-                                    }
-                                }
-                                view.building_camera = false;
-                                view.controls = crate::navigation::block_entry(
-                                    self.assets.selection.center(hit.category),
-                                );
-                                view.inertia = openmt2001::camera::BlockCameraInertia::new(
-                                    view.camera.eye,
-                                    view.camera.target,
-                                );
-                                view.strategic = false;
-                                view.return_camera = None;
-                                view.title_state = None;
-                                view.reframe_pending = true;
-                                eprintln!(
-                                    "Strategic double-click: category {} -> mode12, height120/radius80",
-                                    self.assets.selection.blocks[hit.category].id
-                                );
-                            }
-                        } else if let Some(index) = view.selected {
-                            if let Some(pick) = tutorial_pick {
-                                for pick in pick.inputs(changed, double) {
-                                    view.send_tutorial_pick(pick);
-                                }
-                            }
-                            if double
-                                && !view.live_status.as_ref().is_some_and(|status| {
-                                    status
-                                        .auction_locked_categories
-                                        .contains(&self.assets.selection.blocks[index.category].id)
-                                })
-                                && let (Some(building), Some(menu)) = (index.building, &self.menu)
-                            {
-                                match menu.adjustment_assets().open_for_owner(
-                                    &view.scene,
-                                    building,
-                                    view.live_status.as_ref().and_then(|s| s.business_owner),
-                                ) {
-                                    Ok(panel) => view.adjustment = panel,
-                                    Err(error) => {
-                                        eprintln!("Business Adjustment unavailable: {error}")
-                                    }
-                                }
-                                view.keys = [false; 4];
-                                view.taps = [false; 4];
-                                view.mouse_buttons = [false; 2];
-                                view.drag = [0; 2];
-                            }
-                            let close_up = index.building.and_then(|i| {
-                                let building = &view.scene.inspection_buildings[i];
-                                crate::navigation::building_entry_with_options(
-                                    self.assets.selection.blocks[index.category].center,
-                                    [building.translation[0], building.translation[2]],
-                                    building.camera_entrance,
-                                    building.kind == 2,
-                                    view.controls.angle,
-                                    view.building_angle,
-                                    self.assets.selection.center(index.category),
-                                    view.settings_menu.gameplay.auto_rotate,
-                                )
-                            });
-                            if let Some((controls, angle)) = close_up {
-                                view.controls = controls;
-                                view.building_angle = angle;
-                                view.building_camera = true;
-                                eprintln!(
-                                    "Building selection -> mode13 camera; Auto Rotate {}",
-                                    view.settings_menu.gameplay.auto_rotate
-                                );
-                            } else {
-                                if index.building.is_some() {
-                                    eprintln!(
-                                        "Building close-up unresolved: no original entrance; retaining parent block camera"
-                                    );
-                                }
-                                view.building_camera = false;
-                                view.controls.center = self.assets.selection.center(index.category);
-                                view.controls.height =
-                                    openmt2001::gameplay_values::camera::BLOCK_CAMERA_HEIGHT;
-                                view.controls.radius =
-                                    openmt2001::gameplay_values::camera::BLOCK_CAMERA_RADIUS;
-                            }
-                        }
-                    }
+                    scene_mouse::mouse(
+                        view,
+                        &self.assets.selection,
+                        &self.camera_physical,
+                        self.menu.as_ref(),
+                        button,
+                        pressed,
+                    );
                 }
                 winit::event::MouseButton::Right => {
                     view.mouse_buttons[1] = pressed;
@@ -2640,3 +2207,193 @@ mod property_focus_tests {
             .unwrap();
     }
 }
+
+impl Inspection {
+    pub(super) fn apply_player_pause_reason(&mut self, reason3: i8, suppressed: bool) {
+        let enabled = reason3 <= 0 && !suppressed;
+        if let Some(status) = &mut self.live_status {
+            status.interface_input_enabled = enabled;
+        }
+        // Keep every effect from an older queued status, but do not let its
+        // admission overwrite the reason already delivered by the pause prefix.
+        self.pending_input_admission = self.status_pending.as_ref().map(|_| enabled);
+        self.last_status_query = Instant::now() - std::time::Duration::from_secs(1);
+    }
+    pub(super) fn apply_pending_input_admission(&mut self, status: &mut crate::live_host::Status) {
+        if let Some(enabled) = self.pending_input_admission.take() {
+            status.interface_input_enabled = enabled;
+        }
+    }
+    pub(super) fn pause_blocks_options(&self) -> bool {
+        self.live_status
+            .as_ref()
+            .is_some_and(|status| status.script_paused || !status.interface_input_enabled)
+    }
+    pub(super) fn interface_input_enabled(&self) -> bool {
+        self.live_status
+            .as_ref()
+            .is_none_or(|status| status.interface_input_enabled)
+    }
+    pub(super) fn dialog_key_event1(
+        &mut self,
+        keys: &mut dialog_keys::Input,
+    ) -> Result<(), String> {
+        // Consume paused edges too: a released press must not become a reply
+        // when 0x4ba580 resumes the primary group's event-1 delivery.
+        if !self.interface_input_enabled() {
+            keys.event1(None);
+        } else {
+            let callback = keys.event1(Some(&mut self.prompts.lock()));
+            if let Some(id) = callback {
+                self.dismiss_prompt(id)?;
+            }
+        }
+        Ok(())
+    }
+    pub(super) fn prompt_mouse(
+        &mut self,
+        assets: &crate::prompt::Assets,
+        button: winit::event::MouseButton,
+        pressed: bool,
+    ) {
+        if self.interface_input_enabled()
+            && let Some(snapshot) = self.prompts.snapshot(
+                self.pointer
+                    .map(|p| p.map(|v| v as f32 * 0.5))
+                    .unwrap_or([-1.; 2]),
+            )
+            && button == winit::event::MouseButton::Left
+        {
+            if let Some(dialog) = snapshot.state().request().and_then(|r| r.dialog) {
+                let offset = self.live_status.as_ref().map_or([0.; 2], |status| {
+                    status.tutorial_interaction.prompt_offset()
+                });
+                let buttons = assets
+                    .dialog_buttons(dialog.button_count)
+                    .into_iter()
+                    .map(|b| {
+                        [
+                            b[0] + offset[0],
+                            b[1] + offset[1],
+                            b[2] + offset[0],
+                            b[3] + offset[1],
+                        ]
+                    })
+                    .collect::<Vec<_>>();
+                self.prompts
+                    .dialog_mouse(snapshot.generation(), pressed, &buttons);
+            } else if let Some(id) = self.prompts.request_left_button(
+                snapshot.generation(),
+                pressed,
+                assets.button_at(self.live_status.as_ref().map_or([0.; 2], |status| {
+                    status.tutorial_interaction.prompt_offset()
+                })),
+            ) {
+                let _ = self.dismiss_prompt(id);
+            }
+        }
+    }
+    pub(super) fn card_mouse(
+        &mut self,
+        assets: &crate::card_panel::Assets,
+        button: winit::event::MouseButton,
+        pressed: bool,
+    ) -> bool {
+        if let Some(status) = &self.live_status {
+            let pointer = self.pointer.map(|p| p.map(|v| v as f32 * 0.5));
+            let [l, t, r, b] = assets.entry;
+            let entry_hit = pointer.is_some_and(|[x, y]| x >= l && x <= r && y >= t && y <= b);
+            if status.card.is_some() && assets.contains(pointer)
+                || entry_hit
+                || self.card_input.captured()
+            {
+                if self.interface_input_enabled()
+                    && button == winit::event::MouseButton::Left
+                    && let Some(action) = self.card_input.mouse(
+                        assets,
+                        status.card,
+                        status.card_entry,
+                        pointer,
+                        pressed,
+                    )
+                    && let Some(sender) = &self._fresh_session
+                {
+                    let _ = sender.stall_send(
+                        FreshRequest::Card(action),
+                        openmt2001::stall_site!("channel send"),
+                    );
+                    self.last_status_query = Instant::now() - std::time::Duration::from_secs(1);
+                }
+                self.mouse_buttons = [false; 2];
+                self.drag = [0; 2];
+                return true;
+            }
+        }
+        false
+    }
+    pub(super) fn time_mouse(&mut self, hit: Option<crate::time_panel::Button>, pressed: bool) {
+        if !self.interface_input_enabled() {
+            return;
+        }
+        self.time_panel.graph_cursor(hit, false);
+        if self.time_panel.mouse(pressed).is_some()
+            && let Err(error) = self
+                .gameplay_sound_player
+                .apply(crate::gameplay_sound::Operation::UiLightClick)
+        {
+            eprintln!("Time button press sound: {error}");
+        }
+        if pressed {
+            self.time_pressed = hit;
+        } else if hit.is_some() && hit == self.time_pressed {
+            match hit.unwrap() {
+                crate::time_panel::Button::Speed => {
+                    if let Some(sender) = &self._fresh_session {
+                        let _ = sender.stall_send(
+                            FreshRequest::ToggleSpeed,
+                            openmt2001::stall_site!("channel send"),
+                        );
+                        self.last_status_query = Instant::now() - std::time::Duration::from_secs(1);
+                    }
+                }
+                crate::time_panel::Button::Options => {
+                    if let Err(error) = self.open_options() {
+                        eprintln!("[Options] {error}");
+                    }
+                }
+                crate::time_panel::Button::ScenarioReminder => {
+                    if let Some(sender) = &self._fresh_session {
+                        let _ = sender.stall_send(
+                            FreshRequest::ScenarioReminder,
+                            openmt2001::stall_site!("channel send"),
+                        );
+                        self.keys = [false; 4];
+                        self.taps = [false; 4];
+                        self.drag = [0; 2];
+                        self.last_status_query = Instant::now() - std::time::Duration::from_secs(1);
+                    }
+                }
+                crate::time_panel::Button::Manager => {
+                    if let Some(sender) = &self._fresh_session {
+                        let _ = sender.stall_send(
+                            FreshRequest::Stats(openmt2001::stats_panel::Action::Open),
+                            openmt2001::stall_site!("channel send"),
+                        );
+                        self.stats_requested = true;
+                        self.keys = [false; 4];
+                        self.taps = [false; 4];
+                        self.drag = [0; 2];
+                        self.last_status_query = Instant::now() - std::time::Duration::from_secs(1);
+                    }
+                }
+            }
+        }
+        if !pressed {
+            self.time_pressed = None;
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "pause_gate_tests.rs"]
+mod pause_gate_tests;

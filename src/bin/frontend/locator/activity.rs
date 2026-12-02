@@ -80,7 +80,7 @@ impl Locator {
         let y = pointer?[1] as f32 * 0.5;
         let top = assets.city_report_layout().list.bounds[1] + 3.;
         let row = ((y - top) / report_text::ROW_PITCH).trunc() as i32;
-        let row = usize::try_from(row + self.ownership_scroll as i32).ok()?;
+        let row = usize::try_from(row + self.city_scroll() as i32).ok()?;
         match navigator_report::city_rows(self).get(row) {
             Some(navigator_report::CityRow::Block(category)) => Some(*category),
             _ => None,
@@ -194,11 +194,7 @@ impl Locator {
         }));
         self.activity.input = Some(input);
         self.refresh_activity_owned(buildings);
-        self.ownership_scroll = self.ownership_scroll.min(
-            navigator_report::city_rows(self)
-                .len()
-                .saturating_sub(self.city_visible_rows),
-        );
+        self.clamp_city_scroll();
         // 0x411945 refreshes cached selection, 0x411956 clears owned hover.
         // The normal pointer pass immediately re-hits the rebuilt controls.
         self.hover = None;

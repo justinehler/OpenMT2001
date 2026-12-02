@@ -3,6 +3,22 @@ use super::*;
 use openmt2001::stall::SenderExt;
 
 impl Inspection {
+    /// The loaded city's pause override precedes every cursor requester (0x4391e0).
+    pub(super) fn cursor_paused(&self) -> bool {
+        self.live_status
+            .as_ref()
+            .is_some_and(|s| s.running && s.script_paused)
+    }
+
+    pub(super) fn refresh_cursor_pause(&mut self) {
+        if self.live_status.is_some() {
+            let paused = self.cursor_paused();
+            if let Some(state) = &mut self.camera_ui {
+                state.globals.force_default_cursor = paused;
+            }
+        }
+    }
+
     pub(super) fn pick_policy(&self) -> crate::selection::PickPolicy {
         let Some(status) = &self.live_status else {
             return Default::default();
@@ -205,9 +221,7 @@ impl Inspection {
                             origin: camera_producer::ActorOrigin::Locator,
                             ..
                         } => (true, false),
-                        camera_producer::Event::Actor { .. } | camera_producer::Event::Deselect => {
-                            (false, false)
-                        }
+                        camera_producer::Event::Actor { .. } => (false, false),
                         camera_producer::Event::ChooseView { .. } => (true, true),
                         _ => (true, false),
                     };
@@ -1241,6 +1255,73 @@ impl Inspection {
         }
         None
     }
+    /// Enabled HUD children request the shared control cursor (0x425120,
+    /// 0x4281e0, 0x442760), using the same targets as pointer input.
+    pub(super) fn hud_control_cursor_hover(
+        &self,
+        time: &crate::time_panel::Assets,
+        menu: Option<&crate::menu::Menu>,
+    ) -> bool {
+        if !self.city_layers().hud_visible()
+            || self.options_visible()
+            || self.settings_visible()
+            || self.save_visible()
+            || self.toolbar_right_held
+            || self.chat_panel.open
+            || self.prompts.blocks_controls()
+            || self.stats_requested
+            || self
+                .live_status
+                .as_ref()
+                .is_some_and(|s| s.stats.is_some() || s.market_share.is_some())
+        {
+            return false;
+        }
+        let disabled = self
+            .live_status
+            .as_ref()
+            .is_some_and(|s| s.tutorial_session || s.tutorial_controls.all_disabled);
+        if self.over_navigation()
+            && self.auction.scene.is_none()
+            && (!disabled
+                || self
+                    .live_status
+                    .as_ref()
+                    .is_some_and(|s| s.tutorial_enabled_controls.contains(&73)))
+            && crate::cursor::control_hover(
+                self.navigation_bounds,
+                self.pointer.map(|p| p.map(|v| v as f32 * 0.5)),
+            )
+        {
+            return true;
+        }
+        if disabled
+            || !self
+                .live_status
+                .as_ref()
+                .is_some_and(|s| s.time_display.visible)
+        {
+            return false;
+        }
+        let auction = self
+            .live_status
+            .as_ref()
+            .is_some_and(|s| s.auction.is_some());
+        let pointer = self.pointer.map(|p| p.map(|v| v as f32 * 0.5));
+        pointer
+            .and_then(|point| self.time_target(time, point, auction))
+            .is_some()
+            || (!auction
+                && (self.ui_graph.is_none()
+                    || self.graph_input(camera_live::ui_graph::PanelId::Clock))
+                && self
+                    .live_status
+                    .as_ref()
+                    .is_some_and(|s| s.card_entry.can_open())
+                && menu.is_some_and(|menu| {
+                    crate::cursor::control_hover(menu.card_assets().entry, pointer)
+                }))
+    }
     /// All in-city panel children share the widget hover cursor. Keep this
     /// query common to the native arbiter and the retained city's fallback.
     pub(super) fn control_cursor_hover(
@@ -1257,13 +1338,23 @@ impl Inspection {
             || self.planning_pending.is_some()
             || self.adjustment.is_some()
             || self.auction.scene.is_some()
-            || self.chat_panel.open
             || self
                 .live_status
                 .as_ref()
                 .is_some_and(|s| s.market_share.is_some())
         {
             return false;
+        }
+        if self.chat_panel.open {
+            return !self.prompts.blocks_controls()
+                && self
+                    .live_status
+                    .as_ref()
+                    .and_then(|s| s.chat.as_ref())
+                    .is_some_and(|chat| {
+                        self.chat_panel
+                            .enabled_cursor_hover(menu.comparison_assets().chat_layout(), chat)
+                    });
         }
         // 43e81f..43e838 tests each control's own disabled byte, and 43e870
         // applies its hover cursor. The toolbar policy already checks prompt
