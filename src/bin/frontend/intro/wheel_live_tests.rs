@@ -247,3 +247,56 @@ fn window_wheel_waits_for_button_gestures_to_release() {
         }
     });
 }
+
+#[test]
+#[ignore = "requires supplied host assets and an offscreen GPU; invented lists through window wheel entry"]
+fn window_wheel_obeys_player_pause_and_suppression() {
+    with_intro(|intro| {
+        let mut status = crate::live_host::Status::routing_test_fixture();
+        status.player_panels = [true; 2];
+        intro.inspection.as_mut().unwrap().live_status = Some(status);
+        for list in List::ALL {
+            list.install(intro);
+            intro.inspection_scroll(1);
+            assert_eq!(list.scroll(intro), 1);
+            for (reason, suppressed) in [(1, false), (127, false), (0, true), (-1, true)] {
+                let before = list.scroll(intro);
+                // Same admission publication used by the live pause prefix.
+                intro
+                    .inspection
+                    .as_mut()
+                    .unwrap()
+                    .apply_player_pause_reason(reason, suppressed);
+                intro.inspection_scroll(1);
+                intro.inspection_scroll(-1);
+                assert_eq!(
+                    list.scroll(intro),
+                    before,
+                    "{list:?}: {reason}, {suppressed}"
+                );
+                intro
+                    .inspection
+                    .as_mut()
+                    .unwrap()
+                    .apply_player_pause_reason(0, false);
+                assert_eq!(list.scroll(intro), before, "resume does not replay wheels");
+                intro.inspection_scroll(1);
+                assert_eq!(list.scroll(intro), before + 1);
+            }
+            for reason in [-1, i8::MIN, 0] {
+                let before = list.scroll(intro);
+                intro
+                    .inspection
+                    .as_mut()
+                    .unwrap()
+                    .apply_player_pause_reason(reason, false);
+                intro.inspection_scroll(1);
+                assert_eq!(
+                    list.scroll(intro),
+                    before + 1,
+                    "{list:?}: signed reason {reason}"
+                );
+            }
+        }
+    });
+}
