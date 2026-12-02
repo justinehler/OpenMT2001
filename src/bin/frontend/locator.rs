@@ -4583,6 +4583,8 @@ impl Locator {
                     | Action::Poll
                     | Action::CityMode(_)
                     | Action::PeopleStep(_)
+                    | Action::PeriodStep(_)
+                    | Action::PlayerSelect { .. }
                     | Action::Mode(_)
                     | Action::OwnedBusiness(_)
                     | Action::Scroll(_)
@@ -8300,3 +8302,7 @@ mod property_amount_tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "locator/finance_city_input_tests.rs"]
+mod finance_city_input_tests;
