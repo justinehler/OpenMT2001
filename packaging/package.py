@@ -12,6 +12,7 @@ import tomllib
 import zipfile
 
 from windows_imports import check_windows_imports
+from linux_versions import check_linux_versions
 
 
 TARGETS = ("linux-x86_64", "windows-x86_64", "macos-arm64")
@@ -97,6 +98,16 @@ def check_windows_binaries(package):
         print(f"{name} imports: {', '.join(sorted(imports))}")
 
 
+def check_linux_binary(data, label):
+    maximum = check_linux_versions(data, label)
+    print(f"{label} maximum GLIBC requirement: {'.'.join(map(str, maximum))}")
+
+
+def check_linux_binaries(game, ffmpeg):
+    for path, label in ((game, "openmt2001"), (ffmpeg, "ffmpeg")):
+        check_linux_binary(path.read_bytes(), label)
+
+
 def identity(root):
     version = tomllib.loads((root / "crates/game/Cargo.toml").read_text())["package"]["version"]
     ref = os.environ.get("GITHUB_REF", "")
@@ -131,6 +142,8 @@ def stage(root, target):
     validate_tree(ffmpeg, ffmpeg_files, ffmpeg_files)
     for name in (*DOCS, *NOTICE_REFERENCES, f"target/release/game{suffix}"):
         regular_file(root, name)
+    if target.startswith("linux-"):
+        check_linux_binaries(root / "target/release/game", ffmpeg / "ffmpeg")
     package = staging / ("OpenMT2001.app" if macos else package_name(target))
     binaries = package / "Contents/MacOS" if macos else package
     resources = package / "Contents/Resources" if macos else package
@@ -163,6 +176,8 @@ def archive(root, target):
     validate_tree(staging, allowed, required)
     if target.startswith("windows-"):
         check_windows_binaries(package)
+    if target.startswith("linux-"):
+        check_linux_binaries(package / "openmt2001", package / "ffmpeg")
     output = root / "dist" / archive_name(target)
     output.parent.mkdir(exist_ok=True)
     if output.suffix == ".zip":
@@ -206,6 +221,11 @@ def inspect(path):
         expected = directories if directory else allowed
         if (name.rstrip("/") if directory else name) not in expected:
             raise ValueError(f"Unexpected archive member: {name}")
+    if target.startswith("linux-"):
+        with tarfile.open(path) as bundle:
+            for name in ("openmt2001", "ffmpeg"):
+                with bundle.extractfile(f"{package_name(target)}/{name}") as binary:
+                    check_linux_binary(binary.read(), name)
     for name in sorted(names):
         print(name)
     return names

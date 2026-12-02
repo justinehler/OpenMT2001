@@ -15,6 +15,7 @@ import zipfile
 
 import package
 from test_windows_imports import invented_pe
+from test_linux_versions import invented_elf
 
 
 def unchecked_archive(root, target):
@@ -38,7 +39,7 @@ class PackagingTests(unittest.TestCase):
         (root / "target/release").mkdir(parents=True)
         suffix = ".exe" if windows else ""
         binary = root / f"target/release/game{suffix}"
-        binary.write_bytes(invented_pe() if windows else b"unbuilt stub\n")
+        binary.write_bytes(invented_pe() if windows else invented_elf())
         binary.chmod(0o755)
         for name in (*package.DOCS, *package.NOTICE_REFERENCES):
             (root / name).parent.mkdir(parents=True, exist_ok=True)
@@ -55,7 +56,7 @@ class PackagingTests(unittest.TestCase):
         if ffmpeg:
             (root / "_ffmpeg/licenses").mkdir(parents=True)
             (root / f"_ffmpeg/ffmpeg{suffix}").write_bytes(
-                invented_pe(("KERNEL32.dll", "msvcrt.dll")) if windows else b"synthetic ffmpeg\n")
+                invented_pe(("KERNEL32.dll", "msvcrt.dll")) if windows else invented_elf())
             for name in (*package.FFMPEG_LICENSES, package.FFMPEG_SOURCE):
                 (root / "_ffmpeg/licenses" / name).write_text("synthetic notice\n")
 
@@ -121,6 +122,33 @@ class PackagingTests(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         package.archive(root, "windows-x86_64")
                     self.assertFalse((root / "dist").exists())
+
+    def test_linux_staging_rejects_version_needs_in_either_executable(self):
+        for name in ("target/release/game", "_ffmpeg/ffmpeg"):
+            for version in ("GLIBC_2.39", "GLIBCXX_3.4", "CXXABI_1.3"):
+                with self.subTest(name=name, version=version), tempfile.TemporaryDirectory() as directory:
+                    root = Path(directory)
+                    self.fixture(root)
+                    (root / name).write_bytes(invented_elf((("libc.so.6", (version,)),), weak=True))
+                    with self.assertRaises(ValueError):
+                        package.stage(root, "linux-x86_64")
+                    self.assertFalse((root / "_package").exists())
+
+    def test_linux_archive_and_inspection_recheck_both_executables(self):
+        for name in ("openmt2001", "ffmpeg"):
+            for data in (invented_elf((("libc.so.6", ("GLIBC_2.36",)),)),
+                         invented_elf((("libstdc++.so.6", ("CXXABI_1.3",)),)), b"not an ELF"):
+                with self.subTest(name=name, malformed=data[:4] != b"\x7fELF"), tempfile.TemporaryDirectory() as directory:
+                    root = Path(directory)
+                    self.fixture(root)
+                    with patch.dict(os.environ, OPENMT_COMMIT="a" * 40):
+                        staged = package.stage(root, "linux-x86_64")
+                    (staged / name).write_bytes(data)
+                    with self.assertRaises(ValueError):
+                        package.archive(root, "linux-x86_64")
+                    self.assertFalse((root / "dist").exists())
+                    with self.assertRaises(ValueError):
+                        package.inspect(unchecked_archive(root, "linux-x86_64"))
 
     @unittest.skipUnless(os.name == "posix", "POSIX symlink fixtures")
     def test_staging_rejects_symlinked_inputs(self):
