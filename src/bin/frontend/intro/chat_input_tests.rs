@@ -91,6 +91,29 @@ fn click(intro: &mut Intro, point: [f64; 2]) {
     mouse(intro, point, false);
 }
 
+fn notice(intro: &mut Intro) {
+    intro
+        .inspection
+        .as_mut()
+        .unwrap()
+        .prompts
+        .submit(crate::prompt::Request {
+            script: None,
+            dialog: None,
+            title: 0,
+            body: 0,
+            dismissal_id: 17,
+            card: None,
+        });
+}
+
+fn centre(bounds: [f32; 4]) -> [f64; 2] {
+    [
+        f64::from(bounds[0] + bounds[2]) * 0.5,
+        f64::from(bounds[1] + bounds[3]) * 0.5,
+    ]
+}
+
 #[test]
 #[ignore = "requires supplied host assets and an offscreen GPU; no window or session"]
 fn open_chat_comparison_portraits_toggle_recipients_without_resetting_draft() {
@@ -123,5 +146,69 @@ fn open_chat_comparison_portraits_toggle_recipients_without_resetting_draft() {
             assert!(panel.open);
             assert_eq!(panel.input, b"Test draft");
         }
+    });
+}
+
+#[test]
+#[ignore = "requires supplied host assets and an offscreen GPU; no window or session"]
+fn notice_acknowledgement_owns_mouse_before_retained_chat_controls() {
+    with_intro(|intro| {
+        let first = portrait(intro, 1);
+        click(intro, first);
+        intro.inspection_text("Test draft");
+        let (sender, requests) = mpsc::channel();
+        let view = intro.inspection.as_mut().unwrap();
+        view._fresh_session = Some(sender);
+        let recipients = view.chat_panel.recipients;
+        notice(intro);
+        assert!(intro.inspection.as_ref().unwrap().prompts.blocks_controls());
+        // Both portrait and chat-button routes are disabled under the notice.
+        click(intro, first);
+        let close = centre(
+            intro
+                .menu
+                .as_ref()
+                .unwrap()
+                .comparison_assets()
+                .chat_layout()
+                .close,
+        );
+        click(intro, close);
+        let panel = &intro.inspection.as_ref().unwrap().chat_panel;
+        assert!(panel.open);
+        assert_eq!(panel.recipients, recipients);
+        assert_eq!(panel.input, b"Test draft");
+        assert!(requests.try_recv().is_err());
+        let button = centre(
+            intro
+                .menu
+                .as_ref()
+                .unwrap()
+                .prompt_assets()
+                .button_at([0.; 2]),
+        );
+        mouse(intro, button, true);
+        assert!(
+            requests.try_recv().is_err(),
+            "acknowledgement waits for release"
+        );
+        mouse(intro, button, false);
+        assert!(matches!(
+            requests.try_recv(),
+            Ok(FreshRequest::DismissPrompt(17, Some(_)))
+        ));
+        let panel = &intro.inspection.as_ref().unwrap().chat_panel;
+        assert!(panel.open);
+        assert_eq!(panel.input, b"Test draft");
+        // Stand in for the session's acknowledgement, then resume chat controls.
+        intro
+            .inspection
+            .as_mut()
+            .unwrap()
+            .prompts
+            .lock()
+            .finish_dismiss(vec![]);
+        click(intro, first);
+        assert!(!intro.inspection.as_ref().unwrap().chat_panel.recipients.0[1]);
     });
 }

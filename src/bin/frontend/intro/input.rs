@@ -1114,7 +1114,7 @@ impl Intro {
                 }
                 return;
             }
-            if view.chat_panel.open {
+            if view.chat_panel.open && !view.prompts.blocks_controls() {
                 // 0x41a920 leaves comparison portraits enabled while chat owns
                 // the other primary controls; do not dispatch its mode buttons.
                 if button == winit::event::MouseButton::Left
