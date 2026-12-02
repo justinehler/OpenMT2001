@@ -121,11 +121,25 @@ fn original_tutorial_one_minimap_window_press_v10() {
                 .unwrap()
                 .unwrap();
             sender.send(FreshRequest::Run(false)).unwrap();
-            let _ = status(&mut intro, &sender);
             for context in 2..=5 {
-                sender
-                    .send(FreshRequest::DismissPrompt(context, None))
-                    .unwrap();
+                let state = status(&mut intro, &sender);
+                assert_eq!(state.prompt_state.request().unwrap().dismissal_id, context);
+                let offset = state.tutorial_interaction.prompt_offset();
+                let view = intro.inspection.as_mut().unwrap();
+                view.prompts = state.prompt_state.clone();
+                view.live_status = Some(state);
+                let [left, top, right, bottom] = intro
+                    .menu
+                    .as_ref()
+                    .unwrap()
+                    .prompt_assets()
+                    .button_at(offset);
+                intro.inspection_cursor(
+                    [f64::from(left + right), f64::from(top + bottom)],
+                    [1280, 960],
+                );
+                intro.inspection_mouse(MouseButton::Left, true);
+                intro.inspection_mouse(MouseButton::Left, false);
             }
             let state = status(&mut intro, &sender);
             assert_eq!(state.prompt_state.request().unwrap().dismissal_id, 6);
