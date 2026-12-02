@@ -1,7 +1,7 @@
 //! Profile-name entry at Secondary registration slot15. The input and every
 //! caption are actual retained controls; external profile effects are synchronous.
 
-use super::{frontend_controls::*, typed_panel::*, *};
+use super::{frontend_text::*, typed_panel::*, *};
 use openmt2001::gameplay_values::panels as values;
 
 pub struct Resources<'a> {
