@@ -2088,6 +2088,14 @@ impl State {
         {
             self.release_reservation();
             self.step = step;
+            if step == 1 {
+                // 0x424600 re-enters through 0x420d00: clear the use
+                // selection and return its scrollbar to the beginning.
+                self.scroll = 0;
+                self.business = None;
+                self.preview_business = None;
+                self.rectangle = None;
+            }
             if step == 2 {
                 // 0x423a2a: re-entering step 3 resets the drag cells.
                 self.plate_cells = PlateCells::default();

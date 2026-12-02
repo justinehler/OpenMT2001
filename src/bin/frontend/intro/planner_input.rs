@@ -98,4 +98,37 @@ mod planner_widget_tests {
         state.input_scroll(point(BUSINESS_LIST), [false; 2], -1);
         assert_eq!(state.scroll, before);
     }
+
+    #[test]
+    fn use_back_controls_reset_the_live_list_and_candidate() {
+        for stage in [2, 3] {
+            for target in [STEPS[1], STEP_BACK[1], STEP_CHOICES[1]] {
+                let mut state = planner();
+                state.input_mouse(Some([200, 100]), true);
+                assert!(state.service_held());
+                state.input_mouse(None, false);
+                assert_eq!(state.step, 1);
+                state.input_scroll(point(BUSINESS_LIST), [false; 2], -6);
+                assert_eq!(state.scroll, 6);
+                let row = Some([100, 200]);
+                state.input_mouse(row, true);
+                assert!(state.service_held());
+                state.input_mouse(row, false);
+                assert_eq!(state.step, 2);
+                assert!(state.business.is_some());
+                assert!(state.preview_business.is_some());
+                state.take_tutorial_control();
+                state.step = stage;
+                state.rectangle = Some([0, 0, 1, 1]);
+                state.input_mouse(point(target), true);
+                assert!(state.input_mouse(point(target), false));
+                assert_eq!(state.step, 1);
+                assert_eq!(state.scroll, 0);
+                assert_eq!(state.business, None);
+                assert_eq!(state.preview_business, None);
+                assert_eq!(state.rectangle, None);
+                assert_eq!(state.take_tutorial_control(), None);
+            }
+        }
+    }
 }
