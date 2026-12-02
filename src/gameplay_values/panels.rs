@@ -253,3 +253,5 @@ pub const RESIDENT_NAME_LINE_STEP: f32 = 10.;
 pub const BUSINESS_MODE_CAPTION_IDS: [u32; 6] = [31, 60, 90, 86, 89, 61];
 /// Caption identifiers of the two information choices at 0x5332ac/0x5332b4.
 pub const BUSINESS_INFORMATION_CAPTION_IDS: [u32; 2] = [1162, 1164];
+/// Catalog identity excluded from the business conversion selector (407970).
+pub const BUSINESS_CONVERSION_EXCLUDED_KIND: u32 = 43;
