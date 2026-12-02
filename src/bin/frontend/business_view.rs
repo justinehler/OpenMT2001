@@ -1273,6 +1273,18 @@ impl View {
         }
         self.hovered = self.cursor_target(assets, point);
     }
+    /// 407970 installs captions on the primary modes and two information choices.
+    pub fn caption_at(&self, assets: &Assets, point: Option<[f32; 2]>) -> Option<(usize, u32)> {
+        let target = self.cursor_target(assets, point)?;
+        let identifier = match target {
+            0..=5 => openmt2001::gameplay_values::panels::BUSINESS_MODE_CAPTION_IDS[target],
+            100..=101 => {
+                openmt2001::gameplay_values::panels::BUSINESS_INFORMATION_CAPTION_IDS[target - 100]
+            }
+            _ => return None,
+        };
+        Some((target, identifier))
+    }
     /// Read the same enabled controls as pointer routing without changing input.
     pub fn enabled_cursor_hover(&self, assets: &Assets, point: Option<[f32; 2]>) -> bool {
         self.cursor_target(assets, point).is_some()
@@ -2662,5 +2674,15 @@ pub fn wrapped_candidate_input_fixture() -> (Assets, View) {
     for conversion in &mut data.conversions {
         conversion.label = 0;
     }
+    (assets, view)
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn caption_input_fixture() -> (Assets, View) {
+    let (mut assets, mut view) = candidate_input_fixture();
+    assets.modes = std::array::from_fn(|i| [10., 30. + i as f32 * 25., 30., 50. + i as f32 * 25.]);
+    assets.information.buttons[0] = [80., 200., 100., 220.];
+    assets.information.buttons[1] = [110., 200., 130., 220.];
+    view.mode = 0;
     (assets, view)
 }

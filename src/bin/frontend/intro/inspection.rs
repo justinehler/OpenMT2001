@@ -355,6 +355,24 @@ impl Inspection {
                     if self.details_visible { 2 } else { 1 },
                 ));
             }
+            if !self.strategic
+                && self.details_visible
+                && self.operations.building.is_some()
+                && let Some((target, id)) = self
+                    .operations
+                    .caption_at(menu.business_assets(), Some(point.map(|v| v as f32 * 0.5)))
+            {
+                let control = if target < 6 {
+                    9 + target as u32
+                } else {
+                    15 + (target - 100) as u32
+                };
+                if self.live_status.as_ref().is_none_or(|s| {
+                    !s.tutorial_session || s.tutorial_enabled_controls.contains(&control)
+                }) {
+                    return Some((ChildKey::BusinessControl(target), id));
+                }
+            }
             if !self.strategic && self.details_visible && self.operations.building.is_none() {
                 let tab = self.utility_category(blocks).and_then(|category| {
                     menu.locator_assets().property_tab_tooltip_at(

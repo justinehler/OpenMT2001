@@ -17,7 +17,7 @@ fn tutorial_events(view: &mut Inspection) {
     }
 }
 
-pub(super) fn mouse(
+pub(in crate::intro) fn mouse(
     view: &mut Inspection,
     assets: &Assets,
     button: MouseButton,

@@ -856,6 +856,10 @@ impl Menu {
     pub fn comparison_assets(&self) -> &crate::comparison::Assets {
         &self.assets.comparison
     }
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn business_caption_test_assets(&mut self) -> &mut crate::business_view::Assets {
+        &mut self.assets.business
+    }
     pub fn business_assets(&self) -> &crate::business_view::Assets {
         &self.assets.business
     }

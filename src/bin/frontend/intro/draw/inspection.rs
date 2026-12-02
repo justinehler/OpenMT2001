@@ -104,6 +104,7 @@ impl Intro {
                             ChildKey::MainToggle => 0x10000,
                             ChildKey::ComparisonToggle => 0x10001,
                             ChildKey::MainTab(index) => 0x10002 + index as u32,
+                            ChildKey::BusinessControl(index) => 0x10100 + index as u32,
                             _ => id,
                         };
                         (identity, id)

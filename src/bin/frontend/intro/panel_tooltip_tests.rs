@@ -447,3 +447,88 @@ fn special_report_tab_uses_class_caption_and_respects_hidden_tabs() {
         .join()
         .unwrap();
 }
+
+#[test]
+fn business_modes_and_information_choices_have_admitted_caption_targets() {
+    std::thread::Builder::new()
+        .stack_size(16 * 1024 * 1024)
+        .spawn(|| {
+            let scratch = openmt2001::fixtures::ScratchDirectory::new("BUSINESS_CAPTION_CPU");
+            let mut menu = crate::menu::Menu::routing_test_fixture(&scratch.0);
+            let (assets, operations) = crate::business_view::caption_input_fixture();
+            *menu.business_caption_test_assets() = assets;
+            let mut view = caption_view();
+            view.operations = operations;
+            for (target, point, id) in [
+                (0, [40, 80], 31),
+                (1, [40, 130], 60),
+                (2, [40, 180], 90),
+                (3, [40, 230], 86),
+                (4, [40, 280], 89),
+                (5, [40, 330], 61),
+                (100, [180, 420], 1162),
+                (101, [240, 420], 1164),
+            ] {
+                view.operations.mode = 0;
+                view.pointer = Some(point);
+                let child = view.panel_tooltip(&menu, &[]).unwrap();
+                assert_eq!(
+                    child,
+                    (camera_live::focus::ChildKey::BusinessControl(target), id)
+                );
+                view.camera_focus.show_child(child.0, id, false).unwrap();
+                for _ in 0..25 {
+                    view.camera_focus.advance();
+                }
+                assert!(view.camera_focus.caption().is_none());
+                view.camera_focus.advance();
+                assert_eq!(view.camera_focus.caption(), Some(id));
+                // The same management edge dispatcher used by Intro reaches these controls.
+                for down in [true, false] {
+                    assert!(input::management::mouse(
+                        &mut view,
+                        menu.business_assets(),
+                        winit::event::MouseButton::Left,
+                        down
+                    ));
+                }
+                view.camera_focus.clear_child();
+            }
+            view.operations.mode = 0;
+            view.pointer = Some([40, 130]);
+            view.operations
+                .inspection
+                .as_mut()
+                .unwrap()
+                .permissions
+                .modes[1] = false;
+            assert_eq!(view.panel_tooltip(&menu, &[]), None);
+            assert!(
+                !view
+                    .operations
+                    .enabled_cursor_hover(menu.business_assets(), Some([20., 65.]))
+            );
+            view.operations
+                .inspection
+                .as_mut()
+                .unwrap()
+                .permissions
+                .modes[1] = true;
+            let mut status = crate::live_host::Status::routing_test_fixture();
+            status.player_panels[0] = true;
+            status.tutorial_session = true;
+            view.live_status = Some(status);
+            assert_eq!(view.panel_tooltip(&menu, &[]), None);
+            view.live_status
+                .as_mut()
+                .unwrap()
+                .tutorial_enabled_controls
+                .push(10);
+            assert_eq!(view.panel_tooltip(&menu, &[]).unwrap().1, 60);
+            view.toolbar_right_held = true;
+            assert_eq!(view.panel_tooltip(&menu, &[]), None);
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}

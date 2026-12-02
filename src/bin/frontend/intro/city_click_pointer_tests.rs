@@ -238,6 +238,7 @@ fn city_pointer_capture_sounds_once_until_release_and_admits_first_held_entry() 
                 .property_lease_available[0] = true;
             let view = intro.inspection.as_mut().unwrap();
             view.detail_bounds = [400., 400., 420., 420.];
+            view.details_visible = true;
             view.selected = Some(crate::selection::Hit {
                 category: 0,
                 building: None,
@@ -312,6 +313,46 @@ fn city_pointer_capture_sounds_once_until_release_and_admits_first_held_entry() 
                 )
                 .unwrap();
                 assert_eq!(view.tooltip_state.unwrap().0, id);
+            }
+            let (business, operations) = crate::business_view::caption_input_fixture();
+            *intro.menu.as_mut().unwrap().business_caption_test_assets() = business;
+            intro.inspection.as_mut().unwrap().operations = operations;
+            for (point, id) in [
+                ([40., 80.], 31),
+                ([40., 130.], 60),
+                ([40., 180.], 90),
+                ([40., 230.], 86),
+                ([40., 280.], 89),
+                ([40., 330.], 61),
+                ([180., 420.], 1162),
+                ([240., 420.], 1164),
+            ] {
+                let view = intro.inspection.as_mut().unwrap();
+                view.operations.mode = 0;
+                view.camera_focus.clear_child();
+                intro.inspection_cursor(point, [1280, 960]);
+                let view = intro.inspection.as_mut().unwrap();
+                camera_live::focus::present(
+                    view,
+                    &intro.assets,
+                    intro.menu.as_ref(),
+                    &intro.renderer,
+                )
+                .unwrap();
+                for _ in 0..26 {
+                    view.camera_focus.advance();
+                }
+                camera_live::focus::present(
+                    view,
+                    &intro.assets,
+                    intro.menu.as_ref(),
+                    &intro.renderer,
+                )
+                .unwrap();
+                assert_eq!(view.tooltip_state.unwrap().0, id);
+                for down in [true, false] {
+                    intro.inspection_mouse(MouseButton::Left, down);
+                }
             }
         })
         .unwrap()

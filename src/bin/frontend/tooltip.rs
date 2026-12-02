@@ -16,9 +16,15 @@ const ICON_IDS: [u32; 8] = [1146, 1147, 1148, 12, 29, 50, 52, 1141];
 const CITY_IDS: [u32; 4] = [1150, 1151, 1152, 1153];
 const COMPASS_IDS: [u32; 2] = [1142, 1143];
 const SPEED_IDS: [u32; 2] = [1144, 1145];
-const PANEL_IDS: [u32; 12] = [
-    1, 2, 1157, 1158, 1159, 1160, 1161, 1806, 1807, 1808, 1809, 1813,
-];
+const PANEL_IDS: [u32; 20] = {
+    use openmt2001::gameplay_values::panels::{
+        BUSINESS_INFORMATION_CAPTION_IDS as INFO, BUSINESS_MODE_CAPTION_IDS as MODE,
+    };
+    [
+        1, 2, 1157, 1158, 1159, 1160, 1161, 1806, 1807, 1808, 1809, 1813, MODE[0], MODE[1],
+        MODE[2], MODE[3], MODE[4], MODE[5], INFO[0], INFO[1],
+    ]
+};
 const HUD_IDS: [u32; 2] = [1489, 1681];
 pub struct Tooltip {
     pages: Vec<Surface>,

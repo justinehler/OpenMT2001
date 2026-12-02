@@ -18,6 +18,7 @@ pub enum ChildKey {
     Toolbar(usize),
     MainToggle,
     MainTab(usize),
+    BusinessControl(usize),
     ComparisonToggle,
     Locator(u32),
     LocatorPortrait(usize),
