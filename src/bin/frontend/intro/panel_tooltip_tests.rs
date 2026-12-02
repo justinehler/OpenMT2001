@@ -323,6 +323,7 @@ pub(super) fn caption_report() -> crate::block_information::Report {
         title_colors: [0; 52],
         businesses: None,
         lease_available: [false; 52],
+        build_available: [false; 52],
     }
 }
 pub(super) fn caption_blocks() -> Vec<openmt2001::board::Block> {
