@@ -1202,10 +1202,38 @@ impl App {
         }
     }
 }
-pub fn run(launch: &mut openmt2001::player_config::native::Launch) -> Result<(), Error> {
-    let _watchdog = openmt2001::stall::start()?;
-    let _diagnostic = openmt2001::stall::register("main/winit-render");
-    let _stage = openmt2001::stall_stage!("winit event loop");
+pub(crate) enum CommandLine {
+    Help,
+    Version,
+    Run(Box<Options>),
+}
+
+pub(crate) struct Options {
+    path_overrides: Vec<(String, PathBuf)>,
+    setup: bool,
+    setup_options: openmt2001::player_config::native::Options,
+    ffmpeg: Option<PathBuf>,
+    quality: Option<String>,
+    save_root: Option<PathBuf>,
+    profile_root: PathBuf,
+    explicit_profile: bool,
+    compatibility: crate::compatibility::Mode,
+    skip_splash: bool,
+    menu_onload: bool,
+    exit_after: Option<Duration>,
+    window_size: Option<(u32, u32)>,
+    window_mode: Option<String>,
+    source_options: String,
+    preset: Option<String>,
+    render_overrides: Vec<String>,
+    spatial_audio: bool,
+    multiplayer_launch: crate::multiplayer_launch::Options,
+}
+
+pub(crate) const HELP: &str = "OpenMT2001 native frontend milestone\n--version, -V (print engine version and build commit, then exit)\n--preset <original|enhanced> (temporary render preset override)\n--render <key=value> (repeatable; includes frame_layout=stretch|pillarbox|aspect; applied after preset, in order)\n--no-3d (original NO3D fallback sound presentation)\n--strict-v14 (disable documented blocker fixes; default uses modern compatibility)\n--source-options <native options> (DEBUGSTUFF / TESTMODE source parser)\n--setup (choose a game source again; save setup when using --source)\n--source <game-folder|disc-folder|disc.iso> (prepare supplied files without dialogs)\n--patch <your-patch.exe> (read payload into private overlay; never run)\n--data-dir <private-directory> (extraction destination)\n--locale <language-code> (select a detected language, for example usa)\n--non-interactive (prepare/validate and exit without opening the game)\n--assets <extracted-installer-directory>\n--ffmpeg <decoder-executable> (or OPENMT2001_FFMPEG)\n--exit-after <seconds> (smoke check)\n--window-mode <windowed|borderless> (temporary window mode)\nSettings/Options: F10 opens engine settings; changes apply after restarting.\n--window-size <WIDTHxHEIGHT> (initial physical window size; captures under Xvfb should start at their target size instead of resizing the window)\nEscape/Space/Enter skips the publisher movie. Escape closes during loading; Escape/Space/Enter opens the menu during the intro.\n--scene-root <original-max-directory>\n--executable <mc.exe>\n--intro-map <intromap.lua>\n--intro-quality <low|medium|high> (default: live process performance, no cap; explicit low=0, medium=1, high=2 cap)\n--skip-splash (intro smoke check)\n-host [-sessionname <name>] (open New Network Session)\n-join <IP> (probe and open Network Game with Host disabled)\n-port <1..65535> (GUI network port; default 2310)\n--menu (direct menu smoke check)\n--language <patched-language-directory>\n--save-dir <directory-containing-original-saves> (default V2-profile-directory/saves)\n--profile-dir <V2-profile-directory> (default per-user application data)\nNAME: creates/selects V2 player profiles; names take Windows-1252 characters up to the width of the name box, except \" * / : < > ? \\ |. Backspace edits; Return commits.\nMenu: mouse only, like the original. Quit: physical main Return confirms Yes; Backspace selects No. LOAD GAME restores original saves into a live retained city and its saved view; arrows pan, PgUp/PgDn change height, Escape returns. Scroll over scenario information to read more. SINGLE PLAYER launches supported unlocked campaign scenarios, Bonus, and Sandbox with difficulty/character setup; campaign results update V2 progression. Win/Lose/Complete result hubs use the retained city and original end callback; credits text uses original records. Winner/loser music uses original source assets. Water and clouds advance with the live logic clock.";
+
+/// Parse without opening logs, game files, setup dialogs or an event loop.
+pub(crate) fn parse_args(args: impl Iterator<Item = String>) -> Result<CommandLine, Error> {
     let mut path_overrides = Vec::new();
     let mut setup = false;
     let mut setup_options = openmt2001::player_config::native::Options::default();
@@ -1225,7 +1253,7 @@ pub fn run(launch: &mut openmt2001::player_config::native::Launch) -> Result<(),
     let mut render_overrides = Vec::new();
     let mut spatial_audio = true;
     let mut multiplayer_launch = crate::multiplayer_launch::Options::default();
-    let mut args = std::env::args().skip(1).peekable();
+    let mut args = args.peekable();
     while let Some(arg) = args.next() {
         if multiplayer_launch.consume(&arg, &mut args, |line| eprintln!("{line}")) {
             continue;
@@ -1322,12 +1350,8 @@ pub fn run(launch: &mut openmt2001::player_config::native::Launch) -> Result<(),
                         .ok_or("--window-size requires WIDTHxHEIGHT, for example 1024x768")?,
                 );
             }
-            "--help" => {
-                println!(
-                    "OpenMT2001 native frontend milestone\n--preset <original|enhanced> (temporary render preset override)\n--render <key=value> (repeatable; includes frame_layout=stretch|pillarbox|aspect; applied after preset, in order)\n--no-3d (original NO3D fallback sound presentation)\n--strict-v14 (disable documented blocker fixes; default uses modern compatibility)\n--source-options <native options> (DEBUGSTUFF / TESTMODE source parser)\n--setup (choose a game source again; save setup when using --source)\n--source <game-folder|disc-folder|disc.iso> (prepare supplied files without dialogs)\n--patch <your-patch.exe> (read payload into private overlay; never run)\n--data-dir <private-directory> (extraction destination)\n--locale <language-code> (select a detected language, for example usa)\n--non-interactive (prepare/validate and exit without opening the game)\n--assets <extracted-installer-directory>\n--ffmpeg <decoder-executable> (or OPENMT2001_FFMPEG)\n--exit-after <seconds> (smoke check)\n--window-mode <windowed|borderless> (temporary window mode)\nSettings/Options: F10 opens engine settings; changes apply after restarting.\n--window-size <WIDTHxHEIGHT> (initial physical window size; captures under Xvfb should start at their target size instead of resizing the window)\nEscape/Space/Enter skips the publisher movie. Escape closes during loading; Escape/Space/Enter opens the menu during the intro.\n--scene-root <original-max-directory>\n--executable <mc.exe>\n--intro-map <intromap.lua>\n--intro-quality <low|medium|high> (default: live process performance, no cap; explicit low=0, medium=1, high=2 cap)\n--skip-splash (intro smoke check)\n-host [-sessionname <name>] (open New Network Session)\n-join <IP> (probe and open Network Game with Host disabled)\n-port <1..65535> (GUI network port; default 2310)\n--menu (direct menu smoke check)\n--language <patched-language-directory>\n--save-dir <directory-containing-original-saves> (default V2-profile-directory/saves)\n--profile-dir <V2-profile-directory> (default per-user application data)\nNAME: creates/selects V2 player profiles; names take Windows-1252 characters up to the width of the name box, except \" * / : < > ? \\ |. Backspace edits; Return commits.\nMenu: mouse only, like the original. Quit: physical main Return confirms Yes; Backspace selects No. LOAD GAME restores original saves into a live retained city and its saved view; arrows pan, PgUp/PgDn change height, Escape returns. Scroll over scenario information to read more. SINGLE PLAYER launches supported unlocked campaign scenarios, Bonus, and Sandbox with difficulty/character setup; campaign results update V2 progression. Win/Lose/Complete result hubs use the retained city and original end callback; credits text uses original records. Winner/loser music uses original source assets. Water and clouds advance with the live logic clock."
-                );
-                return Ok(());
-            }
+            "--help" => return Ok(CommandLine::Help),
+            "--version" | "-V" => return Ok(CommandLine::Version),
             _ => return Err(format!("Unknown argument {arg}").into()),
         }
     }
@@ -1340,6 +1364,57 @@ pub fn run(launch: &mut openmt2001::player_config::native::Launch) -> Result<(),
     {
         return Err("intro quality must be low, medium or high".into());
     }
+    Ok(CommandLine::Run(Box::new(Options {
+        path_overrides,
+        setup,
+        setup_options,
+        ffmpeg,
+        quality,
+        save_root,
+        profile_root,
+        explicit_profile,
+        compatibility,
+        skip_splash,
+        menu_onload,
+        exit_after,
+        window_size,
+        window_mode,
+        source_options,
+        preset,
+        render_overrides,
+        spatial_audio,
+        multiplayer_launch,
+    })))
+}
+
+pub fn run(
+    launch: &mut openmt2001::player_config::native::Launch,
+    options: Options,
+) -> Result<(), Error> {
+    let _watchdog = openmt2001::stall::start()?;
+    let _diagnostic = openmt2001::stall::register("main/winit-render");
+    let _stage = openmt2001::stall_stage!("winit event loop");
+    let Options {
+        path_overrides,
+        setup,
+        setup_options,
+        ffmpeg,
+        quality,
+        save_root,
+        profile_root,
+        explicit_profile,
+        compatibility,
+        skip_splash,
+        menu_onload,
+        exit_after,
+        mut window_size,
+        window_mode,
+        source_options,
+        preset,
+        render_overrides,
+        spatial_audio,
+        multiplayer_launch,
+    } = options;
     let engine_store = crate::render_settings::storage::Store::for_launch(
         &profile_root,
         explicit_profile,
@@ -1772,4 +1847,81 @@ mod process_input_tests {
 #[cfg(test)]
 mod menu_click_tests {
     include!("app_menu_click_tests.rs");
+}
+
+#[cfg(test)]
+mod argument_tests {
+    use super::*;
+
+    fn parse(args: &[&str]) -> Result<CommandLine, Error> {
+        parse_args(args.iter().map(|arg| (*arg).to_owned()))
+    }
+
+    #[test]
+    fn version_aliases_exit_before_launch_validation() {
+        for flag in ["--version", "-V"] {
+            assert!(matches!(parse(&[flag]), Ok(CommandLine::Version)));
+            assert!(matches!(
+                parse(&[
+                    "--assets",
+                    "/invented/missing-assets",
+                    "--intro-quality",
+                    "invented",
+                    flag
+                ]),
+                Ok(CommandLine::Version)
+            ));
+        }
+    }
+
+    #[test]
+    fn help_and_errors_keep_their_parser_behavior() {
+        assert!(matches!(parse(&["--help"]), Ok(CommandLine::Help)));
+        assert!(HELP.contains("--version, -V"));
+        assert!(
+            parse(&["--invented-option"])
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("Unknown argument")
+        );
+        assert!(parse(&["--assets"]).is_err());
+    }
+
+    #[test]
+    fn version_text_as_a_path_is_not_a_flag() {
+        let Ok(CommandLine::Run(options)) = parse(&[
+            "--assets",
+            "--version",
+            "--profile-dir",
+            "/invented/profile",
+        ]) else {
+            panic!("expected a launch command");
+        };
+        assert_eq!(
+            options.path_overrides,
+            [("--assets".into(), PathBuf::from("--version"))]
+        );
+        assert_eq!(options.profile_root, PathBuf::from("/invented/profile"));
+    }
+
+    #[test]
+    fn version_line_contains_crate_version_and_existing_build_commit() {
+        assert_eq!(
+            version_line(),
+            format!(
+                "OpenMT2001 {} (commit {})",
+                env!("CARGO_PKG_VERSION"),
+                openmt_frontend::build_info::COMMIT
+            )
+        );
+    }
+}
+
+pub(crate) fn version_line() -> String {
+    format!(
+        "OpenMT2001 {} (commit {})",
+        env!("CARGO_PKG_VERSION"),
+        openmt_frontend::build_info::COMMIT
+    )
 }
