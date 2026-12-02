@@ -441,3 +441,6 @@ pub const FRONTEND_STATS_PLAYER_COUNT: usize = 6;
 pub const FRONTEND_STATS_LAST_MODE: i32 = 5;
 pub const FRONTEND_STATS_MODE_NOTICE: usize = 9;
 pub const FRONTEND_STATS_GAME_MODE: i32 = 4;
+
+// Common modal allocation span.
+pub const PROMPT_OWNER_SPAN: u32 = 0x12b0;
