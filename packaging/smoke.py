@@ -48,7 +48,9 @@ def extract_archive(archive, destination, target):
         seen = set()
         for name, regular in entries:
             path = member_path(name)
-            require(path.parts and path.parts[0] == base, "Unexpected package root: " + name)
+            # macOS archives carry the plain-text start guide beside the app bundle.
+            beside_app = target.startswith("macos-") and path.parts == ("START HERE.txt",)
+            require(path.parts and (path.parts[0] == base or beside_app), "Unexpected package root: " + name)
             require(path not in seen, "Duplicate archive member: " + name)
             require(regular, "Unsafe archive member type: " + name)
             seen.add(path)
