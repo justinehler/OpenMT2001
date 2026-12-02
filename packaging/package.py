@@ -5,6 +5,7 @@ import argparse
 import hashlib
 import os
 from pathlib import Path
+import re
 import shutil
 import stat
 import tarfile
@@ -23,6 +24,7 @@ FFMPEG_LICENSES = ("COPYING.LGPLv2.1", "FFmpeg-LICENSE.md", "buildconf.txt", "li
 # Match the source version pinned by build-ffmpeg.sh; never glob local archives.
 FFMPEG_SOURCE = "ffmpeg-8.0.3.tar.xz"
 DOCS = ("README.md", "LICENSE", "THIRD_PARTY_NOTICES.md", "COMPATIBILITY.md", "docs/ALPHA.md")
+START_GUIDE = "START HERE.txt"
 # Preserve the relative destinations referenced by THIRD_PARTY_NOTICES.md.
 NOTICE_REFERENCES = ("third_party/lua4/COPYRIGHT", "third_party/lua4/README.md",
                      "licenses/FFmpeg-LICENSE.md", "licenses/FFmpeg-LGPL-2.1.txt",
@@ -70,7 +72,8 @@ def package_files(target):
     binaries = f"{base}/Contents/MacOS" if macos else base
     resources = f"{base}/Contents/Resources" if macos else base
     suffix = ".exe" if target.startswith("windows-") else ""
-    required = {f"{binaries}/openmt2001{suffix}", f"{binaries}/ffmpeg{suffix}", f"{resources}/COMMIT"}
+    required = {f"{binaries}/openmt2001{suffix}", f"{binaries}/ffmpeg{suffix}", f"{resources}/COMMIT",
+                f"{resources}/{START_GUIDE}"}
     required.update(f"{resources}/{name}" for name in (*DOCS, *NOTICE_REFERENCES))
     required.update(f"{resources}/licenses/{name}" for name in
                     ("OpenMT2001.txt", "Lua4.txt", "Rust-runtime.html", f"dependencies-{target}.txt"))
@@ -79,6 +82,7 @@ def package_files(target):
     if target.startswith("linux-"):
         required.update({f"{base}/OpenMT2001.desktop", f"{base}/openmt2001.png"})
     if macos:
+        required.add(START_GUIDE)
         required.update({f"{base}/Contents/Info.plist", f"{resources}/OpenMT2001.icns"})
         # Written by our app metadata and Apple's signing tools, respectively.
         optional.update({f"{base}/Contents/PkgInfo", f"{base}/Contents/_CodeSignature/CodeResources"})
@@ -131,6 +135,29 @@ def identity(root):
     return f"OPENMT_VERSION={version}\nOPENMT_COMMIT={commit}"
 
 
+def stage_start_guide(package, target):
+    """Select plain-text sections; keep a Finder-visible copy beside the app."""
+    platform = target.split("-", 1)[0]
+    template = regular_file(Path(__file__).resolve().parent, "START-HERE.txt").read_text(encoding="utf-8")
+    parts = re.split(r"^@@ ([a-z-]+)\n", template, flags=re.MULTILINE)
+    sections = dict(zip(parts[1::2], parts[2::2]))
+    contents = "\n\n".join(sections[name].strip() for name in
+                           ("intro", f"{platform}-start", "setup", f"{platform}-data",
+                            "report", f"{platform}-log")) + "\n"
+    resources = package / "Contents/Resources" if platform == "macos" else package
+    (resources / START_GUIDE).write_text(contents, encoding="utf-8", newline="\n")
+    if platform == "macos":
+        shutil.copy2(resources / START_GUIDE, package.parent / START_GUIDE)
+
+
+def check_no_markers(path):
+    """Release gate for a rendered guide (or its source template)."""
+    path = Path(path)
+    markers = sorted(set(re.findall(r"\[\[[^\]\r\n]+\]\]", path.read_text(encoding="utf-8"))))
+    if markers:
+        raise ValueError(f"Unresolved start-guide markers in {path}: {', '.join(markers)}")
+
+
 def stage(root, target):
     dependency_name = f"dependencies-{target}.txt"
     dependency_notices = root / "_dependency-licenses" / dependency_name
@@ -158,6 +185,7 @@ def stage(root, target):
     resources = package / "Contents/Resources" if macos else package
     binaries.mkdir(parents=True)
     resources.mkdir(parents=True, exist_ok=True)
+    stage_start_guide(package, target)
     shutil.copy2(root / f"target/release/game{suffix}", binaries / f"openmt2001{suffix}")
     for name in (*DOCS, *NOTICE_REFERENCES):
         (resources / name).parent.mkdir(parents=True, exist_ok=True)
@@ -203,6 +231,8 @@ def archive(root, target):
     else:
         with tarfile.open(output, "w:gz") as bundle:
             bundle.add(package, arcname=package.name)
+            if target.startswith("macos-"):
+                bundle.add(staging / START_GUIDE, arcname=START_GUIDE)
     return output
 
 

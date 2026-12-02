@@ -35,6 +35,9 @@ def unchecked_archive(root, target):
     else:
         with tarfile.open(output, "w:gz") as bundle:
             bundle.add(base, arcname=base.name)
+            guide = staging / package.START_GUIDE
+            if target.startswith("macos-") and guide.exists():
+                bundle.add(guide, arcname=guide.name)
     return output
 
 
@@ -93,6 +96,54 @@ class PackagingTests(unittest.TestCase):
                     self.assertTrue(any(member.endswith(f"/{name}") for member in names), name)
                 resources = staged / "Contents/Resources" if target.startswith("macos-") else staged
                 self.assertEqual((resources / "COMMIT").read_text(), "a" * 40 + "\n")
+                guide = resources / package.START_GUIDE
+                self.assertIn(f"START ON {dict(linux='LINUX', windows='WINDOWS', macos='macOS')[target.split('-')[0]]}",
+                              guide.read_text())
+                self.assertNotIn(b"\r", guide.read_bytes())
+                self.assertTrue(all(len(line) <= 78 for line in guide.read_text().splitlines()))
+                self.assertIn(guide.relative_to(root / "_package").as_posix(), names)
+                if target.startswith("macos-"):
+                    self.assertEqual((staged.parent / package.START_GUIDE).read_bytes(), guide.read_bytes())
+                    self.assertIn(package.START_GUIDE, names)
+
+    def test_inspection_requires_each_start_guide_copy(self):
+        for target in package.TARGETS:
+            with self.subTest(target=target), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                self.fixture(root, windows=target.startswith("windows-"))
+                with patch.dict(os.environ, OPENMT_COMMIT="a" * 40):
+                    staged = package.stage(root, target)
+                macos = target.startswith("macos-")
+                resources = staged / "Contents/Resources" if macos else staged
+                if macos:
+                    (staged / "Contents/Info.plist").write_text("synthetic metadata\n")
+                    (resources / "OpenMT2001.icns").write_text("synthetic icon\n")
+                guides = [resources / package.START_GUIDE]
+                if macos:
+                    guides.append(staged.parent / package.START_GUIDE)
+                for guide in guides:
+                    contents = guide.read_bytes()
+                    guide.unlink()
+                    with self.assertRaisesRegex(ValueError, "START HERE.txt"):
+                        package.inspect(unchecked_archive(root, target))
+                    with self.assertRaisesRegex(ValueError, "START HERE.txt"):
+                        package.archive(root, target)
+                    guide.write_bytes(contents)
+
+    def test_list_unresolved_start_guide_markers(self):
+        # Informational until the release lead resolves these; do not gate CI.
+        template = Path(package.__file__).with_name("START-HERE.txt")
+        markers = sorted(set(re.findall(r"\[\[[^\]\r\n]+\]\]", template.read_text())))
+        print("Start guide markers remaining: " + (", ".join(markers) or "none"))
+
+    def test_release_marker_gate_rejects_unresolved_and_accepts_finished_text(self):
+        with tempfile.TemporaryDirectory() as directory:
+            guide = Path(directory) / package.START_GUIDE
+            guide.write_text("invented guide\n[[INVENTED-TODO]]\n[[ANOTHER-TODO]]\n")
+            with self.assertRaisesRegex(ValueError, r"\[\[ANOTHER-TODO\]\].*\[\[INVENTED-TODO\]\]"):
+                package.check_no_markers(guide)
+            guide.write_text("invented finished guide\n")
+            package.check_no_markers(guide)
 
     @unittest.skipUnless(os.name == "posix", "POSIX executable modes")
     def test_macos_archive_preserves_modes_and_has_no_appledouble_entries(self):
@@ -308,6 +359,8 @@ class PackagingTests(unittest.TestCase):
                     (staged / "invented-player-data.bin").write_text("invented data\n")
                     with tarfile.open(archive, "w:gz") as bundle:
                         bundle.add(staged, arcname=staged.name)
+                        if target.startswith("macos-"):
+                            bundle.add(staged.parent / package.START_GUIDE, arcname=package.START_GUIDE)
                 with self.assertRaisesRegex(ValueError, "Unexpected archive member"):
                     package.inspect(archive)
 
