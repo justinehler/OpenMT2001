@@ -99,3 +99,35 @@ fn load_prompts_consume_physical_replies_after_arming() {
         tick(&mut menu, &mut keys);
     }
 }
+
+#[test]
+#[ignore = "requires supplied menu assets; profile and board choice are invented"]
+fn settings_defaults_restore_the_installed_board_through_menu_clicks() {
+    use crate::settings_menu::{Button, Page};
+    let scratch = openmt2001::fixtures::ScratchDirectory::new("DEFAULT_BOARD_ROUTE");
+    let mut menu = menu(&scratch.0);
+    let changed = crate::board_selection::Name::parse(b"Qev").unwrap();
+    menu.settings.set_board(changed);
+    let bounds = menu.assets.bounds[5];
+    click(&mut menu, bounds);
+    assert_eq!(menu.settings.page, Some(Page::Main));
+    let bounds = menu
+        .assets
+        .settings
+        .bounds(Page::Main, Button::Reset)
+        .unwrap();
+    click(&mut menu, bounds);
+    assert_eq!(menu.settings.board, crate::board_selection::Name::initial());
+    assert_eq!(menu.settings.page, Some(Page::Main));
+    let path = crate::campaign_store::profile_path(&scratch.0, b"Zev");
+    menu.settings.persist_board(&path).unwrap();
+    assert_eq!(
+        crate::board_selection::Name::load(&path).unwrap(),
+        crate::board_selection::Name::initial()
+    );
+    // The in-city route disables Defaults, including its board change.
+    menu.settings.set_board(changed);
+    menu.settings.open_in_game();
+    click(&mut menu, bounds);
+    assert_eq!(menu.settings.board, changed);
+}

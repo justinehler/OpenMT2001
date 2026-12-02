@@ -1449,6 +1449,7 @@ impl View {
                     ..GraphicsLevels::default()
                 };
                 self.gameplay = GameplayLevels::default();
+                self.board = crate::board_selection::Name::initial();
                 self.shown = None;
                 return *levels != old;
             }
