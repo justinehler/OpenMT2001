@@ -348,3 +348,60 @@ fn result_fireworks_advance_and_deliver_cues_once_per_render_iteration() {
         "exercise sound production as well as the frame clock"
     );
 }
+
+#[test]
+fn legacy_audio_listener_uses_current_camera_after_physical_input_not_render_sample() {
+    let mut view = inspection();
+    view.camera_ui = None;
+    view.controls = controls();
+    let (transport, _, _output) = crate::transport_audio::test_owner();
+    view.transport_audio_player = transport;
+    let mut physical = camera_live::PhysicalInput::default();
+    for sample in [
+        PhysicalSample::Key {
+            key: PhysicalKey::Code(KeyCode::ArrowRight),
+            down: true,
+            repeat: false,
+        },
+        PhysicalSample::Button {
+            button: MouseButton::Right,
+            down: true,
+        },
+        PhysicalSample::Motion([9., -7.]),
+    ] {
+        project_camera_sample(&mut physical, Some(&mut view), sample).unwrap();
+    }
+    for _ in 0..2 {
+        legacy_camera_callback(
+            LegacyCamera {
+                controls: &mut view.controls,
+                building_angle: &mut view.building_angle,
+                building_camera: false,
+                build_visible: false,
+                saved_camera: false,
+                inertia: &mut view.inertia,
+            },
+            CameraCallbackInput {
+                keys: view.keys,
+                buttons: physical.snapshot().unwrap().1,
+                drag: view.drag,
+            },
+            43,
+            false,
+            false,
+        )
+        .unwrap();
+        view.drag = [0; 2];
+    }
+    let current = view.inertia.current();
+    let rendered = view.inertia.sample(0.73).unwrap();
+    assert_ne!(current, rendered, "exercise current/render disagreement");
+    view.camera.eye = rendered.0;
+    view.camera.target = rendered.1;
+    camera_live::audio::service_frame(&mut view, false).unwrap();
+    assert_eq!(view.transport_audio_player.listener_position(), current.0);
+    assert_eq!(
+        view.camera.eye, rendered.0,
+        "audio leaves render interpolation intact"
+    );
+}

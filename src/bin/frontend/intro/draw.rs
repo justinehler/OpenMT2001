@@ -816,6 +816,12 @@ impl Intro {
             self.inspection_update()
                 .map_err(|error| format!("Update city camera: {error}"))?;
         }
+        // Legacy callbacks above have now advanced the current camera. Audio
+        // reads those triples, independently of render interpolation. Native
+        // endpoints retain the listener published by their ordered owner.
+        if let Some(view) = &mut self.inspection {
+            camera_live::audio::service_frame(view, self.focus.sent() == self.focus.completed())?;
+        }
         self.poll_world_sessions()?;
         self.poll_adjustment()?;
         self.sync_management_selection()?;
