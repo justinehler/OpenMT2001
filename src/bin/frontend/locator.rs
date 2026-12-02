@@ -1542,16 +1542,16 @@ impl Assets {
         surfaces: &mut Vec<Surface>,
         state: &crate::utility_report::View,
     ) -> Result<(), String> {
-        if let Some(id) = state.selection_caption() {
-            let mut fonts = self.fonts.clone();
-            report_text::paint_title(
-                &mut fonts,
-                &self.tab,
-                report_text::rights_message_bounds(self.bounds),
-                &self.strings[id as usize],
-                report_text::Align::Left,
-                self.text_palette[0],
-            )?;
+        let mut fonts = self.fonts.clone();
+        if report_text::paint_selection_status(
+            &mut fonts,
+            &self.tab,
+            self.bounds,
+            &self.strings,
+            state,
+            self.text_palette[0],
+        )? > 0
+        {
             surfaces.extend(fonts);
         }
         Ok(())
