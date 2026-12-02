@@ -2838,7 +2838,32 @@ impl Intro {
             let tick = callback_time.floor() as usize;
             if view.citizen.active.is_some() {
                 while view.tick <= tick {
-                    view.update_citizen_camera(&self.assets.selection, 0.)?;
+                    let disabled = camera_input_disabled(
+                        view.prompts.blocks_controls(),
+                        view.live_status
+                            .as_ref()
+                            .map(|status| status.tutorial_controls),
+                    );
+                    let (keys, buttons, drag) = self.camera_physical.snapshot()?;
+                    let settings = view.settings_menu.gameplay;
+                    let mut input = camera_producer::script::input(
+                        CameraCallbackInput {
+                            keys,
+                            buttons,
+                            drag,
+                        },
+                        !disabled,
+                        i32::from(settings.mouse_sensitivity),
+                        settings.invert_vertical,
+                        self.assets
+                            .process_runtime
+                            .performance_nonzero()
+                            .map_err(|e| e.to_string())?,
+                    )
+                    .mode12;
+                    input.build_visible = view.planning.is_some();
+                    view.update_citizen_camera(&self.assets.selection, 0., input)?;
+                    self.camera_physical.consumed();
                     view.tick += 1;
                 }
                 if let Some(producer) = &mut view.camera_producer {

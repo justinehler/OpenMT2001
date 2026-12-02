@@ -200,7 +200,13 @@ fn citizen_async_pick_poll_follow_and_close_restores_entry_camera() {
     let active = state.active.as_ref().unwrap();
     let assets = crate::selection::Assets::descriptor_test_assets(vec![], [0; 116]);
     producer
-        .follow_citizen(&active.snapshot, active.first_person, &assets, 1.)
+        .follow_citizen(
+            &active.snapshot,
+            active.first_person,
+            &assets,
+            1.,
+            idle_camera_input(),
+        )
         .unwrap();
     assert_eq!(producer.kind(), 9);
     assert_ne!(producer.capture(), before);
@@ -558,4 +564,121 @@ fn resident_escape_input_keeps_inspection_and_camera_with_the_pause_gate() {
             ));
         }
     }
+}
+
+fn idle_camera_input() -> openmt2001::camera::primary::Mode12Input {
+    super::super::camera_producer::script::input(
+        super::super::CameraCallbackInput::default(),
+        true,
+        43,
+        false,
+        false,
+    )
+    .mode12
+}
+#[test]
+fn indoor_resident_block_camera_accepts_physical_arrows_pan_and_orbit() {
+    use super::super::process_frontend::{PhysicalSample, project_camera_sample};
+    use camera_producer::{Controls, Initial, Producer, new_process_owner};
+    use winit::{
+        event::MouseButton,
+        keyboard::{KeyCode, PhysicalKey},
+    };
+    let (camera, controls) = super::super::fresh_city_camera();
+    let fresh = Controls {
+        camera,
+        controls,
+        inertia: openmt2001::camera::BlockCameraInertia::new(camera.eye, camera.target),
+        saved: false,
+        building: false,
+        building_angle: 0.,
+        selected: None,
+    };
+    let initial = Initial::prepare(None, None, fresh).unwrap();
+    let epoch = epoch();
+    let (publisher, reader) = crate::save_menu::camera_source::channel(epoch);
+    let mut parked = Some(new_process_owner().unwrap());
+    let mut producer = Producer::attach(&mut parked, publisher, &initial).unwrap();
+    let (_pool, mut snapshot) = snapshot_fixture();
+    snapshot.indoor_category = Some(29);
+    let assets = crate::selection::Assets::descriptor_test_assets(
+        vec![openmt2001::board::Block {
+            id: 29,
+            name: "Indoor test block".into(),
+            text_id: 0,
+            kind: 0,
+            center: [31., -42.],
+            size: [76.; 2],
+            pavement_color: 0,
+            flags: 0,
+            street_sides: 0,
+        }],
+        [0; 116],
+    );
+    producer.select_citizen(&snapshot, false).unwrap();
+    producer
+        .follow_citizen(&snapshot, false, &assets, 0., idle_camera_input())
+        .unwrap();
+    assert_eq!(producer.kind(), 12);
+    let mut physical = camera_live::PhysicalInput::default();
+    let read = |producer: &Producer| {
+        openmt2001::camera::primary::Primary::decode(producer.capture().records()[0])
+            .unwrap()
+            .view()
+    };
+    let before = read(&producer);
+    project_camera_sample(
+        &mut physical,
+        None,
+        PhysicalSample::Key {
+            key: PhysicalKey::Code(KeyCode::ArrowRight),
+            down: true,
+            repeat: false,
+        },
+    )
+    .unwrap();
+    for (buttons, movement) in [
+        ([false; 2], [0.; 2]),
+        ([true; 2], [8., -6.]),
+        ([false, true], [8., -6.]),
+    ] {
+        let previous = read(&producer);
+        for (button, down) in [MouseButton::Left, MouseButton::Right]
+            .into_iter()
+            .zip(buttons)
+        {
+            project_camera_sample(&mut physical, None, PhysicalSample::Button { button, down })
+                .unwrap();
+        }
+        project_camera_sample(&mut physical, None, PhysicalSample::Motion(movement)).unwrap();
+        let (keys, buttons, drag) = physical.snapshot().unwrap();
+        let input = super::super::camera_producer::script::input(
+            super::super::CameraCallbackInput {
+                keys,
+                buttons,
+                drag,
+            },
+            true,
+            43,
+            false,
+            false,
+        )
+        .mode12;
+        producer
+            .follow_citizen(&snapshot, false, &assets, 0., input)
+            .unwrap();
+        let after = read(&producer);
+        assert_ne!(
+            after.center, previous.center,
+            "resident panel must not freeze block translation"
+        );
+        if buttons == [false, true] {
+            assert_ne!(after.yaw, previous.yaw);
+            assert_ne!(after.desired[0][1], previous.desired[0][1]);
+        }
+        physical.consumed();
+    }
+    assert_ne!(read(&producer).center, before.center);
+    assert_eq!(producer.kind(), 12);
+    assert_eq!(reader.read(epoch).unwrap().capture(), producer.capture());
 }

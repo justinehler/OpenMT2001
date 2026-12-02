@@ -466,6 +466,7 @@ impl Producer {
         first_person: bool,
         assets: &crate::selection::Assets,
         amount: f32,
+        input: openmt2001::camera::primary::Mode12Input,
     ) -> Result<CameraSample, String> {
         snapshot.source.validate_binding(&snapshot.binding)?;
         let owner = &mut self.core.owner;
@@ -479,23 +480,7 @@ impl Producer {
             let mut state =
                 openmt2001::camera::primary::Primary::decode(rows[0]).map_err(str::to_owned)?;
             state
-                .mode12(
-                    openmt2001::camera::primary::Mode12Input {
-                        build_visible: false,
-                        enable_translation: false,
-                        enable_keyboard: false,
-                        enable_rotation: false,
-                        enable_zoom: false,
-                        buttons: [false; 2],
-                        delta: [0; 2],
-                        keys: [false; 4],
-                        sensitivity: 50,
-                        legacy_yaw: false,
-                        invert_vertical: false,
-                        low_height: false,
-                    },
-                    &mut openmt2001::x87::portable_trig::PortableTrig,
-                )
+                .mode12(input, &mut openmt2001::x87::portable_trig::PortableTrig)
                 .map_err(str::to_owned)?;
             rows[0] = *state.raw();
         } else if !first_person && let Some(category) = snapshot.indoor_category {
