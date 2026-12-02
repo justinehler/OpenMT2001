@@ -11,6 +11,8 @@ import tarfile
 import tomllib
 import zipfile
 
+from windows_imports import check_windows_imports
+
 
 TARGETS = ("linux-x86_64", "windows-x86_64", "macos-arm64")
 TARGET_TRIPLES = dict(zip(TARGETS, ("x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc", "aarch64-apple-darwin")))
@@ -87,6 +89,14 @@ def archive_name(target):
     return package_name(target) + suffix
 
 
+def check_windows_binaries(package):
+    # FFmpeg is a separate MinGW executable, not a library linked into Rust.
+    for name in ("openmt2001.exe", "ffmpeg.exe"):
+        path = package / name
+        imports = check_windows_imports(path.read_bytes(), name)
+        print(f"{name} imports: {', '.join(sorted(imports))}")
+
+
 def identity(root):
     version = tomllib.loads((root / "crates/game/Cargo.toml").read_text())["package"]["version"]
     ref = os.environ.get("GITHUB_REF", "")
@@ -141,6 +151,8 @@ def stage(root, target):
     (licenses / "ffmpeg").mkdir()
     for name in (*FFMPEG_LICENSES, FFMPEG_SOURCE):
         shutil.copy2(ffmpeg / "licenses" / name, licenses / "ffmpeg" / name)
+    if target.startswith("windows-"):
+        check_windows_binaries(package)
     return package
 
 
@@ -149,6 +161,8 @@ def archive(root, target):
     package = staging / ("OpenMT2001.app" if target.startswith("macos-") else package_name(target))
     required, allowed = package_files(target)
     validate_tree(staging, allowed, required)
+    if target.startswith("windows-"):
+        check_windows_binaries(package)
     output = root / "dist" / archive_name(target)
     output.parent.mkdir(exist_ok=True)
     if output.suffix == ".zip":

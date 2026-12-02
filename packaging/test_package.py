@@ -14,6 +14,7 @@ from unittest.mock import patch
 import zipfile
 
 import package
+from test_windows_imports import invented_pe
 
 
 def unchecked_archive(root, target):
@@ -37,7 +38,7 @@ class PackagingTests(unittest.TestCase):
         (root / "target/release").mkdir(parents=True)
         suffix = ".exe" if windows else ""
         binary = root / f"target/release/game{suffix}"
-        binary.write_bytes(b"synthetic executable\n")
+        binary.write_bytes(invented_pe() if windows else b"unbuilt stub\n")
         binary.chmod(0o755)
         for name in (*package.DOCS, *package.NOTICE_REFERENCES):
             (root / name).parent.mkdir(parents=True, exist_ok=True)
@@ -53,7 +54,8 @@ class PackagingTests(unittest.TestCase):
         (root / "do-not-ship.dat").write_text("unrelated local file\n")
         if ffmpeg:
             (root / "_ffmpeg/licenses").mkdir(parents=True)
-            (root / f"_ffmpeg/ffmpeg{suffix}").write_bytes(b"synthetic ffmpeg\n")
+            (root / f"_ffmpeg/ffmpeg{suffix}").write_bytes(
+                invented_pe(("KERNEL32.dll", "msvcrt.dll")) if windows else b"synthetic ffmpeg\n")
             for name in (*package.FFMPEG_LICENSES, package.FFMPEG_SOURCE):
                 (root / "_ffmpeg/licenses" / name).write_text("synthetic notice\n")
 
@@ -96,6 +98,29 @@ class PackagingTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "Unexpected package input"):
                     package.stage(root, "linux-x86_64")
                 self.assertFalse((root / "_package").exists())
+
+    def test_windows_staging_rejects_crt_imports_in_either_executable(self):
+        for name in ("target/release/game.exe", "_ffmpeg/ffmpeg.exe"):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                self.fixture(root, windows=True)
+                (root / name).write_bytes(invented_pe(("VCRUNTIME140.dll",)))
+                with patch.dict(os.environ, OPENMT_COMMIT="a" * 40):
+                    with self.assertRaisesRegex(ValueError, "imports CRT redistributable"):
+                        package.stage(root, "windows-x86_64")
+
+    def test_windows_archive_rechecks_staged_executables(self):
+        for name in ("openmt2001.exe", "ffmpeg.exe"):
+            for data in (invented_pe((), ("MSVCP140.dll",)), b"not a PE file"):
+                with self.subTest(name=name, malformed=data[:2] != b"MZ"), tempfile.TemporaryDirectory() as directory:
+                    root = Path(directory)
+                    self.fixture(root, windows=True)
+                    with patch.dict(os.environ, OPENMT_COMMIT="a" * 40):
+                        staged = package.stage(root, "windows-x86_64")
+                    (staged / name).write_bytes(data)
+                    with self.assertRaises(ValueError):
+                        package.archive(root, "windows-x86_64")
+                    self.assertFalse((root / "dist").exists())
 
     @unittest.skipUnless(os.name == "posix", "POSIX symlink fixtures")
     def test_staging_rejects_symlinked_inputs(self):
