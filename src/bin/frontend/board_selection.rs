@@ -54,9 +54,14 @@ impl Name {
     pub fn parse(bytes: &[u8]) -> Result<Self, String> {
         if bytes.is_empty()
             || bytes.len() >= 128
-            || !bytes
-                .iter()
-                .all(|b| b.is_ascii_alphanumeric() || *b == b'_')
+            || matches!(bytes, b"." | b"..")
+            || !bytes.iter().all(|b| {
+                (b.is_ascii_graphic() || *b == b' ')
+                    && !matches!(
+                        *b,
+                        b'/' | b'\\' | b':' | b'"' | b'<' | b'>' | b'?' | b'*' | b'|'
+                    )
+            })
         {
             return Err("invalid board folder name".into());
         }
@@ -137,4 +142,58 @@ pub fn catalog(installer: &Path) -> Result<Vec<Entry>, String> {
 
 pub fn overlay(strings: &mut Vec<Vec<u8>>, board: &PackedLanguage) -> Result<(), String> {
     openmt2001::packed_language::overlay_rows(strings, 2242, board)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn catalog_accepts_native_board_folder_punctuation_and_keeps_other_packs() {
+        let scratch = openmt2001::fixtures::ScratchDirectory::new("BOARD_FOLDER_SPELLING");
+        let root = scratch.0.join("Standard/fonts/board");
+        for folder in ["Alpha", "Beta-Board", "Gamma Board", ".hidden", "_private"] {
+            let directory = root.join(folder);
+            fs::create_dir_all(&directory).unwrap();
+            let rows: [&[u8]; 2] = [b"abcdefghijklmnopqrstuvwxyz", b"Imaginary Board"];
+            let off = rows
+                .iter()
+                .flat_map(|r| (r.len() as u16).to_le_bytes())
+                .collect::<Vec<_>>();
+            fs::write(directory.join("tycoon.off"), off).unwrap();
+            fs::write(directory.join("tycoon.bin"), rows.concat()).unwrap();
+        }
+        let entries = catalog(&scratch.0).unwrap();
+        assert_eq!(
+            entries.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(),
+            ["Alpha", "Beta-Board", "Gamma Board"]
+        );
+        for entry in entries {
+            assert_eq!(
+                entry.name.directory(&scratch.0),
+                root.join(entry.name.as_str())
+            );
+            let profile = scratch.0.join("profile/options");
+            entry.name.save(&profile).unwrap();
+            assert_eq!(Name::load(&profile).unwrap(), entry.name);
+        }
+    }
+
+    #[test]
+    fn board_name_is_one_safe_folder_component() {
+        for name in [
+            "",
+            ".",
+            "..",
+            "../other",
+            "a/b",
+            "a\\b",
+            "C:other",
+            "line\nfeed",
+            "nul\0byte",
+        ] {
+            assert!(Name::parse(name.as_bytes()).is_err(), "{name:?}");
+        }
+        assert!(Name::parse(&[b'x'; 128]).is_err());
+    }
 }
