@@ -362,3 +362,8 @@ pub const COMPARISON_AMOUNT_STYLE: u32 = 5;
 pub const COMPARISON_CAPTION_STYLE: u32 = 4;
 pub const COMPARISON_NAME_WIDTH_IMAGE: usize = 110;
 pub const COMPARISON_TUTORIALS: [u32; 3] = [77, 78, 76];
+
+// Secondary archive descriptor construction.
+pub const FRONTEND_DESCRIPTOR_ANGLE: f32 = 180.;
+pub const FRONTEND_DESCRIPTOR_KIND: u16 = 11;
+pub const FRONTEND_CONFIRMATION_SPAN: u32 = 0x388;

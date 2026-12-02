@@ -29,10 +29,19 @@ impl PanelOwner {
         span: u32,
         names: Option<[Option<&[u8]>; 2]>,
     ) -> Result<Self, String> {
-        let entry = registration::PRIMARY
-            .iter()
+        Self::bind_group(builder, id, Group::Primary, span, names)
+    }
+    pub fn bind_group(
+        builder: &mut Builder,
+        id: PanelId,
+        group: Group,
+        span: u32,
+        names: Option<[Option<&[u8]>; 2]>,
+    ) -> Result<Self, String> {
+        let entry = registration::entries(group)
+            .into_iter()
             .find(|e| e.id == id)
-            .ok_or("Unknown Primary panel")?;
+            .ok_or("Unknown panel in supplied group")?;
         let identity = match entry.descriptor {
             registration::Descriptor::Model(_) => DescriptorIdentity::Archive(id),
             registration::Descriptor::Special(_) if id == PanelId::OtherPrimary(17) => {
@@ -44,7 +53,7 @@ impl PanelOwner {
         builder.admit_span(p, span)?;
         builder.panel(p)?;
         builder.spans.insert(p, span);
-        builder.bind_descriptor_prefix(p, identity, names, Group::Primary)?;
+        builder.bind_descriptor_prefix(p, identity, names, group)?;
         let c = &builder.cells;
         let panel = Self::bound_fields(c, &builder.resources, id, p)?;
         Ok(Self {
@@ -71,7 +80,11 @@ impl PanelOwner {
             (descriptor.frame, descriptor.position, descriptor.alpha)
         };
         Ok(ui_graph::Panel {
-            group: Group::Primary,
+            group: match id {
+                PanelId::Frontend(_) => Group::Secondary,
+                PanelId::Auction(_) => Group::Tertiary,
+                _ => Group::Primary,
+            },
             requested: c.byte(p + 0x345)?,
             moving: c.byte(p + 0x344)?,
             seeking: c.byte(p + 0x347)?,
@@ -145,7 +158,11 @@ impl PanelOwner {
     pub fn child(&mut self, key: u32) -> WidgetId {
         let id = WidgetId {
             panel: self.id,
-            kind: WidgetKind::PrimaryChild(key),
+            kind: match self.panel.group {
+                Group::Primary => WidgetKind::PrimaryChild(key),
+                Group::Secondary => WidgetKind::FrontendChild(key),
+                Group::Tertiary => WidgetKind::AuctionChild(key),
+            },
         };
         self.panel.children.push(id);
         self.events.push(ConstructionEvent::Child(key));
@@ -155,8 +172,8 @@ impl PanelOwner {
         if self.complete {
             return Err("Panel layout cannot replay".into());
         }
-        let p = registration::PRIMARY
-            .iter()
+        let p = registration::entries(self.panel.group)
+            .into_iter()
             .find(|e| e.id == self.id)
             .ok_or("Unknown panel")?
             .object;
@@ -180,6 +197,24 @@ impl PanelOwner {
         self.registered = true;
         self.events.push(ConstructionEvent::Registered);
         Ok(())
+    }
+    /// Containing caller keeps the specialized owner. Existing typed links
+    /// must describe the exact earlier registration prefix; no skipped layout
+    /// or reconstruction from frozen construction cells is admitted here.
+    pub fn register_in_group(&mut self, group: &mut PointerGroup) -> Result<(), String> {
+        let entries = registration::entries(self.panel.group);
+        let next = entries
+            .get(group.links.len())
+            .ok_or("Panel group is full")?;
+        if next.id != self.id || !self.complete || self.registered {
+            return Err("Registration requires completed next panel slot".into());
+        }
+        let expected: BTreeSet<_> = entries[..group.links.len()].iter().map(|e| e.id).collect();
+        if group.links.identities().collect::<BTreeSet<_>>() != expected {
+            return Err("Panel group lacks exact predecessor identities".into());
+        }
+        group.links.register(self.id)?;
+        self.mark_registered()
     }
     pub fn require_registered(&self) -> Result<(), String> {
         if self.registered {
@@ -371,7 +406,11 @@ impl PanelOwner {
     pub fn input_child(&mut self, key: u32) -> WidgetId {
         let id = WidgetId {
             panel: self.id,
-            kind: WidgetKind::PrimaryInput(key),
+            kind: match self.panel.group {
+                Group::Primary => WidgetKind::PrimaryInput(key),
+                Group::Secondary => WidgetKind::FrontendInput(key),
+                Group::Tertiary => WidgetKind::AuctionInput(key),
+            },
         };
         self.panel.children.push(id);
         self.events.push(ConstructionEvent::Child(key));

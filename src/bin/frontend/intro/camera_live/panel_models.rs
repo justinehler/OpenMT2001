@@ -427,6 +427,47 @@ impl CpuResources {
         self.descriptors.insert(entry.id, descriptor);
         Ok(entry.id)
     }
+    /// Copy one supplied archive descriptor in its actual group. The same
+    /// parsed model remains the sole model authority through binding.
+    pub(super) fn insert_group_model(
+        &mut self,
+        models: &openmt2001::game_data::interface::PanelModels,
+        group: super::navigation::Group,
+        model: CpuModel,
+    ) -> Result<(), String> {
+        if group == super::navigation::Group::Primary {
+            return self.insert_primary(models, model);
+        }
+        let id = model.source.panel;
+        let entry = super::registration::entries(group)
+            .into_iter()
+            .find(|entry| entry.id == id)
+            .ok_or("Archive model has no slot in this group")?;
+        let super::registration::Descriptor::Model(ordinal) = entry.descriptor else {
+            return Err("Archive model requires a model descriptor".into());
+        };
+        let expected = super::registration::asset(models, group, ordinal)?;
+        let normalize = |s: &str| s.replace('\\', "/").to_ascii_lowercase();
+        if normalize(&expected) != normalize(&model.source.path)
+            || self.models.contains_key(&id)
+            || self.descriptors.contains_key(&id)
+        {
+            return Err("Group archive model source or unique ownership differs".into());
+        }
+        let descriptor = CpuDescriptor {
+            slot: id,
+            reference: Some(id),
+            position: [0.; 3],
+            frame: 0,
+            alpha: u8::MAX,
+            angle_x: openmt2001::gameplay_values::panels::FRONTEND_DESCRIPTOR_ANGLE,
+            kind: openmt2001::gameplay_values::panels::FRONTEND_DESCRIPTOR_KIND,
+            definition: model.definition,
+        };
+        self.models.insert(id, model);
+        self.descriptors.insert(id, descriptor);
+        Ok(())
+    }
     pub fn descriptor(&self, id: PanelId) -> Result<&CpuDescriptor, String> {
         self.descriptors
             .get(&id)
