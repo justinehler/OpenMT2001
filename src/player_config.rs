@@ -118,10 +118,17 @@ impl Config {
     /// Other I/O errors and future schemas still refuse without moving anything.
     #[cfg(feature = "native")]
     fn load_for_startup(path: &Path, notice: impl FnMut(&str)) -> Result<Self, String> {
-        Self::load_for_startup_inner(path, notice, false)
+        Self::load_for_startup_inner(path, notice, false).map(|(config, _)| config)
     }
     #[cfg(feature = "native")]
     fn load_for_setup(path: &Path, notice: impl FnMut(&str)) -> Result<Self, String> {
+        Self::load_for_setup_with_recovery(path, notice).map(|(config, _)| config)
+    }
+    #[cfg(feature = "native")]
+    fn load_for_setup_with_recovery(
+        path: &Path,
+        notice: impl FnMut(&str),
+    ) -> Result<(Self, bool), String> {
         Self::load_for_startup_inner(path, notice, true)
     }
     #[cfg(feature = "native")]
@@ -129,11 +136,11 @@ impl Config {
         path: &Path,
         mut notice: impl FnMut(&str),
         repair_sources: bool,
-    ) -> Result<Self, String> {
+    ) -> Result<(Self, bool), String> {
         let bytes = match fs::read(path) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(Self::default());
+                return Ok((Self::default(), false));
             }
             Err(error) => return Err(format!("{}: {error}", path.display())),
         };
@@ -145,7 +152,7 @@ impl Config {
                 // Path flags can repair individual saved paths. Only source
                 // setup may discard paths in memory and reopen source selection.
                 if !repair_sources {
-                    return Ok(config);
+                    return Ok((config, false));
                 }
                 let failed_launch = fs::read(repair_marker(path))
                     .ok()
@@ -155,6 +162,7 @@ impl Config {
                     .extensions
                     .get("acknowledged_inputs")
                     .is_some_and(|value| !value.is_array());
+                let mut recovered = false;
                 if let Some(error) = invalid.or_else(|| invalid_metadata.then(|| "OpenMT2001 found damaged saved input acknowledgements.".into())).or_else(|| failed_launch.then(|| "OpenMT2001 could not load the previously selected game files. Re-copy the named file from your complete original game, or choose another source.".into()))
                 {
                     let backup = Self::preserve_source_config(path, &bytes)?;
@@ -163,9 +171,10 @@ impl Config {
                         backup.display()
                     ));
                     config.game = None;
+                    recovered = true;
                     if invalid_metadata { config.extensions.remove("acknowledged_inputs"); }
                 }
-                Ok(config)
+                Ok((config, recovered))
             }
             Err(error) => {
                 let failure = format!("{}: Invalid configuration: {error}", path.display());
@@ -195,7 +204,7 @@ impl Config {
                     "{failure}. Preserved the damaged configuration at '{}'. Using default settings; setup can select your game source again.",
                     backup.display()
                 ));
-                Ok(Self::default())
+                Ok((Self::default(), false))
             }
         }
     }

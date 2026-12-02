@@ -20,6 +20,26 @@ impl Dialogs for RepairUi {
     }
 }
 #[test]
+fn valid_legacy_defaults_do_not_reopen_setup_after_saving_acknowledgements() {
+    let root = tempfile::tempdir().unwrap();
+    let defaults = crate::player_config::discovery::tests::tree(&root.path().join("source"));
+    let file = root.path().join("settings/config.json");
+    let mut ui = RepairUi {
+        choice: None,
+        picks: 0,
+        warnings: vec![],
+    };
+    for _ in 0..2 {
+        assert!(
+            resolve_setup_at(false, &file, defaults.clone(), &mut ui)
+                .unwrap()
+                .is_some()
+        );
+        assert_eq!(ui.picks, 0);
+        assert!(Config::load(&file).unwrap().game.is_none());
+    }
+}
+#[test]
 fn corrupt_saved_source_opens_picker_even_with_valid_working_directory_defaults() {
     let temp = tempfile::tempdir().unwrap();
     let tree = crate::player_config::discovery::tests::tree;

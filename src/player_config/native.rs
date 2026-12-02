@@ -570,10 +570,11 @@ fn resolve_setup_with_data(
     dialogs: &mut impl Dialogs,
     data_directory: impl Fn() -> Result<PathBuf, String>,
 ) -> Result<Option<GamePaths>, String> {
-    let mut config =
-        Config::load_for_setup(path, |message| dialogs.configuration_warning(message))?;
+    let (mut config, recovered) = Config::load_for_setup_with_recovery(path, |message| {
+        dialogs.configuration_warning(message)
+    })?;
     resolve_workflow(
-        setup,
+        setup || recovered,
         path,
         defaults,
         dialogs,
@@ -592,10 +593,7 @@ fn resolve_workflow(
     config: &mut Config,
     overrides: &[(String, PathBuf)],
 ) -> Result<Option<GamePaths>, String> {
-    // A preserved config without usable paths is a source-repair request.
-    // Do not silently substitute a different installation from the working directory.
-    let repair_source = config.game.is_none() && path.is_file();
-    if !setup && !repair_source {
+    if !setup {
         let paths = config.game.clone().unwrap_or(defaults);
         match paths.validate() {
             Ok(()) => {
