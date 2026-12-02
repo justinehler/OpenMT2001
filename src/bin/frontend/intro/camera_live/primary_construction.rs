@@ -118,6 +118,8 @@ pub struct Primary {
     city_notice: Option<city_notice_construction::CityNotice>,
     auction_notice: Option<auction_notice_construction::AuctionNotice>,
     console: Option<console_construction::Console>,
+    locator: Option<locator_construction::Locator>,
+    city: Option<city_construction::City>,
     current_chat: Option<PanelId>,
     group: Option<PointerGroup>,
     events: Vec<Event>,
@@ -171,6 +173,8 @@ impl Primary {
             city_notice: None,
             auction_notice: None,
             console: None,
+            locator: None,
+            city: None,
             current_chat: None,
             group: None,
             events,
@@ -685,3 +689,8 @@ pub(crate) mod build_construction;
 
 #[path = "business_reports_construction.rs"]
 pub(crate) mod business_reports_construction;
+#[path = "locator_construction.rs"]
+pub(crate) mod locator_construction;
+
+#[path = "city_construction.rs"]
+pub(crate) mod city_construction;

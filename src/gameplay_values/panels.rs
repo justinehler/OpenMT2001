@@ -314,6 +314,62 @@ pub const CHAT_ENABLED_CONTROLS: [u32; 6] = [0x4f, 0x50, 0x51, 0x52, 0x53, 0x54]
 pub const CHAT_ENABLED_TREE: u32 = 0x55;
 
 pub const VOTING_HIT_MODE: u32 = 1;
+
+pub const LOCATOR_TEXTS: usize = 17;
+pub const LOCATOR_REGIONS: usize = 32;
+pub const LOCATOR_FONT: u32 = 3;
+/// Embedded text index, retained region, alignment, X/Y inset, language id.
+pub const LOCATOR_LABEL_LAYOUT: [(usize, usize, u32, i32, i32, Option<u32>); 13] = [
+    (1, 5, 3, 4, -2, None),
+    (3, 8, 4, 0, 0, Some(0x58d)),
+    (5, 10, 4, 0, 0, Some(0x58f)),
+    (6, 11, 1, 0, 0, Some(0x590)),
+    (7, 12, 1, 0, 0, Some(0x591)),
+    (8, 13, 4, 0, 0, Some(0x592)),
+    (9, 14, 4, 0, 0, Some(0x593)),
+    (11, 16, 4, 0, 0, Some(0x594)),
+    (12, 17, 4, 0, 0, Some(0x594)),
+    (13, 18, 4, 0, 0, Some(0x594)),
+    (14, 19, 4, 0, 0, Some(0x594)),
+    (15, 24, 4, 0, 0, Some(0x595)),
+    (16, 27, 4, 0, 0, Some(0x595)),
+];
+pub const LOCATOR_CONTROL_REGIONS: [usize; 10] = [3, 4, 21, 22, 23, 25, 26, 28, 30, 31];
+/// Normal, pressed, disabled, hover image ordinals.
+pub const LOCATOR_CONTROL_IMAGES: [[Option<usize>; 4]; 10] = [
+    [Some(0x61), Some(0x63), None, Some(0x62)],
+    [Some(0x65), Some(0x67), None, Some(0x66)],
+    [Some(0x4f), Some(0x51), None, Some(0x50)],
+    [Some(0x55), Some(0x57), Some(0x8f), Some(0x56)],
+    [Some(0x61), Some(0x63), None, Some(0x62)],
+    [Some(0x65), Some(0x67), None, Some(0x66)],
+    [Some(0x61), Some(0x63), None, Some(0x62)],
+    [Some(0x65), Some(0x67), None, Some(0x66)],
+    [Some(0x76), Some(0x78), Some(0x79), Some(0x77)],
+    [Some(0x7a), Some(0x7c), Some(0x7d), Some(0x7b)],
+];
+pub const LOCATOR_CONTROL_TEXT: [Option<u32>; 10] = [
+    None,
+    None,
+    Some(0x59b),
+    Some(0x59e),
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+];
+pub const LOCATOR_CONTROL_MODE: u32 = 3;
+pub const LOCATOR_RENT_MODE: u32 = 4;
+pub const LOCATOR_RATIO_TEXT: [u32; 2] = [0x21, 0x20];
+pub const LOCATOR_COMPOSITE_IMAGES: [Option<usize>; 4] = [Some(93), Some(95), None, Some(94)];
+pub const LOCATOR_COMPOSITE_DEPTH: f32 = 0.2;
+pub const LOCATOR_COMPOSITE_CAPACITY: usize = 512;
+pub const LOCATOR_METRIC_LABELS: [usize; 4] = [11, 12, 13, 14];
+pub const LOCATOR_METRIC_REGIONS: [usize; 4] = [16, 17, 18, 19];
+pub const LOCATOR_RATIO_LABELS: [usize; 2] = [15, 16];
+pub const LOCATOR_RATIO_REGIONS: [usize; 2] = [24, 27];
 /// Comparison layout regions in constructor order, indexed in the supplied model.
 pub const COMPARISON_REGIONS: [u32; 51] = [
     18, 13, 14, 15, 16, 17, 25, 20, 21, 22, 23, 24, 32, 27, 28, 29, 30, 31, 39, 34, 35, 36, 37, 38,
@@ -457,3 +513,68 @@ pub const REPORT_COLUMN_FORWARD_STEP: u32 = 4;
 pub const REPORT_CLOSE_TUTORIAL: u32 = 53;
 pub const REPORT_EDIT_TUTORIAL: u32 = 7;
 pub const BUILD_ADJUSTMENT_HEADING_STYLE: u32 = 0;
+pub const CITY_BACKINGS: usize = 6;
+pub const CITY_CONTROL_MODE: u32 = 3;
+pub const CITY_SELECTOR_MODE: u32 = 4;
+pub const CITY_FONT: u32 = 3;
+pub const CITY_TITLE_FONT: u32 = 1;
+pub const CITY_TITLE_INSET: f32 = 8.;
+pub const CITY_LIST_MARGIN: f32 = 50.;
+pub const CITY_HEADER_TOP: f32 = 5.;
+pub const CITY_HEADER_BOTTOM: f32 = 40.;
+pub const CITY_HEADER_GAP: f32 = 10.;
+pub const CITY_LIST_GAP: i8 = 2;
+pub const CITY_PRIMARY_STYLE: u32 = 0;
+pub const CITY_SECONDARY_STYLE: u32 = 2;
+pub const CITY_LIST_INSET: i32 = 3;
+pub const CITY_ARROW_SIZE_IMAGE: usize = 105;
+pub const CITY_DIVIDER_IMAGE: usize = 76;
+pub const CITY_UP_IMAGES: [Option<usize>; 4] = [Some(105), Some(107), None, Some(106)];
+pub const CITY_DOWN_IMAGES: [Option<usize>; 4] = [Some(93), Some(95), None, Some(94)];
+pub const CITY_INDICATOR_IMAGES: [[Option<usize>; 4]; 2] = [
+    [Some(105), Some(107), Some(108), Some(106)],
+    [Some(93), Some(95), Some(96), Some(94)],
+];
+pub const CITY_INDICATOR_EXTENT: f32 = 10.;
+pub const CITY_INDICATOR_MARGIN: i32 = 2;
+pub const CITY_INDICATOR_MINIMUM: f32 = 15.;
+pub const CITY_DESCRIPTION_COUNT: usize = 8;
+pub const CITY_DESCRIPTION_Y: [f32; 8] = [43., 57., 93., 107., 153., 167., 213., 227.];
+pub const CITY_DESCRIPTION_HEIGHT: [f32; 2] = [30., 80.];
+pub const CITY_DESCRIPTION_TEXT: [u32; 8] = [13, 14, 15, 16, 17, 18, 1801, 1441];
+pub const CITY_DESCRIPTION_LEFT: f32 = 40.;
+pub const CITY_DESCRIPTION_WIDTH_INSET: f32 = 38.;
+pub const CITY_SELECTION_TOP: f32 = 40.;
+pub const CITY_SELECTION_BOTTOM: f32 = 70.;
+pub const CITY_SELECTION_GUTTER: f32 = 4.;
+pub const CITY_SELECTION_SCROLL_TOP: f32 = 42.;
+pub const CITY_SELECTION_END: f32 = 5.;
+pub const CITY_TAB_IMAGES: [Option<usize>; 4] = [Some(191), Some(193), Some(17), Some(192)];
+pub const CITY_TAB_FIFTH: usize = 194;
+pub const CITY_PAGE_IMAGES: [Option<usize>; 4] = [Some(13), Some(15), Some(17), Some(14)];
+pub const CITY_PAGE_FIFTH: usize = 16;
+pub const CITY_PAGE_DIMENSION: usize = 13;
+pub const CITY_PAGE_SPACING: usize = 195;
+pub const CITY_PAGE_SCALE: f64 = 0.9;
+pub const CITY_PAGE_X: f32 = 1.;
+pub const CITY_PAGE_Y: f32 = 2.;
+pub const CITY_SHARED_TITLE_HEIGHT: f32 = 14.;
+pub const CITY_SHARED_TITLE_GAP: i32 = 2;
+pub const CITY_PERIOD_TOP: f32 = 45.;
+pub const CITY_FINANCE_TOP: f32 = 60.;
+pub const CITY_LOWER_TOP: f32 = 21.;
+pub const CITY_LOWER_HEADING_SHIFT: f32 = 4.;
+pub const CITY_LOWER_HEADING: u32 = 0x70a;
+pub const CITY_PERIOD_INITIAL: u32 = 0x21;
+pub const CITY_HALF: f32 = 0.5;
+pub const CITY_PERIOD_ARROW_IMAGE: usize = 97;
+pub const CITY_LEFT_IMAGES: [Option<usize>; 4] = [Some(97), Some(99), None, Some(98)];
+pub const CITY_RIGHT_IMAGES: [Option<usize>; 4] = [Some(101), Some(103), None, Some(102)];
+pub const CITY_PERIOD_STYLE: u32 = 1;
+pub const CITY_INITIAL_TAB_CAPTION: u32 = 0x5aa;
+pub const CITY_INITIAL_PAGE_CAPTION: u32 = 0x5a2;
+pub const CITY_TITLE_MARKER: u8 = 16;
+pub const CITY_CONTOUR_INSET: f64 = 0.025;
+pub const CITY_INITIAL_OVERLAY: u32 = 4;
+pub const CITY_NO_INDEX: u32 = u32::MAX;
+pub const CITY_ENTRY_HEIGHT: f32 = 10.;
