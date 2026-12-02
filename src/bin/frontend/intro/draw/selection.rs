@@ -13,6 +13,22 @@ impl Inspection {
         })
     }
 
+    /// 0x4c2ba0 excludes the committed descriptor in every target family.
+    pub(super) fn publish_inspection_hover_colour(
+        &self,
+        target: Option<openmt2001::render_scene::DescriptorId>,
+        mode: i32,
+        ui_occupied: bool,
+    ) -> Result<(), String> {
+        let committed = self.committed_resident().or_else(|| {
+            self.selected
+                .map(|hit| crate::selection::hover_colour::property(hit.category))
+        });
+        self.hover_colour
+            .clock
+            .publish(target, committed, mode, ui_occupied)
+    }
+
     /// CPU marker submission used by the window immediately before GPU upload.
     pub(super) fn refresh_inspection_markers(
         &mut self,
@@ -389,6 +405,76 @@ mod tests {
             view.refresh_inspection_markers(&assets, None, None, 1)
                 .unwrap()
                 .is_none()
+        );
+    }
+
+    #[test]
+    fn live_resident_hover_colour_excludes_the_committed_descriptor_and_allows_another() {
+        let (mut view, _) = resident_marker_fixture();
+        select_resident(&mut view);
+        view.citizen.active.as_mut().unwrap().snapshot.query.kind = 1;
+        let picked = crate::selection::person_pick(
+            view.people.as_ref(),
+            view.camera,
+            &view.scene,
+            50,
+            [640, 480],
+            true,
+        )
+        .unwrap();
+        let Some(crate::tooltip::world::Target::Descriptor { kind, id }) = picked else {
+            panic!("expected authored resident hit");
+        };
+        let current = openmt2001::render_scene::DescriptorId { kind, id };
+        assert_eq!(view.committed_resident(), Some(current));
+        for first_person in [false, true] {
+            view.citizen.active.as_mut().unwrap().first_person = first_person;
+            view.publish_inspection_hover_colour(Some(current), 5, false)
+                .unwrap();
+            view.hover_colour.clock.tick(false, true).unwrap();
+            assert_eq!(view.hover_colour.clock.output().unwrap(), None);
+        }
+        let other = openmt2001::render_scene::DescriptorId { kind: 2, id: 71 };
+        view.publish_inspection_hover_colour(Some(other), 5, false)
+            .unwrap();
+        view.hover_colour.clock.tick(false, true).unwrap();
+        assert_eq!(
+            view.hover_colour.clock.output().unwrap().map(|(id, _)| id),
+            Some(other)
+        );
+        view.publish_inspection_hover_colour(Some(other), 5, true)
+            .unwrap();
+        view.hover_colour.clock.tick(false, true).unwrap();
+        assert_eq!(view.hover_colour.clock.output().unwrap(), None);
+        view.citizen.active = None;
+        view.publish_inspection_hover_colour(Some(current), 0, false)
+            .unwrap();
+        view.hover_colour.clock.tick(false, true).unwrap();
+        assert_eq!(
+            view.hover_colour.clock.output().unwrap().map(|(id, _)| id),
+            Some(current)
+        );
+    }
+
+    #[test]
+    fn live_resident_hover_colour_keeps_property_exclusion_and_descriptor_kind_separate() {
+        let (mut view, _) = resident_marker_fixture();
+        view.selected = Some(Hit {
+            category: 29,
+            building: None,
+        });
+        let property = crate::selection::hover_colour::property(29);
+        view.publish_inspection_hover_colour(Some(property), 0, false)
+            .unwrap();
+        view.hover_colour.clock.tick(false, true).unwrap();
+        assert_eq!(view.hover_colour.clock.output().unwrap(), None);
+        let resident = openmt2001::render_scene::DescriptorId { kind: 1, id: 29 };
+        view.publish_inspection_hover_colour(Some(resident), 0, false)
+            .unwrap();
+        view.hover_colour.clock.tick(false, true).unwrap();
+        assert_eq!(
+            view.hover_colour.clock.output().unwrap().map(|(id, _)| id),
+            Some(resident)
         );
     }
 

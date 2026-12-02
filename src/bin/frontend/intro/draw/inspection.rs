@@ -630,13 +630,7 @@ impl Intro {
                 .camera_navigation
                 .as_ref()
                 .map_or(if view.strategic { 3 } else { 0 }, |n| n.mode());
-            let _ = view.hover_colour.clock.publish(
-                colour_target,
-                view.selected
-                    .map(|hit| crate::selection::hover_colour::property(hit.category)),
-                mode,
-                ui_occupied,
-            );
+            let _ = view.publish_inspection_hover_colour(colour_target, mode, ui_occupied);
             if view.ui_graph.is_none() {
                 camera_live::focus::update_player_hint(view, &self.assets, self.menu.as_ref())?;
             }
