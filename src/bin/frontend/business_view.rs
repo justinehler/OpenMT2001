@@ -2446,6 +2446,10 @@ impl Assets {
             color: Default::default(),
             palette: Default::default(),
             report_line_height: Default::default(),
+            action_buttons: std::array::from_fn(|_| {
+                std::array::from_fn(|_| crate::ui::Surface::solid())
+            }),
+            display: [640, 480],
         }
     }
 }
