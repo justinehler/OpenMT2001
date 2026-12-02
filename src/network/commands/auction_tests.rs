@@ -40,6 +40,16 @@ fn auction_event(
 }
 
 impl TestSession {
+    fn receive_ready(
+        &mut self,
+        image: &crate::pe::PeImage<'_>,
+        board: &crate::board::Board,
+        adapter: &mut Adapter,
+    ) {
+        while let Some(command) = adapter.take_late_ready() {
+            self.receive_command(image, board, command);
+        }
+    }
     pub(super) fn auction_frame(
         &mut self,
         image: &crate::pe::PeImage<'_>,
@@ -89,7 +99,12 @@ impl TestSession {
             .unwrap();
             self.tasks = tasks;
         }
-        if self.world.city.pause.has_reason() {
+        let mut received = Vec::new();
+        while let Some(command) = adapter.take_late_ready() {
+            received.push(command);
+        }
+        let receiving = !received.is_empty();
+        if self.world.city.pause.has_reason() && !receiving {
             return;
         }
         let mut messages = crate::player_messages::Context {
@@ -111,76 +126,88 @@ impl TestSession {
         let mut outgoing = Vec::new();
         let mut prepared = false;
         let city = &mut self.world.city;
-        scheduler::advance(
-            &mut self.world.clock,
-            &mut self.controls,
-            |event, clock, _| {
-                if event == scheduler::Event::Helper(0x4bac90) {
-                    crate::network::commands::pause_at_limit(&mut city.pause, &mut self.tasks)?;
-                }
-                if !matches!(event, scheduler::Event::Helper(0x480ec0 | 0x465230)) {
-                    return Ok(0);
-                }
-                let mut runtime = live_commands::Runtime {
-                    city,
-                    roster: &mut self.roster,
-                    population: &mut self.population,
-                    utilities: &mut utilities,
-                    board,
-                    event_cards: &mut deck,
-                    message_context: &mut messages,
-                };
-                if event == scheduler::Event::Helper(0x465230) {
-                    runtime.advance_auction(clock, [true, adapter.is_host()], |e, _| {
-                        auction_event(e, &mut outgoing, &mut prepared)
-                    })?;
-                } else {
-                    self.queue
-                        .drain(&mut [clock.timing[0], clock.timing[1]], |command| {
-                            if let live_commands::Command::Auction { descriptor } = command {
-                                let kind = crate::player_manager::word(descriptor, 4);
-                                self.applied.push(kind as u8);
-                                if kind == 0x1f {
-                                    self.applied_auction.push(
-                                        [20, 24, 28]
-                                            .map(|at| crate::player_manager::word(descriptor, at)),
-                                    );
-                                }
-                                if matches!(kind, 0x1e..=0x20) {
-                                    return runtime.auction_phase(
-                                        descriptor,
-                                        clock,
-                                        [true, adapter.is_host()],
-                                        |e, _| auction_event(e, &mut outgoing, &mut prepared),
-                                    );
-                                }
-                            }
-                            runtime.apply_with_announcement(
-                                command,
-                                &mut live_commands::CommandContext {
-                                    image,
-                                    clock,
-                                    accounting_enabled: true,
-                                    notifications: false,
-                                    tutorial_state: 0,
-                                    network_enabled: true,
-                                    network_override: adapter.is_host(),
-                                    utility_factor: 0.,
-                                },
-                                &mut TestGeometry,
-                                None,
-                                |e, _| auction_event(e, &mut outgoing, &mut prepared).map(|_| ()),
-                            )
-                        })?;
-                    if prepared {
-                        sync.auction_prepared(&mut runtime.city.pause, &mut self.tasks)?;
-                        prepared = false;
+        let mut dispatch = |event, clock: &mut crate::clock::Clock, _: &mut scheduler::Controls| {
+            if event == scheduler::Event::Helper(0x4bac90) {
+                crate::network::commands::pause_at_limit(&mut city.pause, &mut self.tasks)?;
+            }
+            if !matches!(event, scheduler::Event::Helper(0x480ec0 | 0x465230)) {
+                return Ok(0);
+            }
+            let mut runtime = live_commands::Runtime {
+                city,
+                roster: &mut self.roster,
+                population: &mut self.population,
+                utilities: &mut utilities,
+                board,
+                event_cards: &mut deck,
+                message_context: &mut messages,
+            };
+            if event == scheduler::Event::Helper(0x465230) {
+                runtime.advance_auction(clock, [true, adapter.is_host()], |e, _| {
+                    auction_event(e, &mut outgoing, &mut prepared)
+                })?;
+            } else {
+                let mut clocks = [clock.timing[0], clock.timing[1]];
+                let mut apply = |command: &live_commands::Command| {
+                    if let live_commands::Command::Auction { descriptor } = command {
+                        let kind = crate::player_manager::word(descriptor, 4);
+                        self.applied.push(kind as u8);
+                        if kind == 0x1f {
+                            self.applied_auction.push(
+                                [20, 24, 28].map(|at| crate::player_manager::word(descriptor, at)),
+                            );
+                        }
+                        if matches!(kind, 0x1e..=0x20) {
+                            return runtime.auction_phase(
+                                descriptor,
+                                clock,
+                                [true, adapter.is_host()],
+                                |e, _| auction_event(e, &mut outgoing, &mut prepared),
+                            );
+                        }
                     }
+                    runtime.apply_with_announcement(
+                        command,
+                        &mut live_commands::CommandContext {
+                            image,
+                            clock,
+                            accounting_enabled: true,
+                            notifications: false,
+                            tutorial_state: 0,
+                            network_enabled: true,
+                            network_override: adapter.is_host(),
+                            utility_factor: 0.,
+                        },
+                        &mut TestGeometry,
+                        None,
+                        |e, _| auction_event(e, &mut outgoing, &mut prepared).map(|_| ()),
+                    )
+                };
+                if receiving {
+                    for command in received.drain(..) {
+                        self.queue
+                            .apply_immediate(&command, &clocks, |command, _| apply(command))?;
+                    }
+                } else {
+                    self.queue.drain(&mut clocks, &mut apply)?;
                 }
-                Ok(0)
-            },
-        )
-        .unwrap();
+                if prepared {
+                    sync.auction_prepared(&mut runtime.city.pause, &mut self.tasks)?;
+                    prepared = false;
+                }
+            }
+            Ok(0)
+        };
+        if receiving {
+            dispatch(
+                scheduler::Event::Helper(0x480ec0),
+                &mut self.world.clock,
+                &mut self.controls,
+            )
+            .unwrap();
+        } else {
+            scheduler::advance(&mut self.world.clock, &mut self.controls, &mut dispatch).unwrap();
+        }
         for (d, additional) in outgoing {
             adapter
                 .submit_auction(
@@ -1184,6 +1211,7 @@ fn hostile_client_auction_actions_do_not_change_or_end_the_host_game() {
                 &mut session.tasks,
             )
             .unwrap();
+        session.receive_ready(&image, &board, &mut adapter);
         for _ in 0..5 {
             session.tick(&image, &board);
         }
@@ -1236,6 +1264,7 @@ fn a_bid_no_button_makes_is_ignored() {
                 &mut session.tasks,
             )
             .unwrap();
+        session.receive_ready(&image, &board, &mut adapter);
         for _ in 0..5 {
             session.tick(&image, &board);
         }
@@ -1327,6 +1356,7 @@ fn repeated_client_passes_and_withdrawals_rotate_on_every_peer() {
                         &mut session.tasks,
                     )
                     .unwrap();
+                session.receive_ready(&image, &board, adapter);
                 session.tick(&image, &board);
             }
             assert!(
@@ -1515,6 +1545,7 @@ fn promoted_authority_carries_live_ai_offer_actions() {
             ),
             1
         );
+        session.receive_ready(&image, &board, &mut link.commands);
         for _ in 0..5 {
             session.tick(&image, &board);
         }
@@ -1524,4 +1555,122 @@ fn promoted_authority_carries_live_ai_offer_actions() {
         );
         assert!(session.queue.snapshot().unwrap().is_empty());
     }
+}
+
+#[test]
+fn loopback_zero_due_actions_apply_while_paused_without_draining_timed_work() {
+    let bytes = image_bytes();
+    let image = crate::game_data::test_support::session_image(&bytes).unwrap();
+    let board = crate::board::Board::from_v14(&image).unwrap();
+    let mut left = TestSession::new(&image, &board);
+    let mut right = TestSession::new(&image, &board);
+    let (host, client, peer) = worker::tests::playing_pair(false);
+    let hb = host
+        .bind_world(left.world.topology.epoch().serial())
+        .unwrap();
+    let cb = client
+        .bind_world(right.world.topology.epoch().serial())
+        .unwrap();
+    let owners = vec![Some(0), Some(peer)];
+    let mut ha = Adapter::new(hb, true, 0, owners.clone()).unwrap();
+    let mut ca = Adapter::new(cb, false, peer, owners).unwrap();
+    for (s, a) in [(&mut left, &mut ha), (&mut right, &mut ca)] {
+        a.admit_deadline(0, 124).unwrap();
+        s.controls.network_override = a.is_host();
+        s.world.city.pause.bytes[2] = 1;
+        s.queue.restore_queued(
+            live_commands::Command::PropertyTransfer {
+                category: 9,
+                owner: 1,
+                amount: 13,
+            },
+            scheduler::ClockDomain::Total,
+            100,
+            100,
+            false,
+        );
+    }
+    for (action, participant, amount) in [(0, 1, 1000), (1, 1, 0), (2, 1, 0), (3, 0, 0), (4, 4, 0)]
+    {
+        for s in [&mut left, &mut right] {
+            s.world.city.auction.controller.record.fill(0);
+            bidding_room(s);
+        }
+        let d = descriptor(
+            0x1f,
+            false,
+            &[(20, action), (24, participant), (28, amount)],
+        );
+        let (adapter, worker, s) = if action <= 2 {
+            (&mut ca, &client, &mut right)
+        } else {
+            (&mut ha, &host, &mut left)
+        };
+        adapter
+            .submit_auction(
+                worker,
+                d,
+                0,
+                &mut s.queue,
+                &mut s.world.city.categories,
+                100,
+            )
+            .unwrap();
+        let until = Instant::now() + Duration::from_secs(5);
+        let mut applied = [false; 2];
+        while !applied.into_iter().all(|done| done) {
+            for (i, (a, w, s)) in [(&mut ha, &host, &mut left), (&mut ca, &client, &mut right)]
+                .into_iter()
+                .enumerate()
+            {
+                a.pump(
+                    w,
+                    100,
+                    &mut s.queue,
+                    &mut s.world.city.categories,
+                    Targets::default(),
+                    &mut s.world.city.pause,
+                    &mut s.tasks,
+                )
+                .unwrap();
+                if let Some(command) = a.take_late_ready() {
+                    assert!(!applied[i], "immediate command replayed");
+                    s.receive_command(&image, &board, command);
+                    applied[i] = true;
+                }
+                assert!(!a.late_notice.is_waiting());
+                assert_eq!(s.world.clock.timing[0], 100);
+                assert_eq!(s.world.city.pause.bytes[2], 1);
+                assert_eq!(s.world.city.categories[9][5], 0);
+                assert_eq!(
+                    s.queue.snapshot().unwrap().len(),
+                    1,
+                    "immediate command entered the timed queue"
+                );
+            }
+            assert!(
+                Instant::now() < until,
+                "paused immediate action {action} was not dispatched: {applied:?}"
+            );
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(
+            left.world.city.auction.controller.record,
+            right.world.city.auction.controller.record
+        );
+        let state = &left.world.city.auction.controller.record;
+        match action {
+            0 => assert_eq!(player_manager::word(state, 0x6c), 1000),
+            1 => assert_eq!(player_manager::word(state, 0x64), 1),
+            2 => assert_eq!(state[20], 0),
+            3 => assert_eq!(
+                state[player_manager::word(state, 0x58) as usize * 12 + 8],
+                0
+            ),
+            4 => assert_eq!(player_manager::word(state, 0x74), 4),
+            _ => unreachable!(),
+        }
+    }
+    host.leave();
+    client.leave();
 }

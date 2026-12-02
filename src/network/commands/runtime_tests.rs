@@ -3096,16 +3096,9 @@ fn zero_due_keeps_immediate_auction_sentinel_and_rejects_ordinary_payloads() {
             .enqueue(&commit, &mut queue, &mut categories, 100)
             .unwrap();
         assert!(!adapter.late_notice.is_waiting());
+        assert!(adapter.take_late_ready().is_some());
         assert!(adapter.take_late_ready().is_none());
-        assert_eq!(queue.snapshot().unwrap()[0].1, 0);
-        let mut applied = 0;
-        queue
-            .drain(&mut [100, 0], |_| {
-                applied += 1;
-                Ok(())
-            })
-            .unwrap();
-        assert_eq!(applied, 1);
+        assert!(queue.snapshot().unwrap().is_empty());
         queue
             .drain(&mut [101, 0], |_| panic!("zero-due command replayed"))
             .unwrap();

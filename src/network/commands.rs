@@ -700,7 +700,7 @@ impl<'a> Targets<'a> {
 /// the actual Session; this object owns neither a shadow queue nor a clock.
 pub struct Adapter {
     #[cfg(feature = "lua4")]
-    late: Option<crate::live_commands::Command>,
+    ready: std::collections::VecDeque<crate::live_commands::Command>,
     /// The native dispatcher blocks receipt until this warning is acknowledged.
     pub late_notice: super::synchronization::sample::Dialogs,
     binding: SessionBinding,
@@ -764,7 +764,7 @@ impl Adapter {
         }
         Ok(Self {
             #[cfg(feature = "lua4")]
-            late: None,
+            ready: Default::default(),
             late_notice: Default::default(),
             binding,
             host,
@@ -1149,7 +1149,7 @@ impl Adapter {
     /// Receive-time dispatch must still finish a retained late command first.
     #[cfg(feature = "lua4")]
     pub fn publication_blocked(&self) -> bool {
-        self.pending_departure.is_some() && self.late.is_none()
+        self.pending_departure.is_some() && self.ready.is_empty()
     }
     #[cfg(feature = "lua4")]
     fn remove_departed_try_with(
@@ -1161,7 +1161,7 @@ impl Adapter {
         mut publish: impl FnMut(Message) -> std::result::Result<bool, String>,
     ) -> std::result::Result<(), String> {
         while let Some(&peer) = self.departures.front() {
-            if self.late.is_some() {
+            if !self.ready.is_empty() {
                 return Ok(());
             }
             if self.pending_departure.is_some() {
@@ -1241,7 +1241,7 @@ impl Adapter {
             if !pending.enqueued {
                 // A retained commit can become late across a retry. Finish its
                 // warning dispatch before admitting the pair's next command.
-                if self.late.is_some() {
+                if !self.ready.is_empty() {
                     return Ok(false);
                 }
                 self.enqueue(&commit, queue, categories, tick)
@@ -1565,7 +1565,7 @@ impl Adapter {
         })? {
             return Ok(());
         }
-        if self.late.is_some() {
+        if !self.ready.is_empty() {
             return Ok(());
         }
         // A promoted client may inherit a ceiling farther ahead than its own
@@ -1603,7 +1603,7 @@ impl Adapter {
                         return Err(Error::World.to_string());
                     }
                     self.enqueue_received(&commit, queue, categories, tick)?;
-                    if self.late.is_some() {
+                    if !self.ready.is_empty() {
                         return Ok(());
                     }
                     continue;
@@ -1695,7 +1695,7 @@ impl Adapter {
                     if self.is_host() {
                         worker.send_gameplay(self.binding, None, Message::CommandCommit(commit))?;
                     }
-                    if self.late.is_some() {
+                    if !self.ready.is_empty() {
                         return Ok(());
                     }
                 }
@@ -1826,18 +1826,20 @@ impl Adapter {
             .map_err(|e| e.to_string())
     }
     /// Resume receive-time dispatch, after a warning only for a late command.
-    /// This command bypasses the timed queue and keeps the current Total.
+    /// Zero-due auction actions and due-now commands bypass the timed queue
+    /// and keep the current Total. Local producers may emit several at once;
+    /// retain their commit order until the Session can apply them.
     #[cfg(feature = "lua4")]
     pub fn take_late_ready(&mut self) -> Option<crate::live_commands::Command> {
         if self.late_notice.is_waiting() {
             None
         } else {
-            self.late.take()
+            self.ready.pop_front()
         }
     }
     #[cfg(feature = "lua4")]
     pub fn late_ready(&self) -> bool {
-        self.late.is_some() && !self.late_notice.is_waiting()
+        !self.ready.is_empty() && !self.late_notice.is_waiting()
     }
     #[cfg(feature = "lua4")]
     pub fn enqueue(
@@ -1852,9 +1854,6 @@ impl Adapter {
         let expected = self.next_enqueued;
         if commit.order != expected || commit.due == u32::MAX {
             return Err(Error::Sequence);
-        }
-        if self.late.is_some() {
-            return Err(Error::Phase);
         }
         let request = &commit.request;
         request.validate()?;
@@ -1922,19 +1921,20 @@ impl Adapter {
                 _ => return Err(Error::Unsupported),
             }
         };
-        if commit.due != 0 && commit.due <= tick {
-            // 450a30 applies due-now commands at the retained Total, ahead of
+        if commit.due == 0 || commit.due <= tick {
+            // 450a30 bypasses the time gate for the immediate zero sentinel.
+            // It also applies due-now commands at the retained Total, ahead of
             // the next 480ec0 drain. Only a strictly late command warns first.
             // A client can reach a granted ceiling before the host's decision
             // on the grant tick arrives; that is not a sequence violation.
-            if commit.due < tick {
+            if commit.due != 0 && commit.due < tick {
                 eprintln!(
                     "[multiplayer] received a message after its due tick (due {}, Total {tick})",
                     commit.due
                 );
                 self.late_notice.push(LATE_MESSAGE);
             }
-            self.late = Some(command);
+            self.ready.push_back(command);
         } else {
             queue.restore_queued(
                 command,
