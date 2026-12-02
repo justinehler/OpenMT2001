@@ -553,8 +553,7 @@ impl Intro {
                                 view.last_status_query = previous.last_status_query;
                                 view.snapshot_tick =
                                     view.live_status.as_ref().map_or(0, |s| s.ticks);
-                                view.operations = std::mem::take(&mut previous.operations);
-                                view.operations.refresh = true;
+                                view.retain_operations_report(previous);
                                 view.card_input = std::mem::take(&mut previous.card_input);
                                 view.card_selection = previous.card_selection;
                                 view.prompts = std::mem::take(&mut previous.prompts);

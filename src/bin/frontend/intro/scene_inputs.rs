@@ -977,6 +977,10 @@ impl SceneInputs {
                             FreshRequest::ReportActivity(subscription) => {
                                 host.report_activity = Some(subscription);
                             }
+                            FreshRequest::WatchOperations(watch) => host.watch_operations(watch),
+                            FreshRequest::WatchResidentReport(watch) => {
+                                host.watch_resident_report(watch)
+                            }
                             FreshRequest::WatchAuctionMap(activity) => {
                                 host.watch_auction_map(activity);
                             }

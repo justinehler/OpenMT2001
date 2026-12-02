@@ -3,6 +3,17 @@ use super::*;
 use openmt2001::stall::SenderExt;
 
 impl Inspection {
+    pub(in crate::intro) fn retain_operations_report(&mut self, previous: &mut Inspection) {
+        self.operations = std::mem::take(&mut previous.operations);
+    }
+
+    pub(in crate::intro) fn primary_reports_admitted(&self) -> bool {
+        self.main_panel_visible()
+            && self.details_visible
+            && self.planning.is_none()
+            && !self.options_visible()
+    }
+
     /// Shared by the live draw and scene replacement paths. Hit categories
     /// index geometry; report requests carry the native property identity.
     pub(super) fn sync_property_report_selection(&mut self, blocks: &[openmt2001::board::Block]) {
@@ -68,6 +79,21 @@ impl Intro {
             //Original report blink clock822d40 advances with25Hz logic ticks.
             view.operations.logic_tick = view.live_status.as_ref().map_or(0, |s| s.ticks);
             view.operations.poll();
+            if let Some(menu) = &self.menu {
+                let admitted = view.primary_reports_admitted()
+                    && !view.strategic
+                    && view.citizen.active.is_none()
+                    && view.adjustment.is_none();
+                if let Some(watch) = view
+                    .operations
+                    .activity_frame(admitted, menu.business_assets().bounds())?
+                    && let Some(sender) = &view._fresh_session
+                {
+                    sender
+                        .send(FreshRequest::WatchOperations(watch))
+                        .map_err(|e| e.to_string())?;
+                }
+            }
             if let Some(menu) = &self.menu {
                 input::management::held(view, menu.business_assets());
             }
@@ -138,6 +164,62 @@ mod tests {
     use super::*;
     use crate::{selection::Hit, utility_report::View};
     use openmt2001::{board::Block, render_scene::Scene};
+
+    #[test]
+    fn primary_report_activity_business_survives_snapshots_and_updates_on_timer() {
+        use openmt2001::primary_report_activity as activity;
+        let (mut previous, _) = fixture();
+        let (_, operations) = crate::business_view::candidate_input_fixture();
+        previous.operations = operations;
+        let mut watch = previous.operations.activity_frame(true, [0.; 4]).unwrap();
+        let mut current = previous.operations.inspection.as_ref().unwrap().clone();
+        current.base_value = 231.;
+        current
+            .report
+            .summary
+            .push(openmt2001::business_report::Row {
+                label: 0,
+                value: openmt2001::business_report::Value::Money(821.),
+            });
+        let mut tasks = openmt2001::timers::startup_tasks([0; 20]);
+        tasks.retain(|task| u32::from_le_bytes(task[16..20].try_into().unwrap()) == 0x4baa10);
+        let mut elapsed = 0;
+        for step in [900, 900, 200] {
+            let (mut next, _) = fixture();
+            next.retain_operations_report(&mut previous);
+            assert!(
+                !next.operations.refresh,
+                "scene transfer must not request an inspection"
+            );
+            openmt2001::timers::dispatch(&mut tasks, step, |_, address, _| {
+                assert_eq!(address, 0x4baa10);
+                activity::tick(&mut watch, false, |_| Ok(current.clone()))
+            })
+            .unwrap();
+            next.operations.activity_frame(true, [0.; 4]).unwrap();
+            elapsed += step;
+            assert_eq!(
+                next.operations.inspection.as_ref().unwrap().base_value,
+                if elapsed < 2000 { 0. } else { 231. }
+            );
+            previous = next;
+        }
+        assert_eq!(
+            previous.operations.inspection.as_ref().unwrap().report,
+            current.report
+        );
+        previous.operations.activity_frame(false, [0.; 4]).unwrap();
+        activity::tick(&mut watch, false, |_| {
+            panic!("collapsed report must not sample")
+        })
+        .unwrap();
+        previous.operations.select(Some(4));
+        activity::tick(&mut watch, false, |_| {
+            panic!("reselected report must retire its old subscription")
+        })
+        .unwrap();
+        assert!(watch.is_none());
+    }
 
     fn fixture() -> (Inspection, crate::selection::Assets) {
         let blocks = [7, 12, 19, 23, 29]
