@@ -1876,18 +1876,20 @@ fn business_family_applies_once_at_125(kind: u8) {
             quotes: None,
         },
     );
-    // A replayed serial is a protocol error. The same action under a fresh
-    // serial targets a building or business the first one already changed:
-    // the authority drops it for its sender without committing anything.
+    // Replays remain protocol errors. An owner's fresh conversion still
+    // applies after an earlier command selected that kind; retired or foreign
+    // targets continue to be dropped.
     if kind == 0x18 {
         assert_eq!(repeated, Err(Error::Sequence));
+    } else if kind == 0x12 {
+        assert!(matches!(&repeated, Ok(Message::CommandCommit(c)) if c.order == 3));
     } else {
         assert!(
             matches!(&repeated, Ok(Message::CommandDropped(r)) if r.serial == 3),
             "{repeated:?}"
         );
     }
-    assert_eq!(host.next_commit, 3);
+    assert_eq!(host.next_commit, if kind == 0x12 { 4 } else { 3 });
     assert_eq!(left.world.buildings, right.world.buildings);
     assert_eq!(
         left.world.ledgers.businesses,
@@ -3096,16 +3098,9 @@ fn zero_due_keeps_immediate_auction_sentinel_and_rejects_ordinary_payloads() {
             .enqueue(&commit, &mut queue, &mut categories, 100)
             .unwrap();
         assert!(!adapter.late_notice.is_waiting());
+        assert!(adapter.take_late_ready().is_some());
         assert!(adapter.take_late_ready().is_none());
-        assert_eq!(queue.snapshot().unwrap()[0].1, 0);
-        let mut applied = 0;
-        queue
-            .drain(&mut [100, 0], |_| {
-                applied += 1;
-                Ok(())
-            })
-            .unwrap();
-        assert_eq!(applied, 1);
+        assert!(queue.snapshot().unwrap().is_empty());
         queue
             .drain(&mut [101, 0], |_| panic!("zero-due command replayed"))
             .unwrap();
@@ -3200,4 +3195,146 @@ fn removal_refreshes_all_category_footprints_after_occupancy_is_cleared() {
             assert_eq!(session.world.category_footprints, before);
         }
     }
+}
+
+#[test]
+fn loopback_conversion_survives_a_same_owner_kind_change_before_admission() {
+    let bytes = image_bytes();
+    let image = crate::game_data::test_support::session_image(&bytes).unwrap();
+    let board = crate::board::Board::from_v14(&image).unwrap();
+    let mut left = TestSession::new(&image, &board);
+    let mut right = TestSession::new(&image, &board);
+    for s in [&mut left, &mut right] {
+        ready_building(s, 0, 2);
+        put(&mut s.world.city.buildings[0], 0x1c, 0);
+        let business = &mut s.world.city.ledgers.businesses[0];
+        put(business, 0, 0);
+        put(business, 4, 1);
+        business[8..10].fill(0);
+        business[0xa] = 2;
+        put(business, 0x20c, u32::MAX);
+        business[0x21c] = 1;
+        s.roster.category_counts[7 * 45 + 1] = 1;
+        put(s.world.city.catalog.info.row_mut(0).unwrap(), 0x54, 7);
+        s.controls.deadline = 175;
+    }
+    let expected_debit = -crate::business_conversion::quote(
+        0,
+        0,
+        &left.world.city.categories,
+        &left.world.city.buildings,
+        &left.world.city.catalog.info,
+        &image,
+    )
+    .unwrap()
+    .to_f32();
+    assert!(expected_debit < 0.);
+    let (host, client, peer) = crate::network::lobby::worker::tests::playing_pair(false);
+    let hb = host
+        .bind_world(left.world.topology.epoch().serial())
+        .unwrap();
+    let cb = client
+        .bind_world(right.world.topology.epoch().serial())
+        .unwrap();
+    let owners = vec![Some(0), Some(peer)];
+    let mut authority = Adapter::new(hb, true, 0, owners.clone()).unwrap();
+    let mut replica = Adapter::new(cb, false, peer, owners).unwrap();
+    authority.admit_deadline(0, 175).unwrap();
+    replica.admit_deadline(0, 175).unwrap();
+    for request in 0..2 {
+        let city = &mut right.world.city;
+        let targets = Targets::new(&city.buildings, &city.ledgers.businesses, &city.categories);
+        // The client has not consumed the first conversion yet. Both clicks
+        // legitimately target its own still-different business kind.
+        assert_eq!(player_manager::word(&city.ledgers.businesses[0], 4), 1);
+        replica
+            .submit(
+                &client,
+                live_commands::Command::Convert(crate::business_conversion::Command {
+                    kind: 0,
+                    building: 0,
+                    owner: 2,
+                }),
+                &mut right.queue,
+                &mut city.categories,
+                targets,
+                100,
+            )
+            .unwrap();
+        crate::network::lobby::worker::tests::gameplay_fence(&client, cb, &host);
+        let city = &mut left.world.city;
+        let targets = Targets::new(&city.buildings, &city.ledgers.businesses, &city.categories);
+        authority
+            .pump(
+                &host,
+                left.world.clock.timing[0],
+                &mut left.queue,
+                &mut city.categories,
+                targets,
+                &mut city.pause,
+                &mut left.tasks,
+            )
+            .unwrap();
+        assert_eq!(
+            authority.next_commit,
+            request + 1,
+            "a legal kind change dropped an owner's conversion"
+        );
+        if request == 0 {
+            while left.world.clock.timing[0] < 125 {
+                left.tick(&image, &board);
+            }
+            let business = player_manager::word(&left.world.city.buildings[0], 0x1c) as usize;
+            assert_eq!(
+                player_manager::word(&left.world.city.ledgers.businesses[business], 4),
+                0
+            );
+            assert_eq!(left.world.city.ledgers.businesses[business][0xa], 2);
+        }
+    }
+    crate::network::lobby::worker::tests::gameplay_fence(&host, hb, &client);
+    replica
+        .pump(
+            &client,
+            100,
+            &mut right.queue,
+            &mut right.world.city.categories,
+            Targets::default(),
+            &mut right.world.city.pause,
+            &mut right.tasks,
+        )
+        .unwrap();
+    assert_eq!(replica.next_enqueued, 2);
+    for s in [&mut left, &mut right] {
+        while s.world.clock.timing[0] < 150 {
+            s.tick(&image, &board);
+        }
+        assert_eq!(s.applied, [0x12, 0x12]);
+        assert_eq!(
+            s.world.city.ledgers.players[1].ledger(0x14),
+            Some(2. * expected_debit),
+            "both conversion consumers charge their retained owner"
+        );
+        assert_eq!(s.world.city.ledgers.players[0].ledger(0x14), Some(0.));
+        assert!(s.queue.snapshot().unwrap().is_empty());
+    }
+    assert_eq!(left.world.city.buildings, right.world.city.buildings);
+    assert_eq!(
+        left.world.city.ledgers.businesses,
+        right.world.city.ledgers.businesses
+    );
+    assert_eq!(left.world.city.categories, right.world.city.categories);
+    for (left, right) in left
+        .world
+        .city
+        .ledgers
+        .players
+        .iter()
+        .zip(&right.world.city.ledgers.players)
+    {
+        assert_eq!(left.cash, right.cash);
+    }
+    assert_eq!(left.postings, right.postings);
+    host.leave();
+    client.leave();
 }
