@@ -1353,6 +1353,7 @@ impl Intro {
                     view,
                 )?;
                 if let Some(menu) = &self.menu {
+                    view.market_share_pointer_feedback(menu);
                     view.market_share_panel.update(
                         menu.market_share_assets(),
                         &self.renderer,

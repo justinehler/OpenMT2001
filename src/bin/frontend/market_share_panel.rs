@@ -191,7 +191,7 @@ impl Assets {
         &self,
         renderer: &Renderer,
         snapshot: &Snapshot,
-        pressed: bool,
+        button_image: usize,
     ) -> Result<PreparedScene, String> {
         let mut backing = Surface::solid();
         backing.rect(
@@ -284,12 +284,7 @@ impl Assets {
             self.region("VOTING_TITLE_AREA")?,
         )?;
         let button = self.region("VOTING_OK_BUTTON")?;
-        self.icon(
-            &mut surfaces,
-            if pressed { 81 } else { 79 },
-            button,
-            u32::MAX,
-        )?;
+        self.icon(&mut surfaces, button_image, button, u32::MAX)?;
         self.text(
             &mut surfaces,
             2,
@@ -327,6 +322,7 @@ pub struct View {
     pub prepared: Option<PreparedScene>,
     snapshot: Option<Snapshot>,
     pressed: bool,
+    hovered: bool,
     down: bool,
     dirty: bool,
 }
@@ -339,19 +335,36 @@ impl View {
     ) -> Result<(), String> {
         if self.snapshot.as_ref() != snapshot || self.dirty {
             self.prepared = snapshot
-                .map(|s| assets.prepare(renderer, s, self.pressed))
+                .map(|s| assets.prepare(renderer, s, self.button_image()))
                 .transpose()?;
             self.snapshot = snapshot.cloned();
             self.dirty = false;
             if snapshot.is_none() {
                 self.pressed = false;
+                self.hovered = false;
                 self.down = false;
             }
         }
         Ok(())
     }
+    /// 0x42c000 installs a distinct backing for each pointer phase.
+    pub fn button_image(&self) -> usize {
+        if self.hovered && self.pressed {
+            81
+        } else if self.hovered {
+            80
+        } else {
+            79
+        }
+    }
+    pub fn move_pointer(&mut self, assets: &Assets, point: Option<[f32; 2]>) {
+        let hovered = point.is_some_and(|p| assets.button_at(p));
+        self.dirty |= hovered != self.hovered;
+        self.hovered = hovered;
+    }
     pub fn pointer(&mut self, assets: &Assets, point: Option<[f32; 2]>, down: bool) -> bool {
-        let hit = point.is_some_and(|p| assets.button_at(p));
+        self.move_pointer(assets, point);
+        let hit = self.hovered;
         let was_down = std::mem::replace(&mut self.down, down);
         if down {
             if !was_down {

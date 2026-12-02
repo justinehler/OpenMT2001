@@ -2024,7 +2024,22 @@ impl Intro {
 }
 
 impl Inspection {
+    pub(super) fn market_share_pointer_feedback(&mut self, menu: &crate::menu::Menu) {
+        let point = self.pointer.filter(|_| {
+            self.live_status
+                .as_ref()
+                .is_some_and(|s| s.market_share.is_some())
+                && !self.prompts.blocks_controls()
+                && !self.toolbar_right_held
+                && self.interface_input_enabled()
+        });
+        self.market_share_panel.move_pointer(
+            menu.market_share_assets(),
+            point.map(|p| p.map(|v| v as f32 * 0.5)),
+        );
+    }
     pub(super) fn panel_pointer_feedback(&mut self, menu: &crate::menu::Menu) {
+        self.market_share_pointer_feedback(menu);
         let point = self.pointer.filter(|_| {
             self.statistics_visible()
                 && self.interface_input_enabled()
