@@ -4,6 +4,8 @@ use super::*;
 use camera_producer::{Controls, Initial, Producer};
 use process_frontend::{Owner, Phase, ProcessFrontend, Provider};
 use std::time::Duration;
+#[path = "load_mode_boundary_tests.rs"]
+mod load_mode_boundary_tests;
 struct Scratch(PathBuf);
 impl Scratch {
     fn new() -> Self {
