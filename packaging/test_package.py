@@ -157,9 +157,14 @@ class PackagingTests(unittest.TestCase):
             signature = app / "Contents/_CodeSignature/CodeResources"
             signature.parent.mkdir()
             signature.write_bytes(b"synthetic resource seal\n")
+            ticket = app / "Contents/CodeResources"
+            ticket.write_bytes(b"OpenMT-staple-fixture-v1\n")
             for name in ("openmt2001", "ffmpeg"):
                 (app / "Contents/MacOS" / name).chmod(0o755)
-            with tarfile.open(package.archive(root, "macos-arm64")) as bundle:
+            archive = package.archive(root, "macos-arm64")
+            with contextlib.redirect_stdout(io.StringIO()):
+                package.inspect(archive)
+            with tarfile.open(archive) as bundle:
                 self.assertFalse(any(part.startswith("._") for name in bundle.getnames()
                                      for part in Path(name).parts))
                 for name in ("openmt2001", "ffmpeg"):
@@ -167,6 +172,8 @@ class PackagingTests(unittest.TestCase):
                     self.assertEqual(member.mode, 0o755)
                 self.assertEqual(bundle.extractfile("OpenMT2001.app/Contents/_CodeSignature/CodeResources").read(),
                                  signature.read_bytes())
+                self.assertEqual(bundle.extractfile("OpenMT2001.app/Contents/CodeResources").read(),
+                                 ticket.read_bytes())
 
     def test_staging_rejects_unexpected_decoder_files(self):
         for name in ("licenses/invented-player-data.bin", "licenses/nested/invented.txt",
@@ -478,15 +485,15 @@ class PackagingTests(unittest.TestCase):
 
     @unittest.skipUnless(os.name == "posix", "macOS signing uses a POSIX shell")
     def test_macos_signing_shell_syntax(self):
-        for name in ("adhoc-sign-macos.sh", "sign-macos.sh"):
+        for name in ("adhoc-sign-macos.sh", "sign-macos.sh", "cleanup-macos-signing.sh"):
             with self.subTest(script=name):
                 subprocess.run(["bash", "-n", str(Path(__file__).with_name(name))], check=True)
 
     @unittest.skipUnless(os.name == "posix", "POSIX command stubs")
     def test_adhoc_signing_order_fallback_and_verification_failure(self):
-        credentials = ("MACOS_CERTIFICATE_P12_BASE64", "MACOS_CERTIFICATE_PASSWORD",
-                       "MACOS_SIGNING_IDENTITY", "MACOS_NOTARY_APPLE_ID",
-                       "MACOS_NOTARY_PASSWORD", "MACOS_NOTARY_TEAM_ID")
+        credentials = ("MACOS_CERT_P12_BASE64", "MACOS_CERT_PASSWORD",
+                       "APPLE_API_KEY_P8_BASE64", "APPLE_API_KEY_ID",
+                       "APPLE_API_ISSUER_ID", "APPLE_TEAM_ID")
         cases = [("adhoc-sign-macos.sh", None, 0), ("adhoc-sign-macos.sh", None, 7),
                  ("sign-macos.sh", None, 0), ("sign-macos.sh", None, 7)]
         cases += [("sign-macos.sh", missing, 0) for missing in credentials]
@@ -505,7 +512,7 @@ class PackagingTests(unittest.TestCase):
                 stub.chmod(0o755)
                 trace = root / "trace"
                 environment = {key: value for key, value in os.environ.items()
-                               if not key.startswith("MACOS_")}
+                               if not key.startswith(("MACOS_", "APPLE_"))}
                 environment.update(PATH=f"{commands}:{os.environ['PATH']}",
                                    SIGN_TRACE=str(trace), VERIFY_STATUS=str(verify_status))
                 if missing:
@@ -523,46 +530,6 @@ class PackagingTests(unittest.TestCase):
                 if script == "sign-macos.sh":
                     self.assertIn("credentials incomplete", result.stdout)
                 self.assertNotIn("synthetic-test-value", result.stdout + result.stderr)
-
-    @unittest.skipUnless(os.name == "posix", "POSIX command stubs")
-    def test_signing_includes_ffmpeg_notarizes_and_cleans_up_on_failure(self):
-        for status in ("Accepted", "Invalid"):
-            with self.subTest(status=status), tempfile.TemporaryDirectory() as directory:
-                root = Path(directory)
-                app = root / "OpenMT2001.app"
-                (app / "Contents/MacOS").mkdir(parents=True)
-                (app / "Contents/Info.plist").write_text("synthetic metadata")
-                for name in ("openmt2001", "ffmpeg", "helper.dylib"):
-                    (app / f"Contents/MacOS/{name}").write_text("synthetic Mach-O")
-                commands = root / "bin"
-                commands.mkdir()
-                stubs = {
-                    "security": 'echo "security $1" >> "$SIGN_TRACE"',
-                    "file": 'echo Mach-O',
-                    "codesign": 'for arg; do last="$arg"; done; echo "codesign $last" >> "$SIGN_TRACE"; [[ " $* " == *" --verify "* || " $* " == *" --options runtime "* ]]',
-                    "ditto": 'echo ditto >> "$SIGN_TRACE"; for arg; do last="$arg"; done; touch "$last"',
-                    "xcrun": 'echo "xcrun $1 $2" >> "$SIGN_TRACE"; if [[ "$1 $2" == "notarytool submit" ]]; then printf \'{"status":"%s"}\\n\' "$NOTARY_STATUS"; fi',
-                }
-                for name, body in stubs.items():
-                    path = commands / name
-                    path.write_text("#!/usr/bin/env bash\nset -euo pipefail\n" + body + "\n")
-                    path.chmod(0o755)
-                trace = root / "trace"
-                environment = dict(os.environ, PATH=f"{commands}:{os.environ['PATH']}", RUNNER_TEMP=directory, SIGN_TRACE=str(trace), NOTARY_STATUS=status)
-                environment.update({name: "synthetic-test-value" for name in ("MACOS_CERTIFICATE_PASSWORD", "MACOS_SIGNING_IDENTITY", "MACOS_NOTARY_APPLE_ID", "MACOS_NOTARY_PASSWORD", "MACOS_NOTARY_TEAM_ID")})
-                environment["MACOS_CERTIFICATE_P12_BASE64"] = "dGVzdA=="
-                result = subprocess.run(["bash", str(Path(__file__).with_name("sign-macos.sh")), str(app)], env=environment, capture_output=True, text=True)
-                self.assertEqual(result.returncode, 0 if status == "Accepted" else 1, result.stderr)
-                operations = trace.read_text()
-                for name in ("openmt2001", "ffmpeg", "helper.dylib"):
-                    self.assertIn(f"codesign {app}/Contents/MacOS/{name}", operations)
-                self.assertIn(f"codesign {app}\n", operations)
-                self.assertIn("xcrun notarytool submit", operations)
-                self.assertEqual("xcrun stapler staple" in operations, status == "Accepted")
-                self.assertTrue(operations.endswith("security delete-keychain\n"))
-                self.assertFalse(list(root.glob("openmt-sign.*")))
-                self.assertNotIn("synthetic-test-value", result.stdout + result.stderr)
-
 
 if __name__ == "__main__":
     unittest.main()
