@@ -247,6 +247,7 @@ fn original_tutorial_one_minimap_window_press_v10() {
             view.navigator_bounds = intro.assets.navigator.bounds;
             view.navigator_input = loaded.navigator_input;
             view.camera_epoch = loaded.camera_epoch;
+            view.camera_script_inbox = loaded.camera_script_inbox;
             view.camera_producer = Some(
                 camera_producer::Producer::attach(&mut intro.camera_parked, publisher, &initial)
                     .unwrap(),
