@@ -88,11 +88,12 @@ impl Assets {
                 label(heading)?,
                 value.map(label).transpose()?.unwrap_or_default(),
                 None,
+                false,
             ));
         }
         for (heading, link) in [(0x464, &report.home), (0x466, &report.workplace)] {
             if let Some(link) = link {
-                let mut value = match link.business_kind {
+                let value = match link.business_kind {
                     Some(kind) => label(
                         *self
                             .citizen_business_labels
@@ -101,24 +102,26 @@ impl Assets {
                     )?,
                     None => label(0x35e)?,
                 };
-                value.push(0);
-                value.extend(
-                    self.block_labels
-                        .get(link.category_kind as usize)
-                        .ok_or("citizen block name missing")?,
-                );
-                rows.push((label(heading)?, value, Some(link.clone())));
+                let property = self
+                    .block_labels
+                    .get(link.category_kind as usize)
+                    .ok_or("citizen block name missing")?
+                    .clone();
+                // 0x409f60 emits these as distinct rich-list additions.
+                rows.push((label(heading)?, Vec::new(), None, true));
+                rows.push((value, Vec::new(), None, true));
+                rows.push((property, Vec::new(), Some(link.clone()), true));
             }
         }
         if let Some(amount) = report.home_amount {
-            rows.push((label(0x4a3)?, self.money(amount)?, None));
+            rows.push((label(0x4a3)?, self.money(amount)?, None, false));
         }
         if let Some(cash) = report.cash {
-            rows.push((label(0x4a4)?, self.money(cash)?, None));
+            rows.push((label(0x4a4)?, self.money(cash)?, None, false));
         }
-        rows.push((label(0x49c)?, Vec::new(), None));
+        rows.push((label(0x49c)?, Vec::new(), None, false));
         for desire in &report.desires {
-            rows.push((label(*desire)?, Vec::new(), None));
+            rows.push((label(*desire)?, Vec::new(), None, false));
         }
         let layout = report_text::Layout {
             bounds: [
@@ -131,22 +134,49 @@ impl Assets {
         let mut fonts = self.fonts.clone();
         let mut line = 0;
         let mut targets = Vec::new();
-        for (heading, value, link) in rows.iter().skip(scroll) {
+        for (heading, value, link, separate) in rows.iter().skip(scroll) {
             if line + 2 > layout.visible_rows() {
                 break;
             }
-            let height = report_text::paint_information_pair(
-                &mut fonts,
-                &self.tab,
-                &layout,
-                line,
-                [heading, value],
-                &self.text_palette,
-            )?;
+            let height = if *separate {
+                let (offsets, wrapped) = openmt2001::prompt_queue::wrap_with_gap(
+                    &self.tab,
+                    heading,
+                    (layout.bounds[2] - layout.bounds[0]).trunc() as i32,
+                    -1,
+                )?;
+                let height = offsets.len().saturating_sub(1).max(1);
+                if line + height > layout.visible_rows() {
+                    break;
+                }
+                for (offset, range) in offsets.windows(2).enumerate() {
+                    let text = &wrapped[range[0]..(range[1] - 1).min(wrapped.len())];
+                    report_text::paint_information_pair(
+                        &mut fonts,
+                        &self.tab,
+                        &layout,
+                        line + offset,
+                        [text, &[]],
+                        &self.text_palette,
+                    )?;
+                }
+                height
+            } else {
+                report_text::paint_information_pair(
+                    &mut fonts,
+                    &self.tab,
+                    &layout,
+                    line,
+                    [heading, value],
+                    &self.text_palette,
+                )?
+            };
             if let Some(link) = link {
                 // 0x42f490 attaches navigation to the final physical row.
                 let row = line + height - 1;
                 let mut bounds = layout.line(row, false);
+                bounds[0] = layout.bounds[0];
+                bounds[2] = layout.bounds[2];
                 bounds[3] = layout.heading(row)[3];
                 targets.push(CitizenTarget {
                     bounds,

@@ -946,11 +946,24 @@ fn resident_rendered_home_and_work_links_activate_only_the_final_physical_row() 
             targets: targets.clone(),
         });
         for target in &targets {
-            let [l, t, _, b] = target.bounds;
-            if wrapped {
-                let heading = Some([l + 1., t - crate::locator::report_text::ROW_PITCH + 1.]);
-                assert_eq!(state.link_mouse(Left, heading, true), (false, None));
-                assert_eq!(state.link_mouse(Left, heading, false), (false, None));
+            let [l, t, r, b] = target.bounds;
+            assert_eq!(l, 30.);
+            assert_eq!(r, if wrapped { 94. } else { 229. });
+            for offset in [1., 2.] {
+                let inert = Some([
+                    l + 1.,
+                    t - offset * crate::locator::report_text::ROW_PITCH + 1.,
+                ]);
+                assert_eq!(state.link_mouse(Left, inert, true), (false, None));
+                assert_eq!(state.link_mouse(Left, inert, false), (false, None));
+            }
+            for x in [l + 0.25, r - 0.25] {
+                let edge = Some([x, t + 1.]);
+                assert_eq!(state.link_mouse(Left, edge, true), (true, None));
+                assert_eq!(
+                    state.link_mouse(Left, edge, false),
+                    (true, Some(target.link.clone()))
+                );
             }
             let value = Some([l + 1., b - 1.]);
             assert_eq!(state.link_mouse(Left, value, true), (true, None));
