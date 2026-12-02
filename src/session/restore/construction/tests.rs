@@ -127,12 +127,23 @@ pub(in crate::session::restore) fn save(
             packet: Some(packet),
         })
         .collect();
+    let metadata: Vec<_> = roster
+        .manager
+        .players
+        .iter()
+        .map(|player| {
+            let mut metadata = [0; 48];
+            metadata[4..8].copy_from_slice(&player.bytes[0x154..0x158]);
+            metadata
+        })
+        .collect();
     let players: Vec<_> = roster
         .manager
         .players
         .iter()
-        .map(|player| writer::Player {
-            metadata: &[0; 48],
+        .zip(&metadata)
+        .map(|(player, metadata)| writer::Player {
+            metadata,
             prefix: player.bytes[4..444].try_into().unwrap(),
         })
         .collect();
