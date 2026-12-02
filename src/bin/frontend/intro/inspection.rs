@@ -205,9 +205,7 @@ impl Inspection {
                             origin: camera_producer::ActorOrigin::Locator,
                             ..
                         } => (true, false),
-                        camera_producer::Event::Actor { .. } | camera_producer::Event::Deselect => {
-                            (false, false)
-                        }
+                        camera_producer::Event::Actor { .. } => (false, false),
                         camera_producer::Event::ChooseView { .. } => (true, true),
                         _ => (true, false),
                     };

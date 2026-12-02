@@ -204,9 +204,9 @@ fn business_event(
     pressed: bool,
 ) {
     view.track_panel_right_button(button, pressed);
-    view.business_panel_mouse(assets, button, pressed);
-    // The live business branch consumes edges without retaining camera buttons.
-    view.mouse_buttons = [false; 2];
+    assert!(super::super::management::mouse(
+        view, assets, button, pressed
+    ));
 }
 fn business_click(view: &mut Inspection, assets: &crate::business_view::Assets) {
     business_event(view, assets, MouseButton::Left, true);
@@ -258,7 +258,9 @@ fn right_override_blocks_business_modes_information_detail_and_conversion_mouse_
     business_click(&mut view, &assets);
     assert_eq!(view.operations.selected, None);
     business_event(&mut view, &assets, MouseButton::Right, false);
-    business_click(&mut view, &assets);
+    business_event(&mut view, &assets, MouseButton::Left, true);
+    super::super::management::held(&mut view, &assets);
+    business_event(&mut view, &assets, MouseButton::Left, false);
     assert_eq!(view.operations.selected, Some(0));
 }
 

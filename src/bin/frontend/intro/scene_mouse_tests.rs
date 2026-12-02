@@ -1,0 +1,251 @@
+//! CPU events through the world mouse dispatcher used by Intro::inspection_mouse.
+//! Geometry, text and UI state are invented; no original assets or window.
+use super::*;
+use crate::selection::Hit;
+use winit::event::MouseButton;
+
+fn fixture() -> (Inspection, crate::selection::Assets) {
+    let mut scene = Scene::routing_test_fixture();
+    scene.world_size = [1280., 960.];
+    scene
+        .inspection_buildings
+        .push(openmt2001::render_scene::InspectionBuilding {
+            category: 0,
+            category_position: 0,
+            runtime_slot: Some(7),
+            saved_slot: None,
+            lot: [0; 4],
+            height: 8,
+            kind: 0,
+            quality: 0,
+            saved_business: None,
+            initialized_business: None,
+            initialized_apartment: None,
+            saved_owner_character: None,
+            camera_entrance: None,
+            bounds: std::array::from_fn(|i| {
+                [
+                    if i & 1 == 0 { -6. } else { 6. },
+                    if i & 2 == 0 { 0. } else { 12. },
+                    if i & 4 == 0 { -6. } else { 6. },
+                ]
+            }),
+            center: [0., 6., 0.],
+            radius: 12.,
+            translation: [0.; 3],
+        });
+    let mut view = camera_live::host_primary_containing_tests::inspection_products(
+        scene,
+        [0.; 4],
+        [0.; 4],
+        [0.; 4],
+        crate::auction_audio::Assets::routing_test_fixture(),
+        crate::transport_audio::Assets::routing_test_fixture(),
+        crate::era_audio::Assets::routing_test_fixture(),
+        crate::gameplay_sound::Assets::default(),
+    );
+    view.camera = CameraSample {
+        eye: [0., 5., -100.],
+        target: [0., 5., 0.],
+        up: [0., 1., 0.],
+        vertical_fov: 45.,
+    };
+    view.world_pointer = Some([0, 0]);
+    view.selected = Some(Hit {
+        category: 0,
+        building: Some(0),
+    });
+    view.hovered = view.selected;
+    view.operations.building = Some(0);
+    let blocks = vec![openmt2001::board::Block {
+        id: 0,
+        name: "Alpha Street".into(),
+        text_id: 0,
+        kind: 0,
+        center: [0.; 2],
+        size: [80.; 2],
+        pavement_color: 0,
+        flags: 0,
+        street_sides: 0,
+    }];
+    (
+        view,
+        crate::selection::Assets::descriptor_test_assets(blocks, [0; 116]),
+    )
+}
+
+fn click(view: &mut Inspection, assets: &crate::selection::Assets, shift: bool) {
+    let mut physical = camera_live::PhysicalInput::default();
+    physical.key(
+        winit::keyboard::PhysicalKey::Code(winit::keyboard::KeyCode::ShiftLeft),
+        shift,
+    );
+    for pressed in [true, false] {
+        mouse(view, assets, &physical, None, MouseButton::Left, pressed);
+    }
+}
+
+fn miss_retains_target(view: &mut Inspection, assets: &crate::selection::Assets, shift: bool) {
+    let selected = view.selected;
+    let camera = view.camera;
+    let controls = view.controls;
+    let raw = view
+        .camera_producer
+        .as_ref()
+        .map(camera_producer::Producer::capture);
+    let hovered = view.hovered;
+    let report = view.operations.building;
+    let details = view.details_visible;
+    click(view, assets, shift);
+    assert_eq!(view.selected, selected);
+    assert_eq!(view.operations.building, report);
+    assert_eq!(view.details_visible, details);
+    assert_eq!(view.camera.eye, camera.eye);
+    assert_eq!(view.camera.target, camera.target);
+    assert_eq!(view.controls.center, controls.center);
+    assert_eq!(view.controls.height, controls.height);
+    assert_eq!(
+        view.camera_producer
+            .as_ref()
+            .map(camera_producer::Producer::capture),
+        raw
+    );
+    assert!(
+        view.camera_turns.is_empty(),
+        "miss must not enqueue a camera/UI target change"
+    );
+    assert!(view.save_dialog.message.is_none());
+    assert_eq!(view.hovered, hovered, "presentation owns transient hover");
+}
+
+#[test]
+fn city_miss_keeps_property_building_or_no_selection() {
+    let (mut view, assets) = fixture();
+    for selected in [
+        view.selected,
+        Some(Hit {
+            category: 0,
+            building: None,
+        }),
+        None,
+    ] {
+        view.selected = selected;
+        miss_retains_target(&mut view, &assets, false);
+    }
+}
+
+#[test]
+fn live_city_miss_does_not_queue_deselect_or_touch_raw_camera() {
+    let (mut view, assets) = fixture();
+    let epoch = crate::intro::citizen::tests::epoch();
+    let (publisher, _reader) = crate::save_menu::camera_source::channel(epoch);
+    let initial =
+        camera_producer::Initial::prepare(None, None, camera_producer::Controls::read(&view))
+            .unwrap();
+    let mut parked = Some(camera_producer::new_process_owner().unwrap());
+    view.camera_producer =
+        Some(camera_producer::Producer::attach(&mut parked, publisher, &initial).unwrap());
+    // There is deliberately no worker: an erroneous queued miss reports an error.
+    miss_retains_target(&mut view, &assets, false);
+}
+
+#[test]
+fn strategic_miss_keeps_committed_property_and_report() {
+    let (mut view, assets) = fixture();
+    view.strategic = true;
+    view.selected.as_mut().unwrap().building = None;
+    miss_retains_target(&mut view, &assets, false);
+}
+
+#[test]
+fn tutorial_misses_and_rejected_hits_keep_selection_in_both_views() {
+    for strategic in [false, true] {
+        let (mut view, assets) = fixture();
+        view.strategic = strategic;
+        let mut status = crate::live_host::Status::routing_test_fixture();
+        status.tutorial_interaction.enable_block_picking(Some(9));
+        view.live_status = Some(status);
+        miss_retains_target(&mut view, &assets, false);
+        view.world_pointer = Some([640, 480]);
+        miss_retains_target(&mut view, &assets, false);
+        // Strategic building-only mode still admits the parent property;
+        // use actual empty ground when exercising its miss.
+        view.world_pointer = Some([0, 0]);
+        view.live_status
+            .as_mut()
+            .unwrap()
+            .tutorial_interaction
+            .enable_building_picking(Some(99));
+        miss_retains_target(&mut view, &assets, false);
+        view.live_status
+            .as_mut()
+            .unwrap()
+            .tutorial_interaction
+            .disable_all_picking();
+        view.live_status
+            .as_mut()
+            .unwrap()
+            .tutorial_controls
+            .picking_disabled = true;
+        miss_retains_target(&mut view, &assets, false);
+    }
+}
+
+#[test]
+fn resident_pool_miss_keeps_property_selection() {
+    let (mut view, assets) = fixture();
+    miss_retains_target(&mut view, &assets, true);
+}
+
+#[test]
+fn successful_city_and_strategic_clicks_still_replace_the_target() {
+    for strategic in [false, true] {
+        let (mut view, assets) = fixture();
+        view.strategic = strategic;
+        view.selected = None;
+        view.world_pointer = Some([640, 480]);
+        click(&mut view, &assets, false);
+        assert_eq!(
+            view.selected,
+            Some(Hit {
+                category: 0,
+                building: (!strategic).then_some(0)
+            })
+        );
+    }
+}
+
+#[test]
+fn miss_presentation_clears_hover_and_caption_without_committing_null() {
+    let (mut view, assets) = fixture();
+    view.camera_focus.show_world(
+        Some((view.selected.unwrap().into(), b"Invented caption".to_vec())),
+        true,
+    );
+    assert!(view.camera_focus.world_caption().is_some());
+    miss_retains_target(&mut view, &assets, false);
+    // Same independent presentation producers used by draw/inspection.rs.
+    let policy = view.pick_policy();
+    view.hovered = policy.hover_mode().update_hover(view.hovered, || {
+        assets.pick_with_policy(
+            view.camera,
+            &view.scene,
+            view.scene_pointer().unwrap(),
+            view.selected,
+            policy,
+            view.strategic,
+        )
+    });
+    view.camera_focus
+        .update_world(0, false, || Ok(view.hovered.map(Into::into)), |_| Ok(None))
+        .unwrap();
+    assert_eq!(view.hovered, None);
+    assert_eq!(view.camera_focus.world_caption(), None);
+    assert_eq!(
+        view.selected,
+        Some(Hit {
+            category: 0,
+            building: Some(0)
+        })
+    );
+}

@@ -231,8 +231,13 @@ pub(super) struct Route {
     sent: u64,
     completed: u64,
     music: MusicAdmission,
+    player_pause_reason: Option<i8>,
 }
 impl Route {
+    /// The pause prefix already observes the worker's changed reason byte.
+    pub(super) fn take_player_pause_reason(&mut self) -> Option<i8> {
+        self.player_pause_reason.take()
+    }
     pub(super) fn music_admission(&self) -> MusicAdmission {
         self.music.clone()
     }
@@ -343,6 +348,7 @@ impl Route {
             }
         }
         self.pending.clear();
+        self.player_pause_reason = None;
         self.completed = self.sent;
         openmt2001::stall::focus_pending(0);
     }
@@ -366,6 +372,9 @@ impl Route {
         } else {
             effects.before_pause(binding.mailbox.id, request.focused, request.reason3)
         };
+        if request.player_pause && result.is_ok() {
+            self.player_pause_reason = Some(request.reason3);
+        }
         let failed = result.as_ref().err().cloned();
         let _ = request
             .reply

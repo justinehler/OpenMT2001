@@ -1035,7 +1035,9 @@ impl SceneInputs {
                                 last_tick = Instant::now();
                             }
                             FreshRequest::DismissMarketShare => host.dismiss_market_share(),
-                            FreshRequest::ToggleSpeed => host.toggle_speed(),
+                            FreshRequest::ToggleSpeed => {
+                                host.toggle_speed_control(&session.world.pause);
+                            }
                             FreshRequest::Chat(text, recipients) => {
                                 if let Some(connection) = &session.connected
                                     && let Err(error) =
