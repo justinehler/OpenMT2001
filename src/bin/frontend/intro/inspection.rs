@@ -315,7 +315,8 @@ impl Inspection {
         blocks: &[openmt2001::board::Block],
     ) -> Option<(camera_live::focus::ChildKey, u32)> {
         use camera_live::{focus::ChildKey, ui_graph::PanelId};
-        if !self.city_layers().hud_visible()
+        if self.toolbar_right_held
+            || !self.city_layers().hud_visible()
             || self.settings_visible()
             || self.save_visible()
             || self.planning.is_some()
@@ -384,7 +385,8 @@ impl Inspection {
         menu: Option<&crate::menu::Menu>,
     ) -> Option<(camera_live::focus::ChildKey, u32)> {
         use camera_live::{focus::ChildKey, ui_graph::PanelId};
-        if !self.city_layers().hud_visible()
+        if self.toolbar_right_held
+            || !self.city_layers().hud_visible()
             || self.settings_visible()
             || self.save_visible()
             || self.prompts.request().is_some()
@@ -422,7 +424,8 @@ impl Inspection {
         &self,
         assets: &crate::time_panel::Assets,
     ) -> Option<(crate::time_panel::Button, u32)> {
-        if self.options_visible()
+        if self.toolbar_right_held
+            || self.options_visible()
             || self.settings_visible()
             || self.save_visible()
             || self.stats_requested

@@ -176,6 +176,60 @@ fn city_pointer_capture_sounds_once_until_release_and_admits_first_held_entry() 
             assert!(heard(&mut mixer), "a new physical press can sound again");
             intro.inspection_cursor(off, [1280, 960]);
             intro.inspection_mouse(MouseButton::Left, false);
+            // 43c8e0: both pending and visible secondary captions retire on
+            // right press, including a press/release between presentation ticks.
+            for ticks in [12, 26] {
+                intro.inspection_cursor(point, [1280, 960]);
+                let view = intro.inspection.as_mut().unwrap();
+                let child = view
+                    .panel_tooltip(intro.menu.as_ref().unwrap(), &[])
+                    .unwrap();
+                view.camera_focus
+                    .show_child(child.0, child.1, false)
+                    .unwrap();
+                for _ in 0..ticks {
+                    view.camera_focus.advance();
+                }
+                intro.inspection_mouse(MouseButton::Right, true);
+                intro.inspection_cursor(point, [1280, 960]);
+                let view = intro.inspection.as_ref().unwrap();
+                assert!(
+                    view.panel_tooltip(intro.menu.as_ref().unwrap(), &[])
+                        .is_none()
+                );
+                assert!(view.camera_focus.caption().is_none());
+                assert!(view.tooltip_state.is_none());
+                intro.inspection_mouse(MouseButton::Right, false);
+                let view = intro.inspection.as_mut().unwrap();
+                camera_live::focus::present(
+                    view,
+                    &intro.assets,
+                    intro.menu.as_ref(),
+                    &intro.renderer,
+                )
+                .unwrap();
+                for _ in 0..25 {
+                    view.camera_focus.advance();
+                }
+                camera_live::focus::present(
+                    view,
+                    &intro.assets,
+                    intro.menu.as_ref(),
+                    &intro.renderer,
+                )
+                .unwrap();
+                assert!(view.tooltip_state.is_none());
+                view.camera_focus.advance();
+                camera_live::focus::present(
+                    view,
+                    &intro.assets,
+                    intro.menu.as_ref(),
+                    &intro.renderer,
+                )
+                .unwrap();
+                assert_eq!(view.tooltip_state.unwrap().0, child.1);
+                view.camera_focus.clear_child();
+            }
         })
         .unwrap()
         .join()

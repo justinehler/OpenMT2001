@@ -250,3 +250,56 @@ fn live_city_panel_tooltips_wait_for_26_interface_updates() {
         .join()
         .unwrap();
 }
+
+// Synthetic CPU coverage of the caption producers shared by both presenters.
+fn caption_view() -> Inspection {
+    camera_live::host_primary_containing_tests::inspection_products(
+        Scene::routing_test_fixture(),
+        [0.; 4],
+        [0.; 4],
+        [40., 40., 80., 80.],
+        crate::auction_audio::Assets::routing_test_fixture(),
+        crate::transport_audio::Assets::routing_test_fixture(),
+        crate::era_audio::Assets::routing_test_fixture(),
+        crate::gameplay_sound::Assets::default(),
+    )
+}
+
+#[test]
+fn right_hold_excludes_main_child_and_reentry_requires_new_dwell() {
+    std::thread::Builder::new()
+        .stack_size(16 * 1024 * 1024)
+        .spawn(|| {
+            let scratch = openmt2001::fixtures::ScratchDirectory::new("CAPTION_CPU");
+            let menu = crate::menu::Menu::routing_test_fixture(&scratch.0);
+            let mut view = caption_view();
+            view.pointer = Some([120, 120]);
+            let child = view.panel_tooltip(&menu, &[]).unwrap();
+            for ticks in [12, 26] {
+                view.camera_focus
+                    .show_child(child.0, child.1, false)
+                    .unwrap();
+                for _ in 0..ticks {
+                    view.camera_focus.advance();
+                }
+                assert_eq!(view.camera_focus.caption().is_some(), ticks == 26);
+                view.toolbar_right_held = true;
+                assert_eq!(view.panel_tooltip(&menu, &[]), None);
+                view.camera_focus.clear_child();
+                assert_eq!(view.camera_focus.caption(), None);
+                view.toolbar_right_held = false;
+                let next = view.panel_tooltip(&menu, &[]).unwrap();
+                view.camera_focus.show_child(next.0, next.1, false).unwrap();
+                for _ in 0..25 {
+                    view.camera_focus.advance();
+                }
+                assert_eq!(view.camera_focus.caption(), None);
+                view.camera_focus.advance();
+                assert_eq!(view.camera_focus.caption(), Some(child.1));
+                view.camera_focus.clear_child();
+            }
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}

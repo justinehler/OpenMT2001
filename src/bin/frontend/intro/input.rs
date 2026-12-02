@@ -881,6 +881,12 @@ impl Intro {
             if button == winit::event::MouseButton::Right && view.toolbar_right_held != pressed {
                 view.toolbar_right_held = pressed;
                 view.toolbar_input.cancel();
+                if pressed {
+                    view.camera_focus.clear_child();
+                    view.icon_tooltip_dwell = Default::default();
+                    view.tooltip = None;
+                    view.tooltip_state = None;
+                }
             }
             // The result sequence replaces city input; 4b1980 tests both
             // buttons as cut-scene bypass input.
