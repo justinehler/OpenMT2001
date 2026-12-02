@@ -1211,6 +1211,7 @@ impl Renderer {
                 contents: bytemuck::cast_slice(&expanded),
                 usage: wgpu::BufferUsages::COPY_SRC,
             });
+        let encode_started = self.profile_encode_started();
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -1227,10 +1228,7 @@ impl Renderer {
                 );
             }
         }
-        {
-            let _stage = crate::stall_stage!("queue submit");
-            self.queue.submit(Some(encoder.finish()))
-        };
+        self.submit_encoder(encoder, encode_started);
         Ok(())
     }
 
@@ -1751,10 +1749,7 @@ impl Renderer {
         overlay: bool,
         preserve_depth: bool,
     ) {
-        let encode_started = self
-            .submission_profile
-            .as_ref()
-            .map(|_| std::time::Instant::now());
+        let encode_started = self.profile_encode_started();
         // 0045552f/00455555 place glyph edges half a logical pixel before
         // their integer origins; 004f0930/004f0f60 project UI into the D3D8
         // viewport, whose pixel centers are integers. wgpu centers are at
@@ -1870,6 +1865,22 @@ impl Renderer {
                 }
             }
         }
+        self.submit_encoder(encoder, encode_started);
+    }
+
+    /// Read a clock only when CPU submission profiling is explicitly enabled.
+    pub fn profile_encode_started(&self) -> Option<std::time::Instant> {
+        self.submission_profile
+            .as_ref()
+            .map(|_| std::time::Instant::now())
+    }
+
+    /// Keep command finish in encoding, and measure queue submission separately.
+    pub fn submit_encoder(
+        &self,
+        encoder: wgpu::CommandEncoder,
+        encode_started: Option<std::time::Instant>,
+    ) {
         let commands = encoder.finish();
         let submit_started = encode_started.map(|_| std::time::Instant::now());
         {

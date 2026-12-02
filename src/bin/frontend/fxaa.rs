@@ -91,6 +91,7 @@ impl Fxaa {
         color: &wgpu::Texture,
         target: &wgpu::TextureView,
     ) {
+        let encode_started = renderer.profile_encode_started();
         let mut encoder = renderer.device.create_command_encoder(&Default::default());
         encoder.copy_texture_to_texture(
             color.as_image_copy(),
@@ -115,9 +116,6 @@ impl Fxaa {
             pass.set_bind_group(0, &self.binding, &[]);
             pass.draw(0..3, 0..1);
         }
-        {
-            let _stage = openmt2001::stall_stage!("queue submit");
-            renderer.queue.submit([encoder.finish()])
-        };
+        renderer.submit_encoder(encoder, encode_started);
     }
 }
