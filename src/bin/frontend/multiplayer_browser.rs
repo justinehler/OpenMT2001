@@ -79,11 +79,14 @@ pub(super) struct BrowserPanel {
     regions: Vec<Region>,
     fonts: Vec<Font>,
     generic: Vec<Surface>,
+    /// Optional transport extension; the supplied browser has no address widget.
+    pub(super) direct_open: bool,
 }
 pub(super) struct Presentation<'a> {
     pub ui_tick: u32,
     pub strings: &'a [Vec<u8>],
     pub controls: &'a [(usize, [f32; 4], Vec<u8>, bool)],
+    pub direct_label: &'a [u8],
     pub address: &'a [u8],
     pub editing: bool,
     pub probing: bool,
@@ -185,6 +188,7 @@ impl BrowserPanel {
             regions,
             fonts,
             generic,
+            direct_open: false,
         };
         for name in [
             "TITLE_AREA",
@@ -221,7 +225,7 @@ impl BrowserPanel {
         };
         let mut bounds = self.bounds(name).unwrap_or_default();
         if id == 1 {
-            // Keep the transport field within the left pane, below the session list.
+            // Only the expanded transport extension reserves this input row.
             bounds[0] += 3.;
             bounds[1] = bounds[3] - 25.;
             bounds[2] -= 19.;
@@ -233,11 +237,15 @@ impl BrowserPanel {
         bounds
     }
     fn panel_bounds(&self, description: bool) -> Result<[f32; 4], String> {
-        self.bounds(if description {
+        let mut bounds = self.bounds(if description {
             "SCEN_INFO7"
         } else {
             "SESSION_SESSION_LIST"
-        })
+        })?;
+        if !description && self.direct_open {
+            bounds[3] = self.control_bounds(1)[1];
+        }
+        Ok(bounds)
     }
     pub(super) fn slider(&self, description: bool) -> Result<[f32; 4], String> {
         let b = self.panel_bounds(description)?;
@@ -246,16 +254,44 @@ impl BrowserPanel {
     pub(super) fn list_contains(&self, p: [f32; 2]) -> bool {
         self.panel_bounds(false).is_ok_and(|mut b| {
             b[2] -= 16.;
-            b[3] = self.control_bounds(1)[1];
             super::inside(b, p)
         })
     }
     pub(super) fn list_layout(&self) -> Result<openmt2001::frontend_list::Layout, String> {
         let mut b = self.panel_bounds(false)?;
         b[2] -= 16.;
-        // The transport entry is below the manually probed session rows.
-        b[3] = self.control_bounds(1)[1];
         openmt2001::frontend_list::Layout::from_font(b, &self.fonts[1].tab)
+    }
+    /// A transport action follows real sessions, never masquerading as a probe.
+    /// Empty-list explanations retain their native spacer rows and wrapping.
+    pub(super) fn direct_row(&self, rows: usize, strings: &[Vec<u8>]) -> Result<usize, String> {
+        if rows != 0 {
+            return Ok(rows);
+        }
+        let bounds = self.panel_bounds(false)?;
+        let lines = |text: Text| -> Result<usize, String> {
+            Ok(
+                CampaignDescription::new(&self.fonts[1].tab, text.get(strings), bounds)?
+                    .rows()
+                    .count(),
+            )
+        };
+        Ok(lines(Text::Searching)?
+            .max(3 + lines(Text::HostHint)?)
+            .max(4))
+    }
+    pub(super) fn list_count(&self, rows: usize, strings: &[Vec<u8>]) -> usize {
+        self.direct_row(rows, strings).map_or(rows, |row| row + 1)
+    }
+    fn address_tail<'a>(&self, text: &'a [u8]) -> Result<&'a [u8], String> {
+        let b = self.control_bounds(1);
+        let caret = ui::text_width(&self.fonts[1].tab, &[b'I' - 32], 1.)?;
+        let available = (b[2] - b[0]) as i32 - caret - 4;
+        let mut tail = text;
+        while !tail.is_empty() && ui::text_width(&self.fonts[1].tab, tail, 1.)? > available {
+            tail = &tail[1..];
+        }
+        Ok(tail)
     }
     pub(super) fn description(&self, text: &[u8]) -> Result<CampaignDescription, String> {
         CampaignDescription::new(
@@ -392,6 +428,8 @@ impl BrowserPanel {
             view.scroll.description_first,
         )?;
         let layout = self.list_layout()?;
+        let direct_row = self.direct_row(view.rows.len(), view.strings)?;
+        let list_count = direct_row + 1;
         for (i, row) in view
             .rows
             .iter()
@@ -405,7 +443,7 @@ impl BrowserPanel {
                 i - view.scroll.first,
                 view.selected == Some(i),
                 view.pointer
-                    .and_then(|p| layout.hit(p, view.scroll.first, view.rows.len()))
+                    .and_then(|p| layout.hit(p, view.scroll.first, list_count))
                     == Some(i),
                 view.ui_tick,
             );
@@ -418,19 +456,23 @@ impl BrowserPanel {
             )?;
         }
         if view.rows.is_empty() {
-            let mut bounds = self.panel_bounds(false)?;
-            bounds[3] = self.control_bounds(1)[1];
+            let bounds = self.panel_bounds(false)?;
             // 0x4a4fb0 inserts 1698, two spacer rows, then 1699 whenever
             // no sessions remain, independently of enumeration/probe activity.
             for (first, text) in [(0, Text::Searching), (3, Text::HostHint)] {
                 for (row, text) in
                     CampaignDescription::new(&self.fonts[1].tab, text.get(view.strings), bounds)?
                         .rows()
-                        .take(layout.visible_rows().saturating_sub(first))
                         .enumerate()
+                        .filter_map(|(row, text)| {
+                            (first + row)
+                                .checked_sub(view.scroll.first)
+                                .map(|row| (row, text))
+                        })
+                        .take_while(|(row, _)| *row < layout.visible_rows())
                 {
-                    let mut bounds = layout.text_bounds(first + row);
-                    bounds[0] = layout.text_origin(first + row)[0];
+                    let mut bounds = layout.text_bounds(row);
+                    bounds[0] = layout.text_origin(row)[0];
                     ui::text(
                         &mut pages[1],
                         &self.fonts[1].tab,
@@ -444,7 +486,7 @@ impl BrowserPanel {
         }
         let mut images = Vec::new();
         for description in [false, true] {
-            let maximum = self.limit(description, view.rows.len(), &view.info[4])?;
+            let maximum = self.limit(description, list_count, &view.info[4])?;
             let first = if description {
                 view.scroll.description_first
             } else {
@@ -468,22 +510,47 @@ impl BrowserPanel {
             }
             .paint(&mut shapes, &mut images, &self.generic);
         }
-        let entry = self.control_bounds(1);
-        shapes.rect(entry, [0xff909090; 4]);
-        shapes.rect(
-            [entry[0] + 1., entry[1] + 1., entry[2] - 1., entry[3] - 1.],
-            [0xff1b254b; 4],
-        );
-        ui::text_entry(
-            &mut pages[1],
-            &mut shapes,
-            &self.fonts[1].tab,
-            view.address,
-            self.control_bounds(1),
-            false,
-            view.editing && !view.probing,
-            view.ui_tick,
-        )?;
+        if let Some(row) = direct_row.checked_sub(view.scroll.first)
+            && row < layout.visible_rows()
+        {
+            ui::list_highlight(
+                &mut shapes,
+                layout,
+                row,
+                self.direct_open,
+                !view.probing
+                    && view
+                        .pointer
+                        .and_then(|p| layout.hit(p, view.scroll.first, list_count))
+                        == Some(direct_row),
+                view.ui_tick,
+            );
+            ui::list_text(
+                &mut pages[1],
+                &self.fonts[1].tab,
+                &ui::supported_text(&self.fonts[1].tab, view.direct_label)?,
+                layout,
+                row,
+            )?;
+        }
+        if self.direct_open {
+            let entry = self.control_bounds(1);
+            shapes.rect(entry, [0xff909090; 4]);
+            shapes.rect(
+                [entry[0] + 1., entry[1] + 1., entry[2] - 1., entry[3] - 1.],
+                [0xff1b254b; 4],
+            );
+            ui::text_entry(
+                &mut pages[1],
+                &mut shapes,
+                &self.fonts[1].tab,
+                self.address_tail(view.address)?,
+                entry,
+                false,
+                view.editing && !view.probing,
+                view.ui_tick,
+            )?;
+        }
         for (id, bounds, text, enabled) in view.controls {
             let hovered = view.pointer.is_some_and(|p| super::inside(*bounds, p));
             let color = match id {
@@ -584,6 +651,7 @@ impl BrowserPanel {
             regions: vec![],
             fonts: vec![],
             generic: vec![],
+            direct_open: false,
         }
     }
 }
@@ -606,6 +674,7 @@ mod tests {
                         ui_tick: 0,
                         strings: &strings,
                         controls: &[],
+                        direct_label: &[],
                         address: &[],
                         editing: false,
                         probing: false,
@@ -673,6 +742,7 @@ mod tests {
                 ui_tick: 0,
                 strings,
                 controls: &[],
+                direct_label: &[],
                 address: &[],
                 editing: false,
                 probing,
@@ -807,6 +877,103 @@ mod tests {
             at += text.len() * 6;
         }
         assert_eq!(pages[0].vertices.len(), at, "description paints separately");
+    }
+    #[test]
+    fn direct_ip_collapsed_list_uses_full_native_bounds() {
+        let panel = panel();
+        let layout = panel.list_layout().unwrap();
+        assert_eq!(layout.visible_rows(), 12);
+        assert!(panel.list_contains([30., 190.]));
+        assert_eq!(layout.hit([30., 190.], 0, 12), Some(11));
+    }
+    #[test]
+    fn direct_ip_extension_paints_only_when_open_and_shares_list_slider_geometry() {
+        let mut panel = drawable_panel();
+        let strings = vec![vec![]; 2300];
+        let entry = panel.control_bounds(1);
+        let has_entry = |surfaces: &[Surface]| {
+            surfaces[1]
+                .vertices
+                .as_chunks::<6>()
+                .0
+                .iter()
+                .any(|quad| quad[0][..2] == entry[..2] && quad[2][..2] == entry[2..])
+        };
+        assert!(!has_entry(&paint(&panel, &strings, &[], false, 255)));
+        let full_slider = panel.slider(false).unwrap();
+        panel.direct_open = true;
+        assert!(has_entry(&paint(&panel, &strings, &[], false, 255)));
+        assert_eq!(panel.slider(false).unwrap()[3], entry[1]);
+        assert!(panel.slider(false).unwrap()[3] < full_slider[3]);
+        assert!(!panel.list_contains([entry[0] + 2., entry[1] + 2.]));
+        assert_eq!(
+            panel
+                .scroll_hit([full_slider[0] + 2., full_slider[3] - 2.])
+                .unwrap(),
+            None
+        );
+        panel.direct_open = false;
+        assert_eq!(panel.slider(false).unwrap(), full_slider);
+    }
+    #[test]
+    fn direct_ip_action_label_paints_in_its_list_hit_row() {
+        let panel = drawable_panel();
+        let strings = vec![vec![]; 2300];
+        let surfaces = panel
+            .surfaces(Presentation {
+                ui_tick: 0,
+                strings: &strings,
+                controls: &[],
+                direct_label: &[41, 42, 43],
+                address: &[44; 60],
+                editing: false,
+                probing: false,
+                rows: &[],
+                selected: None,
+                scroll: &Scroll::default(),
+                scroll_press: None,
+                map_missing: false,
+                info: &Default::default(),
+                pointer: None,
+                pressed: false,
+                panel_alpha: 255,
+            })
+            .unwrap();
+        let text = &surfaces[8];
+        assert_eq!(text.vertices.len(), 18, "hidden address never paints");
+        let layout = panel.list_layout().unwrap();
+        let row = panel.direct_row(0, &strings).unwrap();
+        assert_eq!(
+            layout.hit(
+                [text.vertices[0][0] + 1., text.vertices[0][1] + 1.],
+                0,
+                row + 1
+            ),
+            Some(row)
+        );
+    }
+    #[test]
+    fn direct_ip_action_follows_wrapped_empty_explanations_and_long_address_shows_tail() {
+        let panel = panel();
+        let mut strings = vec![vec![]; 2300];
+        strings[Text::HostHint.id()] = (0..55).flat_map(|_| [33, 33, 33, 33, 0]).collect();
+        let row = panel.direct_row(0, &strings).unwrap();
+        assert!(
+            row > 4,
+            "long explanations must not overlap the transport action"
+        );
+        assert_eq!(panel.list_count(0, &strings), row + 1);
+        assert_eq!(panel.direct_row(2, &strings).unwrap(), 2);
+        let short = [22; 5];
+        assert_eq!(panel.address_tail(&short).unwrap(), short);
+        let long = [23; 64];
+        let tail = panel.address_tail(&long).unwrap();
+        assert!(!tail.is_empty() && tail.len() < long.len());
+        assert_eq!(tail, &long[long.len() - tail.len()..]);
+        let bounds = panel.control_bounds(1);
+        assert!(
+            ui::text_width(&panel.fonts[1].tab, tail, 1.).unwrap() < (bounds[2] - bounds[0]) as i32
+        );
     }
     #[test]
     fn browser_list_arrows_move_first_visible_row_and_hit_the_scrolled_row() {

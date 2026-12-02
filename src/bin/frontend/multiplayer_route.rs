@@ -150,6 +150,7 @@ impl Browser {
 enum Target {
     Browser(usize),
     BrowserRow(usize),
+    BrowserDirect,
     BrowserScroll(browser_panel::ScrollAction),
     Setup(setup::Action),
     Lobby(usize),
@@ -339,6 +340,7 @@ impl Route {
         self.clear_join_prompt();
         self.browser.join_only = false;
         self.browser.editing = false;
+        self.browser_panel.direct_open = false;
         let result = match self.launch.mode.take() {
             Some(Mode::Host) => self.open_host_setup(),
             Some(Mode::Join(ip)) => {
@@ -529,6 +531,8 @@ impl Route {
         self.visible = true;
         self.page = Page::Browser;
         self.browser.invalidate();
+        self.browser.editing = false;
+        self.browser_panel.direct_open = false;
         self.map_prompt = None;
         self.clear_join_prompt();
         self.notice = None;
@@ -560,7 +564,7 @@ impl Route {
                 self.browser.discovered(selections);
                 let limit = self
                     .browser_panel
-                    .limit(false, self.browser.results.len(), &[])
+                    .limit(false, self.browser_list_count(), &[])
                     .unwrap_or(0);
                 self.browser.scroll.first = self.browser.scroll.first.min(limit);
                 if let Some(selection) = self
@@ -655,6 +659,23 @@ impl Route {
                 }
                 fail(message);
             }
+        }
+    }
+    fn browser_list_count(&self) -> usize {
+        self.browser_panel
+            .list_count(self.browser.results.len(), &self.strings)
+    }
+    fn direct_entry(&mut self, open: bool) {
+        self.browser_panel.direct_open = open;
+        self.browser.editing = open;
+        if let Ok(layout) = self.browser_panel.list_layout() {
+            let count = self.browser_list_count();
+            let limit = count.saturating_sub(layout.visible_rows());
+            self.browser.scroll.first = if open {
+                limit
+            } else {
+                self.browser.scroll.first.min(limit)
+            };
         }
     }
     fn browser_controls(&self) -> Vec<(usize, [f32; 4], Vec<u8>, bool)> {
@@ -791,7 +812,10 @@ impl Route {
                 .find(|(_, b, _, enabled)| *enabled && inside(*b, p))
                 .map(|(id, ..)| Target::Browser(*id))
                 .or_else(|| {
-                    if self.worker.is_none() && inside(self.browser_panel.control_bounds(1), p) {
+                    if self.worker.is_none()
+                        && self.browser_panel.direct_open
+                        && inside(self.browser_panel.control_bounds(1), p)
+                    {
                         Some(Target::Browser(1))
                     } else if self.worker.is_none() {
                         self.browser_panel
@@ -804,8 +828,21 @@ impl Route {
                                 self.browser_panel
                                     .list_layout()
                                     .ok()?
-                                    .hit(p, self.browser.scroll.first, self.browser.results.len())
-                                    .map(Target::BrowserRow)
+                                    .hit(p, self.browser.scroll.first, self.browser_list_count())
+                                    .and_then(|row| {
+                                        if row < self.browser.results.len() {
+                                            Some(Target::BrowserRow(row))
+                                        } else if self
+                                            .browser_panel
+                                            .direct_row(self.browser.results.len(), &self.strings)
+                                            .ok()
+                                            == Some(row)
+                                        {
+                                            Some(Target::BrowserDirect)
+                                        } else {
+                                            None
+                                        }
+                                    })
                             })
                     } else {
                         None
@@ -874,12 +911,13 @@ impl Route {
         self.press = None;
         self.setup_input.cancel();
         self.browser_input = BrowserInput::default();
+        self.browser.editing = false;
     }
     fn browser_arrow_enabled(&self, a: browser_panel::ScrollAction) -> bool {
         self.browser_info()
             .and_then(|info| {
                 self.browser_panel
-                    .limit(a.description, self.browser.results.len(), &info[4])
+                    .limit(a.description, self.browser_list_count(), &info[4])
             })
             .is_ok_and(|max| max > 0)
     }
@@ -925,7 +963,7 @@ impl Route {
             _ => None,
         };
         if self.browser_input.picker.sample(arrow, service)
-            || first && matches!(target, Some(Target::BrowserRow(_)))
+            || first && matches!(target, Some(Target::BrowserRow(_) | Target::BrowserDirect))
         {
             self.activate(target, p);
         }
@@ -977,6 +1015,9 @@ impl Route {
         }
         self.sample_setup(p, down, false);
         if down {
+            if self.page == Page::Browser {
+                self.browser.editing = target == Some(Target::Browser(1));
+            }
             self.press = target;
             self.sample_browser(p, true, false);
             if self.page == Page::Lobby && self.notice.is_none() {
@@ -1001,7 +1042,7 @@ impl Route {
                 && !matches!(target, Some(Target::Setup(a)) if !a.release_button())
                 && !matches!(
                     target,
-                    Some(Target::BrowserRow(_) | Target::BrowserScroll(_))
+                    Some(Target::BrowserRow(_) | Target::BrowserScroll(_) | Target::BrowserDirect)
                 )
             {
                 self.activate(target, p);
@@ -1024,30 +1065,32 @@ impl Route {
         match target {
             Some(Target::Name) => (),
             Some(Target::Browser(0)) if !self.browser.join_only => self.open_host_setup()?,
-            Some(Target::Browser(1)) => self.browser.editing = true,
+            Some(Target::BrowserDirect) => self.direct_entry(!self.browser_panel.direct_open),
+            Some(Target::Browser(1)) => self.direct_entry(true),
             Some(Target::Browser(2)) => {
                 let address = direct_address(&self.browser.address, self.browser.port)?;
                 self.browser.selected = None;
                 self.browser.scroll.description_first = 0;
-                self.browser.editing = false;
                 self.worker = Some(Handle::open(Open::Probe(address))?);
+                self.direct_entry(false);
             }
             Some(Target::BrowserRow(row)) => {
                 if let Some(result) = self.browser.results.get(row) {
                     self.browser.map_missing = self.map_missing(result);
                     self.browser.address = result.address.to_string();
                     self.browser.selected = Some(row);
-                    self.browser.editing = false;
                     self.browser.scroll.description_first = 0;
+                    self.direct_entry(false);
                 }
             }
             Some(Target::BrowserScroll(action)) => {
                 let info = self.browser_info()?;
+                let rows = self.browser_list_count();
                 self.browser_panel.activate_scroll(
                     &mut self.browser.scroll,
                     action,
                     p.unwrap_or_default(),
-                    self.browser.results.len(),
+                    rows,
                     &info[4],
                 )?;
             }
@@ -1184,7 +1227,9 @@ impl Route {
             return false;
         }
         match self.page {
-            Page::Browser => self.browser.editing && self.worker.is_none(),
+            Page::Browser => {
+                self.browser_panel.direct_open && self.browser.editing && self.worker.is_none()
+            }
             Page::Setup => self.setup.as_ref().is_some_and(|s| s.name_focused),
             Page::Lobby => self.lobby_focus != LobbyFocus::None,
             _ => false,
@@ -1255,13 +1300,9 @@ impl Route {
             && let Some(p) = p
         {
             let result = self.browser_info().and_then(|info| {
-                self.browser_panel.wheel(
-                    &mut self.browser.scroll,
-                    p,
-                    delta,
-                    self.browser.results.len(),
-                    &info[4],
-                )
+                let rows = self.browser_list_count();
+                self.browser_panel
+                    .wheel(&mut self.browser.scroll, p, delta, rows, &info[4])
             });
             if let Err(error) = result {
                 fail(error);
@@ -1302,6 +1343,7 @@ impl Route {
         self.map_prompt = None;
         self.browser.invalidate();
         self.browser.editing = false;
+        self.browser_panel.direct_open = false;
         if self.page == Page::Browser {
             self.visible = false;
         } else {
@@ -1425,6 +1467,14 @@ impl Route {
                     ui_tick: self.roster_panel.ui_tick,
                     strings: &self.strings,
                     controls: &controls,
+                    direct_label: &encode(
+                        &self.map,
+                        if self.browser_panel.direct_open {
+                            b"Close IP entry"
+                        } else {
+                            b"Direct IP..."
+                        },
+                    )?,
                     address: &encode(&self.map, self.browser.address.as_bytes())?,
                     editing: self.browser.editing,
                     probing: self.worker.is_some(),
@@ -2056,6 +2106,148 @@ mod tests {
             (h.session_name, h.difficulty, h.objective_target),
             (b"PlayerX".to_vec(), 1, 1200.)
         );
+    }
+
+    fn direct_ip_action_point(route: &Route) -> [f32; 2] {
+        let row = route
+            .browser_panel
+            .direct_row(route.browser.results.len(), &route.strings)
+            .unwrap();
+        route
+            .browser_panel
+            .list_layout()
+            .unwrap()
+            .text_origin(row - route.browser.scroll.first)
+    }
+    fn hold_direct_ip_action(route: &mut Route) {
+        let point = direct_ip_action_point(route);
+        assert!(route.target(point) == Some(Target::BrowserDirect));
+        route.mouse(Some(point), true);
+        for _ in 0..5 {
+            route.service_held();
+        }
+        route.mouse(Some(point), false);
+    }
+    #[test]
+    fn direct_ip_action_reflows_once_and_retains_draft_without_selecting_a_session() {
+        let mut route = test_route();
+        route.browser_panel = BrowserPanel::input_fixture();
+        assert!(!route.is_editing());
+        assert!(route.browser.results.is_empty());
+        hold_direct_ip_action(&mut route);
+        assert!(route.browser_panel.direct_open);
+        assert!(route.is_editing());
+        assert_eq!(route.browser.selected, None);
+        assert!(route.browser.selection().is_none());
+        route.text("192.0.2.81:4567");
+        hold_direct_ip_action(&mut route);
+        assert!(route.visible);
+        assert!(!route.browser_panel.direct_open);
+        assert!(!route.is_editing());
+        hold_direct_ip_action(&mut route);
+        assert_eq!(route.browser.address, "192.0.2.81:4567");
+        hold_direct_ip_action(&mut route);
+        assert!(!route.browser_panel.direct_open);
+        assert!(route.browser.results.is_empty());
+        assert!(route.browser_rows().unwrap().is_empty());
+
+        // With a full list, expansion moves the action into the smaller viewport.
+        route.browser.results = (0..18)
+            .map(|i| probe_selection(b"fiction.lua", 4000 + i))
+            .collect();
+        route.scroll(Some([30., 80.]), 100);
+        let collapsed = route.browser_panel.list_layout().unwrap().visible_rows();
+        hold_direct_ip_action(&mut route);
+        assert!(route.browser_panel.direct_open);
+        assert!(route.browser_panel.list_layout().unwrap().visible_rows() < collapsed);
+        assert!(route.target(direct_ip_action_point(&route)) == Some(Target::BrowserDirect));
+        for _ in 0..5 {
+            route.service_held();
+        }
+        assert!(route.browser_panel.direct_open);
+        route
+            .activate_inner(Some(Target::BrowserRow(route.browser.scroll.first)), None)
+            .unwrap();
+        assert!(!route.browser_panel.direct_open);
+        assert!(route.browser.selection().is_some());
+        route.scroll(Some([30., 80.]), 100);
+        hold_direct_ip_action(&mut route);
+        route.back();
+        assert!(
+            !route.visible,
+            "Back still leaves the browser when the entry is open"
+        );
+        assert!(!route.browser_panel.direct_open);
+    }
+    #[test]
+    fn direct_ip_entry_refocuses_on_press_filters_text_and_keeps_invalid_submission_editable() {
+        let mut route = test_route();
+        route.browser_panel = BrowserPanel::input_fixture();
+        hold_direct_ip_action(&mut route);
+        route.text("invalid address\n\t\u{e9}");
+        assert_eq!(route.browser.address, "invalidaddress");
+        route.commit_text();
+        assert!(route.worker.is_none());
+        assert!(route.is_editing());
+        route.cancel_input();
+        assert!(!route.is_editing());
+        let entry = route.browser_panel.control_bounds(1);
+        route.mouse(Some([entry[0] + 2., entry[1] + 2.]), true);
+        assert!(route.is_editing());
+        route.erase();
+        route.text(&"f".repeat(90));
+        assert_eq!(route.browser.address.len(), 64);
+        route.cancel_input();
+        route.erase();
+        assert_eq!(route.browser.address.len(), 64);
+    }
+    #[test]
+    fn direct_ip_return_probes_a_real_endpoint_and_restores_the_browser() {
+        let host = host_route();
+        let address = host.view.as_ref().unwrap().address;
+        let mut route = test_route();
+        route.browser_panel = BrowserPanel::input_fixture();
+        route.browser.discovery_started = true; // Isolate the explicit TCP path.
+        hold_direct_ip_action(&mut route);
+        route.text(&address.to_string());
+        route.commit_text();
+        assert!(route.worker.is_some());
+        assert!(!route.browser_panel.direct_open);
+        assert!(!route.is_editing());
+        assert!(route.browser.results.is_empty());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while route.browser.results.is_empty() {
+            assert!(std::time::Instant::now() < deadline, "direct probe missing");
+            route.poll();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(route.browser.results.len(), 1);
+        assert_eq!(route.browser.results[0].address, address);
+        assert!(
+            route.browser.selection().is_none(),
+            "a probe is not a selection"
+        );
+        let point = route.browser_panel.list_layout().unwrap().text_origin(0);
+        route.mouse(Some(point), true);
+        route.service_held();
+        route.mouse(Some(point), false);
+        assert!(route.browser.selection().is_some());
+    }
+
+    #[test]
+    fn direct_ip_address_blurs_on_other_press() {
+        let mut route = test_route();
+        route.browser_panel = BrowserPanel::input_fixture();
+        route
+            .activate_inner(Some(Target::Browser(1)), None)
+            .unwrap();
+        assert!(route.is_editing());
+        route.text("192.0.2.81");
+        route.mouse(Some([510., 310.]), true);
+        assert!(!route.is_editing());
+        route.text("ignored");
+        route.erase();
+        assert_eq!(route.browser.address, "192.0.2.81");
     }
 
     #[test]
