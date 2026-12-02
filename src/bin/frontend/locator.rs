@@ -2565,6 +2565,7 @@ impl Assets {
             city_info: false,
             city_people: None,
             people_mode: 0,
+            people_white: false,
             polls: None,
             poll_category: None,
             world_hover_category: None,
@@ -2651,11 +2652,7 @@ impl Assets {
         // 0x42a752 submits residents on every City View page. Other pages
         // retain the marker mode selected by City Information (global5336bc).
         if d_body && layers.citizen_dots {
-            let white_people = state
-                .strategic_state
-                .as_ref()
-                .filter(|_| !state.city_info)
-                .map_or(matches!(report_mode, 2..=4), |s| s.marker_mode == 0);
+            let white_people = state.white_people(report_mode);
             let mut dots = self.people_dot.clone();
             if let Some(report) = &state.city_people {
                 let matrix = glam::Mat4::from_cols_array(&scene.camera);
@@ -3932,6 +3929,7 @@ pub struct Locator {
     pub city_info: bool,
     city_people: Option<crate::city_people::Report>,
     people_mode: usize,
+    people_white: bool,
     polls: Option<[openmt2001::consumer_poll::Poll; 52]>,
     poll_category: Option<usize>,
     world_hover_category: Option<usize>,
@@ -4051,6 +4049,16 @@ impl Locator {
         }
         self.flash_tick = tick;
     }
+    fn white_people(&self, report_mode: u32) -> bool {
+        if let Some(state) = &self.strategic_state {
+            return if self.city_info {
+                matches!(report_mode, 2..=4)
+            } else {
+                state.marker_mode == 0
+            };
+        }
+        self.people_white
+    }
     pub(crate) fn navigation_report_mode(&self) -> u32 {
         if let Some(state) = &self.strategic_state {
             return state.report_mode;
@@ -4169,6 +4177,7 @@ impl Locator {
         self.poll_info = old.poll_info && self.polls.is_some();
         self.player_info = old.player_info && !self.player.players.is_empty();
         self.people_mode = old.people_mode.min(3);
+        self.people_white = old.people_white;
         self.ownership_mode = old.ownership_mode && self.ownership.is_some();
         self.rights_mode = old.rights_mode && self.rights.is_some();
         self.prestige_mode = old.prestige_mode && self.prestige.is_some();
@@ -4771,8 +4780,10 @@ impl Locator {
             }
             Action::PeopleStep(right) => {
                 self.people_mode = crate::people_markers::step(self.people_mode, right);
+                self.people_white = false;
             }
             Action::CityMode(ownership) => {
+                self.people_white = ownership != 0;
                 // 0x410bc0 -> 0x4105c7: even the active People tab resets.
                 if ownership == 0 {
                     self.people_mode = 0;
@@ -4797,6 +4808,10 @@ impl Locator {
             Action::City => {
                 // 0x410ee0 re-applies the retained City page on a tab change.
                 // Showing the existing panel (0x40f550) does not do this.
+                if !self.city_info {
+                    self.people_white =
+                        self.prestige_mode || self.rights_mode || self.ownership_mode;
+                }
                 if !self.city_info
                     && !self.prestige_mode
                     && !self.rights_mode
@@ -7178,6 +7193,7 @@ pub mod refresh_ui_tests {
             city_info: false,
             city_people: None,
             people_mode: 0,
+            people_white: false,
             polls: None,
             poll_category: None,
             world_hover_category: None,
