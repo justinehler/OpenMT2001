@@ -2,18 +2,8 @@
 //! App's event-finalization seam. No Intro renderer, decoder or device needed.
 use super::*;
 use crate::settings_menu::{Assets as SettingsAssets, Button, Page};
-use std::{fs, path::PathBuf};
-struct Scratch(PathBuf);
-impl Scratch {
-    fn new() -> Self {
-        Self(openmt2001::fixtures::unique_scratch("TEST_SCRATCH"))
-    }
-}
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
+use openmt2001::fixtures::ScratchDirectory;
+use std::fs;
 fn fixture(root: &std::path::Path) -> (Menu, SettingsAssets, Owner) {
     let read = |key| fs::read(openmt2001::fixtures::path(key)).unwrap();
     let directory = read("OPENMT2001_ARCHIVE_DIR");
@@ -60,7 +50,7 @@ fn fixture(root: &std::path::Path) -> (Menu, SettingsAssets, Owner) {
 #[test]
 #[ignore = "requires original Menu assets and executable; CPU only"]
 fn profile_selection_back_loads_highlighted_preferences_and_tutorial_progress() {
-    let scratch = Scratch::new();
+    let scratch = ScratchDirectory::new("TEST_SCRATCH");
     fs::write(
         scratch.0.join("profiles.txt"),
         "OpenMT2001 profiles 1\n0\nAlice\nBob\n",
@@ -168,7 +158,7 @@ fn edit_to25(menu: &mut Menu, assets: &SettingsAssets, cells: &mut Cells<'_>, ow
 #[test]
 #[ignore = "requires supplied original Menu assets; no GPU or audio device"]
 fn settings_credits_retained_menu_preserves_profile_and_audio_levels() {
-    let scratch = Scratch::new();
+    let scratch = ScratchDirectory::new("TEST_SCRATCH");
     let (mut menu, assets, owner) = fixture(&scratch.0);
     menu.participant_test_named_profile("Credits Player");
     let mut profile = None;
@@ -217,7 +207,7 @@ fn settings_credits_retained_menu_preserves_profile_and_audio_levels() {
 #[test]
 #[ignore = "private original Menu assets, CPU only; same App event commit consumer"]
 fn actual_menu_edit_then_loss_gain_commits_before_prefix_and_unchanged_draw_does_not_reseed() {
-    let scratch = Scratch::new();
+    let scratch = ScratchDirectory::new("TEST_SCRATCH");
     let (mut menu, assets, owner) = fixture(&scratch.0);
     menu.participant_test_named_profile("PF edit");
     let mut profile = None;
@@ -277,7 +267,7 @@ fn actual_menu_edit_then_loss_gain_commits_before_prefix_and_unchanged_draw_does
 #[test]
 #[ignore = "private original Menu assets, CPU only; actual changed profile identity with equal durable levels"]
 fn equal_level_profile_change_forwards_once_preserving_saved_snapshot_and_desired_pause() {
-    let scratch = Scratch::new();
+    let scratch = ScratchDirectory::new("TEST_SCRATCH");
     let (mut menu, assets, owner) = fixture(&scratch.0);
     menu.participant_test_named_profile("PF first");
     let mut profile = None;
@@ -343,7 +333,7 @@ fn equal_level_profile_change_forwards_once_preserving_saved_snapshot_and_desire
 #[test]
 #[ignore = "requires original Menu assets and executable; CPU only"]
 fn settings_reset_actual_menu_commits_defaults_to_process_and_selected_profile() {
-    let scratch = Scratch::new();
+    let scratch = ScratchDirectory::new("TEST_SCRATCH");
     let (mut menu, assets, owner) = fixture(&scratch.0);
     menu.participant_test_named_profile("Reset selected");
     let selected = menu.current_settings_path().unwrap();

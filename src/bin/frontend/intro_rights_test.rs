@@ -8,8 +8,8 @@ fn skirmish_auction_spotlights_capture() {
     std::thread::Builder::new()
         .stack_size(32 * 1024 * 1024)
         .spawn(|| {
-            let root = openmt2001::fixtures::scratch("AUCTION_SPOTLIGHTS")
-                .join(format!("profiles-{}", std::process::id()));
+            let scratch = openmt2001::fixtures::ScratchDirectory::new("AUCTION_SPOTLIGHTS");
+            let root = scratch.0.clone();
             let inputs = camera_producer_live_tests::inputs(root.clone());
             let camera = fresh_city_camera().0;
             use openmt2001::skirmish::roster::{Kind, Participant};

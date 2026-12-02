@@ -2193,9 +2193,10 @@ mod tests {
 
     #[test]
     fn local_action_cli_accepts_save_and_refuses_unsupported_scripts() {
-        let root = openmt2001::fixtures::scratch("HEADLESS_LOCAL_ACTIONS_PARSE");
+        let scratch = openmt2001::fixtures::ScratchDirectory::new("HEADLESS_LOCAL_ACTIONS_PARSE");
+        let root = scratch.0.clone();
         std::fs::create_dir_all(&root).unwrap();
-        let file = root.join(format!("actions-{}.txt", std::process::id()));
+        let file = root.join("actions.txt");
         let parse_file = || {
             parse(&[
                 "--save",
@@ -2270,8 +2271,8 @@ mod tests {
             .category;
         let start = save.clock().unwrap().timing[0];
         let command_tick = start + 1;
-        let root = openmt2001::fixtures::scratch("HEADLESS_LOCAL_PRICE")
-            .join(format!("price-{}", std::process::id()));
+        let scratch = openmt2001::fixtures::ScratchDirectory::new("HEADLESS_LOCAL_PRICE");
+        let root = scratch.0.clone();
         let mut options = fixture_options(Start::Save { path, seed: 0 }, 28);
         options.actions =
             Some(actions::Script::parse(&format!("{command_tick} price {category} 0 +1")).unwrap());
@@ -2325,7 +2326,8 @@ mod tests {
     #[test]
     #[ignore = "requires original assets and the in-progress original save"]
     fn session_save_result_skips_write_without_failing_run() {
-        let root = openmt2001::fixtures::scratch("HEADLESS_RESULT_SAVE");
+        let scratch = openmt2001::fixtures::ScratchDirectory::new("HEADLESS_RESULT_SAVE");
+        let root = scratch.0.clone();
         std::fs::create_dir_all(&root).unwrap();
         let output = root.join("ended.sav");
         let mut options = fixture_options(
@@ -2490,8 +2492,8 @@ mod tests {
         let (end, plain_report) = run_once(&plain);
         assert_eq!(end, End::Ticks, "{plain_report}");
         let start = tick_of(plain_report.lines().next().unwrap());
-        let root = openmt2001::fixtures::scratch("HEADLESS_FINE_WINDOW")
-            .join(format!("fine-window-{}", std::process::id()));
+        let scratch = openmt2001::fixtures::ScratchDirectory::new("HEADLESS_FINE_WINDOW");
+        let root = scratch.0.clone();
         let mut fine = plain.clone();
         fine.fine_window = Some(FineWindow {
             start: start + 26,
@@ -2551,8 +2553,8 @@ mod tests {
     #[ignore = "requires original assets and an original day-1 autosave of campaign level 9 (Last Man Standing, Bronze/Easy)"]
     fn ai_auction_checkpoints_save_and_resume() {
         let source = openmt2001::fixtures::path("CAMPAIGN_LMS_EASY_DAY1");
-        let root = openmt2001::fixtures::scratch("HEADLESS_AI_AUCTION")
-            .join(format!("ai-auction-{}", std::process::id()));
+        let scratch = openmt2001::fixtures::ScratchDirectory::new("HEADLESS_AI_AUCTION");
+        let root = scratch.0.clone();
         let start = |path: &Path| Start::Save {
             path: path.to_owned(),
             seed: 0,

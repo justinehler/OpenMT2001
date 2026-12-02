@@ -941,15 +941,8 @@ fn original_city_refresh_matches_independent_prepare() {
     // Parent must supply a unique on-disk directory; never use shared /tmp.
     let parent = openmt2001::fixtures::scratch("EQ_SCRATCH");
     assert!(parent.is_absolute() && parent.is_dir());
-    let owned = parent.join(format!("city-refresh-{}", std::process::id()));
-    fs::create_dir(&owned).expect("scratch must be uniquely owned");
-    struct Cleanup(PathBuf);
-    impl Drop for Cleanup {
-        fn drop(&mut self) {
-            fs::remove_dir_all(&self.0).unwrap();
-        }
-    }
-    let _cleanup = Cleanup(owned.clone());
+    let scratch = openmt2001::fixtures::ScratchDirectory::new("EQ_SCRATCH");
+    let owned = scratch.0.clone();
     let read = |key| fs::read(openmt2001::fixtures::path(key)).unwrap();
     let executable = read("OPENMT2001_EXE");
     let directory = read("OPENMT2001_ARCHIVE_DIR");
@@ -2309,6 +2302,8 @@ fn sandbox_and_bonus_launch_use_retained_hubs() {
             let executable = read("OPENMT2001_EXE");
             let exe_path = openmt2001::fixtures::path("EXE");
             let image = openmt2001::pe::PeImage::parse(&executable).unwrap();
+            let profile_scratch =
+                openmt2001::fixtures::ScratchDirectory::new("omt-v2-capture-profiles");
             let inputs = SceneInputs {
                 game_data: test_game_data(&executable),
                 capabilities: openmt2001::executable::notice::Report::current(),
@@ -2316,7 +2311,7 @@ fn sandbox_and_bonus_launch_use_retained_hubs() {
                 compatibility: crate::compatibility::Mode::StrictV14,
                 style: test_board_style(&executable),
                 time_runtime: Default::default(),
-                profile_root: std::env::temp_dir().join("omt-v2-capture-profiles"),
+                profile_root: profile_scratch.0.clone(),
                 character_names: crate::fresh_city::character_names(
                     &image,
                     &exe_path
@@ -2469,13 +2464,14 @@ fn building_tree_saved_snapshot_retention() {
             let parameter = openmt2001::fixtures::path("PARAMETERS");
             let executable = read("OPENMT2001_EXE");
             let exe_path = openmt2001::fixtures::path("EXE");
+            let profile_scratch = openmt2001::fixtures::ScratchDirectory::new("tree-snapshot-profiles");
             let inputs = SceneInputs {
         game_data: test_game_data(&executable),
         capabilities: openmt2001::executable::notice::Report::current(),
                 process_runtime:None,
                 compatibility: crate::compatibility::Mode::Modern,
                 style: test_board_style(&executable), time_runtime: Default::default(),
-                profile_root: std::env::temp_dir().join("tree-snapshot-profiles"),
+                profile_root: profile_scratch.0.clone(),
                 character_names: crate::fresh_city::character_names(
                     &openmt2001::pe::PeImage::parse(&executable).unwrap(),
                     &exe_path.parent().unwrap().parent().unwrap().join("US/language/usa"),
@@ -2562,12 +2558,9 @@ fn building_tree_saved_snapshot_retention() {
                     let _ = inputs.inspect_fresh(&mut session,camera,&mut cache).unwrap();
                     assert!(!std::sync::Arc::ptr_eq(&retained,&cache.tree_instances.as_ref().unwrap().1));
                     let bytes = session.save_v2(&image,session.saved_cameras.unwrap(),1).unwrap();
-                    let path = std::env::temp_dir().join(format!("building-tree-roundtrip-{}-{}.sav",
-                        std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
-                    struct SavedFixture(PathBuf);
-                    impl Drop for SavedFixture { fn drop(&mut self) { let _ = fs::remove_file(&self.0); } }
+                    let fixture = openmt2001::fixtures::ScratchDirectory::new("BUILDING_TREE_ROUNDTRIP");
+                    let path = fixture.0.join("roundtrip.sav");
                     let mut output = fs::OpenOptions::new().write(true).create_new(true).open(&path).unwrap();
-                    let fixture = SavedFixture(path.clone());
                     std::io::Write::write_all(&mut output,&bytes).unwrap();
                     drop(output);
                     let (_, mut resumed) = inputs.saved_preview(&path,camera,&mut SnapshotCache::default()).unwrap();
@@ -2606,6 +2599,7 @@ fn load_menu_uses_retained_original_session() {
         let parameter = openmt2001::fixtures::path("PARAMETERS");
         let executable = read("OPENMT2001_EXE");
         let exe_path = openmt2001::fixtures::path("EXE");
+        let profile_scratch = openmt2001::fixtures::ScratchDirectory::new("omt-v2-capture-profiles");
         let inputs = SceneInputs {
         game_data: test_game_data(&executable),
         capabilities: openmt2001::executable::notice::Report::current(),
@@ -2613,7 +2607,7 @@ fn load_menu_uses_retained_original_session() {
             compatibility: crate::compatibility::Mode::StrictV14,
                 style: test_board_style(&executable),
                 time_runtime: Default::default(),
-                profile_root: std::env::temp_dir().join("omt-v2-capture-profiles"),
+                profile_root: profile_scratch.0.clone(),
             character_names: crate::fresh_city::character_names(
                 &openmt2001::pe::PeImage::parse(&executable).unwrap(),
                 &exe_path.parent().unwrap().parent().unwrap().join("US/language/usa"),
@@ -2877,6 +2871,8 @@ fn capture_saved_appearance_against_plain_city() {
             let installer = parameter.parent().unwrap().parent().unwrap().to_path_buf();
             let language = installer.join("US/language/usa");
             let executable = read("OPENMT2001_EXE");
+            let profile_scratch =
+                openmt2001::fixtures::ScratchDirectory::new("omt-v2-capture-profiles");
             let inputs = SceneInputs {
                 game_data: test_game_data(&executable),
                 capabilities: openmt2001::executable::notice::Report::current(),
@@ -2884,7 +2880,7 @@ fn capture_saved_appearance_against_plain_city() {
                 compatibility: crate::compatibility::Mode::StrictV14,
                 style: test_board_style(&executable),
                 time_runtime: Default::default(),
-                profile_root: std::env::temp_dir().join("omt-v2-capture-profiles"),
+                profile_root: profile_scratch.0.clone(),
                 character_names: crate::fresh_city::character_names(
                     &openmt2001::pe::PeImage::parse(&executable).unwrap(),
                     &language,
@@ -2957,6 +2953,7 @@ fn capture_static_details_against_fresh_city() {
             let language = installer.join("US/language/usa");
             let executable = read("OPENMT2001_EXE");
             let image = openmt2001::pe::PeImage::parse(&executable).unwrap();
+            let profile_scratch = openmt2001::fixtures::ScratchDirectory::new("omt-v2-capture-profiles");
             let inputs = SceneInputs {
         game_data: test_game_data(&executable),
         capabilities: openmt2001::executable::notice::Report::current(),
@@ -2964,7 +2961,7 @@ fn capture_static_details_against_fresh_city() {
             compatibility: crate::compatibility::Mode::StrictV14,
                 style: test_board_style(&executable),
                 time_runtime: Default::default(),
-                profile_root: std::env::temp_dir().join("omt-v2-capture-profiles"),
+                profile_root: profile_scratch.0.clone(),
                 character_names: crate::fresh_city::character_names(&image, &language).unwrap(),
                 installer, language,
                 maps: openmt2001::fixtures::path("MAP")
@@ -3178,6 +3175,7 @@ fn fresh_preview_worker_retains_session_until_inspection_closes_body() {
     let parameter = openmt2001::fixtures::path("PARAMETERS");
     let executable = read("OPENMT2001_EXE");
     let exe_path = openmt2001::fixtures::path("EXE");
+    let profile_scratch = openmt2001::fixtures::ScratchDirectory::new("omt-v2-capture-profiles");
     let inputs = SceneInputs {
         game_data: test_game_data(&executable),
         capabilities: openmt2001::executable::notice::Report::current(),
@@ -3185,7 +3183,7 @@ fn fresh_preview_worker_retains_session_until_inspection_closes_body() {
         compatibility: crate::compatibility::Mode::StrictV14,
         style: test_board_style(&executable),
         time_runtime: Default::default(),
-        profile_root: std::env::temp_dir().join("omt-v2-capture-profiles"),
+        profile_root: profile_scratch.0.clone(),
         character_names: crate::fresh_city::character_names(
             &openmt2001::pe::PeImage::parse(&executable).unwrap(),
             &exe_path
@@ -4556,6 +4554,7 @@ fn starting_out_early_controls_and_options_remain_live() {
     let parameter = openmt2001::fixtures::path("PARAMETERS");
     let executable = read("OPENMT2001_EXE");
     let exe_path = openmt2001::fixtures::path("EXE");
+    let profile_scratch = openmt2001::fixtures::ScratchDirectory::new("omt-v2-capture-profiles");
     let inputs = SceneInputs {
         game_data: test_game_data(&executable),
         capabilities: openmt2001::executable::notice::Report::current(),
@@ -4563,7 +4562,7 @@ fn starting_out_early_controls_and_options_remain_live() {
         compatibility: crate::compatibility::Mode::StrictV14,
         style: test_board_style(&executable),
         time_runtime: Default::default(),
-        profile_root: std::env::temp_dir().join("omt-v2-capture-profiles"),
+        profile_root: profile_scratch.0.clone(),
         character_names: crate::fresh_city::character_names(
             &openmt2001::pe::PeImage::parse(&executable).unwrap(),
             &exe_path
@@ -4965,6 +4964,8 @@ fn normal_city_draws_landlord_corner_medallions() {
                 .parent()
                 .unwrap()
                 .join("US/language/usa");
+            let profile_scratch =
+                openmt2001::fixtures::ScratchDirectory::new("landlord-medallion-profiles");
             let inputs = SceneInputs {
                 game_data: test_game_data(&executable),
                 capabilities: openmt2001::executable::notice::Report::current(),
@@ -4972,7 +4973,7 @@ fn normal_city_draws_landlord_corner_medallions() {
                 compatibility: crate::compatibility::Mode::Modern,
                 style: test_board_style(&executable),
                 time_runtime: Default::default(),
-                profile_root: std::env::temp_dir().join("landlord-medallion-profiles"),
+                profile_root: profile_scratch.0.clone(),
                 character_names: crate::fresh_city::character_names(
                     &openmt2001::pe::PeImage::parse(&executable).unwrap(),
                     &language,

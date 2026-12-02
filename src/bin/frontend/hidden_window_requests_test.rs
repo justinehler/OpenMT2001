@@ -10,12 +10,13 @@ fn auction_requests_are_answered_without_a_redraw() {
     std::thread::Builder::new()
         .stack_size(32 * 1024 * 1024)
         .spawn(|| {
-            let root = openmt2001::fixtures::scratch("TOOLBAR_RIGHT_TEST_ROOT");
+            let scratch = openmt2001::fixtures::ScratchDirectory::new("TOOLBAR_RIGHT_TEST_ROOT");
+            let root = scratch.0.clone();
             let save = openmt2001::fixtures::path("SAVE_ONE");
             let exe = openmt2001::fixtures::path("EXE");
             let params = openmt2001::fixtures::path("PARAMETERS");
             let directory = openmt2001::fixtures::path("ARCHIVE_DIR");
-            let profiles = root.join(format!("hidden-window-{}", std::process::id()));
+            let profiles = root.join("profiles");
             let mut builder = EventLoop::builder();
             builder.with_x11().with_any_thread(true);
             let event_loop = builder.build().unwrap();
