@@ -616,8 +616,9 @@ fn resolve_workflow(
                 return Ok(None);
             }
         };
-        crate::durable_write::source_paths::protect(std::slice::from_ref(&folder))
-            .map_err(|e| e.to_string())?;
+        // Discovery accepts a parent containing the installed game. Protect
+        // the detected input tree, rather than unrelated settings beside it.
+        protect_detected_source(&folder, &detected)?;
         let result = match detected {
             super::disc::Detected::Installed(mut paths) => {
                 let mut source = SourceSpec::inspect(&folder, &paths, true)?;
@@ -707,6 +708,13 @@ fn resolve_workflow(
             }
         }
     }
+}
+fn protect_detected_source(folder: &Path, detected: &super::disc::Detected) -> Result<(), String> {
+    let input_root = match detected {
+        super::disc::Detected::Installed(paths) => &paths.assets,
+        super::disc::Detected::Disc(_) => folder,
+    };
+    crate::durable_write::source_paths::protect(&[input_root.to_owned()]).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]

@@ -40,6 +40,33 @@ fn valid_legacy_defaults_do_not_reopen_setup_after_saving_acknowledgements() {
     }
 }
 #[test]
+fn selected_parent_does_not_block_settings_outside_the_detected_installation() {
+    let root = tempfile::tempdir().unwrap();
+    let paths = crate::player_config::discovery::tests::tree(&root.path().join("invented-install"));
+    let file = root.path().join("settings/config.json");
+    protect_detected_source(
+        root.path(),
+        &super::super::disc::Detected::Installed(paths.clone()),
+    )
+    .unwrap();
+    let source = SourceSpec::inspect(root.path(), &paths, true).unwrap();
+    let mut config = Config {
+        game: Some(paths.clone()),
+        ..Default::default()
+    };
+    config
+        .extensions
+        .insert("setup_source".into(), serde_json::to_value(source).unwrap());
+    config.save(&file).unwrap();
+    let saved = Config::load(&file).unwrap();
+    assert_eq!(
+        saved.extensions["setup_source"]["path"],
+        paths.assets.canonicalize().unwrap().to_str().unwrap()
+    );
+    assert!(paths.executable.is_file());
+    assert!(!paths.assets.join("Standard").exists());
+}
+#[test]
 fn corrupt_saved_source_opens_picker_even_with_valid_working_directory_defaults() {
     let temp = tempfile::tempdir().unwrap();
     let tree = crate::player_config::discovery::tests::tree;

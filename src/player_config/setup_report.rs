@@ -19,7 +19,9 @@ impl SourceSpec {
             _ => discovery::digest(&paths.executable)?,
         };
         Ok(Self {
-            path: source.canonicalize().map_err(|e| e.to_string())?,
+            path: if installed { &paths.assets } else { source }
+                .canonicalize()
+                .map_err(|e| e.to_string())?,
             kind: if installed {
                 "Installed folder"
             } else if source.is_file() {
