@@ -15,6 +15,14 @@ pub(super) fn tertiary() -> Tertiary {
             let mut model = primitive::model(2);
             model.source.panel = PanelId::Auction(i as u8);
             model.source.path = path;
+            if i == 2 {
+                for frame in &mut model.frames {
+                    for vertex in frame {
+                        vertex[0] *= 11.;
+                        vertex[1] *= 5.;
+                    }
+                }
+            }
             let mut names = vec![
                 "PROMPT_MAIN_BACKING".to_string(),
                 "PROMPT_TITLE_AREA".to_string(),
@@ -25,6 +33,12 @@ pub(super) fn tertiary() -> Tertiary {
                 "AUCTION_MAP_TITLE".to_string(),
                 "AUCTION_MAP_AREA".to_string(),
                 "AUCTION_MAP_BACKING".to_string(),
+                "AUCTION_BID_BID_AMOUNT".to_string(),
+                "AUCTION_BID50".to_string(),
+                "AUCTION_BID100".to_string(),
+                "AUCTION_BID500".to_string(),
+                "AUCTION_PULLOUT_BUTTON".to_string(),
+                "AUCTION_PASS_BUTTON".to_string(),
             ];
             crate::time_panel::retained_regions(|name| {
                 names.push(name.to_string());
@@ -248,4 +262,9 @@ pub(super) fn through_clock(t: &mut Tertiary, fonts: &mut Fonts) {
 pub(super) fn through_layout(t: &mut Tertiary, fonts: &mut Fonts) {
     through_clock(t, fonts);
     t.construct_layout(fonts).unwrap();
+}
+
+pub(super) fn through_map(t: &mut Tertiary, fonts: &mut Fonts) {
+    through_layout(t, fonts);
+    t.construct_map(fonts).unwrap();
 }

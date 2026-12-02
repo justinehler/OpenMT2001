@@ -374,3 +374,32 @@ pub const AUCTION_LAYOUT_TITLE: u32 = 0x617;
 
 /// Auction map heading identifier in supplied language data.
 pub const AUCTION_MAP_TITLE: u32 = 0x618;
+
+/// Auction bid layout and event parameters.
+pub const AUCTION_BID_TEXT_STYLES: [u32; 2] = [3, 5];
+pub const AUCTION_BID_TEXT_IDS: [u32; 2] = [1550, 1551];
+pub const AUCTION_BID_NOTICE_INSET: i32 = 20;
+pub const AUCTION_DETAILS_KEY: usize = 5;
+pub const AUCTION_WITHDRAW_KEY: u32 = 3;
+pub const AUCTION_BID_DETAILS_WIDTH: f32 = 16.;
+pub const AUCTION_BID_BUTTON_MODE: u32 = 3;
+pub const AUCTION_BID_BUTTON_FONT: u32 = 3;
+pub const AUCTION_BID_IMAGES: [[usize; 4]; 6] = [
+    [128, 130, usize::MAX, 129],
+    [131, 133, usize::MAX, 132],
+    [134, 136, usize::MAX, 135],
+    [85, 87, usize::MAX, 86],
+    [82, 84, usize::MAX, 83],
+    [usize::MAX; 4],
+];
+pub const AUCTION_BID_BUTTON_IDS: [Option<u32>; 6] =
+    [None, None, None, Some(1553), Some(1554), None];
+pub const AUCTION_TURN_TICKS: u32 = 800;
+pub const AUCTION_BID_BLINK_MASK: u32 = 63;
+pub const AUCTION_BID_BLINK_HALF: u32 = 31;
+pub const AUCTION_TUTORIAL_ENABLE: u32 = 0x44;
+pub const AUCTION_TUTORIAL_BID_BASE: u32 = 0x41;
+pub const AUCTION_PARTICIPANT_FONT: u32 = 0;
+pub const AUCTION_NAME_STYLE: u32 = 2;
+pub const AUCTION_CASH_STYLE: u32 = 8;
+pub const AUCTION_PARTICIPANT_INSET: i32 = 2;
