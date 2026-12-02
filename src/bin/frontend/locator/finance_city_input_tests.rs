@@ -333,7 +333,7 @@ fn city_pages_keep_independent_scroll_positions_and_clamp_hidden_lists() {
     select(&mut state, 1);
     assert_eq!(
         state.city_scroll(),
-        2,
+        3,
         "hidden prestige list clamps when shorter"
     );
     select(&mut state, 3);
@@ -357,7 +357,7 @@ fn city_pages_keep_independent_scroll_positions_and_clamp_hidden_lists() {
     next.retain_refresh_ui_from(&state, [19; 2], &[], &[])
         .unwrap();
     select(&mut next, 1);
-    assert_eq!(next.city_scroll(), 5);
+    assert_eq!(next.city_scroll(), 6);
     select(&mut next, 3);
     assert_eq!(
         next.city_scroll(),
@@ -433,4 +433,112 @@ fn city_block_pointer_hover_pulses_and_selection_overrides_it() {
     .pointer();
     assert_eq!(state.hover, None);
     assert!(painted_alpha(&state, 9).is_empty());
+}
+
+#[test]
+fn rich_lists_reach_the_terminal_viewport_with_wheel_arrows_and_track_bins() {
+    for page in 0..6 {
+        let (mut assets, mut state, scene) = fixture();
+        // A whole-pitch height exposes the old extra viewport inset.
+        assets.list = [30., 80., 174., 190.];
+        state.player_info = page == 5;
+        state.city_info = matches!(page, 3 | 4);
+        state.prestige_mode = page == 3;
+        state.ownership_mode = page == 4;
+        state.my_business = page == 2;
+        state.commodity = page == 1;
+        state.rows = (0..37).map(|kind| Row { label: kind, kind }).collect();
+        state.owned_rows = (0..37)
+            .map(|label| OwnedRow {
+                label,
+                building: None,
+            })
+            .collect();
+        state.prestige = Some(prestige_report(37));
+        state.ownership = Some(ownership_report(36)); // includes one heading
+        state.player.rows = vec![
+            crate::player_info::Row {
+                style: 0,
+                label: 1,
+                amount: 7f32.to_bits(),
+            };
+            37
+        ];
+        let (layout, count) = assets.active_list(&state).unwrap();
+        assert_eq!(count, 37);
+        let visible = ((layout.list.bounds[3] - layout.list.bounds[1]) / 11.) as usize;
+        assert_eq!(layout.list.visible_rows(), visible);
+        let maximum = 38 - visible;
+        let list = center(layout.list.bounds);
+        let offset = |state: &Locator| match page {
+            2 => state.owned_scroll,
+            3 | 4 => state.city_scroll(),
+            5 => state.player.scroll,
+            _ => state.scroll,
+        };
+        route(&mut state, &assets, list).wheel(1000);
+        assert_eq!(offset(&state), maximum, "page {page}: terminal offset");
+        assert_eq!(count - offset(&state), visible - 1, "one blank slot");
+        route(&mut state, &assets, list).wheel(-1000);
+        assert_eq!(offset(&state), 0);
+        if page == 2 {
+            // Retained reports refresh owned rows in their callback, rather
+            // than rebuilding this invented list from the empty scene.
+            state.strategic_state = Some(strategic::selector_boundary_tests::state_fixture(
+                crate::compatibility::Mode::Modern,
+                strategic::EnabledBufferProvenance::Unrepresented,
+            ));
+        }
+        let arrows = ui::slider_arrows(layout.scrollbar, true);
+        let down = center(arrows[1]);
+        route(&mut state, &assets, down).button(&scene, true);
+        for _ in 0..80 {
+            state.service_held(&assets, Some(down));
+        }
+        assert_eq!(offset(&state), maximum, "page {page}: held bottom clamp");
+        route(&mut state, &assets, down).button(&scene, false);
+        let track = ui::slider_track(layout.scrollbar, true);
+        // Halfway maps to the upper middle bin with the terminal slot.
+        let mut middle = center(track);
+        middle[1] = ((track[1] + track[3]) * 0.5).ceil() as i32 * 2;
+        route(&mut state, &assets, middle).button(&scene, true);
+        state.service_held(&assets, Some(middle));
+        assert_eq!(offset(&state), (maximum + 1) / 2, "page {page}: track bin");
+        let bottom = [middle[0], ((track[3] - 1.) * 2.) as i32];
+        state.service_held(&assets, Some(bottom));
+        assert_eq!(offset(&state), maximum);
+        route(&mut state, &assets, middle).button(&scene, false);
+        state.service_held(&assets, Some(middle));
+        assert_eq!(offset(&state), maximum, "release retires track capture");
+    }
+}
+
+#[test]
+fn full_rich_viewport_enables_the_terminal_slot_but_short_lists_do_not() {
+    let (mut assets, mut state, scene) = fixture();
+    assets.list = [30., 80., 174., 190.];
+    state.player_info = false;
+    state.my_business = false;
+    for (count, expected) in [(0, 0), (9, 0), (10, 1), (11, 2)] {
+        state.rows = (0..count).map(|kind| Row { label: kind, kind }).collect();
+        route(&mut state, &assets, [100, 180]).wheel(100);
+        assert_eq!(state.scroll, expected);
+        let down = center(ui::slider_arrows(assets.scrollbar, true)[1]);
+        assert_eq!(
+            assets.hit(&state, down),
+            if expected == 0 {
+                Action::None
+            } else {
+                Action::Scroll(1)
+            }
+        );
+        if expected > 0 {
+            let last_slot = [100, (83. * 2. + 9. * 22.) as i32];
+            assert_eq!(assets.hit(&state, last_slot), Action::None);
+            route(&mut state, &assets, last_slot).button(&scene, true);
+            state.service_held(&assets, Some(last_slot));
+            route(&mut state, &assets, last_slot).button(&scene, false);
+            assert_eq!(state.selected, None);
+        }
+    }
 }

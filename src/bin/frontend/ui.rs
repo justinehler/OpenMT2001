@@ -1282,13 +1282,7 @@ fn slider_contains([l, t, r, b]: [f32; 4], [x, y]: [f32; 2]) -> bool {
 /// clamped to zero at 0x4327fe. Callers supply the actual row count; empty
 /// viewport slots are not list entries. Save/Load also use this input maximum.
 pub fn list_slider_extent(rows: usize, visible: usize) -> i32 {
-    if rows < visible {
-        0
-    } else {
-        rows.saturating_sub(visible)
-            .saturating_add(1)
-            .min(i32::MAX as usize) as i32
-    }
+    openmt2001::frontend_list::rich_scroll_maximum(rows, visible).min(i32::MAX as usize) as i32
 }
 
 pub struct Slider {

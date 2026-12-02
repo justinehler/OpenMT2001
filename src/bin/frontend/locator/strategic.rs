@@ -1133,11 +1133,12 @@ impl Locator {
             self.player.scroll = if finance_changed {
                 0
             } else {
-                self.player.scroll.min(
-                    self.player
-                        .line_count()
-                        .saturating_sub(self.player.visible_rows),
-                )
+                self.player
+                    .scroll
+                    .min(openmt2001::frontend_list::rich_scroll_maximum(
+                        self.player.line_count(),
+                        self.player.visible_rows,
+                    ))
             };
         }
         if s.tab == 0 && s.city_page == 0 {

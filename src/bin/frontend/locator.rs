@@ -1072,15 +1072,21 @@ impl Assets {
             scrollbar: layout.scrollbar,
         };
         // Reuse the native arrow textures and slider primitives. The generic
-        // list painter takes its extent as rows-visible, hence the extra row.
-        surfaces.extend(self.navigator_list().paint_scrollbar(
-            Surface::solid(),
-            &layout,
-            layout.list.visible_rows() + extent,
-            state.scroll,
-            action(state.report_scroll.hover),
-            action(state.report_scroll.pressed),
-        ));
+        // list painter includes the rich-list terminal slot in its extent.
+        surfaces.extend(
+            self.navigator_list().paint_scrollbar(
+                Surface::solid(),
+                &layout,
+                layout
+                    .list
+                    .visible_rows()
+                    .saturating_add(extent)
+                    .saturating_sub(1),
+                state.scroll,
+                action(state.report_scroll.hover),
+                action(state.report_scroll.pressed),
+            ),
+        );
     }
     fn property_control_at(
         &self,
@@ -3991,7 +3997,10 @@ fn remap_scroll<T, K: PartialEq>(
             matches.next().is_none().then_some(first)
         })
         .unwrap_or(0)
-        .min(new.len().saturating_sub(visible))
+        .min(openmt2001::frontend_list::rich_scroll_maximum(
+            new.len(),
+            visible,
+        ))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -4116,7 +4125,10 @@ impl Locator {
                     .position(|r| owned_key(r, scene) == Some(key))
             })
             .unwrap_or(0)
-            .min(self.owned_rows.len().saturating_sub(extents[1]));
+            .min(openmt2001::frontend_list::rich_scroll_maximum(
+                self.owned_rows.len(),
+                extents[1],
+            ));
         self.retain_ui_choices(old, extents[0], extents[1])?;
         self.owned_scroll = scroll;
         // Only a runtime building identity can carry a row press into a new scene.
@@ -4157,11 +4169,12 @@ impl Locator {
         self.player.selected = selected;
         self.player.today = old.player.today;
         self.player.scroll = if retained {
-            old.player.scroll.min(
-                self.player
-                    .line_count()
-                    .saturating_sub(self.player.visible_rows),
-            )
+            old.player
+                .scroll
+                .min(openmt2001::frontend_list::rich_scroll_maximum(
+                    self.player.line_count(),
+                    self.player.visible_rows,
+                ))
         } else {
             0
         };
@@ -4206,7 +4219,10 @@ impl Locator {
                     .position(|r| r.label == old.owned_rows[i].label && r.building.is_none())
             })
             .unwrap_or(0)
-            .min(self.owned_rows.len().saturating_sub(owned_visible));
+            .min(openmt2001::frontend_list::rich_scroll_maximum(
+                self.owned_rows.len(),
+                owned_visible,
+            ));
         // Each native City list has its own retained origin, including while hidden.
         self.prestige_scroll = match (&old.prestige, &self.prestige) {
             (Some(a), Some(b)) => remap_scroll(
@@ -4326,13 +4342,13 @@ impl Locator {
             }
             Action::Scroll(_) | Action::ScrollTrack => {
                 if city && (self.prestige_mode || self.ownership_mode) {
-                    navigator_report::city_rows(self).len() > self.city_visible_rows
+                    navigator_report::city_rows(self).len() >= self.city_visible_rows
                 } else if finance {
-                    self.player.line_count() > self.player.visible_rows
+                    self.player.line_count() >= self.player.visible_rows
                 } else if locator && self.my_business {
-                    self.owned_rows.len() > owned_visible
+                    self.owned_rows.len() >= owned_visible
                 } else {
-                    locator && self.rows.len() > visible
+                    locator && self.rows.len() >= visible
                 }
             }
         };
@@ -4558,24 +4574,24 @@ impl Locator {
         }
     }
     fn clamp_city_scroll(&mut self) {
-        self.prestige_scroll = self.prestige_scroll.min(
-            self.prestige
-                .as_ref()
-                .map_or(0, |report| report.rows.len())
-                .saturating_sub(self.city_visible_rows),
-        );
-        self.ownership_scroll = self.ownership_scroll.min(
-            self.ownership
-                .as_ref()
-                .map_or(0, |report| {
-                    report
-                        .groups
-                        .iter()
-                        .map(|group| 1 + group.len().max(1))
-                        .sum::<usize>()
-                })
-                .saturating_sub(self.city_visible_rows),
-        );
+        self.prestige_scroll =
+            self.prestige_scroll
+                .min(openmt2001::frontend_list::rich_scroll_maximum(
+                    self.prestige.as_ref().map_or(0, |report| report.rows.len()),
+                    self.city_visible_rows,
+                ));
+        self.ownership_scroll =
+            self.ownership_scroll
+                .min(openmt2001::frontend_list::rich_scroll_maximum(
+                    self.ownership.as_ref().map_or(0, |report| {
+                        report
+                            .groups
+                            .iter()
+                            .map(|group| 1 + group.len().max(1))
+                            .sum::<usize>()
+                    }),
+                    self.city_visible_rows,
+                ));
     }
     pub fn attach_prestige(&mut self, report: Option<crate::city_prestige::Prestige>) {
         self.prestige = report;
@@ -6808,11 +6824,10 @@ mod tests {
             state.scroll(&assets, 1000);
             assert_eq!(
                 state.player.scroll,
-                state
-                    .player
-                    .rows
-                    .len()
-                    .saturating_sub(state.player.visible_rows)
+                openmt2001::frontend_list::rich_scroll_maximum(
+                    state.player.line_count(),
+                    state.player.visible_rows
+                )
             );
             assets.prepare(&renderer, &state, &scene).unwrap();
             state.mouse(&assets, &scene, Some([32, 224]), true);
@@ -7521,7 +7536,7 @@ pub mod refresh_ui_tests {
             old.latch_action(action, true);
             let mut removed = fresh();
             removed.rows = rows(&[9]);
-            removed.retain_ui_choices(&old, 1, 1).unwrap();
+            removed.retain_ui_choices(&old, 2, 2).unwrap();
             if !matches!(action, Action::Mode(_)) {
                 assert_eq!(removed.latch_action(action, false), None);
             }
@@ -7582,10 +7597,10 @@ pub mod refresh_ui_tests {
         assert!(new.player.rows.iter().any(|r| r.amount == 42f32.to_bits()));
         assert_eq!(
             new.player.scroll,
-            new.player
-                .rows
-                .len()
-                .saturating_sub(new.player.visible_rows)
+            openmt2001::frontend_list::rich_scroll_maximum(
+                new.player.line_count(),
+                new.player.visible_rows
+            )
         );
         let mut missing = fresh();
         missing.player = crate::player_info::State::new(&[record, record]).unwrap();
