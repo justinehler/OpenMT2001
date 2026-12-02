@@ -650,7 +650,10 @@ pub fn ui_cursor_pass(
         return Ok(());
     };
     let force_default = state.globals.force_default_cursor;
-    let requested = if let Some(page) = view.settings_menu.page {
+    let modal = view.modal_control_cursor(&assets.game_options);
+    let requested = if let Some(hover) = modal {
+        u32::from(hover)
+    } else if let Some(page) = view.settings_menu.page {
         let blocked = view.toolbar_right_held
             || view.save_dialog.visible
             || view.stats_requested
@@ -670,7 +673,7 @@ pub fn ui_cursor_pass(
             menu.is_some_and(|menu| view.control_cursor_hover(menu, &assets.selection.blocks)),
         )
     };
-    let world_pass = requested == 0 && view.settings_menu.page.is_none();
+    let world_pass = requested == 0 && modal.is_none() && view.settings_menu.page.is_none();
     // Original 4c2f80 runs at the tail of the world pick. UI occupancy (a
     // pointer over a panel or an actionable control) leaves the pick empty
     // and skips the pass, so a control's own cursor stands.

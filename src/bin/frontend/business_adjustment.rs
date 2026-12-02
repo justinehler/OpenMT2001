@@ -581,6 +581,9 @@ impl State {
     }
     pub fn tutorial_control_at(&mut self, assets: &Assets, point: Option<[i32; 2]>) -> Option<u32> {
         self.pointer(assets, point);
+        self.tutorial_hover_control()
+    }
+    pub fn tutorial_hover_control(&self) -> Option<u32> {
         if self.hover {
             return Some(53);
         }
@@ -2427,6 +2430,44 @@ mod tests {
         )
         .unwrap();
         (rows, record)
+    }
+
+    #[test]
+    fn price_arrow_cursor_target_survives_hold_and_excludes_disabled_rows() {
+        let mut state = retail_state_fixture();
+        let mut assets = refresh_assets_fixture();
+        assets.regions = vec![[0.; 4]; 30];
+        assets.regions[1] = [35., 100., 635., 300.];
+        assets.regions[15] = [35., 145., 150., 247.];
+        assets.retail_numeric = [false, true]
+            .into_iter()
+            .map(|increase| {
+                let left = if increase { 251. } else { 211. };
+                (
+                    crate::business_edit::Action::Price { slot: 0, increase },
+                    [left, 121., left + 13., 133.],
+                )
+            })
+            .collect();
+        for increase in [false, true] {
+            let action = crate::business_edit::Action::Price { slot: 0, increase };
+            let (_, [l, t, r, b]) = assets
+                .edit_controls(&state)
+                .into_iter()
+                .find(|(candidate, _)| *candidate == action)
+                .unwrap();
+            state.pointer(&assets, Some([(l + r) as i32, (t + b) as i32]));
+            assert_eq!(state.click_target(), Some(ClickTarget::Edit(action)));
+            state.mouse(true);
+            assert_eq!(state.click_target(), Some(ClickTarget::Edit(action)));
+            state.mouse(false);
+            assert_eq!(state.click_target(), Some(ClickTarget::Edit(action)));
+            state.active_row = 1;
+            assert_eq!(state.click_target(), None);
+            state.active_row = 0;
+        }
+        state.closing = true;
+        assert_eq!(state.click_target(), None);
     }
 
     #[test]

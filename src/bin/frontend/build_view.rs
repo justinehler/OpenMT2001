@@ -1688,6 +1688,10 @@ impl State {
         }
         self.sample_captured_slider();
     }
+    /// Enabled button hover is unchanged while the pointer is held down.
+    pub fn enabled_cursor_hover(&self) -> bool {
+        !self.close && self.pointer.is_some_and(|p| self.click_target(p).is_some())
+    }
     /// Native generic 443360 press latch for the builder's 43ed20 children.
     /// List rows (43ec30), text captions (43e9a0), and 43f510 tracks are silent.
     pub fn pointer_click_cue(&mut self) -> bool {
@@ -4306,6 +4310,30 @@ mod plate_readout_tests {
             variants[choice as usize % variants.len()]
                 + (((choice as usize / variants.len()) as u32) << 16)
         );
+    }
+
+    #[test]
+    fn quality_buttons_request_hand_on_hover_and_hold_only_when_enabled() {
+        for [l, t, r, b] in QUALITY {
+            let mut state = style_planner();
+            state.pointer(Some([(l + r) as i32, (t + b) as i32]));
+            assert!(state.enabled_cursor_hover());
+            state.mouse(true);
+            assert!(state.enabled_cursor_hover());
+            state.mouse(false);
+            assert!(state.enabled_cursor_hover());
+            state.message = Some(7);
+            assert!(!state.enabled_cursor_hover());
+            state.message = None;
+            state.kind = 2;
+            assert!(!state.enabled_cursor_hover());
+            state.kind = 1;
+            state.close = true;
+            assert!(!state.enabled_cursor_hover());
+            state.close = false;
+            state.pointer(None);
+            assert!(!state.enabled_cursor_hover());
+        }
     }
 
     #[test]
