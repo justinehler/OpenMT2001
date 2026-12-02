@@ -2370,6 +2370,9 @@ impl Intro {
             if let Some(state) = &view.camera_ui {
                 return state.cursor_index();
             }
+            if let Some(hover) = view.modal_control_cursor(&self.assets.game_options) {
+                return crate::cursor::control_kind(hover);
+            }
             if view
                 .auction
                 .scene

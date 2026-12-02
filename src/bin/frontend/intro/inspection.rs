@@ -1131,6 +1131,57 @@ impl Inspection {
                 view.enabled_cursor_hover(menu.comparison_assets(), self.pointer, enabled)
             })
     }
+    /// Modal controls take precedence over the retained world hover, including
+    /// Options opened over an auction. Both cursor implementations use this.
+    pub(super) fn modal_control_cursor(
+        &self,
+        assets: &crate::game_options::Assets,
+    ) -> Option<bool> {
+        if self.options_visible() && !self.settings_visible() && !self.save_visible() {
+            return Some(
+                !self.toolbar_right_held
+                    && self.game_options.enabled_cursor_hover(
+                        assets,
+                        self.pointer.map(|p| p.map(|v| v as f32 * 0.5)),
+                    ),
+            );
+        }
+        if self.settings_visible() || self.save_visible() {
+            return None;
+        }
+        if !self.city_layers().hud_visible()
+            || self.chat_panel.open
+            || self
+                .live_status
+                .as_ref()
+                .is_some_and(|status| status.market_share.is_some())
+        {
+            return None;
+        }
+        if let Some(planning) = &self.planning {
+            let allowed = self.live_status.as_ref().is_none_or(|status| {
+                !(status.tutorial_session || status.tutorial_controls.all_disabled)
+                    || planning
+                        .tutorial_control_at()
+                        .is_some_and(|id| status.tutorial_enabled_controls.contains(&id))
+            });
+            // Outside the buttons the footprint placement still uses the world cursor.
+            return (allowed && !self.toolbar_right_held && planning.enabled_cursor_hover())
+                .then_some(true);
+        }
+        if let Some(adjustment) = &self.adjustment {
+            let allowed = self.live_status.as_ref().is_none_or(|status| {
+                !(status.tutorial_session || status.tutorial_controls.all_disabled)
+                    || adjustment
+                        .tutorial_hover_control()
+                        .is_some_and(|id| status.tutorial_enabled_controls.contains(&id))
+            });
+            return Some(
+                allowed && !self.toolbar_right_held && adjustment.click_target().is_some(),
+            );
+        }
+        None
+    }
     /// All in-city panel children share the widget hover cursor. Keep this
     /// query common to the native arbiter and the retained city's fallback.
     pub(super) fn control_cursor_hover(

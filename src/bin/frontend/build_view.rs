@@ -21,8 +21,8 @@ mod era_tests;
 pub struct Assets {
     base: Vec<Surface>,
     textures: Vec<Surface>,
-    fonts: [Vec<Surface>; 3],
-    tabs: [Vec<u8>; 3],
+    fonts: [Vec<Surface>; 4],
+    tabs: [Vec<u8>; 4],
     strings: Vec<Vec<u8>>,
     styles: Vec<Styles>,
     order: [u32; 45],
@@ -306,6 +306,7 @@ impl Assets {
             .map_err(|e| e.to_string())?;
         // Constructor440b70 selects font1(title), font3(body), and font0
         // for the three Build Quality labels (widget IDs33/35/37).
+        // The two action captions use font2 with centered style4.
         let fonts = [
             font.textures[2..4]
                 .iter()
@@ -319,17 +320,22 @@ impl Assets {
                 .iter()
                 .map(Surface::from_cached_texture)
                 .collect(),
+            font.textures[4..6]
+                .iter()
+                .map(Surface::from_cached_texture)
+                .collect(),
         ];
         let tabs = [
             "tahoma12bldnoantip.tab",
             "tahoma10bldnoantip.tab",
             "cust640p.tab",
+            "tahoma11noantip.tab",
         ]
         .map(|name| {
             fs::read(installer.content_join("Standard/fonts").content_join(name))
                 .map_err(|e| format!("{name}: {e}"))
         });
-        let [title, body, quality] = tabs;
+        let [title, body, quality, buttons] = tabs;
         let styles = (1930..=2000)
             .step_by(10)
             .map(|year| {
@@ -359,7 +365,7 @@ impl Assets {
             base,
             textures,
             fonts,
-            tabs: [title?, body?, quality?],
+            tabs: [title?, body?, quality?, buttons?],
             strings: strings.iter().map(|s| s.to_vec()).collect(),
             styles,
             order,
@@ -552,7 +558,7 @@ impl Assets {
         &self,
         state: &State,
         surfaces: &mut Vec<Surface>,
-        body: &mut [Surface],
+        captions: &mut [Surface],
     ) -> Result<(), String> {
         // 423914/423bed disable Accept on steps 1-3 and enable it on step 4.
         // 443090 renders its text before checking the disabled flag, so the
@@ -576,10 +582,14 @@ impl Assets {
             let mut button = self.textures[index].clone();
             rect(&mut button, bounds, 0xffffffff);
             surfaces.push(button);
-            self.label(
-                body,
-                label,
-                [bounds[0] + 8., bounds[1] + 7., bounds[2] - 4., bounds[3]],
+            // 420f20 selects font2/style4 over the complete button rectangle.
+            ui::text_widget_style4(
+                captions,
+                &self.tabs[3],
+                self.strings
+                    .get(label as usize)
+                    .ok_or("Planning action language ID")?,
+                bounds,
                 self.text_colors[0],
             )?;
         }
@@ -981,12 +991,14 @@ impl Assets {
                 controls.push(arrow);
             }
         }
-        self.paint_buttons(state, &mut surfaces, &mut body)?;
+        let mut button_captions = self.fonts[3].clone();
+        self.paint_buttons(state, &mut surfaces, &mut button_captions)?;
         surfaces.push(panel);
         surfaces.extend(controls);
         surfaces.extend(title);
         surfaces.extend(body);
         surfaces.extend(quality_font);
+        surfaces.extend(button_captions);
         state.prepared = Some(renderer.prepare(
             &surfaces.iter().map(Surface::draw).collect::<Vec<_>>(),
             PROJECTION,
@@ -1675,6 +1687,10 @@ impl State {
             self.dirty = true;
         }
         self.sample_captured_slider();
+    }
+    /// Enabled button hover is unchanged while the pointer is held down.
+    pub fn enabled_cursor_hover(&self) -> bool {
+        !self.close && self.pointer.is_some_and(|p| self.click_target(p).is_some())
     }
     /// Native generic 443360 press latch for the builder's 43ed20 children.
     /// List rows (43ec30), text captions (43e9a0), and 43f510 tracks are silent.
@@ -4297,6 +4313,30 @@ mod plate_readout_tests {
     }
 
     #[test]
+    fn quality_buttons_request_hand_on_hover_and_hold_only_when_enabled() {
+        for [l, t, r, b] in QUALITY {
+            let mut state = style_planner();
+            state.pointer(Some([(l + r) as i32, (t + b) as i32]));
+            assert!(state.enabled_cursor_hover());
+            state.mouse(true);
+            assert!(state.enabled_cursor_hover());
+            state.mouse(false);
+            assert!(state.enabled_cursor_hover());
+            state.message = Some(7);
+            assert!(!state.enabled_cursor_hover());
+            state.message = None;
+            state.kind = 2;
+            assert!(!state.enabled_cursor_hover());
+            state.kind = 1;
+            state.close = true;
+            assert!(!state.enabled_cursor_hover());
+            state.close = false;
+            state.pointer(None);
+            assert!(!state.enabled_cursor_hover());
+        }
+    }
+
+    #[test]
     fn quality_radios_select_once_on_press_and_keep_selection_on_any_release() {
         for (quality, &[l, t, r, b]) in QUALITY.iter().enumerate() {
             let mut state = style_planner();
@@ -4872,7 +4912,7 @@ mod type_list_tests {
     #[test]
     fn accept_keeps_white_text_before_selection_and_ignores_clicks() {
         let mut assets = assets();
-        assets.tabs[1] = ui::synthetic_text_font(4, 6);
+        assets.tabs[3] = ui::synthetic_text_font(4, 6);
         assets.text_colors[0] = 0xffffffff;
         assets.strings = vec![vec![1]; 1512];
         assets.textures = (0..144)
@@ -4902,6 +4942,52 @@ mod type_list_tests {
             assert!(!click(&mut state, [140, 552]));
             assert_eq!(state.step, step);
             assert!(!state.submit);
+        }
+    }
+
+    #[test]
+    fn action_captions_use_button_font_and_center_for_every_state() {
+        let mut assets = assets();
+        assets.tabs[1] = ui::synthetic_text_font(3, 5);
+        assets.tabs[3] = ui::synthetic_text_font(7, 11);
+        assets.text_colors[0] = 0xffffffff;
+        assets.strings = vec![Vec::new(); 1512];
+        assets.strings[1436] = b"Back".iter().map(|b| b - 32).collect();
+        assets.strings[1511] = b"Go".iter().map(|b| b - 32).collect();
+        assets.textures = vec![Surface::solid(); 144];
+        let mut state = planner(1);
+        for step in 0..4 {
+            state.step = step;
+            for bounds in [CANCEL, ACCEPT] {
+                let center = [(bounds[0] + bounds[2]) / 2., (bounds[1] + bounds[3]) / 2.];
+                for (pointer, pressed) in [
+                    (None, None),
+                    (Some(center), None),
+                    (Some(center), Some(center)),
+                ] {
+                    state.pointer = pointer;
+                    state.pressed = pressed;
+                    let mut surfaces = Vec::new();
+                    let mut glyphs = vec![Surface::solid(); 2];
+                    assets
+                        .paint_buttons(&state, &mut surfaces, &mut glyphs)
+                        .unwrap();
+                    let mut expected = vec![Surface::solid(); 2];
+                    for (rect, label) in [(CANCEL, 1436), (ACCEPT, 1511)] {
+                        ui::text_widget_style4(
+                            &mut expected,
+                            &assets.tabs[3],
+                            &assets.strings[label],
+                            rect,
+                            assets.text_colors[0],
+                        )
+                        .unwrap();
+                    }
+                    assert!(!glyphs[0].vertices.is_empty());
+                    assert_eq!(glyphs[0].vertices, expected[0].vertices);
+                    assert_eq!(glyphs[1].vertices, expected[1].vertices);
+                }
+            }
         }
     }
 

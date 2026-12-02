@@ -69,6 +69,11 @@ impl RegisteredModel {
 /// opaque model object used by the native scene manager.
 pub trait ModelRegistrar {
     fn register(&mut self, building: &SceneBuilding) -> Result<RegisteredModel, String>;
+    /// Resolve the refreshed primary mesh used by 0x4b0810. Registrars that
+    /// retain separate combined bounds must supply the primary height here.
+    fn demolition_height(&self, registered: RegisteredModel) -> Result<f32, String> {
+        Ok(registered.max_y)
+    }
     /// Complete the host side of `00444ff0` after the pointer-free fields
     /// above are written.  This is where a renderer may build the scene
     /// matrix, submit the registered model object, and perform any appearance
@@ -327,6 +332,13 @@ impl<'a, R: ModelRegistrar> GeometryBinding for BuildingGeometry<'a, R> {
 
     fn model_height(&mut self, handle: u32) -> Result<f32, String> {
         self.model_height_for_handle(handle)
+    }
+
+    fn demolition_height(&mut self, handle: u32) -> Result<f32, String> {
+        self.registrar.demolition_height(RegisteredModel::new(
+            handle,
+            self.model_height_for_handle(handle)?,
+        )?)
     }
 }
 
