@@ -47,6 +47,21 @@ License: Lua-4.0
 """
 
 
+RPM_COPYRIGHT = """OpenMT2001
+Copyright (c) 2026 Justin Ehler. Engine license: MIT (see LICENSE).
+
+Bundled components retain their own copyrights and licenses. See
+THIRD_PARTY_NOTICES.md, licenses/dependencies-linux-x86_64.txt,
+licenses/Rust-runtime.html and third_party/lua4/COPYRIGHT.
+FFmpeg is copyright (c) 2000-2026 FFmpeg developers, LGPL-2.1-or-later;
+see licenses/ffmpeg/COPYING.LGPLv2.1 and licenses/ffmpeg/ for complete
+corresponding source, configure options and notices.
+
+All paths above are relative to /usr/share/doc/openmt2001/.
+RPM marks the copyright and license notices as license files.
+"""
+
+
 def build_identity(root, release):
     version = tomllib.loads((root / "crates/game/Cargo.toml").read_text(encoding="utf-8"))["package"]["version"]
     match = re.fullmatch(r"(\d+\.\d+\.\d+)(?:-([0-9A-Za-z.-]+))?(?:\+([0-9A-Za-z.-]+))?", version)
@@ -130,6 +145,7 @@ Description: City-building engine for your own game files
 
 
 def build_rpm(payload, output, version, release, epoch, env, scratch):
+    write(payload / "usr/share/doc/openmt2001/copyright", RPM_COPYRIGHT)
     top = scratch / "rpm"
     for directory in ("BUILD", "BUILDROOT", "RPMS", "SOURCES", "SPECS", "SRPMS"):
         (top / directory).mkdir(parents=True)
@@ -139,7 +155,12 @@ def build_rpm(payload, output, version, release, epoch, env, scratch):
     owned_dirs = {name for name in parent_directories(installed_files()) if
                   name.startswith(("usr/lib/openmt2001", "usr/share/doc/openmt2001"))}
     files = [f'%dir "/{name}"' for name in sorted(owned_dirs)]
-    files += [f'"/{name}"' for name in sorted(installed_files())]
+    for name in sorted(installed_files()):
+        legal = name.startswith("usr/share/doc/openmt2001/licenses/") or name in {
+            "usr/share/doc/openmt2001/copyright", "usr/share/doc/openmt2001/LICENSE",
+            "usr/share/doc/openmt2001/THIRD_PARTY_NOTICES.md",
+            "usr/share/doc/openmt2001/third_party/lua4/COPYRIGHT"}
+        files.append(("%license " if legal else "") + f'"/{name}"')
     spec = f"""Name: openmt2001
 Version: {version}
 Release: {release}
