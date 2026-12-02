@@ -330,6 +330,8 @@ fn original_tutorial_one_minimap_window_press_v10() {
                 intro.inspection.as_ref().unwrap().controls.center,
                 intro.assets.selection.center(category)
             );
+            sender.send(FreshRequest::Run(false)).unwrap();
+            let _ = status(&mut intro, &sender);
             drop(intro);
             drop(sender);
             worker.join().unwrap();
