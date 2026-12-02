@@ -630,13 +630,7 @@ impl Intro {
                 .camera_navigation
                 .as_ref()
                 .map_or(if view.strategic { 3 } else { 0 }, |n| n.mode());
-            let _ = view.hover_colour.clock.publish(
-                colour_target,
-                view.selected
-                    .map(|hit| crate::selection::hover_colour::property(hit.category)),
-                mode,
-                ui_occupied,
-            );
+            let _ = view.publish_inspection_hover_colour(colour_target, mode, ui_occupied);
             if view.ui_graph.is_none() {
                 camera_live::focus::update_player_hint(view, &self.assets, self.menu.as_ref())?;
             }
@@ -684,12 +678,11 @@ impl Intro {
             }
             // Host status carries world.clock.timing[0] (00822d40), the
             // simulation tick read by the original marker renderer at 4b4f40.
-            if let Some(surface) = self.assets.selection.refresh_marker_surface(
-                &mut view.marker_state,
-                [view.selected, hovered],
-                &view.scene,
+            if let Some(surface) = view.refresh_inspection_markers(
+                &self.assets.selection,
+                hovered,
+                caption_hit,
                 view.live_status.as_ref().map_or(0, |status| status.ticks),
-                view.title_state != Some((view.selected, hovered)),
             )? {
                 let mut draw = surface.draw();
                 draw.mode = openmt2001::render::SurfaceMode::StaticLit;
@@ -809,6 +802,20 @@ impl Intro {
                     }
                 ));
             }
+            if let Some(layer) = &mut view.construction
+                && let Some(changed) = layer.step(
+                    &mut view.scene,
+                    &self.assets.inputs.suncols,
+                    view.environment_time.map_or(0, |(hour, _)| hour),
+                )?
+            {
+                let updates = changed
+                    .into_iter()
+                    .map(|index| (index, view.scene.draws[index].borrowed()))
+                    .collect::<Vec<_>>();
+                self.renderer
+                    .update_dynamic_vertices_batch(&mut view.prepared, &updates)?;
+            }
             if let Some(detail) = view.normal_star_detail() {
                 let changed = view.scene.apply_normal_star_detail(detail, view.camera)?;
                 let updates = changed
@@ -887,19 +894,19 @@ impl Intro {
                     &view.prepared,
                     &self.sidewalk_labels,
                 );
+                // 0x4eb580 submits current points each rendered frame. Use the
+                // independent publication rather than the slower Status reply.
+                if let Some(layer) = &view.construction {
+                    view.dust.update(
+                        &self.assets.dust,
+                        &self.renderer,
+                        layer.dust(),
+                        view.camera,
+                        view.scene.camera,
+                        view.scene.fog,
+                    )?;
+                }
                 if view.dust.active && view.dust.prepared.is_some() {
-                    // Recompute the billboard basis after camera movement, even
-                    //between authoritative point updates from the worker.
-                    if let Some(status) = &view.live_status {
-                        view.dust.update(
-                            &self.assets.dust,
-                            &self.renderer,
-                            &status.demolition_points,
-                            view.camera,
-                            view.scene.camera,
-                            view.scene.fog,
-                        )?;
-                    }
                     self.renderer.draw_world_overlay(
                         &self.frame_target.world_color_view,
                         &self.frame_target.world_depth_view,
@@ -1050,11 +1057,16 @@ impl Intro {
                         view.toolbar_policy(menu, &self.assets.selection.blocks, false)
                     && policy.shown
                 {
+                    let resident_report = view
+                        .citizen
+                        .active
+                        .as_ref()
+                        .map(|_| crate::utility_report::View::default());
                     let panel = menu.locator_assets().ordinary_toolbar_scene(
                         &self.renderer,
                         policy,
                         &view.toolbar_input,
-                        &view.utility_report,
+                        resident_report.as_ref().unwrap_or(&view.utility_report),
                         view.details_visible,
                     )?;
                     self.renderer.draw_overlay(

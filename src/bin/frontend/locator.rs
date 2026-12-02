@@ -77,6 +77,7 @@ pub struct Assets {
     property_title_text_bounds: [f32; 4],
     navigator_title_bounds: [f32; 4],
     property_title_icon: Surface,
+    citizen_title_icon: Surface,
     property_title_fonts: Vec<Surface>,
     property_title_tab: Vec<u8>,
     icon: Surface,
@@ -430,6 +431,22 @@ impl Assets {
             [[0., 0.], [0., 1.], [1., 1.], [1., 0.]],
             [0xffffffff; 4],
         );
+        // 0x41ee70 selects the mode-5 image from the player's texture set.
+        let mut citizen_title_icon = Surface::from_cached_texture(&generic.textures[68]);
+        let [width, height] = [
+            citizen_title_icon.width as f32,
+            citizen_title_icon.height as f32,
+        ];
+        citizen_title_icon.quad(
+            [
+                [35., 5.],
+                [35., 5. + height],
+                [35. + width, 5. + height],
+                [35. + width, 5.],
+            ],
+            [[0., 0.], [0., 1.], [1., 1.], [1., 0.]],
+            [0xffffffff; 4],
+        );
         // Original533764: P_MAIN_ICON4, texture198, tooltip1148(Locator), event22.
         let mut icon = Surface::from_cached_texture(&generic.textures[198]);
         let [l, t, r, b] = regions[16];
@@ -702,6 +719,7 @@ impl Assets {
             property_title_text_bounds,
             navigator_title_bounds,
             property_title_icon,
+            citizen_title_icon,
             property_title_fonts,
             property_title_tab,
             icon,
@@ -8288,6 +8306,34 @@ mod report_decoration_tests;
 // Inert resources for CPU input routing; never rendered or played.
 #[cfg(any(test, feature = "test-support"))]
 impl Assets {
+    pub fn wheel_test_fixture(finance: bool) -> (Self, Locator, [i32; 2], [i32; 2]) {
+        let (mut assets, mut state, _) = refresh_ui_tests::property_link_fixture(true);
+        assets.scrollbar = [220., 80., 240., 275.];
+        state.open = true;
+        state.city_info = !finance;
+        state.player_info = finance;
+        state.prestige.as_mut().unwrap().rows =
+            (0..40).map(crate::city_prestige::Row::Block).collect();
+        state.player.rows = vec![
+            crate::player_info::Row {
+                style: 0,
+                label: 0,
+                amount: 17f32.to_bits(),
+            };
+            40
+        ];
+        let layout = if finance {
+            assets.finance_layout()
+        } else {
+            assets.city_report_layout()
+        };
+        state.city_visible_rows = layout.list.visible_rows();
+        state.player.set_visible_rows(layout.list.visible_rows());
+        let center = |[l, t, r, b]: [f32; 4]| [(l + r) as i32, (t + b) as i32];
+        let list = center(layout.list.bounds);
+        let track = center(ui::slider_track(layout.scrollbar, true));
+        (assets, state, list, track)
+    }
     pub fn toolbar_admission_test_fixture() -> Self {
         let mut assets = Self::routing_test_fixture();
         assets.property_lease_available.fill(true);
@@ -8303,6 +8349,7 @@ impl Assets {
             property_title_text_bounds: std::array::from_fn(|_| Default::default()),
             navigator_title_bounds: std::array::from_fn(|_| Default::default()),
             property_title_icon: crate::ui::Surface::solid(),
+            citizen_title_icon: crate::ui::Surface::solid(),
             property_title_fonts: Default::default(),
             property_title_tab: Default::default(),
             icon: crate::ui::Surface::solid(),
@@ -8405,6 +8452,17 @@ impl Assets {
             period_arrows: std::array::from_fn(|_| {
                 std::array::from_fn(|_| std::array::from_fn(|_| crate::ui::Surface::solid()))
             }),
+        }
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl Locator {
+    pub fn wheel_test_scroll(&self) -> usize {
+        if self.player_info {
+            self.player.scroll
+        } else {
+            self.city_scroll()
         }
     }
 }

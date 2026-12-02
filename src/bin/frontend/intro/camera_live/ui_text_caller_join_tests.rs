@@ -115,6 +115,7 @@ fn inspection(assets: &Assets) -> Inspection {
         last_status_query: std::time::Instant::now(),
         last_snapshot: std::time::Instant::now(),
         construction_active: Default::default(),
+        construction: None,
         snapshot_tick: Default::default(),
         card_input: Default::default(),
         card_selection: None,

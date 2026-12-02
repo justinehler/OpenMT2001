@@ -265,6 +265,10 @@ impl Intro {
                     }
                     return Ok(());
                 }
+                // 0x43c8e0 keeps delivering characters to the visible editor
+                // target when an ordinary notice disables pointer controls.
+                city_keys::ModalKey::Consumed
+                    if key == NamedKey::Backspace && view.chat_panel.open && !pause_active => {}
                 // A notice's Return is the physical edge sampled by dialog_keys.
                 city_keys::ModalKey::Consumed => return Ok(()),
                 city_keys::ModalKey::Pass => (),
@@ -376,7 +380,7 @@ impl Intro {
                 && !view.options_visible()
                 && !view.settings_visible()
                 && !view.save_visible()
-                && !view.prompts.blocks_controls()
+                && (!view.prompts.blocks_controls() || !view.pause_blocks_options())
                 && !view.stats_requested
                 && view.result.is_none()
                 && view.result_pending.is_none()
@@ -740,10 +744,22 @@ impl Intro {
         }
     }
     pub fn inspection_scroll(&mut self, delta: i32) {
+        // 0x4ba580 gates traversal; 0x43c8e0 services buttons before wheel.
+        // The button levels survive panel consumption of camera mouse state.
+        if self.inspection.as_ref().is_some_and(|view| {
+            !view.interface_input_enabled() || view.city_click.held || view.toolbar_right_held
+        }) {
+            return;
+        }
         if let Some(view) = &mut self.inspection
             && view.save_visible()
         {
             view.save_dialog.scroll(&self.assets.save_dialog, delta);
+            return;
+        }
+        if self.inspection.as_ref().is_some_and(|view| {
+            view.options_visible() || view.settings_visible() || view.chat_panel.open
+        }) {
             return;
         }
         if self.inspection.as_ref().is_some_and(|view| {
@@ -770,19 +786,13 @@ impl Intro {
             return;
         }
         if let Some(view) = &mut self.inspection
-            && let Some(active) = &view.citizen.active
+            && resident_report_wheel(view, delta)
         {
-            let max = active.snapshot.report.desires.len() + 8;
-            view.citizen.scroll = view
-                .citizen
-                .scroll
-                .saturating_add_signed(-(delta as isize))
-                .min(max.saturating_sub(1));
             return;
         }
 
         if let (Some(view), Some(menu)) = (&mut self.inspection, &self.menu)
-            && management::wheel(view, menu.business_assets(), delta)
+            && management::wheel(view, menu.business_assets(), delta.saturating_neg())
         {
             return;
         }
@@ -792,7 +802,7 @@ impl Intro {
             planning.input_scroll(
                 view.pointer,
                 [view.mouse_buttons[0], view.toolbar_right_held],
-                delta,
+                delta.saturating_neg(),
             );
             return;
         }
@@ -1114,7 +1124,21 @@ impl Intro {
                 }
                 return;
             }
-            if view.chat_panel.open {
+            if view.chat_panel.open && !view.prompts.blocks_controls() {
+                // 0x41a920 leaves comparison portraits enabled while chat owns
+                // the other primary controls; do not dispatch its mode buttons.
+                if button == winit::event::MouseButton::Left
+                    && view.statistics_visible()
+                    && let (Some(menu), Some(comparison), Some(chat)) = (
+                        &self.menu,
+                        &mut view.comparison,
+                        view.live_status.as_ref().and_then(|s| s.chat.as_ref()),
+                    )
+                    && let Some(player) =
+                        comparison.chat_mouse(menu.comparison_assets(), view.pointer, pressed)
+                {
+                    view.chat_panel.select_player(player, chat);
+                }
                 if button == winit::event::MouseButton::Left
                     && let (Some(menu), Some(chat)) = (
                         &self.menu,
@@ -2403,3 +2427,9 @@ impl Inspection {
 #[cfg(test)]
 #[path = "pause_gate_tests.rs"]
 mod pause_gate_tests;
+
+/// 0x409ec0 builds this report without a wheel indicator. Other overlays
+/// retain their own wheel recipient when the resident body is not active.
+pub(super) fn resident_report_wheel(view: &mut Inspection, _delta: i32) -> bool {
+    view.citizen.active.is_some() && !view.strategic && view.planning.is_none()
+}

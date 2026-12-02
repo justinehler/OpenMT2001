@@ -127,6 +127,14 @@ pub struct MarkerState {
     selected: Option<Hit>,
     hovered: Option<Hit>,
     pulse_phase: u32,
+    residents: bool,
+}
+
+pub struct ResidentMarkers<'a> {
+    pub people: Option<&'a crate::people_scene::Layer>,
+    pub hits: [Option<openmt2001::render_scene::DescriptorId>; 2],
+    pub view: crate::people_scene::MarkerView,
+    pub tick: u32,
 }
 
 /// Original 4b880c updates each category's dynamic +0xb8 bit1 from 4e0a10.
@@ -300,6 +308,15 @@ impl Assets {
     pub fn pavement_definition(&self) -> Result<[u8; 116], String> {
         self.pavement.binding()?.definition()
     }
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn marker_test_mesh(&mut self) {
+        self.marker.vertices = vec![
+            [0.; 8],
+            [1., 0., 0., 0., 0., 0., 0., 0.],
+            [0., 1., 0., 0., 0., 0., 0., 0.],
+        ];
+        self.marker.alpha = vec![255; 3];
+    }
     /// Actual asset removal only. Root must retire dependent Pool allocations
     /// BEFORE calling this, replacing Assets, or dropping the process owner.
     pub fn retire_pavement_resource(&mut self) -> Result<(), String> {
@@ -352,6 +369,7 @@ impl Assets {
     ) -> Result<Option<crate::ui::Surface>, String> {
         let [selected, hovered] = hits;
         let next = MarkerState {
+            residents: false,
             selected,
             hovered,
             pulse_phase: if selected.is_some() {
@@ -365,6 +383,66 @@ impl Assets {
         }
         let surface = self.marker_surface(selected, hovered, scene, world_tick)?;
         *state = Some(next);
+        Ok(Some(surface))
+    }
+
+    /// Resident poses and visibility can change while their identities and the
+    /// pulse phase stay fixed, so rebuild that part on every live submission.
+    pub fn refresh_world_marker_surface(
+        &self,
+        state: &mut Option<MarkerState>,
+        hits: [Option<Hit>; 2],
+        scene: &openmt2001::render_scene::Scene,
+        frame: ResidentMarkers<'_>,
+        invalidated: bool,
+    ) -> Result<Option<crate::ui::Surface>, String> {
+        let resident_active = frame.hits.iter().any(Option::is_some);
+        let invalidated = invalidated || resident_active || state.is_some_and(|s| s.residents);
+        let Some(mut surface) =
+            self.refresh_marker_surface(state, hits, scene, frame.tick, invalidated)?
+        else {
+            return Ok(None);
+        };
+        if let Some(people) = frame.people {
+            for (index, descriptor) in frame.hits.into_iter().enumerate() {
+                let Some(descriptor) = descriptor else {
+                    continue;
+                };
+                if index == 1 && Some(descriptor) == frame.hits[0] {
+                    continue;
+                }
+                for marker in people.markers(frame.view, descriptor, index == 0, frame.tick)? {
+                    // Reuse the resident matrix builder for arbitrary inherited
+                    // pitch/yaw/roll. Corner scale is independent of actor scale.
+                    let mut pose = [0; 284];
+                    for (start, values) in [
+                        (4, marker.position),
+                        (0x10, marker.rotation),
+                        (0x1c, marker.scale),
+                    ] {
+                        for (axis, value) in values.into_iter().enumerate() {
+                            pose[start + axis * 4..start + axis * 4 + 4]
+                                .copy_from_slice(&value.to_le_bytes());
+                        }
+                    }
+                    let matrix = crate::people_scene::object_matrix(&pose)?;
+                    let matrix = std::array::from_fn(|i| matrix[i / 3][i % 3]);
+                    for vertex in &self.marker.vertices {
+                        let mut v = *vertex;
+                        v[..3].copy_from_slice(&openmt2001::camera::transform_scene_point(
+                            matrix,
+                            [vertex[0], vertex[1], vertex[2]],
+                        ));
+                        for (axis, shift) in [16, 8, 0].into_iter().enumerate() {
+                            v[3 + axis] = ((marker.color >> shift) & 255) as f32 / 255.;
+                        }
+                        surface.vertices.push(v);
+                        surface.alpha.push((marker.color >> 24) as u8);
+                    }
+                }
+            }
+        }
+        state.as_mut().unwrap().residents = resident_active;
         Ok(Some(surface))
     }
 

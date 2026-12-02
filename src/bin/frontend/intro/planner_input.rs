@@ -32,6 +32,14 @@ impl State {
     pub(crate) fn widget_test_design() -> Self {
         planner_widget_tests::design_planner(false, 1)
     }
+    pub(crate) fn widget_test_use_list() -> Self {
+        let mut state = Self::widget_test_fixture(0, 24);
+        state.input_mouse(Some([200, 100]), true);
+        assert!(state.service_held());
+        state.input_mouse(Some([200, 100]), false);
+        assert_eq!(state.step, 1);
+        state
+    }
     pub(crate) fn widget_test_scroll(&self) -> usize {
         self.scroll
     }

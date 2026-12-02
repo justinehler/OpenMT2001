@@ -69,14 +69,14 @@ fn planner_widgets_follow_live_inspection_wheel_press_and_release_routes() {
             install(&mut intro, 0, 24);
             assert_eq!(planning(&mut intro).step, 1);
             pointer(&mut intro, [200., 200.]);
-            intro.inspection_scroll(-6);
+            intro.inspection_scroll(6);
             assert_eq!(planning(&mut intro).widget_test_scroll(), 6);
             pointer(&mut intro, [900., 500.]);
-            intro.inspection_scroll(-1);
+            intro.inspection_scroll(1);
             assert_eq!(planning(&mut intro).widget_test_scroll(), 6);
             pointer(&mut intro, [200., 200.]);
             intro.inspection_mouse(MouseButton::Right, true);
-            intro.inspection_scroll(-1);
+            intro.inspection_scroll(1);
             assert_eq!(planning(&mut intro).widget_test_scroll(), 6);
             intro.inspection_mouse(MouseButton::Right, false);
 
@@ -129,7 +129,7 @@ fn planner_widgets_follow_live_inspection_wheel_press_and_release_routes() {
 
             install(&mut intro, 0, 24);
             pointer(&mut intro, [200., 200.]);
-            intro.inspection_scroll(-6);
+            intro.inspection_scroll(6);
             mouse(&mut intro, [360., 316.], true);
             assert_eq!(planning(&mut intro).widget_test_scroll(), 7);
             pointer(&mut intro, [900., 500.]);

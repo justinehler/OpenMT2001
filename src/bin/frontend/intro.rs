@@ -49,6 +49,9 @@ mod refresh;
 mod result_cut_scene;
 #[path = "intro/screenshot.rs"]
 mod screenshot;
+#[cfg(test)]
+#[path = "intro/wheel_live_tests.rs"]
+mod wheel_live_tests;
 use openmt2001::{
     flyby::{CameraSample, Flyby, Playback},
     render::{PreparedScene, Renderer},
@@ -148,8 +151,8 @@ fn sync_graphics_options(
 
 fn city_snapshot_interval(construction_active: bool) -> std::time::Duration {
     if construction_active {
-        // Pending-world grows the model every 25 Hz logic tick. Four visible
-        // samples per second preserve that motion without rebuilding idle cities.
+        // Structural refresh only. Per-frame construction presentation reads
+        // the independent logic-tick publication (0x4b0cb0).
         std::time::Duration::from_millis(250)
     } else {
         std::time::Duration::from_secs(1)
@@ -1004,6 +1007,7 @@ struct LoadedInspection {
     save_profile_root: Option<PathBuf>,
     logic_tick: Option<u32>,
     construction_active: bool,
+    construction: Option<construction_scaffold::Layer>,
     music_era: Option<u32>,
     environment_time: Option<(u32, u32)>,
     // Import provenance only. A later live owner must move across refresh;
@@ -1067,7 +1071,8 @@ struct SnapshotCache {
     people: Option<crate::people_scene::Resources>,
     vehicles: Option<crate::vehicle_scene::Resources>,
     transport: Option<crate::transport_scene::Resources>,
-    scaffolds: Option<construction_scaffold::Resources>,
+    scaffolds: Option<Arc<construction_scaffold::Resources>>,
+    construction_source: construction_scaffold::Source,
     scaffolds_active: bool,
     landlord_medallions: Option<crate::landlord_medallions::Assets>,
 }
@@ -1406,6 +1411,7 @@ struct Inspection {
     last_status_query: Instant,
     last_snapshot: Instant,
     construction_active: bool,
+    construction: Option<construction_scaffold::Layer>,
     snapshot_tick: u32,
     card_input: crate::card_panel::Input,
     card_selection: Option<(i32, i32)>,
@@ -3284,6 +3290,10 @@ mod chat_open_tests;
 #[cfg(test)]
 #[path = "intro/cursor_input_tests.rs"]
 mod cursor_input_tests;
+
+#[cfg(test)]
+#[path = "intro/chat_input_tests.rs"]
+mod chat_input_tests;
 
 #[cfg(test)]
 #[path = "intro/planner_widget_live_tests.rs"]
