@@ -802,9 +802,13 @@ fn city_press_click_latch_survives_a_scene_refresh_while_held() {
     let mut next = Headless::empty();
     let plan = prepare_refresh(&mut view, &mut next, &[], &[], &assets, &mut retry).unwrap();
     commit(&mut view.owners(), &mut next.owners(), plan, &mut retry);
-    // The same control stays silent; leaving and re-entering clicks again.
+    // The captured control stays silent through physical leave and reentry.
     assert!(next.city_click.sample(Some(Target::MainToggle)).is_none());
     assert!(next.city_click.sample(None).is_none());
+    assert!(next.city_click.sample(Some(Target::MainToggle)).is_none());
+    next.city_click.held = false;
+    assert!(next.city_click.sample(None).is_none());
+    next.city_click.held = true;
     assert!(next.city_click.sample(Some(Target::MainToggle)).is_some());
 }
 
