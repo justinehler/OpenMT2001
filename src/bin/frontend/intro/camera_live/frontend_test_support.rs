@@ -17,7 +17,11 @@ pub fn builder(ordinal: u8, names: &[&str]) -> Builder {
     let mut builder = Builder::new(Cells::interface_birth(), Arc::new(data));
     builder
         .resources
-        .insert_group_model(&builder.data.models, Group::Secondary, model)
+        .insert_unbound_group_model(&builder.data.models, model, Group::Secondary)
+        .unwrap();
+    builder
+        .resources
+        .prepare_group_descriptor(Group::Secondary, ordinal)
         .unwrap();
     builder
 }

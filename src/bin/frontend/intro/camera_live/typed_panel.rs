@@ -29,19 +29,16 @@ impl PanelOwner {
         span: u32,
         names: Option<[Option<&[u8]>; 2]>,
     ) -> Result<Self, String> {
-        Self::bind_group(builder, id, Group::Primary, span, names)
-    }
-    pub fn bind_group(
-        builder: &mut Builder,
-        id: PanelId,
-        group: Group,
-        span: u32,
-        names: Option<[Option<&[u8]>; 2]>,
-    ) -> Result<Self, String> {
-        let entry = registration::entries(group)
-            .into_iter()
+        let group = match id {
+            PanelId::Frontend(_) => Group::Secondary,
+            PanelId::Auction(_) => Group::Tertiary,
+            _ => Group::Primary,
+        };
+        let entries = registration::entries(group);
+        let entry = entries
+            .iter()
             .find(|e| e.id == id)
-            .ok_or("Unknown panel in supplied group")?;
+            .ok_or("Unknown registered panel")?;
         let identity = match entry.descriptor {
             registration::Descriptor::Model(_) => DescriptorIdentity::Archive(id),
             registration::Descriptor::Special(_) if id == PanelId::OtherPrimary(17) => {
@@ -158,10 +155,9 @@ impl PanelOwner {
     pub fn child(&mut self, key: u32) -> WidgetId {
         let id = WidgetId {
             panel: self.id,
-            kind: match self.panel.group {
-                Group::Primary => WidgetKind::PrimaryChild(key),
-                Group::Secondary => WidgetKind::FrontendChild(key),
-                Group::Tertiary => WidgetKind::AuctionChild(key),
+            kind: match self.id {
+                PanelId::Frontend(_) => WidgetKind::FrontendChild(key),
+                _ => WidgetKind::PrimaryChild(key),
             },
         };
         self.panel.children.push(id);
@@ -172,8 +168,9 @@ impl PanelOwner {
         if self.complete {
             return Err("Panel layout cannot replay".into());
         }
-        let p = registration::entries(self.panel.group)
-            .into_iter()
+        let entries = registration::entries(self.panel.group);
+        let p = entries
+            .iter()
             .find(|e| e.id == self.id)
             .ok_or("Unknown panel")?
             .object;
@@ -406,10 +403,9 @@ impl PanelOwner {
     pub fn input_child(&mut self, key: u32) -> WidgetId {
         let id = WidgetId {
             panel: self.id,
-            kind: match self.panel.group {
-                Group::Primary => WidgetKind::PrimaryInput(key),
-                Group::Secondary => WidgetKind::FrontendInput(key),
-                Group::Tertiary => WidgetKind::AuctionInput(key),
+            kind: match self.id {
+                PanelId::Frontend(_) => WidgetKind::FrontendInput(key),
+                _ => WidgetKind::PrimaryInput(key),
             },
         };
         self.panel.children.push(id);

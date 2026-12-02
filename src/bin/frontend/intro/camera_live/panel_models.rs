@@ -325,13 +325,14 @@ pub struct CpuDescriptor {
 }
 impl CpuDescriptor {
     pub fn primary(model: &CpuModel) -> Result<Self, String> {
-        if !super::registration::PRIMARY.iter().any(|e| {
+        Self::archive(model, super::navigation::Group::Primary)
+    }
+    pub fn archive(model: &CpuModel, group: super::navigation::Group) -> Result<Self, String> {
+        if !super::registration::entries(group).iter().any(|e| {
             e.id == model.source.panel
                 && matches!(e.descriptor, super::registration::Descriptor::Model(_))
         }) {
-            return Err(
-                "Primary descriptor producer requires actual model registration slot".into(),
-            );
+            return Err("Archive descriptor requires actual group model registration slot".into());
         }
         Ok(Self {
             slot: model.source.panel,
@@ -368,7 +369,7 @@ impl CpuResources {
         let entry = super::registration::PRIMARY
             .iter()
             .find(|e| e.id == id)
-            .ok_or("No actual Primary model slot")?;
+            .ok_or("No actual archive model slot")?;
         let super::registration::Descriptor::Model(ordinal) = entry.descriptor else {
             return Err("Generated descriptor is not an archive model".into());
         };
@@ -392,22 +393,30 @@ impl CpuResources {
         models: &openmt2001::game_data::interface::PanelModels,
         model: CpuModel,
     ) -> Result<(), String> {
+        self.insert_unbound_group_model(models, model, super::navigation::Group::Primary)
+    }
+    pub(super) fn insert_unbound_group_model(
+        &mut self,
+        models: &openmt2001::game_data::interface::PanelModels,
+        model: CpuModel,
+        group: super::navigation::Group,
+    ) -> Result<(), String> {
         let id = model.source.panel;
-        let entry = super::registration::PRIMARY
+        let entries = super::registration::entries(group);
+        let entry = entries
             .iter()
             .find(|e| e.id == id)
-            .ok_or("No actual Primary model slot")?;
+            .ok_or("No actual archive model slot")?;
         let super::registration::Descriptor::Model(ordinal) = entry.descriptor else {
             return Err("Special descriptor is not an archive model".into());
         };
-        let actual =
-            super::registration::asset(models, super::navigation::Group::Primary, ordinal)?;
+        let actual = super::registration::asset(models, group, ordinal)?;
         let normalize = |s: &str| s.replace('\\', "/").to_ascii_lowercase();
         if normalize(&actual) != normalize(&model.source.path)
             || self.models.contains_key(&id)
             || self.descriptors.contains_key(&id)
         {
-            return Err("Unbound Primary source path/unique ownership differs".into());
+            return Err("Unbound archive source path/unique ownership differs".into());
         }
         self.models.insert(id, model);
         Ok(())
@@ -427,46 +436,19 @@ impl CpuResources {
         self.descriptors.insert(entry.id, descriptor);
         Ok(entry.id)
     }
-    /// Copy one supplied archive descriptor in its actual group. The same
-    /// parsed model remains the sole model authority through binding.
-    pub(super) fn insert_group_model(
+    pub(super) fn prepare_group_descriptor(
         &mut self,
-        models: &openmt2001::game_data::interface::PanelModels,
         group: super::navigation::Group,
-        model: CpuModel,
-    ) -> Result<(), String> {
-        if group == super::navigation::Group::Primary {
-            return self.insert_primary(models, model);
+        ordinal: u8,
+    ) -> Result<PanelId, String> {
+        let entries = super::registration::entries(group);
+        let entry = entries.iter().find(|e| matches!(e.descriptor, super::registration::Descriptor::Model(i) if i == ordinal)).ok_or("Archive pool ordinal absent")?;
+        if self.descriptors.contains_key(&entry.id) {
+            return Err("Descriptor copy cannot replay".into());
         }
-        let id = model.source.panel;
-        let entry = super::registration::entries(group)
-            .into_iter()
-            .find(|entry| entry.id == id)
-            .ok_or("Archive model has no slot in this group")?;
-        let super::registration::Descriptor::Model(ordinal) = entry.descriptor else {
-            return Err("Archive model requires a model descriptor".into());
-        };
-        let expected = super::registration::asset(models, group, ordinal)?;
-        let normalize = |s: &str| s.replace('\\', "/").to_ascii_lowercase();
-        if normalize(&expected) != normalize(&model.source.path)
-            || self.models.contains_key(&id)
-            || self.descriptors.contains_key(&id)
-        {
-            return Err("Group archive model source or unique ownership differs".into());
-        }
-        let descriptor = CpuDescriptor {
-            slot: id,
-            reference: Some(id),
-            position: [0.; 3],
-            frame: 0,
-            alpha: u8::MAX,
-            angle_x: openmt2001::gameplay_values::panels::FRONTEND_DESCRIPTOR_ANGLE,
-            kind: openmt2001::gameplay_values::panels::FRONTEND_DESCRIPTOR_KIND,
-            definition: model.definition,
-        };
-        self.models.insert(id, model);
-        self.descriptors.insert(id, descriptor);
-        Ok(())
+        let descriptor = CpuDescriptor::archive(self.model(entry.id)?, group)?;
+        self.descriptors.insert(entry.id, descriptor);
+        Ok(entry.id)
     }
     pub fn descriptor(&self, id: PanelId) -> Result<&CpuDescriptor, String> {
         self.descriptors

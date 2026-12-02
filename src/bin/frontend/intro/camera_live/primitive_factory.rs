@@ -799,8 +799,8 @@ impl Primitives {
 #[path = "primary_construction.rs"]
 pub(crate) mod primary_construction;
 
-#[path = "frontend_confirmation_construction.rs"]
-pub(crate) mod frontend_confirmation_construction;
+#[path = "secondary_construction.rs"]
+pub(crate) mod secondary_construction;
 
 #[cfg(test)]
 #[path = "frontend_test_support.rs"]
