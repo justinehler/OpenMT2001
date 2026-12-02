@@ -205,7 +205,8 @@ impl Finance<'_> {
                 match event {
                     Event::DailyBusinesses => {
                         let owners = self.topology.categories.map(|category| category.owner);
-                        self.utilities.owners = [2, 35, 39, 42].map(|i| owners[i]);
+                        self.utilities.owners =
+                            crate::gameplay_values::board_blocks::UTILITY_BLOCKS.map(|i| owners[i]);
                         let parameters = crate::economy::BusinessDayInputs {
                             buildings: self.buildings,
                             building_categories: &self.topology.building_categories,
@@ -225,7 +226,8 @@ impl Finance<'_> {
                     }
                     Event::Helper(0x48e070) => {
                         let owners = self.topology.categories.map(|category| category.owner);
-                        self.utilities.owners = [2, 35, 39, 42].map(|i| owners[i]);
+                        self.utilities.owners =
+                            crate::gameplay_values::board_blocks::UTILITY_BLOCKS.map(|i| owners[i]);
                         self.properties.owners = [4, 17, 43, 44].map(|i| owners[i]);
                         self.income.pay_owners(
                             self.utilities,

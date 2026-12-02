@@ -411,3 +411,123 @@ fn held_load_rows_refresh_details_and_preserve_import_guards() {
     load.activate(0);
     assert_eq!(load.request, Some(PathBuf::from("1.sav")));
 }
+
+#[test]
+fn load_held_scroll_arrows_repeat_pause_clamp_and_stay_inert_without_overflow() {
+    use crate::menu::{PickerControl, PickerInput};
+    let root = Path::new("unused");
+    let mut load = synthetic_load(root, root, root);
+    load.visible = true;
+    load.entries = (0..30)
+        .map(|i| Entry {
+            path: PathBuf::from(format!("{i}.sav")),
+            name: format!("Slot{i}"),
+            metadata: Err("synthetic row".into()),
+            modified: None,
+            writable_id: None,
+        })
+        .collect();
+    let maximum = load.scroll_maximum(0);
+    assert_eq!(maximum, 8);
+    let up = 3 + load.entries.len();
+    let down = up + 1;
+    let track = up + 2;
+    assert!(load.scroll_arrow(up));
+    assert!(load.scroll_arrow(down));
+    assert!(!load.scroll_arrow(track));
+    assert!(!load.scroll_arrow(0));
+    assert!(!load.scroll_arrow(3));
+    assert!(!load.scroll_arrow(up + 3)); // info list does not scroll
+
+    // Prompts, busy state, and hidden state disable scroll arrows.
+    load.delete_confirmation = Some("0.sav".into());
+    assert!(!load.scroll_arrow(down));
+    load.delete_confirmation = None;
+    load.busy = true;
+    assert!(!load.scroll_arrow(down));
+    load.busy = false;
+    load.visible = false;
+    assert!(!load.scroll_arrow(down));
+    load.visible = true;
+
+    let mut picker = PickerInput::default();
+    let target = |load: &Load, hit: Option<usize>| {
+        hit.filter(|&i| load.scroll_arrow(i))
+            .map(|i| ((13u8, i), PickerControl::Repeat))
+    };
+    let sample = |load: &mut Load, picker: &mut PickerInput, hit: Option<usize>, service: bool| {
+        let tgt = target(load, hit);
+        if picker.sample(tgt, service) {
+            let ((_, i), _) = tgt.unwrap();
+            load.activate(i);
+            true
+        } else {
+            false
+        }
+    };
+
+    // First step on press (count 0 -> 1).
+    assert!(sample(&mut load, &mut picker, Some(down), false));
+    assert_eq!(load.first, 1);
+    // Counts 1..=4 skip.
+    for _ in 1..=4 {
+        assert!(!sample(&mut load, &mut picker, Some(down), true));
+        assert_eq!(load.first, 1);
+    }
+    // Pausing off-arrow preserves the counter.
+    for _ in 0..5 {
+        assert!(!sample(&mut load, &mut picker, None, true));
+        assert_eq!(load.first, 1);
+    }
+    // Re-entering on pointer move does not step.
+    assert!(!sample(&mut load, &mut picker, Some(down), false));
+    assert_eq!(load.first, 1);
+    // Remaining skipped counts 5..=10 produce no step.
+    for _ in 5..=10 {
+        assert!(!sample(&mut load, &mut picker, Some(down), true));
+        assert_eq!(load.first, 1);
+    }
+    // After count 10, every service tick steps by one until clamping at maximum.
+    for expected in 2..=maximum {
+        assert!(sample(&mut load, &mut picker, Some(down), true));
+        assert_eq!(load.first, expected);
+    }
+    assert!(sample(&mut load, &mut picker, Some(down), true));
+    assert_eq!(load.first, maximum);
+    // Release cancels repeat and adds no extra step (picker_target is Some on release).
+    assert!(target(&load, Some(down)).is_some());
+    picker.cancel();
+    assert_eq!(load.first, maximum);
+
+    // Up arrow steps on press, skips 1..=10, repeats, and clamps at 0.
+    assert!(sample(&mut load, &mut picker, Some(up), false));
+    assert_eq!(load.first, maximum - 1);
+    for _ in 1..=10 {
+        assert!(!sample(&mut load, &mut picker, Some(up), true));
+    }
+    assert_eq!(load.first, maximum - 1);
+    for expected in (0..maximum - 1).rev() {
+        assert!(sample(&mut load, &mut picker, Some(up), true));
+        assert_eq!(load.first, expected);
+    }
+    assert!(sample(&mut load, &mut picker, Some(up), true));
+    assert_eq!(load.first, 0);
+    picker.cancel();
+    assert_eq!(load.first, 0);
+
+    // Non-scrolling list keeps arrows inactive.
+    load.entries.truncate(5);
+    assert_eq!(load.scroll_maximum(0), 0);
+    let short_up = 3 + load.entries.len();
+    let short_down = short_up + 1;
+    assert!(!load.scroll_arrow(short_up));
+    assert!(!load.scroll_arrow(short_down));
+    for arrow in [short_down, short_up] {
+        assert!(!sample(&mut load, &mut picker, Some(arrow), false));
+        for _ in 0..15 {
+            assert!(!sample(&mut load, &mut picker, Some(arrow), true));
+        }
+        picker.cancel();
+        assert_eq!(load.first, 0);
+    }
+}

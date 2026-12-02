@@ -125,7 +125,14 @@ pub fn update(
             mode @ (3 | 4) => {
                 let count = word(world.record, 0x78).wrapping_add(1);
                 put(world.record, 0x78, count);
-                if count as i32 > if mode == 3 { 150 } else { 100 } {
+                let offers = crate::gameplay_values::ai_weights::AUCTION_OFFERS;
+                if count as i32
+                    > if mode == 3 {
+                        offers.phase3_close_ticks
+                    } else {
+                        offers.phase4_close_ticks
+                    }
+                {
                     let descriptor = command(world, 0, 0x20, true, [0; 2]);
                     call(
                         Call::Queue {
@@ -245,4 +252,35 @@ fn matches_native_progress() {
         assert_eq!(actual, expected, "case{case}");
     }
     assert!(r.0.is_empty());
+}
+
+#[test]
+fn auction_progress_uses_gameplay_value_close_ticks() {
+    use crate::gameplay_values::ai_weights::AUCTION_OFFERS as W;
+
+    for (mode, limit) in [(3u32, W.phase3_close_ticks), (4u32, W.phase4_close_ticks)] {
+        let mut record = [0u8; 128];
+        put(&mut record, 0x74, mode);
+        put(&mut record, 0x78, limit as u32); // incremented to limit + 1 > limit
+        let mut selected = [0u32; 2];
+        let mut opening = 0u8;
+        let active = [1u8; 6];
+        let mut world = World {
+            record: &mut record,
+            selected: &mut selected,
+            opening: &mut opening,
+            active: &active,
+            network: [false, false],
+            command_prior: [[0; 32]; 2],
+        };
+        let mut queued = 0usize;
+        update(&mut world, |call, _| {
+            if matches!(call, Call::Queue { .. }) {
+                queued += 1;
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(queued, 2, "mode {mode}");
+    }
 }

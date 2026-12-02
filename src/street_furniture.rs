@@ -50,24 +50,15 @@ impl Pose {
 pub fn lamps(blocks: &[Block]) -> Vec<Pose> {
     let mut poses = Vec::new();
     for block in blocks {
-        for (side, x, z, yaw) in [
-            (1, -16., 41., 270.),
-            (1, 16., 41., 270.),
-            (2, 41., 16., 180.),
-            (2, 41., -16., 180.),
-            (4, 16., -41., 90.),
-            (4, -16., -41., 90.),
-            (8, -41., -16., 0.),
-            (8, -41., 16., 0.),
-        ] {
-            if block.street_sides & side != 0 {
+        for placement in crate::gameplay_values::street::STREET_LAMP_PLACEMENTS {
+            if block.street_sides & placement.side_mask != 0 {
                 poses.push(Pose {
                     position: [
-                        (f64::from(block.center[0]) + x) as f32,
+                        (f64::from(block.center[0]) + placement.offset_x) as f32,
                         0.,
-                        (f64::from(block.center[1]) + z) as f32,
+                        (f64::from(block.center[1]) + placement.offset_z) as f32,
                     ],
-                    yaw,
+                    yaw: placement.yaw,
                 });
             }
         }
@@ -269,9 +260,13 @@ mod tests {
         let blocks = std::slice::from_ref(&block);
         let poses = lamps(blocks);
         let halos = crate::light_halos::lamps(blocks);
-        assert_eq!(poses.len(), 8);
+        assert_eq!(
+            poses.len(),
+            crate::gameplay_values::street::STREET_LAMP_PLACEMENTS.len()
+        );
+        let inward = crate::gameplay_values::street::STREET_LAMP_GLOW_INWARD_OFFSET;
         for (pose, halo) in poses.iter().zip(&halos) {
-            let head = pose.transform().position([3., halo.position[1], 0.]);
+            let head = pose.transform().position([inward, halo.position[1], 0.]);
             for (actual, expected) in head.into_iter().zip(halo.position) {
                 assert!((actual - expected).abs() < 1e-4, "yaw {}", pose.yaw);
             }

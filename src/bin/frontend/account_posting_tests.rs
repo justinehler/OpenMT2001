@@ -514,11 +514,13 @@ fn attachment_postings_reach_live_feedback_at_their_command_positions() {
             let category =
                 ((word(&session.world.buildings[building], 0x40) - 0x617628) / 380) as usize;
             session.world.categories[category][5] = landlord;
-            for category in [2, 35, 39, 42] {
+            for category in openmt2001::gameplay_values::board_blocks::UTILITY_BLOCKS {
                 session.world.categories[category][5] = 0;
             }
-            session.world.categories[2][5] = 1;
-            session.world.categories[35][5] = 2;
+            session.world.categories
+                [openmt2001::gameplay_values::board_blocks::UTILITY_BLOCKS[0]][5] = 1;
+            session.world.categories
+                [openmt2001::gameplay_values::board_blocks::UTILITY_BLOCKS[1]][5] = 2;
             session.hooks.utilities.totals = [400., 800., 0., 0.];
             session.world.clock.calendar[0] = hour;
             let command = if conversion {

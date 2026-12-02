@@ -2,7 +2,7 @@
 //! Playback stays with the UI audio owner; the host supplies live category
 //! centers, camera, clock and the original 8af3ec startup RNG stream.
 
-pub const PARKS: [usize; 7] = [14, 19, 47, 48, 49, 50, 51];
+pub const PARKS: [usize; 7] = openmt2001::gameplay_values::board_blocks::PARK_BLOCKS;
 
 pub use openmt2001::audio_requests::transport::BlockSnapshot as Snapshot;
 
@@ -119,15 +119,19 @@ impl Controller {
             return actions;
         }
         for category in 0..52 {
-            let kind = match category {
-                2 | 35 | 39 | 42 => Some(Kind::Factory),
-                41 if (8..16).contains(&snapshot.hour) => Some(Kind::School),
-                41 => {
-                    actions.push(Action::Stop(category));
-                    None
-                }
-                _ => None,
-            };
+            let kind =
+                if openmt2001::gameplay_values::board_blocks::UTILITY_BLOCKS.contains(&category) {
+                    Some(Kind::Factory)
+                } else {
+                    match category {
+                        41 if (8..16).contains(&snapshot.hour) => Some(Kind::School),
+                        41 => {
+                            actions.push(Action::Stop(category));
+                            None
+                        }
+                        _ => None,
+                    }
+                };
             if let Some(kind) = kind {
                 actions.push(Action::Play { category, kind });
             }

@@ -1198,7 +1198,10 @@ impl Utilities {
                 let amount =
                     (count as f64 * f64::from(self.totals[i]) * 0.25 * f64::from(factor)) as f32;
                 let player = usize::from(owner) - 1;
-                players[player].post(amount, [28, 27, 25, 26][i])?;
+                players[player].post(
+                    amount,
+                    crate::gameplay_values::board_blocks::UTILITY_INCOME_ACCOUNTS[i],
+                )?;
                 postings.push(AccountPosting { player, amount });
             }
             self.totals[i] = 0.;
@@ -1412,7 +1415,10 @@ impl BusinessAccount {
             if charge {
                 self.balance = (f64::from(self.balance) + f64::from(debit)) as f32;
                 if let Some(account) = owner.as_deref_mut() {
-                    account.post(debit, [7, 6, 4, 5][i])?;
+                    account.post(
+                        debit,
+                        crate::gameplay_values::board_blocks::UTILITY_EXPENSE_ACCOUNTS[i],
+                    )?;
                 }
             }
         }
@@ -3389,7 +3395,8 @@ mod tests {
             let gates = std::array::from_fn(|i| bytes[at + i] != 0);
             at += 4;
             let mut utilities = Utilities {
-                owners: [2, 35, 39, 42].map(|i| category_owners[i]),
+                owners: crate::gameplay_values::board_blocks::UTILITY_BLOCKS
+                    .map(|i| category_owners[i]),
                 enabled: [false; 4],
                 totals: [123.; 4],
             };

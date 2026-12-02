@@ -136,7 +136,8 @@ fn execute(kind: u32, raw: u32, current: usize, zero_price: bool) -> Vec<Observe
     let mut categories = [[0; 0x17c]; 52];
     if rebate {
         let utility = (kind - 17) as usize;
-        categories[[39, 42, 35, 2][utility]][5] = 1;
+        let slot = [2, 3, 1, 0][utility];
+        categories[openmt2001::gameplay_values::board_blocks::UTILITY_BLOCKS[slot]][5] = 1;
         if !zero_price {
             put(
                 &mut catalog_rows[0],

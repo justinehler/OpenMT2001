@@ -156,9 +156,12 @@ pub fn renderer_templates(
         let mut y = (f64::from(layer.base) + f64::from(f(4))) as f32;
         if candidate.descriptor == 0x0108_0202 {
             // Native stores scaled detail+0x14 as f32 before multiplying
-            // by its 0.7f constant and subtracting from the stored Y.
-            y = (f64::from(y) - f64::from(scaled(20)) * f64::from(f32::from_bits(0x3f33_3333)))
-                as f32;
+            // by its offset scale and subtracting from the stored Y.
+            y = (f64::from(y)
+                - f64::from(scaled(20))
+                    * f64::from(
+                        crate::gameplay_values::behaviour::APPEARANCE_DETAIL_Y_OFFSET_SCALE,
+                    )) as f32;
         }
         let mut row = [0u8; 52];
         let mut put = |at: usize, value: u32| row[at..at + 4].copy_from_slice(&value.to_le_bytes());
@@ -308,6 +311,51 @@ mod tests {
         }
         assert_eq!(word(&rows[0].row, 0), 0);
         assert_eq!(word(&rows[1].row, 0), 1);
+    }
+
+    #[test]
+    fn detail_0108_0202_subtracts_scaled_height_offset_from_y() {
+        let mut model = [0u8; 28];
+        model[4..8].copy_from_slice(&1u32.to_le_bytes());
+        model[12..16].copy_from_slice(&1u32.to_le_bytes());
+        let mut details = Vec::new();
+        for value in [
+            1.0f32.to_bits(),
+            2.0f32.to_bits(),
+            3.0f32.to_bits(),
+            0,
+            2.5f32.to_bits(),
+            3.0f32.to_bits(),
+            0x0108_0202u32,
+            0,
+        ] {
+            details.extend(value.to_le_bytes());
+        }
+        let file = BuildFile {
+            header: [0; 25],
+            points: &[],
+            point_attributes: &[],
+            polygons: &[0; 4],
+            attribute_ranges: &[0; 4],
+            layers: &[0; 32],
+            models: &model,
+            details: &details,
+        };
+        let rows = renderer_templates(
+            &file,
+            ModelMatch {
+                index: 0,
+                transposed: false,
+            },
+            1,
+        )
+        .unwrap();
+        let y = f32::from_bits(word(&rows[0].row, 16));
+        let expected = (2.0_f64
+            - 30.0_f64
+                * f64::from(crate::gameplay_values::behaviour::APPEARANCE_DETAIL_Y_OFFSET_SCALE))
+            as f32;
+        assert_eq!(y, expected);
     }
 
     #[test]

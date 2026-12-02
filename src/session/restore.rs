@@ -852,7 +852,8 @@ impl<'data> Session<'data> {
             },
         )?;
         self.allocation_next = messages.arena.next;
-        self.hooks.utilities.owners = [2, 35, 39, 42].map(|i| self.world.categories[i][5]);
+        self.hooks.utilities.owners = crate::gameplay_values::board_blocks::UTILITY_BLOCKS
+            .map(|i| self.world.categories[i][5]);
         Ok(())
     }
 

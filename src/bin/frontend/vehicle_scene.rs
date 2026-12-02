@@ -391,19 +391,26 @@ fn vehicle_light(
     facing: f32,
     transform: &openmt2001::people::PeopleTransform,
 ) -> Option<openmt2001::light_halos::Halo> {
+    use openmt2001::gameplay_values::street;
     let alpha = (f64::from(facing) * 255.).trunc() as i32;
     let (rgb, size) = if alpha > 0 && locator.kind == 1 {
-        (0xffffff, 1.)
+        (
+            street::VEHICLE_FRONT_LAMP_RGB,
+            street::VEHICLE_FRONT_LAMP_SIZE,
+        )
     } else if alpha <= 0 && locator.kind == 2 {
-        (0xff0000, 0.35_f32)
+        (
+            street::VEHICLE_REAR_LAMP_RGB,
+            street::VEHICLE_REAR_LAMP_SIZE,
+        )
     } else {
         return None;
     };
     Some(openmt2001::light_halos::Halo {
         position: transform.position(locator.position),
         threshold: 0,
-        radius: size * 3.,
-        depth_offset: -0.7,
+        radius: size * street::VEHICLE_LAMP_RADIUS_SCALE,
+        depth_offset: street::VEHICLE_LAMP_DEPTH_OFFSET,
         argb: ((alpha.unsigned_abs() & 255) << 24) | rgb,
     })
 }
@@ -447,14 +454,27 @@ mod tests {
             matrix: [[0., 0., 1.], [0., 1., 0.], [1., 0., 0.], [10., 2., 30.]],
             translation_only: false,
         };
+        use openmt2001::gameplay_values::street;
         let front = vehicle_light(model.locators[0], 0.55, &transform).unwrap();
         assert_eq!(front.position, [16., 5., 32.]);
-        assert_eq!(front.argb, 0x8cffffff);
-        assert_eq!((front.radius, front.depth_offset), (3., -0.7));
+        assert_eq!(front.argb, 0x8c00_0000 | street::VEHICLE_FRONT_LAMP_RGB);
+        assert_eq!(
+            (front.radius, front.depth_offset),
+            (
+                street::VEHICLE_FRONT_LAMP_SIZE * street::VEHICLE_LAMP_RADIUS_SCALE,
+                street::VEHICLE_LAMP_DEPTH_OFFSET,
+            )
+        );
         let rear = vehicle_light(model.locators[1], -0.55, &transform).unwrap();
         assert_eq!(rear.position, [3., 5., 28.]);
-        assert_eq!(rear.argb, 0x8cff0000);
-        assert_eq!((rear.radius, rear.depth_offset), (0.35_f32 * 3., -0.7));
+        assert_eq!(rear.argb, 0x8c00_0000 | street::VEHICLE_REAR_LAMP_RGB);
+        assert_eq!(
+            (rear.radius, rear.depth_offset),
+            (
+                street::VEHICLE_REAR_LAMP_SIZE * street::VEHICLE_LAMP_RADIUS_SCALE,
+                street::VEHICLE_LAMP_DEPTH_OFFSET,
+            )
+        );
         assert!(vehicle_light(model.locators[0], -0.55, &transform).is_none());
         assert!(vehicle_light(model.locators[1], 0.55, &transform).is_none());
         assert!(vehicle_light(model.locators[2], 0.55, &transform).is_none());
@@ -463,7 +483,7 @@ mod tests {
             vehicle_light(model.locators[1], 0.001, &transform)
                 .unwrap()
                 .argb,
-            0xff0000
+            street::VEHICLE_REAR_LAMP_RGB
         );
     }
 
