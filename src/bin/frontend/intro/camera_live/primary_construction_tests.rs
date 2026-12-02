@@ -56,6 +56,18 @@ fn catalog() -> (Arc<ConstructionData>, Vec<CpuModel>) {
                     model.records35.push(record);
                 }
             }
+            if entry.id == PanelId::OtherPrimary(9) {
+                for name in [
+                    "PROMPT_MAIN_BACKING",
+                    "PROMPT_TITLE_AREA",
+                    "PROMPT_PORTRAIT",
+                ] {
+                    let mut record = [0; 35];
+                    record[..name.len()].copy_from_slice(name.as_bytes());
+                    record[33] = 1;
+                    model.records35.push(record);
+                }
+            }
             models.push(model);
         }
     }

@@ -108,6 +108,7 @@ pub struct Primary {
     chat: Option<chat_construction::Chat>,
     current_chat: Option<PanelId>,
     cards: Option<cards_construction::Cards>,
+    prompt: Option<prompt_construction::Prompt>,
     group: Option<PointerGroup>,
     events: Vec<Event>,
 }
@@ -154,6 +155,7 @@ impl Primary {
             chat: None,
             current_chat: None,
             cards: None,
+            prompt: None,
             group: None,
             events,
         })
@@ -651,3 +653,6 @@ impl Primary {
 
 #[path = "cards_construction.rs"]
 pub(crate) mod cards_construction;
+
+#[path = "prompt_construction.rs"]
+pub(crate) mod prompt_construction;

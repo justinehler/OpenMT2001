@@ -294,3 +294,18 @@ pub const CARD_BUTTON_FONT: u32 = 3;
 pub const CARD_BUTTON_MODE: u32 = 3;
 pub const CARD_HIT_MODE: u32 = 1;
 pub const CARD_LAST_POSITIVE_OPERATION: i32 = 6;
+
+// Primary modal setup and queue parameters.
+pub const PROMPT_BODY_WEIGHT: f32 = 3.;
+pub const PROMPT_BODY_SCALE: f32 = 0.25;
+pub const PROMPT_BODY_INSET: f32 = 2.;
+pub const PROMPT_TEXT_OFFSET: i32 = 4;
+pub const PROMPT_FONTS: [u32; 2] = [3, 0];
+pub const PROMPT_BODY_GAP: i8 = 2;
+pub const PROMPT_BUTTON_KEYS: [u32; 4] = [3, 2, 1, 0];
+pub const PROMPT_BUTTON_MODE: u32 = 3;
+pub const PROMPT_BUTTON_FONT: u32 = 3;
+pub const PROMPT_ENABLED_CONTROLS: [u32; 3] = [0, 1, 2];
+pub const PROMPT_TIMEOUT: i32 = 1000;
+pub const PROMPT_HIDE_ACTION_LIMIT: u32 = 3;
+pub const PROMPT_ANIMATION_STEP: f32 = 0.05;
