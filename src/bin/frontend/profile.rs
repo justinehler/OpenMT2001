@@ -154,6 +154,12 @@ fn valid_name(name: &str) -> bool {
             .chars()
             .all(|c| ui::text_field::windows_1252(c).is_some_and(|b| b >= 32))
 }
+// Picker admission is separate from registration's editor rules. Keep
+// inaccessible identities in storage so opening or saving the list is lossless.
+fn picker_name(name: &str) -> bool {
+    ui::text_field::code_page(name).len()
+        <= openmt2001::gameplay_values::panels::PROFILE_PICKER_NAME_MAX_BYTES
+}
 pub use openmt2001::profile::default_directory;
 
 struct Assets {
@@ -340,8 +346,8 @@ impl Profile {
     fn from_store(assets: Assets, store: Profiles) -> Self {
         // 491835..49184d opens registration instead of the main menu when
         // profile discovery returns no entries. Menu presents this after the intro.
-        let first_registration = store.names.is_empty();
-        let chosen = store.current;
+        let first_registration = !store.names.iter().any(|name| picker_name(name));
+        let chosen = store.current.filter(|&i| picker_name(&store.names[i]));
         Self {
             assets,
             store,
@@ -364,6 +370,19 @@ impl Profile {
     ) -> (Option<usize>, usize, openmt2001::frontend_list::Layout) {
         (self.chosen, self.first, self.assets.list_layout)
     }
+    fn picker_entries(&self) -> impl Iterator<Item = (usize, &String)> {
+        self.store
+            .names
+            .iter()
+            .enumerate()
+            .filter(|(_, name)| picker_name(name))
+    }
+    fn picker_len(&self) -> usize {
+        self.picker_entries().count()
+    }
+    fn picker_row(&self, index: usize) -> Option<usize> {
+        self.picker_entries().position(|(i, _)| i == index)
+    }
     pub fn open_selection(&mut self) {
         self.visible = true;
         self.list_held = false;
@@ -375,10 +394,10 @@ impl Profile {
         // 498a00, 495f3c and 498d1f rescan on open, after New, and after
         // deletion. 4988ff..498941 selects the active identity and sets both
         // the list and scrollbar to zero or the active row minus capacity + 1.
-        self.chosen = self.store.current;
+        self.chosen = self.store.current.filter(|&i| self.picker_row(i).is_some());
         let rows = self.assets.list_layout.visible_rows();
-        self.first = self.chosen.map_or_else(
-            || self.first.min(self.store.names.len().saturating_sub(rows)),
+        self.first = self.chosen.and_then(|i| self.picker_row(i)).map_or_else(
+            || self.first.min(self.picker_len().saturating_sub(rows)),
             |row| (row + 1).saturating_sub(rows),
         );
     }
@@ -444,7 +463,7 @@ impl Profile {
             2
         } else {
             4 + self.store.names.len()
-                + if self.store.names.len() > self.assets.list_layout.visible_rows() {
+                + if self.picker_len() > self.assets.list_layout.visible_rows() {
                     3
                 } else {
                     0
@@ -456,7 +475,7 @@ impl Profile {
         self.visible
             && self.name.is_none()
             && self.notice.is_none()
-            && self.store.names.len() > self.assets.list_layout.visible_rows()
+            && self.picker_len() > self.assets.list_layout.visible_rows()
             && (4 + self.store.names.len()..6 + self.store.names.len()).contains(&i)
     }
     /// The four LOGIN_SELECT action children are generic 43ed20 buttons.
@@ -490,7 +509,7 @@ impl Profile {
                 return Some(i);
             }
         }
-        if self.store.names.len() > self.assets.list_layout.visible_rows() {
+        if self.picker_len() > self.assets.list_layout.visible_rows() {
             for (part, bounds) in ui::slider_arrows(PROFILE_SCROLL, true)
                 .into_iter()
                 .enumerate()
@@ -505,8 +524,9 @@ impl Profile {
         }
         self.assets
             .list_layout
-            .hit(p, self.first, self.store.names.len())
-            .map(|row| 4 + row)
+            .hit(p, self.first, self.picker_len())
+            .and_then(|row| self.picker_entries().nth(row))
+            .map(|(index, _)| 4 + index)
     }
     pub fn back(&mut self) {
         // 495d1a..495d45 disables Back only for startup registration.
@@ -553,9 +573,8 @@ impl Profile {
         if self.name.is_none()
             && self.notice.is_none()
             && index >= 4
-            && index - 4 < self.store.names.len()
+            && let Some(row) = self.picker_row(index - 4)
         {
-            let row = index - 4;
             if row < self.first {
                 self.first = row;
             } else if row >= self.first + self.assets.list_layout.visible_rows() {
@@ -569,9 +588,7 @@ impl Profile {
         }
         self.first = (self.first as i32 + delta).clamp(
             0,
-            self.store
-                .names
-                .len()
+            self.picker_len()
                 .saturating_sub(self.assets.list_layout.visible_rows()) as i32,
         ) as usize;
     }
@@ -627,15 +644,13 @@ impl Profile {
     pub fn drag_track(&mut self, origin: Option<usize>, p: [f32; 2]) -> bool {
         if self.name.is_some()
             || self.notice.is_some()
-            || self.store.names.len() <= self.assets.list_layout.visible_rows()
+            || self.picker_len() <= self.assets.list_layout.visible_rows()
             || origin != Some(4 + self.store.names.len() + 2)
         {
             return false;
         }
         let maximum = self
-            .store
-            .names
-            .len()
+            .picker_len()
             .saturating_sub(self.assets.list_layout.visible_rows()) as i32;
         let next = ui::slider_selection(ui::slider_track(PROFILE_SCROLL, true), p[1], maximum, true)
             as usize;
@@ -644,7 +659,7 @@ impl Profile {
         changed
     }
     pub fn is_scroll_track(&self, index: Option<usize>) -> bool {
-        self.store.names.len() > self.assets.list_layout.visible_rows()
+        self.picker_len() > self.assets.list_layout.visible_rows()
             && index == Some(4 + self.store.names.len() + 2)
     }
     pub fn activate(&mut self, index: usize) {
@@ -724,9 +739,7 @@ impl Profile {
                     _ => {
                         if let Some(point) = self.pointer_position {
                             let maximum = self
-                                .store
-                                .names
-                                .len()
+                                .picker_len()
                                 .saturating_sub(self.assets.list_layout.visible_rows())
                                 as i32;
                             self.first = ui::slider_selection(
@@ -757,7 +770,7 @@ impl Profile {
                     }
                 }
                 i => {
-                    if i - 4 < self.store.names.len() {
+                    if self.picker_row(i - 4).is_some() {
                         self.chosen = Some(i - 4);
                     }
                 }
@@ -797,20 +810,18 @@ impl Profile {
             true,
             0xffffffff,
         )?;
-        for (i, name) in self
-            .store
-            .names
-            .iter()
-            .enumerate()
+        for (visible_row, (i, name)) in self
+            .picker_entries()
             .skip(self.first)
+            .enumerate()
             .take(self.assets.list_layout.visible_rows())
         {
-            let mut row = self.assets.list_layout.text_bounds(i - self.first);
+            let mut row = self.assets.list_layout.text_bounds(visible_row);
             row[0] += 2.;
             if self.chosen == Some(i) {
                 // Profile's separate 42e430 widget uses a full-pitch bar at +2.
                 let pitch = self.assets.list_layout.pitch;
-                let top = t + (i - self.first) as f32 * pitch + 2.;
+                let top = t + visible_row as f32 * pitch + 2.;
                 // 0x42e430 paints this list itself but reads the shared selection colour at 0x536294.
                 shapes.rect(
                     [l, top, r, top + pitch],
@@ -833,9 +844,7 @@ impl Profile {
             value: self.first as f32,
             range: [
                 0.,
-                self.store
-                    .names
-                    .len()
+                self.picker_len()
                     .saturating_sub(self.assets.list_layout.visible_rows()) as f32,
             ],
             pointer: self.pointer_position,
@@ -1115,6 +1124,33 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn picker_omits_long_encoded_names_without_removing_stored_profiles() {
+        let scratch = Scratch::new();
+        fs::create_dir_all(&scratch.0).unwrap();
+        let short = "é".repeat(31); // 62 UTF-8 bytes, 31 code-page bytes
+        let long = "x".repeat(32);
+        let saved = format!("OpenMT2001 profiles 1\n1\n{long}\n{short}\nBirch\n");
+        fs::write(scratch.0.join("profiles.txt"), saved).unwrap();
+        let mut profile = scratch.load();
+        profile.open_selection();
+        assert_eq!(profile.hit([210., 205.]), Some(5));
+        assert_eq!(profile.hit([210., 216.]), Some(6));
+        assert_eq!(profile.hit([210., 227.]), None);
+        assert_eq!(profile.selection_layout_for_test().0, Some(1));
+        profile.pointer([210., 216.]);
+        assert!(profile.list_mouse(true, profile.hit([210., 216.])));
+        profile.list_mouse(false, None);
+        profile.activate(2);
+        assert_eq!(profile.store.current_code_page().unwrap(), b"Birch");
+        let mut reopened = scratch.load();
+        assert_eq!(reopened.store.names, [long, short, "Birch".into()]);
+        reopened.store.current = Some(0);
+        reopened.open_selection();
+        assert_eq!(reopened.selection_layout_for_test().0, None);
+        assert!(!reopened.generic_button_enabled(2));
     }
 
     #[test]
