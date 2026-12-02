@@ -128,7 +128,7 @@ fn original_tutorial_one_minimap_window_press_v10() {
                 .recv_timeout(Duration::from_secs(30))
                 .unwrap()
                 .unwrap();
-            sender.send(FreshRequest::Run(false)).unwrap();
+            sender.send(FreshRequest::Run(true)).unwrap();
             for context in 2..=5 {
                 let state = status(&mut intro, &sender);
                 assert_eq!(state.prompt_state.request().unwrap().dismissal_id, context);
@@ -148,6 +148,8 @@ fn original_tutorial_one_minimap_window_press_v10() {
                 );
                 intro.inspection_mouse(MouseButton::Left, true);
                 intro.inspection_mouse(MouseButton::Left, false);
+                // The window forwards the modal reply during its draw poll.
+                intro.poll_session_replies().unwrap();
             }
             let state = status(&mut intro, &sender);
             assert_eq!(state.prompt_state.request().unwrap().dismissal_id, 6);
