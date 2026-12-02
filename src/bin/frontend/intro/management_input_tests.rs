@@ -26,7 +26,7 @@ fn pointer(view: &mut Inspection, point: [i32; 2]) {
 }
 
 #[test]
-fn candidate_tap_waits_for_held_service_and_drag_follows_enabled_rows() {
+fn candidate_tap_selects_on_release_and_drag_follows_serviced_rows() {
     std::thread::Builder::new()
         .stack_size(16 * 1024 * 1024)
         .spawn(|| {
@@ -38,8 +38,9 @@ fn candidate_tap_waits_for_held_service_and_drag_follows_enabled_rows() {
             mouse(&mut view, &assets, MouseButton::Left, false);
             held(&mut view, &assets);
             assert_eq!(
-                view.operations.selected, None,
-                "an unserviced tap selects nothing"
+                view.operations.selected,
+                Some(0),
+                "a quick tap commits on release even without held service"
             );
             mouse(&mut view, &assets, MouseButton::Left, true);
             held(&mut view, &assets);
@@ -294,6 +295,86 @@ fn right_override_blocks_candidate_and_track_holds_and_cancels_prior_capture() {
                 assert_ne!((view.operations.selected, view.operations.scroll), before);
                 mouse(&mut view, &assets, MouseButton::Left, false);
             }
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+#[test]
+fn candidate_quick_tap_publishes_once_and_serviced_drag_does_not_reselect_on_release() {
+    std::thread::Builder::new()
+        .stack_size(16 * 1024 * 1024)
+        .spawn(|| {
+            let (assets, mut view) = fixture();
+            let mut status = crate::live_host::Status::routing_test_fixture();
+            status.player_panels[0] = true;
+            status.tutorial_enabled_controls = vec![40];
+            view.live_status = Some(status);
+            let (sender, events) = mpsc::channel();
+            view._fresh_session = Some(sender);
+            let row = |index| [20, assets.layout.list_top as i32 + 5 + index * 10];
+            let selected_event = |events: &mpsc::Receiver<FreshRequest>| {
+                assert!(matches!(
+                    events.try_recv().unwrap(),
+                    FreshRequest::TutorialProducer {
+                        control: 40,
+                        event: 7
+                    }
+                ));
+                assert!(
+                    events.try_recv().is_err(),
+                    "one tutorial event per selection"
+                );
+            };
+            pointer(&mut view, row(0));
+            mouse(&mut view, &assets, MouseButton::Left, true);
+            assert_eq!(view.operations.selected, None);
+            assert!(events.try_recv().is_err());
+            mouse(&mut view, &assets, MouseButton::Left, false);
+            assert_eq!(view.operations.selected, Some(0));
+            selected_event(&events);
+            held(&mut view, &assets);
+            assert!(
+                events.try_recv().is_err(),
+                "completed tap cannot publish again"
+            );
+
+            mouse(&mut view, &assets, MouseButton::Left, true);
+            held(&mut view, &assets);
+            selected_event(&events);
+            pointer(&mut view, row(1));
+            held(&mut view, &assets);
+            assert_eq!(view.operations.selected, Some(1));
+            selected_event(&events);
+            pointer(&mut view, row(0));
+            mouse(&mut view, &assets, MouseButton::Left, false);
+            assert_eq!(
+                view.operations.selected,
+                Some(1),
+                "release keeps the last serviced row"
+            );
+            assert!(
+                events.try_recv().is_err(),
+                "serviced drag has no release fallback"
+            );
+
+            mouse(&mut view, &assets, MouseButton::Left, true);
+            view.operations.cancel_press();
+            mouse(&mut view, &assets, MouseButton::Left, false);
+            assert_eq!(view.operations.selected, Some(1));
+            assert!(
+                events.try_recv().is_err(),
+                "cancellation retires a pending tap"
+            );
+            mouse(&mut view, &assets, MouseButton::Left, true);
+            pointer(&mut view, [300, 400]);
+            mouse(&mut view, &assets, MouseButton::Left, false);
+            assert_eq!(view.operations.selected, Some(1));
+            assert!(
+                events.try_recv().is_err(),
+                "release outside the row is not a quick tap"
+            );
         })
         .unwrap()
         .join()
