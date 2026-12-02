@@ -110,7 +110,7 @@ mod tests {
                     let before_businesses = session.world.ledgers.businesses.clone();
                     let before_resident =
                         *session.world.ledgers.residents.nodes[query.id].as_bytes();
-                    let before_clock = session.world.clock.clone();
+                    let before_clock = session.world.clock;
                     let expected = session
                         .sample_business_operations(building, bounds, assets.image)
                         .unwrap();

@@ -728,6 +728,40 @@ fn primary_report_activity_resident_poll_keeps_fields_until_callback_and_honors_
     view.game_options.open(false);
     view.details_visible = true;
     view.poll_citizen().unwrap();
+    let mut graph = camera_live::ui_graph::refresh_fixture([0; 600]);
+    let main = graph.panel_mut(camera_live::ui_graph::PanelId::A).unwrap();
+    main.requested = 1;
+    main.moving = 0;
+    main.draw_enabled = 1;
+    graph
+        .group_mut(camera_live::navigation::Group::Primary)
+        .enabled = 0;
+    view.ui_graph = Some(graph);
+    view.poll_citizen().unwrap();
+    activity::tick(&mut watch, false, |_| {
+        panic!("disabled primary group sampled")
+    })
+    .unwrap();
+    view.ui_graph
+        .as_mut()
+        .unwrap()
+        .group_mut(camera_live::navigation::Group::Primary)
+        .enabled = 1;
+    view.ui_graph
+        .as_mut()
+        .unwrap()
+        .panel_mut(camera_live::ui_graph::PanelId::A)
+        .unwrap()
+        .block34c = 1;
+    view.poll_citizen().unwrap();
+    activity::tick(&mut watch, false, |_| panic!("locked main panel sampled")).unwrap();
+    view.ui_graph
+        .as_mut()
+        .unwrap()
+        .panel_mut(camera_live::ui_graph::PanelId::A)
+        .unwrap()
+        .block34c = 0;
+    view.poll_citizen().unwrap();
     activity::tick(&mut watch, true, |_| {
         panic!("media gate must prevent sampling")
     })

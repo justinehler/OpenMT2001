@@ -12,6 +12,11 @@ impl Inspection {
             && self.details_visible
             && self.planning.is_none()
             && !self.options_visible()
+            && self.ui_graph.as_ref().is_none_or(|graph| {
+                graph
+                    .panel(camera_live::ui_graph::PanelId::A)
+                    .is_ok_and(|panel| panel.block34c == 0)
+            })
     }
 
     /// Shared by the live draw and scene replacement paths. Hit categories
@@ -213,12 +218,18 @@ mod tests {
             panic!("collapsed report must not sample")
         })
         .unwrap();
+        previous.operations.activity_frame(true, [0.; 4]).unwrap();
+        activity::tick(&mut watch, false, |_| Ok(current.clone())).unwrap();
         previous.operations.select(Some(4));
         activity::tick(&mut watch, false, |_| {
             panic!("reselected report must retire its old subscription")
         })
         .unwrap();
         assert!(watch.is_none());
+        assert!(
+            previous.operations.inspection.is_none(),
+            "queued old-target result must be discarded"
+        );
     }
 
     fn fixture() -> (Inspection, crate::selection::Assets) {
