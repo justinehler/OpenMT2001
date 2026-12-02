@@ -49,6 +49,9 @@ mod refresh;
 mod result_cut_scene;
 #[path = "intro/screenshot.rs"]
 mod screenshot;
+#[cfg(test)]
+#[path = "intro/wheel_live_tests.rs"]
+mod wheel_live_tests;
 use openmt2001::{
     flyby::{CameraSample, Flyby, Playback},
     render::{PreparedScene, Renderer},

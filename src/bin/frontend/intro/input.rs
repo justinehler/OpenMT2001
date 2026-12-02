@@ -782,7 +782,7 @@ impl Intro {
         }
 
         if let (Some(view), Some(menu)) = (&mut self.inspection, &self.menu)
-            && management::wheel(view, menu.business_assets(), delta)
+            && management::wheel(view, menu.business_assets(), delta.saturating_neg())
         {
             return;
         }
@@ -792,7 +792,7 @@ impl Intro {
             planning.input_scroll(
                 view.pointer,
                 [view.mouse_buttons[0], view.toolbar_right_held],
-                delta,
+                delta.saturating_neg(),
             );
             return;
         }
