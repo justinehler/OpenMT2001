@@ -132,8 +132,10 @@ impl Inspection {
             )?;
         state.put(self);
         // 43d1b4 clears the building pick; 41f290 selects main-panel mode1.
+        // NavigatorPanel::handle_phase (43d130) also presents a packed main
+        // panel, showing the block report body along with its toolbar.
         self.operations = Default::default();
-        self.details_visible = false;
+        self.details_visible = true;
         self.hovered = None;
         self.title_state = None;
         self.reframe_pending = true;
@@ -160,6 +162,9 @@ mod tests {
         assert!(!armed);
     }
 }
+#[cfg(test)]
+#[path = "navigator_information_tests.rs"]
+mod information_tests;
 #[cfg(all(test, target_os = "linux"))]
 #[path = "navigator_input_original_tests.rs"]
 mod original_tests;

@@ -279,7 +279,7 @@ fn original_tutorial_ten_navigator_held_pointer_passes() {
                     view.controls.center,
                     intro.assets.selection.center(category)
                 );
-                assert!(!view.details_visible);
+                assert!(view.details_visible);
                 assert_eq!(view.prompts.request().unwrap().dismissal_id, prompt);
                 assert!(
                     view.navigator_pressed,
