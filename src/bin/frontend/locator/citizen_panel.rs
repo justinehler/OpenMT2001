@@ -19,6 +19,39 @@ impl Assets {
         report: &openmt2001::citizen::Report,
         scroll: usize,
     ) -> Result<(PreparedScene, [f32; 4], Vec<CitizenTarget>), String> {
+        let (surfaces, bounds, targets) = self.citizen_surfaces(report, scroll)?;
+        Ok((
+            renderer.prepare(
+                &surfaces.iter().map(Surface::draw).collect::<Vec<_>>(),
+                [
+                    2. / 640.,
+                    0.,
+                    0.,
+                    0.,
+                    0.,
+                    -2. / 480.,
+                    0.,
+                    0.,
+                    0.,
+                    0.,
+                    1.,
+                    0.,
+                    -1.,
+                    1.,
+                    0.,
+                    1.,
+                ],
+                None,
+            )?,
+            bounds,
+            targets,
+        ))
+    }
+    fn citizen_surfaces(
+        &self,
+        report: &openmt2001::citizen::Report,
+        scroll: usize,
+    ) -> Result<(Vec<Surface>, [f32; 4], Vec<CitizenTarget>), String> {
         let label = |id: u32| -> Result<Vec<u8>, String> {
             self.strings
                 .get(id as usize)
@@ -26,17 +59,21 @@ impl Assets {
                 .ok_or_else(|| format!("citizen language row {id} missing"))
         };
         let mut surfaces = self.property_background(self.text_palette[17]);
-        let mut title = self.property_title_fonts.clone();
-        let mut name = label(report.name[0])?;
-        name.push(0);
-        name.extend(label(report.name[1])?);
-        ui::text_widget_style4(
-            &mut title,
-            &self.property_title_tab,
-            &name,
-            self.property_title_text_bounds,
-            self.text_palette[0],
-        )?;
+        let mut title = Vec::new();
+        for (line, id) in report.name.into_iter().enumerate() {
+            let mut fonts = self.rights_fonts.clone();
+            let mut bounds = self.property_title_text_bounds;
+            bounds[1] += line as f32 * openmt2001::gameplay_values::panels::RESIDENT_NAME_LINE_STEP;
+            bounds[3] = bounds[1] + openmt2001::gameplay_values::panels::RESIDENT_NAME_HEIGHT;
+            ui::text_widget_style4(
+                &mut fonts,
+                &self.rights_tab,
+                &label(id)?,
+                bounds,
+                self.text_palette[0],
+            )?;
+            title.extend(fonts);
+        }
         let mut rows = Vec::new();
         for (heading, value) in [
             (0x45f, report.age),
@@ -113,38 +150,65 @@ impl Assets {
         }
         surfaces.extend(title);
         surfaces.extend(fonts);
-        Ok((
-            renderer.prepare(
-                &surfaces.iter().map(Surface::draw).collect::<Vec<_>>(),
-                [
-                    2. / 640.,
-                    0.,
-                    0.,
-                    0.,
-                    0.,
-                    -2. / 480.,
-                    0.,
-                    0.,
-                    0.,
-                    0.,
-                    1.,
-                    0.,
-                    -1.,
-                    1.,
-                    0.,
-                    1.,
-                ],
-                None,
-            )?,
-            [0., 0., 196., 320.],
-            targets,
-        ))
+        Ok((surfaces, [0., 0., 196., 320.], targets))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn resident_names_render_as_separate_font_zero_widgets() {
+        let mut assets = crate::locator::people_entry_tests::synthetic_assets();
+        assets.bounds = [30., 40., 190., 300.];
+        assets.property_title_text_bounds = [40., 6., 180., 24.];
+        assets.property_title_tab = ui::synthetic_text_font(6, 9);
+        assets.property_title_fonts = vec![Surface::solid()];
+        assets.property_title_fonts[0].pixels = vec![21, 31, 41, 255];
+        assets.rights_tab = ui::synthetic_text_font(3, 5);
+        assets.rights_fonts = vec![Surface::solid()];
+        assets.rights_fonts[0].pixels = vec![71, 81, 91, 255];
+        assets.tab = ui::synthetic_text_font(4, 6);
+        assets.fonts = vec![Surface::solid()];
+        assets.strings = vec![vec![]; 0x700];
+        assets.strings[1] = b"ELM".iter().map(|b| b - 32).collect();
+        assets.strings[2] = b"RIVER".iter().map(|b| b - 32).collect();
+        let report = openmt2001::citizen::Report {
+            name: [1, 2],
+            age: None,
+            class: None,
+            activity: 3,
+            home: None,
+            workplace: None,
+            home_amount: None,
+            cash: None,
+            desires: vec![],
+        };
+        let (surfaces, _, _) = assets.citizen_surfaces(&report, 0).unwrap();
+        let names: Vec<_> = surfaces
+            .iter()
+            .filter(|s| s.pixels == [71, 81, 91, 255] && !s.vertices.is_empty())
+            .collect();
+        assert_eq!(names.len(), 2, "each name uses its own font0 text widget");
+        assert_eq!(names[0].vertices.len(), 3 * 6);
+        assert_eq!(names[1].vertices.len(), 5 * 6);
+        let y = |s: &Surface| {
+            s.vertices
+                .iter()
+                .map(|v| v[1])
+                .fold(f32::INFINITY, f32::min)
+        };
+        assert_eq!(
+            y(names[1]) - y(names[0]),
+            openmt2001::gameplay_values::panels::RESIDENT_NAME_LINE_STEP
+        );
+        assert!(
+            surfaces
+                .iter()
+                .all(|s| s.pixels != [21, 31, 41, 255] || s.vertices.is_empty())
+        );
+    }
+
     #[test]
     fn citizen_link_bounds_cover_wrapped_value_and_exclude_adjacent_rows() {
         let target = CitizenTarget {
