@@ -387,7 +387,13 @@ impl Assets {
                 let mut backing = self.textures[if i == 5 {
                     111
                 } else if state.mode == i {
+                    // 41e3d1 installs the toggle backing in the fifth native slot;
+                    // 443080 applies it after the hover/held/disabled states.
+                    openmt2001::gameplay_values::panels::SIDE_BUTTON_IMAGES[3]
+                } else if state.pressed == Some(i) {
                     openmt2001::gameplay_values::panels::SIDE_BUTTON_IMAGES[1]
+                } else if state.hovered == Some(i) {
+                    openmt2001::gameplay_values::panels::SIDE_BUTTON_IMAGES[2]
                 } else {
                     openmt2001::gameplay_values::panels::SIDE_BUTTON_IMAGES[0]
                 }]
@@ -1860,26 +1866,48 @@ mod tests {
 
     #[test]
     fn business_side_icons_use_lit_selection_and_unmodified_art() {
-        let (assets, mut view) = draw_fixture();
-        for mode in [0, 3] {
-            view.mode = mode;
-            let output = assets.surfaces(&view, 0).unwrap();
-            for i in 0..6 {
-                let backing = &output[2 + i * 2];
-                let expected = if i == 5 {
-                    111
-                } else {
-                    openmt2001::gameplay_values::panels::SIDE_BUTTON_IMAGES[usize::from(i == mode)]
+        let (_, mut view) = draw_fixture();
+        for display in [[640, 480], [800, 600], [1024, 768]] {
+            let (mut assets, _) = draw_fixture();
+            assets.update_display(display);
+            // Mark the art independently of the draw path's state selection.
+            for (slot, tag) in [(0, 71), (1, 72), (2, 73), (3, 74)] {
+                let image = openmt2001::gameplay_values::panels::SIDE_BUTTON_IMAGES[slot];
+                assets.textures[image] = {
+                    let mut image = Surface::solid();
+                    image.pixels[0] = tag;
+                    image
                 };
-                assert_eq!(
-                    backing.pixels, assets.textures[expected].pixels,
-                    "mode {mode}, button {i}"
-                );
-                let icon = &output[3 + i * 2];
-                assert!(icon.vertices.iter().all(|v| v[3..6] == [1.; 3]));
-                assert!(icon.alpha.iter().all(|&alpha| alpha == 255));
-                if i == 2 {
-                    assert_eq!(icon.pixels, assets.textures[67].pixels);
+            }
+            for mode in [0, 3] {
+                view.mode = mode;
+                for (hovered, pressed, other_tag) in [
+                    (None, None, 71),
+                    (Some(2), None, 73),
+                    (Some(2), Some(2), 72),
+                ] {
+                    view.hovered = hovered;
+                    view.pressed = pressed;
+                    let output = assets.surfaces(&view, 0).unwrap();
+                    for i in 0..6 {
+                        let backing = &output[2 + i * 2];
+                        let expected = if i == 5 {
+                            111
+                        } else if i == mode {
+                            74
+                        } else if i == 2 {
+                            other_tag
+                        } else {
+                            71
+                        };
+                        assert_eq!(backing.pixels[0], expected, "mode {mode}, button {i}");
+                        let icon = &output[3 + i * 2];
+                        assert!(icon.vertices.iter().all(|v| v[3..6] == [1.; 3]));
+                        assert!(icon.alpha.iter().all(|&alpha| alpha == 255));
+                        if i == 2 {
+                            assert_eq!(icon.pixels, assets.textures[67].pixels);
+                        }
+                    }
                 }
             }
         }

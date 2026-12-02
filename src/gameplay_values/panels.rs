@@ -208,8 +208,8 @@ pub const AUCTION_FRAMES: AuctionFrames = AuctionFrames {
 /// Salmon separator shared by report lists.
 pub const REPORT_SUBTOTAL_RULE_COLOR: u32 = 0xffe55f49;
 
-/// Shared side-button backing images: normal, selected, hover and disabled.
-pub const SIDE_BUTTON_IMAGES: [usize; 4] = [191, 192, 193, 194];
+/// Shared side-button backing images: normal, held, hover, selected, disabled.
+pub const SIDE_BUTTON_IMAGES: [usize; 5] = [191, 192, 193, 194, 17];
 
 /// Name and cash offsets from the participant plate edges (0x414f90).
 pub const AUCTION_PARTICIPANT_TEXT_INSET: f32 = 2.;
