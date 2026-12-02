@@ -28,7 +28,10 @@ fn synthetic(root: &Path) {
     for name in [
         "mc.exe",
         "parameters/example.prm",
-        "scripts/DEFAULT/example.lua",
+        "scripts/DEFAULT/general.lua",
+        "scripts/DEFAULT/hub.lua",
+        "gamedata/fonts/tahoma12bldnoantip.tab",
+        "gamedata/fonts/tahoma10bldnoantip.tab",
         "scripts/MAPS/intromap.lua",
         "language/usa/tycoon.off",
         "language/usa/tycoon.bin",
@@ -43,7 +46,7 @@ fn synthetic(root: &Path) {
     ] {
         let path = root.join(name);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, b"invented setup fixture; not playable media").unwrap();
+        fs::write(path, openmt2001::fixtures::setup_media::bytes(name)).unwrap();
     }
 }
 #[test]
