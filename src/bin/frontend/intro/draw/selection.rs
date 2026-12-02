@@ -3,6 +3,30 @@ use super::*;
 use openmt2001::stall::SenderExt;
 
 impl Inspection {
+    /// Live presentation producer shared by marker, cursor and caption targets.
+    pub(super) fn pick_inspection_hover(
+        &self,
+        assets: &crate::selection::Assets,
+        left_shift: bool,
+    ) -> Option<crate::selection::Hit> {
+        let policy = self.pick_policy();
+        let mode = policy.hover_mode();
+        mode.update_hover(self.hovered, || {
+            self.scene_pointer()
+                .filter(|_| !mode.person_pool(self.strategic, left_shift))
+                .and_then(|point| {
+                    assets.pick_with_policy(
+                        self.camera,
+                        &self.scene,
+                        point,
+                        self.selected,
+                        policy,
+                        self.strategic,
+                    )
+                })
+        })
+    }
+
     pub(in crate::intro) fn retain_operations_report(&mut self, previous: &mut Inspection) {
         self.operations = std::mem::take(&mut previous.operations);
     }
@@ -865,3 +889,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "hover_tests.rs"]
+mod hover_tests;
