@@ -2,17 +2,17 @@ name: Package game
 on:
   workflow_call:
     secrets:
-      MACOS_CERTIFICATE_P12_BASE64:
+      MACOS_CERT_P12_BASE64:
         required: false
-      MACOS_CERTIFICATE_PASSWORD:
+      MACOS_CERT_PASSWORD:
         required: false
-      MACOS_SIGNING_IDENTITY:
+      APPLE_API_KEY_P8_BASE64:
         required: false
-      MACOS_NOTARY_APPLE_ID:
+      APPLE_API_KEY_ID:
         required: false
-      MACOS_NOTARY_PASSWORD:
+      APPLE_API_ISSUER_ID:
         required: false
-      MACOS_NOTARY_TEAM_ID:
+      APPLE_TEAM_ID:
         required: false
 permissions:
   contents: read
@@ -131,21 +131,33 @@ jobs:
           else
             echo 'macOS app metadata hook pending; executable is in Contents/MacOS.'
           fi
+      # One event allowlist controls all credential access. Reusable workflows
+      # retain the caller's event_name; PR and PR-target events cannot match.
       - name: Sign and notarize macOS app when configured
-        if: runner.os == 'macOS' && github.event_name != 'pull_request'
+        id: macos-sign
+        if: >-
+          runner.os == 'macOS' &&
+          (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' ||
+           (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))))
         shell: bash
         env:
-          MACOS_CERTIFICATE_P12_BASE64: ${{ secrets.MACOS_CERTIFICATE_P12_BASE64 }}
-          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
-          MACOS_SIGNING_IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
-          MACOS_NOTARY_APPLE_ID: ${{ secrets.MACOS_NOTARY_APPLE_ID }}
-          MACOS_NOTARY_PASSWORD: ${{ secrets.MACOS_NOTARY_PASSWORD }}
-          MACOS_NOTARY_TEAM_ID: ${{ secrets.MACOS_NOTARY_TEAM_ID }}
+          MACOS_CERT_P12_BASE64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+          APPLE_API_KEY_P8_BASE64: ${{ secrets.APPLE_API_KEY_P8_BASE64 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: bash packaging/sign-macos.sh _package/OpenMT2001.app
-      - name: Ad-hoc sign macOS app for pull requests
-        if: runner.os == 'macOS' && github.event_name == 'pull_request'
+      - name: Ad-hoc sign macOS app for untrusted events
+        if: runner.os == 'macOS' && steps.macos-sign.outcome == 'skipped'
         shell: bash
-        run: bash packaging/adhoc-sign-macos.sh _package/OpenMT2001.app
+        run: |
+          echo 'Developer ID signing is disabled for this event; sealing app with an ad-hoc signature.'
+          bash packaging/adhoc-sign-macos.sh _package/OpenMT2001.app
+      - name: Clean up macOS signing material
+        if: always() && runner.os == 'macOS'
+        shell: bash
+        run: bash packaging/cleanup-macos-signing.sh
       - name: Windows signing hook (disabled)
         if: runner.os == 'Windows'
         shell: bash
@@ -161,6 +173,8 @@ jobs:
       - name: Verify archived macOS app seal
         if: runner.os == 'macOS'
         shell: bash
+        env:
+          MACOS_SIGNED: ${{ steps.macos-sign.outputs.signed }}
         run: |
           set -euo pipefail
           scratch=$(mktemp -d "$RUNNER_TEMP/openmt-archive.XXXXXX")
@@ -168,10 +182,15 @@ jobs:
           tar -xzf dist/openmt2001-macos-arm64.tar.gz -C "$scratch"
           app="$scratch/OpenMT2001.app"
           codesign --verify --deep --strict --verbose=2 "$app"
-          if spctl --assess --type execute -vv "$app"; then
-            echo 'Gatekeeper accepted the archived app.'
+          if [[ "$MACOS_SIGNED" == true ]]; then
+            assessment=$(spctl --assess --type execute -vv "$app" 2>&1) || { printf '%s\n' "$assessment"; exit 1; }
+            printf '%s\n' "$assessment"
+            grep -q 'accepted' <<< "$assessment"
+            grep -q 'Notarized Developer ID' <<< "$assessment"
+            xcrun stapler validate "$app"
           else
-            echo 'Gatekeeper assessment rejected the archived app (expected for ad-hoc signing).'
+            spctl --assess --type execute -vv "$app" || echo 'Gatekeeper rejection is expected for ad-hoc signing.'
+            xcrun stapler validate "$app" || echo 'No notarization ticket is expected for ad-hoc signing.'
           fi
           xattr -lr "$app"
       - uses: actions/upload-artifact@v4
