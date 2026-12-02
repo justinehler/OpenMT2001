@@ -285,13 +285,26 @@ mod focus_tests {
             audio.apply(Action::Suspend, guards);
             let (mixer, mut output) = rodio::mixer::mixer(2, 44100);
             mixer.add(rodio::source::Zero::new(2, 44100));
-            let song = connect_managed(&vec![sample; 262144], &mixer, &audio).unwrap();
+            // A distinct opening catches a restart on resume even if the
+            // same Sink and queue are retained. All PCM here is invented.
+            let mut samples = vec![sample; 262144];
+            samples[..4096].fill(-sample);
+            let song = connect_managed(&samples, &mixer, &audio).unwrap();
+            assert!(audio.music_paused());
+            assert_eq!(audio.music_level(), 0);
+            assert_eq!(song.source_level(), 0);
+            assert_eq!(song.volume(), 0.);
+            assert!(!song.is_paused(), "newly loaded members run while muted");
             let first: Vec<_> = output.by_ref().take(8192).collect();
+            assert_eq!(first.len(), 8192);
             assert!(first.iter().all(|sample| *sample == 0.));
-            assert!(song.is_paused());
-            assert_eq!(song.get_pos(), std::time::Duration::ZERO);
+            let suspended_position = song.get_pos();
+            assert!(suspended_position > std::time::Duration::ZERO);
             let identity = &*song as *const rodio::Sink;
             audio.apply(Action::Resume, guards);
+            assert_eq!(song.get_pos(), suspended_position, "resume must not seek");
+            assert_eq!(song.source_level(), 75);
+            assert!(!song.is_paused());
             let expected = if sample == 0.5 {
                 0.192517415
             } else {
@@ -311,16 +324,21 @@ mod focus_tests {
             assert_eq!(&*song as *const rodio::Sink, identity);
             assert_eq!(song.len(), 1);
             let position = song.get_pos();
+            assert!(position > suspended_position);
             audio.apply(Action::Suspend, guards);
-            for _ in 0..8192 {
-                output.next();
-            }
+            assert!(song.is_paused(), "retained members still pause");
+            let paused: Vec<_> = output.by_ref().take(8192).collect();
+            assert!(paused[4096..].iter().all(|sample| *sample == 0.));
             let paused_position = song.get_pos();
             assert!(paused_position >= position);
-            for _ in 0..8192 {
-                output.next();
-            }
+            assert!(output.by_ref().take(8192).all(|sample| sample == 0.));
             assert_eq!(song.get_pos(), paused_position);
+            song.stop();
+            assert!(output.by_ref().take(8192).all(|sample| sample == 0.));
+            assert!(song.empty());
+            audio.apply(Action::Resume, guards);
+            assert!(output.by_ref().take(8192).all(|sample| sample == 0.));
+            assert!(song.empty(), "resume must not revive a stopped member");
             drop(song);
             audio.apply(Action::Resume, guards);
             let retired: Vec<_> = output.by_ref().take(8192).collect();

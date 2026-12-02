@@ -16,7 +16,7 @@ pub struct Navigation {
     pub camera: CameraSample,
     pub detail_bounds: [f32; 4],
     detail_icons: [Surface; 2],
-    detail_background: Surface,
+    detail_background: [Surface; 3],
     surfaces: Vec<Surface>,
     icons: [Surface; 3],
 }
@@ -76,7 +76,8 @@ impl Navigation {
         Ok(Self {
             detail_bounds,
             detail_icons,
-            detail_background: Surface::from_cached_texture(&textures.textures[88]),
+            detail_background: [88, 90, 89]
+                .map(|i| Surface::from_cached_texture(&textures.textures[i])),
             bounds,
             camera: strategic_camera(
                 image
@@ -94,23 +95,28 @@ impl Navigation {
             .try_into()
             .map_err(|_| "compass states".into())
     }
-    pub fn prepare_details(&self, renderer: &Renderer) -> Result<[PreparedScene; 2], String> {
-        // Original41ddf7..41de12 assigns normal background68af88 (index88).
-        let mut background = self.detail_background.clone();
-        let [l, t, r, b] = self.detail_bounds;
-        background.quad(
-            [[l, t], [l, b], [r, b], [r, t]],
-            [[0., 0.], [0., 1.], [1., 1.], [1., 0.]],
-            [0xffffffff; 4],
-        );
-        prepare_icons(
-            renderer,
-            self.detail_bounds,
-            &[background],
-            &self.detail_icons,
-        )?
-        .try_into()
-        .map_err(|_| "detail states".into())
+    pub fn prepare_details(&self, renderer: &Renderer) -> Result<[PreparedScene; 6], String> {
+        // 0x41dcf0 installs normal, held and hover backings independently
+        // of the open/close glyph selected by 0x41fae0.
+        let mut scenes = Vec::new();
+        for icon in &self.detail_icons {
+            for background in &self.detail_background {
+                let mut background = background.clone();
+                let [l, t, r, b] = self.detail_bounds;
+                background.quad(
+                    [[l, t], [l, b], [r, b], [r, t]],
+                    [[0., 0.], [0., 1.], [1., 1.], [1., 0.]],
+                    [0xffffffff; 4],
+                );
+                scenes.extend(prepare_icons(
+                    renderer,
+                    self.detail_bounds,
+                    &[background],
+                    std::slice::from_ref(icon),
+                )?);
+            }
+        }
+        scenes.try_into().map_err(|_| "detail states".into())
     }
 }
 fn detail_icon(open: bool) -> usize {

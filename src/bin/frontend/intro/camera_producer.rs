@@ -347,6 +347,10 @@ impl Producer {
     pub(super) fn capture(&self) -> Capture {
         self.core.capture()
     }
+    pub(super) fn navigator_pose(&self) -> ([f32; 2], f32) {
+        let (eye, yaw) = self.core.owner.upper_logic_words();
+        (eye.map(f32::from_bits), f32::from_bits(yaw))
+    }
     pub(super) fn script(
         &mut self,
         request: openmt2001::camera::script_api::Request,
@@ -379,6 +383,13 @@ impl Producer {
     }
     pub(super) fn raw_camera_enabled(&self, strategic: bool) -> bool {
         !strategic && (matches!(self.kind(), 0 | 3 | 11) || self.core.script_driven)
+    }
+    pub(super) fn current_camera(&self) -> ([f32; 3], [f32; 3]) {
+        let pose = self.core.owner.current();
+        (
+            pose.eye.map(f32::from_bits),
+            pose.target.map(f32::from_bits),
+        )
     }
     pub(super) fn raw_central(&mut self, input: camera_live::owner::Input) -> Result<(), String> {
         self.core.owner.central(input).map(|_| ())
@@ -466,6 +477,7 @@ impl Producer {
         first_person: bool,
         assets: &crate::selection::Assets,
         amount: f32,
+        input: openmt2001::camera::primary::Mode12Input,
     ) -> Result<CameraSample, String> {
         snapshot.source.validate_binding(&snapshot.binding)?;
         let owner = &mut self.core.owner;
@@ -479,23 +491,7 @@ impl Producer {
             let mut state =
                 openmt2001::camera::primary::Primary::decode(rows[0]).map_err(str::to_owned)?;
             state
-                .mode12(
-                    openmt2001::camera::primary::Mode12Input {
-                        build_visible: false,
-                        enable_translation: false,
-                        enable_keyboard: false,
-                        enable_rotation: false,
-                        enable_zoom: false,
-                        buttons: [false; 2],
-                        delta: [0; 2],
-                        keys: [false; 4],
-                        sensitivity: 50,
-                        legacy_yaw: false,
-                        invert_vertical: false,
-                        low_height: false,
-                    },
-                    &mut openmt2001::x87::portable_trig::PortableTrig,
-                )
+                .mode12(input, &mut openmt2001::x87::portable_trig::PortableTrig)
                 .map_err(str::to_owned)?;
             rows[0] = *state.raw();
         } else if !first_person && let Some(category) = snapshot.indoor_category {
@@ -632,7 +628,7 @@ pub(super) fn transfer(
 mod script_tests;
 #[cfg(test)]
 #[path = "camera_producer_tests.rs"]
-mod tests;
+pub(super) mod tests;
 
 /// Identity only. Dynamic XZ/kind/entrance words always come from the admitted
 /// Session, never from geometry/Status. None is the genuine unlinked building.
@@ -712,6 +708,7 @@ pub(super) fn admit(
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Post {
+    TutorialLink,
     TutorialControl(u32),
     TutorialPick(crate::tutorial_two_interaction::Pick),
 }
@@ -1095,20 +1092,9 @@ impl Core {
                     view.normal_return = None;
                     kind = Some(13);
                 }
-                Resolved::UnlinkedBlock(category) => {
-                    stage_block(
-                        category,
-                        crate::selection::Hit {
-                            category: selected.category,
-                            building: None,
-                        },
-                        BlockOrigin::Selection,
-                        live_yaw,
-                        &mut view,
-                        &mut bank,
-                        assets,
-                    )?;
-                    kind = Some(12);
+                Resolved::UnlinkedBlock(_) => {
+                    // 0x4c3a20 rejects an invalid related link before any commit.
+                    raw = RawCommit::None;
                 }
                 Resolved::Local | Resolved::Suppressed => {
                     return Err(
@@ -1120,7 +1106,9 @@ impl Core {
                 if bank.primary_kind() == 4 {
                     // Unsupported return preflight is recoverable: current P/S
                     // and its savable snapshot remain committed and unchanged.
-                    let active = self.preflight_return(view.normal_return)?;
+                    let mut active = self.preflight_return(view.normal_return)?;
+                    // 0x4baf10 restores the camera independently of selection.
+                    active.selected = view.active.selected;
                     raw = RawCommit::ReturnSecondary;
                     bank.restore_primary(*bank.secondary());
                     view = View {
@@ -1688,6 +1676,7 @@ pub(super) fn run_posts(
 ) -> Result<(), String> {
     for post in posts {
         let result = match post {
+            Post::TutorialLink => host.tutorial_link_event(session, assets),
             Post::TutorialControl(id) => host.tutorial_event(session, assets, id),
             Post::TutorialPick(pick) => host.tutorial_pick(session, assets, pick).map(|_| ()),
         };

@@ -287,6 +287,7 @@ fn saved_worker_rights_input_and_native_delay() {
     let scratch = scratch_owner.0.clone();
     let selected = crate::save_menu::selected_profile_root(&scratch, b"Rights worker");
     let inputs = Arc::new(SceneInputs {
+        offline_seed: Some(0),
         game_data: test_game_data(&executable),
         capabilities: openmt2001::executable::notice::Report::current(),
             process_runtime: None, //legacy fixture, not a process-owner assertion
@@ -731,6 +732,7 @@ fn original_tutorial_five_starts_with_disabled_building_rights() {
         let image = openmt2001::pe::PeImage::parse(&executable).unwrap();
         let profile_scratch = openmt2001::fixtures::ScratchDirectory::new("FRONTEND");
         let inputs = SceneInputs {
+            offline_seed: Some(0),
         game_data: test_game_data(&executable),
         capabilities: openmt2001::executable::notice::Report::current(),
             process_runtime: None, //legacy fixture, not a process-owner assertion

@@ -799,6 +799,7 @@ fn tutorial_blockcam_flies_into_block_view_while_camera_control_is_disabled() {
                 controls: &mut active.controls,
                 building_angle: &mut active.building_angle,
                 building_camera: active.building,
+                build_visible: false,
                 saved_camera: active.saved,
                 inertia: &mut active.inertia,
             },
@@ -827,36 +828,27 @@ fn tutorial_blockcam_flies_into_block_view_while_camera_control_is_disabled() {
 }
 
 #[test]
-fn open_prompt_removes_camera_input_without_stopping_the_callback() {
+fn camera_control_gate_tracks_the_independent_tutorial_camera_flags() {
     use super::super::camera_input_disabled;
     use crate::live_host::TutorialControls;
-    let enabled = TutorialControls::default();
-    // A modal prompt takes the player's input away on its own, in a tutorial
-    // or not; the frame loop still runs the camera callback under it.
-    assert!(camera_input_disabled(true, None));
-    assert!(camera_input_disabled(true, Some(enabled)));
-    assert!(!camera_input_disabled(false, None));
-    assert!(!camera_input_disabled(false, Some(enabled)));
+    assert!(!camera_input_disabled(None));
+    assert!(!camera_input_disabled(Some(TutorialControls::default())));
     for controls in [
         TutorialControls {
             camera_disabled: true,
-            ..enabled
+            ..Default::default()
         },
         TutorialControls {
             all_disabled: true,
-            ..enabled
+            ..Default::default()
         },
     ] {
-        assert!(camera_input_disabled(false, Some(controls)));
+        assert!(camera_input_disabled(Some(controls)));
     }
-    // Disabled building picking leaves the camera to the player.
-    assert!(!camera_input_disabled(
-        false,
-        Some(TutorialControls {
-            picking_disabled: true,
-            ..enabled
-        })
-    ));
+    assert!(!camera_input_disabled(Some(TutorialControls {
+        picking_disabled: true,
+        ..Default::default()
+    })));
 }
 
 #[test]
@@ -1292,4 +1284,22 @@ fn ordinary_fixed_free_calls_commit_kind_even_without_raw_pose_writes() {
         );
         assert_eq!(core.capture().records()[1], before.records()[1]);
     }
+}
+
+pub(in crate::intro) fn selection_payload(
+    turn: Turn,
+    input: Resolved,
+) -> (
+    Payload,
+    std::sync::mpsc::Receiver<Result<Vec<Post>, String>>,
+) {
+    let (sender, completed) = std::sync::mpsc::channel();
+    (
+        Payload {
+            turn,
+            input,
+            receipt: Receipt(Some(sender)),
+        },
+        completed,
+    )
 }

@@ -25,6 +25,10 @@ pub const TRANSPORT_EFFECT_NAMES: ItemKey<ResourceNames> =
 pub const GAMEPLAY_EFFECT_NAMES: ItemKey<ResourceNames> =
     ItemKey::new("audio", "gameplay_effects", 1);
 
+/// Cached sample resources requested when a city sound owner activates.
+pub const PRELOAD_EFFECT_NAMES: ItemKey<ResourceNames> =
+    ItemKey::new("audio", "cached_sample_preloads", 1);
+
 /// The colour words shared by the interface panels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PanelColors {

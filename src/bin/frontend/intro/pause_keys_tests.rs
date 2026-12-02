@@ -12,6 +12,7 @@ struct Snapshot {
 }
 struct Harness {
     input: Input,
+    poll: u32,
     route: focus::Route,
     tx: mpsc::Sender<FreshRequest>,
     snapshots: mpsc::Receiver<Snapshot>,
@@ -85,6 +86,7 @@ impl Harness {
         process.borrow_mut().note_sent(route.sent());
         let mut h = Self {
             input: Input::default(),
+            poll: 0,
             route,
             tx,
             snapshots,
@@ -99,7 +101,8 @@ impl Harness {
         h.finish(true);
         h
     }
-    fn key(&mut self, code: KeyCode, down: bool, repeat: bool, gates: Gates) {
+    fn key(&mut self, code: KeyCode, down: bool, repeat: bool, mut gates: Gates) {
+        gates.poll = (7, self.poll);
         let sample = PhysicalSample::Key {
             key: PhysicalKey::Code(code),
             down,
@@ -119,7 +122,31 @@ impl Harness {
             self.input.dispatch(sample, gates, &mut self.route).unwrap();
         }
     }
+    fn batch(&mut self, codes: [KeyCode; 2], mut gates: Gates) {
+        gates.poll = (7, self.poll);
+        // App drains a ready batch after collecting physical samples. Capture
+        // both before dispatch can enqueue its first focus/audio transaction.
+        for code in codes {
+            self.process
+                .borrow_mut()
+                .sample(
+                    WindowId::from(7),
+                    PhysicalSample::Key {
+                        key: PhysicalKey::Code(code),
+                        down: true,
+                        repeat: false,
+                    },
+                    self.route.sent(),
+                    self.route.completed(),
+                )
+                .unwrap();
+        }
+        for sample in self.process.borrow_mut().take_samples() {
+            self.input.dispatch(sample, gates, &mut self.route).unwrap();
+        }
+    }
     fn finish(&mut self, audio: bool) -> Snapshot {
+        self.poll = self.poll.wrapping_add(1);
         if audio {
             self.route.wait_prefix();
             assert!(self.route.service_one().unwrap());
@@ -350,6 +377,45 @@ fn pause_gate_admits_f1_and_p_in_a_loaded_city_while_the_media_probe_awaits() {
         })
         .unwrap();
     assert!(suppressed(&process).unwrap());
+}
+
+#[test]
+fn simultaneous_f1_and_p_toggle_once_per_poll_in_either_event_order() {
+    for codes in [[KeyCode::F1, KeyCode::KeyP], [KeyCode::KeyP, KeyCode::F1]] {
+        let mut h = Harness::new(false, None);
+        let sent = h.route.sent();
+        h.batch(codes, active());
+        let dispatched = h.route.sent() - sent;
+        let paused = h.finish(true);
+        // Complete every actual transaction before asserting so a regression
+        // fails normally instead of abandoning the worker in its mailbox.
+        for _ in 1..dispatched {
+            h.finish(true);
+        }
+        assert_eq!(dispatched, 1, "one OR predicate per central poll");
+        assert_eq!(paused.pause.bytes[3], 1);
+        assert!(h.mix.music_paused());
+        assert_eq!(paused.timers[0][0], 0);
+        h.key(codes[0], false, false, active());
+        h.key(codes[1], false, false, active());
+        // Both next rise in a later poll: one resume, with audio/timers restored.
+        h.batch(codes, active());
+        let resumed = h.finish(true);
+        assert_eq!(resumed.pause.bytes, [0; 9]);
+        assert!(!h.mix.music_paused());
+        assert_eq!(resumed.timers[0][0], 1);
+        h.no_request();
+        h.key(codes[0], false, false, active());
+        h.key(codes[0], true, false, active());
+        assert_eq!(h.finish(true).pause.bytes[3], 1);
+        h.key(codes[1], false, false, active());
+        h.key(codes[1], true, false, active());
+        assert_eq!(
+            h.finish(true).pause.bytes[3],
+            0,
+            "separate polls still toggle separately"
+        );
+    }
 }
 
 #[test]

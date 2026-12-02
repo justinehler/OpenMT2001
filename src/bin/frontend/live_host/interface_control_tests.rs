@@ -4,12 +4,6 @@ use openmt2001::{level_script::interface_controls as bindings, lua4::Runtime};
 fn execute(host: &mut Host, source: &[u8]) {
     let mut vm = Runtime::new().unwrap();
     bindings::register(&mut vm).unwrap();
-    vm.register_coerced("TutorialEnableControl", 726, "n")
-        .unwrap();
-    vm.register_coerced("TutorialDisableControl", 727, "n")
-        .unwrap();
-    vm.register_coerced("TutorialEnableControlAndChildren", 735, "n")
-        .unwrap();
     vm.execute(
         "Interface table",
         b"Interface={}",
@@ -121,4 +115,46 @@ fn camera_enable_restores_process_flag_without_reopening_other_input_gates() {
     assert!(!host.tutorial_controls.picking_disabled);
     assert!(host.tutorial_controls.camera_disabled);
     assert_eq!(process.picking_projection().unwrap().camera, 0);
+}
+
+#[test]
+fn invalid_control_arguments_leave_host_controls_unchanged() {
+    for method in [
+        "EnableControl",
+        "DisableControl",
+        "EnableControlAndChildren",
+    ] {
+        for argument in ["", "nil", "{}", "'unknown'", "function() end"] {
+            for zero_enabled in [false, true] {
+                let mut host = Host::new([0.; 3]);
+                host.tutorial_enabled_controls.insert(17);
+                if zero_enabled {
+                    host.tutorial_enabled_controls.insert(0);
+                }
+                let before = host.tutorial_enabled_controls.clone();
+                execute(
+                    &mut host,
+                    format!("Interface.{method}({argument})").as_bytes(),
+                );
+                assert_eq!(
+                    host.tutorial_enabled_controls, before,
+                    "{method}({argument})"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn numeric_string_control_identifiers_reach_host() {
+    let mut host = Host::new([0.; 3]);
+    execute(
+        &mut host,
+        "Interface.EnableControl('17'); Interface.EnableControlAndChildren('32')".as_bytes(),
+    );
+    assert!(host.tutorial_enabled_controls.contains(&17));
+    assert!(host.tutorial_enabled_controls.contains(&32));
+    assert!(host.tutorial_enabled_controls.contains(&6));
+    execute(&mut host, "Interface.DisableControl('17')".as_bytes());
+    assert!(!host.tutorial_enabled_controls.contains(&17));
 }

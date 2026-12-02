@@ -777,6 +777,13 @@ pub fn set_visibility(
                 PanelId::C => {
                     let retained = graph(view)?.retained_c;
                     owner.ui_selection_mut()?.strategic_hide(retained);
+                    // A held row awaiting its callback must not restore the
+                    // global choice after hide has explicitly cleared it.
+                    if let Some(locator) = view.inspection_mut().locator.as_mut()
+                        && locator.has_strategic()
+                    {
+                        locator.strategic_mut()?.take_selection_effects();
+                    }
                 }
                 PanelId::D => {
                     let g = graph_mut(view)?;

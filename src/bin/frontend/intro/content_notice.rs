@@ -299,6 +299,7 @@ mod tests {
                 use openmt2001::fixtures::{ScratchDirectory, path};
                 let scratch = ScratchDirectory::new("CAPABILITY_V14");
                 let mut paths = super::super::Paths {
+                    offline_seed: Some(0),
                     compatibility: crate::compatibility::Mode::StrictV14,
                     installer: path("INSTALLER"),
                     ffmpeg: openmt2001::fixtures::ffmpeg(),

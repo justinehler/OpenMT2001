@@ -255,17 +255,11 @@ impl Intro {
                             view.planning = None;
                             view.planning_pending = None;
                         }
-                        if view.selected.is_some_and(|selected| {
-                            status
-                                .auction_locked_categories
-                                .contains(&self.assets.selection.blocks[selected.category].id)
-                        }) {
-                            //Original41ed10->4053a0/407cd0 cancels editing a
-                            //category once its auction announcement is admitted.
-                            view.planning = None;
-                            view.planning_pending = None;
-                            view.adjustment = None;
-                        }
+                        apply_auction_locks(
+                            view,
+                            &self.assets.selection,
+                            &status.auction_locked_categories,
+                        );
                         update_locator_financial(&mut view.locator, &status)?;
                         if let Some(locator) = &mut view.locator {
                             locator.refresh_scene(&view.scene);
@@ -290,14 +284,6 @@ impl Intro {
                             &self.assets.cash_arrow,
                             &self.renderer,
                             status.cash_arrow,
-                        )?;
-                        view.dust.update(
-                            &self.assets.dust,
-                            &self.renderer,
-                            &status.demolition_points,
-                            view.camera,
-                            view.scene.camera,
-                            view.scene.fog,
                         )?;
                         if let Some(error) = &status.failure {
                             if let Some(state) = &mut view.camera_ui {
@@ -688,6 +674,90 @@ mod modal_frame_tests {
             prompts.finish_dismiss(pending.take().unwrap().try_recv().unwrap());
             assert!(prompts.visible());
             assert_eq!(prompts.request().unwrap().dialog.unwrap().context, 29);
+        }
+    }
+}
+
+// 0x4652b0 / 0x407cd0 retire planning modes during the warning, while
+// price/rent adjustment remains owned until its actual hide transition.
+fn apply_auction_locks(
+    view: &mut Inspection,
+    selection: &crate::selection::Assets,
+    locked: &[usize],
+) {
+    if view
+        .selected
+        .is_some_and(|selected| locked.contains(&selection.blocks[selected.category].id))
+    {
+        view.planning = None;
+        view.planning_pending = None;
+    }
+}
+
+#[cfg(test)]
+mod auction_warning_tests {
+    use super::*;
+    #[test]
+    fn warning_keeps_adjustment_edits_until_the_normal_hide_path_submits() {
+        for apartment in [false, true] {
+            let mut view = camera_live::host_primary_containing_tests::inspection_products(
+                openmt2001::render_scene::Scene::routing_test_fixture(),
+                [0.; 4],
+                [0.; 4],
+                [0.; 4],
+                crate::auction_audio::Assets::routing_test_fixture(),
+                crate::transport_audio::Assets::routing_test_fixture(),
+                crate::era_audio::Assets::routing_test_fixture(),
+                crate::gameplay_sound::Assets::default(),
+            );
+            let block = openmt2001::board::Block {
+                id: 7,
+                name: "Alpha Street".into(),
+                text_id: 0,
+                kind: 0,
+                center: [0.; 2],
+                size: [3.; 2],
+                pavement_color: 0,
+                flags: 0,
+                street_sides: 0,
+            };
+            let selection = crate::selection::Assets::descriptor_test_assets(vec![block], [0; 116]);
+            view.selected = Some(crate::selection::Hit {
+                category: 0,
+                building: Some(0),
+            });
+            view.planning = Some(crate::build_view::State::mouse_admission_test_fixture());
+            let mut adjustment =
+                crate::business_adjustment::State::input_test_fixture(apartment, true);
+            let edit = crate::business_edit::Action::Rent { increase: true };
+            adjustment.edit_request = Some(edit);
+            view.adjustment = Some(adjustment);
+            let (sender, requests) = mpsc::channel();
+            view._fresh_session = Some(sender);
+            apply_auction_locks(&mut view, &selection, &[7]);
+            assert!(view.planning.is_none());
+            assert_eq!(view.adjustment.as_ref().unwrap().edit_request, Some(edit));
+            assert!(view.retiring_adjustments.is_empty());
+            view.hide_adjustment();
+            view.poll_retiring_adjustments();
+            let FreshRequest::EditBusiness { action, reply, .. } = requests.try_recv().unwrap()
+            else {
+                panic!("expected retained edit")
+            };
+            assert_eq!(action, edit);
+            let mut record = [0; 544];
+            if apartment {
+                record[0] = 1;
+            }
+            reply.send(Ok(record)).unwrap();
+            view.poll_retiring_adjustments();
+            assert!(matches!(
+                requests.try_recv().unwrap(),
+                FreshRequest::EditBusiness {
+                    action: crate::business_edit::Action::Apply,
+                    ..
+                }
+            ));
         }
     }
 }

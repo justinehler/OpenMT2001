@@ -79,7 +79,10 @@ impl Intro {
                 } else {
                     view.city_layers().hud_visible()
                 };
+            let interface_input = view.interface_input_enabled();
             let list_input = admitted
+                && interface_input
+                && view.city_click.held
                 && !view.options_visible()
                 && !view.settings_visible()
                 && !view.save_visible()
@@ -127,7 +130,7 @@ impl Intro {
                 {
                     planning.service_held();
                     planning.held_update();
-                } else {
+                } else if interface_input && !view.toolbar_right_held {
                     planning.cancel_press();
                 }
                 tutorial_control = planning.take_tutorial_control();
@@ -172,6 +175,7 @@ impl Intro {
                                     // The native pending-world entry begins at scale zero.
                                     // Show its growth before the idle one-second refresh.
                                     view.construction_active = true;
+                                    planning.restore_property_mode = true;
                                     planning.close = true;
                                 }
                                 Ok(Some(quote)) => {
@@ -203,24 +207,20 @@ impl Intro {
                         }
                     }
                 }
-                if !planning.close
-                    && planning.pending.is_none()
-                    && (planning.needs_quote || planning.submit)
-                {
-                    match planning.request() {
-                        Ok(form) => {
-                            planning.quote_request = Some(form.clone());
-                            build_request = Some((form, planning.submit));
-                        }
-                        Err(error) => {
-                            planning.fail(error);
-                            planning.dirty = true;
-                        }
+                match planning.take_build_request() {
+                    Ok(request) => build_request = request,
+                    Err(error) => {
+                        planning.fail(error);
+                        planning.dirty = true;
                     }
-                    planning.needs_quote = false;
-                    planning.submit = false;
                 }
                 if planning.close {
+                    if planning.restore_property_mode {
+                        // Matched 0x424600 -> 0x404b50; toolbar ingress
+                        // 0x404630 is DRAFT, so do not infer entry behavior.
+                        view.utility_report.restore_property_information();
+                        view.title_state = None;
+                    }
                     view.planning = None;
                 }
             }

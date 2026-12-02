@@ -2,7 +2,7 @@
 //! construct the offscreen host; the city and interaction state are invented.
 use super::*;
 
-fn with_intro(test: impl FnOnce(&mut Intro) + Send + 'static) {
+pub(super) fn with_intro(test: impl FnOnce(&mut Intro) + Send + 'static) {
     std::thread::Builder::new()
         .stack_size(32 * 1024 * 1024)
         .spawn(move || {
@@ -10,6 +10,7 @@ fn with_intro(test: impl FnOnce(&mut Intro) + Send + 'static) {
             let path = openmt2001::fixtures::path;
             let mut assets = Assets::load(Paths {
                 compatibility: crate::compatibility::Mode::Modern,
+                offline_seed: None,
                 installer: path("INSTALLER"),
                 ffmpeg: openmt2001::fixtures::ffmpeg(),
                 scene: path("SCENE"),
@@ -45,7 +46,7 @@ fn with_intro(test: impl FnOnce(&mut Intro) + Send + 'static) {
         .unwrap();
 }
 
-fn point(intro: &mut Intro, at: [f64; 2], native: bool) -> usize {
+pub(super) fn point(intro: &mut Intro, at: [f64; 2], native: bool) -> usize {
     intro.inspection_cursor(at, [640, 480]);
     if native {
         camera_live::ui_cursor_pass(
@@ -58,7 +59,7 @@ fn point(intro: &mut Intro, at: [f64; 2], native: bool) -> usize {
     intro.inspection_cursor_kind().unwrap()
 }
 
-fn time_point(intro: &Intro, button: crate::time_panel::Button) -> [f64; 2] {
+pub(super) fn time_point(intro: &Intro, button: crate::time_panel::Button) -> [f64; 2] {
     (0..480)
         .flat_map(|y| (0..640).map(move |x| [f64::from(x), f64::from(y)]))
         .find(|p| intro.assets.time_panel.button(p.map(|v| v as f32)) == Some(button))

@@ -13,6 +13,7 @@ fn capture_saved_preview_manager_stats() {
         let language=exe_path.parent().unwrap().parent().unwrap().join("US/language/usa");
         let profile_scratch = openmt2001::fixtures::ScratchDirectory::new("FRONTEND");
         let inputs=SceneInputs {
+            offline_seed: Some(0),
         game_data: test_game_data(&executable),
         capabilities: openmt2001::executable::notice::Report::current(),
             process_runtime: None, //legacy fixture, not a process-owner assertion
@@ -71,6 +72,7 @@ fn capture_saved_preview_strategic_composition() {
         let language = exe_path.parent().unwrap().parent().unwrap().join("US/language/usa");
         let profile_scratch = openmt2001::fixtures::ScratchDirectory::new("FRONTEND");
         let inputs = SceneInputs {
+            offline_seed: Some(0),
         game_data: test_game_data(&executable),
         capabilities: openmt2001::executable::notice::Report::current(),
             process_runtime: None, //legacy fixture, not a process-owner assertion

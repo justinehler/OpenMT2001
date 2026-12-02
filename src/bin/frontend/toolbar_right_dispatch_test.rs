@@ -162,6 +162,7 @@ fn prompt_swallowed_right_edges_block_whitelisted_collapsed_info_dispatch() {
             );
             let presenter = pollster::block_on(Presenter::new(window)).unwrap();
             let assets = Assets::load(Paths {
+                offline_seed: Some(0),
                 compatibility: crate::compatibility::Mode::Modern,
                 installer: params.parent().unwrap().parent().unwrap().to_path_buf(),
                 ffmpeg: PathBuf::from(
@@ -326,6 +327,7 @@ fn modal_arrow_releases_retire_held_state_and_preserve_admitted_taps() {
             );
             let presenter = pollster::block_on(Presenter::new(window)).unwrap();
             let assets = Assets::load(Paths {
+                offline_seed: Some(0),
                 compatibility: crate::compatibility::Mode::Modern,
                 installer: params.parent().unwrap().parent().unwrap().to_path_buf(),
                 ffmpeg: PathBuf::from(
@@ -484,7 +486,10 @@ fn modal_arrow_releases_retire_held_state_and_preserve_admitted_taps() {
                     })
                     .unwrap();
             }
-            for code in [KeyCode::Tab, KeyCode::Home] {
+            // Home keeps the engine's camera-control admission. Tab follows
+            // 0x4ba643 instead: selected-level busy is distinct from 0x920889.
+            {
+                let code = KeyCode::Home;
                 let view = intro.inspection.as_mut().unwrap();
                 view.live_status
                     .as_mut()
@@ -505,8 +510,24 @@ fn modal_arrow_releases_retire_held_state_and_preserve_admitted_taps() {
                 assert!(!intro.inspection.as_ref().unwrap().strategic);
                 sample(&mut intro, code, false, false);
             }
+            // 0x4ba643 and 0x4b5370/0x4baf10 do not test the tutorial
+            // camera-input byte. Its 0x482620/0x481fe0 gates stop orbit input,
+            // while Tab can still enter and return from strategic view.
+            intro.inspection.as_mut().unwrap().live_status.as_mut().unwrap()
+                .tutorial_controls.camera_disabled = true;
             let before = camera_producer::Controls::read(intro.inspection.as_ref().unwrap());
+            // 0x4b5370 closes auxiliary panels before strategic mode; return
+            // restores the camera without reopening the planner.
+            intro.inspection.as_mut().unwrap().planning =
+                Some(crate::build_view::State::mouse_admission_test_fixture());
             sample(&mut intro, KeyCode::Tab, true, false);
+            let view = intro.inspection.as_ref().unwrap();
+            assert!(view.strategic);
+            assert_eq!(view.selected, None, "0x4baf10 clears selection on entry");
+            assert!(view.planning.is_none());
+            assert!(view.planning_pending.is_none());
+            assert!(view.adjustment.is_none());
+            sample(&mut intro, KeyCode::Tab, true, true);
             assert!(intro.inspection.as_ref().unwrap().strategic);
             sample(&mut intro, KeyCode::Tab, false, false);
             sample(&mut intro, KeyCode::Tab, true, false);
@@ -519,7 +540,15 @@ fn modal_arrow_releases_retire_held_state_and_preserve_admitted_taps() {
             assert_eq!(view.controls.angle, before.controls.angle);
             assert_eq!(view.controls.height, before.controls.height);
             assert_eq!(view.controls.radius, before.controls.radius);
-            assert_eq!(view.selected, before.selected);
+            // 0x4baf10 publishes the current strategic selection on return,
+            // rather than restoring the pre-entry selection. No pick occurred.
+            // 0x4c3a20 changes the committed target only for an admitted pick.
+            assert_eq!(view.selected, None);
+            assert!(view.planning.is_none());
+            assert!(view.planning_pending.is_none());
+            assert!(view.adjustment.is_none());
+            intro.inspection.as_mut().unwrap().live_status.as_mut().unwrap()
+                .tutorial_controls.camera_disabled = false;
             let hit = intro
                 .inspection
                 .as_ref()
@@ -558,8 +587,14 @@ fn modal_arrow_releases_retire_held_state_and_preserve_admitted_taps() {
                 view.controls.center,
                 intro.assets.selection.center(hit.category)
             );
-            assert_eq!(view.controls.radius, 80.);
-            assert_eq!(view.controls.height, 120.);
+            assert_eq!(
+                view.controls.radius,
+                openmt2001::gameplay_values::camera::BLOCK_CAMERA_RADIUS
+            );
+            assert_eq!(
+                view.controls.height,
+                openmt2001::gameplay_values::camera::BLOCK_CAMERA_HEIGHT
+            );
             assert!(!view.building_camera);
             assert_eq!(fs::read(&original).unwrap(), save_bytes);
             drop(intro);
@@ -615,6 +650,7 @@ fn escape_and_options_button_open_options_over_a_prompt_and_continue_returns_to_
             );
             let presenter = pollster::block_on(Presenter::new(window)).unwrap();
             let assets = Assets::load(Paths {
+                offline_seed: Some(0),
                 compatibility: crate::compatibility::Mode::Modern,
                 installer: params.parent().unwrap().parent().unwrap().to_path_buf(),
                 ffmpeg: PathBuf::from(
@@ -834,6 +870,7 @@ fn tutorial_locator_controls_dispatch_over_prompt() {
             let presenter = pollster::block_on(Presenter::new(window)).unwrap();
             let assets = Assets::load(Paths {
                 compatibility: crate::compatibility::Mode::Modern,
+                offline_seed: None,
                 installer: params.parent().unwrap().parent().unwrap().to_path_buf(),
                 ffmpeg: PathBuf::from(
                     std::env::var("OPENMT2001_FFMPEG").unwrap_or_else(|_| "ffmpeg".into()),

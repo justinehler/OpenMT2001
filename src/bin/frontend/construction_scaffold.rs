@@ -3,6 +3,7 @@ use crate::object_scene::Model;
 use openmt2001::{
     archive::ArchiveIndex,
     game_data::presentation::SCAFFOLD_MODELS,
+    gameplay_values::render::{SCAFFOLD_LAST_FRAME as MAX_FRAME, SCAFFOLD_MODELS_PER_FLOOR},
     lighting::{Palette, SunColors},
     mesh::CachedMesh,
     pe::PeImage,
@@ -10,11 +11,13 @@ use openmt2001::{
     render_scene::{OwnedDraw, Scene},
     scene_assets,
 };
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex},
+};
 
 // 4bdc2e..4bdd05 registers these twelve references. Two paths deliberately
 // occur twice in the native table, once for a different edge orientation.
-const MAX_FRAME: usize = 24;
 
 pub struct Resources {
     surfaces: Vec<OwnedDraw>,
@@ -102,6 +105,19 @@ impl Resources {
         suncols: &[u8],
         hour: u32,
     ) -> Result<std::ops::Range<usize>, String> {
+        let draws = self.draws(pending, buildings, suncols, hour)?;
+        scene.vertex_count += draws.iter().map(|draw| draw.vertices.len()).sum::<usize>();
+        let start = scene.draws.len();
+        scene.draws.extend(draws);
+        Ok(start..scene.draws.len())
+    }
+    fn draws(
+        &self,
+        pending: &openmt2001::pending_world::State,
+        buildings: &[[u8; 0x394]],
+        suncols: &[u8],
+        hour: u32,
+    ) -> Result<Vec<OwnedDraw>, String> {
         let light = SunColors::parse(suncols)?.sample(hour, 0)?;
         let palette = Palette::new(light.diffuse, light.ambient, light.diffuse, 0, light.scale);
         let mut draws = self.surfaces.clone();
@@ -147,10 +163,160 @@ impl Resources {
                 draw.specular.as_mut().unwrap().resize(3, [0.; 3]);
             }
         }
-        scene.vertex_count += draws.iter().map(|draw| draw.vertices.len()).sum::<usize>();
-        let start = scene.draws.len();
-        scene.draws.extend(draws);
-        Ok(start..scene.draws.len())
+        Ok(draws)
+    }
+}
+
+/// Read-only presentation publication, independent of the expensive city snapshot.
+/// 0x481680 advances transitions, crane paths and dust on logic ticks. The
+/// painters 0x4b0cb0/0x4b0270 only read that state on each rendered frame.
+#[derive(Clone, Default)]
+pub struct Source(Arc<Mutex<Option<Arc<Frame>>>>);
+
+pub struct Frame {
+    tick: u32,
+    pending: openmt2001::pending_world::State,
+    buildings: Vec<openmt2001::pending_world::Building>,
+    pub dust: Vec<openmt2001::demolition_effect::Point>,
+}
+
+impl Source {
+    pub fn publish(
+        &self,
+        tick: u32,
+        pending: &openmt2001::pending_world::State,
+        buildings: &[openmt2001::pending_world::Building],
+        dust: &[openmt2001::demolition_effect::Point],
+    ) {
+        let mut latest = self.0.lock().unwrap();
+        if let Some(previous) = latest.as_ref() {
+            if previous.tick == tick && previous.pending == *pending {
+                return;
+            }
+            // Publish the final empty frame once, then allocate nothing while idle.
+            if !has_active(pending)
+                && dust.is_empty()
+                && !has_active(&previous.pending)
+                && previous.dust.is_empty()
+            {
+                return;
+            }
+        } else if !has_active(pending) && dust.is_empty() {
+            return;
+        }
+        *latest = Some(Arc::new(Frame {
+            tick,
+            pending: pending.clone(),
+            buildings: buildings.to_vec(),
+            dust: dust.to_vec(),
+        }));
+    }
+}
+
+/// One retained scene's page layout and pose baseline. Only this render copy
+/// changes; no transition stepping, particle spawning or RNG runs on the UI.
+pub struct Layer {
+    source: Source,
+    resources: Option<Arc<Resources>>,
+    range: std::ops::Range<usize>,
+    buildings: Vec<openmt2001::pending_world::Building>,
+    active: Vec<usize>,
+    last: Option<Arc<Frame>>,
+    tick: u32,
+}
+
+fn active_buildings(pending: &openmt2001::pending_world::State) -> Vec<usize> {
+    pending
+        .records
+        .iter()
+        .filter(|r| submitted(r))
+        .map(|r| r[1] as usize)
+        .collect()
+}
+
+impl Layer {
+    pub fn new(
+        source: Source,
+        resources: Option<Arc<Resources>>,
+        range: std::ops::Range<usize>,
+        buildings: &[openmt2001::pending_world::Building],
+        pending: &openmt2001::pending_world::State,
+        tick: u32,
+    ) -> Self {
+        Self {
+            source,
+            resources,
+            range,
+            buildings: buildings.to_vec(),
+            active: active_buildings(pending),
+            last: None,
+            tick,
+        }
+    }
+
+    pub fn dust(&self) -> &[openmt2001::demolition_effect::Point] {
+        self.last
+            .as_ref()
+            .map_or(&[], |frame| frame.dust.as_slice())
+    }
+
+    /// Called by the window's draw path every frame, including while a city
+    /// snapshot is in flight or planning holds the ordinary refresh gate.
+    pub fn step(
+        &mut self,
+        scene: &mut Scene,
+        suncols: &[u8],
+        hour: u32,
+    ) -> Result<Option<Vec<usize>>, String> {
+        let Some(frame) = self.source.0.lock().unwrap().clone() else {
+            return Ok(None);
+        };
+        if (frame.tick.wrapping_sub(self.tick) as i32) < 0 {
+            return Ok(None);
+        }
+        if self
+            .last
+            .as_ref()
+            .is_some_and(|last| Arc::ptr_eq(last, &frame))
+        {
+            return Ok(None);
+        }
+        let mut changed = Vec::new();
+        let mut after = self.buildings.clone();
+        let active = active_buildings(&frame.pending);
+        // Copy only auxiliary poses into the scene's original structural
+        // baseline. Admission/completion and all other world edits still go
+        // through full snapshots; they must not block an existing pose patch.
+        for &slot in self.active.iter().chain(&active) {
+            if let (Some(new), Some(row)) = (frame.buildings.get(slot), after.get_mut(slot)) {
+                row[0x58..0x64].copy_from_slice(&new[0x58..0x64]);
+                row[0x70..0x7c].copy_from_slice(&new[0x70..0x7c]);
+            }
+        }
+        if after != self.buildings {
+            changed.extend(
+                scene
+                    .patch_runtime_poses(&self.buildings, &after)?
+                    .unwrap_or_default(),
+            );
+            self.buildings = after;
+        }
+        self.active = active;
+        if let Some(resources) = &self.resources {
+            let draws = resources.draws(&frame.pending, &frame.buildings, suncols, hour)?;
+            if draws.len() != self.range.len() || self.range.end > scene.draws.len() {
+                return Err("scaffold render page layout changed".into());
+            }
+            for (index, draw) in self.range.clone().zip(draws) {
+                scene.vertex_count -= scene.draws[index].vertices.len();
+                scene.vertex_count += draw.vertices.len();
+                scene.draws[index] = draw;
+                changed.push(index);
+            }
+        }
+        self.tick = frame.tick;
+        self.last = Some(frame);
+        Ok(Some(changed))
     }
 }
 
@@ -158,7 +324,7 @@ impl Resources {
 /// construction stages 0/1/3 and demolition stages 0/1/2, then passes pending
 /// progress (not stage) as the frame source. The native frame is
 /// min(24, progress + edge index - floor*25); a negative value suppresses
-/// that piece until its floor begins growing.
+/// the rest of that edge loop. The width and depth loops start independently.
 fn instances(building: &[u8; 0x394], progress: u32) -> Result<Vec<Instance>, String> {
     let [x0, y0, x1, y1] = [building[4], building[5], building[6], building[7]];
     if x1 < x0 || y1 < y0 || x1 > 6 || y1 > 6 {
@@ -179,19 +345,22 @@ fn instances(building: &[u8; 0x394], progress: u32) -> Result<Vec<Instance>, Str
     let mut output = Vec::with_capacity((width + depth) * 2 * floors);
     for floor in 0..floors {
         let elevation = 0.5 + floor as f32 * 7.;
-        let model_base = usize::from(floor != 0) * 6;
+        let model_base = usize::from(floor != 0) * SCAFFOLD_MODELS_PER_FLOOR;
+        let frame_at = |segment: usize| {
+            i64::from(progress as i32) + segment as i64 - floor as i64 * (MAX_FRAME + 1) as i64
+        };
         let mut push = |model: usize, segment: usize, position: [f32; 3], yaw: f32| {
-            let frame = i64::from(progress as i32) + segment as i64 - floor as i64 * 25;
-            if frame >= 0 {
-                output.push(Instance {
-                    model: model_base + model,
-                    frame: (frame as usize).min(MAX_FRAME),
-                    position,
-                    yaw,
-                });
-            }
+            output.push(Instance {
+                model: model_base + model,
+                frame: (frame_at(segment) as usize).min(MAX_FRAME),
+                position,
+                yaw,
+            });
         };
         for i in 0..width {
+            if frame_at(i) < 0 {
+                break;
+            }
             let front = if i == 0 {
                 if x0 == 0 {
                     1 + usize::from(y0 == 0)
@@ -248,8 +417,8 @@ fn instances(building: &[u8; 0x394], progress: u32) -> Result<Vec<Instance>, Str
             );
         }
         for j in 1..depth {
-            if j + 1 == depth && width > 1 {
-                continue;
+            if frame_at(j) < 0 || j + 1 == depth && width > 1 {
+                break;
             }
             push(
                 4 + usize::from(x0 == 0),
@@ -271,6 +440,241 @@ fn instances(building: &[u8; 0x394], progress: u32) -> Result<Vec<Instance>, Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn synthetic_suncols() -> Vec<u8> {
+        let (width, height) = (512usize, 192usize);
+        let mut bytes = vec![0; 18 + width * height * 4];
+        bytes[2] = 2;
+        bytes[12..14].copy_from_slice(&(width as u16).to_le_bytes());
+        bytes[14..16].copy_from_slice(&(height as u16).to_le_bytes());
+        bytes[16..18].copy_from_slice(&[32, 8]);
+        let markers = 18 + (height - 97) * width * 4;
+        bytes[markers + 9 * 4] = 63;
+        bytes[markers + 280 * 4] = 191;
+        bytes
+    }
+
+    fn synthetic_resources() -> Arc<Resources> {
+        let frames = Arc::new(
+            (0..=MAX_FRAME)
+                .map(|frame| Model {
+                    flags: 0,
+                    locators: Vec::new(),
+                    parts: vec![crate::object_scene::Part {
+                        page: 0,
+                        vertices: vec![[frame as f32 + 1., 2., 3., 1., 1., 1., 0., 0.]; 3],
+                        normals: vec![[0., 1., 0.]; 3],
+                    }],
+                })
+                .collect(),
+        );
+        Arc::new(Resources {
+            surfaces: vec![OwnedDraw::texture_page(
+                SurfaceMode::StaticLit,
+                1,
+                1,
+                Arc::from([255; 4]),
+            )],
+            models: vec![frames; 12],
+        })
+    }
+
+    fn pending(
+        kind: u32,
+        stage: u32,
+        progress: u32,
+    ) -> (
+        openmt2001::pending_world::State,
+        Vec<openmt2001::pending_world::Building>,
+    ) {
+        let mut state = openmt2001::pending_world::State {
+            count: 1,
+            ..Default::default()
+        };
+        state.records[0] = [0, 0, kind, stage, progress, 0, 0];
+        let mut building = [0; 0x394];
+        building[4..8].copy_from_slice(&[1, 1, 2, 2]);
+        building[8] = 2;
+        (state, vec![building])
+    }
+
+    #[test]
+    fn window_render_step_reads_each_logic_publication_without_city_snapshots() {
+        let resources = synthetic_resources();
+        let suncols = synthetic_suncols();
+        let source = Source::default();
+        let (mut pending, buildings) = pending(1, 0, 0);
+        let mut scene = Scene::routing_test_fixture();
+        let range = resources
+            .append(&mut scene, &pending, &buildings, &suncols, 0)
+            .unwrap();
+        let mut layer = Layer::new(
+            source.clone(),
+            Some(resources),
+            range.clone(),
+            &buildings,
+            &pending,
+            100,
+        );
+        let original_buildings = buildings.clone();
+        let mut previous = scene.draws[range.start].vertices.clone();
+        // 0x4b0270 reads integer logic progress; repeated render frames do not
+        // increment it. The window uses this same retained Layer::step path.
+        for progress in 1..=6 {
+            pending.records[0][4] = progress;
+            let saved = pending.to_bytes();
+            source.publish(100 + progress, &pending, &buildings, &[]);
+            let update = layer.step(&mut scene, &suncols, 0).unwrap().unwrap();
+            assert_eq!(update, range.clone().collect::<Vec<_>>());
+            assert_ne!(scene.draws[range.start].vertices, previous);
+            previous = scene.draws[range.start].vertices.clone();
+            source.publish(100 + progress, &pending, &buildings, &[]);
+            assert!(layer.step(&mut scene, &suncols, 0).unwrap().is_none());
+            assert_eq!(pending.to_bytes(), saved);
+            assert_eq!(buildings, original_buildings);
+        }
+        let old_count = scene.vertex_count;
+        // Multiple logic ticks may elapse between renders at increased speed.
+        // Sample the new progress directly, rather than advancing from wall time.
+        pending.records[0][4] = 31;
+        source.publish(180, &pending, &buildings, &[]);
+        layer.step(&mut scene, &suncols, 0).unwrap().unwrap();
+        assert!(scene.vertex_count > old_count);
+        assert_eq!(
+            scene.vertex_count,
+            scene.draws.iter().map(|d| d.vertices.len()).sum::<usize>()
+        );
+    }
+
+    #[test]
+    fn window_render_step_starts_new_activity_with_reserved_idle_pages() {
+        let resources = synthetic_resources();
+        let suncols = synthetic_suncols();
+        let source = Source::default();
+        let idle = openmt2001::pending_world::State::default();
+        let (pending, buildings) = pending(1, 0, 3);
+        let mut scene = Scene::routing_test_fixture();
+        let range = resources
+            .append(&mut scene, &idle, &buildings, &suncols, 0)
+            .unwrap();
+        let mut layer = Layer::new(
+            source.clone(),
+            Some(resources),
+            range.clone(),
+            &buildings,
+            &idle,
+            10,
+        );
+        assert_eq!(scene.draws[range.start].vertices, vec![[0.; 8]; 3]);
+        source.publish(11, &pending, &buildings, &[]);
+        layer.step(&mut scene, &suncols, 0).unwrap().unwrap();
+        assert!(scene.draws[range.start].vertices.len() > 3);
+        assert_eq!(scene.draws.len(), range.end);
+    }
+
+    #[test]
+    fn window_render_step_clears_demolition_and_keeps_dust_until_drained() {
+        let resources = synthetic_resources();
+        let suncols = synthetic_suncols();
+        let source = Source::default();
+        let (mut pending, buildings) = pending(2, 1, 7);
+        let mut scene = Scene::routing_test_fixture();
+        let range = resources
+            .append(&mut scene, &pending, &buildings, &suncols, 0)
+            .unwrap();
+        let mut layer = Layer::new(
+            source.clone(),
+            Some(resources),
+            range.clone(),
+            &buildings,
+            &pending,
+            10,
+        );
+        let previous = scene.draws[range.start].vertices.clone();
+        pending.records[0][4] -= 1;
+        source.publish(11, &pending, &buildings, &[]);
+        layer.step(&mut scene, &suncols, 0).unwrap().unwrap();
+        assert_ne!(scene.draws[range.start].vertices, previous);
+        pending.count = 0;
+        pending.records[0][2] = 0;
+        let point = openmt2001::demolition_effect::Point {
+            position: [3., 4., 5.],
+            argb: 0xaabbccdd,
+            size: 2.,
+            model: 1,
+            slot: 0,
+        };
+        source.publish(12, &pending, &buildings, &[point]);
+        layer.step(&mut scene, &suncols, 0).unwrap().unwrap();
+        assert_eq!(layer.dust(), &[point]);
+        assert_eq!(scene.draws[range.start].vertices, vec![[0.; 8]; 3]);
+        source.publish(13, &pending, &buildings, &[]);
+        layer.step(&mut scene, &suncols, 0).unwrap().unwrap();
+        assert!(layer.dust().is_empty());
+        source.publish(14, &pending, &buildings, &[]);
+        assert!(layer.step(&mut scene, &suncols, 0).unwrap().is_none());
+    }
+
+    #[test]
+    fn window_render_step_updates_only_render_pose_and_rejects_older_publications() {
+        let source = Source::default();
+        let (mut pending, mut buildings) = pending(1, 3, 5);
+        let baseline = buildings.clone();
+        let mut scene = Scene::routing_test_fixture();
+        let mut layer = Layer::new(source.clone(), None, 0..0, &buildings, &pending, 30);
+        source.publish(29, &pending, &buildings, &[]);
+        assert!(layer.step(&mut scene, &[], 0).unwrap().is_none());
+        // A structural stage/status change must not reject a pose-only patch.
+        buildings[0][0x14..0x18].copy_from_slice(&3u32.to_le_bytes());
+        buildings[0][0x5c..0x60].copy_from_slice(&(-4f32).to_le_bytes());
+        buildings[0][0x74..0x78].copy_from_slice(&0.7f32.to_le_bytes());
+        pending.records[0][2..4].copy_from_slice(&[2, 2]);
+        let saved = pending.to_bytes();
+        let live_buildings = buildings.clone();
+        source.publish(31, &pending, &buildings, &[]);
+        layer.step(&mut scene, &[], 0).unwrap().unwrap();
+        assert_eq!(&layer.buildings[0][0x14..0x18], &baseline[0][0x14..0x18]);
+        assert_eq!(&layer.buildings[0][0x5c..0x60], &(-4f32).to_le_bytes());
+        assert_eq!(&layer.buildings[0][0x74..0x78], &0.7f32.to_le_bytes());
+        assert_eq!(pending.to_bytes(), saved);
+        assert_eq!(buildings, live_buildings);
+    }
+
+    #[test]
+    fn negative_floor_progress_stops_each_edge_loop_at_its_first_piece() {
+        let stride = (MAX_FRAME + 1) as u32;
+        for (width, depth) in [(4u8, 4u8), (1, 4), (4, 1)] {
+            let mut building = [0u8; 0x394];
+            building[4..8].copy_from_slice(&[1, 1, width, depth]);
+            building[8] = 2;
+            // Exercise both growth and reverse progress across the floor start.
+            for progress in [stride - 2, stride - 1, stride, stride - 1, stride - 2] {
+                let pieces = instances(&building, progress).unwrap();
+                let upper = pieces
+                    .iter()
+                    .filter(|p| p.model >= SCAFFOLD_MODELS_PER_FLOOR)
+                    .collect::<Vec<_>>();
+                if progress == stride - 2 {
+                    assert!(
+                        upper.is_empty(),
+                        "later segments must not bypass the first negative frame"
+                    );
+                } else if progress == stride - 1 {
+                    // Width starts at segment zero and stops; depth starts at
+                    // segment one, so that independent loop may already draw.
+                    let segments = depth.saturating_sub(if width > 1 { 2 } else { 1 });
+                    assert_eq!(upper.len(), usize::from(segments) * 2);
+                    if !upper.is_empty() {
+                        assert_eq!(upper[0].frame, 0);
+                    }
+                } else {
+                    assert_eq!(upper.len(), pieces.len() - upper.len());
+                    assert_eq!(upper[0].frame, 0);
+                }
+            }
+            assert!(instances(&building, (-2i32) as u32).unwrap().is_empty());
+        }
+    }
 
     #[test]
     fn native_scaffold_progress_selects_frame_and_floor() {

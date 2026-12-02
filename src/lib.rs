@@ -64,6 +64,8 @@ pub mod picking;
 pub mod player_config;
 pub mod player_startup;
 pub mod polygon;
+#[cfg(feature = "lua4")]
+pub mod primary_report_activity;
 pub mod profile;
 pub mod prompt_format;
 pub mod prompt_queue;

@@ -552,6 +552,12 @@ impl SceneInputs {
                     let mut last_tick = Instant::now();
                     let mut end_requests = end_requests::EndRequests::default();
                     loop {
+                        cache.construction_source.publish(
+                            session.world.clock.timing[0],
+                            &session.world.pending_world,
+                            &session.world.buildings,
+                            &session.demolition_points,
+                        );
                         openmt2001::stall::simulation(
                             session.world.clock.timing[0],
                             host.policy.scheduler.iterations,
@@ -905,11 +911,21 @@ impl SceneInputs {
                                 let _ = reply
                                     .send(citizen::Snapshot::capture(&session, query).map(Some));
                             }
+                            FreshRequest::ResidentReport { query, reply } => {
+                                let _ = reply.send(query.sample(&session));
+                            }
                             FreshRequest::CitizenShortcutGate { reply } => {
                                 let _ = reply.send(citizen::selected_level_busy(&session.catalog));
                             }
                             FreshRequest::NextCitizen { after, reply } => {
                                 let _ = reply.send(citizen::Snapshot::next(&session, after));
+                            }
+                            FreshRequest::ResidentMarkers { reply } => {
+                                let _ = reply.send(openmt2001::people_markers::from_world(
+                                    &session.world,
+                                    assets.image,
+                                    &session.roster.manager,
+                                ));
                             }
                             FreshRequest::Residents { reply } => {
                                 let result = crate::people_scene::Layer::from_resources(
@@ -969,6 +985,10 @@ impl SceneInputs {
                             }
                             FreshRequest::ReportActivity(subscription) => {
                                 host.report_activity = Some(subscription);
+                            }
+                            FreshRequest::WatchOperations(watch) => host.watch_operations(watch),
+                            FreshRequest::WatchResidentReport(watch) => {
+                                host.watch_resident_report(watch)
                             }
                             FreshRequest::WatchAuctionMap(activity) => {
                                 host.watch_auction_map(activity);
@@ -1100,6 +1120,12 @@ impl SceneInputs {
                                         host.take_prompts(&session),
                                         openmt2001::stall_site!("channel send"),
                                     );
+                                }
+                            }
+                            FreshRequest::TutorialLink => {
+                                if let Err(error) = host.tutorial_link_event(&mut session, &assets)
+                                {
+                                    host.fail(error);
                                 }
                             }
                             FreshRequest::TutorialControl(id) => {
@@ -1316,12 +1342,8 @@ impl SceneInputs {
             .and_then(|s| s.to_str())
             .ok_or("selected Skirmish directory is not text")?
             .to_owned();
-        // Sample once immediately before actual offline fresh Session construction.
-        // Tests may call initialize_skirmish with an injected Policy instead.
-        let seed = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_err(|e| e.to_string())?
-            .as_secs() as u32;
+        // One seed per offline start; an explicit override supports replay.
+        let seed = offline_launch_seed(self.offline_seed, launch_epoch_seed)?;
         let mut session = crate::fresh_city::Session::initialize_joined(
             crate::fresh_city::Inputs {
                 tree_locators: Some(openmt2001::trees::ambient_locators(
@@ -1446,8 +1468,7 @@ impl SceneInputs {
         let is_custom = setup.catalog.find(scenario_id).is_some_and(|index| {
             crate::fresh_city::custom::valid_level(&setup.catalog.levels[index])
         });
-        // Reproducible preview policy. These unspecified prior bytes are not
-        // original captured stack data, nor is seed0 the original host seed.
+        // Auxiliary prior bytes are an explicit host policy, not captured stack data.
         let input = crate::fresh_city::Inputs {
             tree_locators: Some(openmt2001::trees::ambient_locators(
                 &image,
@@ -1485,14 +1506,7 @@ impl SceneInputs {
             profile_name: &setup.profile_name,
             character_names: &self.character_names,
         };
-        let seed = if is_custom {
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_err(|_| "offline launch clock predates Unix epoch")?
-                .as_secs() as u32
-        } else {
-            0
-        };
+        let seed = offline_launch_seed(self.offline_seed, launch_epoch_seed)?;
         let policy = crate::fresh_city::Policy {
             seed,
             auxiliary_prior_bytes: [0; 0x11c],
@@ -2387,19 +2401,18 @@ impl SceneInputs {
         };
         let scaffold_started = Instant::now();
         let has_scaffolds = construction_scaffold::has_active(&session.world.pending_world);
-        if has_scaffolds != cache.scaffolds_active {
-            // Adding or clearing scaffold geometry changes the retained GPU
-            // page layout independently of the cached building geometry.
-            reuse_city = false;
-        }
         cache.scaffolds_active = has_scaffolds;
-        if has_scaffolds && cache.scaffolds.is_none() {
-            cache.scaffolds = Some(construction_scaffold::Resources::new(
+        // 0x4bdc2e registers scaffold assets before normal city rendering.
+        // Reserve their pages even while idle: planning may suppress full
+        // snapshots when another building begins transitioning.
+        if cache.scaffolds.is_none() {
+            cache.scaffolds = Some(Arc::new(construction_scaffold::Resources::new(
                 &image,
                 &index,
                 &self.archive,
-            )?);
+            )?));
         }
+        let mut scaffold_range = scene.draws.len()..scene.draws.len();
         if let Some(scaffolds) = &cache.scaffolds {
             let range = scaffolds.append(
                 &mut scene,
@@ -2408,6 +2421,7 @@ impl SceneInputs {
                 &self.suncols,
                 hour,
             )?;
+            scaffold_range = range.clone();
             if has_scaffolds {
                 updated_city_draws.extend(range);
             }
@@ -2581,7 +2595,21 @@ impl SceneInputs {
                 scene.draws.len(),
             );
         }
+        cache.construction_source.publish(
+            session.world.clock.timing[0],
+            &session.world.pending_world,
+            &session.world.buildings,
+            &session.demolition_points,
+        );
         Ok(LoadedInspection {
+            construction: Some(construction_scaffold::Layer::new(
+                cache.construction_source.clone(),
+                cache.scaffolds.clone(),
+                scaffold_range,
+                &session.world.buildings,
+                &session.world.pending_world,
+                session.world.clock.timing[0],
+            )),
             navigator_input: None,
             tutorial_session: session.tutorial_state == 1,
             camera_epoch: None,
@@ -2698,6 +2726,7 @@ impl SceneInputs {
             save_profile_root: None,
             logic_tick: None,
             construction_active: false,
+            construction: None,
             music_era: None,
             environment_time: None,
             imported_cameras: None,
@@ -2733,5 +2762,50 @@ impl SceneInputs {
             detail_visibility: DetailVisibility::default(),
             status: None,
         })
+    }
+}
+
+fn launch_epoch_seed() -> Result<u32, String> {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_secs() as u32)
+        .map_err(|_| "offline launch clock predates Unix epoch".into())
+}
+
+fn offline_launch_seed(
+    explicit: Option<u32>,
+    clock: impl FnOnce() -> Result<u32, String>,
+) -> Result<u32, String> {
+    if let Some(seed) = explicit {
+        Ok(seed)
+    } else {
+        // Original 0x4b9fa0 uses epoch seconds for every offline fresh level.
+        clock()
+    }
+}
+
+#[cfg(test)]
+mod seed_tests {
+    use super::*;
+
+    #[test]
+    fn ordinary_level_launches_sample_clock_and_change_startup_streams() {
+        let first = offline_launch_seed(None, || Ok(1543)).unwrap();
+        let second = offline_launch_seed(None, || Ok(1549)).unwrap();
+        assert_eq!((first, second), (1543, 1549));
+        let first = openmt2001::startup_rng::Snapshot::from_seed(first);
+        let second = openmt2001::startup_rng::Snapshot::from_seed(second);
+        assert_ne!(first.states, second.states);
+    }
+
+    #[test]
+    fn explicit_seed_repeats_without_sampling_the_clock() {
+        for explicit in [0, 73] {
+            let launch =
+                || offline_launch_seed(Some(explicit), || panic!("clock sampled")).unwrap();
+            let first = openmt2001::startup_rng::Snapshot::from_seed(launch());
+            let second = openmt2001::startup_rng::Snapshot::from_seed(launch());
+            assert_eq!(first.states, second.states);
+        }
     }
 }

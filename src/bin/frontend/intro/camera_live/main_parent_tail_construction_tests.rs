@@ -86,6 +86,7 @@ fn product_mut(v: &mut AwaitingParentTail) -> &mut Product {
 }
 fn paths(profile_root: std::path::PathBuf, save_root: std::path::PathBuf) -> crate::intro::Paths {
     crate::intro::Paths {
+        offline_seed: Some(0),
         compatibility: crate::compatibility::Mode::StrictV14,
         installer: path("OPENMT2001_INSTALLER"),
         ffmpeg: path("OPENMT2001_FFMPEG"),

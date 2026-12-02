@@ -444,6 +444,7 @@ pub(crate) enum PickerControl {
 #[derive(Default)]
 pub(crate) struct PickerInput {
     radio: Option<(u8, usize)>,
+    button_capture: bool,
     repeat_capture: Option<((u8, usize), ui::ButtonRepeat)>,
     scroll_capture: Option<((u8, usize), usize, ui::ButtonRepeat)>,
     track: Option<(u8, usize)>,
@@ -451,12 +452,20 @@ pub(crate) struct PickerInput {
 impl PickerInput {
     pub(crate) fn cancel(&mut self) {
         self.radio = None;
+        self.button_capture = false;
         self.repeat_capture = None;
         self.scroll_capture = None;
         self.track = None;
     }
     pub(crate) fn captured(&self) -> bool {
-        self.repeat_capture.is_some() || self.scroll_capture.is_some()
+        self.button_capture || self.repeat_capture.is_some() || self.scroll_capture.is_some()
+    }
+    /// Ordinary visual children retain the dispatcher target without repeating.
+    pub(crate) fn retain_button(&mut self, target: bool, sample: bool) -> bool {
+        if target && sample && !self.captured() {
+            self.button_capture = true;
+        }
+        self.button_capture
     }
     #[cfg(test)]
     pub(crate) fn sample(
@@ -464,13 +473,17 @@ impl PickerInput {
         target: Option<((u8, usize), PickerControl)>,
         service: bool,
     ) -> bool {
-        self.sample_target(target, service).is_some()
+        self.sample_target(target, service, !service).is_some()
     }
     pub(crate) fn sample_target(
         &mut self,
         target: Option<((u8, usize), PickerControl)>,
         service: bool,
+        press: bool,
     ) -> Option<(u8, usize)> {
+        if self.button_capture {
+            return None;
+        }
         if let Some((key, repeat)) = &mut self.repeat_capture {
             return (service && repeat.held()).then_some(*key);
         }
@@ -483,6 +496,10 @@ impl PickerInput {
                     page == key.0 && kind == PickerControl::ScrollArrow(*scrollbar)
                 }))
             .then_some(*key);
+        }
+        // 0x43c8e0 dispatches a press or held service, never physical motion.
+        if !press && !service {
+            return None;
         }
         let previous = self.radio;
         self.radio = target
@@ -655,7 +672,7 @@ impl Menu {
                 &mut self.settings_audio,
             );
         }
-        self.service_picker_controls(true);
+        self.service_picker_controls(true, false);
         self.skirmish.service_held();
         self.multiplayer.service_held();
         self.skirmish.advance_highlight();
@@ -683,7 +700,7 @@ impl Menu {
         if !self.desktop_quit.active()
             && self.load.visible
             && self.pressed
-            && self.picker_input.scroll_capture.is_none()
+            && !self.picker_input.captured()
             && self.picker_input.track.is_none()
             && let Some(point) = self.pointer_position
             && self.load.held_pointer(None, point)
@@ -847,6 +864,10 @@ impl Menu {
     pub fn auction_notice_assets(&self) -> &crate::auction_notice::Assets {
         &self.assets.auction_notice
     }
+    #[cfg(test)]
+    pub fn auction_input_test_assets(&mut self) -> &mut crate::auction_panel::Assets {
+        &mut self.assets.auction_panel
+    }
     pub fn auction_panel_assets(&self) -> &crate::auction_panel::Assets {
         &self.assets.auction_panel
     }
@@ -855,6 +876,10 @@ impl Menu {
     }
     pub fn comparison_assets(&self) -> &crate::comparison::Assets {
         &self.assets.comparison
+    }
+    #[cfg(test)]
+    pub fn business_caption_test_assets(&mut self) -> &mut crate::business_view::Assets {
+        &mut self.assets.business
     }
     pub fn business_assets(&self) -> &crate::business_view::Assets {
         &self.assets.business
@@ -866,6 +891,10 @@ impl Menu {
         // The business panel is prepared every frame and shares this display update.
         self.assets.business.update_display(display);
         self.assets.locator.update_city_header(display)
+    }
+    #[cfg(test)]
+    pub fn locator_caption_test_assets(&mut self) -> &mut crate::locator::Assets {
+        &mut self.assets.locator
     }
     pub fn locator_assets(&self) -> &crate::locator::Assets {
         &self.assets.locator
@@ -983,7 +1012,7 @@ impl Menu {
         self.profile.pointer(p);
         self.single.pointer(p);
         self.select(self.hit(p), self.pressed);
-        self.service_picker_controls(false);
+        self.service_picker_controls(false, false);
     }
     fn picker_target(&self) -> Option<((u8, usize), PickerControl)> {
         if self.pending.is_some()
@@ -1012,9 +1041,31 @@ impl Menu {
             None
         }
     }
-    fn service_picker_controls(&mut self, service: bool) {
+    fn service_picker_controls(&mut self, service: bool, press: bool) {
         if !self.pressed {
             self.picker_input.cancel();
+            return;
+        }
+        let ordinary_button = self
+            .pointer_position
+            .and_then(|p| self.hit(p))
+            .is_some_and(|i| {
+                if self.single.visible {
+                    self.single.generic_click_enabled(i) && self.single.held_control(i).is_none()
+                } else if self.load.visible {
+                    i < 3 && self.load.generic_button_enabled(i)
+                } else if self.profile.visible {
+                    i < 4
+                } else {
+                    false
+                }
+            });
+        if self.picker_input.track.is_none()
+            && !self.profile.list_captured()
+            && self
+                .picker_input
+                .retain_button(ordinary_button, press || service)
+        {
             return;
         }
         if self.profile.visible
@@ -1054,7 +1105,7 @@ impl Menu {
             }
         }
         let target = self.picker_target();
-        if let Some((page, i)) = self.picker_input.sample_target(target, service) {
+        if let Some((page, i)) = self.picker_input.sample_target(target, service, press) {
             match page {
                 6 => self.profile.activate(i),
                 13 => self.load.activate(i),
@@ -1401,7 +1452,7 @@ impl Menu {
             self.activate();
         }
         self.select(self.selected, pressed);
-        self.service_picker_controls(false);
+        self.service_picker_controls(false, pressed);
     }
     pub fn activate(&mut self) {
         self.activate_inner();
@@ -1578,10 +1629,12 @@ impl Menu {
                     &self.assets.profile_root,
                     name,
                 )) {
-                    Ok(token) => {
-                        self.multiplayer
-                            .open(self.assets.catalog.clone(), name, token.index())
-                    }
+                    Ok(token) => self.multiplayer.open(
+                        self.assets.catalog.clone(),
+                        name,
+                        token.index(),
+                        crate::save_menu::selected_profile_root(&self.assets.profile_root, name),
+                    ),
                     Err(error) => eprintln!("Multi-Player token lookup failed: {error}"),
                 }
             } else {
@@ -2850,10 +2903,8 @@ mod frontend_key_tests {
 
 fn mode_available(catalog: &openmt2001::level_catalog::Catalog, index: usize) -> bool {
     match index {
-        0 => catalog
-            .levels
-            .iter()
-            .any(|l| (200001..=200016).contains(&l.id())),
+        // 0x499160 always opens Campaign; its picker owns the empty state.
+        0 => true,
         1 => catalog
             .levels
             .iter()
@@ -2869,9 +2920,10 @@ mod older_content_tests {
     #[test]
     fn absent_modes_have_no_menu_action() {
         let catalog = openmt2001::level_catalog::Catalog::default();
-        for mode in 0..3 {
+        for mode in 1..3 {
             assert!(!super::mode_available(&catalog, mode));
         }
+        assert!(super::mode_available(&catalog, 0));
         assert!(super::mode_available(&catalog, 4));
     }
 }
@@ -2934,3 +2986,7 @@ pub(crate) mod held_routing_tests;
 #[cfg(test)]
 #[path = "menu_held_family_tests.rs"]
 mod held_family_tests;
+
+#[cfg(test)]
+#[path = "menu_catalog_tests.rs"]
+mod catalog_tests;
