@@ -140,6 +140,41 @@ impl Snapshot {
     }
 }
 
+/// Session text is independent of the copyable audio/graphics snapshot, as
+/// are the preferred token and board. Keep it beside this profile's saves so
+/// ordinary Options writes cannot replace a session edit with stale state.
+pub fn session_name_path(profile_directory: &Path) -> PathBuf {
+    profile_directory.join("session-name.bin")
+}
+
+pub fn load_session_name(path: &Path, default: &[u8]) -> Result<Vec<u8>, String> {
+    let name = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(default.to_vec()),
+        Err(error) => return Err(format!("{}: {error}", path.display())),
+    };
+    validate_session_name(&name)?;
+    Ok(name)
+}
+
+fn validate_session_name(name: &[u8]) -> Result<(), String> {
+    if name.len() > crate::ui::text_field::HARD_CAP || name.iter().any(|&byte| byte < 32) {
+        return Err("invalid V2 session name".into());
+    }
+    Ok(())
+}
+
+pub fn save_session_name(path: &Path, name: &[u8]) -> Result<(), String> {
+    validate_session_name(name)?;
+    let parent = path
+        .parent()
+        .ok_or("Session file has no parent directory")?;
+    fs::create_dir_all(parent).map_err(|error| format!("{}: {error}", parent.display()))?;
+    let temporary = path.with_extension("tmp");
+    fs::write(&temporary, name).map_err(|error| format!("{}: {error}", temporary.display()))?;
+    fs::rename(&temporary, path).map_err(|error| format!("{}: {error}", path.display()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -247,39 +282,4 @@ mod tests {
         assert_eq!(fs::read(&path).unwrap(), published_bytes);
         assert_eq!(Snapshot::load(&path).unwrap(), published);
     }
-}
-
-/// Session text is independent of the copyable audio/graphics snapshot, as
-/// are the preferred token and board. Keep it beside this profile's saves so
-/// ordinary Options writes cannot replace a session edit with stale state.
-pub fn session_name_path(profile_directory: &Path) -> PathBuf {
-    profile_directory.join("session-name.bin")
-}
-
-pub fn load_session_name(path: &Path, default: &[u8]) -> Result<Vec<u8>, String> {
-    let name = match fs::read(path) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(default.to_vec()),
-        Err(error) => return Err(format!("{}: {error}", path.display())),
-    };
-    validate_session_name(&name)?;
-    Ok(name)
-}
-
-fn validate_session_name(name: &[u8]) -> Result<(), String> {
-    if name.len() > crate::ui::text_field::HARD_CAP || name.iter().any(|&byte| byte < 32) {
-        return Err("invalid V2 session name".into());
-    }
-    Ok(())
-}
-
-pub fn save_session_name(path: &Path, name: &[u8]) -> Result<(), String> {
-    validate_session_name(name)?;
-    let parent = path
-        .parent()
-        .ok_or("Session file has no parent directory")?;
-    fs::create_dir_all(parent).map_err(|error| format!("{}: {error}", parent.display()))?;
-    let temporary = path.with_extension("tmp");
-    fs::write(&temporary, name).map_err(|error| format!("{}: {error}", temporary.display()))?;
-    fs::rename(&temporary, path).map_err(|error| format!("{}: {error}", path.display()))
 }

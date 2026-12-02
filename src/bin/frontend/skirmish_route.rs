@@ -184,6 +184,12 @@ impl Route {
             .map(PointerTarget::Setup)
     }
     /// Mode-3 children created by 4a24a0 and 49f5a0/49f730.
+    pub(crate) fn click_captures(&self, p: [f32; 2]) -> bool {
+        !matches!(
+            self.target(p),
+            Some(PointerTarget::Setup(setup::Action::Difficulty(_)))
+        )
+    }
     pub(crate) fn click_target(&self, p: [f32; 2]) -> Option<usize> {
         if self.busy || self.setup_input.captured_track() {
             return None;
@@ -946,6 +952,96 @@ mod held_routing_tests {
         Menu,
         held_routing_tests::{center, sequence, silent},
     };
+
+    #[test]
+    fn setup_tracks_capture_on_the_first_held_tick_and_ignore_release_position() {
+        let scratch = tempfile::tempdir().unwrap();
+        let mut menu = Menu::routing_test_fixture(scratch.path());
+        let (panel, state) = setup::held_fixture();
+        menu.skirmish.setup_panel = panel;
+        menu.skirmish.setup = Some(state);
+        let positions = |menu: &Menu| {
+            menu.skirmish
+                .setup
+                .as_ref()
+                .unwrap()
+                .held_scroll_test_positions()
+        };
+        let tick = |menu: &mut Menu| menu.desktop_ui_event1(Default::default(), true);
+        let points = menu.skirmish.setup_panel.held_track_test_points();
+        for (bar, point) in points.into_iter().enumerate() {
+            let before = positions(&menu);
+            menu.pointer(point);
+            menu.mouse_button(true);
+            assert_eq!(positions(&menu), before, "press does not capture track");
+            menu.pointer([-20.; 2]);
+            tick(&mut menu);
+            assert_eq!(
+                positions(&menu),
+                before,
+                "track was not captured before leaving"
+            );
+            menu.mouse_button(false);
+            menu.pointer(point);
+            menu.mouse_button(true);
+            tick(&mut menu);
+            assert!(positions(&menu)[bar] > 0, "held tick samples track {bar}");
+            menu.pointer([700., 700.]);
+            tick(&mut menu);
+            let bottom = positions(&menu);
+            menu.pointer([700., -100.]);
+            menu.mouse_button(false);
+            tick(&mut menu);
+            assert_eq!(positions(&menu), bottom, "release adds no sample");
+        }
+    }
+
+    #[test]
+    fn setup_modifier_capture_keeps_direction_outside_and_across_other_controls() {
+        let scratch = tempfile::tempdir().unwrap();
+        let mut menu = Menu::routing_test_fixture(scratch.path());
+        let (panel, state) = setup::held_fixture();
+        menu.skirmish.setup_panel = panel;
+        menu.skirmish.setup = Some(state);
+        let value = |menu: &mut Menu| {
+            let setup::Outcome::Roster(h) = menu.skirmish.setup.as_mut().unwrap().confirm() else {
+                panic!("invented setup")
+            };
+            h.objective_target
+        };
+        let tick = |menu: &mut Menu| menu.desktop_ui_event1(Default::default(), true);
+        menu.pointer([350., 150.]);
+        menu.mouse_button(true);
+        assert_eq!(value(&mut menu), 1100.);
+        menu.pointer([-20.; 2]);
+        for _ in 0..openmt2001::gameplay_values::panels::BUTTON_REPEAT_PAUSE_TICKS {
+            tick(&mut menu);
+        }
+        assert_eq!(value(&mut menu), 1100.);
+        tick(&mut menu);
+        assert_eq!(value(&mut menu), 1200., "captured modifier repeats outside");
+        menu.pointer([310., 150.]);
+        tick(&mut menu);
+        assert_eq!(
+            value(&mut menu),
+            1300.,
+            "opposite modifier cannot replace capture"
+        );
+        menu.pointer([585., 415.]);
+        tick(&mut menu);
+        assert_eq!(value(&mut menu), 1400.);
+        menu.mouse_button(false);
+        tick(&mut menu);
+        assert_eq!(value(&mut menu), 1400.);
+        assert!(
+            menu.skirmish.setup.as_ref().unwrap().visible,
+            "release over Back does not activate it"
+        );
+        menu.pointer([310., 150.]);
+        menu.mouse_button(true);
+        assert_eq!(value(&mut menu), 1300.);
+        menu.mouse_button(false);
+    }
 
     #[test]
     fn mode3_host_and_offline_lobby_menu_route_cues_without_held_actions() {

@@ -188,6 +188,8 @@ mod campaign_picker_tests {
         let mut panel = custom_panel(&scratch);
         panel.scripts_root = scratch.scripts(&catalog, HUMAN_ONLY);
         panel.open(false, "Player", catalog.clone(), scratch.profile());
+        panel.scenario.bounds[24] = [334., 202., 400., 214.];
+        assert!(panel.scenario_description_limit() > 0);
         let rows = panel.scenario_list_layout().unwrap().visible_rows();
         assert!(rows < ids.len());
         let base = 5 + ids.len();
@@ -200,6 +202,10 @@ mod campaign_picker_tests {
             assert!(!held_sample(&mut panel, &mut input, down, true));
         }
         assert!(held_sample(&mut panel, &mut input, down, true));
+        assert_eq!(panel.hit([80., 105.]), Some(7));
+        for _ in 0..3 {
+            assert!(!held_sample(&mut panel, &mut input, [596., 388.], true));
+        }
         assert_eq!(panel.hit([80., 105.]), Some(7));
         input.cancel();
         assert!(panel.is_scroll_track(Some(base + 5)));
@@ -232,11 +238,11 @@ mod campaign_picker_tests {
         let target = panel
             .hit(p)
             .and_then(|i| panel.held_control(i).map(|kind| ((7, i), kind)));
-        let pulse = input.sample(target, service);
-        if pulse {
-            panel.activate(target.unwrap().0.1);
+        let pulse = input.sample_target(target, service);
+        if let Some((_, i)) = pulse {
+            panel.activate(i);
         }
-        pulse
+        pulse.is_some()
     }
 
     #[test]
@@ -302,14 +308,16 @@ mod campaign_picker_tests {
         }
         assert_eq!(menu.hit(top_row), Some(6));
         menu.pointer(down);
-        assert!(menu.light_click_on_held_entry());
+        assert!(!menu.light_click_on_held_entry());
         tick(&mut menu);
         assert_eq!(menu.hit(top_row), Some(7));
         menu.mouse_button(false);
         assert_eq!(menu.hit(top_row), Some(7));
         menu.pointer([448., 240.]);
-        menu.mouse_button(true); // retain track even when dragging onto an arrow
+        menu.mouse_button(true);
+        tick(&mut menu); // first held sample captures the track
         menu.pointer(down);
+        tick(&mut menu); // retained track samples the moved pointer
         assert!(!menu.light_click_on_held_entry()); // track still owns this drag
         assert_eq!(menu.hit(top_row), Some(9));
         menu.mouse_button(false);
@@ -500,8 +508,25 @@ mod campaign_picker_tests {
         assert_eq!(panel.tutorial_index, Some(1));
     }
 
+    impl SinglePlayer {
+        pub(crate) fn held_overflow_test_fixture() -> Self {
+            let scratch = Scratch::new();
+            let mut panel = custom_panel(&scratch);
+            panel
+                .custom
+                .as_mut()
+                .unwrap()
+                .rows
+                .extend((0..40).map(|_| custom::Row::Space));
+            panel
+        }
+        pub(crate) fn held_overflow_test_position(&self) -> usize {
+            self.custom.as_ref().unwrap().first
+        }
+    }
+
     #[test]
-    fn held_custom_overflow_arrows_pause_repeat_and_keep_independent_counts() {
+    fn held_custom_overflow_arrows_keep_the_captured_direction_and_counter() {
         let scratch = Scratch::new();
         let mut panel = custom_panel(&scratch);
         let custom = panel.custom.as_mut().unwrap();
@@ -518,11 +543,13 @@ mod campaign_picker_tests {
         }
         assert_eq!(panel.custom.as_ref().unwrap().first, 1);
         assert!(!held_sample(&mut panel, &mut input, [-1.; 2], true));
-        assert!(held_sample(&mut panel, &mut input, up, false));
-        assert_eq!(panel.custom.as_ref().unwrap().first, 0);
-        assert!(!held_sample(&mut panel, &mut input, down, false)); // retained count
-        assert!(held_sample(&mut panel, &mut input, down, true));
+        assert!(!held_sample(&mut panel, &mut input, up, false));
         assert_eq!(panel.custom.as_ref().unwrap().first, 1);
+        assert!(held_sample(&mut panel, &mut input, up, true));
+        assert_eq!(panel.custom.as_ref().unwrap().first, 2);
+        assert!(!held_sample(&mut panel, &mut input, down, false));
+        assert!(held_sample(&mut panel, &mut input, down, true));
+        assert_eq!(panel.custom.as_ref().unwrap().first, 3);
         for _ in 0..100 {
             held_sample(&mut panel, &mut input, down, true);
         }
@@ -2459,7 +2486,7 @@ impl SinglePlayer {
     // 431c90 selects rows on every event5; 42f2b0 radios latch held entry.
     // 431f50 creates mode4 scrollbar arrows, serviced by 443360.
     pub(crate) fn held_control(&self, i: usize) -> Option<crate::menu::PickerControl> {
-        use crate::menu::PickerControl::{Radio, Repeat, Row};
+        use crate::menu::PickerControl::{Radio, Row, ScrollArrow};
         if !self.visible || self.busy || self.character_screen || !self.keyboard_enabled(i) {
             return None;
         }
@@ -2471,20 +2498,22 @@ impl SinglePlayer {
         }
         if let Some(custom) = &self.custom {
             return match i {
-                5 | 6 if self.scenario_description_limit() > 0 => Some(Repeat),
-                8 | 9 if self.custom_list_limit() > 0 => Some(Repeat),
+                5 | 6 if self.scenario_description_limit() > 0 => Some(ScrollArrow(0)),
+                8 | 9 if self.custom_list_limit() > 0 => Some(ScrollArrow(1)),
                 11.. if matches!(custom.rows.get(i - 11), Some(custom::Row::Level(_))) => Some(Row),
                 _ => None,
             };
         }
         if (5..5 + self.scenario_rows.len()).contains(&i) {
             Some(Row)
-        } else if (self.scenario_description_limit() > 0
-            && (5 + self.scenario_rows.len()..7 + self.scenario_rows.len()).contains(&i))
-            || (self.scenario_list_limit() > 0
-                && (8 + self.scenario_rows.len()..10 + self.scenario_rows.len()).contains(&i))
+        } else if self.scenario_description_limit() > 0
+            && (5 + self.scenario_rows.len()..7 + self.scenario_rows.len()).contains(&i)
         {
-            Some(Repeat)
+            Some(ScrollArrow(0))
+        } else if self.scenario_list_limit() > 0
+            && (8 + self.scenario_rows.len()..10 + self.scenario_rows.len()).contains(&i)
+        {
+            Some(ScrollArrow(1))
         } else {
             None
         }

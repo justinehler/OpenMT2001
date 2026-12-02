@@ -7,7 +7,7 @@ fn service_tick(view: &mut View, assets: &Assets, pointer: Option<[f32; 2]>) -> 
 }
 
 #[test]
-fn save_as_buttons_cue_on_entry_and_reentry_without_activating_on_release_off() {
+fn save_as_buttons_capture_the_entry_cue_without_activating_on_release_off() {
     let assets = synthetic_assets();
     for (index, bounds) in NAME_BUTTONS.into_iter().enumerate() {
         let point = Some([(bounds[0] + bounds[2]) * 0.5, (bounds[1] + bounds[3]) * 0.5]);
@@ -29,8 +29,8 @@ fn save_as_buttons_cue_on_entry_and_reentry_without_activating_on_release_off() 
         );
         assert!(!view.pointer_click_cue(&assets, None));
         assert!(
-            view.pointer_click_cue(&assets, point),
-            "held re-entry clicks"
+            !view.pointer_click_cue(&assets, point),
+            "captured held re-entry stays silent"
         );
         assert!(view.mouse(&assets, None, false).is_none());
         assert!(!view.pointer_click_cue(&assets, None));
@@ -100,6 +100,7 @@ fn save_final_scroll_step_and_pointer_bins_include_the_empty_bottom_slot() {
         // the 113..364 track into maximum+1 bins.
         for y in 113..=364 {
             view.mouse(&assets, Some([311., y as f32]), true);
+            service_tick(&mut view, &assets, Some([311., y as f32]));
             let expected = (((y - 113) as usize * (maximum + 1)) / 251).min(maximum);
             assert_eq!(view.first, expected, "rows={rows}, y={y}");
             view.mouse(&assets, None, false);
@@ -138,6 +139,7 @@ fn save_hover_pulses_on_unselected_rows_and_selection_keeps_its_color() {
         );
     }
     view.mouse(&assets, Some([311., 240.]), true);
+    service_tick(&mut view, &assets, Some([311., 240.]));
     let surfaces = assets.surfaces(&view, Some([700., 700.]), 255).unwrap();
     let rects = solid_rects(&surfaces[1]);
     assert!(rects[2..5].iter().all(|(_, c)| *c == 0xff104790));
@@ -166,7 +168,7 @@ fn save_held_scroll_arrows_repeat_pause_clamp_and_stay_inert_without_overflow() 
     view.mouse(&assets, Some(down), true);
     assert_eq!(view.first, 1);
     // Pointer move while staying on the arrow does not advance repeat ticks.
-    assert!(!view.drag(&assets, Some(down)));
+    assert!(!view.service_held(&assets, Some(down)));
     assert_eq!(view.first, 1);
     // Counts 1..=4 produce no step.
     for _ in 1..=4 {
@@ -180,7 +182,7 @@ fn save_held_scroll_arrows_repeat_pause_clamp_and_stay_inert_without_overflow() 
         assert_eq!(view.first, 1);
     }
     // Re-entering the arrow on pointer move does not pulse or skip ticks.
-    assert!(!view.drag(&assets, Some(down)));
+    assert!(!view.service_held(&assets, Some(down)));
     assert_eq!(view.first, 1);
     // After count 10, every service tick steps by one.
     assert!(service_tick(&mut view, &assets, Some(down)));
@@ -258,7 +260,7 @@ fn held_arrow_capture_keeps_its_direction_when_dragged_to_the_opposite_arrow() {
         let step = |value: usize| if part == 0 { value - 1 } else { value + 1 };
         assert_eq!(view.first, step(start));
         assert!(
-            !view.drag(&assets, Some(opposite)),
+            !view.service_held(&assets, Some(opposite)),
             "move cannot switch the owner"
         );
         for _ in 0..pause {
@@ -313,7 +315,7 @@ fn held_arrow_capture_cannot_transfer_between_overflowing_scrollbars() {
         }
         let row = Some([40., 102.]);
         view.mouse(&assets, row, true);
-        view.drag(&assets, row);
+        service_tick(&mut view, &assets, row);
         view.mouse(&assets, row, false);
         assert!(assets.scroll_maximum(&view, 0) > 0);
         assert!(assets.scroll_maximum(&view, 1) > 0);
@@ -322,7 +324,7 @@ fn held_arrow_capture_cannot_transfer_between_overflowing_scrollbars() {
         view.mouse(&assets, pressed, true);
         let mut expected = [view.first, view.info_first];
         assert_eq!(expected[bar], 1);
-        view.drag(&assets, other);
+        view.service_held(&assets, other);
         for _ in 0..pause + 2 {
             service_tick(&mut view, &assets, other);
         }
@@ -331,7 +333,7 @@ fn held_arrow_capture_cannot_transfer_between_overflowing_scrollbars() {
             expected,
             "other scrollbar cannot capture or scroll"
         );
-        assert!(!view.drag(&assets, pressed));
+        assert!(!view.service_held(&assets, pressed));
         assert!(service_tick(&mut view, &assets, pressed));
         expected[bar] += 1;
         assert_eq!(
@@ -350,4 +352,45 @@ fn held_arrow_capture_cannot_transfer_between_overflowing_scrollbars() {
         );
         view.mouse(&assets, None, false);
     }
+}
+
+#[test]
+fn save_track_waits_for_held_capture_and_can_repick_before_it() {
+    let assets = synthetic_assets();
+    let mut view = view(80);
+    let track = Some([311., 250.]);
+    view.mouse(&assets, track, true);
+    assert_eq!(view.first, 0, "press does not sample track");
+    let row = Some([40., 114.]);
+    view.service_held(&assets, row);
+    service_tick(&mut view, &assets, row);
+    assert_eq!(view.first, 0, "uncaptured track permits repick");
+    assert_eq!(view.selected, Some(1));
+    view.mouse(&assets, row, false);
+    view.mouse(&assets, track, true);
+    service_tick(&mut view, &assets, track);
+    assert!(view.first > 0);
+    view.service_held(&assets, Some([700., 700.]));
+    service_tick(&mut view, &assets, Some([700., 700.]));
+    let bottom = view.first;
+    view.mouse(&assets, Some([700., -100.]), false);
+    service_tick(&mut view, &assets, Some([700., -100.]));
+    assert_eq!(view.first, bottom, "release does not sample");
+}
+
+#[test]
+fn save_rows_require_a_ui_held_sample() {
+    let assets = synthetic_assets();
+    let mut view = view(3);
+    let (a, b) = (Some([40., 102.]), Some([40., 114.]));
+    view.mouse(&assets, a, true);
+    view.mouse(&assets, a, false);
+    assert_eq!(view.selected, None, "short click is inert");
+    view.mouse(&assets, a, true);
+    view.service_held(&assets, b); // no elapsed UI tick, including a pointer move
+    assert_eq!(view.selected, None, "motion/redraw is not a held service");
+    service_tick(&mut view, &assets, b);
+    assert_eq!(view.selected, Some(1));
+    view.mouse(&assets, a, false);
+    assert_eq!(view.selected, Some(1), "release adds no sample");
 }
