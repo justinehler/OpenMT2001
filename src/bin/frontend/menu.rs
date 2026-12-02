@@ -1617,10 +1617,12 @@ impl Menu {
                     &self.assets.profile_root,
                     name,
                 )) {
-                    Ok(token) => {
-                        self.multiplayer
-                            .open(self.assets.catalog.clone(), name, token.index())
-                    }
+                    Ok(token) => self.multiplayer.open(
+                        self.assets.catalog.clone(),
+                        name,
+                        token.index(),
+                        crate::save_menu::selected_profile_root(&self.assets.profile_root, name),
+                    ),
                     Err(error) => eprintln!("Multi-Player token lookup failed: {error}"),
                 }
             } else {
