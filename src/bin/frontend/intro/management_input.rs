@@ -23,6 +23,9 @@ pub(in crate::intro) fn mouse(
     button: MouseButton,
     pressed: bool,
 ) -> bool {
+    if !view.interface_input_enabled() {
+        return true;
+    }
     if !(view.main_panel_visible()
         && view.details_visible
         && !view.strategic
@@ -44,6 +47,9 @@ pub(in crate::intro) fn mouse(
 }
 
 pub(in crate::intro) fn held(view: &mut Inspection, assets: &Assets) {
+    if !view.interface_input_enabled() {
+        return;
+    }
     view.operations.pointer(
         assets,
         view.pointer

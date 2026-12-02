@@ -244,7 +244,7 @@ fn refused_candidate_action_keeps_quote_and_allows_retry_then_acceptance_clears_
 }
 
 #[test]
-fn right_override_blocks_candidate_and_track_holds_and_cancels_prior_capture() {
+fn right_override_suspends_candidate_and_track_holds_without_canceling_capture() {
     std::thread::Builder::new()
         .stack_size(16 * 1024 * 1024)
         .spawn(|| {
@@ -283,7 +283,7 @@ fn right_override_blocks_candidate_and_track_holds_and_cancels_prior_capture() {
                 pointer(&mut view, next);
                 held(&mut view, &assets);
                 assert_eq!((view.operations.selected, view.operations.scroll), before);
-                assert!(!view.operations.captured());
+                assert!(view.operations.captured());
                 view.track_panel_right_button(MouseButton::Right, false);
                 mouse(&mut view, &assets, MouseButton::Right, false);
                 mouse(&mut view, &assets, MouseButton::Left, false);
@@ -294,6 +294,38 @@ fn right_override_blocks_candidate_and_track_holds_and_cancels_prior_capture() {
                 assert_ne!((view.operations.selected, view.operations.scroll), before);
                 mouse(&mut view, &assets, MouseButton::Left, false);
             }
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+#[test]
+fn player_pause_suspends_held_management_service_without_replaying_clicks() {
+    std::thread::Builder::new()
+        .stack_size(16 * 1024 * 1024)
+        .spawn(|| {
+            let (assets, mut view) = fixture();
+            let mut status = crate::live_host::Status::routing_test_fixture();
+            status.player_panels = [true; 2];
+            view.live_status = Some(status);
+            let top = assets.layout.list_top as i32;
+            pointer(&mut view, [20, top + 5]);
+            view.live_status.as_mut().unwrap().interface_input_enabled = false;
+            mouse(&mut view, &assets, MouseButton::Left, true);
+            held(&mut view, &assets);
+            mouse(&mut view, &assets, MouseButton::Left, false);
+            assert_eq!(view.operations.selected, None);
+            assert!(!view.operations.captured());
+            view.live_status.as_mut().unwrap().interface_input_enabled = true;
+            mouse(&mut view, &assets, MouseButton::Left, true);
+            view.live_status.as_mut().unwrap().interface_input_enabled = false;
+            held(&mut view, &assets);
+            assert_eq!(view.operations.selected, None);
+            assert!(view.operations.captured());
+            view.live_status.as_mut().unwrap().interface_input_enabled = true;
+            held(&mut view, &assets);
+            assert_eq!(view.operations.selected, Some(0));
         })
         .unwrap()
         .join()

@@ -907,6 +907,13 @@ impl Intro {
                 }
                 return;
             }
+            // 0x4ba580 suspends the interface traversal while player-paused.
+            // Keep the outer refresh and the independent resume-key path alive.
+            if !view.interface_input_enabled() {
+                view.mouse_buttons = [false; 2];
+                view.drag = [0; 2];
+                return;
+            }
             // Mode4 captures input before any primary-group hit test, including
             // the installed navigator path and its staged GUI input owner.
             if let Some(menu) = &self.menu

@@ -79,7 +79,9 @@ impl Intro {
                 } else {
                     view.city_layers().hud_visible()
                 };
+            let interface_input = view.interface_input_enabled();
             let list_input = admitted
+                && interface_input
                 && !view.options_visible()
                 && !view.settings_visible()
                 && !view.save_visible()
@@ -127,7 +129,7 @@ impl Intro {
                 {
                     planning.service_held();
                     planning.held_update();
-                } else if !view.toolbar_right_held {
+                } else if interface_input && !view.toolbar_right_held {
                     planning.cancel_press();
                 }
                 tutorial_control = planning.take_tutorial_control();
