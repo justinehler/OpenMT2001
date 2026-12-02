@@ -76,7 +76,8 @@ impl Inspection {
                 && !self.toolbar_right_held
                 && self.ui_graph.is_none(),
             category,
-            modal_secondary: self.options_visible()
+            modal_secondary: !self.city_layers().hud_visible()
+                || self.options_visible()
                 || self.settings_visible()
                 || self.save_visible()
                 || self.auction.scene.is_some()
@@ -192,6 +193,57 @@ impl Inspection {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn opening_statistics_rejects_an_unserviced_minimap_click() {
+        std::thread::Builder::new()
+            .stack_size(8 * 1024 * 1024)
+            .spawn(|| {
+                let bounds = [0., 0., 120., 100.];
+                let blocks = [openmt2001::board::Block {
+                    id: 7,
+                    name: "Trial Property".into(),
+                    text_id: 0,
+                    kind: 0,
+                    center: [0.; 2],
+                    size: [80.; 2],
+                    pavement_color: 0,
+                    flags: 0,
+                    street_sides: 0,
+                }];
+                let mut view = camera_live::host_primary_containing_tests::inspection_products(
+                    openmt2001::render_scene::Scene::routing_test_fixture(),
+                    bounds,
+                    [0.; 4],
+                    [0.; 4],
+                    crate::auction_audio::Assets::routing_test_fixture(),
+                    crate::transport_audio::Assets::routing_test_fixture(),
+                    crate::era_audio::Assets::routing_test_fixture(),
+                    crate::gameplay_sound::Assets::default(),
+                );
+                let (worker, ui) = crate::live_host::navigator_input::channel();
+                view.navigator_input = Some(ui);
+                view.pointer = Some([120, 100]);
+                view.navigator_pressed = true;
+                view.publish_navigator_pointer(bounds, &blocks, true)
+                    .unwrap();
+                view.release_navigator_pointer(bounds, &blocks).unwrap();
+                view.navigator_pressed = false;
+                view.stats_requested = true;
+                view.publish_navigator_pointer(bounds, &blocks, true)
+                    .unwrap();
+                assert!(worker.routing_test_pointer().modal_secondary);
+                view.stats_requested = false;
+                view.publish_navigator_pointer(bounds, &blocks, true)
+                    .unwrap();
+                let mut host = crate::live_host::Host::new([0.; 3]);
+                host.navigator_input = Some(worker);
+                host.service_navigator_pointer_passes(|_| panic!("hidden navigator activated"))
+                    .unwrap();
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
     #[test]
     fn live_navigator_publication_uses_the_same_property_gate_as_caption_hover() {
         std::thread::Builder::new()

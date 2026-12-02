@@ -56,7 +56,10 @@ impl Ui {
             .pointer
             .lock()
             .map_err(|_| "Navigator input poisoned")?;
-        if pointer.armed && !samples.pointer.armed {
+        if pointer.modal_secondary {
+            samples.unserviced = false;
+            samples.taps.clear();
+        } else if pointer.armed && !samples.pointer.armed {
             samples.unserviced = true;
         } else if !pointer.armed {
             samples.unserviced = false;
@@ -71,6 +74,9 @@ impl Ui {
             .pointer
             .lock()
             .map_err(|_| "Navigator input poisoned")?;
+        if pointer.modal_secondary {
+            samples.taps.clear();
+        }
         if samples.unserviced
             && pointer.armed
             && !pointer.modal_secondary
@@ -324,6 +330,11 @@ mod tests {
         ui.publish(Pointer {
             armed: false,
             modal_secondary: true,
+            ..pointer
+        })
+        .unwrap();
+        ui.publish(Pointer {
+            armed: false,
             ..pointer
         })
         .unwrap();
