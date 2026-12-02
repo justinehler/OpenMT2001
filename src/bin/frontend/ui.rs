@@ -710,9 +710,22 @@ pub fn list_text(
     layout: openmt2001::frontend_list::Layout,
     row: usize,
 ) -> Result<(), String> {
-    let mut bounds = layout.text_bounds(row);
-    bounds[0] = layout.text_origin(row)[0];
-    text(pages, tab, encoded, bounds, false, 0xffffffff)
+    let font = openmt2001::font::Font::parse(tab)?;
+    // 0x4419f0 admits whole rows, then emits whole glyphs. Widget bounds
+    // choose the row count and origin; they are not a glyph clipping rectangle.
+    for quad in font.layout(
+        encoded,
+        openmt2001::font::Layout {
+            origin: layout.text_origin(row),
+            depth: 0.5,
+            scale: 1.,
+            gap: -1,
+            baseline: 0,
+        },
+    )? {
+        pages[quad.page].quad(quad.positions.map(|p| [p[0], p[1]]), quad.uv, [u32::MAX; 4]);
+    }
+    Ok(())
 }
 
 pub fn text(
@@ -2074,3 +2087,7 @@ pub mod peer_text_test;
 #[cfg(test)]
 #[path = "ui/text_id_tests.rs"]
 mod text_id_tests;
+
+#[cfg(test)]
+#[path = "ui_draw_tests.rs"]
+mod draw_tests;
