@@ -535,6 +535,11 @@ impl View {
         self.held = false;
         self.cue_latch = None;
     }
+    /// 0x443360 phase 3 drops feedback without clearing release arming.
+    pub fn suspend_press(&mut self) {
+        self.held = false;
+        self.cue_latch = None;
+    }
     /// 0x43c8e0 and 0x443350 retain the held child until release, including
     /// its visual and sound feedback (0x443080/0x443360).
     pub fn button_feedback(
@@ -543,7 +548,9 @@ impl View {
         auction: &openmt2001::auction_panel::Auction,
         pointer: Option<[f32; 2]>,
     ) -> (Option<usize>, bool) {
-        if let Some(captured) = self.pressed {
+        if self.held
+            && let Some(captured) = self.pressed
+        {
             (Some(captured), true)
         } else {
             (Self::hover(assets, pointer, auction), false)

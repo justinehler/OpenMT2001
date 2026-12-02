@@ -3304,6 +3304,10 @@ mod chat_input_tests;
 mod planner_widget_live_tests;
 
 #[cfg(test)]
+#[path = "intro/input_followup_tests.rs"]
+mod input_followup_tests;
+
+#[cfg(test)]
 #[path = "intro/rereview_live_tests.rs"]
 mod rereview_live_tests;
 

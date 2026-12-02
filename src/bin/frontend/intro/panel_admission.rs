@@ -54,7 +54,9 @@ impl Inspection {
             if let Some(comparison) = &mut self.comparison {
                 comparison.leave_pointer();
             }
-            self.auction_panel.cancel_press();
+            if pressed {
+                self.auction_panel.suspend_press();
+            }
             self.tutorial_go_to_block_pressed = false;
         }
     }
@@ -87,7 +89,7 @@ pub(super) fn auction_mouse(
     pressed: bool,
 ) -> Option<u32> {
     if right_held {
-        panel.cancel_press();
+        panel.suspend_press();
         None
     } else {
         panel.mouse(assets, auction, pointer, pressed)

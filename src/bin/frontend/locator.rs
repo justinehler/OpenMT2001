@@ -8472,6 +8472,23 @@ impl Assets {
 
 #[cfg(any(test, feature = "test-support"))]
 impl Locator {
+    pub fn caption_input_fixture() -> Self {
+        let mut state = refresh_ui_tests::fresh();
+        state.saved_panels = true;
+        state.attach_people(crate::city_people::Report {
+            initialized: true,
+            markers: vec![],
+            rows: vec![],
+        });
+        state.attach_polls(Some(std::array::from_fn(|_| Default::default())));
+        let mut record = [0u8; 440];
+        record[0xc] = 1;
+        record[0x154..0x15f].copy_from_slice(b"Test Player");
+        state.attach_players(crate::player_info::State::new(&[record]).unwrap());
+        state.open = true;
+        state.player_info = true;
+        state
+    }
     pub fn wheel_test_scroll(&self) -> usize {
         if self.player_info {
             self.player.scroll

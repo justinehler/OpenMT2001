@@ -7,7 +7,7 @@ use winit::{
     keyboard::{Key, ModifiersState, NamedKey},
 };
 
-fn with_intro(test: impl FnOnce(&mut Intro) + Send + 'static) {
+pub(super) fn with_intro(test: impl FnOnce(&mut Intro) + Send + 'static) {
     std::thread::Builder::new()
         .stack_size(32 * 1024 * 1024)
         .spawn(move || {
@@ -255,7 +255,7 @@ fn notice_acknowledgement_owns_mouse_before_retained_chat_controls() {
 
 #[test]
 #[ignore = "requires supplied host assets and an offscreen GPU; no window or session"]
-fn non_pausing_notice_retains_chat_text_target_but_options_and_pause_gate_it() {
+fn notice_chat_editor_uses_signed_traversal_gate_instead_of_script_pause() {
     with_intro(|intro| {
         let first = portrait(intro, 1);
         click(intro, first);
@@ -279,27 +279,34 @@ fn non_pausing_notice_retains_chat_text_target_but_options_and_pause_gate_it() {
             b"Test draft"
         );
         for script_pause in [false, true] {
-            let status = intro
-                .inspection
-                .as_mut()
-                .unwrap()
-                .live_status
-                .as_mut()
-                .unwrap();
-            status.script_paused = script_pause;
-            status.interface_input_enabled = script_pause;
-            assert!(!intro.chat_text_focused());
-            key(intro, Key::Character("ignored".into()), true, false);
-            key(intro, Key::Named(NamedKey::Backspace), true, false);
-            assert_eq!(
-                intro.inspection.as_ref().unwrap().chat_panel.input,
-                b"Test draft"
-            );
+            for reason in [-2, 0, 2] {
+                for suppressed in [false, true] {
+                    let view = intro.inspection.as_mut().unwrap();
+                    view.live_status.as_mut().unwrap().script_paused = script_pause;
+                    view.apply_player_pause_reason(reason, suppressed);
+                    let enabled = reason <= 0 && !suppressed;
+                    assert_eq!(intro.chat_text_focused(), enabled);
+                    key(intro, Key::Character("x".into()), true, false);
+                    assert_eq!(
+                        intro.inspection.as_ref().unwrap().chat_panel.input,
+                        if enabled {
+                            &b"Test draftx"[..]
+                        } else {
+                            &b"Test draft"[..]
+                        }
+                    );
+                    key(intro, Key::Named(NamedKey::Backspace), true, false);
+                    assert_eq!(
+                        intro.inspection.as_ref().unwrap().chat_panel.input,
+                        b"Test draft"
+                    );
+                }
+            }
         }
         let view = intro.inspection.as_mut().unwrap();
+        view.apply_player_pause_reason(0, false);
         let status = view.live_status.as_mut().unwrap();
         status.script_paused = false;
-        status.interface_input_enabled = true;
         view.game_options.open(false);
         assert!(!intro.chat_text_focused());
         key(intro, Key::Character("ignored".into()), true, false);
@@ -363,5 +370,32 @@ fn synthetic_focus_keys_cannot_edit_or_submit_the_retained_chat_draft() {
         let panel = &intro.inspection.as_ref().unwrap().chat_panel;
         assert!(panel.open);
         assert!(panel.input.is_empty());
+    });
+}
+
+#[test]
+#[ignore = "requires supplied host assets and an offscreen GPU; no window or session"]
+fn right_override_blocks_chat_portraits_and_retains_interrupted_release() {
+    with_intro(|intro| {
+        let first = portrait(intro, 1);
+        let second = portrait(intro, 2);
+        click(intro, first);
+        intro.inspection_text("Test draft");
+        let recipients = intro.inspection.as_ref().unwrap().chat_panel.recipients;
+        intro.inspection_mouse(MouseButton::Right, true);
+        click(intro, second);
+        assert_eq!(
+            intro.inspection.as_ref().unwrap().chat_panel.recipients,
+            recipients
+        );
+        intro.inspection_mouse(MouseButton::Right, false);
+        // The suppression gate must not clear a child's existing release latch.
+        mouse(intro, second, true);
+        intro.inspection_mouse(MouseButton::Right, true);
+        intro.inspection_mouse(MouseButton::Right, false);
+        mouse(intro, second, false);
+        let panel = &intro.inspection.as_ref().unwrap().chat_panel;
+        assert!(panel.recipients.0[1] && panel.recipients.0[2]);
+        assert_eq!(panel.input, b"Test draft");
     });
 }
