@@ -1483,7 +1483,7 @@ mod tests {
                 expected.len() * 3,
                 "{selected:?}, {hovered:?}"
             );
-            for (vertices, marker) in surface.vertices.chunks_exact(3).zip(expected) {
+            for (vertices, marker) in surface.vertices.as_chunks::<3>().0.iter().zip(expected) {
                 assert_eq!(vertices[0][..3], marker.position);
                 let color = [16, 8, 0].map(|shift| ((marker.color >> shift) & 255) as f32 / 255.);
                 assert_eq!(vertices[0][3..6], color);

@@ -128,62 +128,63 @@ pub(super) fn mouse(
             picked
         };
         let changed = view.selected != selected;
-        if !view.strategic && view.camera_producer.is_some() {
-            if let Some(hit) = selected {
-                for action in [false, true] {
-                    if (!action && !changed) || (action && !double) {
-                        continue;
-                    }
-                    let picks = tutorial_pick
-                        .map(|pick| if action { pick.action() } else { pick })
-                        .into_iter()
-                        .collect();
-                    let open_adjustment = action
-                        && !view.live_status.as_ref().is_some_and(|s| {
-                            s.auction_locked_categories
-                                .contains(&selection.blocks[hit.category].id)
-                        });
-                    let expected = if hit.building.is_some() {
-                        camera_producer::identity_for_hit(&view.scene, selection, hit).map(Some)
-                    } else {
-                        Ok(None)
-                    };
-                    let event = if hit.building.is_some() {
-                        camera_producer::Event::Actor {
-                            selected: hit,
-                            auto_rotate: view.settings_menu.gameplay.auto_rotate,
-                            origin: if action {
-                                camera_producer::ActorOrigin::Action
-                            } else {
-                                camera_producer::ActorOrigin::Scene
-                            },
-                        }
-                    } else {
-                        camera_producer::Event::Block {
-                            category: selection.blocks[hit.category].id as u32,
-                            selected: hit,
-                            origin: if action {
-                                camera_producer::BlockOrigin::Action
-                            } else {
-                                camera_producer::BlockOrigin::Selection
-                            },
-                        }
-                    };
-                    if let Err(error) = expected.and_then(|expected| {
-                        view.queue_camera_event_with_picks(
-                            event,
-                            expected,
-                            None,
-                            open_adjustment,
-                            picks,
-                        )
-                    }) {
-                        view.save_dialog.fail(error);
-                        break;
-                    }
+        if !view.strategic
+            && view.camera_producer.is_some()
+            && let Some(hit) = selected
+        {
+            for action in [false, true] {
+                if (!action && !changed) || (action && !double) {
+                    continue;
                 }
-                return;
+                let picks = tutorial_pick
+                    .map(|pick| if action { pick.action() } else { pick })
+                    .into_iter()
+                    .collect();
+                let open_adjustment = action
+                    && !view.live_status.as_ref().is_some_and(|s| {
+                        s.auction_locked_categories
+                            .contains(&selection.blocks[hit.category].id)
+                    });
+                let expected = if hit.building.is_some() {
+                    camera_producer::identity_for_hit(&view.scene, selection, hit).map(Some)
+                } else {
+                    Ok(None)
+                };
+                let event = if hit.building.is_some() {
+                    camera_producer::Event::Actor {
+                        selected: hit,
+                        auto_rotate: view.settings_menu.gameplay.auto_rotate,
+                        origin: if action {
+                            camera_producer::ActorOrigin::Action
+                        } else {
+                            camera_producer::ActorOrigin::Scene
+                        },
+                    }
+                } else {
+                    camera_producer::Event::Block {
+                        category: selection.blocks[hit.category].id as u32,
+                        selected: hit,
+                        origin: if action {
+                            camera_producer::BlockOrigin::Action
+                        } else {
+                            camera_producer::BlockOrigin::Selection
+                        },
+                    }
+                };
+                if let Err(error) = expected.and_then(|expected| {
+                    view.queue_camera_event_with_picks(
+                        event,
+                        expected,
+                        None,
+                        open_adjustment,
+                        picks,
+                    )
+                }) {
+                    view.save_dialog.fail(error);
+                    break;
+                }
             }
+            return;
         }
         view.selected = selected;
         if view.strategic {
