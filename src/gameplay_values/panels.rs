@@ -527,3 +527,13 @@ pub const SETTINGS_HUB_TARGETS: [u8; 4] = [6, 8, 7, 19];
 pub const SETTINGS_HUB_BACK: [u8; 2] = [4, 0];
 pub const SETTINGS_HUB_TITLE_KEY: u32 = 4;
 pub const SETTINGS_HUB_TITLE_FONT: u32 = 4;
+
+pub const AUDIO_SETTINGS_SPAN: u32 = 0x44c;
+pub const AUDIO_ACTION_FONT: u32 = 1;
+pub const AUDIO_LABEL_KEYS: [u32; 8] = [1, 2, 3, 6, 7, 8, 9, 10];
+pub const AUDIO_LABEL_REGIONS: [usize; 8] = [0, 1, 5, 8, 9, 10, 11, 2];
+pub const AUDIO_LABEL_FONTS: [u32; 8] = [1, 1, 4, 3, 3, 3, 3, 1];
+pub const AUDIO_LABEL_STYLES: [u32; 8] = [9, 9, 9, 9, 9, 9, 9, 4];
+pub const AUDIO_SLIDER_KEYS: [u32; 2] = [4, 5];
+pub const AUDIO_SLIDER_EXTENT: f32 = 100.;
+pub const AUDIO_BACK_PANEL: u8 = 5;
