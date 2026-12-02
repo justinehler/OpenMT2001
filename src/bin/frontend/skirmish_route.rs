@@ -274,9 +274,11 @@ impl Route {
                 let outcome = r.activate(id)?;
                 match outcome {
                     roster::Outcome::Back(_) => {
-                        //4a212a presents the same setup panel selected at4991a0.
-                        self.setup.as_mut().ok_or("setup missing")?.visible = true;
-                        self.keyboard = None;
+                        // 4a1b40 presents setup through 4a3c10, rebuilding
+                        // its rows, default map and Easy difficulty.
+                        let catalog = self.setup.as_ref().ok_or("setup missing")?.catalog.clone();
+                        let profile = self.profile.clone();
+                        self.open(catalog, &profile, self.token, self.save_root.clone())?;
                     }
                     roster::Outcome::Start {
                         setup,
@@ -561,7 +563,7 @@ mod route_contract_tests {
         route.activate_target(route.keyboard, None).unwrap();
         assert!(route.visible());
         assert!(route.setup.as_ref().unwrap().visible);
-        assert!(!route.roster.as_ref().unwrap().visible);
+        assert!(route.roster.is_none());
         assert_eq!(route.keyboard, None);
         assert!(route.request.is_none());
         route
@@ -1175,5 +1177,40 @@ mod reopen_tests {
             .open(catalog, b"Birch", 0, scratch.0.join("profiles/birch"))
             .unwrap();
         assert_eq!(handoff(&mut relaunched).session_name, b"Birch");
+    }
+
+    #[test]
+    fn lobby_back_reopens_setup_with_default_scenario_map_and_difficulty() {
+        let scratch = openmt2001::fixtures::ScratchDirectory::new("LOBBY_REOPEN");
+        let (mut route, catalog) = fixture(&scratch.0);
+        route
+            .open(catalog, b"Cedar", 2, scratch.0.join("profiles/cedar"))
+            .unwrap();
+        rename(&mut route, "Table night");
+        for point in [[80., 95.], [80., 333.]] {
+            route.mouse(Some(point), true);
+            route.service_held();
+            route.mouse(Some(point), false);
+        }
+        click(&mut route, [388., 108.]);
+        let selected = handoff(&mut route);
+        assert_eq!(selected.level_id, 300022);
+        assert_eq!(selected.map, b"grove.lua");
+        assert_eq!(selected.difficulty, 2);
+        click(&mut route, [525., 415.]);
+        assert!(route.roster.as_ref().is_some_and(|s| s.visible));
+        click(&mut route, [240., 415.]); // lobby Back through its real hit region
+        assert!(route.visible());
+        let reopened = handoff(&mut route);
+        assert_eq!(reopened.difficulty, 0);
+        assert_eq!(reopened.level_id, 300021);
+        assert_eq!(
+            reopened.map,
+            openmt2001::skirmish_maps::NO_OVERLAY.as_bytes()
+        );
+        assert_eq!(reopened.session_name, b"Table night");
+        assert_eq!(route.token, 2);
+        assert_eq!(route.profile, b"Cedar");
+        assert!(route.request.is_none());
     }
 }
