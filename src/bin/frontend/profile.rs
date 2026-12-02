@@ -41,6 +41,14 @@ impl Profiles {
         let identity = ui::text_field::code_page(name);
         crate::preferred_token::clear(root, &identity)?;
         let path = crate::profile_settings::profile_path(root, &identity);
+        let session = crate::profile_settings::session_name_path(
+            &crate::save_menu::selected_profile_root(root, &identity),
+        );
+        match fs::remove_file(session) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.to_string()),
+        }
         match fs::remove_file(path.with_extension("board")) {
             Ok(()) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
