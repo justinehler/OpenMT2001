@@ -87,6 +87,7 @@ screen do not supply the rest of the game.
   retry. Do not disable Gatekeeper globally.
 - **Windows:** extract the ZIP before opening `openmt2001.exe`. For a verified
   download you trust, SmartScreen may require **More info > Run anyway**.
+  Builds with the static C runtime do not need the Microsoft Visual C++ Redistributable.
 - **Linux:** open a terminal in the extracted directory, run
   `chmod +x openmt2001 ffmpeg`, then `./openmt2001 --setup`. A desktop launch
   without arguments also opens first-run setup; a terminal launch needs
