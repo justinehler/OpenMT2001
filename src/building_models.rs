@@ -21,7 +21,9 @@ pub struct Models {
         std::collections::BTreeMap<usize, crate::save::appearance::ModelIdentity>,
 }
 pub struct Model {
+    /// Combined facade, roof and paving positions submitted by the host.
     pub positions: Vec<[f32; 3]>,
+    /// Refreshed primary-model bounds used by category scans and demolition.
     pub definition: [u8; 116],
 }
 pub struct Binding {
@@ -107,10 +109,8 @@ impl Models {
 impl ModelRegistrar for Models {
     fn register(&mut self, building: &SceneBuilding) -> Result<RegisteredModel, String> {
         let prepared = crate::geometry::prepare(&building.layers);
-        let positions: Vec<_> = crate::geometry::facade_positions(&prepared)
+        let mut positions: Vec<_> = crate::geometry::facade_positions(&prepared)
             .into_iter()
-            .chain(crate::roof::mesh(&prepared).positions)
-            .chain(building.ground_mesh().positions)
             .map(|p| building.local_position(p))
             .collect();
         let bytes: Vec<_> = positions
@@ -118,6 +118,18 @@ impl ModelRegistrar for Models {
             .flat_map(|p| p.iter().flat_map(|v| v.to_le_bytes()))
             .collect();
         let definition = crate::mesh::model_definition(&bytes)?;
+        // 0x444ff0 refreshes the primary model after 0x488230 combined its
+        // bounds with the other meshes. That refresh scans facade vertices
+        // only; 0x4b0810 later reads those bounds to end the sinking phase.
+        // Keep the host's combined render positions without extending the
+        // retained primary-model definition used by simulation.
+        positions.extend(
+            crate::roof::mesh(&prepared)
+                .positions
+                .into_iter()
+                .chain(building.ground_mesh().positions)
+                .map(|p| building.local_position(p)),
+        );
         let handle = u32::try_from(self.models.len() + 1)
             .map_err(|_| "frontend building model handles exhausted")?;
         let registered = RegisteredModel::from_definition(handle, &definition)?;
@@ -180,6 +192,10 @@ impl ModelRegistrar for Models {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "building_models/demolition_tests.rs"]
+mod demolition_tests;
 
 #[cfg(test)]
 mod tests {
