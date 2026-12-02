@@ -860,7 +860,7 @@ impl Menu {
     pub fn comparison_assets(&self) -> &crate::comparison::Assets {
         &self.assets.comparison
     }
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(test)]
     pub fn business_caption_test_assets(&mut self) -> &mut crate::business_view::Assets {
         &mut self.assets.business
     }
@@ -875,7 +875,7 @@ impl Menu {
         self.assets.business.update_display(display);
         self.assets.locator.update_city_header(display)
     }
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(test)]
     pub fn locator_caption_test_assets(&mut self) -> &mut crate::locator::Assets {
         &mut self.assets.locator
     }
