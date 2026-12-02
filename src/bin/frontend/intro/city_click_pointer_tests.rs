@@ -220,11 +220,10 @@ fn save_confirmation_right_button_suppresses_left_reply() {
                 .frontend_prompt_assets().frontend_dialog_buttons(2);
             assert_eq!(bounds.len(), 2);
             for delete in [false, true] {
-                for reply in 0..2 {
+                for b in bounds.iter().take(2).copied() {
                     for interrupt in [false, true] {
                         intro.inspection.as_mut().unwrap().save_dialog =
                             crate::save_dialog::scroll_test_support::confirmation(delete);
-                        let b = bounds[reply];
                         // Intro's pointer space is twice the dialog's logical space.
                         intro.inspection.as_mut().unwrap().pointer =
                             Some([(b[0] + b[2]) as i32, (b[1] + b[3]) as i32]);
