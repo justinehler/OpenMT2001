@@ -2315,6 +2315,10 @@ impl Intro {
         self.content_notice.draw(
             &self.assets.inputs.capabilities,
             self.started.elapsed().as_secs(),
+            self.inspection
+                .as_ref()
+                .and_then(|view| view.live_status.as_ref())
+                .and_then(|status| status.autosave.as_ref()),
             &self.assets.settings_menu,
             &self.renderer,
             &self.frame_target,

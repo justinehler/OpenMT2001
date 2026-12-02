@@ -48,52 +48,74 @@ fn active_notice_index(
 
 #[derive(Default)]
 pub(super) struct Overlay {
-    prepared: RefCell<Option<(Capability, usize, usize, PreparedScene)>>,
+    prepared: RefCell<Option<([String; 3], PreparedScene)>>,
     first_seen: RefCell<HashMap<NoticeKey, u64>>,
 }
 impl Overlay {
-    pub(super) fn draw(
+    fn lines(
         &self,
         report: &Report,
         seconds: u64,
-        assets: &crate::settings_menu::Assets,
-        renderer: &Renderer,
-        target: &crate::frame_target::FrameTarget,
-    ) -> Result<(), String> {
-        let notices = report.notices();
-        if notices.is_empty() {
-            *self.prepared.borrow_mut() = None;
-            return Ok(());
+        autosave: Option<&openmt2001::save_menu::AutosaveStatus>,
+    ) -> Option<[String; 3]> {
+        use openmt2001::save_menu::{AutosaveFailure, AutosaveStatus};
+        if let Some(AutosaveStatus::Failed { error, .. }) = autosave {
+            let reason = match error {
+                AutosaveFailure::MissingSelectedProfile => "No player profile is selected.".into(),
+                AutosaveFailure::UnsupportedCamera => {
+                    "The camera state could not be captured.".into()
+                }
+                AutosaveFailure::UnsupportedState(error)
+                | AutosaveFailure::Encoding(error)
+                | AutosaveFailure::Storage(error) => error.clone(),
+            };
+            return Some([
+                "Autosave failed. New progress may be unsaved.".into(),
+                reason,
+                "Try Save Game before quitting. Autosave retries at the next midnight.".into(),
+            ]);
         }
+        let notices = report.notices();
         let mut first_seen = self.first_seen.borrow_mut();
         for notice in &notices {
             first_seen.entry(notice_key(notice)).or_insert(seconds);
         }
-        let Some(index) = active_notice_index(&notices, &first_seen, seconds) else {
-            drop(first_seen);
+        let index = active_notice_index(&notices, &first_seen, seconds)?;
+        let notice = &notices[index];
+        Some([
+            format!(
+                "Game files: {} ({}/{})",
+                notice.feature,
+                index + 1,
+                notices.len()
+            ),
+            notice.dependency.clone(),
+            notice.remedy.clone(),
+        ])
+    }
+
+    pub(super) fn draw(
+        &self,
+        report: &Report,
+        seconds: u64,
+        autosave: Option<&openmt2001::save_menu::AutosaveStatus>,
+        assets: &crate::settings_menu::Assets,
+        renderer: &Renderer,
+        target: &crate::frame_target::FrameTarget,
+    ) -> Result<(), String> {
+        let Some(lines) = self.lines(report, seconds, autosave) else {
             *self.prepared.borrow_mut() = None;
             return Ok(());
         };
-        drop(first_seen);
-        let notice = &notices[index];
         let mut prepared = self.prepared.borrow_mut();
-        if prepared.as_ref().is_none_or(|(row, old_index, count, _)| {
-            row != notice || *old_index != index || *count != notices.len()
-        }) {
-            let lines = [
-                format!(
-                    "Game files: {} ({}/{})",
-                    notice.feature,
-                    index + 1,
-                    notices.len()
-                ),
-                notice.dependency.clone(),
-                notice.remedy.clone(),
-            ];
+        if prepared
+            .as_ref()
+            .is_none_or(|(old_lines, _)| old_lines != &lines)
+        {
             let panel = assets.prepare_content_notice(renderer, &lines)?;
-            *prepared = Some((notice.clone(), index, notices.len(), panel));
+            *prepared = Some((lines, panel));
         }
-        if let Some((_, _, _, panel)) = prepared.as_ref() {
+        if let Some((_, panel)) = prepared.as_ref() {
             renderer.draw_overlay(&target.color_view, &target.depth_view, panel);
         }
         Ok(())
@@ -102,7 +124,7 @@ impl Overlay {
 
 #[cfg(test)]
 mod tests {
-    use super::{NoticeKey, active_notice_index, notice_key};
+    use super::{NoticeKey, Overlay, active_notice_index, notice_key};
     use openmt2001::executable::notice::{Capability, State};
     use std::collections::HashMap;
 
@@ -120,6 +142,51 @@ mod tests {
             .iter()
             .map(|(notice, at)| (notice_key(notice), *at))
             .collect()
+    }
+
+    #[test]
+    fn autosave_storage_failure_stays_visible_until_a_successful_retry() {
+        use openmt2001::save_menu::{AutosaveFailure, AutosaveStatus, PreparedAutosave};
+        let scratch = tempfile::tempdir().unwrap();
+        let profile = scratch.path().join("profile");
+        std::fs::create_dir(&profile).unwrap();
+        // A regular file blocks the real autosave directory preparation.
+        std::fs::write(profile.join("saves"), b"qz8-elm").unwrap();
+        let error = match PreparedAutosave::prepare(&profile) {
+            Ok(_) => panic!("blocked autosave storage unexpectedly prepared"),
+            Err(error) => error,
+        };
+        let failed = AutosaveStatus::Failed {
+            destination: Some(profile.join("saves/autosave.sav")),
+            error: AutosaveFailure::Storage(error.clone()),
+        };
+        let report = openmt2001::executable::notice::Report::default();
+        let overlay = Overlay::default();
+        for seconds in [0, 8, 60, 3600] {
+            let lines = overlay
+                .lines(&report, seconds, Some(&failed))
+                .expect("autosave failure must reach the visible banner");
+            assert!(lines[0].contains("Autosave failed"));
+            assert_eq!(lines[1], error);
+            assert!(lines[2].contains("Save Game"));
+        }
+        assert_eq!(
+            std::fs::read(profile.join("saves")).unwrap(),
+            b"qz8-elm"
+        );
+        std::fs::remove_file(profile.join("saves")).unwrap();
+        let written: Vec<_> = [u32::MAX, 0]
+            .into_iter()
+            .flat_map(u32::to_le_bytes)
+            .collect();
+        let path = PreparedAutosave::prepare(&profile)
+            .unwrap()
+            .publish(written.clone())
+            .unwrap();
+        let saved = AutosaveStatus::Saved(path.clone());
+        assert!(overlay.lines(&report, 3601, Some(&saved)).is_none());
+        assert_eq!(std::fs::read(path).unwrap(), written);
+        assert!(overlay.lines(&report, 3602, None).is_none());
     }
 
     #[test]
