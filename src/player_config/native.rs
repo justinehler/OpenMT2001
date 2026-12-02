@@ -1244,7 +1244,7 @@ mod tests {
             assert_eq!(source.version, label);
             let report = SetupReport::inspect(source, &paths).unwrap();
             let mut ui = Ui::new(vec![]);
-            let file = temp.path().join(label).join("config/config.json");
+            let file = temp.path().join("storage").join(label).join("config.json");
             assert!(
                 finish(
                     paths,
