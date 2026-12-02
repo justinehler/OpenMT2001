@@ -37,6 +37,7 @@ pub struct Stage {
     pub bounds: [f32; 4],
     pub visual: Visual,
     pub disabled: u8,
+    pub shown: u8,
 }
 pub struct BuildManager {
     pub owner: PanelOwner,
@@ -48,6 +49,10 @@ pub struct BuildManager {
     pub quality_flags: [u8; 3],
     pub category: Option<u32>,
     pub picked: Option<u32>,
+    pub selected_item: Option<i32>,
+    pub locked_catalog: Option<i32>,
+    pub committed: bool,
+    pub step: Option<u32>,
 }
 impl BuildManager {
     pub fn begin(builder: &mut Builder) -> Result<Self, String> {
@@ -61,6 +66,10 @@ impl BuildManager {
             quality_flags: [0; 3],
             category: None,
             picked: None,
+            selected_item: None,
+            locked_catalog: None,
+            committed: false,
+            step: None,
         })
     }
     /// First 420f20 allocation prefix. Retain each child before any initializer
@@ -90,6 +99,7 @@ impl BuildManager {
                 bounds,
                 visual: Visual::normal_fields(),
                 disabled: 0,
+                shown: 1,
             }));
             let stage = self.stages.last_mut().unwrap();
             stage.visual.initialize442600(bounds)?;
@@ -1076,6 +1086,387 @@ impl Primary {
     }
 }
 
+/// Synchronous effects owned by the containing game, with no successful
+/// default implementations. Preview IDs refer to actual simulation records.
+pub trait Host {
+    fn layout_enabled(&mut self, enabled: bool) -> Result<(), String>;
+    fn build_flag(&mut self, enabled: bool) -> Result<(), String>;
+    fn remove_preview(&mut self, category: u32, picked: u32) -> Result<(), String>;
+    fn disable_main(&mut self) -> Result<(), String>;
+    fn present_main(&mut self) -> Result<(), String>;
+    fn clear_main_selection(&mut self) -> Result<(), String>;
+    fn main_mode(&mut self, mode: u32) -> Result<(), String>;
+    fn catalog_scroll_changed(&mut self, value: i32) -> Result<(), String>;
+}
+pub struct Show {
+    pub main_requested: u8,
+    pub landlord: bool,
+    pub residential_available: bool,
+    pub landscape_available: bool,
+    pub property_title: Option<u32>,
+    pub property_color: Option<u32>,
+}
+/// Advanced planner input remains a typed handoff to the simulation/preview
+/// controller. Returning one does not apply a build or claim installed input.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    Confirm,
+    SelectQuality(usize),
+    Step(u32),
+    Kind(u32),
+    Catalog(u32),
+    Floor(u32),
+    Design(u32),
+}
+impl BuildManager {
+    fn ready(&self) -> Result<(), String> {
+        if self.phase != ConstructionPhase::Complete {
+            return Err("Build manager lifecycle outside completed owner".into());
+        }
+        self.owner.require_registered()
+    }
+    fn close_on_error<T>(&mut self, result: Result<T, String>) -> Result<T, String> {
+        if result.is_err() {
+            self.phase = ConstructionPhase::Failed;
+        }
+        result
+    }
+    fn set_indicator_active(&mut self, role: Role, value: u8) -> Result<(), String> {
+        let c = self.control_mut(role)?;
+        c.shown = value;
+        let Body::Indicator(s) = &mut c.body else {
+            unreachable!()
+        };
+        s.active = value;
+        // All reset/show step-zero indicators have nonpositive ranges.
+        s.disabled = 1;
+        for a in &mut s.arrows {
+            a.disabled = 1;
+            a.visual.scalars.insert(0x333, 1);
+            a.visual.scalars.insert(0x335, 0);
+        }
+        if value != 0 && s.extent > 0. {
+            return Err("Build active indicator range requires its planner consumer".into());
+        }
+        Ok(())
+    }
+    fn reset_inner(
+        &mut self,
+        host: &mut impl Host,
+        bank: &Resources,
+        r: &ControlResources,
+        fonts: &mut Fonts,
+    ) -> Result<(), String> {
+        host.layout_enabled(true)?;
+        host.build_flag(false)?;
+        let Body::Visual(confirm) = &mut self.control_mut(Role::Confirm)?.body else {
+            unreachable!()
+        };
+        confirm.scalars.insert(0x333, 1);
+        confirm.scalars.insert(0x335, 0);
+        self.set_indicator_active(Role::FloorSlider, 0)?;
+        self.set_indicator_active(Role::DesignSlider, 0)?;
+        for i in 0..3 {
+            self.control_mut(Role::Quality(i))?.shown = 0;
+        }
+        if let Body::Profile(p) = &mut self.control_mut(Role::KindList)?.body {
+            p.selected = -1;
+        }
+        self.control_mut(Role::KindSelection)?.shown = 0;
+        if let Body::Rich(c) = &mut self.control_mut(Role::Catalog)?.body {
+            c.selected.fill(0);
+        }
+        if let Body::Indicator(s) = &mut self.control_mut(Role::CatalogScroll)?.body {
+            s.position = 0;
+        }
+        host.catalog_scroll_changed(0)?;
+        if let Body::Profile(p) = &mut self.control_mut(Role::Products)?.body {
+            p.capacity(values::BUILD_PRODUCTS_CAPACITY)?;
+            for row in 0..values::BUILD_PRODUCTS_CAPACITY {
+                p.append_literal(row, &r.space, fonts)?;
+            }
+        }
+        Self::literal(self.text_mut(Role::Dimensions)?, fonts, &r.dimensions)?;
+        self.select_quality(0, bank, r)?;
+        if let (Some(category), Some(picked)) = (self.category, self.picked) {
+            host.remove_preview(category, picked)?;
+        }
+        self.picked = None;
+        Ok(())
+    }
+    pub fn reset(
+        &mut self,
+        host: &mut impl Host,
+        bank: &Resources,
+        r: &ControlResources,
+        fonts: &mut Fonts,
+    ) -> Result<(), String> {
+        self.ready()?;
+        let result = self.reset_inner(host, bank, r, fonts);
+        if result.is_ok() {
+            self.owner.events.push(ConstructionEvent::Reset);
+        }
+        self.close_on_error(result)
+    }
+    pub fn clear_selection(&mut self) -> Result<(), String> {
+        self.ready()?;
+        self.selected_item = Some(-1);
+        self.locked_catalog = Some(values::BUILD_LOCKED_CATALOG_RESET);
+        self.category = None;
+        self.picked = None;
+        Ok(())
+    }
+    fn step_zero(&mut self) -> Result<(), String> {
+        for role in [
+            Role::KindSelection,
+            Role::KindList,
+            Role::Catalog,
+            Role::Products,
+            Role::Quality(0),
+            Role::Quality(1),
+            Role::Quality(2),
+            Role::Back(0),
+            Role::Back(1),
+            Role::Back(2),
+            Role::Tab(0),
+            Role::Tab(1),
+        ] {
+            self.control_mut(role)?.shown = 0;
+        }
+        self.set_indicator_active(Role::CatalogScroll, 0)?;
+        self.set_indicator_active(Role::FloorSlider, 0)?;
+        self.set_indicator_active(Role::DesignSlider, 0)?;
+        for stage in &mut self.stages {
+            stage.shown = 0;
+        }
+        let Body::Visual(v) = &mut self.control_mut(Role::Confirm)?.body else {
+            unreachable!()
+        };
+        v.scalars.insert(0x333, 1);
+        v.scalars.insert(0x335, 0);
+        self.step = Some(0);
+        self.stages[0].shown = 1;
+        self.control_mut(Role::KindList)?.shown = 1;
+        self.control_mut(Role::Tab(0))?.shown = 1;
+        self.control_mut(Role::Tab(1))?.shown = 0;
+        self.control_mut(Role::Tab(2))?.shown = 0;
+        Ok(())
+    }
+    pub fn show(
+        &mut self,
+        input: &Show,
+        host: &mut impl Host,
+        bank: &Resources,
+        r: &ControlResources,
+        fonts: &mut Fonts,
+    ) -> Result<(), String> {
+        self.ready()?;
+        let result = (|| {
+            if self.owner.begin_show()? {
+                if input.main_requested == 1 {
+                    host.disable_main()?;
+                }
+                self.committed = false;
+                self.reset_inner(host, bank, r, fonts)?;
+                let Body::Profile(p) = &mut self.control_mut(Role::KindList)?.body else {
+                    unreachable!()
+                };
+                let capacity = if input.landlord {
+                    3
+                } else if input.residential_available {
+                    2
+                } else {
+                    1
+                };
+                p.capacity(capacity)?;
+                p.append_identifier(0, values::BUILD_KIND_TEXT_IDS[0], fonts)?;
+                if input.landlord || input.residential_available {
+                    p.append_identifier(1, values::BUILD_KIND_TEXT_IDS[1], fonts)?;
+                }
+                if input.landlord && input.landscape_available {
+                    p.append_identifier(2, values::BUILD_KIND_TEXT_IDS[2], fonts)?;
+                }
+                self.step_zero()?;
+                if let Some(color) = input.property_color {
+                    let faded = (color & 0x00ff_ffff) | (((color >> 24) / 3) << 24);
+                    self.regions[2].colors = [color, color, faded, faded];
+                }
+                if let Some(base) = input.property_title {
+                    let title = self.text_mut(Role::Title)?;
+                    title.clear()?;
+                    title.identifier(fonts, base.wrapping_add(values::BUILD_TITLE_ID_DELTA))?;
+                }
+                self.owner.finish_show();
+            }
+            Ok(())
+        })();
+        self.close_on_error(result)
+    }
+    pub fn hide(&mut self, host: &mut impl Host, group: &mut PointerGroup) -> Result<(), String> {
+        self.ready()?;
+        let result = (|| {
+            if self.owner.begin_hide()? {
+                host.layout_enabled(true)?;
+                host.build_flag(false)?;
+                if !self.committed {
+                    if let (Some(category), Some(picked)) = (self.category, self.picked) {
+                        host.remove_preview(category, picked)?;
+                    }
+                }
+                self.owner.finish_hide(group);
+            }
+            Ok(())
+        })();
+        self.close_on_error(result)
+    }
+    /// Decode actual retained sender identities. Simulation changes are explicit
+    /// handoffs; cancel and the step-zero refresh have complete local consumers.
+    pub fn input_action(
+        &mut self,
+        code: u32,
+        sender: u32,
+        value: u32,
+        host: &mut impl Host,
+        group: &mut PointerGroup,
+        bank: &Resources,
+        r: &ControlResources,
+        fonts: &mut Fonts,
+    ) -> Result<Option<Action>, String> {
+        self.ready()?;
+        let role = self
+            .controls
+            .iter()
+            .find(|c| c.id.kind == WidgetKind::PrimaryChild(sender))
+            .map(|c| c.role);
+        let result = (|| {
+            Ok(match (code, role) {
+                (12, Some(Role::Cancel)) => {
+                    self.hide(host, group)?;
+                    host.clear_main_selection()?;
+                    host.present_main()?;
+                    host.main_mode(values::BUILD_MAIN_MODE)?;
+                    None
+                }
+                (12, Some(Role::Confirm)) => Some(Action::Confirm),
+                (12, Some(Role::Quality(i))) => {
+                    self.select_quality(i, bank, r)?;
+                    Some(Action::SelectQuality(i))
+                }
+                (12, Some(Role::Tab(0) | Role::Back(0))) => {
+                    self.reset_inner(host, bank, r, fonts)?;
+                    self.step_zero()?;
+                    None
+                }
+                (12, None) if sender == 0 => {
+                    self.reset_inner(host, bank, r, fonts)?;
+                    self.step_zero()?;
+                    None
+                }
+                (12, None) if sender < self.stages.len() as u32 => Some(Action::Step(sender)),
+                (12, Some(Role::Tab(i) | Role::Back(i))) => Some(Action::Step(i as u32)),
+                (25, Some(Role::FloorSlider)) => Some(Action::Floor(value)),
+                (25, Some(Role::DesignSlider)) => Some(Action::Design(value)),
+                (29, Some(Role::KindList)) => Some(Action::Kind(value)),
+                (28, Some(Role::Catalog)) => Some(Action::Catalog(value)),
+                _ => None,
+            })
+        })();
+        self.close_on_error(result)
+    }
+}
+impl Primary {
+    pub fn show_build_manager(
+        &mut self,
+        input: &Show,
+        host: &mut impl Host,
+        bank: &Resources,
+        r: &ControlResources,
+        fonts: &mut Fonts,
+    ) -> Result<(), String> {
+        if self.phase == Phase::Failed {
+            return Err("Primary failed".into());
+        }
+        let result = self
+            .build_manager
+            .as_mut()
+            .ok_or("Build manager absent")?
+            .show(input, host, bank, r, fonts);
+        if result.is_err() {
+            self.phase = Phase::Failed;
+        }
+        result
+    }
+    pub fn hide_build_manager(&mut self, host: &mut impl Host) -> Result<(), String> {
+        if self.phase == Phase::Failed {
+            return Err("Primary failed".into());
+        }
+        let result = self
+            .build_manager
+            .as_mut()
+            .ok_or("Build manager absent")?
+            .hide(host, self.group.as_mut().ok_or("Primary absent")?);
+        if result.is_err() {
+            self.phase = Phase::Failed;
+        }
+        result
+    }
+}
+
+impl Primary {
+    pub fn reset_build_manager(
+        &mut self,
+        host: &mut impl Host,
+        bank: &Resources,
+        r: &ControlResources,
+        fonts: &mut Fonts,
+    ) -> Result<(), String> {
+        if self.phase == Phase::Failed {
+            return Err("Primary failed".into());
+        }
+        let result = self
+            .build_manager
+            .as_mut()
+            .ok_or("Build manager absent")?
+            .reset(host, bank, r, fonts);
+        if result.is_err() {
+            self.phase = Phase::Failed;
+        }
+        result
+    }
+    pub fn build_manager_input(
+        &mut self,
+        code: u32,
+        sender: u32,
+        value: u32,
+        host: &mut impl Host,
+        bank: &Resources,
+        r: &ControlResources,
+        fonts: &mut Fonts,
+    ) -> Result<Option<Action>, String> {
+        if self.phase == Phase::Failed {
+            return Err("Primary failed".into());
+        }
+        let result = self
+            .build_manager
+            .as_mut()
+            .ok_or("Build manager absent")?
+            .input_action(
+                code,
+                sender,
+                value,
+                host,
+                self.group.as_mut().ok_or("Primary absent")?,
+                bank,
+                r,
+                fonts,
+            );
+        if result.is_err() {
+            self.phase = Phase::Failed;
+        }
+        result
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1361,5 +1752,162 @@ mod tests {
         assert_eq!(g.phase, ConstructionPhase::Failed);
         assert!(!g.owner.layout_complete());
         assert!(g.finish(&mut p.builder, &bank, &r).is_err());
+    }
+    #[derive(Default)]
+    struct World {
+        calls: Vec<String>,
+        fail_remove: bool,
+    }
+    impl Host for World {
+        fn layout_enabled(&mut self, v: bool) -> Result<(), String> {
+            self.calls.push(format!("layout {v}"));
+            Ok(())
+        }
+        fn build_flag(&mut self, v: bool) -> Result<(), String> {
+            self.calls.push(format!("flag {v}"));
+            Ok(())
+        }
+        fn remove_preview(&mut self, c: u32, p: u32) -> Result<(), String> {
+            self.calls.push(format!("remove {c} {p}"));
+            if self.fail_remove {
+                Err("authored refusal".into())
+            } else {
+                Ok(())
+            }
+        }
+        fn disable_main(&mut self) -> Result<(), String> {
+            self.calls.push("disable main".into());
+            Ok(())
+        }
+        fn present_main(&mut self) -> Result<(), String> {
+            self.calls.push("present main".into());
+            Ok(())
+        }
+        fn clear_main_selection(&mut self) -> Result<(), String> {
+            self.calls.push("clear main".into());
+            Ok(())
+        }
+        fn main_mode(&mut self, v: u32) -> Result<(), String> {
+            self.calls.push(format!("mode {v}"));
+            Ok(())
+        }
+        fn catalog_scroll_changed(&mut self, v: i32) -> Result<(), String> {
+            self.calls.push(format!("scroll {v}"));
+            Ok(())
+        }
+    }
+    fn complete() -> (Primary, BuildManager, Fonts, Resources, ControlResources) {
+        let (mut p, mut g, f, b, r) = controls();
+        g.finish(&mut p.builder, &b, &r).unwrap();
+        frontier(&mut p, 4);
+        p.register_panel(&mut g.owner).unwrap();
+        (p, g, f, b, r)
+    }
+    fn show_input() -> Show {
+        Show {
+            main_requested: 1,
+            landlord: true,
+            residential_available: false,
+            landscape_available: false,
+            property_title: Some(5),
+            property_color: Some(0xff7193ab),
+        }
+    }
+    #[test]
+    fn visibility_reset_and_input_use_same_texts_and_selected_cleanup_order() {
+        let (mut p, mut g, mut f, b, r) = complete();
+        let mut w = World::default();
+        let addresses = g
+            .controls
+            .iter()
+            .map(|c| &**c as *const Control)
+            .collect::<Vec<_>>();
+        g.show(&show_input(), &mut w, &b, &r, &mut f).unwrap();
+        assert_eq!(g.step, Some(0));
+        assert_eq!(
+            w.calls,
+            ["disable main", "layout true", "flag false", "scroll 0"]
+        );
+        let Body::Profile(list) = &g.control(Role::KindList).unwrap().body else {
+            panic!()
+        };
+        assert_eq!((list.capacity, list.count), (3, 2));
+        let title = g
+            .text_mut(Role::Title)
+            .unwrap()
+            .text
+            .group
+            .row(0)
+            .unwrap()
+            .to_vec();
+        g.category = Some(41);
+        g.picked = Some(73);
+        g.reset(&mut w, &b, &r, &mut f).unwrap();
+        assert_eq!(g.picked, None);
+        assert!(w.calls.iter().any(|c| c == "remove 41 73"));
+        assert_eq!(
+            g.text_mut(Role::Title).unwrap().text.group.row(0).unwrap(),
+            title
+        );
+        let Body::Profile(products) = &g.control(Role::Products).unwrap().body else {
+            panic!()
+        };
+        assert_eq!(products.count, values::BUILD_PRODUCTS_CAPACITY);
+        let cancel = match g.control(Role::Cancel).unwrap().id.kind {
+            WidgetKind::PrimaryChild(k) => k,
+            _ => panic!(),
+        };
+        p.group.as_mut().unwrap().selected = Some(g.control(Role::Cancel).unwrap().id);
+        g.input_action(
+            12,
+            cancel,
+            0,
+            &mut w,
+            p.group.as_mut().unwrap(),
+            &b,
+            &r,
+            &mut f,
+        )
+        .unwrap();
+        assert_eq!(g.owner.panel.requested, 0);
+        assert_eq!(p.group().unwrap().selected, None);
+        assert_eq!(
+            &w.calls[w.calls.len() - 3..],
+            [
+                "clear main",
+                "present main",
+                &format!("mode {}", values::BUILD_MAIN_MODE)
+            ]
+        );
+        g.clear_selection().unwrap();
+        assert_eq!(g.selected_item, Some(-1));
+        assert_eq!(g.locked_catalog, Some(values::BUILD_LOCKED_CATALOG_RESET));
+        assert_eq!(g.category, None);
+        assert_eq!(
+            addresses,
+            g.controls
+                .iter()
+                .map(|c| &**c as *const Control)
+                .collect::<Vec<_>>()
+        );
+    }
+    #[test]
+    fn failed_hide_preserves_selection_and_closes_every_lifecycle_entry() {
+        let (mut p, mut g, mut f, b, r) = complete();
+        let mut w = World::default();
+        g.show(&show_input(), &mut w, &b, &r, &mut f).unwrap();
+        g.category = Some(13);
+        g.picked = Some(29);
+        w.fail_remove = true;
+        p.group.as_mut().unwrap().selected = Some(g.control(Role::Cancel).unwrap().id);
+        assert!(g.hide(&mut w, p.group.as_mut().unwrap()).is_err());
+        assert_eq!(g.phase, ConstructionPhase::Failed);
+        assert_eq!(g.owner.panel.moving, 1);
+        assert!(p.group().unwrap().selected.is_some());
+        let calls = w.calls.clone();
+        assert!(g.reset(&mut w, &b, &r, &mut f).is_err());
+        assert!(g.show(&show_input(), &mut w, &b, &r, &mut f).is_err());
+        assert!(g.clear_selection().is_err());
+        assert_eq!(w.calls, calls);
     }
 }

@@ -395,3 +395,5 @@ pub const BUILD_INDICATOR_ARROW_IMAGES: [[[usize; 4]; 2]; 2] = [
 ];
 pub const BUILD_LOCKED_CATALOG_RESET: i32 = 999;
 pub const BUILD_KIND_TEXT_IDS: [u32; 3] = [860, 859, 861];
+pub const BUILD_TITLE_ID_DELTA: u32 = 3;
+pub const BUILD_MAIN_MODE: u32 = 1;
