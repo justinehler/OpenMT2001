@@ -1655,32 +1655,34 @@ mod held_cue_tests {
                 [60. + i as f32 * 50., 100., 100. + i as f32 * 50., 130.],
             ));
         }
-        let snapshot = Snapshot {
-            state: State::show(0, true, 6).unwrap(),
-            players: (0..6)
-                .map(|i| Player {
-                    character: i,
-                    name: vec![],
-                })
-                .collect(),
-            history: vec![],
-            years_per_day: 1,
-        };
-        for i in 0..9 {
-            let mut view = View::default();
-            let p = Some([80. + i as f32 * 50., 115.]);
-            for (point, down, cue) in [
-                (p, true, true),
-                (p, true, false),
-                (None, true, false),
-                (p, true, true),
-                (None, false, false),
-            ] {
-                assert_eq!(view.pointer(&assets, point, down, &snapshot), None);
-                assert_eq!(view.take_click_cue(), cue);
+        for in_game in [true, false] {
+            let snapshot = Snapshot {
+                state: State::show(0, in_game, 6).unwrap(),
+                players: (0..6)
+                    .map(|i| Player {
+                        character: i,
+                        name: vec![],
+                    })
+                    .collect(),
+                history: vec![],
+                years_per_day: 1,
+            };
+            for i in 0..9 {
+                let mut view = View::default();
+                let p = Some([80. + i as f32 * 50., 115.]);
+                for (point, down, cue) in [
+                    (p, true, true),
+                    (p, true, false),
+                    (None, true, false),
+                    (p, true, true),
+                    (None, false, false),
+                ] {
+                    assert_eq!(view.pointer(&assets, point, down, &snapshot), None);
+                    assert_eq!(view.take_click_cue(), cue);
+                }
+                assert_eq!(view.pointer(&assets, p, true, &snapshot), None);
+                assert_eq!(view.pointer(&assets, p, false, &snapshot), Some(action(i)));
             }
-            assert_eq!(view.pointer(&assets, p, true, &snapshot), None);
-            assert_eq!(view.pointer(&assets, p, false, &snapshot), Some(action(i)));
         }
     }
 }
