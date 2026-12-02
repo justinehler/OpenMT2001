@@ -186,6 +186,7 @@ mod tests {
             title_colors: [0; 52],
             businesses: None,
             lease_available: [true; 52],
+            build_available: [true; 52],
         });
         (view, assets)
     }
