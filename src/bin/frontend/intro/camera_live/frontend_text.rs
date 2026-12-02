@@ -26,3 +26,8 @@ pub fn literal(label: &mut RetainedText, fonts: &mut Fonts, bytes: &[u8]) -> Res
         .text
         .literal441770_unaligned(fonts, bytes, &mut label.x)
 }
+
+/// Screen rectangles are stored binary32 before the source signed conversion.
+pub fn integer(value: f32) -> Result<i32, String> {
+    super::super::super::case_zero_text::trunc(f64::from(value))
+}

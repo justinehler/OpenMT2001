@@ -447,3 +447,25 @@ impl RetainedText {
         result
     }
 }
+
+impl PanelOwner {
+    /// Preserve source keys across distinct frontend subtypes. Board uses
+    /// key zero for both its row owner and its indicator; their identities differ.
+    pub fn frontend_control(&mut self, key: u32, kind: WidgetKind) -> Result<WidgetId, String> {
+        if !matches!(self.id, PanelId::Frontend(_))
+            || !matches!(kind, WidgetKind::FrontendRow(n) | WidgetKind::FrontendScroll(n) | WidgetKind::FrontendRadio(n) if n == key)
+        {
+            return Err("Frontend control subtype/key mismatch".into());
+        }
+        let id = WidgetId {
+            panel: self.id,
+            kind,
+        };
+        if self.panel.children.contains(&id) {
+            return Err("Frontend child identity already retained".into());
+        }
+        self.panel.children.push(id);
+        self.events.push(ConstructionEvent::Child(key));
+        Ok(id)
+    }
+}

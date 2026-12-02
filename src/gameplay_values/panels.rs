@@ -474,3 +474,12 @@ pub const FRONTEND_TRIGGER_IDLE: u32 = 11;
 pub const FRONTEND_TRIGGER_LEAVE: u32 = 34;
 pub const FRONTEND_TRIGGER_ENTER: u32 = 35;
 pub const FRONTEND_TRIGGER_CHANGED: u32 = 36;
+
+// Secondary profile/login selector.
+pub const FRONTEND_PROFILES_SPAN: u32 = 0x7cc;
+pub const FRONTEND_PROFILE_CAPACITY: usize = 32;
+pub const FRONTEND_PROFILE_NAME_LIMIT: usize = 31;
+pub const FRONTEND_PROFILE_LAST_ACTION: usize = 3;
+pub const FRONTEND_PROFILE_SELECTION_ACTIONS: [usize; 3] = [2, 1, 3];
+pub const FRONTEND_PROFILE_HEADING: u32 = 0x662;
+pub const FRONTEND_PROFILE_SCROLL_Y: f32 = 1.;
