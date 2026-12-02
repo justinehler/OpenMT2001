@@ -140,6 +140,8 @@ fn wheel_follows_the_current_list_target_without_a_click_and_respects_right_over
     for point in [
         center(assets.player_period_rects()[0]),
         center(assets.city_modes.buttons[1]),
+        center(assets.city_header),
+        [32, 178],
         [1000, 800],
     ] {
         route(&mut state, &assets, point).pointer();
@@ -179,6 +181,11 @@ fn wheel_follows_the_current_list_target_without_a_click_and_respects_right_over
     assert_eq!(state.city_scroll(), 2);
     route(&mut state, &assets, center(assets.city_modes.buttons[0])).wheel(1);
     assert_eq!(state.city_scroll(), 2);
+    for point in [center(assets.city_header), [32, 130]] {
+        route(&mut state, &assets, point).pointer();
+        route(&mut state, &assets, point).wheel(1);
+        assert_eq!(state.city_scroll(), 2, "header and side tab are inert");
+    }
     route(&mut state, &assets, [1000, 800]).wheel(1);
     assert_eq!(state.city_scroll(), 2);
     let mut input = route(&mut state, &assets, list);
