@@ -13,6 +13,8 @@ fn status(intro: &mut Intro, sender: &mpsc::Sender<FreshRequest>) -> crate::live
         .unwrap();
     let until = Instant::now() + Duration::from_secs(30);
     loop {
+        camera_producer::script::service(intro.inspection.as_mut().unwrap(), &intro.assets)
+            .unwrap();
         intro.service_camera_turns();
         if let Ok(status) = answer.try_recv() {
             assert!(status.failure.is_none(), "{:?}", status.failure);
@@ -100,6 +102,7 @@ fn delayed_mouse_frames(intro: &mut Intro) {
         let running = std::thread::spawn(move || {
             let mut host = crate::live_host::Host::new([0.; 3]);
             host.navigator_input = Some(worker);
+            let _warnings = openmt2001::lua4::deny_warnings();
             let mut vm = openmt2001::lua4::Runtime::new().unwrap();
             vm.execute(
                 "authored tutorial",
@@ -204,6 +207,7 @@ fn original_tutorial_one_minimap_window_press_v10() {
             let worker = std::thread::Builder::new()
                 .stack_size(32 * 1024 * 1024)
                 .spawn(move || {
+                    let _warnings = openmt2001::lua4::deny_warnings();
                     source.session_worker_with_sources(
                         WorkerStart::Fresh(launch),
                         camera,

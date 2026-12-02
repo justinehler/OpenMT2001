@@ -5,6 +5,7 @@ fn exercise(executable_key: &'static str, root_key: Option<&'static str>, tap: b
     std::thread::Builder::new()
         .stack_size(32 * 1024 * 1024)
         .spawn(move || {
+            let _warnings = openmt2001::lua4::deny_warnings();
             use openmt2001::{archive::ArchiveIndex, build_file::BuildFile, fixtures, pe::PeImage};
             let read = |key| std::fs::read(fixtures::path(key)).unwrap();
             let executable = read(executable_key);
@@ -97,9 +98,12 @@ fn exercise(executable_key: &'static str, root_key: Option<&'static str>, tap: b
                 ui.release(pointer).unwrap();
             }
             host.navigator_input = Some(worker);
-            // Same two primary samples as the window: arm, then held dispatch.
-            host.navigator_pointer_passes(&mut session, &assets)
-                .unwrap();
+            // Holds first arm. A retained tap dispatches on its first pass,
+            // after the UI receipt consumer below has started.
+            if !tap {
+                host.navigator_pointer_passes(&mut session, &assets)
+                    .unwrap();
+            }
             std::thread::scope(|scope| {
                 let reply = scope.spawn(move || {
                     let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
