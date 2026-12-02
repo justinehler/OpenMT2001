@@ -256,11 +256,9 @@ impl Session<'_> {
         if inspection.panel.visible == 0 {
             return Ok(inspection);
         }
-        // Worker inputs must be representable by the original amount widget.
-        if !amount.is_finite()
-            || !inspection.owned
-                && (amount < inspection.panel.minimum || amount > inspection.panel.maximum)
-        {
+        // 42ee70 assigns the valuation without clamping to the spinner range;
+        // 405120 submits that retained amount, including an inverted range.
+        if !amount.is_finite() {
             return Err("property offer amount outside native control limits".into());
         }
         let slot = self

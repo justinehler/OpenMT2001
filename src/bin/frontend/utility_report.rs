@@ -647,11 +647,8 @@ impl View {
                     && !request.initialize_amount
                 {
                     if inspection.panel.visible != 0 && inspection.panel.amount_visible != 0 {
-                        inspection.panel.amount = self
-                            .property_panel
-                            .amount
-                            .max(inspection.panel.minimum)
-                            .min(inspection.panel.maximum);
+                        inspection.panel.amount =
+                            self.property_panel.amount.max(inspection.panel.minimum);
                     }
                     request.panel = inspection.panel;
                 }
@@ -693,7 +690,11 @@ impl View {
         }
         let panel = &mut self.property_panel;
         let delta = if increase { panel.step } else { -panel.step };
-        panel.amount = (panel.amount + delta).max(panel.minimum).min(panel.maximum);
+        panel.amount = if increase {
+            (panel.amount + delta).min(panel.maximum)
+        } else {
+            (panel.amount + delta).max(panel.minimum)
+        };
         if increase {
             self.property_decrement_disabled = false;
         } else if panel.amount <= panel.minimum {
@@ -856,6 +857,24 @@ mod tests {
         assert_eq!(view.property_control_hover, Some(100));
         assert!(view.mouse(true));
         assert_eq!(view.property_panel.amount, 1000.);
+    }
+
+    #[test]
+    fn property_decrement_keeps_an_assigned_minimum_above_the_upper_bound() {
+        let mut view = offer_view();
+        view.property_panel.amount = 176500.;
+        view.property_panel.minimum = 176500.;
+        view.property_panel.maximum = 100000.;
+        view.property_control_pointer(Some(100));
+        assert!(view.mouse(true));
+        assert_eq!(view.property_panel.amount, 176500.);
+        view.mouse(false);
+        view.property_control_pointer(Some(35));
+        view.mouse(true);
+        view.mouse(false);
+        let request = view.take_property_request().unwrap();
+        assert!(request.submit);
+        assert_eq!(request.panel.amount, 176500.);
     }
 
     #[test]
