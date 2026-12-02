@@ -710,9 +710,22 @@ pub fn list_text(
     layout: openmt2001::frontend_list::Layout,
     row: usize,
 ) -> Result<(), String> {
-    let mut bounds = layout.text_bounds(row);
-    bounds[0] = layout.text_origin(row)[0];
-    text(pages, tab, encoded, bounds, false, 0xffffffff)
+    let font = openmt2001::font::Font::parse(tab)?;
+    // 0x4419f0 admits whole rows, then emits whole glyphs. Widget bounds
+    // choose the row count and origin; they are not a glyph clipping rectangle.
+    for quad in font.layout(
+        encoded,
+        openmt2001::font::Layout {
+            origin: layout.text_origin(row),
+            depth: 0.5,
+            scale: 1.,
+            gap: -1,
+            baseline: 0,
+        },
+    )? {
+        pages[quad.page].quad(quad.positions.map(|p| [p[0], p[1]]), quad.uv, [u32::MAX; 4]);
+    }
+    Ok(())
 }
 
 pub fn text(
@@ -938,8 +951,8 @@ pub fn text_widget_style5(
     Ok(())
 }
 /// Original 440650 style 9 used by Graphics Options. Each wrapped row is
-/// centered separately. Its vertical measure is the greatest glyph
-/// y-offset plus glyph height in that row, not the font's W line height.
+/// centered separately. Vertical centering uses the first row's greatest glyph
+/// y-offset plus height for every row; advancing still uses the W line height.
 pub fn text_widget_style9(
     pages: &mut [Surface],
     tab: &[u8],
@@ -965,23 +978,21 @@ pub fn text_widget_style9(
             &wrapped[range[0].min(end)..end]
         })
         .collect::<Vec<_>>();
-    let heights = rows
-        .iter()
-        .map(|row| {
-            row.iter()
-                .map(|&glyph| {
-                    let record = 4 + usize::from(glyph) * 44;
-                    let height =
-                        i32::from_le_bytes(tab[record + 36..record + 40].try_into().unwrap());
-                    let offset =
-                        i32::from_le_bytes(tab[record + 40..record + 44].try_into().unwrap());
-                    height + offset
-                })
-                .max()
-                .unwrap_or(0)
+    // 0x4406a0 calls 0x4e79b0 for row zero once, then reuses that
+    // extent for the entire block. Later rows cannot move the first baseline.
+    let first_height = rows
+        .first()
+        .into_iter()
+        .flat_map(|row| row.iter())
+        .map(|&glyph| {
+            let record = 4 + usize::from(glyph) * 44;
+            let height = i32::from_le_bytes(tab[record + 36..record + 40].try_into().unwrap());
+            let offset = i32::from_le_bytes(tab[record + 40..record + 44].try_into().unwrap());
+            height.wrapping_add(offset) as u32
         })
-        .collect::<Vec<_>>();
-    let total_height: i32 = heights.iter().sum();
+        .max()
+        .unwrap_or(0) as i32;
+    let total_height = first_height.wrapping_mul(rows.len().max(1) as i32);
     let w_at = 4 + usize::from(b'W' - 32) * 44 + 36;
     let line_advance = i32::from_le_bytes(tab[w_at..w_at + 4].try_into().unwrap());
     let mut y = bounds[1].trunc() + ((span[1] - f64::from(total_height)) * 0.5).trunc() as f32;
@@ -2074,3 +2085,7 @@ pub mod peer_text_test;
 #[cfg(test)]
 #[path = "ui/text_id_tests.rs"]
 mod text_id_tests;
+
+#[cfg(test)]
+#[path = "ui_draw_tests.rs"]
+mod draw_tests;

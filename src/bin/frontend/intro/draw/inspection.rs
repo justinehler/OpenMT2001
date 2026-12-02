@@ -989,171 +989,8 @@ impl Intro {
             if view.strategic {
                 self.frame_target.finish_world(&self.renderer);
             }
-            if view.city_layers().hud_visible()
-                && let (Some(menu), Some(status)) = (&self.menu, &view.live_status)
-            {
-                view.event_list.update(
-                    menu.event_list_assets(),
-                    &self.renderer,
-                    status.event_list_visible,
-                    status.event_list_settled,
-                )?;
-                if let Some(panel) = &view.event_list.prepared {
-                    //43ce12 inserts model14, then13..0 move to head;43cb40 draws tail first.
-                    self.renderer.draw_overlay(
-                        &self.frame_target.color_view,
-                        &self.frame_target.depth_view,
-                        panel,
-                    );
-                }
-            }
             if view.city_layers().hud_visible() {
-                // Native 404eb0 closes the current main/Block Information panel
-                // before 43be20 opens the construction planner. Keep its retained
-                // state for dismissal, but do not composite glyphs behind the
-                // planner's translucent body.
-                let base_panel_visible = view.main_panel_visible() && view.planning.is_none();
-                if base_panel_visible
-                    && view.details_visible
-                    && view.citizen.active.is_some()
-                    && let Some(menu) = &self.menu
-                {
-                    let panel = view.citizen.panel(menu.locator_assets(), &self.renderer)?;
-                    self.renderer.draw_overlay(
-                        &self.frame_target.color_view,
-                        &self.frame_target.depth_view,
-                        panel,
-                    );
-                }
-                if view.citizen.active.is_none()
-                    && base_panel_visible
-                    && view.details_visible
-                    && !view.strategic
-                    && view.operations.building.is_none()
-                    && let Some((panel, _)) = &view.information
-                {
-                    self.renderer.draw_overlay(
-                        &self.frame_target.color_view,
-                        &self.frame_target.depth_view,
-                        panel,
-                    );
-                }
-                if view.citizen.active.is_none()
-                    && base_panel_visible
-                    && view.details_visible
-                    && !view.strategic
-                    && view.adjustment.is_none()
-                    && view.operations.building.is_some()
-                    && let (Some(menu), Some(data)) = (&self.menu, &view.operations.inspection)
-                {
-                    let panel = menu.business_assets().prepare(
-                        &self.renderer,
-                        &view.operations,
-                        data.demolition_label,
-                    )?;
-                    self.renderer.draw_overlay(
-                        &self.frame_target.color_view,
-                        &self.frame_target.depth_view,
-                        &panel,
-                    );
-                }
-                if base_panel_visible
-                    && let Some(menu) = &self.menu
-                    && let Some(policy) =
-                        view.toolbar_policy(menu, &self.assets.selection.blocks, false)
-                    && policy.shown
-                {
-                    let resident_report = view
-                        .citizen
-                        .active
-                        .as_ref()
-                        .map(|_| crate::utility_report::View::default());
-                    let panel = menu.locator_assets().ordinary_toolbar_scene(
-                        &self.renderer,
-                        policy,
-                        &view.toolbar_input,
-                        resident_report.as_ref().unwrap_or(&view.utility_report),
-                        view.details_visible,
-                    )?;
-                    self.renderer.draw_overlay(
-                        &self.frame_target.color_view,
-                        &self.frame_target.depth_view,
-                        &panel,
-                    );
-                }
-                if base_panel_visible {
-                    self.renderer.draw_overlay(
-                        &self.frame_target.color_view,
-                        &self.frame_target.depth_view,
-                        &view.detail_icons[usize::from(view.details_visible)],
-                    );
-                }
-                // Mode3 entry4b5370 hides the miniature navigator. Keeping
-                // it over the full map obscures the southeastern properties.
-                if !view.strategic
-                    && (view.ui_graph.is_none()
-                        || view
-                            .ui_graph
-                            .as_ref()
-                            .is_some_and(|g| g.shell(camera_live::ui_graph::PanelId::F)))
-                {
-                    self.renderer.draw_overlay(
-                        &self.frame_target.color_view,
-                        &self.frame_target.depth_view,
-                        &view.navigator,
-                    );
-                }
-                if view.strategic
-                    && let Some(panel) = view.locator.as_ref().and_then(|l| l.prepared.as_ref())
-                {
-                    self.renderer.draw_overlay(
-                        &self.frame_target.color_view,
-                        &self.frame_target.depth_view,
-                        panel,
-                    );
-                }
-                if view.statistics_visible()
-                    && let Some(panel) = view.comparison.as_ref().and_then(|c| c.prepared.as_ref())
-                {
-                    self.renderer.draw_overlay(
-                        &self.frame_target.color_view,
-                        &self.frame_target.depth_view,
-                        panel,
-                    );
-                }
-                // Connected chat: retained lines along the bottom edge of the 3D view,
-                // and the Chat panel while it is open.
-                if let (Some(chat), Some(menu)) = (
-                    view.live_status.as_ref().and_then(|s| s.chat.as_ref()),
-                    &self.menu,
-                ) && (view.chat_panel.open || !chat.lines.is_empty())
-                {
-                    let panel = menu.comparison_assets().prepare_chat(
-                        &self.renderer,
-                        chat,
-                        &view.chat_panel,
-                        menu.ui_tick(),
-                    )?;
-                    self.renderer.draw_overlay(
-                        &self.frame_target.color_view,
-                        &self.frame_target.depth_view,
-                        &panel,
-                    );
-                }
-                let icon = if view.navigation_pressed && view.over_navigation() {
-                    2
-                } else if view.over_navigation() {
-                    1
-                } else {
-                    0
-                };
-                if view.ui_graph.is_none() || view.graph_body(camera_live::ui_graph::PanelId::E) {
-                    self.renderer.draw_overlay(
-                        &self.frame_target.color_view,
-                        &self.frame_target.depth_view,
-                        &view.navigation[icon],
-                    );
-                }
+                use camera_live::ui_graph::PanelId::*;
                 // The bottom-right round controls share the navigation backing;
                 // draw their original-texture faces after it, along with the clock.
                 if let Some(status) = &view.live_status {
@@ -1176,203 +1013,423 @@ impl Intro {
                     );
                     view.time_panel
                         .prepare_graph(&self.assets.time_panel, &self.renderer)?;
-                    if let Some(bottom) = &view.time_panel.bottom_prepared {
-                        self.renderer.draw_overlay(
-                            &self.frame_target.color_view,
-                            &self.frame_target.depth_view,
-                            bottom,
-                        );
+                }
+                let mut panel_id = super::city_panel_order::tail(
+                    view.ui_graph.as_ref(),
+                    view.auction_notice.visible(),
+                );
+                while let Some(id) = panel_id {
+                    match id {
+                        OtherPrimary(2) => {
+                            if let (Some(menu), Some(status)) = (&self.menu, &view.live_status) {
+                                view.event_list.update(
+                                    menu.event_list_assets(),
+                                    &self.renderer,
+                                    status.event_list_visible,
+                                    status.event_list_settled,
+                                )?;
+                                if let Some(panel) = &view.event_list.prepared {
+                                    //43ce12 inserts model14, then13..0 move to head;43cb40 draws tail first.
+                                    self.renderer.draw_overlay(
+                                        &self.frame_target.color_view,
+                                        &self.frame_target.depth_view,
+                                        panel,
+                                    );
+                                }
+                            }
+                        }
+                        A => {
+                            // Native 404eb0 closes the current main/Block Information panel
+                            // before 43be20 opens the construction planner. Keep its retained
+                            // state for dismissal, but do not composite glyphs behind the
+                            // planner's translucent body.
+                            let base_panel_visible =
+                                view.main_panel_visible() && view.planning.is_none();
+                            if base_panel_visible
+                                && view.details_visible
+                                && view.citizen.active.is_some()
+                                && let Some(menu) = &self.menu
+                            {
+                                let panel =
+                                    view.citizen.panel(menu.locator_assets(), &self.renderer)?;
+                                self.renderer.draw_overlay(
+                                    &self.frame_target.color_view,
+                                    &self.frame_target.depth_view,
+                                    panel,
+                                );
+                            }
+                            if view.citizen.active.is_none()
+                                && base_panel_visible
+                                && view.details_visible
+                                && !view.strategic
+                                && view.operations.building.is_none()
+                                && let Some((panel, _)) = &view.information
+                            {
+                                self.renderer.draw_overlay(
+                                    &self.frame_target.color_view,
+                                    &self.frame_target.depth_view,
+                                    panel,
+                                );
+                            }
+                            if view.citizen.active.is_none()
+                                && base_panel_visible
+                                && view.details_visible
+                                && !view.strategic
+                                && view.adjustment.is_none()
+                                && view.operations.building.is_some()
+                                && let (Some(menu), Some(data)) =
+                                    (&self.menu, &view.operations.inspection)
+                            {
+                                let panel = menu.business_assets().prepare(
+                                    &self.renderer,
+                                    &view.operations,
+                                    data.demolition_label,
+                                )?;
+                                self.renderer.draw_overlay(
+                                    &self.frame_target.color_view,
+                                    &self.frame_target.depth_view,
+                                    &panel,
+                                );
+                            }
+                            if base_panel_visible
+                                && let Some(menu) = &self.menu
+                                && let Some(policy) =
+                                    view.toolbar_policy(menu, &self.assets.selection.blocks, false)
+                                && policy.shown
+                            {
+                                let resident_report = view
+                                    .citizen
+                                    .active
+                                    .as_ref()
+                                    .map(|_| crate::utility_report::View::default());
+                                let panel = menu.locator_assets().ordinary_toolbar_scene(
+                                    &self.renderer,
+                                    policy,
+                                    &view.toolbar_input,
+                                    resident_report.as_ref().unwrap_or(&view.utility_report),
+                                    view.details_visible,
+                                )?;
+                                self.renderer.draw_overlay(
+                                    &self.frame_target.color_view,
+                                    &self.frame_target.depth_view,
+                                    &panel,
+                                );
+                            }
+                            if base_panel_visible {
+                                self.renderer.draw_overlay(
+                                    &self.frame_target.color_view,
+                                    &self.frame_target.depth_view,
+                                    &view.detail_icons[usize::from(view.details_visible)],
+                                );
+                            }
+                            if let (Some(adjustment), Some(menu)) =
+                                (&mut view.adjustment, &self.menu)
+                            {
+                                adjustment.pointer(menu.adjustment_assets(), view.pointer);
+                                adjustment.prepare(menu.adjustment_assets(), &self.renderer)?;
+                                if let Some(panel) = &adjustment.prepared {
+                                    self.renderer.draw_overlay(
+                                        &self.frame_target.color_view,
+                                        &self.frame_target.depth_view,
+                                        panel,
+                                    );
+                                }
+                            }
+                            if let Some(menu) = &self.menu
+                                && view.planning.is_none()
+                                && !view.strategic
+                                && view.main_panel_visible()
+                                && view.details_visible
+                                && view
+                                    .ordinary_toolbar_category(&self.assets.selection.blocks)
+                                    .is_none()
+                                && view._fresh_session.is_some()
+                                && view.selected.is_some_and(|s| {
+                                    let block = &self.assets.selection.blocks[s.category];
+                                    s.building.is_none()
+                                        && view.block_information.as_ref().is_some_and(|report| {
+                                            report.side_controls(block.id, block.kind != 0)[2]
+                                        })
+                                })
+                                && !view.selected.is_some_and(|s| {
+                                    view.live_status.as_ref().is_some_and(|status| {
+                                        status
+                                            .auction_locked_categories
+                                            .contains(&self.assets.selection.blocks[s.category].id)
+                                    })
+                                })
+                            {
+                                let [l, t, r, b] = menu.planning_assets().entry_bounds;
+                                let hovered = view.pointer.is_some_and(|p| {
+                                    let [x, y] = p.map(|v| v as f32 * 0.5);
+                                    x >= l && x <= r && y >= t && y <= b
+                                });
+                                let icon = menu.planning_assets().entry(&self.renderer, hovered)?;
+                                self.renderer.draw_overlay(
+                                    &self.frame_target.color_view,
+                                    &self.frame_target.depth_view,
+                                    &icon,
+                                );
+                            }
+                        }
+                        F => {
+                            // Mode3 entry4b5370 hides the miniature navigator. Keeping
+                            // it over the full map obscures the southeastern properties.
+                            if !view.strategic
+                                && (view.ui_graph.is_none()
+                                    || view.ui_graph.as_ref().is_some_and(|g| {
+                                        g.shell(camera_live::ui_graph::PanelId::F)
+                                    }))
+                            {
+                                self.renderer.draw_overlay(
+                                    &self.frame_target.color_view,
+                                    &self.frame_target.depth_view,
+                                    &view.navigator,
+                                );
+                            }
+                        }
+                        C => {
+                            if view.strategic
+                                && let Some(panel) =
+                                    view.locator.as_ref().and_then(|l| l.prepared.as_ref())
+                            {
+                                self.renderer.draw_overlay(
+                                    &self.frame_target.color_view,
+                                    &self.frame_target.depth_view,
+                                    panel,
+                                );
+                            }
+                        }
+                        Comparison => {
+                            if view.statistics_visible()
+                                && let Some(panel) =
+                                    view.comparison.as_ref().and_then(|c| c.prepared.as_ref())
+                            {
+                                self.renderer.draw_overlay(
+                                    &self.frame_target.color_view,
+                                    &self.frame_target.depth_view,
+                                    panel,
+                                );
+                            }
+                        }
+                        OtherPrimary(3) => {
+                            // Connected chat: retained lines along the bottom edge of the 3D view,
+                            // and the Chat panel while it is open.
+                            if let (Some(chat), Some(menu)) = (
+                                view.live_status.as_ref().and_then(|s| s.chat.as_ref()),
+                                &self.menu,
+                            ) && (view.chat_panel.open || !chat.lines.is_empty())
+                            {
+                                let panel = menu.comparison_assets().prepare_chat(
+                                    &self.renderer,
+                                    chat,
+                                    &view.chat_panel,
+                                    menu.ui_tick(),
+                                )?;
+                                self.renderer.draw_overlay(
+                                    &self.frame_target.color_view,
+                                    &self.frame_target.depth_view,
+                                    &panel,
+                                );
+                            }
+                        }
+                        E => {
+                            let icon = if view.navigation_pressed && view.over_navigation() {
+                                2
+                            } else if view.over_navigation() {
+                                1
+                            } else {
+                                0
+                            };
+                            if view.ui_graph.is_none()
+                                || view.graph_body(camera_live::ui_graph::PanelId::E)
+                            {
+                                self.renderer.draw_overlay(
+                                    &self.frame_target.color_view,
+                                    &self.frame_target.depth_view,
+                                    &view.navigation[icon],
+                                );
+                            }
+                            if let Some(bottom) = &view.time_panel.bottom_prepared {
+                                self.renderer.draw_overlay(
+                                    &self.frame_target.color_view,
+                                    &self.frame_target.depth_view,
+                                    bottom,
+                                );
+                            }
+                        }
+                        Clock => {
+                            if let Some(panel) = &view.time_panel.prepared {
+                                self.renderer.draw_overlay(
+                                    &self.frame_target.color_view,
+                                    &self.frame_target.depth_view,
+                                    panel,
+                                );
+                            }
+                            if view.cash_arrow.active
+                                && let Some(arrow) = &view.cash_arrow.prepared
+                            {
+                                self.renderer.draw_overlay(
+                                    &self.frame_target.color_view,
+                                    &self.frame_target.depth_view,
+                                    arrow,
+                                );
+                            }
+                        }
+                        G => {
+                            if let Some(menu) = &self.menu
+                                && let Some(planning) = &mut view.planning
+                            {
+                                planning.sync_model_variants(&self.assets.inputs.build_file)?;
+                                if let Some(grid) = planning.grid_overlay(&self.renderer)? {
+                                    self.renderer.draw_overlay(
+                                        &self.frame_target.color_view,
+                                        &self.frame_target.depth_view,
+                                        &grid,
+                                    );
+                                }
+                                menu.planning_assets().prepare(&self.renderer, planning)?;
+                                if let Some(panel) = &planning.prepared {
+                                    self.renderer.draw_overlay(
+                                        &self.frame_target.color_view,
+                                        &self.frame_target.depth_view,
+                                        panel,
+                                    );
+                                }
+                            }
+                        }
+                        OtherPrimary(8) => {
+                            // 0x41d700 promotes the notice. Its expanded body
+                            // overlaps the card's upper-right edge, so paint it
+                            // at this position in the shared stacking order.
+                            if let Some(menu) = &self.menu {
+                                view.auction_notice.prepare(
+                                    menu.auction_notice_assets(),
+                                    &self.renderer,
+                                    view.pointer.map(|p| p.map(|v| v as f32 * 0.5)),
+                                )?;
+                                if let Some(panel) = &view.auction_notice.prepared {
+                                    self.renderer.draw_overlay(
+                                        &self.frame_target.color_view,
+                                        &self.frame_target.depth_view,
+                                        panel,
+                                    );
+                                }
+                            }
+                        }
+                        OtherPrimary(17) => {
+                            if let Some(menu) = &self.menu {
+                                let notices = view
+                                    .live_status
+                                    .as_ref()
+                                    .map(|s| s.notices.as_slice())
+                                    .unwrap_or(&[]);
+                                view.notifications.prepare(
+                                    menu.notification_assets(),
+                                    &self.renderer,
+                                    if view.strategic { &[] } else { notices },
+                                    view.pointer.map(|p| p.map(|v| v as f32 * 0.5)),
+                                )?;
+                                if let Some(panel) = &view.notifications.prepared {
+                                    self.renderer.draw_overlay(
+                                        &self.frame_target.color_view,
+                                        &self.frame_target.depth_view,
+                                        panel,
+                                    );
+                                }
+                            }
+                        }
+                        OtherPrimary(7) => {
+                            if let (Some(menu), Some(status)) = (&self.menu, &view.live_status) {
+                                let pointer = view.pointer.map(|p| p.map(|v| v as f32 * 0.5));
+                                let entry = menu.card_assets().entry_scene(
+                                    &self.renderer,
+                                    status.card_entry,
+                                    status.card_visual,
+                                    &view.card_input,
+                                    pointer,
+                                )?;
+                                self.renderer.draw_overlay(
+                                    &self.frame_target.color_view,
+                                    &self.frame_target.depth_view,
+                                    &entry,
+                                );
+                                if let Some(card) = status.card {
+                                    let panel = menu.card_assets().prepare(
+                                        &self.renderer,
+                                        card,
+                                        &view.card_input,
+                                        pointer,
+                                    )?;
+                                    self.renderer.draw_overlay(
+                                        &self.frame_target.color_view,
+                                        &self.frame_target.depth_view,
+                                        &panel,
+                                    );
+                                }
+                            }
+                        }
+                        OtherPrimary(1) => {
+                            if let Some(menu) = &self.menu {
+                                view.market_share_panel.update(
+                                    menu.market_share_assets(),
+                                    &self.renderer,
+                                    view.live_status
+                                        .as_ref()
+                                        .and_then(|s| s.market_share.as_ref()),
+                                )?;
+                                if let Some(panel) = &view.market_share_panel.prepared {
+                                    self.renderer.draw_overlay(
+                                        &self.frame_target.color_view,
+                                        &self.frame_target.depth_view,
+                                        panel,
+                                    );
+                                }
+                            }
+                        }
+                        OtherPrimary(9) => {
+                            Self::draw_tutorial_visual(
+                                &self.assets,
+                                &self.menu,
+                                &self.renderer,
+                                &self.frame_target.color_view,
+                                &self.frame_target.depth_view,
+                                view,
+                            )?;
+                            if let Some(menu) = &self.menu
+                                && let Some(snapshot) = view.prompts.snapshot(
+                                    view.pointer
+                                        .map(|p| p.map(|v| v as f32 * 0.5))
+                                        .unwrap_or([-1.; 2]),
+                                )
+                            {
+                                let panel = menu.prompt_assets().prepare_snapshot(
+                                    &self.renderer,
+                                    &snapshot,
+                                    view.live_status.as_ref().map_or([0.; 2], |status| {
+                                        status.tutorial_interaction.prompt_offset()
+                                    }),
+                                )?;
+                                self.renderer.draw_overlay(
+                                    &self.frame_target.color_view,
+                                    &self.frame_target.depth_view,
+                                    &panel,
+                                );
+                            }
+                        }
+                        _ => {}
                     }
-                }
-                if let Some(panel) = &view.time_panel.prepared {
-                    self.renderer.draw_overlay(
-                        &self.frame_target.color_view,
-                        &self.frame_target.depth_view,
-                        panel,
-                    );
-                }
-                if view.cash_arrow.active
-                    && let Some(arrow) = &view.cash_arrow.prepared
-                {
-                    self.renderer.draw_overlay(
-                        &self.frame_target.color_view,
-                        &self.frame_target.depth_view,
-                        arrow,
-                    );
+                    panel_id = super::city_panel_order::previous(
+                        view.ui_graph.as_ref(),
+                        view.auction_notice.visible(),
+                        id,
+                    )?;
                 }
                 if let Some(tooltip) = view.tooltip.as_ref().or(view.world_tooltip.as_ref()) {
                     self.renderer.draw_overlay(
                         &self.frame_target.color_view,
                         &self.frame_target.depth_view,
                         tooltip,
-                    );
-                }
-                if let (Some(adjustment), Some(menu)) = (&mut view.adjustment, &self.menu) {
-                    adjustment.pointer(menu.adjustment_assets(), view.pointer);
-                    adjustment.prepare(menu.adjustment_assets(), &self.renderer)?;
-                    if let Some(panel) = &adjustment.prepared {
-                        self.renderer.draw_overlay(
-                            &self.frame_target.color_view,
-                            &self.frame_target.depth_view,
-                            panel,
-                        );
-                    }
-                }
-                if let Some(menu) = &self.menu {
-                    if let Some(planning) = &mut view.planning {
-                        planning.sync_model_variants(&self.assets.inputs.build_file)?;
-                        if let Some(grid) = planning.grid_overlay(&self.renderer)? {
-                            self.renderer.draw_overlay(
-                                &self.frame_target.color_view,
-                                &self.frame_target.depth_view,
-                                &grid,
-                            );
-                        }
-                        menu.planning_assets().prepare(&self.renderer, planning)?;
-                        if let Some(panel) = &planning.prepared {
-                            self.renderer.draw_overlay(
-                                &self.frame_target.color_view,
-                                &self.frame_target.depth_view,
-                                panel,
-                            );
-                        }
-                    } else if !view.strategic
-                        && view.main_panel_visible()
-                        && view.details_visible
-                        && view
-                            .ordinary_toolbar_category(&self.assets.selection.blocks)
-                            .is_none()
-                        && view._fresh_session.is_some()
-                        && view.selected.is_some_and(|s| {
-                            let block = &self.assets.selection.blocks[s.category];
-                            s.building.is_none()
-                                && view.block_information.as_ref().is_some_and(|report| {
-                                    report.side_controls(block.id, block.kind != 0)[2]
-                                })
-                        })
-                        && !view.selected.is_some_and(|s| {
-                            view.live_status.as_ref().is_some_and(|status| {
-                                status
-                                    .auction_locked_categories
-                                    .contains(&self.assets.selection.blocks[s.category].id)
-                            })
-                        })
-                    {
-                        let [l, t, r, b] = menu.planning_assets().entry_bounds;
-                        let hovered = view.pointer.is_some_and(|p| {
-                            let [x, y] = p.map(|v| v as f32 * 0.5);
-                            x >= l && x <= r && y >= t && y <= b
-                        });
-                        let icon = menu.planning_assets().entry(&self.renderer, hovered)?;
-                        self.renderer.draw_overlay(
-                            &self.frame_target.color_view,
-                            &self.frame_target.depth_view,
-                            &icon,
-                        );
-                    }
-                }
-                if let Some(menu) = &self.menu {
-                    view.auction_notice.prepare(
-                        menu.auction_notice_assets(),
-                        &self.renderer,
-                        view.pointer.map(|p| p.map(|v| v as f32 * 0.5)),
-                    )?;
-                    if let Some(panel) = &view.auction_notice.prepared {
-                        self.renderer.draw_overlay(
-                            &self.frame_target.color_view,
-                            &self.frame_target.depth_view,
-                            panel,
-                        );
-                    }
-                    let notices = view
-                        .live_status
-                        .as_ref()
-                        .map(|s| s.notices.as_slice())
-                        .unwrap_or(&[]);
-                    view.notifications.prepare(
-                        menu.notification_assets(),
-                        &self.renderer,
-                        if view.strategic { &[] } else { notices },
-                        view.pointer.map(|p| p.map(|v| v as f32 * 0.5)),
-                    )?;
-                    if let Some(panel) = &view.notifications.prepared {
-                        self.renderer.draw_overlay(
-                            &self.frame_target.color_view,
-                            &self.frame_target.depth_view,
-                            panel,
-                        );
-                    }
-                }
-                if let (Some(menu), Some(status)) = (&self.menu, &view.live_status) {
-                    let pointer = view.pointer.map(|p| p.map(|v| v as f32 * 0.5));
-                    let entry = menu.card_assets().entry_scene(
-                        &self.renderer,
-                        status.card_entry,
-                        status.card_visual,
-                        &view.card_input,
-                        pointer,
-                    )?;
-                    self.renderer.draw_overlay(
-                        &self.frame_target.color_view,
-                        &self.frame_target.depth_view,
-                        &entry,
-                    );
-                    if let Some(card) = status.card {
-                        let panel = menu.card_assets().prepare(
-                            &self.renderer,
-                            card,
-                            &view.card_input,
-                            pointer,
-                        )?;
-                        self.renderer.draw_overlay(
-                            &self.frame_target.color_view,
-                            &self.frame_target.depth_view,
-                            &panel,
-                        );
-                    }
-                }
-                Self::draw_tutorial_visual(
-                    &self.assets,
-                    &self.menu,
-                    &self.renderer,
-                    &self.frame_target.color_view,
-                    &self.frame_target.depth_view,
-                    view,
-                )?;
-                if let Some(menu) = &self.menu {
-                    view.market_share_panel.update(
-                        menu.market_share_assets(),
-                        &self.renderer,
-                        view.live_status
-                            .as_ref()
-                            .and_then(|s| s.market_share.as_ref()),
-                    )?;
-                    if let Some(panel) = &view.market_share_panel.prepared {
-                        self.renderer.draw_overlay(
-                            &self.frame_target.color_view,
-                            &self.frame_target.depth_view,
-                            panel,
-                        );
-                    }
-                }
-                if let Some(menu) = &self.menu
-                    && let Some(snapshot) = view.prompts.snapshot(
-                        view.pointer
-                            .map(|p| p.map(|v| v as f32 * 0.5))
-                            .unwrap_or([-1.; 2]),
-                    )
-                {
-                    let panel = menu.prompt_assets().prepare_snapshot(
-                        &self.renderer,
-                        &snapshot,
-                        view.live_status.as_ref().map_or([0.; 2], |status| {
-                            status.tutorial_interaction.prompt_offset()
-                        }),
-                    )?;
-                    self.renderer.draw_overlay(
-                        &self.frame_target.color_view,
-                        &self.frame_target.depth_view,
-                        &panel,
                     );
                 }
             }
