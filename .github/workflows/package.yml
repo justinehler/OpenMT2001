@@ -77,6 +77,11 @@ jobs:
               # reach rustc. Encoded flags preserve spaces on every target.
               for spelling in sorted({str(root), root.as_posix()}):
                   flags.append(f"--remap-path-prefix={spelling}={replacement}")
+          if env.get("PACKAGE_TARGET", "").startswith("windows"):
+              # CARGO_ENCODED_RUSTFLAGS replaces the rustflags of
+              # .cargo/config.toml, so the static C runtime that keeps the
+              # exe free of Visual C++ redistributable imports is repeated here.
+              flags += ["-C", "target-feature=+crt-static"]
           env["CARGO_ENCODED_RUSTFLAGS"] = "\x1f".join(flags)
           subprocess.run(["cargo", "+" + env["RUST_VERSION"], "build", "--locked",
                           "--release", "--features", "native", "--bin", "game"],
