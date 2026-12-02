@@ -2911,9 +2911,8 @@ impl Intro {
                 if let Some(producer) = &mut view.camera_producer
                     && producer.kind() == 0
                 {
-                    let disabled = camera_live::flight::blocked(view);
                     // The raw owner runs exactly once at the existing 50-Hz boundary.
-                    let flight = self.camera_physical.flight(!disabled)?;
+                    let flight = camera_live::flight::input(view, &self.camera_physical)?;
                     view.camera_producer
                         .as_mut()
                         .ok_or("Flight camera owner retired")?

@@ -192,3 +192,64 @@ fn prompt_keeps_physical_camera_keys_and_drag_with_independent_tutorial_gate() {
         }
     }
 }
+
+#[test]
+fn flight_keeps_physical_controls_through_chat_text_focus_and_modals_but_ctrl_stops_it() {
+    for ui in 0..5 {
+        let mut view = inspection();
+        match ui {
+            0 => view.chat_panel.open = true,
+            1 => {
+                view.prompts.submit(crate::prompt::Request {
+                    script: None,
+                    title: 81,
+                    body: 82,
+                    dismissal_id: 83,
+                    card: None,
+                    dialog: None,
+                });
+            }
+            2 => {
+                let mut graph = camera_live::ui_graph::refresh_fixture([0; 600]);
+                graph
+                    .group_mut(camera_live::navigation::Group::Primary)
+                    .key_target = Some(camera_live::ui_graph::WidgetId {
+                    panel: camera_live::ui_graph::PanelId::F,
+                    kind: camera_live::ui_graph::WidgetKind::Panel,
+                });
+                view.ui_graph = Some(graph);
+            }
+            3 => view.stats_requested = true,
+            _ => view.game_options.open = true,
+        }
+        let mut owner = camera_producer::new_process_owner().unwrap();
+        owner.set_kind(0);
+        let mut input = physical(&[KeyCode::ArrowUp, KeyCode::PageUp], [false; 2], [9., 7.]);
+        let before = owner.capture();
+        owner
+            .flight_central(camera_live::flight::input(&view, &input).unwrap())
+            .unwrap();
+        let moved = owner.capture();
+        assert_ne!(
+            &moved.records()[0][0x34..0x4c],
+            &before.records()[0][0x34..0x4c],
+            "UI state {ui} must leave flight controls active"
+        );
+        assert_ne!(
+            &moved.records()[0][0x7c..0x80],
+            &before.records()[0][0x7c..0x80]
+        );
+        for ctrl in [KeyCode::ControlLeft, KeyCode::ControlRight] {
+            input.key(PhysicalKey::Code(ctrl), true);
+            let before = owner.capture();
+            owner
+                .flight_central(camera_live::flight::input(&view, &input).unwrap())
+                .unwrap();
+            assert_eq!(
+                &owner.capture().records()[0][0x34..0x4c],
+                &before.records()[0][0x34..0x4c]
+            );
+            input.key(PhysicalKey::Code(ctrl), false);
+        }
+    }
+}
