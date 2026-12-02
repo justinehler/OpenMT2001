@@ -1,6 +1,7 @@
 """Credential-free signing contracts: all macOS commands here are Linux stubs."""
 
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -21,13 +22,14 @@ SECRETS = ("MACOS_CERT_P12_BASE64", "MACOS_CERT_PASSWORD", "APPLE_API_KEY_P8_BAS
            "APPLE_API_KEY_ID", "APPLE_API_ISSUER_ID", "APPLE_TEAM_ID")
 
 
-def workflow_job(name):
-    workflow = (ROOT / ".github/workflows/package.yml").read_text()
+def workflow_job(name, filename=None):
+    filename = filename or ("alpha.yml" if name == "macos-sign" else "package.yml")
+    workflow = (ROOT / ".github/workflows" / filename).read_text()
     return re.search(rf"(?ms)^  {name}:\n(.*?)(?=^  [a-z][a-z-]*:|\Z)", workflow)[1]
 
 
-def workflow_steps(job="macos-sign"):
-    return re.split(r"(?m)^      - ", workflow_job(job))[1:]
+def workflow_steps(job="macos-sign", filename=None):
+    return re.split(r"(?m)^      - ", workflow_job(job, filename))[1:]
 
 
 def field(step, name):
@@ -41,6 +43,7 @@ class WorkflowSigningTests(unittest.TestCase):
         self.assertRegex(job, r"(?m)^    environment: release$")
         self.assertRegex(job, r"(?m)^    needs: build$")
         self.assertRegex(job, r"(?m)^    runs-on: macos-15$")
+        self.assertRegex(job, r"(?m)^    timeout-minutes: 30$")
         self.assertIn("    permissions:\n      contents: read\n", job)
         condition = re.search(r"(?ms)^    if: >-\n(.*?)(?=^    [a-z])", job)[1].strip()
         self.assertNotIn("pull_request", condition)
@@ -53,11 +56,12 @@ class WorkflowSigningTests(unittest.TestCase):
                     actual = eval(expression, {"__builtins__": {}}, {
                         "github": SimpleNamespace(event_name=event, ref=ref)})
                     self.assertEqual(actual, ref == "refs/heads/main" and
-                                     event in ("schedule", "workflow_dispatch", "push"))
+                                     event in ("schedule", "workflow_dispatch"))
         steps = workflow_steps()
         credential_steps = [step for step in steps if "secrets." in step]
         self.assertEqual(len(credential_steps), 1)
         step = credential_steps[0]
+        self.assertTrue(step.startswith("name: Sign and notarize macOS app\n"))
         self.assertEqual(set(re.findall(r"secrets\.(\w+)", step)), set(SECRETS))
         for line in step.splitlines():
             if "secrets." in line:
@@ -65,20 +69,21 @@ class WorkflowSigningTests(unittest.TestCase):
                 self.assertIsNotNone(match, line)
                 self.assertEqual(match[1], match[2])
         self.assertIn("        env:\n", step)
-        workflow = (ROOT / ".github/workflows/package.yml").read_text()
-        outside_signing = workflow.replace(job, "")
-        self.assertNotRegex(outside_signing, r"secrets\.|MACOS_CERT|APPLE_")
-        self.assertNotRegex(workflow.split("jobs:")[0], r"(?m)^    secrets:")
+        for name in ("package.yml", "alpha.yml", "release.yml"):
+            workflow = (ROOT / ".github/workflows" / name).read_text()
+            outside_signing = workflow.replace(job, "") if name == "alpha.yml" else workflow
+            self.assertNotRegex(outside_signing, r"secrets\.|MACOS_CERT|APPLE_")
+            self.assertNotRegex(workflow, r"(?m)^\s*secrets:")
+            if name != "alpha.yml":
+                self.assertNotRegex(workflow, r"(?m)^  macos-sign:")
+            else:
+                self.assertNotIn("workflow_call:", workflow)
         fallback = next(s for s in workflow_steps("build") if s.startswith("name: Ad-hoc sign"))
         self.assertEqual(field(fallback, "if"), "runner.os == 'macOS'")
         cleanup = next(s for s in steps if s.startswith("name: Clean up macOS signing"))
         self.assertEqual(field(cleanup, "if"), "always()")
         self.assertIn("cleanup-macos-signing.sh", cleanup)
         self.assertIn('run: test "$MACOS_SIGNED" = true', job)
-        for caller in ("alpha.yml", "release.yml"):
-            content = (ROOT / ".github/workflows" / caller).read_text()
-            self.assertNotIn("secrets:", content)
-            self.assertNotRegex(content, r"MACOS_CERT|APPLE_")
 
     def test_no_credential_tracing_and_only_pinned_actions_in_signing(self):
         steps = workflow_steps()
@@ -109,19 +114,26 @@ class WorkflowSigningTests(unittest.TestCase):
         workflow = (ROOT / ".github/workflows/package.yml").read_text()
         self.assertIn("value: ${{ jobs.checksums.outputs.build-result }}", workflow)
         checksums = workflow_job("checksums")
-        self.assertIn("needs: [build, macos-sign]", checksums)
+        self.assertRegex(checksums, r"(?m)^    needs: build$")
         self.assertIn("if: always() && needs.build.result == 'success'", checksums)
         self.assertIn("build-result: ${{ steps.build-result.outputs.result }}", checksums)
         self.assertTrue(workflow_steps("checksums")[-1].startswith("name: Record successful platform builds"))
         self.assertIn("run: echo 'result=success'", workflow_steps("checksums")[-1])
         for name, dependency in (("alpha.yml", "build"), ("release.yml", "package")):
             content = (ROOT / ".github/workflows" / name).read_text()
-            self.assertIn(f"if: always() && needs.{dependency}.outputs.build-result == 'success'", content)
+            publish = workflow_job("publish", name)
+            self.assertIn(f"if: always() && needs.{dependency}.result == 'success' && "
+                          f"needs.{dependency}.outputs.build-result == 'success'", publish)
+            self.assertRegex(publish, rf"(?m)^    needs: " +
+                             (r"\[build, macos-sign\]$" if name == "alpha.yml" else r"package$"))
             self.assertIn("macOS build is ad-hoc sealed (not notarized)", content)
             self.assertIn("${{ steps.archives.outputs.macos_signed }}", content)
             self.assertIn('--notes "$macos_notice"' if name == "release.yml" else "${macos_notice}", content)
             self.assertIn("select-artifacts dist", content)
             self.assertNotIn("merge-multiple: true", content)
+            steps = workflow_steps("publish", name)
+            select = next(i for i, step in enumerate(steps) if "select-artifacts dist" in step)
+            self.assertIn("package.py checksums dist", steps[select + 1])
         self.assertIn("select-artifacts dist", checksums)
         self.assertIn("merge-multiple: false", checksums)
         self.assertIn("gh release delete nightly --cleanup-tag --yes", (ROOT / ".github/workflows/alpha.yml").read_text())
@@ -167,7 +179,10 @@ class ArtifactSelectionTests(unittest.TestCase):
                     self.assertEqual((root / package.archive_name("macos-arm64")).read_text(),
                                      f"openmt2001-macos-arm64-{selected}")
                     package.checksums(root)
-                    self.assertEqual(len((root / "SHA256SUMS").read_text().splitlines()), 3)
+                    sums = (root / "SHA256SUMS").read_text().splitlines()
+                    self.assertEqual(len(sums), 3)
+                    digest = hashlib.sha256(f"openmt2001-macos-arm64-{selected}".encode()).hexdigest()
+                    self.assertIn(f"{digest}  {package.archive_name('macos-arm64')}", sums)
 
     def test_missing_and_unexpected_artifacts_fail_before_mutation(self):
         for kinds, extra in (((), False), (("adhoc",), True)):
