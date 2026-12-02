@@ -239,6 +239,7 @@ mod tests {
                 }),
             },
             refusal_prompt: None,
+            prompt_keys: Default::default(),
         }
     }
 

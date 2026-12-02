@@ -36,6 +36,10 @@ mod profile_original_tests;
 #[path = "menu_held_arrow_tests.rs"]
 mod held_arrow_tests;
 
+#[cfg(test)]
+#[path = "menu_frontend_repair_tests.rs"]
+mod frontend_repair_tests;
+
 pub struct Assets {
     skirmish: Option<skirmish_route::Route>,
     multiplayer: Option<multiplayer_route::Route>,
@@ -622,6 +626,13 @@ impl Menu {
         if before_session {
             self.observe_ui_tick(self.ui_tick.wrapping_add(1));
         }
+        if !self.desktop_quit.active() && self.settings.page.is_some() {
+            self.settings.drag(
+                &self.assets.settings,
+                self.pointer_position,
+                &mut self.settings_audio,
+            );
+        }
         self.service_picker_controls(true);
         self.skirmish.service_held();
         self.multiplayer.service_held();
@@ -640,6 +651,10 @@ impl Menu {
             }
         }
         if !self.desktop_quit.active() && self.profile.visible && self.profile.ui_event1(sample) {
+            self.selected = None;
+            self.dirty = true;
+        }
+        if !self.desktop_quit.active() && self.load.visible && self.load.ui_event1(sample) {
             self.selected = None;
             self.dirty = true;
         }
