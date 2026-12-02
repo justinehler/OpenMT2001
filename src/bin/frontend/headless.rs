@@ -1534,6 +1534,10 @@ fn respond(
 /// or a policy stop, 2 on bad arguments.
 pub fn main(args: impl IntoIterator<Item = String>) -> i32 {
     let args: Vec<String> = args.into_iter().collect();
+    if matches!(args.first().map(String::as_str), Some("--help" | "-h")) {
+        print!("{USAGE}");
+        return 0;
+    }
     if let Some(("--compare", logs)) = args.split_first().map(|(a, rest)| (a.as_str(), rest)) {
         return connected::compare_main(logs);
     }

@@ -5,6 +5,7 @@ import argparse
 import hashlib
 import os
 from pathlib import Path
+import re
 import shutil
 import stat
 import tarfile
@@ -12,6 +13,9 @@ import tomllib
 import zipfile
 
 from windows_imports import check_windows_imports
+from linux_versions import check_linux_versions
+from windows_imports import check_windows_gui, check_windows_imports, pe_details
+from macos_app import png
 
 
 TARGETS = ("linux-x86_64", "windows-x86_64", "macos-arm64")
@@ -20,6 +24,7 @@ FFMPEG_LICENSES = ("COPYING.LGPLv2.1", "FFmpeg-LICENSE.md", "buildconf.txt", "li
 # Match the source version pinned by build-ffmpeg.sh; never glob local archives.
 FFMPEG_SOURCE = "ffmpeg-8.0.3.tar.xz"
 DOCS = ("README.md", "LICENSE", "THIRD_PARTY_NOTICES.md", "COMPATIBILITY.md", "docs/ALPHA.md")
+START_GUIDE = "START HERE.txt"
 # Preserve the relative destinations referenced by THIRD_PARTY_NOTICES.md.
 NOTICE_REFERENCES = ("third_party/lua4/COPYRIGHT", "third_party/lua4/README.md",
                      "licenses/FFmpeg-LICENSE.md", "licenses/FFmpeg-LGPL-2.1.txt",
@@ -67,13 +72,17 @@ def package_files(target):
     binaries = f"{base}/Contents/MacOS" if macos else base
     resources = f"{base}/Contents/Resources" if macos else base
     suffix = ".exe" if target.startswith("windows-") else ""
-    required = {f"{binaries}/openmt2001{suffix}", f"{binaries}/ffmpeg{suffix}", f"{resources}/COMMIT"}
+    required = {f"{binaries}/openmt2001{suffix}", f"{binaries}/ffmpeg{suffix}", f"{resources}/COMMIT",
+                f"{resources}/{START_GUIDE}"}
     required.update(f"{resources}/{name}" for name in (*DOCS, *NOTICE_REFERENCES))
     required.update(f"{resources}/licenses/{name}" for name in
                     ("OpenMT2001.txt", "Lua4.txt", "Rust-runtime.html", f"dependencies-{target}.txt"))
     required.update(f"{resources}/licenses/ffmpeg/{name}" for name in (*FFMPEG_LICENSES, FFMPEG_SOURCE))
     optional = set()
+    if target.startswith("linux-"):
+        required.update({f"{base}/OpenMT2001.desktop", f"{base}/openmt2001.png"})
     if macos:
+        required.add(START_GUIDE)
         required.update({f"{base}/Contents/Info.plist", f"{resources}/OpenMT2001.icns"})
         # App metadata, code signature, and the ticket written by stapler.
         optional.update({f"{base}/Contents/PkgInfo", f"{base}/Contents/_CodeSignature/CodeResources",
@@ -94,8 +103,23 @@ def check_windows_binaries(package):
     # FFmpeg is a separate MinGW executable, not a library linked into Rust.
     for name in ("openmt2001.exe", "ffmpeg.exe"):
         path = package / name
-        imports = check_windows_imports(path.read_bytes(), name)
+        data = path.read_bytes()
+        if name == "openmt2001.exe":
+            check_windows_gui(data, name)
+        subsystem, _ = pe_details(data)
+        print(f"{name} PE subsystem: {subsystem}")
+        imports = check_windows_imports(data, name)
         print(f"{name} imports: {', '.join(sorted(imports))}")
+
+
+def check_linux_binary(data, label):
+    maximum = check_linux_versions(data, label)
+    print(f"{label} maximum GLIBC requirement: {'.'.join(map(str, maximum))}")
+
+
+def check_linux_binaries(game, ffmpeg):
+    for path, label in ((game, "openmt2001"), (ffmpeg, "ffmpeg")):
+        check_linux_binary(path.read_bytes(), label)
 
 
 def identity(root):
@@ -110,6 +134,29 @@ def identity(root):
     if len(commit) != 40 or any(c not in "0123456789abcdef" for c in commit):
         raise ValueError("Expected the full build commit SHA")
     return f"OPENMT_VERSION={version}\nOPENMT_COMMIT={commit}"
+
+
+def stage_start_guide(package, target):
+    """Select plain-text sections; keep a Finder-visible copy beside the app."""
+    platform = target.split("-", 1)[0]
+    template = regular_file(Path(__file__).resolve().parent, "START-HERE.txt").read_text(encoding="utf-8")
+    parts = re.split(r"^@@ ([a-z-]+)\n", template, flags=re.MULTILINE)
+    sections = dict(zip(parts[1::2], parts[2::2]))
+    contents = "\n\n".join(sections[name].strip() for name in
+                           ("intro", f"{platform}-start", "setup", f"{platform}-data",
+                            "report", f"{platform}-log")) + "\n"
+    resources = package / "Contents/Resources" if platform == "macos" else package
+    (resources / START_GUIDE).write_text(contents, encoding="utf-8", newline="\n")
+    if platform == "macos":
+        shutil.copy2(resources / START_GUIDE, package.parent / START_GUIDE)
+
+
+def check_no_markers(path):
+    """Release gate for a rendered guide (or its source template)."""
+    path = Path(path)
+    markers = sorted(set(re.findall(r"\[\[[^\]\r\n]+\]\]", path.read_text(encoding="utf-8"))))
+    if markers:
+        raise ValueError(f"Unresolved start-guide markers in {path}: {', '.join(markers)}")
 
 
 def stage(root, target):
@@ -132,11 +179,14 @@ def stage(root, target):
     validate_tree(ffmpeg, ffmpeg_files, ffmpeg_files)
     for name in (*DOCS, *NOTICE_REFERENCES, f"target/release/game{suffix}"):
         regular_file(root, name)
+    if target.startswith("linux-"):
+        check_linux_binaries(root / "target/release/game", ffmpeg / "ffmpeg")
     package = staging / ("OpenMT2001.app" if macos else package_name(target))
     binaries = package / "Contents/MacOS" if macos else package
     resources = package / "Contents/Resources" if macos else package
     binaries.mkdir(parents=True)
     resources.mkdir(parents=True, exist_ok=True)
+    stage_start_guide(package, target)
     shutil.copy2(root / f"target/release/game{suffix}", binaries / f"openmt2001{suffix}")
     for name in (*DOCS, *NOTICE_REFERENCES):
         (resources / name).parent.mkdir(parents=True, exist_ok=True)
@@ -152,6 +202,11 @@ def stage(root, target):
     (licenses / "ffmpeg").mkdir()
     for name in (*FFMPEG_LICENSES, FFMPEG_SOURCE):
         shutil.copy2(ffmpeg / "licenses" / name, licenses / "ffmpeg" / name)
+    if target.startswith("linux-"):
+        launcher = regular_file(root, "packaging/linux/OpenMT2001.desktop")
+        shutil.copy2(launcher, package / launcher.name)
+        (package / launcher.name).chmod(0o755)
+        (package / "openmt2001.png").write_bytes(png(256))
     if target.startswith("windows-"):
         check_windows_binaries(package)
     return package
@@ -162,8 +217,13 @@ def archive(root, target):
     package = staging / ("OpenMT2001.app" if target.startswith("macos-") else package_name(target))
     required, allowed = package_files(target)
     validate_tree(staging, allowed, required)
+    # Windows file systems carry no Unix modes: the archive member mode is checked by inspect().
+    if target.startswith("linux-") and os.name != "nt" and stat.S_IMODE((package / "OpenMT2001.desktop").stat().st_mode) != 0o755:
+        raise ValueError("Linux desktop launcher must have mode 0755")
     if target.startswith("windows-"):
         check_windows_binaries(package)
+    if target.startswith("linux-"):
+        check_linux_binaries(package / "openmt2001", package / "ffmpeg")
     output = root / "dist" / archive_name(target)
     output.parent.mkdir(exist_ok=True)
     if output.suffix == ".zip":
@@ -172,7 +232,15 @@ def archive(root, target):
                 bundle.write(path, path.relative_to(staging).as_posix())
     else:
         with tarfile.open(output, "w:gz") as bundle:
-            bundle.add(package, arcname=package.name)
+            def launcher_mode(member):
+                # File systems without Unix modes (Windows test runs) must still archive the launcher as 0755.
+                if member.name.endswith("/OpenMT2001.desktop"):
+                    member.mode = 0o755
+                return member
+
+            bundle.add(package, arcname=package.name, filter=launcher_mode)
+            if target.startswith("macos-"):
+                bundle.add(staging / START_GUIDE, arcname=START_GUIDE)
     return output
 
 
@@ -195,6 +263,8 @@ def inspect(path):
             for member in members:
                 if not member.isfile() and not member.isdir():
                     raise ValueError(f"Unsafe archive member type: {member.name}")
+                if target.startswith("linux-") and os.name != "nt" and member.name == f"{package_name(target)}/OpenMT2001.desktop" and member.mode != 0o755:
+                    raise ValueError("Linux desktop launcher must have mode 0755")
     names = {name for name, _ in entries}
     if len(names) != len(entries):
         raise ValueError("Duplicate archive members")
@@ -207,6 +277,16 @@ def inspect(path):
         expected = directories if directory else allowed
         if (name.rstrip("/") if directory else name) not in expected:
             raise ValueError(f"Unexpected archive member: {name}")
+    if target.startswith("linux-"):
+        with tarfile.open(path) as bundle:
+            for name in ("openmt2001", "ffmpeg"):
+                with bundle.extractfile(f"{package_name(target)}/{name}") as binary:
+                    check_linux_binary(binary.read(), name)
+    if target.startswith("windows-"):
+        name = f"{package_name(target)}/openmt2001.exe"
+        with zipfile.ZipFile(path) as bundle:
+            subsystem = check_windows_gui(bundle.read(name), name)
+        print(f"{name} PE subsystem: {subsystem} (Windows GUI)")
     for name in sorted(names):
         print(name)
     return names
