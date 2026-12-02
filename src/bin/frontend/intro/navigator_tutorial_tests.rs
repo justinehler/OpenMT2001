@@ -60,7 +60,7 @@ fn original_tutorial_one_minimap_window_press_v10() {
             intro.camera_parked = Some(camera_producer::new_process_owner().unwrap());
             intro.open_menu();
             let mut launch = camera_producer_live_tests::setup(&source);
-            launch.preview = crate::singleplayer::Preview::Scenario(100001);
+            launch.preview = crate::singleplayer::Preview::Scenario(100000);
             let (camera, controls) = fresh_city_camera();
             let fixture_inputs = source.clone();
             let (tx, rx) = mpsc::channel();
