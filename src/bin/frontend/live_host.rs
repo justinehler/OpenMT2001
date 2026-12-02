@@ -8,6 +8,8 @@ mod auction_map_activity;
 pub mod camera_bridge;
 #[path = "live_host/camera_session_service.rs"]
 pub mod camera_session_service;
+#[path = "live_host/controller.rs"]
+pub mod controller;
 #[path = "live_host/direct_end.rs"]
 mod direct_end;
 #[path = "live_host/hover_colour_timer.rs"]
@@ -4049,13 +4051,9 @@ impl Host {
                 match address {
                     // 4ba4d0 updates the retained descriptor colour and the
                     // strategic hover category; one registration serves both.
-                    0x4ba4d0 => {
-                        if let Some(process) = &self.process_runtime {
-                            hover_colour_timer::tick(&self.hover_colour, |cell| process.byte(cell));
-                        }
-                        self.strategic_controller();
-                        Ok(())
-                    }
+                    0x4ba4d0 => self
+                        .controller_tick(session.world.clock.timing[5])
+                        .map_err(camera_bridge::RequestError::Failed),
                     // 4baa10 delivers event11 every two seconds, independent
                     // of logic speed, rendering, and asynchronous status polls.
                     0x4baa10 => self

@@ -1788,6 +1788,13 @@ impl Intro {
                 &self.assets.selection,
                 self.menu.as_ref().map(|menu| menu.adjustment_assets()),
             );
+            if let Err(error) = view.service_controller(
+                &self.assets,
+                self.menu.as_ref(),
+                self.camera_physical.left_shift(),
+            ) {
+                view.save_dialog.fail(error);
+            }
             if let Err(error) = view.service_navigator_input(&self.assets.selection) {
                 view.save_dialog.fail(error);
             }
@@ -2426,6 +2433,13 @@ impl Intro {
             }
             // Otherwise the pass shows what the cached world pick holds; a
             // pointer over a panel leaves that pick empty.
+            if view.navigator_input.is_some() {
+                let paused = view
+                    .live_status
+                    .as_ref()
+                    .is_some_and(|status| status.running && status.script_paused);
+                return if paused { 0 } else { view.hover_colour.cursor };
+            }
             let pick = if view
                 .pick_policy()
                 .hover_mode()
@@ -3180,6 +3194,8 @@ impl Intro {
         self.present_frame(presenter)
     }
 }
+#[path = "intro/controller.rs"]
+mod controller;
 #[path = "intro/draw.rs"]
 mod draw;
 #[path = "intro/input.rs"]
