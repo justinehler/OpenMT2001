@@ -22,7 +22,7 @@ fn plate_text_keeps_full_glyphs_and_bottom_aligns_cash_using_font_metrics() {
             let mut pages = vec![Surface::solid()];
             participant_text(&mut pages, &tab, &text, bounds, bottom, u32::MAX).unwrap();
             assert_eq!(pages[0].vertices.len(), text.len() * 6);
-            for glyph in pages[0].vertices.chunks_exact(6) {
+            for glyph in pages[0].vertices.as_chunks::<6>().0.iter() {
                 let low = |axis| glyph.iter().map(|v| v[axis]).fold(f32::INFINITY, f32::min);
                 let high = |axis| {
                     glyph
@@ -129,7 +129,7 @@ fn all_seat_plates_draw_supplied_bare_tokens_instead_of_title_portraits() {
         .participant_surfaces(&mut surfaces, &participants, Projection::default())
         .unwrap();
     assert_eq!(surfaces.len(), participants.len() * 3);
-    for (slot, plate) in surfaces.chunks_exact(3).enumerate() {
+    for (slot, plate) in surfaces.as_chunks::<3>().0.iter().enumerate() {
         let icon = &plate[1];
         assert_eq!(icon.pixels, pixels[art.portraits[slot] as usize]);
         assert_ne!(icon.pixels, assets.portraits[slot].pixels);
