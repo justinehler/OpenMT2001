@@ -151,3 +151,9 @@ pub const STRATEGIC_SELECTORS: StrategicSelectors = StrategicSelectors {
 
 /// Phase advance per elapsed tick shared by the water rendering routes.
 pub const WATER_PHASE_TICK_STEP: f32 = f32::from_bits(0x3983126f);
+
+/// Last frame of each scaffold edge animation; a floor consumes one full cycle.
+pub const SCAFFOLD_LAST_FRAME: usize = 24;
+
+/// Distinct edge models for the ground or elevated scaffold floor.
+pub const SCAFFOLD_MODELS_PER_FLOOR: usize = 6;

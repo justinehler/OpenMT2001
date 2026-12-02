@@ -64,6 +64,7 @@ pub struct View {
     presentation: Presentation,
     presentation_mode: usize,
     chat_pressed: Option<usize>,
+    pointer_suspended: bool,
     /// Original 427210 under interface mode 3 (City View): the panel is held
     /// open and its open/close toggle (row 8) is hidden.
     city_view: bool,
@@ -86,6 +87,7 @@ impl View {
             up: [[true; 6]; 9],
             live: false,
             chat_pressed: None,
+            pointer_suspended: false,
             city_view: false,
             opened_for_city_view: false,
             selector_time: None,
@@ -164,9 +166,10 @@ impl View {
         self.pressed = old.pressed.filter(|&button| self.button_enabled(button));
         self.hover = old.hover.filter(|&button| self.button_enabled(button));
         self.dirty = true;
-        // Replacing the scene does not release a held portrait. chat_mouse
-        // still requires the release to resolve to the same player.
+        // Replacing the scene keeps the ranked portrait child armed;
+        // 0x427210 resolves its current player only at release.
         self.chat_pressed = old.chat_pressed;
+        self.pointer_suspended = old.pointer_suspended;
         self.prepared = None;
     }
     pub fn apply_live(&mut self, snapshot: &Snapshot) {
@@ -201,13 +204,32 @@ impl View {
         self.pressed.is_some()
     }
     pub fn pointer(&mut self, assets: &Assets, point: Option<[i32; 2]>) {
+        self.pointer_enabled(assets, point, None);
+    }
+    pub fn pointer_enabled(
+        &mut self,
+        assets: &Assets,
+        point: Option<[i32; 2]>,
+        enabled_controls: Option<&[u32]>,
+    ) {
+        self.dirty |= std::mem::take(&mut self.pointer_suspended);
+        let enabled =
+            |button: usize| enabled_controls.is_none_or(|ids| ids.contains(&(76 + button as u32)));
         let hover = point
             .and_then(|p| assets.button_at(&self.state, p))
-            .filter(|&button| button != 0 || self.toggle_visible());
+            .filter(|&button| (button != 0 || self.toggle_visible()) && enabled(button));
         if hover != self.hover {
             self.hover = hover;
             self.dirty = true;
         }
+        if self.pressed.is_some_and(|button| !enabled(button)) {
+            self.pressed = None;
+            self.dirty = true;
+        }
+    }
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn input_feedback_test_value(&self) -> (Option<usize>, Option<usize>) {
+        (self.hover, self.pressed.filter(|_| !self.pointer_suspended))
     }
     pub fn enabled_cursor_hover(
         &self,
@@ -246,12 +268,13 @@ impl View {
         point: Option<[i32; 2]>,
         down: bool,
     ) -> Option<usize> {
-        let player = point.and_then(|p| assets.player_at(self, p));
+        let slot = point.and_then(|p| assets.player_slot_at(self, p));
         if down {
-            self.chat_pressed = player;
+            self.chat_pressed = slot;
             None
         } else {
-            self.chat_pressed.take().filter(|p| Some(*p) == player)
+            self.chat_pressed.take().filter(|p| Some(*p) == slot)?;
+            point.and_then(|p| assets.player_at(self, p))
         }
     }
     pub fn mouse(&mut self, down: bool) -> Option<usize> {
@@ -271,6 +294,12 @@ impl View {
         }
         self.dirty = true;
         activated
+    }
+    /// Phase 3 removes feedback without clearing the child's release latch.
+    pub fn leave_pointer(&mut self) {
+        self.hover = None;
+        self.pointer_suspended = true;
+        self.dirty = true;
     }
     pub fn cancel_press(&mut self) {
         self.chat_pressed = None;
@@ -298,7 +327,7 @@ impl View {
                 &self.up[self.state.mode],
                 &self.presentation,
                 self.hover,
-                self.pressed,
+                self.pressed.filter(|_| !self.pointer_suspended),
                 self.toggle_visible(),
                 self.selector_colour,
             )?);
@@ -511,17 +540,17 @@ impl Assets {
         &self.chat_art.layout
     }
     pub fn player_at(&self, view: &View, point: [i32; 2]) -> Option<usize> {
-        let [x, y] = point.map(|v| v as f32 * 0.5);
+        let slot = self.player_slot_at(view, point)?;
         let values = view.data.values(view.state.mode);
         let amounts: Vec<_> = values.iter().map(|r| r.1).collect();
-        let order = order(&amounts);
-        for (slot, &row) in order.iter().enumerate() {
+        Some(values[order(&amounts)[slot]].0)
+    }
+    fn player_slot_at(&self, view: &View, point: [i32; 2]) -> Option<usize> {
+        let [x, y] = point.map(|v| v as f32 * 0.5);
+        (0..view.data.rows.len()).find(|&slot| {
             let [l, t, r, b] = self.regions[usize::from(view.state.open)][59 + slot];
-            if x >= l && x <= r && y >= t && y <= b {
-                return Some(values[row].0);
-            }
-        }
-        None
+            x >= l && x <= r && y >= t && y <= b
+        })
     }
     fn chat_glyphs(&self, text: &[u8]) -> Result<Vec<u8>, String> {
         // 41a510's editor and chat history both draw through 4e7690.
@@ -1491,6 +1520,15 @@ mod draw_tests;
 // Inert resources for CPU input routing; never rendered or played.
 #[cfg(any(test, feature = "test-support"))]
 impl Assets {
+    pub fn mouse_admission_test_fixture() -> Self {
+        let mut assets = Self::routing_test_fixture();
+        let mut regions = vec![[0.; 4]; 67];
+        for (i, index) in [57, 65, 66, 59, 60, 61, 62, 63, 64].into_iter().enumerate() {
+            regions[index] = [10. + i as f32 * 19., 310., 20. + i as f32 * 19., 320.];
+        }
+        assets.regions = [regions.clone(), regions];
+        assets
+    }
     pub fn routing_test_fixture() -> Self {
         Self {
             base: std::array::from_fn(|_| Default::default()),

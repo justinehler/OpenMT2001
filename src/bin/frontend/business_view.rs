@@ -363,15 +363,18 @@ impl Assets {
             ),
         ])
     }
+    fn conversion_list_bounds(&self) -> [f32; 4] {
+        [
+            self.bounds[0],
+            self.layout.list_top,
+            self.bounds[2] - 16.,
+            self.bounds[3],
+        ]
+    }
     fn conversion_list(&self) -> Result<openmt2001::frontend_list::Layout, String> {
         // 41f510 retains horizontal inset1; style0 adds two more units.
         openmt2001::frontend_list::Layout::from_font_with_insets(
-            [
-                self.bounds[0],
-                self.layout.list_top,
-                self.bounds[2] - 16.,
-                self.bounds[3],
-            ],
+            self.conversion_list_bounds(),
             &self.tabs[0],
             [1., 3.],
         )
@@ -1078,6 +1081,7 @@ pub struct View {
     pub navigation: Option<usize>,
     pub error: Option<String>,
     pressed: Option<usize>,
+    conversion_held: bool,
     hovered: Option<usize>,
     pointer: Option<[f32; 2]>,
     scroll_capture: Option<[f32; 2]>,
@@ -1233,10 +1237,11 @@ impl View {
         }
     }
     pub fn captured(&self) -> bool {
-        self.pressed.is_some()
+        self.pressed.is_some() || self.conversion_held
     }
     pub fn cancel_press(&mut self) {
         self.pressed = None;
+        self.conversion_held = false;
         self.scroll_capture = None;
         self.scroll_repeat.cancel();
     }
@@ -1261,9 +1266,7 @@ impl View {
             if let Some(point) = self.pointer {
                 self.scroll_to_pointer(assets, point);
             }
-        } else if self
-            .pressed
-            .is_some_and(|id| id >= 9 && !matches!(id, 100..=101 | 200..=202))
+        } else if self.conversion_held
             && let Some(row) = self.pointer.and_then(|p| {
                 let data = self.inspection.as_ref()?;
                 (data.permissions.convert && data.owned && self.action_pending.is_none())
@@ -1297,9 +1300,22 @@ impl View {
         }
         producer
     }
+    // 0x4308b0 admits the list rectangle, including blank/continuation rows.
+    fn conversion_list_hit(&self, assets: &Assets, point: Option<[f32; 2]>) -> bool {
+        self.mode == 3
+            && self.action_pending.is_none()
+            && self
+                .inspection
+                .as_ref()
+                .is_some_and(|data| data.owned && data.permissions.convert)
+            && point.is_some_and(|p| hit(assets.conversion_list_bounds(), p))
+    }
     /// Registered control IDs are distinct from the callbacks of list children.
     pub fn tutorial_control_at(&mut self, assets: &Assets, point: Option<[f32; 2]>) -> Option<u32> {
         self.pointer(assets, point);
+        if self.conversion_list_hit(assets, point) {
+            return Some(40);
+        }
         match self.hovered? {
             mode @ 0..=5 => Some(9 + mode as u32),
             6 => match self.mode {
@@ -1399,6 +1415,7 @@ impl View {
     }
     pub fn mouse(&mut self, assets: &Assets, point: Option<[f32; 2]>, down: bool) {
         self.pointer(assets, point);
+        self.conversion_held = down && self.conversion_list_hit(assets, point);
         if down && matches!(self.hovered, Some(200..=202)) {
             self.pressed = self.hovered;
             self.scroll_capture = point;

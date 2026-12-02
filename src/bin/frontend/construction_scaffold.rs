@@ -3,6 +3,7 @@ use crate::object_scene::Model;
 use openmt2001::{
     archive::ArchiveIndex,
     game_data::presentation::SCAFFOLD_MODELS,
+    gameplay_values::render::{SCAFFOLD_LAST_FRAME as MAX_FRAME, SCAFFOLD_MODELS_PER_FLOOR},
     lighting::{Palette, SunColors},
     mesh::CachedMesh,
     pe::PeImage,
@@ -17,7 +18,6 @@ use std::{
 
 // 4bdc2e..4bdd05 registers these twelve references. Two paths deliberately
 // occur twice in the native table, once for a different edge orientation.
-const MAX_FRAME: usize = 24;
 
 pub struct Resources {
     surfaces: Vec<OwnedDraw>,
@@ -324,7 +324,7 @@ impl Layer {
 /// construction stages 0/1/3 and demolition stages 0/1/2, then passes pending
 /// progress (not stage) as the frame source. The native frame is
 /// min(24, progress + edge index - floor*25); a negative value suppresses
-/// that piece until its floor begins growing.
+/// the rest of that edge loop. The width and depth loops start independently.
 fn instances(building: &[u8; 0x394], progress: u32) -> Result<Vec<Instance>, String> {
     let [x0, y0, x1, y1] = [building[4], building[5], building[6], building[7]];
     if x1 < x0 || y1 < y0 || x1 > 6 || y1 > 6 {
@@ -345,19 +345,22 @@ fn instances(building: &[u8; 0x394], progress: u32) -> Result<Vec<Instance>, Str
     let mut output = Vec::with_capacity((width + depth) * 2 * floors);
     for floor in 0..floors {
         let elevation = 0.5 + floor as f32 * 7.;
-        let model_base = usize::from(floor != 0) * 6;
+        let model_base = usize::from(floor != 0) * SCAFFOLD_MODELS_PER_FLOOR;
+        let frame_at = |segment: usize| {
+            i64::from(progress as i32) + segment as i64 - floor as i64 * (MAX_FRAME + 1) as i64
+        };
         let mut push = |model: usize, segment: usize, position: [f32; 3], yaw: f32| {
-            let frame = i64::from(progress as i32) + segment as i64 - floor as i64 * 25;
-            if frame >= 0 {
-                output.push(Instance {
-                    model: model_base + model,
-                    frame: (frame as usize).min(MAX_FRAME),
-                    position,
-                    yaw,
-                });
-            }
+            output.push(Instance {
+                model: model_base + model,
+                frame: (frame_at(segment) as usize).min(MAX_FRAME),
+                position,
+                yaw,
+            });
         };
         for i in 0..width {
+            if frame_at(i) < 0 {
+                break;
+            }
             let front = if i == 0 {
                 if x0 == 0 {
                     1 + usize::from(y0 == 0)
@@ -414,8 +417,8 @@ fn instances(building: &[u8; 0x394], progress: u32) -> Result<Vec<Instance>, Str
             );
         }
         for j in 1..depth {
-            if j + 1 == depth && width > 1 {
-                continue;
+            if frame_at(j) < 0 || j + 1 == depth && width > 1 {
+                break;
             }
             push(
                 4 + usize::from(x0 == 0),
@@ -635,6 +638,42 @@ mod tests {
         assert_eq!(&layer.buildings[0][0x74..0x78], &0.7f32.to_le_bytes());
         assert_eq!(pending.to_bytes(), saved);
         assert_eq!(buildings, live_buildings);
+    }
+
+    #[test]
+    fn negative_floor_progress_stops_each_edge_loop_at_its_first_piece() {
+        let stride = (MAX_FRAME + 1) as u32;
+        for (width, depth) in [(4u8, 4u8), (1, 4), (4, 1)] {
+            let mut building = [0u8; 0x394];
+            building[4..8].copy_from_slice(&[1, 1, width, depth]);
+            building[8] = 2;
+            // Exercise both growth and reverse progress across the floor start.
+            for progress in [stride - 2, stride - 1, stride, stride - 1, stride - 2] {
+                let pieces = instances(&building, progress).unwrap();
+                let upper = pieces
+                    .iter()
+                    .filter(|p| p.model >= SCAFFOLD_MODELS_PER_FLOOR)
+                    .collect::<Vec<_>>();
+                if progress == stride - 2 {
+                    assert!(
+                        upper.is_empty(),
+                        "later segments must not bypass the first negative frame"
+                    );
+                } else if progress == stride - 1 {
+                    // Width starts at segment zero and stops; depth starts at
+                    // segment one, so that independent loop may already draw.
+                    let segments = depth.saturating_sub(if width > 1 { 2 } else { 1 });
+                    assert_eq!(upper.len(), usize::from(segments) * 2);
+                    if !upper.is_empty() {
+                        assert_eq!(upper[0].frame, 0);
+                    }
+                } else {
+                    assert_eq!(upper.len(), pieces.len() - upper.len());
+                    assert_eq!(upper[0].frame, 0);
+                }
+            }
+            assert!(instances(&building, (-2i32) as u32).unwrap().is_empty());
+        }
     }
 
     #[test]

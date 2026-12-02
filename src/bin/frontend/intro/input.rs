@@ -917,6 +917,13 @@ impl Intro {
                 }
                 return;
             }
+            // 0x4ba580 suspends the interface traversal while player-paused.
+            // Keep the outer refresh and the independent resume-key path alive.
+            if !view.interface_input_enabled() {
+                view.mouse_buttons = [false; 2];
+                view.drag = [0; 2];
+                return;
+            }
             // Mode4 captures input before any primary-group hit test, including
             // the installed navigator path and its staged GUI input owner.
             if let Some(menu) = &self.menu
@@ -936,11 +943,8 @@ impl Intro {
                 && let Some(menu) = &self.menu
             {
                 if button == winit::event::MouseButton::Left {
-                    if view.market_share_panel.pointer(
-                        menu.market_share_assets(),
-                        view.pointer.map(|p| p.map(|v| v as f32 * 0.5)),
-                        pressed,
-                    ) && let Some(sender) = &view._fresh_session
+                    if view.market_share_mouse(menu.market_share_assets(), pressed)
+                        && let Some(sender) = &view._fresh_session
                     {
                         let _ = sender.stall_send(
                             FreshRequest::DismissMarketShare,
@@ -1134,8 +1138,16 @@ impl Intro {
                         &mut view.comparison,
                         view.live_status.as_ref().and_then(|s| s.chat.as_ref()),
                     )
-                    && let Some(player) =
-                        comparison.chat_mouse(menu.comparison_assets(), view.pointer, pressed)
+                    && let Some(player) = panel_admission::comparison_mouse(
+                        comparison,
+                        menu.comparison_assets(),
+                        view.pointer,
+                        view.toolbar_right_held,
+                        pressed,
+                        true,
+                        view.live_status.as_ref(),
+                    )
+                    .1
                 {
                     view.chat_panel.select_player(player, chat);
                 }
@@ -1344,14 +1356,10 @@ impl Intro {
                 status.tutorial_enabled_controls.contains(&103) && view.over_navigator()
                     || status.tutorial_enabled_controls.contains(&73) && view.over_navigation()
                     || status.tutorial_interaction.has_pick_gate() && view.scene_pointer().is_some()
-                    || status
-                        .tutorial_enabled_controls
-                        .iter()
-                        .any(|id| matches!(id, 76..=78))
-                        && view.statistics_visible()
-                        && view.comparison.as_ref().is_some_and(|comparison| {
-                            view.pointer.is_some_and(|point| comparison.contains(point))
-                        })
+                    || self
+                        .menu
+                        .as_ref()
+                        .is_some_and(|menu| view.comparison_tutorial_hit(menu.comparison_assets()))
             }) || tutorial_go_to_block_hit
                 || view.tutorial_go_to_block_pressed
                 || tutorial_locator_hit
@@ -1774,12 +1782,22 @@ impl Intro {
                 && let (Some(comparison), Some(menu)) = (&mut view.comparison, &self.menu)
             {
                 comparison.set_city_view(city_view);
-                comparison.pointer(menu.comparison_assets(), view.pointer);
+                comparison.pointer(
+                    menu.comparison_assets(),
+                    view.pointer.filter(|_| !view.toolbar_right_held),
+                );
                 if view.pointer.is_some_and(|p| comparison.contains(p)) || comparison.pressed() {
                     if button == winit::event::MouseButton::Left {
-                        let activated = comparison.mouse(pressed);
-                        if let Some(player) =
-                            comparison.chat_mouse(menu.comparison_assets(), view.pointer, pressed)
+                        let (activated, player) = panel_admission::comparison_mouse(
+                            comparison,
+                            menu.comparison_assets(),
+                            view.pointer,
+                            view.toolbar_right_held,
+                            pressed,
+                            false,
+                            view.live_status.as_ref(),
+                        );
+                        if let Some(player) = player
                             && let Some(chat) =
                                 view.live_status.as_ref().and_then(|s| s.chat.as_ref())
                         {
@@ -1804,7 +1822,7 @@ impl Intro {
                         view.mouse_buttons[0] = false;
                         view.double_click.clear();
                     } else if button == winit::event::MouseButton::Right {
-                        comparison.cancel_press();
+                        comparison.leave_pointer();
                         view.mouse_buttons[1] = false;
                         view.drag = [0; 2];
                     }
@@ -1853,7 +1871,11 @@ impl Intro {
                             enabled: true,
                             right_held: view.mouse_buttons[1],
                         })
-                        .button(&view.scene, pressed)
+                        .button_with_selection(
+                            &view.scene,
+                            pressed,
+                            &mut view.selected,
+                        )
                     {
                         view.double_click.clear();
                         let tutorial_control = locator.take_tutorial_control();
@@ -2338,6 +2360,7 @@ impl Inspection {
                 || self.card_input.captured()
             {
                 if self.interface_input_enabled()
+                    && !self.toolbar_right_held
                     && button == winit::event::MouseButton::Left
                     && let Some(action) = self.card_input.mouse(
                         assets,

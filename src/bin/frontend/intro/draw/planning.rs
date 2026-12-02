@@ -79,7 +79,10 @@ impl Intro {
                 } else {
                     view.city_layers().hud_visible()
                 };
+            let interface_input = view.interface_input_enabled();
             let list_input = admitted
+                && interface_input
+                && view.city_click.held
                 && !view.options_visible()
                 && !view.settings_visible()
                 && !view.save_visible()
@@ -127,7 +130,7 @@ impl Intro {
                 {
                     planning.service_held();
                     planning.held_update();
-                } else {
+                } else if interface_input && !view.toolbar_right_held {
                     planning.cancel_press();
                 }
                 tutorial_control = planning.take_tutorial_control();
@@ -204,22 +207,12 @@ impl Intro {
                         }
                     }
                 }
-                if !planning.close
-                    && planning.pending.is_none()
-                    && (planning.needs_quote || planning.submit)
-                {
-                    match planning.request() {
-                        Ok(form) => {
-                            planning.quote_request = Some(form.clone());
-                            build_request = Some((form, planning.submit));
-                        }
-                        Err(error) => {
-                            planning.fail(error);
-                            planning.dirty = true;
-                        }
+                match planning.take_build_request() {
+                    Ok(request) => build_request = request,
+                    Err(error) => {
+                        planning.fail(error);
+                        planning.dirty = true;
                     }
-                    planning.needs_quote = false;
-                    planning.submit = false;
                 }
                 if planning.close {
                     if planning.restore_property_mode {

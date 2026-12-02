@@ -2868,7 +2868,7 @@ impl Intro {
             }
             let callback_time = view.started.elapsed().as_secs_f64() * 50.;
             let tick = callback_time.floor() as usize;
-            if view.citizen.active.is_some() {
+            if !view.strategic && view.citizen.following().is_some() {
                 while view.tick <= tick {
                     view.update_citizen_camera(&self.assets.selection, 0.)?;
                     view.tick += 1;
@@ -3302,3 +3302,11 @@ mod chat_input_tests;
 #[cfg(test)]
 #[path = "intro/planner_widget_live_tests.rs"]
 mod planner_widget_live_tests;
+
+#[cfg(test)]
+#[path = "intro/rereview_live_tests.rs"]
+mod rereview_live_tests;
+
+#[cfg(test)]
+#[path = "intro/rereview_city_scroll_live_tests.rs"]
+mod rereview_city_scroll_live_tests;

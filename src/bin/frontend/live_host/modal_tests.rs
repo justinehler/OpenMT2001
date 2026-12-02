@@ -512,3 +512,31 @@ fn options_stops_the_auction_countdown_updates() {
     host.options_resume = None;
     assert!(host.auction_panel_updates());
 }
+
+#[test]
+fn connected_auction_preparation_retires_options_without_touching_pause_or_run_state() {
+    for running in [false, true] {
+        let mut host = Host::new([0.; 3]);
+        host.game_active = true;
+        host.policy.scheduler.network_enabled = true;
+        host.set_running(running);
+        let mut pause = openmt2001::pause::State::default();
+        let mut timers = [];
+        host.options(&mut pause, &mut timers, true).unwrap();
+        assert_eq!(host.interface_mode(), 4);
+        assert!(!pause.has_reason());
+        dismiss_network_auction_options(
+            host.policy.scheduler.network_enabled,
+            &mut host.options_resume,
+        );
+        host.auction = Some(Auction::default());
+        host.auction.as_mut().unwrap().visible = true;
+        assert!(host.options_resume.is_none());
+        assert_eq!(host.running, running);
+        assert!(!pause.has_reason());
+        assert_eq!(host.interface_mode(), 1);
+        assert!(host.auction_panel_updates());
+        host.auction = None;
+        assert_eq!(host.interface_mode(), 0);
+    }
+}

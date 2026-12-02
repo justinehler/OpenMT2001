@@ -138,7 +138,7 @@ impl Inspection {
 }
 
 impl Intro {
-    pub(super) fn sync_management_selection(&mut self) -> Result<(), String> {
+    pub(in crate::intro) fn sync_management_selection(&mut self) -> Result<(), String> {
         if let Some(view) = &mut self.inspection {
             view.sync_business_report_selection();
             let selected = view.operations.building;
@@ -159,9 +159,17 @@ impl Intro {
                         .send(FreshRequest::WatchOperations(watch))
                         .map_err(|e| e.to_string())?;
                 }
-            }
-            if let Some(menu) = &self.menu {
-                input::management::held(view, menu.business_assets());
+                let prompt_occupied = view.prompts.request().is_some()
+                    && (view.prompts.input_captured()
+                        || view.pointer.is_some_and(|point| {
+                            menu.prompt_assets().input_occupied(
+                                point.map(|v| v as f32 * 0.5),
+                                view.live_status
+                                    .as_ref()
+                                    .map_or([0.; 2], |s| s.tutorial_interaction.prompt_offset()),
+                            )
+                        }));
+                input::management::held(view, menu.business_assets(), prompt_occupied);
             }
             if view.operations.refresh
                 && view.operations.pending.is_none()

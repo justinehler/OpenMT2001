@@ -139,6 +139,7 @@ struct Panel {
 #[derive(Default)]
 pub(super) struct State {
     pub active: Option<Active>,
+    camera_follow: Option<Active>,
     pub scroll: usize,
     pending: Option<Pending>,
     report_pending: Option<ReportPending>,
@@ -184,13 +185,25 @@ impl State {
         });
         self.scroll = 0;
     }
+    pub(super) fn following(&self) -> Option<&Active> {
+        self.active.as_ref().or(self.camera_follow.as_ref())
+    }
+    pub(super) fn enter_strategic(&mut self) {
+        self.cancel_pending();
+        self.panel = None;
+        self.report_activity = None;
+        if let Some(active) = self.active.take() {
+            self.camera_follow = Some(active);
+        }
+    }
     fn close(&mut self) -> Option<Return> {
+        self.camera_follow = None;
         self.cancel_pending();
         self.panel = None;
         self.active.take().map(|active| active.prior)
     }
     fn refresh_pose(&mut self, mut snapshot: Snapshot) -> Result<(), String> {
-        if let Some(active) = &mut self.active {
+        if let Some(active) = self.active.as_mut().or(self.camera_follow.as_mut()) {
             if snapshot.binding != active.snapshot.binding {
                 return Err("citizen refresh changed allocation".into());
             }
@@ -520,7 +533,7 @@ impl Inspection {
                 .citizen
                 .last_query
                 .is_none_or(|last| last.elapsed().as_millis() >= 100)
-            && let Some(active) = &self.citizen.active
+            && let Some(active) = self.citizen.following()
         {
             let mut query = active.snapshot.query.clone();
             query.binding = Some(active.snapshot.binding.clone());
@@ -548,7 +561,10 @@ impl Inspection {
         assets: &crate::selection::Assets,
         amount: f32,
     ) -> Result<(), String> {
-        let Some(active) = &self.citizen.active else {
+        if self.strategic {
+            return Ok(());
+        }
+        let Some(active) = self.citizen.following() else {
             return Ok(());
         };
         let producer = self
