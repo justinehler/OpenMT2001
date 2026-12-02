@@ -816,6 +816,20 @@ impl Intro {
                     }
                 ));
             }
+            if let Some(layer) = &mut view.construction
+                && let Some(changed) = layer.step(
+                    &mut view.scene,
+                    &self.assets.inputs.suncols,
+                    view.environment_time.map_or(0, |(hour, _)| hour),
+                )?
+            {
+                let updates = changed
+                    .into_iter()
+                    .map(|index| (index, view.scene.draws[index].borrowed()))
+                    .collect::<Vec<_>>();
+                self.renderer
+                    .update_dynamic_vertices_batch(&mut view.prepared, &updates)?;
+            }
             if let Some(detail) = view.normal_star_detail() {
                 let changed = view.scene.apply_normal_star_detail(detail, view.camera)?;
                 let updates = changed
@@ -894,19 +908,19 @@ impl Intro {
                     &view.prepared,
                     &self.sidewalk_labels,
                 );
+                // 0x4eb580 submits current points each rendered frame. Use the
+                // independent publication rather than the slower Status reply.
+                if let Some(layer) = &view.construction {
+                    view.dust.update(
+                        &self.assets.dust,
+                        &self.renderer,
+                        layer.dust(),
+                        view.camera,
+                        view.scene.camera,
+                        view.scene.fog,
+                    )?;
+                }
                 if view.dust.active && view.dust.prepared.is_some() {
-                    // Recompute the billboard basis after camera movement, even
-                    //between authoritative point updates from the worker.
-                    if let Some(status) = &view.live_status {
-                        view.dust.update(
-                            &self.assets.dust,
-                            &self.renderer,
-                            &status.demolition_points,
-                            view.camera,
-                            view.scene.camera,
-                            view.scene.fog,
-                        )?;
-                    }
                     self.renderer.draw_world_overlay(
                         &self.frame_target.world_color_view,
                         &self.frame_target.world_depth_view,
