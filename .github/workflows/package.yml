@@ -142,6 +142,10 @@ jobs:
           MACOS_NOTARY_PASSWORD: ${{ secrets.MACOS_NOTARY_PASSWORD }}
           MACOS_NOTARY_TEAM_ID: ${{ secrets.MACOS_NOTARY_TEAM_ID }}
         run: bash packaging/sign-macos.sh _package/OpenMT2001.app
+      - name: Ad-hoc sign macOS app for pull requests
+        if: runner.os == 'macOS' && github.event_name == 'pull_request'
+        shell: bash
+        run: bash packaging/adhoc-sign-macos.sh _package/OpenMT2001.app
       - name: Windows signing hook (disabled)
         if: runner.os == 'Windows'
         shell: bash
@@ -154,6 +158,22 @@ jobs:
           set -euo pipefail
           python packaging/package.py archive --target "$PACKAGE_TARGET"
           python packaging/package.py inspect dist/*
+      - name: Verify archived macOS app seal
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          scratch=$(mktemp -d "$RUNNER_TEMP/openmt-archive.XXXXXX")
+          trap 'rm -rf "$scratch"' EXIT
+          tar -xzf dist/openmt2001-macos-arm64.tar.gz -C "$scratch"
+          app="$scratch/OpenMT2001.app"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          if spctl --assess --type execute -vv "$app"; then
+            echo 'Gatekeeper accepted the archived app.'
+          else
+            echo 'Gatekeeper assessment rejected the archived app (expected for ad-hoc signing).'
+          fi
+          xattr -lr "$app"
       - uses: actions/upload-artifact@v4
         with:
           name: openmt2001-${{ matrix.target }}
