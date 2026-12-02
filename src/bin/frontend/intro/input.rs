@@ -1866,7 +1866,11 @@ impl Intro {
                             enabled: true,
                             right_held: view.mouse_buttons[1],
                         })
-                        .button(&view.scene, pressed)
+                        .button_with_selection(
+                            &view.scene,
+                            pressed,
+                            &mut view.selected,
+                        )
                     {
                         view.double_click.clear();
                         let tutorial_control = locator.take_tutorial_control();

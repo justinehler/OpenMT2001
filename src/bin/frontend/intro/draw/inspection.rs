@@ -184,7 +184,7 @@ impl Intro {
                 // replies. Reapply it after scene refreshes replace this view.
                 locator.observe_flash_tick(view.environment_tick);
                 locator.refresh_scene(&view.scene);
-                locator.select_poll_category(view.selected.and_then(|hit| {
+                locator.sync_poll_selection(view.selected.and_then(|hit| {
                     self.assets
                         .selection
                         .blocks

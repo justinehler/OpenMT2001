@@ -23,6 +23,21 @@ impl Route<'_> {
         }
     }
 
+    /// Poll entry retires the strategic selection before the next draw samples it.
+    pub fn button_with_selection(
+        &mut self,
+        scene: &Scene,
+        pressed: bool,
+        selected: &mut Option<crate::selection::Hit>,
+    ) -> Option<Option<usize>> {
+        let clear = self.locator.poll_entry_clears_selection();
+        let result = self.button(scene, pressed);
+        if result.is_some() && clear && self.locator.poll_active() {
+            *selected = None;
+        }
+        result
+    }
+
     /// An admitted release may select a building; the outer Option means consumed.
     pub fn button(&mut self, scene: &Scene, pressed: bool) -> Option<Option<usize>> {
         if !self.enabled

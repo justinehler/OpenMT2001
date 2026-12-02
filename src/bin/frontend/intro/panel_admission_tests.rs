@@ -662,3 +662,96 @@ fn vote_right_override_blocks_dismissal_and_retires_interrupted_presses() {
         assert!(!view.market_share_mouse(&assets, false));
     }
 }
+
+#[test]
+fn poll_entry_mouse_clears_an_existing_strategic_selection_before_draw_sampling() {
+    let assets = crate::locator::Assets::routing_test_fixture();
+    let mut locator = crate::locator::refresh_ui_tests::fresh();
+    locator.attach_polls(Some(std::array::from_fn(|_| {
+        openmt2001::consumer_poll::Poll {
+            counts: [0; 32],
+            residents: 7,
+        }
+    })));
+    let mut selected = Some(crate::selection::Hit {
+        category: 7,
+        building: None,
+    });
+    locator.sync_poll_selection(Some(7));
+    assert_eq!(locator.poll_selection_test_value(), None);
+    let scene = Scene::routing_test_fixture();
+    for down in [true, false] {
+        assert!(
+            super::super::locator_input::Route {
+                locator: &mut locator,
+                assets: &assets,
+                point: Some([32, 274]),
+                enabled: true,
+                right_held: false,
+            }
+            .button_with_selection(&scene, down, &mut selected)
+            .is_some()
+        );
+        if down {
+            assert!(selected.is_some());
+        }
+    }
+    assert!(locator.poll_active());
+    assert_eq!(selected, None);
+    locator.sync_poll_selection(selected.map(|hit| hit.category));
+    assert_eq!(locator.poll_selection_test_value(), None);
+    // A subsequent property request populates the poll normally.
+    selected = Some(crate::selection::Hit {
+        category: 11,
+        building: None,
+    });
+    locator.sync_poll_selection(selected.map(|hit| hit.category));
+    assert_eq!(locator.poll_selection_test_value(), Some(11));
+    // Releasing the active tab is outside this entry/reset behavior.
+    for down in [true, false] {
+        super::super::locator_input::Route {
+            locator: &mut locator,
+            assets: &assets,
+            point: Some([32, 274]),
+            enabled: true,
+            right_held: false,
+        }
+        .button_with_selection(&scene, down, &mut selected);
+    }
+    assert_eq!(selected.unwrap().category, 11);
+}
+
+#[test]
+fn poll_entry_mouse_preserves_native_nonzero_phase_and_authoritative_requests() {
+    let scene = Scene::routing_test_fixture();
+    for phase in [0, 4] {
+        let (mut locator, assets) = crate::locator::strategic::retained_input_tests::fixture();
+        locator.strategic_mut().unwrap().poll_phase = phase;
+        locator.strategic_mut().unwrap().field460 = 11;
+        let mut selected = Some(crate::selection::Hit {
+            category: 7,
+            building: None,
+        });
+        for down in [true, false] {
+            super::super::locator_input::Route {
+                locator: &mut locator,
+                assets: &assets,
+                point: Some([32, 274]),
+                enabled: true,
+                right_held: false,
+            }
+            .button_with_selection(&scene, down, &mut selected);
+        }
+        assert!(locator.poll_active());
+        assert_eq!(selected.map(|hit| hit.category), (phase != 0).then_some(7));
+        assert_eq!(
+            locator.strategic().unwrap().field460,
+            if phase == 0 { u32::MAX } else { 11 }
+        );
+        locator.sync_poll_selection(Some(9));
+        assert_eq!(
+            locator.strategic().unwrap().field460,
+            if phase == 0 { u32::MAX } else { 11 }
+        );
+    }
+}
