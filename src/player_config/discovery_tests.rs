@@ -117,7 +117,7 @@ fn sources_needing_extraction_get_specific_next_steps() {
     assert!(
         discover(temp.path(), None)
             .unwrap_err()
-            .contains("explicit path flags")
+            .contains("patch alone")
     );
 }
 
@@ -201,4 +201,30 @@ fn an_extracted_copy_keeps_its_language_under_a_cabinet_group() {
         assert_eq!(paths.language, fs::canonicalize(language).unwrap());
         paths.validate().unwrap();
     }
+}
+
+#[test]
+fn source_failures_keep_diagnoses_and_explain_detected_version_support() {
+    let temp = tempfile::tempdir().unwrap();
+    let pieces = temp.path().join("pieces");
+    fs::create_dir_all(pieces.join("Standard")).unwrap();
+    let error = super::super::disc::detect(&pieces).err().unwrap();
+    assert!(error.contains("installer or patch"), "{error}");
+    assert!(error.contains("patch alone"), "{error}");
+    let paths = tree(&temp.path().join("source"));
+    let source =
+        super::super::setup_report::SourceSpec::inspect(&paths.assets, &paths, true).unwrap();
+    let report = super::super::setup_report::SetupReport::inspect(source, &paths).unwrap();
+    assert!(report.description().contains("unverified"));
+    assert!(report.description().contains("1.0, 1.2, 1.3, 1.4"));
+    fs::write(&paths.executable, []).unwrap();
+    let error = paths.validate().unwrap_err();
+    assert!(error.contains("Game version: unrecognized"), "{error}");
+    assert!(error.contains("1.0, 1.2, 1.3, 1.4"), "{error}");
+    let huge = temp.path().join("oversized.exe");
+    fs::File::create(&huge)
+        .unwrap()
+        .set_len(64 * 1024 * 1024 + 1)
+        .unwrap();
+    assert!(digest(&huge).unwrap_err().contains("Re-copy"));
 }

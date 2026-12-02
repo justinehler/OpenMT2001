@@ -60,8 +60,17 @@ impl GamePaths {
     /// Checks required files, never executes mc.exe. Version metadata is advisory;
     /// use `version_notice` to explain older/unrecognized builds.
     pub fn validate(&self) -> Result<(), String> {
-        discovery::validate(self)?;
-        validation::validate(self)
+        discovery::validate(self)
+            .and_then(|()| validation::validate(self))
+            .map_err(|message| {
+                let version = discovery::digest(&self.executable)
+                    .map(|hash| discovery::executable_version(&hash))
+                    .unwrap_or("could not be read");
+                format!(
+                    "{message}\nGame version: {version}. {}",
+                    discovery::VERSION_GUIDANCE
+                )
+            })
     }
     /// An explicitly supplied flag wins over saved config; unmentioned flags
     /// retain saved values, or the original relative defaults when unsaved.

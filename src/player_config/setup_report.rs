@@ -82,10 +82,15 @@ impl SetupReport {
             lines.push(format!("Version to be used: {}.", self.effective_version));
         }
         lines.extend(self.findings.iter().cloned());
-        lines.push(
+        lines.push(if self.effective_version == "unrecognized" {
+            format!(
+                "This copy is unverified. {} Some features may be unavailable.",
+                discovery::VERSION_GUIDANCE
+            )
+        } else {
             "Rules target version 1.4 for every copy; some cities or features may be unavailable."
-                .into(),
-        );
+                .into()
+        });
         lines.push("Save setup and start? Cancel keeps your previous setup.".into());
         lines.join("\n\n")
     }

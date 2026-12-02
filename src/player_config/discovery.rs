@@ -8,6 +8,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub(super) const VERSION_GUIDANCE: &str =
+    "Recognized original versions: 1.0, 1.2, 1.3, 1.4. Rules target version 1.4 for every copy.";
+const MAX_STARTUP_RESOURCE_BYTES: u64 = 64 * 1024 * 1024;
+
 const EXE_HASH: &str = "1401be713210eec37f2eddfedb49afb358cc252a566c6bb0e0d6a64e1c7d4e2b";
 const MAP_HASH: &str = "e03f38bb8992f0a82587a76bdcdae8eeb9d94b80847c3de89e51dc22c01787f2";
 // Metadata from the supplied 1.4 patch. No original bytes are distributed.
@@ -91,6 +95,12 @@ fn require(path: &Path, directory: bool) -> Result<(), String> {
 pub(super) fn digest(path: &Path) -> Result<String, String> {
     let read = || -> std::io::Result<String> {
         let mut file = fs::File::open(path)?;
+        if file.metadata()?.len() > MAX_STARTUP_RESOURCE_BYTES {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "file is too large for a game startup resource",
+            ));
+        }
         let mut digest = Sha256::new();
         let mut bytes = [0; 65536];
         loop {
@@ -102,7 +112,7 @@ pub(super) fn digest(path: &Path) -> Result<String, String> {
         }
         Ok(format!("{:x}", digest.finalize()))
     };
-    read().map_err(|e| format!("Cannot read '{}': {e}", path.display()))
+    read().map_err(|e| format!("OpenMT2001 could not read '{}': {e}. Re-copy this file from your complete original game, or select another source in setup.", path.display()))
 }
 
 /// Only metadata is retained in config to suppress repeated version notices.
@@ -174,7 +184,7 @@ pub fn version_notice(paths: &GamePaths) -> Result<Option<VersionNotice>, String
     Ok(Some(VersionNotice {
         fingerprint: format!("{:x}", fingerprint.finalize()),
         message: format!(
-            "{}\n\nOpenMT2001 will try these files as supplied. Some features may be unavailable. Rules target version 1.4 for every copy. Run --setup to select another source or supply your own patch file.\n\nContinue with this copy?",
+            "{}\n\nOpenMT2001 will try these files as supplied. Some features may be unavailable. {VERSION_GUIDANCE} Run --setup to select another source or supply your own patch file.\n\nContinue with this copy?",
             differences.join("\n\n")
         ),
         content_differences,
@@ -318,7 +328,7 @@ pub fn discover(folder: &Path, locale: Option<&str>) -> Result<GamePaths, String
         || folder.content_join("payload/Essential").is_dir()
     {
         return Err(format!(
-            "'{}' contains extracted installer or patch components. Select the installed game folder or the original disc/ISO in setup. Existing extracted files can still be used with the five explicit path flags described in the README; automatic assembly is not available yet.",
+            "OpenMT2001 found installer or patch pieces in '{}', rather than a complete installed game. A patch alone does not include the full game. Choose a complete installed game folder or your full original disc or ISO; no installer will run.",
             folder.display()
         ));
     }

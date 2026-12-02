@@ -27,13 +27,18 @@ pub enum Detected {
 /// Detects one folder (mounted media, copied disc or installed game) or ISO.
 /// No source file is ever opened for writing or launched.
 pub fn detect(path: &Path) -> Result<Detected, String> {
-    if path.is_dir()
-        && let Ok(paths) = super::discover(path, None)
-    {
-        return Ok(Detected::Installed(paths));
-    }
-    DiscPlan::open(path).map(|p| Detected::Disc(Box::new(p)))
-        .map_err(|e| format!("Cannot read a complete game disc at '{}': {e}. Choose a mounted disc, copied disc folder, installed game folder, or a 2048-byte-sector ISO file.", path.display()))
+    let installed_error = if path.is_dir() {
+        match super::discover(path, None) {
+            Ok(paths) => return Ok(Detected::Installed(paths)),
+            Err(error) => Some(error),
+        }
+    } else {
+        None
+    };
+    DiscPlan::open(path).map(|plan| Detected::Disc(Box::new(plan))).map_err(|error| {
+        let installed = installed_error.map(|error| format!("Installed game check: {error}\n\n")).unwrap_or_default();
+        format!("OpenMT2001 could not prepare game files from '{}'.\n\n{installed}Disc check: {error}.\n\nChoose a complete installed game folder or your full original disc or ISO. A patch alone is not a complete game. Re-copy damaged files or choose another complete copy; no installer will run.", path.display())
+    })
 }
 
 pub struct DiscPlan {
@@ -226,10 +231,9 @@ impl DiscPlan {
     }
     pub fn description(&self, data: &Path) -> String {
         format!(
-            "Read {} files from '{}', expand/copy exactly {} bytes into a new private folder under '{}', verify the files, then save the five game paths. The source is unchanged and no installer is run.\n\nSetup can optionally read your own patch file next, or you can skip it. Every version uses the same engine rules.{}",
+            "Copy {} game files from '{}' into a new private folder under '{}', then check them before saving setup. Your original files stay unchanged and no installer will run.\n\nYou can optionally add your own 1.4 patch next. A patch alone is not a complete game. Every copy uses the same engine rules.{}",
             self.file_count(),
             self.source.display(),
-            self.total_bytes,
             data.display(),
             if interrupted(data) {
                 "\n\nAn interrupted extraction was found. This attempt will redo the extraction in a fresh folder; partial data is never used."

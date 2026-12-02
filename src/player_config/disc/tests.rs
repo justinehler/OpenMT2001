@@ -401,7 +401,12 @@ fn no_space_invalid_sources_and_config_failure_never_publish() {
     assert!(detect(&folder).err().unwrap().contains("Incomplete disc"));
     let iso = scratch.0.join("broken.iso");
     fs::write(&iso, b"not an ISO").unwrap();
-    assert!(detect(&iso).err().unwrap().contains("Cannot read"));
+    assert!(
+        detect(&iso)
+            .err()
+            .unwrap()
+            .contains("OpenMT2001 could not prepare game files")
+    );
 }
 #[cfg(unix)]
 #[test]
