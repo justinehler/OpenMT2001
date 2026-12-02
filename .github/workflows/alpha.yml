@@ -25,7 +25,8 @@ jobs:
       (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     environment: release
     runs-on: macos-15
-    timeout-minutes: 30
+    # Apple's notary service can take well over 20 minutes for a first submission from a new team: wait up to 75.
+    timeout-minutes: 100
     permissions:
       contents: read
     steps:
