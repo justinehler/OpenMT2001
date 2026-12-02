@@ -283,6 +283,7 @@ pub struct Scroll {
     pub center: f32,
     pub pressed: u8,
     pub active: u8,
+    pub disabled: u8,
     pub previous: Option<Box<Visual>>,
     pub next: Option<Box<Visual>>,
     pub attached: Option<WidgetId>,
@@ -304,6 +305,7 @@ impl Scroll {
             center: 0.,
             pressed: 0,
             active: 1,
+            disabled: 0,
             previous: None,
             next: None,
             attached: None,
@@ -385,6 +387,42 @@ impl Scroll {
             return Err("Scroll is incomplete".into());
         }
         self.attached = Some(target);
+        Ok(())
+    }
+    pub fn recalculate_list(
+        &mut self,
+        range: &super::super::property_child::ListRange,
+    ) -> Result<(), String> {
+        if !self.ready {
+            return Err("Scroll is incomplete".into());
+        }
+        use super::super::property_child::{ControlEffect, selector_range_controls};
+        let (extent, effect) =
+            selector_range_controls(self.extent, self.active, 0., None, None, None, Some(range));
+        self.extent = extent;
+        if matches!(
+            effect,
+            ControlEffect::Disable | ControlEffect::DisableThenEnable
+        ) {
+            self.disabled = 1;
+            for arrow in [&mut self.previous, &mut self.next] {
+                let visual = arrow.as_mut().ok_or("Scroll arrow absent")?;
+                visual.scalars.insert(0x1d, 1);
+                visual.scalars.insert(0x333, 1);
+                visual.scalars.insert(0x335, 0);
+            }
+        }
+        if matches!(
+            effect,
+            ControlEffect::Enable | ControlEffect::DisableThenEnable
+        ) {
+            self.disabled = 0;
+            for arrow in [&mut self.previous, &mut self.next] {
+                let visual = arrow.as_mut().ok_or("Scroll arrow absent")?;
+                visual.scalars.insert(0x1d, 0);
+                visual.scalars.insert(0x333, 0);
+            }
+        }
         Ok(())
     }
     pub fn apply(&mut self, index: i32, host: &mut impl ScrollEvents) -> Result<(), String> {

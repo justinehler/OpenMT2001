@@ -420,3 +420,47 @@ pub const FRONTEND_TRIGGER_IDLE: u32 = 11;
 pub const FRONTEND_TRIGGER_LEAVE: u32 = 34;
 pub const FRONTEND_TRIGGER_ENTER: u32 = 35;
 pub const FRONTEND_TRIGGER_CHANGED: u32 = 36;
+
+pub const FRONTEND_LIST_ROW_MODE: u32 = 2;
+
+// Frontend network host layout.
+pub const HOST_SETUP_SPAN: u32 = 0x11bdc;
+pub const HOST_SETUP_REGIONS: usize = 28;
+pub const HOST_SETUP_TEXTS: usize = 12;
+pub const HOST_SETUP_INITIAL_REGIONS: [usize; 10] = [1, 2, 7, 8, 10, 12, 13, 14, 3, 17];
+pub const HOST_SETUP_INITIAL_FONTS: [u32; 10] = [4, 1, 1, 1, 1, 1, 3, 3, 1, 3];
+pub const HOST_SETUP_COLOR_TEXTS: [usize; 4] = [2, 3, 4, 5];
+pub const HOST_SETUP_DETAIL_INSET: f32 = 20.;
+pub const HOST_SETUP_ACTION_REGIONS: [usize; 2] = [5, 6];
+pub const HOST_SETUP_ACTION_RGB: [[u8; 3]; 2] = [[80, 148, 34], [175, 6, 6]];
+pub const HOST_SETUP_SPIN_REGIONS: [usize; 4] = [18, 19, 20, 21];
+pub const HOST_SETUP_SPIN_VARIANTS: [usize; 4] = [0, 1, 0, 1];
+pub const HOST_SETUP_SPIN_MODE: u32 = 4;
+pub const HOST_SETUP_INPUT_REGION: usize = 13;
+pub const HOST_SETUP_INPUT_FONT: u32 = 3;
+pub const HOST_SETUP_INPUT_LIMIT: i32 = 16;
+pub const HOST_SETUP_FIRST_LIST_REGION: usize = 22;
+pub const HOST_SETUP_SECOND_LIST_REGION: usize = 17;
+pub const HOST_SETUP_FIRST_LIST_SHRINK: f32 = 130.;
+pub const HOST_SETUP_LIST_KEYS: [u32; 3] = [0, 100, 1];
+pub const HOST_SETUP_SCROLL_KEYS: [u32; 3] = [1, 101, 2];
+pub const HOST_SETUP_LIST_INSETS: [i32; 3] = [0, 3, 0];
+pub const HOST_SETUP_LIST_FONT: u32 = 2;
+pub const HOST_SETUP_TOGGLE_KEYS: [u32; 3] = [10, 11, 12];
+pub const HOST_SETUP_LABEL_KEYS: [u32; 3] = [0, 1, 3];
+pub const HOST_SETUP_TOGGLE_PEERS: [[usize; 2]; 3] = [[1, 2], [0, 2], [0, 1]];
+pub const HOST_SETUP_FOOTER_SHIFT: f32 = 241.;
+pub const HOST_SETUP_FOOTER_LIST_SHIFT: [f32; 2] = [25., 105.];
+pub const HOST_SETUP_FILE_ROWS: usize = 256;
+pub const HOST_SETUP_FILE_COLUMNS: usize = 256;
+pub const HOST_SETUP_CLEAR_COLUMNS: usize = 255;
+
+pub const HOST_SETUP_PREFERENCES: usize = 7;
+pub const HOST_SETUP_BACK_PANELS: [u8; 2] = [1, 21];
+
+pub const HOST_SETUP_ACTION_FONT: u32 = 1;
+pub const HOST_SETUP_SPIN_FONT: u32 = 3;
+pub const HOST_SETUP_LABEL_FONT: u32 = 1;
+pub const HOST_SETUP_TITLE_FONTS: [u32; 2] = [4, 1];
+pub const HOST_SETUP_NO_OBJECTIVE: u32 = 0;
+pub const HOST_SETUP_MONEY_OBJECTIVES: [u32; 2] = [3, 5];

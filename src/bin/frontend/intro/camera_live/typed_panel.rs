@@ -339,6 +339,7 @@ pub struct InputControl {
     pub max_width: i32,
     pub max_length: i32,
     pub enabled: u8,
+    pub node_disabled: u8,
     pub flag381: u8,
     pub file_name: bool,
     pub caret_color: u32,
@@ -357,6 +358,7 @@ impl InputControl {
             max_width: -1,
             max_length: -1,
             enabled: 0,
+            node_disabled: 0,
             flag381: 1,
             file_name: false,
             caret_color: values::INPUT_CARET_COLOR,
@@ -433,6 +435,53 @@ impl RetainedText {
         }
         self.text.x.resize(self.x.len(), 0);
         let result = self.text.layout(fonts);
+        if result.is_ok() {
+            for (out, &value) in self
+                .x
+                .iter_mut()
+                .zip(&self.text.x)
+                .take(self.text.group.count as usize)
+            {
+                *out = Some(value);
+            }
+        }
+        self.text.x.clear();
+        result
+    }
+}
+
+impl RetainedText {
+    pub fn append_caption(
+        &mut self,
+        fonts: &mut Fonts,
+        caption: &crate::intro::camera_live::property_child::Caption,
+    ) -> Result<(), String> {
+        use crate::intro::camera_live::property_child::Caption;
+        match caption {
+            Caption::Empty => self.text.literal441770_unaligned(fonts, b"", &mut self.x),
+            Caption::Id(id) => self.identifier(fonts, *id),
+            Caption::Bytes(bytes) => self.text.literal441770_unaligned(fonts, bytes, &mut self.x),
+            Caption::Glyphs(glyphs) => {
+                self.text
+                    .append_glyphs_unaligned(fonts, glyphs, &mut self.x)
+            }
+        }
+    }
+    pub fn clear_view(&mut self, fonts: &mut Fonts) -> Result<(), String> {
+        if self.text.style > 9 || !self.text.x.is_empty() {
+            return Err("Retained clear-view requires supported style and sole X owner".into());
+        }
+        if self.text.dirty != 0
+            && self
+                .x
+                .iter()
+                .take(self.text.group.count as usize)
+                .any(Option::is_none)
+        {
+            return Err("Retained clear-view reaches unwritten aligned X".into());
+        }
+        self.text.x = self.x.iter().map(|x| x.unwrap_or(0)).collect();
+        let result = self.text.clear_view(fonts);
         if result.is_ok() {
             for (out, &value) in self
                 .x

@@ -158,3 +158,77 @@ fn image_trigger_peer_failure_retains_activation_and_forbids_callback_replay() {
     assert!(t.event(&mut h, 4, 0).is_err());
     assert_eq!(h.events.len(), count);
 }
+
+#[test]
+fn selectable_rows_update_retained_x_state_markers_and_live_scroll_arrows() {
+    use super::super::super::property_child::Caption;
+    let mut fonts = fixture::fonts();
+    let mut list = Box::new(SelectableList::new(id(149), 151, [3., 8., 183., 128.]));
+    list.initialize().unwrap();
+    let resources = ScrollResources {
+        metric: [8, 10],
+        arrow_metric: [7, 9],
+        previous: [ImageRef::Null; 4],
+        next: [ImageRef::Invalid; 4],
+    };
+    let mut scroll = Scroll::new(id(157), 163, true);
+    scroll.initialize(12, 23, 137, &resources).unwrap();
+    list.attach(scroll.id).unwrap();
+    scroll.attach(list.id).unwrap();
+    list.add_row(
+        &mut fonts,
+        1,
+        &Caption::Bytes(b"Aster".to_vec()),
+        b"|",
+        Some(&mut scroll),
+    )
+    .unwrap();
+    assert_eq!(list.value, Some(values::FRONTEND_LIST_ROW_MODE));
+    assert_eq!(list.states[0], values::FRONTEND_LIST_ROW_MODE);
+    assert_eq!(list.enabled[0], 1);
+    assert_eq!(list.primary.x[0], Some(5));
+    assert!(list.primary.text.x.is_empty());
+    assert_eq!(scroll.extent, 0.);
+    assert_eq!(scroll.disabled, 1);
+    assert_eq!(scroll.previous.as_ref().unwrap().scalars[&0x333], 1);
+    list.associate(0, 167).unwrap();
+    let event = list.select_row(0).unwrap().unwrap();
+    assert_eq!((event.key, event.row), (151, 0));
+    assert_eq!(list.row_value(0).unwrap(), 167);
+    list.add_row(&mut fonts, 0, &Caption::Id(7), b"|", Some(&mut scroll))
+        .unwrap();
+    assert_eq!(list.secondary.text.group.count, 1);
+    assert!(list.select_row(1).unwrap().is_none());
+    for _ in 0..17 {
+        list.add_row(&mut fonts, 1, &Caption::Id(7), b"|", Some(&mut scroll))
+            .unwrap();
+    }
+    assert!(scroll.extent > 0.);
+    assert_eq!(scroll.disabled, 0);
+    assert_eq!(scroll.next.as_ref().unwrap().scalars[&0x333], 0);
+}
+#[test]
+fn selectable_row_alignment_failure_keeps_earlier_text_and_array_writes() {
+    use super::super::super::property_child::Caption;
+    let mut list = SelectableList::new(id(173), 179, [3., 8., 183., 128.]);
+    list.initialize().unwrap();
+    list.primary.text.style = 11;
+    let mut fonts = fixture::fonts();
+    assert!(
+        list.add_row(
+            &mut fonts,
+            1,
+            &Caption::Bytes(b"Birch".to_vec()),
+            b"|",
+            None
+        )
+        .is_err()
+    );
+    assert_eq!(list.primary.text.group.count, 1);
+    assert_eq!(list.states[0], values::FRONTEND_LIST_ROW_MODE);
+    assert_eq!(list.enabled[0], 0);
+    assert!(
+        list.add_row(&mut fonts, 1, &Caption::Id(7), b"|", None)
+            .is_err()
+    );
+}

@@ -16,6 +16,7 @@ pub struct Secondary {
     failed: bool,
     resume: Option<resume_construction::Resume>,
     session_browser: Option<session_browser_construction::SessionBrowser>,
+    host_setup: Option<host_setup_construction::HostSetup>,
 }
 impl Secondary {
     pub fn new(
@@ -61,6 +62,7 @@ impl Secondary {
             failed: false,
             resume: None,
             session_browser: None,
+            host_setup: None,
         })
     }
     pub fn group(&self) -> &PointerGroup {
@@ -153,3 +155,6 @@ mod tests;
 
 #[path = "session_browser_construction.rs"]
 pub(crate) mod session_browser_construction;
+
+#[path = "host_setup_construction.rs"]
+pub(crate) mod host_setup_construction;

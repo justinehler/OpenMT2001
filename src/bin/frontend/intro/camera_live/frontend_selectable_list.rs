@@ -225,6 +225,131 @@ impl SelectableList {
         }
         result
     }
+    pub fn add_row(
+        &mut self,
+        fonts: &mut Fonts,
+        enabled: u8,
+        caption: &super::super::property_child::Caption,
+        space: &[u8],
+        mut scroll: Option<&mut Scroll>,
+    ) -> Result<(), String> {
+        self.require_ready()?;
+        let result = (|| {
+            self.ensure()?;
+            let first = self.primary.text.group.count as usize;
+            self.value = Some(values::FRONTEND_LIST_ROW_MODE);
+            self.primary.append_caption(fonts, caption)?;
+            self.ensure()?;
+            for row in first..self.primary.text.group.count as usize {
+                self.states[row] = values::FRONTEND_LIST_ROW_MODE;
+                self.primary.text.colors[row] = 0;
+            }
+            if let Some(id) = self.indicator {
+                let scroll = scroll
+                    .as_deref_mut()
+                    .filter(|s| s.id == id)
+                    .ok_or("Selectable row requires its live scroll owner")?;
+                scroll.extent = self
+                    .primary
+                    .text
+                    .group
+                    .count
+                    .max(self.secondary.text.group.count) as f32;
+                scroll.recalculate_list(&super::super::property_child::ListRange {
+                    limit480: self.secondary.text.group.count as i32,
+                    limit2cc: self.primary.text.group.count as i32,
+                    first284: self.primary.text.visible as i32,
+                })?;
+            }
+            self.primary.clear_view(fonts)?;
+            self.secondary.clear_view(fonts)?;
+            let count = (self.primary.text.group.count as i32)
+                .wrapping_sub(self.secondary.text.group.count as i32)
+                .wrapping_sub(1);
+            if count >= 0 {
+                for _ in 0..count {
+                    self.secondary.text.literal441770_unaligned(
+                        fonts,
+                        space,
+                        &mut self.secondary.x,
+                    )?;
+                }
+            }
+            self.enabled[first] = enabled;
+            Ok(())
+        })();
+        if result.is_err() {
+            self.failed = true;
+        }
+        result
+    }
+    /// Caller immediately dispatches the returned source event before advancing
+    /// the containing operation. Disabled rows produce no event.
+    pub fn select_row(&mut self, index: usize) -> Result<Option<Selection>, String> {
+        self.require_ready()?;
+        if *self
+            .enabled
+            .get(index)
+            .ok_or("Selectable row index outside retained storage")?
+            == 0
+        {
+            return Ok(None);
+        }
+        self.selected.fill(0);
+        self.selected[index] = 1;
+        Ok(Some(Selection {
+            key: self.source_key,
+            row: index as u32,
+        }))
+    }
+    pub fn scroll_to(
+        &mut self,
+        index: i32,
+        mut scroll: Option<&mut Scroll>,
+        host: &mut impl super::frontend_controls::ScrollEvents,
+    ) -> Result<(), String> {
+        self.require_ready()?;
+        if self.chosen == Some(index) {
+            return Ok(());
+        }
+        self.primary.text.first = index as u32;
+        self.secondary.text.first = index as u32;
+        self.chosen = Some(index);
+        for (row, entry) in self.entries.iter_mut().enumerate() {
+            let offset = (row as i32)
+                .wrapping_sub(index)
+                .wrapping_mul(self.primary.text.pitch);
+            let top = (f64::from(offset)
+                + f64::from(self.primary.text.scroll)
+                + f64::from(self.bounds[1])) as f32;
+            entry.bounds = [
+                self.bounds[0],
+                top,
+                self.bounds[2],
+                top + values::FRONTEND_LIST_ENTRY_HEIGHT,
+            ];
+            if (row as u32) < self.primary.text.first
+                || (row as u32)
+                    >= self
+                        .primary
+                        .text
+                        .first
+                        .wrapping_add(self.primary.text.visible)
+            {
+                entry.shown = 0;
+            } else if entry.content != 0 {
+                entry.shown = 1;
+            }
+        }
+        if let Some(id) = self.indicator {
+            scroll
+                .as_deref_mut()
+                .filter(|s| s.id == id)
+                .ok_or("Selectable scroll requires actual attached indicator")?
+                .apply(index, host)?;
+        }
+        Ok(())
+    }
     pub fn associate(&mut self, row: usize, value: i32) -> Result<(), String> {
         self.require_ready()?;
         *self
@@ -243,3 +368,9 @@ impl SelectableList {
 #[cfg(test)]
 #[path = "frontend_selectable_tests.rs"]
 mod tests;
+
+#[must_use = "Dispatch the source row-selection callback synchronously"]
+pub struct Selection {
+    pub key: u32,
+    pub row: u32,
+}
