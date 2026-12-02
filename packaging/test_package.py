@@ -10,6 +10,7 @@ import shutil
 import stat
 import struct
 import subprocess
+import sys
 import tarfile
 import tempfile
 import unittest
@@ -118,7 +119,7 @@ class PackagingTests(unittest.TestCase):
             self.assertEqual(struct.unpack_from(">II", icon, 16), (256, 256))
             # The compile-time embed generator and archive use identical artwork.
             generated = root / "embedded.png"
-            subprocess.run(["python3", str(Path(__file__).with_name("linux") / "icon.py"), str(generated)], check=True)
+            subprocess.run([sys.executable, str(Path(__file__).with_name("linux") / "icon.py"), str(generated)], check=True)
             self.assertEqual(generated.read_bytes(), icon)
             for name in ("OpenMT2001.desktop", "openmt2001.png"):
                 with self.subTest(name=name):

@@ -18,6 +18,7 @@ openmt2001 = { path = "../.." }
 openmt-frontend = { path = "../frontend" }
 openmt-headless = { path = "../headless" }
 sha2 = "0.10"
+tempfile = "3"
 bytemuck = { version = "1.25.2", optional = true }
 chrono = { version = "0.4", default-features = false, features = ["clock"], optional = true }
 glam = { version = "0.33.7", optional = true }
@@ -34,7 +35,6 @@ windows-sys = { version = "0.61", optional = true, features = ["Win32_Foundation
 [dev-dependencies]
 openmt-frontend = { path = "../frontend", features = ["test-support"] }
 openmt-headless = { path = "../headless", features = ["test-support"] }
-tempfile = "3"
 
 [features]
 lua4 = ["openmt2001/lua4", "openmt-frontend/lua4"]
