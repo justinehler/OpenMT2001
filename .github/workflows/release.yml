@@ -11,28 +11,36 @@ concurrency:
 jobs:
   package:
     uses: ./.github/workflows/package.yml
-    secrets: inherit
   publish:
     needs: package
     # Dispatches (including a dispatch against a tag) can NEVER publish.
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    if: always() && needs.package.outputs.build-result == 'success' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
           path: dist
-          merge-multiple: true
+          merge-multiple: false
+      - name: Select platform archives (prefer notarized macOS)
+        id: archives
+        run: python3 packaging/package.py select-artifacts dist --github-output "$GITHUB_OUTPUT"
       - name: Verify archives and create release for the existing tag
         env:
+          MACOS_SIGNED: ${{ steps.archives.outputs.macos_signed }}
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
+          macos_notice='macOS build is ad-hoc sealed (not notarized)'
+          if [[ "$MACOS_SIGNED" == true ]]; then macos_notice='macOS build is Developer ID signed and notarized'; fi
           cd dist
           sha256sum --check SHA256SUMS
           gh release create "$RELEASE_TAG" openmt2001-* SHA256SUMS \
-            --verify-tag --title "OpenMT2001 $RELEASE_TAG" --generate-notes
+            --verify-tag --title "OpenMT2001 $RELEASE_TAG" --generate-notes --notes "$macos_notice"

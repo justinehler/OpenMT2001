@@ -1,13 +1,19 @@
 """Credential-free signing contracts: all macOS commands here are Linux stubs."""
 
+import contextlib
+import io
 import json
 import os
 from pathlib import Path
 import re
 import subprocess
+import sys
+import tarfile
 import tempfile
 from types import SimpleNamespace
 import unittest
+
+import package
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -15,9 +21,13 @@ SECRETS = ("MACOS_CERT_P12_BASE64", "MACOS_CERT_PASSWORD", "APPLE_API_KEY_P8_BAS
            "APPLE_API_KEY_ID", "APPLE_API_ISSUER_ID", "APPLE_TEAM_ID")
 
 
-def workflow_steps():
-    build = (ROOT / ".github/workflows/package.yml").read_text().split("  checksums:")[0]
-    return re.split(r"(?m)^      - ", build)[1:]
+def workflow_job(name):
+    workflow = (ROOT / ".github/workflows/package.yml").read_text()
+    return re.search(rf"(?ms)^  {name}:\n(.*?)(?=^  [a-z][a-z-]*:|\Z)", workflow)[1]
+
+
+def workflow_steps(job="macos-sign"):
+    return re.split(r"(?m)^      - ", workflow_job(job))[1:]
 
 
 def field(step, name):
@@ -27,27 +37,27 @@ def field(step, name):
 
 class WorkflowSigningTests(unittest.TestCase):
     def test_secret_environment_and_event_boundary(self):
-        steps = workflow_steps()
-        credential_steps = [step for step in steps if re.search(r"secrets\.(?:MACOS_CERT|APPLE_)", step)]
-        self.assertEqual(len(credential_steps), 1)
-        step = credential_steps[0]
-        condition = field(step, "if").removeprefix(">-").strip()
-        self.assertIn("github.event_name", condition)
-        # Execute the actual workflow allowlist against hostile and trusted callers.
-        expression = condition.replace("&&", " and ").replace("||", " or ")
-        expression = " ".join(expression.split())
+        job = workflow_job("macos-sign")
+        self.assertRegex(job, r"(?m)^    environment: release$")
+        self.assertRegex(job, r"(?m)^    needs: build$")
+        self.assertRegex(job, r"(?m)^    runs-on: macos-15$")
+        self.assertIn("    permissions:\n      contents: read\n", job)
+        condition = re.search(r"(?ms)^    if: >-\n(.*?)(?=^    [a-z])", job)[1].strip()
+        self.assertNotIn("pull_request", condition)
+        self.assertNotIn("tags", condition)
+        expression = " ".join(condition.replace("&&", " and ").replace("||", " or ").split())
         for event in ("pull_request", "pull_request_target", "workflow_run", "repository_dispatch",
                       "schedule", "workflow_dispatch", "push"):
             for ref in ("refs/heads/main", "refs/heads/contributor", "refs/tags/v1.2.3", "refs/tags/other"):
-                for platform in ("macOS", "Linux", "Windows"):
-                    with self.subTest(event=event, ref=ref, platform=platform):
-                        actual = eval(expression, {"__builtins__": {}}, {
-                            "github": SimpleNamespace(event_name=event, ref=ref),
-                            "runner": SimpleNamespace(os=platform),
-                            "startsWith": lambda value, prefix: value.startswith(prefix)})
-                        expected = platform == "macOS" and (event in ("schedule", "workflow_dispatch") or
-                            (event == "push" and (ref == "refs/heads/main" or ref.startswith("refs/tags/v"))))
-                        self.assertEqual(actual, expected)
+                with self.subTest(event=event, ref=ref):
+                    actual = eval(expression, {"__builtins__": {}}, {
+                        "github": SimpleNamespace(event_name=event, ref=ref)})
+                    self.assertEqual(actual, ref == "refs/heads/main" and
+                                     event in ("schedule", "workflow_dispatch", "push"))
+        steps = workflow_steps()
+        credential_steps = [step for step in steps if "secrets." in step]
+        self.assertEqual(len(credential_steps), 1)
+        step = credential_steps[0]
         self.assertEqual(set(re.findall(r"secrets\.(\w+)", step)), set(SECRETS))
         for line in step.splitlines():
             if "secrets." in line:
@@ -56,26 +66,37 @@ class WorkflowSigningTests(unittest.TestCase):
                 self.assertEqual(match[1], match[2])
         self.assertIn("        env:\n", step)
         workflow = (ROOT / ".github/workflows/package.yml").read_text()
-        declarations = workflow.split("    secrets:\n", 1)[1].split("permissions:", 1)[0]
-        self.assertEqual(set(re.findall(r"^      (\w+):", declarations, re.M)), set(SECRETS))
-        fallback = next(s for s in steps if s.startswith("name: Ad-hoc sign"))
-        self.assertEqual(field(fallback, "if"), "runner.os == 'macOS' && steps.macos-sign.outcome == 'skipped'")
+        outside_signing = workflow.replace(job, "")
+        self.assertNotRegex(outside_signing, r"secrets\.|MACOS_CERT|APPLE_")
+        self.assertNotRegex(workflow.split("jobs:")[0], r"(?m)^    secrets:")
+        fallback = next(s for s in workflow_steps("build") if s.startswith("name: Ad-hoc sign"))
+        self.assertEqual(field(fallback, "if"), "runner.os == 'macOS'")
         cleanup = next(s for s in steps if s.startswith("name: Clean up macOS signing"))
-        self.assertEqual(field(cleanup, "if"), "always() && runner.os == 'macOS'")
+        self.assertEqual(field(cleanup, "if"), "always()")
         self.assertIn("cleanup-macos-signing.sh", cleanup)
+        self.assertIn('run: test "$MACOS_SIGNED" = true', job)
         for caller in ("alpha.yml", "release.yml"):
-            self.assertIn("secrets: inherit", (ROOT / ".github/workflows" / caller).read_text())
+            content = (ROOT / ".github/workflows" / caller).read_text()
+            self.assertNotIn("secrets:", content)
+            self.assertNotRegex(content, r"MACOS_CERT|APPLE_")
 
-    def test_no_credential_tracing_or_new_actions(self):
+    def test_no_credential_tracing_and_only_pinned_actions_in_signing(self):
         steps = workflow_steps()
-        for step in steps:
+        uses = re.findall(r"(?:^uses:|^        uses:) (.*)", "\n".join(steps), re.M)
+        self.assertEqual(len(uses), 3)
+        for action, reference in zip(("checkout", "download-artifact", "upload-artifact"), uses):
+            self.assertRegex(reference, rf"^actions/{action}@[0-9a-f]{{40}} # v4\.\d+\.\d+$")
+        checkout = steps[0]
+        self.assertIn("persist-credentials: false", checkout)
+        self.assertNotIn("ref:", checkout)
+        self.assertNotRegex(workflow_job("macos-sign"), r"(?i)cache|pull_request|head_ref")
+        build_uses = re.findall(r"(?:^uses:|^        uses:) (\S+)", "\n".join(workflow_steps("build")), re.M)
+        self.assertEqual(build_uses, ["actions/checkout@v4", "actions/setup-python@v5", "Swatinem/rust-cache@v2",
+                                      "actions/cache@v4", "ilammy/setup-nasm@v1", "msys2/setup-msys2@v2",
+                                      "actions/upload-artifact@v4"])
+        for step in steps + workflow_steps("build"):
             self.assertNotRegex(step, r"\b(?:set|bash)\s+-\w*x")
             self.assertNotRegex(step, r'echo\s+["\']?\$\{?(?:MACOS|APPLE)')
-        uses = re.findall(r"(?:^uses:|^        uses:) (\S+)", "\n".join(steps), re.M)
-        self.assertEqual(uses, ["actions/checkout@v4", "actions/setup-python@v5", "Swatinem/rust-cache@v2",
-                                "actions/cache@v4", "ilammy/setup-nasm@v1", "msys2/setup-msys2@v2",
-                                "actions/upload-artifact@v4"])
-        for step in steps:
             if any(word in step for word in ("sign-macos.sh", "cleanup-macos-signing.sh")):
                 self.assertNotIn("uses:", step)
         for script in ("sign-macos.sh", "cleanup-macos-signing.sh"):
@@ -83,6 +104,130 @@ class WorkflowSigningTests(unittest.TestCase):
             self.assertNotRegex(content, r"\b(?:set|bash)\s+-\w*x")
             self.assertNotRegex(content, r'echo\s+["\']?\$\{?(?:MACOS|APPLE)')
             self.assertIn("set +x", content)
+
+    def test_archive_selection_and_publication_survive_signing_failure(self):
+        workflow = (ROOT / ".github/workflows/package.yml").read_text()
+        self.assertIn("value: ${{ jobs.checksums.outputs.build-result }}", workflow)
+        checksums = workflow_job("checksums")
+        self.assertIn("needs: [build, macos-sign]", checksums)
+        self.assertIn("if: always() && needs.build.result == 'success'", checksums)
+        self.assertIn("build-result: ${{ steps.build-result.outputs.result }}", checksums)
+        self.assertTrue(workflow_steps("checksums")[-1].startswith("name: Record successful platform builds"))
+        self.assertIn("run: echo 'result=success'", workflow_steps("checksums")[-1])
+        for name, dependency in (("alpha.yml", "build"), ("release.yml", "package")):
+            content = (ROOT / ".github/workflows" / name).read_text()
+            self.assertIn(f"if: always() && needs.{dependency}.outputs.build-result == 'success'", content)
+            self.assertIn("macOS build is ad-hoc sealed (not notarized)", content)
+            self.assertIn("${{ steps.archives.outputs.macos_signed }}", content)
+            self.assertIn('--notes "$macos_notice"' if name == "release.yml" else "${macos_notice}", content)
+            self.assertIn("select-artifacts dist", content)
+            self.assertNotIn("merge-multiple: true", content)
+        self.assertIn("select-artifacts dist", checksums)
+        self.assertIn("merge-multiple: false", checksums)
+        self.assertIn("gh release delete nightly --cleanup-tag --yes", (ROOT / ".github/workflows/alpha.yml").read_text())
+        self.assertIn("--verify-tag", (ROOT / ".github/workflows/release.yml").read_text())
+        restore = next(s for s in workflow_steps() if s.startswith("name: Restore staged"))
+        self.assertIn("mkdir _package", restore)
+        self.assertIn("tar -xzf unsigned/openmt2001-macos-arm64.tar.gz -C _package", restore)
+        self.assertNotIn("xattr", restore)
+        archive = next(s for s in workflow_steps() if s.startswith("name: Archive and inspect"))
+        self.assertIn("package.py archive --target macos-arm64", archive)
+        self.assertIn("package.py inspect dist/openmt2001-macos-arm64.tar.gz", archive)
+        signing = workflow_steps()
+        self.assertIn("name: openmt2001-macos-arm64-adhoc", signing[1])
+        self.assertIn("name: openmt2001-macos-arm64-signed", signing[-1])
+        self.assertIn("runner.os == 'macOS' && '-adhoc'", workflow_steps("build")[-1])
+
+
+class ArtifactSelectionTests(unittest.TestCase):
+    def fixture(self, root, kinds, checksums=False):
+        for target in package.TARGETS:
+            names = [f"openmt2001-macos-arm64-{kind}" for kind in kinds] if target == "macos-arm64" else [package.package_name(target)]
+            for name in names:
+                artifact = root / name
+                artifact.mkdir()
+                (artifact / package.archive_name(target)).write_bytes(name.encode())
+        if checksums:
+            (root / "SHA256SUMS").mkdir()
+            (root / "SHA256SUMS/SHA256SUMS").write_text("invented checksums")
+
+    def test_signed_preferred_adhoc_fallback_and_exactly_one_mac_archive(self):
+        for kinds in (("signed", "adhoc"), ("adhoc",), ("signed",)):
+            for with_checksums in (False, True):
+                with self.subTest(kinds=kinds, checksums=with_checksums), tempfile.TemporaryDirectory() as directory:
+                    root = Path(directory)
+                    self.fixture(root, kinds, with_checksums)
+                    selected = "signed" if "signed" in kinds else "adhoc"
+                    self.assertEqual(package.select_artifacts(root), selected == "signed")
+                    expected = {package.archive_name(target) for target in package.TARGETS}
+                    if with_checksums:
+                        expected.add("SHA256SUMS")
+                        self.assertEqual((root / "SHA256SUMS").read_text(), "invented checksums")
+                    self.assertEqual({path.name for path in root.iterdir()}, expected)
+                    self.assertEqual((root / package.archive_name("macos-arm64")).read_text(),
+                                     f"openmt2001-macos-arm64-{selected}")
+                    package.checksums(root)
+                    self.assertEqual(len((root / "SHA256SUMS").read_text().splitlines()), 3)
+
+    def test_missing_and_unexpected_artifacts_fail_before_mutation(self):
+        for kinds, extra in (((), False), (("adhoc",), True)):
+            with self.subTest(kinds=kinds), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                self.fixture(root, kinds)
+                if extra:
+                    (root / "openmt2001-macos-arm64-adhoc/unexpected").touch()
+                before = set(root.rglob("*"))
+                with self.assertRaises(ValueError):
+                    package.select_artifacts(root)
+                self.assertEqual(set(root.rglob("*")), before)
+
+    def test_cli_reports_selection_to_github_output(self):
+        for kinds in (("signed", "adhoc"), ("adhoc",)):
+            with self.subTest(kinds=kinds), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                artifacts = root / "artifacts"
+                artifacts.mkdir()
+                self.fixture(artifacts, kinds)
+                output = root / "output"
+                result = subprocess.run([sys.executable, str(ROOT / "packaging/package.py"), "select-artifacts",
+                                         str(artifacts), "--github-output", str(output)],
+                                        capture_output=True, text=True, check=True)
+                self.assertEqual(output.read_text(), f"macos_signed={str('signed' in kinds).lower()}\n")
+                self.assertIn("Selected macOS artifact:", result.stdout)
+
+
+class RearchiveTests(unittest.TestCase):
+    @unittest.skipUnless(os.name == "posix", "tar extraction preserves executable modes")
+    def test_extracted_package_can_be_stapled_and_rearchived_with_existing_writer(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            build, signing = root / "build", root / "signing"
+            required, _ = package.package_files("macos-arm64")
+            for name in required:
+                path = build / "_package" / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(b"invented package resource\n")
+            for name in ("openmt2001", "ffmpeg"):
+                (build / "_package/OpenMT2001.app/Contents/MacOS" / name).chmod(0o755)
+            unsigned = package.archive(build, "macos-arm64")
+            (signing / "_package").mkdir(parents=True)
+            subprocess.run(["tar", "-xzf", str(unsigned), "-C", str(signing / "_package")], check=True)
+            # Stand in for codesign/stapler; no native tools or secrets here.
+            app = signing / "_package/OpenMT2001.app"
+            (app / "Contents/_CodeSignature").mkdir()
+            (app / "Contents/_CodeSignature/CodeResources").write_bytes(b"invented seal")
+            (app / "Contents/CodeResources").write_bytes(b"invented staple")
+            final = package.archive(signing, "macos-arm64")
+            with contextlib.redirect_stdout(io.StringIO()):
+                package.inspect(final)
+            with tarfile.open(final) as bundle:
+                for name in required:
+                    self.assertEqual(bundle.extractfile(name).read(), b"invented package resource\n")
+                for name in ("openmt2001", "ffmpeg"):
+                    self.assertEqual(bundle.getmember(f"OpenMT2001.app/Contents/MacOS/{name}").mode, 0o755)
+                self.assertEqual(bundle.extractfile("OpenMT2001.app/Contents/CodeResources").read(), b"invented staple")
+                self.assertEqual(bundle.extractfile("OpenMT2001.app/Contents/_CodeSignature/CodeResources").read(),
+                                 b"invented seal")
 
 
 @unittest.skipUnless(os.name == "posix", "POSIX command stubs")
@@ -229,14 +374,17 @@ import pathlib, sys
                              ['/invented/Login Keychain-db', '/invented/System.keychain'])
 
     def test_archived_copy_must_pass_gatekeeper_and_stapler_when_signed(self):
-        step = next(step for step in workflow_steps() if step.startswith('name: Verify archived macOS'))
-        run = re.search(r'(?s)^        run: \|\n(.*)', step, re.M)[1]
-        run = '\n'.join(line[10:] for line in run.splitlines())
-        for signed in ('true', 'false'):
-            for overrides in ({}, {'SPCTL_STATUS': '1'}, {'STAPLER_STATUS': '1'}, {'ASSESSMENT': 'accepted source=Developer ID'}):
-                with self.subTest(signed=signed, overrides=overrides), tempfile.TemporaryDirectory() as directory:
+        for job, name in (("macos-sign", "name: Verify archived notarized macOS"),
+                          ("build", "name: Verify archived macOS")):
+            step = next(step for step in workflow_steps(job) if step.startswith(name))
+            run = re.search(r'(?s)^        run: \|\n(.*)', step, re.M)[1]
+            run = '\n'.join(line[10:] for line in run.splitlines())
+            for overrides in ({}, {'VERIFY_STATUS': '1'}, {'SPCTL_STATUS': '1'},
+                              {'STAPLER_STATUS': '1'}, {'ASSESSMENT': 'accepted source=Developer ID'}):
+                with self.subTest(job=job, overrides=overrides), tempfile.TemporaryDirectory() as directory:
                     root = Path(directory)
                     _, env = self.fixture(root)
-                    env.update(overrides, MACOS_SIGNED=signed)
+                    env.update(overrides)
                     result = subprocess.run(['bash', '-c', run], env=env, capture_output=True, text=True)
-                    self.assertEqual(result.returncode == 0, signed == 'false' or not overrides, result.stderr)
+                    expected = not overrides or (job == "build" and 'VERIFY_STATUS' not in overrides)
+                    self.assertEqual(result.returncode == 0, expected, result.stderr)
