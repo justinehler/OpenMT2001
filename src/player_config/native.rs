@@ -11,6 +11,7 @@ mod destination;
 #[cfg(test)]
 mod feedback_tests;
 mod language;
+mod publication;
 #[cfg(test)]
 mod wording_tests;
 pub use command::{Options, SetupFailure, resolve_with_options};
@@ -147,6 +148,9 @@ trait Dialogs {
     }
     fn data_destination(&mut self, default: &Path, _bytes: u64) -> Result<Option<PathBuf>, String> {
         Ok(Some(default.into()))
+    }
+    fn publish_config(&mut self, config: &Config, file: &Path) -> Result<(), String> {
+        config.save(file)
     }
     fn save_config(&self) -> bool {
         true
@@ -353,7 +357,7 @@ fn finish(
         );
     }
     if changed && dialogs.save_config() {
-        updated.save(file)?;
+        dialogs.publish_config(&updated, file)?;
     }
     *config = updated;
     Ok(Some(paths))
@@ -440,12 +444,23 @@ fn optional_patch(
                     true,
                     Some(report),
                     dialogs,
-                )?;
-                if result.is_some() {
-                    staged.retain();
-                    *config = updated;
-                }
-                return Ok(result);
+                );
+                return match result {
+                    Ok(Some(paths)) => {
+                        staged.retain();
+                        *config = updated;
+                        Ok(Some(paths))
+                    }
+                    Ok(None) => Ok(None),
+                    Err(error) => {
+                        if publication::must_retain(file, &staged.paths.assets, &error) {
+                            staged.retain();
+                            Err(publication::error(&error))
+                        } else {
+                            Err(error)
+                        }
+                    }
+                };
             }
         }
     }
@@ -700,12 +715,25 @@ fn resolve_workflow(
                         dialogs,
                         &data_directory,
                         source,
-                    )?;
-                    if result.is_some() && !updated.extensions.contains_key("patch_overlay") {
-                        staged.retain();
+                    );
+                    match result {
+                        Ok(paths) => {
+                            if paths.is_some() && !updated.extensions.contains_key("patch_overlay")
+                            {
+                                staged.retain();
+                            }
+                            *config = updated;
+                            Ok(paths)
+                        }
+                        Err(error) => {
+                            if publication::must_retain(path, &staged.paths.assets, &error) {
+                                staged.retain();
+                                Err(publication::error(&error))
+                            } else {
+                                Err(error)
+                            }
+                        }
                     }
-                    *config = updated;
-                    Ok(result)
                 };
                 import()
             }
@@ -715,6 +743,7 @@ fn resolve_workflow(
         }
         match result {
             Ok(paths) => return Ok(paths),
+            Err(error) if error.starts_with(publication::UNCERTAIN) => return Err(error),
             Err(error) if error.ends_with("Extraction cancelled; configuration unchanged") => {
                 return Ok(None);
             }
@@ -1169,6 +1198,90 @@ mod tests {
         );
         assert!(!config.exists());
         assert!(!data.exists());
+    }
+    #[test]
+    fn failed_config_publication_keeps_any_prepared_game_referenced_by_saved_settings() {
+        struct FailSave {
+            ui: Ui,
+            published: bool,
+            saves: usize,
+        }
+        impl Dialogs for FailSave {
+            fn pick_folder(&mut self) -> Option<PathBuf> {
+                self.ui.pick_folder()
+            }
+            fn pick_patch(&mut self, source: &str) -> PatchChoice {
+                self.ui.pick_patch(source)
+            }
+            fn retry(&mut self, message: &str) -> bool {
+                self.ui.errors.push(message.into());
+                false
+            }
+            fn continue_version(&mut self, _: &str) -> bool {
+                true
+            }
+            fn publish_config(&mut self, config: &Config, file: &Path) -> Result<(), String> {
+                self.saves += 1;
+                if self.published {
+                    config.save(file)?;
+                }
+                Err("injected settings publication failure".into())
+            }
+        }
+        for published in [false, true] {
+            for patched in [false, true] {
+                let temp = tempfile::tempdir().unwrap();
+                let source = temp.path().join("source");
+                if patched {
+                    install(&source);
+                    for path in ["parameters/example.prm", "scripts/DEFAULT/example.lua"] {
+                        std::fs::write(source.join(path), b"Rt8_hQ7_p3").unwrap();
+                    }
+                } else {
+                    super::super::disc::tests::synthetic(&source);
+                }
+                let file = temp.path().join("engine/config.json");
+                Config::default().save(&file).unwrap();
+                let before = std::fs::read(&file).unwrap();
+                let data = temp.path().join("data");
+                let mut ui = FailSave {
+                    ui: Ui::new(vec![source]),
+                    published,
+                    saves: 0,
+                };
+                if patched {
+                    let patch = temp.path().join("patch.exe");
+                    crate::patch::tests::synthetic_patch(&patch);
+                    ui.ui.patch = Some(patch);
+                }
+                let result =
+                    resolve_setup_with_data(true, &file, missing(temp.path()), &mut ui, || {
+                        Ok(data.clone())
+                    });
+                assert_eq!(
+                    ui.saves, 1,
+                    "every fixture must reach the save boundary: {:?}",
+                    ui.ui.errors
+                );
+                if published {
+                    let saved = Config::load(&file).unwrap().game.unwrap();
+                    assert!(
+                        saved.assets.is_dir(),
+                        "published settings must never point at a discarded prepared copy"
+                    );
+                    assert!(saved.executable.is_file());
+                    assert!(result.unwrap_err().starts_with(publication::UNCERTAIN));
+                    assert!(
+                        ui.ui.errors.is_empty(),
+                        "a published save failure must not offer to choose original files again"
+                    );
+                } else {
+                    assert!(result.unwrap().is_none());
+                    assert_eq!(std::fs::read(&file).unwrap(), before);
+                    assert_eq!(std::fs::read_dir(data).unwrap().count(), 0);
+                }
+            }
+        }
     }
     #[test]
     fn language_back_returns_to_game_files_and_disc_staging_is_cleaned() {
