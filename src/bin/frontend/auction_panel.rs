@@ -868,26 +868,10 @@ impl Assets {
         text: &[u8],
     ) -> Result<(), String> {
         let mut pages = self.fonts[font].clone();
-        let (offsets, copy) = openmt2001::prompt_queue::wrap(
-            &self.tabs[font],
-            text,
-            (bounds[2] - bounds[0]).trunc() as i32,
-        )?;
-        let height = [12., 10.][font];
-        let top = (bounds[1]
-            + ((bounds[3] - bounds[1]) - (offsets.len() - 1) as f32 * height) * 0.5)
-            .trunc();
-        for (i, pair) in offsets.windows(2).enumerate() {
-            let end = (pair[1] - 1).min(copy.len());
-            ui::text(
-                &mut pages,
-                &self.tabs[font],
-                &copy[pair[0].min(end)..end],
-                [bounds[0], top + i as f32 * height, bounds[2], bounds[3]],
-                true,
-                u32::MAX,
-            )?;
-        }
+        // Auction action, timer and sale captions select style 4. Share the
+        // measured W line height, glyph advances and integer centering already
+        // used by the map headings.
+        ui::text_widget_style4(&mut pages, &self.tabs[font], text, bounds, u32::MAX)?;
         surfaces.extend(pages);
         Ok(())
     }
