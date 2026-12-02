@@ -201,3 +201,6 @@ pub const AUCTION_FRAMES: AuctionFrames = AuctionFrames {
         [[1, 20], [21, 70], [71, 239]],
     ],
 };
+
+/// Name and cash offsets from the participant plate edges (0x414f90).
+pub const AUCTION_PARTICIPANT_TEXT_INSET: f32 = 2.;
