@@ -64,6 +64,7 @@ impl Intro {
                     });
                 let icon = if navigator_tooltip.is_none()
                     && view.strategic
+                    && !view.toolbar_right_held
                     && !view.options_visible()
                     && view.prompts.request().is_none()
                     && view.adjustment.is_none()

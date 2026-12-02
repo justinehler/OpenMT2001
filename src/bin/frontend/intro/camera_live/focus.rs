@@ -275,6 +275,7 @@ pub fn present(
         .and_then(|s| s.focus_category().map(|i| (i, s.pointer.xy)));
     let locator = if navigator.is_none()
         && view.strategic
+        && !view.toolbar_right_held
         && !view.game_options.open
         && view
             .ui_graph
@@ -334,6 +335,7 @@ pub(in crate::intro) fn update_player_hint(
     menu: Option<&crate::menu::Menu>,
 ) -> Result<(), String> {
     let hint = (view.strategic
+        && !view.toolbar_right_held
         && view.city_layers().hud_visible()
         && view
             .live_status
