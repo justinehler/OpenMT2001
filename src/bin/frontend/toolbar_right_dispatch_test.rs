@@ -837,6 +837,7 @@ fn tutorial_locator_controls_dispatch_over_prompt() {
             let presenter = pollster::block_on(Presenter::new(window)).unwrap();
             let assets = Assets::load(Paths {
                 compatibility: crate::compatibility::Mode::Modern,
+                offline_seed: None,
                 installer: params.parent().unwrap().parent().unwrap().to_path_buf(),
                 ffmpeg: PathBuf::from(
                     std::env::var("OPENMT2001_FFMPEG").unwrap_or_else(|_| "ffmpeg".into()),
