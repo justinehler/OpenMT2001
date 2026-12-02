@@ -103,8 +103,32 @@ impl Config {
     /// Startup may recover malformed engine metadata, but only after preserving
     /// it under a unique timestamped backup directory beside the original.
     /// Other I/O errors and future schemas still refuse without moving anything.
-    #[cfg(feature = "native")]
+    #[cfg(any(feature = "native", test))]
     fn load_for_startup(path: &Path, mut notice: impl FnMut(&str)) -> Result<Self, String> {
+        let bytes = match fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(Self::default());
+            }
+            Err(error) => return Err(format!("{}: {error}", path.display())),
+        };
+        match serde_json::from_slice::<Self>(&bytes) {
+            Ok(config) => config
+                .validate_version()
+                .map_err(|error| format!("{}: {error}", path.display())),
+            Err(_) => Self::recover_for_startup(path, &mut notice),
+        }
+    }
+    #[cfg(any(feature = "native", test))]
+    fn recover_for_startup(path: &Path, mut notice: impl FnMut(&str)) -> Result<Self, String> {
+        let parent = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        crate::durable_write::source_paths::check(path).map_err(|e| e.to_string())?;
+        let _lock = crate::durable_write::lock_directory(parent).map_err(|e| e.to_string())?;
+        // The bytes that triggered recovery may already have been replaced by
+        // another instance. Re-read only after taking the writer's exclusion.
         let bytes = match fs::read(path) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -119,9 +143,18 @@ impl Config {
             Err(error) => {
                 let failure = format!("{}: Invalid configuration: {error}", path.display());
                 let preserve = || -> Result<PathBuf, Box<dyn std::error::Error>> {
-                    let parent = path
-                        .parent()
-                        .ok_or("Configuration has no parent directory")?;
+                    crate::durable_write::source_paths::check(path)?;
+                    crate::durable_write::sync_directory(parent)?;
+                    if !fs::symlink_metadata(path)?.file_type().is_file() {
+                        return Err("Configuration recovery requires a regular file".into());
+                    }
+                    // Flush the bytes being preserved, as well as both renamed
+                    // directory entries. Windows needs write access to flush.
+                    fs::OpenOptions::new()
+                        .read(true)
+                        .write(true)
+                        .open(path)?
+                        .sync_all()?;
                     let filename = path.file_name().ok_or("Configuration has no filename")?;
                     let timestamp = std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)?
@@ -132,9 +165,14 @@ impl Config {
                     let directory = tempfile::Builder::new()
                         .prefix(&prefix)
                         .tempdir_in(parent)?;
+                    crate::durable_write::sync_directory(directory.path())?;
                     let backup = directory.path().join(filename);
                     fs::rename(path, &backup)?;
-                    let _ = directory.keep();
+                    // Retain the backup before any fallible post-rename work;
+                    // RAII cleanup must never remove the preserved bytes.
+                    let directory = directory.keep();
+                    crate::durable_write::sync_directory(&directory)?;
+                    crate::durable_write::sync_directory(parent)?;
                     Ok(backup)
                 };
                 let backup = preserve().map_err(|error| {
@@ -250,6 +288,61 @@ fn config_path_for(os: &str, env: impl Fn(&str) -> Option<PathBuf>) -> Result<Pa
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn startup_recovery_rechecks_a_config_replaced_after_the_initial_read() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("config.json");
+        fs::write(&path, b"invented damaged config").unwrap();
+        let stale = fs::read(&path).unwrap();
+        assert!(serde_json::from_slice::<Config>(&stale).is_err());
+        let replacement = br#"{"version":1,"invented":{"setting":true}}"#;
+        fs::write(&path, replacement).unwrap();
+        let config =
+            Config::recover_for_startup(&path, |_| panic!("valid config was recovered")).unwrap();
+        assert_eq!(config.extensions["invented"]["setting"], true);
+        assert_eq!(fs::read(&path).unwrap(), replacement);
+        assert!(
+            !fs::read_dir(root.path())
+                .unwrap()
+                .any(|e| e.unwrap().path().is_dir())
+        );
+    }
+
+    #[test]
+    fn startup_recovery_refuses_busy_storage_without_moving_bytes() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("config.json");
+        fs::write(&path, b"invented damaged config").unwrap();
+        let stage = crate::durable_write::PreparedWrite::new(&path).unwrap();
+        let mut notices = Vec::new();
+        let result = Config::load_for_startup(&path, |message| notices.push(message.to_owned()));
+        assert!(result.is_err());
+        assert!(notices.is_empty());
+        assert_eq!(fs::read(&path).unwrap(), b"invented damaged config");
+        drop(stage);
+        Config::load_for_startup(&path, |_| {}).unwrap();
+        assert!(!path.exists());
+        let backup = fs::read_dir(root.path())
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .find(|p| p.is_dir())
+            .unwrap();
+        assert_eq!(
+            fs::read(backup.join("config.json")).unwrap(),
+            b"invented damaged config"
+        );
+    }
+    #[test]
+    fn startup_recovery_refuses_protected_source_without_creating_backups() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("config.json");
+        fs::write(&path, b"Rv6!input#h3").unwrap();
+        crate::durable_write::source_paths::protect(&[root.path().to_owned()]).unwrap();
+        assert!(Config::load_for_startup(&path, |_| {}).is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"Rv6!input#h3");
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
+    }
+
     #[test]
     fn extension_sections_survive_setup_path_save_and_atomic_replacement() {
         let temp = tempfile::tempdir().unwrap();
