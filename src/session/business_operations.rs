@@ -193,6 +193,51 @@ impl Session<'_> {
             inputs,
         })
     }
+    /// Property income/efficiency pages publish only their selected period.
+    /// Snapshot construction remains read-only; the displayed page requests this.
+    pub fn publish_property_report_completion(
+        &mut self,
+        category: usize,
+        today: bool,
+    ) -> Result<(), String> {
+        let city = &mut self.world.city;
+        let memberships =
+            crate::building_pool::category_chains(&city.categories, &city.buildings, 0x591318)?;
+        let members = memberships
+            .get(category)
+            .ok_or("property report category outside pool")?;
+        for &building in members {
+            let id = word(&city.buildings[building], 0x1c);
+            if id == u32::MAX {
+                continue;
+            }
+            let business = city
+                .ledgers
+                .businesses
+                .get_mut(id as usize)
+                .ok_or("property report business outside pool")?;
+            let kind = word(business, 4) as usize;
+            let info = city
+                .catalog
+                .info
+                .row(kind)
+                .ok_or("property report catalog missing")?;
+            let products = city
+                .catalog
+                .products
+                .get(kind)
+                .ok_or("property report products missing")?;
+            crate::business_report::update_completion(
+                business,
+                usize::from(info[0x4c]),
+                products,
+                self.world.clock.hour() as i32,
+                today,
+            )?;
+        }
+        Ok(())
+    }
+
     pub fn inspect_business_operations(
         &mut self,
         building: usize,

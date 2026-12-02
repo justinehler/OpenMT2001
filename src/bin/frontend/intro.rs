@@ -1293,6 +1293,10 @@ enum FreshRequest {
     },
     ToggleSpeed,
     ComparisonMode(usize),
+    PropertyReportCompletion {
+        category: usize,
+        today: bool,
+    },
     DismissPrompt(u32, Option<mpsc::Sender<Vec<crate::prompt::Request>>>),
     TutorialControl(u32),
     TutorialProducer {

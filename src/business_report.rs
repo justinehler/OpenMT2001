@@ -337,31 +337,66 @@ fn row(label: u32, value: Value) -> Row {
     Row { label, value }
 }
 
-///462740(true) computes the completion byte published by a business report.
-fn accent(w: &Inputs<'_>, count: usize) -> Result<bool, String> {
-    if w.hour < 6 {
-        return Ok(false);
+///462740's mode-specific completion query, shared by detail and property reports.
+pub fn completion(
+    business: &[u8; 544],
+    count: usize,
+    products: &[[u32; 2]; 6],
+    hour: i32,
+    today: bool,
+) -> Result<bool, String> {
+    if count > 6 {
+        return Err("business report product count exceeds six".into());
     }
-    let b = &*w.business;
-    match word(b, 0) {
-        0 => Ok((0..count).map(|i| short(b, 0x80 + i * 0x34)).sum::<u32>() == 0),
-        1 => {
-            let residents = if word(b, 4) == 42 {
-                short(b, 0x10)
+    let history = || -> Result<usize, String> {
+        let bank = usize::from(business[0x209]);
+        if bank >= 4 {
+            return Err("business report history period outside four".into());
+        }
+        Ok(bank)
+    };
+    match word(business, 0) {
+        _ if today && hour < 6 => Ok(false),
+        0 => {
+            let offset = if today || hour < 6 {
+                0x80
             } else {
-                let period = usize::from(b[0x209]);
-                if period >= 4 {
-                    return Err("business report history period outside four".into());
-                }
+                0x8a + history()? * 2
+            };
+            Ok((0..count)
+                .map(|i| short(business, offset + i * 0x34))
+                .sum::<u32>()
+                == 0)
+        }
+        1 if !today => Ok(short(business, 0x12) == short(business, 0xe)),
+        1 => {
+            let residents = if word(business, 4) == 42 {
+                short(business, 0x10)
+            } else {
+                let period = history()?;
                 (0..count)
-                    .filter(|&i| w.products[i][0] != u32::MAX)
-                    .map(|i| short(b, 0x82 + i * 0x34 + period * 2))
+                    .filter(|&i| products[i][0] != u32::MAX)
+                    .map(|i| short(business, 0x82 + i * 0x34 + period * 2))
                     .sum()
             };
-            Ok(residents == short(b, 0xe))
+            Ok(residents == short(business, 0xe))
         }
         _ => Ok(false),
     }
+}
+
+/// Publish the query into the authoritative record, including clearing a stale flag.
+pub fn update_completion(
+    business: &mut [u8; 544],
+    count: usize,
+    products: &[[u32; 2]; 6],
+    hour: i32,
+    today: bool,
+) -> Result<bool, String> {
+    business[0x21d] = 0;
+    let completed = completion(business, count, products, hour, today)?;
+    business[0x21d] = u8::from(completed);
+    Ok(completed)
 }
 
 pub fn inspect(w: &mut Inputs<'_>, image: &crate::pe::PeImage<'_>) -> Result<Report, String> {
@@ -370,9 +405,7 @@ pub fn inspect(w: &mut Inputs<'_>, image: &crate::pe::PeImage<'_>) -> Result<Rep
         return Err("business report product count exceeds six".into());
     }
     // 407010 publishes 462740's result into the live record before building rows.
-    w.business[0x21d] = 0;
-    let accented = accent(w, count)?;
-    w.business[0x21d] = u8::from(accented);
+    let accented = update_completion(w.business, count, w.products, w.hour, true)?;
     let b = &*w.business;
     let class = word(b, 0);
     let mut income = Sum::from_f32(0.)?;
@@ -494,6 +527,34 @@ pub fn inspect(w: &mut Inputs<'_>, image: &crate::pe::PeImage<'_>) -> Result<Rep
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn completion_periods_publish_independent_values() {
+        let mut business = [0; 544];
+        let products = [[u32::MAX; 2]; 6];
+        business[0x80..0x82].copy_from_slice(&7u16.to_le_bytes());
+        // Yesterday's depletion is empty while today's stock remains available.
+        for (hour, today, expected) in [(9, false, true), (9, true, false), (3, false, false)] {
+            business[0x21d] = u8::from(!expected);
+            assert_eq!(
+                update_completion(&mut business, 1, &products, hour, today).unwrap(),
+                expected
+            );
+            assert_eq!(business[0x21d], u8::from(expected));
+        }
+        business[..4].copy_from_slice(&1u32.to_le_bytes());
+        business[4..8].copy_from_slice(&42u32.to_le_bytes());
+        business[0xe..0x10].copy_from_slice(&3u16.to_le_bytes());
+        business[0x10..0x12].copy_from_slice(&1u16.to_le_bytes());
+        business[0x12..0x14].copy_from_slice(&3u16.to_le_bytes());
+        for (today, expected) in [(false, true), (true, false)] {
+            assert_eq!(
+                update_completion(&mut business, 1, &products, 9, today).unwrap(),
+                expected
+            );
+            assert_eq!(business[0x21d], u8::from(expected));
+        }
+    }
+
     #[test]
     fn report_publishes_and_clears_saved_completion() {
         let mut bytes = vec![0; 0x200];
