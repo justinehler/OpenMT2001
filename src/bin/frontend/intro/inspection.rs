@@ -1328,7 +1328,6 @@ impl Inspection {
             || self.save_visible()
             || self.toolbar_right_held
             || self.chat_panel.open
-            || self.prompts.blocks_controls()
             || self.stats_requested
             || self
                 .live_status
@@ -1337,13 +1336,29 @@ impl Inspection {
         {
             return false;
         }
+        let prompt_occupied = self.prompts.request().is_some()
+            && (self.prompts.input_captured()
+                || menu.is_some_and(|menu| {
+                    self.pointer.is_some_and(|point| {
+                        menu.prompt_assets().input_occupied(
+                            point.map(|v| v as f32 * 0.5),
+                            self.live_status
+                                .as_ref()
+                                .map_or([0.; 2], |s| s.tutorial_interaction.prompt_offset()),
+                        )
+                    })
+                }));
+        if prompt_occupied {
+            return false;
+        }
+        let prompt_blocks = self.prompts.blocks_controls();
         let disabled = self
             .live_status
             .as_ref()
             .is_some_and(|s| s.tutorial_session || s.tutorial_controls.all_disabled);
         if self.over_navigation()
             && self.auction.scene.is_none()
-            && (!disabled
+            && (!(disabled || prompt_blocks)
                 || self
                     .live_status
                     .as_ref()
@@ -1355,11 +1370,10 @@ impl Inspection {
         {
             return true;
         }
-        if disabled
-            || !self
-                .live_status
-                .as_ref()
-                .is_some_and(|s| s.time_display.visible)
+        if !self
+            .live_status
+            .as_ref()
+            .is_some_and(|s| s.time_display.visible)
         {
             return false;
         }
@@ -1370,8 +1384,20 @@ impl Inspection {
         let pointer = self.pointer.map(|p| p.map(|v| v as f32 * 0.5));
         pointer
             .and_then(|point| self.time_target(time, point, auction))
-            .is_some()
+            .is_some_and(|button| {
+                button == crate::time_panel::Button::Options
+                    || !prompt_blocks
+                        && self
+                            .live_status
+                            .as_ref()
+                            .is_none_or(|s| !s.tutorial_controls.all_disabled)
+            })
             || (!auction
+                && !prompt_blocks
+                && self
+                    .live_status
+                    .as_ref()
+                    .is_none_or(|s| !s.tutorial_controls.all_disabled)
                 && (self.ui_graph.is_none()
                     || self.graph_input(camera_live::ui_graph::PanelId::Clock))
                 && self
@@ -2008,6 +2034,7 @@ impl Intro {
         if let Some(view) = &mut self.inspection
             && active
             && view.city_layers().hud_visible()
+            && view.interface_input_enabled()
         {
             if view.main_panel_visible() {
                 view.details_transition.advance(view.details_visible);

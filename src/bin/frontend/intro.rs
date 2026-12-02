@@ -3304,3 +3304,11 @@ mod planner_widget_live_tests;
 #[cfg(test)]
 #[path = "intro/panel_feedback_tests.rs"]
 mod panel_feedback_tests;
+
+#[cfg(test)]
+#[path = "intro/rereview_live_tests.rs"]
+mod rereview_live_tests;
+
+#[cfg(test)]
+#[path = "intro/rereview_city_scroll_live_tests.rs"]
+mod rereview_city_scroll_live_tests;

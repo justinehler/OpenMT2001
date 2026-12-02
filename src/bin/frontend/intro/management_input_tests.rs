@@ -36,13 +36,13 @@ fn candidate_tap_waits_for_held_service_and_drag_follows_enabled_rows() {
             assert!(mouse(&mut view, &assets, MouseButton::Left, true));
             assert_eq!(view.operations.selected, None);
             mouse(&mut view, &assets, MouseButton::Left, false);
-            held(&mut view, &assets);
+            held(&mut view, &assets, false);
             assert_eq!(
                 view.operations.selected, None,
                 "an unserviced tap selects nothing"
             );
             mouse(&mut view, &assets, MouseButton::Left, true);
-            held(&mut view, &assets);
+            held(&mut view, &assets, false);
             assert_eq!(view.operations.selected, Some(0));
             pointer(&mut view, [20, top + 15]);
             view.operations
@@ -52,10 +52,10 @@ fn candidate_tap_waits_for_held_service_and_drag_follows_enabled_rows() {
                 Some(0),
                 "motion alone does not select"
             );
-            held(&mut view, &assets);
+            held(&mut view, &assets, false);
             assert_eq!(view.operations.selected, Some(1));
             pointer(&mut view, [300, 400]);
-            held(&mut view, &assets);
+            held(&mut view, &assets, false);
             assert_eq!(
                 view.operations.selected,
                 Some(1),
@@ -63,7 +63,7 @@ fn candidate_tap_waits_for_held_service_and_drag_follows_enabled_rows() {
             );
             mouse(&mut view, &assets, MouseButton::Left, false);
             pointer(&mut view, [20, top + 25]);
-            held(&mut view, &assets);
+            held(&mut view, &assets, false);
             assert_eq!(
                 view.operations.selected,
                 Some(1),
@@ -76,14 +76,14 @@ fn candidate_tap_waits_for_held_service_and_drag_follows_enabled_rows() {
                 .unwrap()
                 .permissions
                 .convert = false;
-            held(&mut view, &assets);
+            held(&mut view, &assets, false);
             assert_eq!(
                 view.operations.selected,
                 Some(1),
                 "disabled list cannot change choice"
             );
             view.details_visible = false;
-            held(&mut view, &assets);
+            held(&mut view, &assets, false);
             assert!(
                 !view.operations.captured(),
                 "hidden panel cancels the gesture"
@@ -104,13 +104,13 @@ fn track_tap_and_motion_wait_for_held_service() {
             assert!(mouse(&mut view, &assets, MouseButton::Left, true));
             assert_eq!(view.operations.scroll, 0);
             mouse(&mut view, &assets, MouseButton::Left, false);
-            held(&mut view, &assets);
+            held(&mut view, &assets, false);
             assert_eq!(
                 view.operations.scroll, 0,
                 "unserviced track tap leaves position alone"
             );
             mouse(&mut view, &assets, MouseButton::Left, true);
-            held(&mut view, &assets);
+            held(&mut view, &assets, false);
             let middle = view.operations.scroll;
             assert!(middle > 0);
             pointer(&mut view, [188, 400]);
@@ -119,7 +119,7 @@ fn track_tap_and_motion_wait_for_held_service() {
                 view.operations.scroll, middle,
                 "motion alone leaves position alone"
             );
-            held(&mut view, &assets);
+            held(&mut view, &assets, false);
             let bottom = view.operations.scroll;
             assert!(
                 bottom > middle,
@@ -127,7 +127,7 @@ fn track_tap_and_motion_wait_for_held_service() {
             );
             mouse(&mut view, &assets, MouseButton::Left, false);
             pointer(&mut view, [188, 110]);
-            held(&mut view, &assets);
+            held(&mut view, &assets, false);
             assert_eq!(view.operations.scroll, bottom, "release ends track capture");
         })
         .unwrap()
@@ -155,7 +155,7 @@ fn wheel_uses_the_same_physical_row_range_as_the_live_track() {
                 pointer(&mut view, point);
                 mouse(&mut view, &assets, MouseButton::Left, true);
                 pointer(&mut view, [point[0], 400]);
-                held(&mut view, &assets);
+                held(&mut view, &assets, false);
                 mouse(&mut view, &assets, MouseButton::Left, false);
                 let bottom = view.operations.scroll;
                 let count = view
@@ -205,7 +205,7 @@ fn refused_candidate_action_keeps_quote_and_allows_retry_then_acceptance_clears_
             view.operations.inspection.as_mut().unwrap().conversions[1].price = 456.75;
             pointer(&mut view, [20, assets.layout.list_top as i32 + 15]);
             mouse(&mut view, &assets, MouseButton::Left, true);
-            held(&mut view, &assets);
+            held(&mut view, &assets, false);
             mouse(&mut view, &assets, MouseButton::Left, false);
             assert_eq!(view.operations.selected, Some(1));
             let [l, t, r, b] = assets.layout.action;
@@ -244,7 +244,7 @@ fn refused_candidate_action_keeps_quote_and_allows_retry_then_acceptance_clears_
 }
 
 #[test]
-fn right_override_blocks_candidate_and_track_holds_and_cancels_prior_capture() {
+fn right_override_suspends_candidate_and_track_holds_without_canceling_capture() {
     std::thread::Builder::new()
         .stack_size(16 * 1024 * 1024)
         .spawn(|| {
@@ -259,7 +259,7 @@ fn right_override_blocks_candidate_and_track_holds_and_cancels_prior_capture() {
                 assert_eq!(view.mouse_buttons, [false; 2]);
                 assert!(view.toolbar_right_held);
                 mouse(&mut view, &assets, MouseButton::Left, true);
-                held(&mut view, &assets);
+                held(&mut view, &assets, false);
                 mouse(&mut view, &assets, MouseButton::Left, false);
                 assert_eq!(
                     (view.operations.selected, view.operations.scroll),
@@ -270,7 +270,7 @@ fn right_override_blocks_candidate_and_track_holds_and_cancels_prior_capture() {
                 view.track_panel_right_button(MouseButton::Right, false);
                 mouse(&mut view, &assets, MouseButton::Right, false);
                 mouse(&mut view, &assets, MouseButton::Left, true);
-                held(&mut view, &assets);
+                held(&mut view, &assets, false);
                 let before = (view.operations.selected, view.operations.scroll);
                 if track {
                     assert!(before.1 > 0);
@@ -281,19 +281,160 @@ fn right_override_blocks_candidate_and_track_holds_and_cancels_prior_capture() {
                 view.track_panel_right_button(MouseButton::Right, true);
                 mouse(&mut view, &assets, MouseButton::Right, true);
                 pointer(&mut view, next);
-                held(&mut view, &assets);
+                held(&mut view, &assets, false);
                 assert_eq!((view.operations.selected, view.operations.scroll), before);
-                assert!(!view.operations.captured());
+                assert!(view.operations.captured());
                 view.track_panel_right_button(MouseButton::Right, false);
                 mouse(&mut view, &assets, MouseButton::Right, false);
                 mouse(&mut view, &assets, MouseButton::Left, false);
-                held(&mut view, &assets);
+                held(&mut view, &assets, false);
                 assert_eq!((view.operations.selected, view.operations.scroll), before);
                 mouse(&mut view, &assets, MouseButton::Left, true);
-                held(&mut view, &assets);
+                held(&mut view, &assets, false);
                 assert_ne!((view.operations.selected, view.operations.scroll), before);
                 mouse(&mut view, &assets, MouseButton::Left, false);
             }
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+#[test]
+fn player_pause_suspends_held_management_service_without_replaying_clicks() {
+    std::thread::Builder::new()
+        .stack_size(16 * 1024 * 1024)
+        .spawn(|| {
+            let (assets, mut view) = fixture();
+            let mut status = crate::live_host::Status::routing_test_fixture();
+            status.player_panels = [true; 2];
+            view.live_status = Some(status);
+            let top = assets.layout.list_top as i32;
+            pointer(&mut view, [20, top + 5]);
+            view.live_status.as_mut().unwrap().interface_input_enabled = false;
+            mouse(&mut view, &assets, MouseButton::Left, true);
+            held(&mut view, &assets, false);
+            mouse(&mut view, &assets, MouseButton::Left, false);
+            assert_eq!(view.operations.selected, None);
+            assert!(!view.operations.captured());
+            view.live_status.as_mut().unwrap().interface_input_enabled = true;
+            mouse(&mut view, &assets, MouseButton::Left, true);
+            view.live_status.as_mut().unwrap().interface_input_enabled = false;
+            held(&mut view, &assets, false);
+            assert_eq!(view.operations.selected, None);
+            assert!(view.operations.captured());
+            view.live_status.as_mut().unwrap().interface_input_enabled = true;
+            held(&mut view, &assets, false);
+            assert_eq!(view.operations.selected, Some(0));
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+#[test]
+fn blank_and_continuation_list_presses_can_drag_to_enabled_candidates_beside_prompts() {
+    std::thread::Builder::new()
+        .stack_size(16 * 1024 * 1024)
+        .spawn(|| {
+            for wrapped in [false, true] {
+                let (assets, mut view) = fixture();
+                let (assets, mut operations) = if wrapped {
+                    crate::business_view::wrapped_candidate_input_fixture()
+                } else {
+                    (assets, std::mem::take(&mut view.operations))
+                };
+                operations.mode = 3;
+                if !wrapped {
+                    operations
+                        .inspection
+                        .as_mut()
+                        .unwrap()
+                        .conversions
+                        .truncate(1);
+                }
+                view.operations = operations;
+                let mut status = crate::live_host::Status::routing_test_fixture();
+                status.player_panels = [true; 2];
+                status.tutorial_session = true;
+                status.tutorial_enabled_controls = vec![40];
+                view.live_status = Some(status);
+                view.prompts.submit(crate::prompt::Request {
+                    script: None,
+                    dialog: None,
+                    title: 0,
+                    body: 0,
+                    dismissal_id: 0,
+                    card: None,
+                });
+                assert!(view.prompts.blocks_controls());
+                let top = assets.layout.list_top as i32;
+                pointer(&mut view, [20, top + if wrapped { 15 } else { 25 }]);
+                mouse(&mut view, &assets, MouseButton::Left, true);
+                held(&mut view, &assets, false);
+                assert_eq!(view.operations.selected, None);
+                assert!(view.operations.captured());
+                pointer(&mut view, [20, top + 5]);
+                held(&mut view, &assets, false);
+                assert_eq!(view.operations.selected, Some(0));
+                mouse(&mut view, &assets, MouseButton::Left, false);
+                assert!(!view.operations.captured());
+            }
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+#[test]
+fn opening_body_keeps_pause_and_right_override_gates_until_activation() {
+    std::thread::Builder::new()
+        .stack_size(16 * 1024 * 1024)
+        .spawn(|| {
+            let (assets, mut view) = fixture();
+            let mut status = crate::live_host::Status::routing_test_fixture();
+            status.player_panels = [true; 2];
+            view.live_status = Some(status);
+            pointer(&mut view, [20, assets.layout.list_top as i32 + 5]);
+            assert!(mouse(&mut view, &assets, MouseButton::Left, true));
+            assert!(view.operations.captured());
+            view.track_panel_right_button(MouseButton::Right, true);
+            view.details_visible = false;
+            for _ in 0..9 {
+                view.details_transition.advance(false);
+            }
+            view.details_visible = true;
+            held(&mut view, &assets, false);
+            assert!(
+                view.operations.captured(),
+                "right override retains the armed child"
+            );
+            assert_eq!(view.operations.selected, None);
+            view.track_panel_right_button(MouseButton::Right, false);
+            held(&mut view, &assets, false);
+            assert!(
+                !view.operations.captured(),
+                "inactive body retires the old gesture"
+            );
+            view.live_status.as_mut().unwrap().interface_input_enabled = false;
+            mouse(&mut view, &assets, MouseButton::Left, true);
+            held(&mut view, &assets, false);
+            assert!(!view.operations.captured());
+            assert_eq!(view.operations.selected, None);
+            view.live_status.as_mut().unwrap().interface_input_enabled = true;
+            for _ in 0..8 {
+                view.details_transition.advance(true);
+                assert!(!mouse(&mut view, &assets, MouseButton::Left, true));
+                held(&mut view, &assets, false);
+                mouse(&mut view, &assets, MouseButton::Left, false);
+                assert!(!view.operations.captured());
+                assert_eq!(view.operations.selected, None);
+            }
+            view.details_transition.advance(true);
+            assert!(mouse(&mut view, &assets, MouseButton::Left, true));
+            held(&mut view, &assets, false);
+            assert_eq!(view.operations.selected, Some(0));
+            mouse(&mut view, &assets, MouseButton::Left, false);
         })
         .unwrap()
         .join()

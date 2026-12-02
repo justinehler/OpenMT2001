@@ -275,3 +275,61 @@ fn vote_confirmation_hover_and_held_backings_follow_live_pointer() {
         assert!(requests.try_recv().is_err(), "release activates once");
     });
 }
+
+#[test]
+#[ignore = "requires supplied host assets and an offscreen GPU; invented controls through Intro input"]
+fn paused_opening_waits_for_resume_and_preserves_right_override_edges() {
+    with_intro(|intro| {
+        intro.inspection.as_mut().unwrap().detail_bounds = [40., 40., 70., 70.];
+        intro.inspection_cursor([110., 110.], [1280, 960]);
+        for down in [true, false] {
+            intro.inspection_mouse(MouseButton::Left, down);
+        }
+        for _ in 0..9 {
+            intro.feedback_pass();
+        }
+        for down in [true, false] {
+            intro.inspection_mouse(MouseButton::Left, down);
+        }
+        intro.feedback_pass();
+        assert_eq!(
+            intro
+                .inspection
+                .as_ref()
+                .unwrap()
+                .details_transition
+                .frame(),
+            1
+        );
+        let mut status = crate::live_host::Status::routing_test_fixture();
+        status.player_panels = [true; 2];
+        status.interface_input_enabled = false;
+        intro.inspection.as_mut().unwrap().live_status = Some(status);
+        for _ in 0..3 {
+            intro.feedback_pass();
+        }
+        for down in [true, false] {
+            intro.inspection_mouse(MouseButton::Left, down);
+        }
+        let view = intro.inspection.as_ref().unwrap();
+        assert_eq!(view.details_transition.frame(), 1);
+        assert!(view.details_visible);
+        assert!(!view.main_body_active());
+        intro.inspection_mouse(MouseButton::Right, true);
+        assert!(intro.inspection.as_ref().unwrap().toolbar_right_held);
+        intro.inspection_mouse(MouseButton::Right, false);
+        assert!(!intro.inspection.as_ref().unwrap().toolbar_right_held);
+        intro
+            .inspection
+            .as_mut()
+            .unwrap()
+            .live_status
+            .as_mut()
+            .unwrap()
+            .interface_input_enabled = true;
+        for _ in 0..8 {
+            intro.feedback_pass();
+        }
+        assert!(intro.inspection.as_ref().unwrap().main_body_active());
+    });
+}

@@ -259,13 +259,13 @@ fn right_override_blocks_business_modes_information_detail_and_conversion_mouse_
     assert_eq!(view.operations.selected, None);
     business_event(&mut view, &assets, MouseButton::Right, false);
     business_event(&mut view, &assets, MouseButton::Left, true);
-    super::super::management::held(&mut view, &assets);
+    super::super::management::held(&mut view, &assets, false);
     business_event(&mut view, &assets, MouseButton::Left, false);
     assert_eq!(view.operations.selected, Some(0));
 }
 
 #[test]
-fn right_override_blocks_business_actions_and_retires_interrupted_captures() {
+fn right_override_blocks_business_dispatch_and_retains_armed_release_actions() {
     use openmt2001::business_controls::Action as BusinessAction;
     let assets = crate::business_view::Assets::mouse_admission_test_fixture();
     for (mode, expected) in [
@@ -283,14 +283,16 @@ fn right_override_blocks_business_actions_and_retires_interrupted_captures() {
                 assert!(view.operations.captured());
             }
             business_event(&mut view, &assets, MouseButton::Right, true);
-            assert!(!view.operations.captured());
+            assert_eq!(view.operations.captured(), interrupt);
+            super::super::management::held(&mut view, &assets, false);
             business_click(&mut view, &assets);
             assert_eq!(view.operations.action, None);
             business_event(&mut view, &assets, MouseButton::Right, false);
             business_event(&mut view, &assets, MouseButton::Left, false);
             assert_eq!(
-                view.operations.action, None,
-                "a canceled press cannot survive Right release"
+                view.operations.action,
+                interrupt.then_some(expected),
+                "an armed release survives Right override"
             );
             business_click(&mut view, &assets);
             assert_eq!(view.operations.action, Some(expected));
@@ -312,7 +314,7 @@ fn planner_event(view: &mut Inspection, button: MouseButton, pressed: bool) {
 }
 
 #[test]
-fn right_override_blocks_planner_confirm_cancel_and_retires_interrupted_captures() {
+fn right_override_blocks_planner_dispatch_and_retains_armed_release_actions() {
     for cancel in [false, true] {
         for interrupt in [false, true] {
             let mut view = view();
@@ -323,7 +325,10 @@ fn right_override_blocks_planner_confirm_cancel_and_retires_interrupted_captures
                 assert!(view.planning.as_ref().unwrap().tutorial_control_pressed());
             }
             planner_event(&mut view, MouseButton::Right, true);
-            assert!(!view.planning.as_ref().unwrap().tutorial_control_pressed());
+            assert_eq!(
+                view.planning.as_ref().unwrap().tutorial_control_pressed(),
+                interrupt
+            );
             for pressed in [true, false] {
                 planner_event(&mut view, MouseButton::Left, pressed);
             }
@@ -332,7 +337,11 @@ fn right_override_blocks_planner_confirm_cancel_and_retires_interrupted_captures
             planner_event(&mut view, MouseButton::Right, false);
             planner_event(&mut view, MouseButton::Left, false);
             let planning = view.planning.as_ref().unwrap();
-            assert!(!planning.submit && !planning.close);
+            assert_eq!(planning.close, interrupt && cancel);
+            assert_eq!(planning.submit, interrupt && !cancel);
+            if interrupt {
+                continue;
+            }
             for pressed in [true, false] {
                 planner_event(&mut view, MouseButton::Left, pressed);
             }
