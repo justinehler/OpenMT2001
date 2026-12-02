@@ -599,6 +599,16 @@ pub struct View {
     pub message: Option<String>,
 }
 impl View {
+    /// The pointer group drops selection while Right is held (0x43c8e0).
+    /// Retire captures too, so releasing Right cannot revive a prior reply.
+    pub fn cancel_pointer(&mut self) {
+        self.pressed = None;
+        self.modal_pressed = None;
+        self.held = false;
+        self.cue_latch = None;
+        self.scroll_capture = None;
+        self.clear_arrow_repeats();
+    }
     pub fn fail(&mut self, error: String) {
         eprintln!("Save Game: {error}");
         self.message = Some(error);
