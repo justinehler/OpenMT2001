@@ -127,6 +127,11 @@ impl Snapshot {
 pub fn channel(epoch: SourceEpoch) -> (Publisher, Reader) {
     channel_serial(epoch.serial())
 }
+/// Isolated CPU routing fixture, with no live world's epoch authority.
+#[cfg(any(test, feature = "test-support"))]
+pub fn routing_test_fixture() -> (Publisher, Reader) {
+    channel_serial(0)
+}
 fn channel_serial(epoch: u64) -> (Publisher, Reader) {
     let shared = Arc::new(Mutex::new(State {
         epoch,

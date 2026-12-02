@@ -100,6 +100,18 @@ impl Host {
         session: &mut Session<'_>,
         assets: &CommandAssets<'_, '_>,
     ) -> Result<(), String> {
+        self.service_navigator_pointer_passes(|host| {
+            host.tutorial_event(session, assets, 103)?;
+            host.collect_script_prompts(session);
+            Ok(())
+        })
+    }
+    /// Service the live navigator transport, rereading script admission on
+    /// every interface pass. The caller supplies synchronous tutorial dispatch.
+    pub fn service_navigator_pointer_passes(
+        &mut self,
+        mut tutorial_event: impl FnMut(&mut Host) -> Result<(), String>,
+    ) -> Result<(), String> {
         let Some(mut input) = self.navigator_input.take() else {
             return Ok(());
         };
@@ -111,12 +123,17 @@ impl Host {
                 let pointer = input.pointer()?;
                 let admitted = self.failure.is_none()
                     && (!self.tutorial_controls.all_disabled
-                        || self.tutorial_enabled_controls.contains(&103));
+                        || self.tutorial_enabled_controls.contains(&103))
+                    // 43dd90 refreshes the hovered property against the LIVE
+                    // block restriction before every 43d130 held callback.
+                    // A callback can change that restriction on this pass.
+                    && pointer.category.is_some_and(|category| {
+                        self.tutorial_interaction.permits_navigator_hover(category)
+                    });
                 if let Some(category) = input.held(pointer, admitted) {
                     // 43d1aa/48dc40 runs before 43d1b4's selection stores and
                     // 43d20c's camera call, synchronously on this same Session.
-                    self.tutorial_event(session, assets, 103)?;
-                    self.collect_script_prompts(session);
+                    tutorial_event(self)?;
                     self.collect_prompt_promotions();
                     let (reply, answer) = mpsc::channel();
                     if !input.handoff(
@@ -149,6 +166,83 @@ impl Host {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn live_pointer_passes_recheck_the_script_target_during_one_held_press() {
+        let (worker, ui) = channel();
+        let pointer = Pointer {
+            armed: true,
+            category: Some(7),
+            modal_secondary: false,
+        };
+        ui.publish(pointer).unwrap();
+        let (run, turns) = mpsc::channel();
+        let (finished, results) = mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let mut host = Host::new([0.; 3]);
+            host.navigator_input = Some(worker);
+            host.set_fast(true);
+            host.tutorial_controls.all_disabled = true;
+            host.tutorial_enabled_controls.insert(103);
+            host.tutorial_interaction.enable_block_picking(Some(7));
+            let mut callbacks = 0;
+            while turns.recv().is_ok() {
+                // Replace only the script body: run the actual Host pointer
+                // passes and synchronous UI handoff, including all fast passes.
+                host.service_navigator_pointer_passes(|host| {
+                    callbacks += 1;
+                    host.tutorial_interaction.enable_block_picking(Some(9));
+                    if callbacks == 2 {
+                        host.tutorial_enabled_controls.remove(&103);
+                    }
+                    Ok(())
+                })
+                .unwrap();
+                finished.send(callbacks).unwrap();
+            }
+        });
+        let drive = || {
+            run.send(()).unwrap();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            let mut categories = Vec::new();
+            loop {
+                if let Ok(request) = ui.try_recv() {
+                    categories.push(request.category);
+                    request.reply.send(Ok(())).unwrap();
+                }
+                if let Ok(count) = results.try_recv() {
+                    break (count, categories);
+                }
+                assert!(std::time::Instant::now() < deadline, "pointer pass stalled");
+                std::thread::yield_now();
+            }
+        };
+        assert_eq!(drive(), (0, vec![]), "press only arms");
+        assert_eq!(
+            drive(),
+            (1, vec![7]),
+            "new target blocks remaining fast passes"
+        );
+        assert_eq!(
+            drive(),
+            (1, vec![]),
+            "retained old target cannot skip a prompt"
+        );
+        ui.publish(Pointer {
+            category: Some(9),
+            ..pointer
+        })
+        .unwrap();
+        assert_eq!(
+            drive(),
+            (2, vec![9]),
+            "moving to the requested target advances once"
+        );
+        assert_eq!(drive(), (2, vec![]), "disabled navigator stays quiet");
+        ui.clear().unwrap();
+        assert_eq!(drive(), (2, vec![]), "release dispatches nothing");
+        drop(run);
+        worker.join().unwrap();
+    }
     fn request(reply: mpsc::Sender<Result<(), String>>) -> Request {
         Request {
             category: 7,
