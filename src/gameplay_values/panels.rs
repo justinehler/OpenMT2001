@@ -403,3 +403,7 @@ pub const AUCTION_PARTICIPANT_FONT: u32 = 0;
 pub const AUCTION_NAME_STYLE: u32 = 2;
 pub const AUCTION_CASH_STYLE: u32 = 8;
 pub const AUCTION_PARTICIPANT_INSET: i32 = 2;
+
+/// Auction timer title and seconds font in supplied resources.
+pub const AUCTION_TIMER_TITLE: u32 = 0x619;
+pub const AUCTION_TIMER_FONT: u32 = 3;

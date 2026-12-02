@@ -39,6 +39,9 @@ pub(super) fn tertiary() -> Tertiary {
                 "AUCTION_BID500".to_string(),
                 "AUCTION_PULLOUT_BUTTON".to_string(),
                 "AUCTION_PASS_BUTTON".to_string(),
+                "AUCTION_TIMER_TITLE_LABEL".to_string(),
+                "AUCTION_TIMER_TIMER_AREA".to_string(),
+                "AUCTION_TIMER_BACKING".to_string(),
             ];
             crate::time_panel::retained_regions(|name| {
                 names.push(name.to_string());
@@ -267,4 +270,9 @@ pub(super) fn through_layout(t: &mut Tertiary, fonts: &mut Fonts) {
 pub(super) fn through_map(t: &mut Tertiary, fonts: &mut Fonts) {
     through_layout(t, fonts);
     t.construct_map(fonts).unwrap();
+}
+
+pub(super) fn through_bid(t: &mut Tertiary, fonts: &mut Fonts) {
+    through_map(t, fonts);
+    t.construct_bid(&clock_input(), fonts).unwrap();
 }
