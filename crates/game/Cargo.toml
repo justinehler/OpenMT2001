@@ -35,6 +35,9 @@ windows-sys = { version = "0.61", optional = true, features = ["Win32_Foundation
 [build-dependencies]
 cc = "1.4.5"
 
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 openmt-frontend = { path = "../frontend", features = ["test-support"] }
 openmt-headless = { path = "../headless", features = ["test-support"] }
