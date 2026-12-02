@@ -76,7 +76,8 @@ mod tests {
 
     #[test]
     fn log_is_private_appends_and_rotates_the_previous_run() {
-        let directory = openmt2001::fixtures::unique_scratch("macos-log");
+        let scratch = openmt2001::fixtures::ScratchDirectory::new("macos-log");
+        let directory = scratch.0.clone();
         let mut log = open_log(&directory).unwrap();
         log.write_all(b"first run\n").unwrap();
         drop(log);

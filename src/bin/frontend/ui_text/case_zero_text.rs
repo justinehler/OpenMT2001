@@ -1355,10 +1355,8 @@ mod active_font_regressions {
         let mut font = divergent();
         font.direct_index(0).unwrap();
         let prior = font.fonts[&1].table.clone();
-        let missing = std::env::temp_dir().join(format!(
-            "openmt2001-uncreated-font-{}.tab",
-            std::process::id()
-        ));
+        let scratch = openmt2001::fixtures::ScratchDirectory::new("MISSING_FONT_TABLE");
+        let missing = scratch.0.join("uncreated-font.tab");
         assert!(!missing.exists());
         assert!(font.load_table(1, &missing).is_err());
         assert_eq!((font.current, font.selector.cached), (1, 0));

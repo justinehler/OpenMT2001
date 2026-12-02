@@ -1566,3 +1566,49 @@ mod tests {
 #[cfg(test)]
 #[path = "load_metadata_tests.rs"]
 mod load_metadata_tests;
+
+// Inert resources for CPU input routing; never rendered or played.
+#[cfg(test)]
+impl Load {
+    pub fn routing_test_fixture() -> Self {
+        Self {
+            base: Default::default(),
+            bounds: vec![[0.; 4]; 25],
+            fonts: Default::default(),
+            tab: Default::default(),
+            list_fonts: Default::default(),
+            list_layout: openmt2001::frontend_list::Layout::new([0., 0., 10., 10.], 1., 0.)
+                .unwrap(),
+            info_layout: openmt2001::frontend_list::Layout::new([0., 0., 10., 10.], 1., 0.)
+                .unwrap(),
+            list_tab: Default::default(),
+            description_fonts: Default::default(),
+            description_tab: Default::default(),
+            slider_textures: Default::default(),
+            title_fonts: Default::default(),
+            title_tab: Default::default(),
+            strings: Default::default(),
+            level_text: Default::default(),
+            directories: Default::default(),
+            app_root: Default::default(),
+            import_directory: Default::default(),
+            campaign_filename: Default::default(),
+            profile_root: Default::default(),
+            entries: Default::default(),
+            chosen: Default::default(),
+            unserviced_press: Default::default(),
+            first: Default::default(),
+            description_first: Default::default(),
+            over_description: Default::default(),
+            pointer_position: Default::default(),
+            ui_tick: Default::default(),
+            visible: Default::default(),
+            busy: Default::default(),
+            request: Default::default(),
+            message: Default::default(),
+            delete_confirmation: Default::default(),
+            refusal_messages: Default::default(),
+            refusal_prompt: Default::default(),
+        }
+    }
+}

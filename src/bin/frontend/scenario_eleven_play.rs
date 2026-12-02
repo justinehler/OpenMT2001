@@ -270,7 +270,7 @@ fn run_scenario_eleven(probe_shops: usize) {
                 &exe.parent().unwrap().parent().unwrap().join("US/language/usa"),
             )
             .unwrap();
-            let source_profile =
+            let (_checkpoint_scratch, source_profile) =
                 crate::campaign_store::checkpoint_profile(&image, &scripts, 200011);
             let source_bytes = fs::read(&source_profile).unwrap();
             let profile = source_profile.with_extension("run.lua");

@@ -351,6 +351,136 @@ mod tests {
             timer_labels: [vec![], vec![]],
         }
     }
+    fn caption_origins(surfaces: &[Surface]) -> Vec<[f32; 2]> {
+        surfaces
+            .iter()
+            .flat_map(|surface| surface.vertices.as_chunks::<6>().0.iter())
+            .map(|glyph| {
+                std::array::from_fn(|axis| {
+                    glyph.iter().map(|v| v[axis]).fold(f32::INFINITY, f32::min)
+                })
+            })
+            .collect()
+    }
+
+    #[test]
+    fn auction_caption_rows_use_each_fonts_measured_line_height() {
+        let mut assets = assets();
+        let text = b"Ax By Cz".map(|b| b - 32);
+        let bounds = [10.75, 20.75, 35.75, 91.75];
+        for (font, height, first_y) in [(0, 17i32, 37.5), (1, 23, 31.5)] {
+            // The line metric need not equal the visible glyph height.
+            let at = 4 + usize::from(b'W' - 32) * 44 + 36;
+            assets.tabs[font][at..at + 4].copy_from_slice(&height.to_le_bytes());
+            let mut surfaces = vec![];
+            assets
+                .text_content(&mut surfaces, font, bounds, &text)
+                .unwrap();
+            assert_eq!(
+                caption_origins(&surfaces),
+                vec![
+                    [12.5, first_y],
+                    [16.5, first_y],
+                    [20.5, first_y],
+                    [24.5, first_y],
+                    [28.5, first_y],
+                    [18.5, 54.5],
+                    [22.5, 54.5],
+                ],
+                "font {font}: measured line height, separate origin truncation, full-size glyphs"
+            );
+        }
+    }
+
+    #[test]
+    fn auction_caption_wrap_uses_the_same_glyph_advances_as_drawing() {
+        let mut assets = assets();
+        let text = b"Ax By Cz".map(|b| b - 32);
+        let bounds = [10.75, 20.75, 35.75, 91.75];
+        let mut origins = vec![];
+        for width in [5i32, 8] {
+            let mut tab = ui::synthetic_text_font(width, 6);
+            let at = 4 + usize::from(b'W' - 32) * 44 + 36;
+            tab[at..at + 4].copy_from_slice(&17i32.to_le_bytes());
+            assets.tabs[0] = tab;
+            let mut surfaces = vec![];
+            assets
+                .text_content(&mut surfaces, 0, bounds, &text)
+                .unwrap();
+            origins.push(caption_origins(&surfaces));
+        }
+        // Five-unit glyphs advance four units: the first two words fit together.
+        assert_eq!(origins[0].len(), 7);
+        assert_eq!(origins[0][4], [28.5, 37.5]);
+        assert_eq!(origins[0][5], [18.5, 54.5]);
+        // Wider glyphs advance seven units and put each word on its own line.
+        assert_eq!(
+            origins[1],
+            vec![
+                [15.5, 29.5],
+                [22.5, 29.5],
+                [15.5, 46.5],
+                [22.5, 46.5],
+                [15.5, 63.5],
+                [22.5, 63.5],
+            ]
+        );
+    }
+
+    #[test]
+    fn auction_caption_timer_states_reach_the_measured_layout() {
+        use crate::auction_controls::{State, TimerText};
+        let mut assets = assets();
+        let encoded = |text: &str| text.bytes().map(|b| b - 32).collect::<Vec<_>>();
+        let bounds = [10.75, 20.75, 35.75, 91.75];
+        assets.timer.title = bounds;
+        assets.timer.regions.push(openmt2001::ui_mesh::Region {
+            name: "AUCTION_TIMER_TIMER_AREA".into(),
+            part: 0,
+            bounds,
+        });
+        assets.strings[1561] = encoded("Ax By Cz");
+        assets.strings[1562] = encoded("Ax %s Cz");
+        assets.timer_labels = [encoded("Ax By Cz"), encoded("Ex Fy Gz")];
+        for (tab, height) in assets.tabs.iter_mut().zip([17i32, 23]) {
+            let at = 4 + usize::from(b'W' - 32) * 44 + 36;
+            tab[at..at + 4].copy_from_slice(&height.to_le_bytes());
+        }
+        for timer_text in [
+            TimerText::Seconds(31),
+            TimerText::Label { no_sale: false },
+            TimerText::Label { no_sale: true },
+        ] {
+            let state = State {
+                ticks: 1,
+                timer_visible: true,
+                timer_text: Some(timer_text),
+                ..Default::default()
+            };
+            let surfaces = assets
+                .surfaces_with_info(
+                    &state,
+                    None,
+                    false,
+                    None,
+                    None,
+                    &[],
+                    None,
+                    Projection::default(),
+                )
+                .unwrap();
+            // The live surface path appends the timer title's two font pages,
+            // then the formatted countdown or either runtime-provided label.
+            let timer = &surfaces[surfaces.len() - 4..];
+            for (pages, first_y) in [(&timer[..2], 37.5), (&timer[2..], 31.5)] {
+                let origins = caption_origins(pages);
+                assert_eq!(origins.len(), 7);
+                assert_eq!(origins[0], [12.5, first_y]);
+                assert_eq!(origins[5], [18.5, 54.5]);
+            }
+        }
+    }
+
     fn extent(surface: &Surface) -> [f32; 4] {
         surface.vertices.iter().fold(
             [

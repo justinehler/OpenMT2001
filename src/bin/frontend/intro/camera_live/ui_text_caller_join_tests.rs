@@ -19,7 +19,7 @@ use std::{collections::BTreeMap, path::PathBuf};
 fn path(key: &str) -> PathBuf {
     openmt2001::fixtures::path(key)
 }
-fn assets() -> Assets {
+fn assets(profile_root: PathBuf, save_root: PathBuf) -> Assets {
     Assets::load(Paths {
         compatibility: crate::compatibility::Mode::StrictV14,
         installer: path("OPENMT2001_INSTALLER"),
@@ -29,8 +29,8 @@ fn assets() -> Assets {
         map: path("OPENMT2001_INTRO_MAP"),
         quality: Some("low".into()),
         language: path("OPENMT2001_LANGUAGE"),
-        profile_root: openmt2001::fixtures::scratch("TEXT_PROFILE"),
-        save_root: openmt2001::fixtures::scratch("TEXT_SAVES"),
+        profile_root,
+        save_root,
     })
     .unwrap()
 }
@@ -252,7 +252,9 @@ fn business() -> Business {
 #[test]
 #[ignore = "supplied real Intro assets; root owns execution lane"]
 fn caller_process_access_step_check_discard_and_commit() {
-    let mut a = assets();
+    let profile_scratch = openmt2001::fixtures::ScratchDirectory::new("TEXT_PROFILE");
+    let save_scratch = openmt2001::fixtures::ScratchDirectory::new("TEXT_SAVES");
+    let mut a = assets(profile_scratch.0.clone(), save_scratch.0.clone());
     let mut v = inspection(&a);
     let mut o = regression_tests::owner(None);
     let manager = a.ui_text.fonts() as *const _;
@@ -303,7 +305,9 @@ fn caller_process_access_step_check_discard_and_commit() {
 #[test]
 #[ignore = "supplied real Intro assets; root owns execution lane"]
 fn caller_registered_context_navigation_lends_actual_manager() {
-    let mut a = assets();
+    let profile_scratch = openmt2001::fixtures::ScratchDirectory::new("TEXT_PROFILE");
+    let save_scratch = openmt2001::fixtures::ScratchDirectory::new("TEXT_SAVES");
+    let mut a = assets(profile_scratch.0.clone(), save_scratch.0.clone());
     let mut v = inspection(&a);
     let mut o = regression_tests::owner(None);
     let manager = a.ui_text.fonts() as *const _;
@@ -350,7 +354,9 @@ fn caller_registered_context_navigation_lends_actual_manager() {
 #[test]
 #[ignore = "supplied real Intro assets; root owns execution lane"]
 fn caller_group_bridge_main_phase1_phase11_commit_and_error() {
-    let mut a = assets();
+    let profile_scratch = openmt2001::fixtures::ScratchDirectory::new("TEXT_PROFILE");
+    let save_scratch = openmt2001::fixtures::ScratchDirectory::new("TEXT_SAVES");
+    let mut a = assets(profile_scratch.0.clone(), save_scratch.0.clone());
     let mut v = inspection(&a);
     let mut o = regression_tests::owner(None);
     let manager = a.ui_text.fonts() as *const _;
@@ -439,7 +445,9 @@ fn caller_group_bridge_main_phase1_phase11_commit_and_error() {
 #[test]
 #[ignore = "supplied real Intro assets; root owns execution lane"]
 fn caller_null_reset_business_aliases_discard_then_retry() {
-    let mut a = assets();
+    let profile_scratch = openmt2001::fixtures::ScratchDirectory::new("TEXT_PROFILE");
+    let save_scratch = openmt2001::fixtures::ScratchDirectory::new("TEXT_SAVES");
+    let mut a = assets(profile_scratch.0.clone(), save_scratch.0.clone());
     let mut v = inspection(&a);
     let mut o = regression_tests::owner(None);
     let manager = a.ui_text.fonts() as *const _;
@@ -518,7 +526,9 @@ fn caller_null_reset_business_aliases_discard_then_retry() {
 #[test]
 #[ignore = "supplied real Intro assets; root owns execution lane"]
 fn caller_process_access_keeps_divergent_cache_current_and_active_page() {
-    let mut a = assets();
+    let profile_scratch = openmt2001::fixtures::ScratchDirectory::new("TEXT_PROFILE");
+    let save_scratch = openmt2001::fixtures::ScratchDirectory::new("TEXT_SAVES");
+    let mut a = assets(profile_scratch.0.clone(), save_scratch.0.clone());
     let mut v = inspection(&a);
     let fonts = a.ui_text.fonts_mut();
     fonts.select(0).unwrap();
@@ -561,7 +571,9 @@ fn caller_process_access_keeps_divergent_cache_current_and_active_page() {
 #[test]
 #[ignore = "supplied real Intro assets; root owns execution lane"]
 fn caller_retains_one_box_across_park_attach_and_rejects_missing_families() {
-    let mut a = assets();
+    let profile_scratch = openmt2001::fixtures::ScratchDirectory::new("TEXT_PROFILE");
+    let save_scratch = openmt2001::fixtures::ScratchDirectory::new("TEXT_SAVES");
+    let mut a = assets(profile_scratch.0.clone(), save_scratch.0.clone());
     let mut first = inspection(&a);
     let mut o = regression_tests::owner(None);
     let manager = a.ui_text.fonts() as *const _;

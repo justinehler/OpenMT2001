@@ -1,13 +1,6 @@
 //! Real city/report/layout and caption presenter; no window event loop.
 use super::*;
 
-struct Scratch(PathBuf);
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
 #[test]
 #[ignore = "supplied v1.4 city, panel/font assets and GPU"]
 fn live_city_panel_tooltips_wait_for_26_interface_updates() {
@@ -15,10 +8,8 @@ fn live_city_panel_tooltips_wait_for_26_interface_updates() {
         .stack_size(64 * 1024 * 1024)
         .spawn(|| {
             let path = openmt2001::fixtures::path;
-            let root = openmt2001::fixtures::scratch("PANEL_TOOLTIPS")
-                .join(format!("city-panel-tooltips-{}", std::process::id()));
-            fs::create_dir_all(&root).unwrap();
-            let _scratch = Scratch(root.clone());
+            let scratch = openmt2001::fixtures::ScratchDirectory::new("PANEL_TOOLTIPS");
+            let root = scratch.0.clone();
             let mut assets = Assets::load(Paths {
                 compatibility: crate::compatibility::Mode::StrictV14,
                 installer: path("INSTALLER"),

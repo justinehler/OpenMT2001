@@ -8083,3 +8083,119 @@ fn peer_names_all_bytes_lengths_and_tokens_draw_in_finance_titles() {
 #[cfg(test)]
 #[path = "locator/report_decoration_tests.rs"]
 mod report_decoration_tests;
+
+// Inert resources for CPU input routing; never rendered or played.
+#[cfg(any(test, feature = "test-support"))]
+impl Assets {
+    pub fn routing_test_fixture() -> Self {
+        Self {
+            base: Default::default(),
+            property_base: Default::default(),
+            welcome_body_bounds: std::array::from_fn(|_| Default::default()),
+            property_title_bounds: std::array::from_fn(|_| Default::default()),
+            property_title_action_bounds: std::array::from_fn(|_| Default::default()),
+            property_title_text_bounds: std::array::from_fn(|_| Default::default()),
+            navigator_title_bounds: std::array::from_fn(|_| Default::default()),
+            property_title_icon: crate::ui::Surface::solid(),
+            property_title_fonts: Default::default(),
+            property_title_tab: Default::default(),
+            icon: crate::ui::Surface::solid(),
+            player_icon: crate::ui::Surface::solid(),
+            city_icon: crate::ui::Surface::solid(),
+            poll_icon: crate::ui::Surface::solid(),
+            city_tabs: std::array::from_fn(|_| crate::ui::Surface::solid()),
+            locator_tabs: std::array::from_fn(|_| crate::ui::Surface::solid()),
+            owned_eligible: std::array::from_fn(|_| Default::default()),
+            utility_tabs: std::array::from_fn(|_| crate::ui::Surface::solid()),
+            property_tabs: std::array::from_fn(|_| crate::ui::Surface::solid()),
+            property_side_icons: std::array::from_fn(|_| crate::ui::Surface::solid()),
+            property_side_bounds: std::array::from_fn(|_| {
+                std::array::from_fn(|_| Default::default())
+            }),
+            toolbar_closed_base: Default::default(),
+            toolbar_disabled: crate::ui::Surface::solid(),
+            offer_buttons: std::array::from_fn(|_| {
+                std::array::from_fn(|_| crate::ui::Surface::solid())
+            }),
+            display: std::array::from_fn(|_| Default::default()),
+            offer_arrows: std::array::from_fn(|_| {
+                std::array::from_fn(|_| crate::ui::Surface::solid())
+            }),
+            period_bounds: std::array::from_fn(|_| std::array::from_fn(|_| Default::default())),
+            amount_bounds: std::array::from_fn(|_| Default::default()),
+            amount_arrow_bounds: std::array::from_fn(|_| {
+                std::array::from_fn(|_| Default::default())
+            }),
+            offer_button_bounds: std::array::from_fn(|_| Default::default()),
+            rights_button_bounds: std::array::from_fn(|_| Default::default()),
+            rights_fonts: Default::default(),
+            rights_tab: Default::default(),
+            offer_button_fonts: Default::default(),
+            offer_button_tab: Default::default(),
+            currency_suffix: Default::default(),
+            property_lease_available: std::array::from_fn(|_| Default::default()),
+            player_buttons: std::array::from_fn(|_| {
+                std::array::from_fn(|_| crate::ui::Surface::solid())
+            }),
+            city_layout: ui::MppModes {
+                buttons: [[0.; 4]; 6],
+                icons: [[0.; 4]; 4],
+                header: [0.; 4],
+            },
+            city_header: std::array::from_fn(|_| Default::default()),
+            city_tab_sizes: std::array::from_fn(|_| std::array::from_fn(|_| Default::default())),
+            city_button_sizes: std::array::from_fn(|_| std::array::from_fn(|_| Default::default())),
+            city_modes: ui::MppModes {
+                buttons: [[0.; 4]; 6],
+                icons: [[0.; 4]; 4],
+                header: [0.; 4],
+            },
+            city_tab_size: std::array::from_fn(|_| Default::default()),
+            city_button_size: std::array::from_fn(|_| Default::default()),
+            city_slider_widths: std::array::from_fn(|_| Default::default()),
+            people_selector: std::array::from_fn(|_| Default::default()),
+            tab_backings: std::array::from_fn(|_| crate::ui::Surface::solid()),
+            strip_tabs: std::array::from_fn(|_| crate::ui::Surface::solid()),
+            main_window: std::array::from_fn(|_| Default::default()),
+            prestige_star: crate::ui::Surface::solid(),
+            people_dot: crate::ui::Surface::solid(),
+            rights_icon: crate::ui::Surface::solid(),
+            people_palette: std::array::from_fn(|_| Default::default()),
+            text_palette: std::array::from_fn(|_| Default::default()),
+            people_arrows: std::array::from_fn(|_| {
+                std::array::from_fn(|_| crate::ui::Surface::solid())
+            }),
+            ownership_icons: std::array::from_fn(|_| crate::ui::Surface::solid()),
+            ownership_fonts: Default::default(),
+            ownership_tab: Default::default(),
+            ownership_label_widths: std::array::from_fn(|_| Default::default()),
+            short_labels: std::array::from_fn(|_| Default::default()),
+            ownership_report_labels: std::array::from_fn(|_| Default::default()),
+            civic_icons: std::array::from_fn(|_| Default::default()),
+            ownership_styles: std::array::from_fn(|_| Default::default()),
+            star_size: std::array::from_fn(|_| Default::default()),
+            star_bias: Default::default(),
+            category_centers: std::array::from_fn(|_| std::array::from_fn(|_| Default::default())),
+            icon_backgrounds: std::array::from_fn(|_| crate::ui::Surface::solid()),
+            city_icon_backgrounds: std::array::from_fn(|_| crate::ui::Surface::solid()),
+            fonts: Default::default(),
+            tab: Default::default(),
+            strings: Default::default(),
+            order: std::array::from_fn(|_| Default::default()),
+            citizen_business_labels: std::array::from_fn(|_| Default::default()),
+            owner_palette: std::array::from_fn(|_| Default::default()),
+            commodity_order: std::array::from_fn(|_| Default::default()),
+            memberships: std::array::from_fn(|_| Default::default()),
+            block_labels: std::array::from_fn(|_| Default::default()),
+            title_labels: std::array::from_fn(|_| Default::default()),
+            board_currency: Default::default(),
+            bounds: std::array::from_fn(|_| Default::default()),
+            report_bounds: std::array::from_fn(|_| std::array::from_fn(|_| Default::default())),
+            list: std::array::from_fn(|_| Default::default()),
+            scrollbar: std::array::from_fn(|_| Default::default()),
+            scrollbar_textures: std::array::from_fn(|_| {
+                std::array::from_fn(|_| crate::ui::Surface::solid())
+            }),
+        }
+    }
+}

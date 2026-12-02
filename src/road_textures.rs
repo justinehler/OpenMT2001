@@ -202,8 +202,8 @@ mod tests {
 
     #[test]
     fn loader_reads_each_era_once_and_matches_names_without_case() {
-        let directory = crate::fixtures::scratch("road-texture-loader");
-        let directory = directory.join("roadtextures");
+        let scratch = crate::fixtures::ScratchDirectory::new("road-texture-loader");
+        let directory = scratch.0.join("roadtextures");
         std::fs::create_dir_all(&directory).unwrap();
         for (name, blue) in [("road_1950_a.tga", 1u8), ("ROAD_1950_B.TGA", 2)] {
             std::fs::write(directory.join(name), tga(2, |_| [blue, 0, 0, 0xff])).unwrap();

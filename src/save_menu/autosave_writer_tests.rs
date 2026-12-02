@@ -1,31 +1,6 @@
 //! Fixed-slot and failure-preservation regressions.
 use super::*;
-struct Scratch(PathBuf);
-impl Scratch {
-    fn new() -> Self {
-        let base = crate::fixtures::scratch("TEST_SCRATCH");
-        fs::create_dir_all(&base).unwrap();
-        // macOS clocks can return the same nanosecond value for back-to-back
-        // calls, so a per-process counter keeps parallel tests apart.
-        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let path = base.join(format!(
-            "autosave-{}-{}-{}",
-            std::process::id(),
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos(),
-            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-        ));
-        fs::create_dir(&path).unwrap();
-        Self(path)
-    }
-}
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).unwrap();
-    }
-}
+use crate::fixtures::ScratchDirectory;
 fn native(cash: u32) -> Vec<u8> {
     let mut bytes = Vec::new();
     for value in [0x2000u32, 16, 7, 12, cash, 3, u32::MAX, 0] {
@@ -35,7 +10,7 @@ fn native(cash: u32) -> Vec<u8> {
 }
 #[test]
 fn fixed_autosave_first_replace_and_profiles_are_exact() {
-    let scratch = Scratch::new();
+    let scratch = ScratchDirectory::new("TEST_SCRATCH");
     let a = selected_profile_root(&scratch.0, b"Alice");
     let b = selected_profile_root(&scratch.0, b"Bob");
     let path = PreparedAutosave::prepare(&a)
@@ -73,7 +48,7 @@ fn fixed_autosave_first_replace_and_profiles_are_exact() {
 }
 #[test]
 fn manual_autosave_names_are_replaced_by_each_midnight_write() {
-    let scratch = Scratch::new();
+    let scratch = ScratchDirectory::new("TEST_SCRATCH");
     for (index, name) in ["Autosave", "AUTOSAVE", "autosave"].into_iter().enumerate() {
         let root = scratch.0.join(index.to_string());
         let path = write_target(&root, &Target::NewName(name.into()), &native(10)).unwrap();
@@ -114,7 +89,7 @@ fn manual_autosave_names_are_replaced_by_each_midnight_write() {
 }
 #[test]
 fn trailing_dots_and_spaces_save_list_load_and_overwrite() {
-    let scratch = Scratch::new();
+    let scratch = ScratchDirectory::new("TEST_SCRATCH");
     for (index, name) in ["trip.", "trip ", "...", "   ", ". . "]
         .into_iter()
         .enumerate()
@@ -148,7 +123,7 @@ fn trailing_dots_and_spaces_save_list_load_and_overwrite() {
 }
 #[test]
 fn manual_autosave_is_preserved_when_encoding_writing_or_renaming_fails() {
-    let scratch = Scratch::new();
+    let scratch = ScratchDirectory::new("TEST_SCRATCH");
     let path = write_target(&scratch.0, &Target::NewName("Autosave".into()), &native(10)).unwrap();
     assert!(
         PreparedAutosave::prepare(&scratch.0)
@@ -173,7 +148,7 @@ fn manual_autosave_is_preserved_when_encoding_writing_or_renaming_fails() {
 }
 #[test]
 fn encoding_write_and_publish_failures_preserve_prior_without_permission_changes() {
-    let scratch = Scratch::new();
+    let scratch = ScratchDirectory::new("TEST_SCRATCH");
     let root = scratch.0.join("profile");
     let path = PreparedAutosave::prepare(&root)
         .unwrap()
@@ -200,7 +175,7 @@ fn encoding_write_and_publish_failures_preserve_prior_without_permission_changes
 }
 #[test]
 fn abandoned_capture_and_failed_write_allow_retry_in_the_same_fixed_slot() {
-    let scratch = Scratch::new();
+    let scratch = ScratchDirectory::new("TEST_SCRATCH");
     let root = scratch.0.join("profile");
     let prior = native(17);
     let path = PreparedAutosave::prepare(&root)
@@ -240,7 +215,7 @@ fn abandoned_capture_and_failed_write_allow_retry_in_the_same_fixed_slot() {
 }
 #[test]
 fn fixed_slot_refuses_directory_case_collision_and_changed_slot() {
-    let scratch = Scratch::new();
+    let scratch = ScratchDirectory::new("TEST_SCRATCH");
     let root = scratch.0.join("profile");
     let directory = writable_directory(&root).unwrap();
     fs::create_dir(directory.join("autosave.sav")).unwrap();
@@ -256,7 +231,7 @@ fn fixed_slot_refuses_directory_case_collision_and_changed_slot() {
 }
 #[test]
 fn fixed_slot_refuses_two_case_variants_when_the_filesystem_allows_them() {
-    let scratch = Scratch::new();
+    let scratch = ScratchDirectory::new("TEST_SCRATCH");
     let directory = writable_directory(&scratch.0).unwrap();
     let manual = directory.join("Autosave.sav");
     let lower = directory.join("autosave.sav");
@@ -278,7 +253,7 @@ fn fixed_slot_refuses_two_case_variants_when_the_filesystem_allows_them() {
 #[cfg(unix)]
 #[test]
 fn fixed_slot_refuses_symlink_without_touching_target() {
-    let scratch = Scratch::new();
+    let scratch = ScratchDirectory::new("TEST_SCRATCH");
     let root = scratch.0.join("profile");
     let directory = writable_directory(&root).unwrap();
     let target = scratch.0.join("untouched.sav");

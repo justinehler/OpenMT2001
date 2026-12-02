@@ -1471,3 +1471,45 @@ mod refresh_ui_tests {
 #[cfg(test)]
 #[path = "comparison_draw_tests.rs"]
 mod draw_tests;
+
+// Inert resources for CPU input routing; never rendered or played.
+#[cfg(any(test, feature = "test-support"))]
+impl Assets {
+    pub fn routing_test_fixture() -> Self {
+        Self {
+            base: std::array::from_fn(|_| Default::default()),
+            regions: std::array::from_fn(|_| Default::default()),
+            generic: Default::default(),
+            fonts: Default::default(),
+            tab: Default::default(),
+            strings: Default::default(),
+            chat_art: crate::chat_panel::Art {
+                base: vec![],
+                body: 0,
+                layout: crate::chat_panel::Layout {
+                    title: [0.; 4],
+                    backing: [0.; 4],
+                    to: [0.; 4],
+                    input: [0.; 4],
+                    all: [0.; 4],
+                    close: [0.; 4],
+                    icons: [[0.; 4]; 5],
+                },
+            },
+            colors: std::array::from_fn(|_| Default::default()),
+            icons: std::array::from_fn(|_| Default::default()),
+            chat_portraits: std::array::from_fn(|_| std::array::from_fn(|_| Default::default())),
+            suncolors: {
+                let mut bytes = vec![0; 18 + 384 * 192 * 4];
+                bytes[2] = 2;
+                bytes[16] = 32;
+                bytes[17] = 8;
+                bytes[18 + (192 - 97) * 384 * 4] = 64;
+                bytes[18 + (192 - 97) * 384 * 4 + 4] = 192;
+                bytes[12..14].copy_from_slice(&384u16.to_le_bytes());
+                bytes[14..16].copy_from_slice(&192u16.to_le_bytes());
+                openmt2001::lighting::SunColors::parse(&bytes).unwrap()
+            },
+        }
+    }
+}

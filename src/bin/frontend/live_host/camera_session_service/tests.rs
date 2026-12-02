@@ -206,6 +206,8 @@ fn actual_host_session_and_ui_assets_service_fresh_reads_before_late_fault() {
     host.camera_bridge = Some(worker);
     let ui = thread::spawn(move || {
         let path = |key: &str| openmt2001::fixtures::path(key);
+        let profile_scratch = openmt2001::fixtures::ScratchDirectory::new("TEXT_PROFILE");
+        let save_scratch = openmt2001::fixtures::ScratchDirectory::new("TEXT_SAVES");
         let mut assets = crate::intro::Assets::load(crate::intro::Paths {
             compatibility: crate::compatibility::Mode::StrictV14,
             installer: path("OPENMT2001_INSTALLER"),
@@ -215,8 +217,8 @@ fn actual_host_session_and_ui_assets_service_fresh_reads_before_late_fault() {
             map: path("OPENMT2001_INTRO_MAP"),
             quality: Some("low".into()),
             language: path("OPENMT2001_LANGUAGE"),
-            profile_root: openmt2001::fixtures::scratch("TEXT_PROFILE"),
-            save_root: openmt2001::fixtures::scratch("TEXT_SAVES"),
+            profile_root: profile_scratch.0.clone(),
+            save_root: save_scratch.0.clone(),
         })
         .unwrap();
         inbox.wait_service(WAIT, |_| Ok(observation())).unwrap();

@@ -19,7 +19,7 @@ use openmt2001::{
 };
 use std::{
     fs,
-    path::{Path, PathBuf},
+    path::Path,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -34,17 +34,7 @@ fn word(bytes: &[u8], at: usize) -> u32 {
 const WAIT: Duration = Duration::from_secs(10);
 const LIMIT: usize = 12_000;
 
-struct Scratch(PathBuf);
-impl Scratch {
-    fn new() -> Self {
-        Self(openmt2001::fixtures::unique_scratch("TEST_SCRATCH"))
-    }
-}
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
+use openmt2001::fixtures::ScratchDirectory;
 
 #[derive(Default, Debug)]
 struct CameraAudit {
@@ -492,7 +482,7 @@ fn rejected_busy_auction_producer_saves_live_message_allocator_not_stale_session
 }
 fn run(retirement: bool) {
     thread::Builder::new().stack_size(32*1024*1024).spawn(move || {
-        let started=Instant::now(); let scratch=Scratch::new();
+        let started=Instant::now(); let scratch=ScratchDirectory::new("TEST_SCRATCH");
         let read=|key|fs::read(openmt2001::fixtures::path(key)).unwrap();
         let exe=Arc::new(read("OPENMT2001_EXE")); let image=openmt2001::pe::PeImage::parse(&exe).unwrap();
         let board=openmt2001::board::Board::from_v14(&image).unwrap();

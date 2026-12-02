@@ -79,7 +79,7 @@ impl Supplied {
         AwaitingChild2::continue_child5(&mut slot, t, n.process_primitives_mut(), i).unwrap()
     }
 }
-fn paths() -> crate::intro::Paths {
+fn paths(profile_root: std::path::PathBuf, save_root: std::path::PathBuf) -> crate::intro::Paths {
     crate::intro::Paths {
         compatibility: crate::compatibility::Mode::StrictV14,
         installer: path("OPENMT2001_INSTALLER"),
@@ -89,8 +89,8 @@ fn paths() -> crate::intro::Paths {
         map: path("OPENMT2001_INTRO_MAP"),
         quality: Some("low".into()),
         language: path("OPENMT2001_LANGUAGE"),
-        profile_root: openmt2001::fixtures::scratch("TEXT_PROFILE"),
-        save_root: openmt2001::fixtures::scratch("TEXT_SAVES"),
+        profile_root,
+        save_root,
     }
 }
 #[test]
@@ -597,7 +597,12 @@ fn child2_failed_font_candidate_retains_original_slot_and_partial_products() {
 #[test]
 #[ignore = "real Assets::load supplied resources/ffmpeg; no application/original execution"]
 fn actual_assets_calls_child2_once_and_failed_replacement_preserves_live_product() {
-    let mut published = Box::new(crate::intro::Assets::load(paths()).unwrap());
+    let profile_scratch = openmt2001::fixtures::ScratchDirectory::new("TEXT_PROFILE");
+    let save_scratch = openmt2001::fixtures::ScratchDirectory::new("TEXT_SAVES");
+    let mut published = Box::new(
+        crate::intro::Assets::load(paths(profile_scratch.0.clone(), save_scratch.0.clone()))
+            .unwrap(),
+    );
     assert_eq!(
         published.reordered_main().unwrap().phase(),
         MainPhase::AwaitingBinding
@@ -618,9 +623,8 @@ fn actual_assets_calls_child2_once_and_failed_replacement_preserves_live_product
         .unwrap();
     let ptr = published.reordered_main().unwrap().node(child).unwrap() as *const Node;
     let fonts = published.ui_text.fonts() as *const Fonts;
-    let mut missing = paths();
-    missing.executable =
-        openmt2001::fixtures::scratch("TEXT_PROFILE").join("intentionally-missing-original.exe");
+    let mut missing = paths(profile_scratch.0.clone(), save_scratch.0.clone());
+    missing.executable = profile_scratch.0.join("intentionally-missing-original.exe");
     if let Ok(candidate) = crate::intro::Assets::load(missing) {
         published = Box::new(candidate);
         panic!("failed candidate unexpectedly published")

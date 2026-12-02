@@ -423,3 +423,18 @@ fn peer_names_all_bytes_lengths_and_format_tokens_stay_literal_in_rival_notices(
         }
     }
 }
+
+// Inert resources for CPU input routing; never rendered or played.
+#[cfg(any(test, feature = "test-support"))]
+impl Assets {
+    pub fn routing_test_fixture() -> Self {
+        Self {
+            fonts: Default::default(),
+            tab: Default::default(),
+            strings: Default::default(),
+            categories: Default::default(),
+            businesses: Default::default(),
+            colors: Default::default(),
+        }
+    }
+}

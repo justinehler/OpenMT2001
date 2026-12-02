@@ -703,6 +703,8 @@ fn actual_process_birth_and_source_guards_control_no_selection_domain() {
 #[test]
 #[ignore = "requires supplied Assets::load inputs and ffmpeg"]
 fn actual_assets_entry_advances_once_and_failed_load_cannot_replace_published_assets() {
+    let profile_scratch = openmt2001::fixtures::ScratchDirectory::new("TEXT_PROFILE");
+    let save_scratch = openmt2001::fixtures::ScratchDirectory::new("TEXT_SAVES");
     let paths = || crate::intro::Paths {
         compatibility: crate::compatibility::Mode::StrictV14,
         installer: path("OPENMT2001_INSTALLER"),
@@ -712,8 +714,8 @@ fn actual_assets_entry_advances_once_and_failed_load_cannot_replace_published_as
         map: path("OPENMT2001_INTRO_MAP"),
         quality: Some("low".into()),
         language: path("OPENMT2001_LANGUAGE"),
-        profile_root: openmt2001::fixtures::scratch("TEXT_PROFILE"),
-        save_root: openmt2001::fixtures::scratch("TEXT_SAVES"),
+        profile_root: profile_scratch.0.clone(),
+        save_root: save_scratch.0.clone(),
     };
     let mut published = Box::new(crate::intro::Assets::load(paths()).unwrap());
     assert_eq!(
@@ -734,8 +736,7 @@ fn actual_assets_entry_advances_once_and_failed_load_cannot_replace_published_as
         .unwrap();
     let child_ptr = published.reordered_main().unwrap().node(child).unwrap() as *const Node;
     let mut missing = paths();
-    missing.executable =
-        openmt2001::fixtures::scratch("TEXT_PROFILE").join("intentionally-missing-original.exe");
+    missing.executable = profile_scratch.0.join("intentionally-missing-original.exe");
     if let Ok(replacement) = crate::intro::Assets::load(missing) {
         published = Box::new(replacement);
         panic!("missing supplied PE unexpectedly published");

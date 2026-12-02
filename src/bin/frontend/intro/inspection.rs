@@ -1536,3 +1536,130 @@ mod message_cover_tests {
         assert!(!message_covers(&prompts, &assets, inside, [0., 150.]));
     }
 }
+
+#[cfg(test)]
+mod held_routing_tests {
+    use super::*;
+    use winit::event::MouseButton;
+
+    #[test]
+    fn mode3_statistics_inspection_dispatch_cues_in_game_and_final_review() {
+        for running in [true, false] {
+            let mut view = camera_live::host_primary_containing_tests::inspection_products(
+                openmt2001::render_scene::Scene::routing_test_fixture(),
+                [0.; 4],
+                [0.; 4],
+                [0.; 4],
+                crate::auction_audio::Assets::routing_test_fixture(),
+                crate::transport_audio::Assets::routing_test_fixture(),
+                crate::era_audio::Assets::routing_test_fixture(),
+                crate::gameplay_sound::Assets::default(),
+            );
+            let (sound, _output) = crate::gameplay_sound::Player::routing_test_fixture();
+            view.gameplay_sound_player = sound;
+            let assets = crate::stats_panel::Assets::routing_test_fixture();
+            let snapshot = crate::stats_panel::Snapshot {
+                state: crate::stats_panel::State::show(1, running, 6).unwrap(),
+                players: (0..6)
+                    .map(|character| crate::stats_panel::Player {
+                        character,
+                        name: format!("Trial{character}").into_bytes(),
+                    })
+                    .collect(),
+                history: vec![],
+                years_per_day: 1,
+            };
+            let mut status = crate::live_host::Status::routing_test_fixture();
+            status.stats = Some(snapshot.clone());
+            status.running = running;
+            status.result_review = (!running).then_some(crate::live_host::ResultReview::Statistics);
+            view.live_status = Some(status);
+            let (sender, receiver) = mpsc::channel();
+            view._fresh_session = Some(sender);
+            let mut sample = |point: [i32; 2], down, cue| {
+                view.pointer = Some(point);
+                assert!(view.statistics_mouse(&assets, MouseButton::Left, down));
+                assert_eq!(view.mouse_buttons[0], down);
+                assert_eq!(view.drag, [0; 2]);
+                assert_eq!(
+                    view.gameplay_sound_player.routing_test_click_count(),
+                    usize::from(cue)
+                );
+                // Retire the voice so shared same-name overlap admission does
+                // not hide the next input request in this sequence.
+                view.gameplay_sound_player
+                    .apply(crate::gameplay_sound::Operation::Reset)
+                    .unwrap();
+                assert!(
+                    !view.stats_panel.take_click_cue(),
+                    "dispatch consumes the cue"
+                );
+                assert_eq!(
+                    view.live_status.as_ref().unwrap().stats.as_ref(),
+                    Some(&snapshot)
+                );
+            };
+            let off = [-40, -40];
+            for index in 0..9 {
+                let point = [160 + index * 100, 230]; // Inspection coordinates are doubled.
+                let across = [160 + ((index + 1) % 9) * 100, 230];
+                for (point, down, cue) in [
+                    (point, false, false),
+                    (point, true, true),
+                    (point, true, false),
+                    (across, true, true),
+                    (point, true, true),
+                    (off, true, false),
+                    (point, true, true),
+                    (off, true, false),
+                    (off, false, false),
+                ] {
+                    sample(point, down, cue);
+                }
+                assert!(matches!(
+                    receiver.try_recv(),
+                    Err(mpsc::TryRecvError::Empty)
+                ));
+            }
+            // Non-button content and an undisplayed player icon remain silent.
+            for point in [[640, 400], off] {
+                sample(point, true, false);
+                sample(off, false, false);
+            }
+            drop(sample);
+            view.live_status
+                .as_mut()
+                .unwrap()
+                .stats
+                .as_mut()
+                .unwrap()
+                .players
+                .truncate(1);
+            view.pointer = Some([660, 230]); // fourth displayed-player position is absent
+            assert!(view.statistics_mouse(&assets, MouseButton::Left, true));
+            assert_eq!(view.gameplay_sound_player.routing_test_click_count(), 0);
+            view.pointer = Some(off);
+            assert!(view.statistics_mouse(&assets, MouseButton::Left, false));
+            assert!(matches!(
+                receiver.try_recv(),
+                Err(mpsc::TryRecvError::Empty)
+            ));
+            // A right edge cannot request a button or mutate left-button state.
+            view.pointer = Some([160, 230]);
+            assert!(view.statistics_mouse(&assets, MouseButton::Right, true));
+            assert!(!view.mouse_buttons[0]);
+            assert_eq!(view.gameplay_sound_player.routing_test_click_count(), 0);
+            assert!(view.statistics_mouse(&assets, MouseButton::Left, true));
+            assert!(matches!(
+                receiver.try_recv(),
+                Err(mpsc::TryRecvError::Empty)
+            ));
+            assert!(view.statistics_mouse(&assets, MouseButton::Left, false));
+            assert!(matches!(
+                receiver.try_recv(),
+                Ok(FreshRequest::Stats(crate::stats_panel::Action::Close))
+            ));
+            assert!(view.stats_requested);
+        }
+    }
+}

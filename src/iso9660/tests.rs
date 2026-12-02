@@ -69,8 +69,8 @@ fn bytes(mut file: impl Read) -> Vec<u8> {
     file.read_to_end(&mut data).unwrap();
     data
 }
-fn scratch() -> Staging {
-    Staging::create(&crate::fixtures::scratch("ISO9660_TESTS")).unwrap()
+fn scratch() -> crate::fixtures::ScratchDirectory {
+    crate::fixtures::ScratchDirectory::new("ISO9660_TESTS")
 }
 
 #[test]

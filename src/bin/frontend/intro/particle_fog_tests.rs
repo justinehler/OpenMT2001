@@ -32,7 +32,8 @@ fn renderer() -> Renderer {
 }
 
 fn pixels(renderer: &Renderer, prepared: &PreparedScene, name: &str) -> Vec<u8> {
-    let path = capture_test::output_path(&format!("frontend/{name}-{}.png", std::process::id()));
+    let scratch = openmt2001::fixtures::ScratchDirectory::new("CAPTURE");
+    let path = scratch.0.join(format!("{name}.png"));
     capture_test::capture_standalone(renderer, prepared, path.to_str().unwrap());
     let file = std::io::BufReader::new(std::fs::File::open(&path).unwrap());
     let mut reader = png::Decoder::new(file).read_info().unwrap();

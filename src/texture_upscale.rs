@@ -505,8 +505,8 @@ mod tests {
     fn source(alpha: [u8; 4]) -> FakeSource {
         FakeSource(alpha.into_iter().flat_map(|a| [31, 113, 207, a]).collect())
     }
-    fn temporary() -> TemporaryDirectory {
-        TemporaryDirectory::new(&crate::fixtures::scratch("TEXTURE_UPSCALE")).unwrap()
+    fn temporary() -> crate::fixtures::ScratchDirectory {
+        crate::fixtures::ScratchDirectory::new("TEXTURE_UPSCALE")
     }
     fn output(profile: &Path, source: &FakeSource) -> PathBuf {
         profile.join("texture-overrides").join(format!(

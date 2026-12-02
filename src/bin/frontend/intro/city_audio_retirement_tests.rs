@@ -31,7 +31,8 @@ fn options_quit_no_preserves_city_yes_releases_voices_before_next_city() {
     std::thread::Builder::new()
         .stack_size(32 * 1024 * 1024)
         .spawn(|| {
-            let root = openmt2001::fixtures::unique_scratch("CITY_AUDIO_RETIREMENT");
+            let scratch = openmt2001::fixtures::ScratchDirectory::new("CITY_AUDIO_RETIREMENT");
+            let root = scratch.0.clone();
             let inputs = camera_producer_live_tests::inputs(root.clone());
             let (_, mut session) = inputs
                 .fresh_preview(

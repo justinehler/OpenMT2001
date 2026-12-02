@@ -561,6 +561,8 @@ fn failed_new_candidate_and_duplicate_birth_never_replace_a_retained_product() {
 #[test]
 #[ignore = "requires supplied Assets::load inputs and ffmpeg"]
 fn actual_assets_entry_retains_prefix_with_same_assets_across_retirement() {
+    let profile_scratch = openmt2001::fixtures::ScratchDirectory::new("TEXT_PROFILE");
+    let save_scratch = openmt2001::fixtures::ScratchDirectory::new("TEXT_SAVES");
     let assets = crate::intro::Assets::load(crate::intro::Paths {
         compatibility: crate::compatibility::Mode::StrictV14,
         installer: path("OPENMT2001_INSTALLER"),
@@ -570,8 +572,8 @@ fn actual_assets_entry_retains_prefix_with_same_assets_across_retirement() {
         map: path("OPENMT2001_INTRO_MAP"),
         quality: Some("low".into()),
         language: path("OPENMT2001_LANGUAGE"),
-        profile_root: openmt2001::fixtures::scratch("TEXT_PROFILE"),
-        save_root: openmt2001::fixtures::scratch("TEXT_SAVES"),
+        profile_root: profile_scratch.0.clone(),
+        save_root: save_scratch.0.clone(),
     })
     .unwrap();
     assert_eq!(

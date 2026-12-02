@@ -288,3 +288,14 @@ mod tests {
         assert_eq!(names.0, [ANNOUNCEMENT, TURN_TIMER]);
     }
 }
+
+// Inert resources for CPU input routing; never rendered or played.
+#[cfg(any(test, feature = "test-support"))]
+impl Assets {
+    pub fn routing_test_fixture() -> Self {
+        Self {
+            announcement: Default::default(),
+            turn_timer: Default::default(),
+        }
+    }
+}

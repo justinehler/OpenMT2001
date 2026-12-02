@@ -1,16 +1,6 @@
 use super::*;
 
-struct Scratch(PathBuf);
-impl Scratch {
-    fn new() -> Self {
-        Self(openmt2001::fixtures::unique_scratch("PAUSE_SAVE"))
-    }
-}
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
+use openmt2001::fixtures::ScratchDirectory;
 
 #[test]
 #[ignore = "requires original v1.4 assets and scripts for the menu Save/Load route"]
@@ -19,7 +9,7 @@ fn menu_cold_load_retires_saved_holds_and_keeps_new_process_holds() {
         .stack_size(32 * 1024 * 1024)
         .spawn(|| {
             use openmt2001::{pause, process_dispatch::DispatchCustody};
-            let scratch = Scratch::new();
+            let scratch = ScratchDirectory::new("PAUSE_SAVE");
             let inputs = camera_producer_live_tests::inputs(scratch.0.clone());
             let camera = fresh_city_camera().0;
             let image = openmt2001::pe::PeImage::parse(&inputs.executable).unwrap();
@@ -200,7 +190,7 @@ fn menu_loaded_active_auction_still_freezes_normal_city_clock() {
     std::thread::Builder::new()
         .stack_size(32 * 1024 * 1024)
         .spawn(|| {
-            let scratch = Scratch::new();
+            let scratch = ScratchDirectory::new("PAUSE_SAVE");
             let inputs = camera_producer_live_tests::inputs(scratch.0.clone());
             let camera = fresh_city_camera().0;
             let image = openmt2001::pe::PeImage::parse(&inputs.executable).unwrap();

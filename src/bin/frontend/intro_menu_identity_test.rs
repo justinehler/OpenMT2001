@@ -12,13 +12,14 @@ fn menu_profile_identity_reaches_live_hud_with_and_without_locator() {
         let executable_path = openmt2001::fixtures::path("EXE");
         let language = executable_path.parent().unwrap().parent().unwrap()
             .join("US/language/usa");
+        let profile_scratch = openmt2001::fixtures::ScratchDirectory::new("omt-v2-gui-regression");
         let inputs = SceneInputs {
         game_data: test_game_data(&executable),
         capabilities: openmt2001::executable::notice::Report::current(),
             process_runtime: None, //legacy fixture, not a process-owner assertion
             compatibility: crate::compatibility::Mode::StrictV14,
             style: test_board_style(&executable), time_runtime: Default::default(),
-            profile_root: std::env::temp_dir().join("omt-v2-gui-regression"),
+            profile_root: profile_scratch.0.clone(),
             character_names: crate::fresh_city::character_names(&image, &language).unwrap(),
             installer, language,
             maps: openmt2001::fixtures::path("MAP")

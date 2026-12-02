@@ -84,7 +84,7 @@ fn product(v: &AwaitingParentTail) -> &Product {
 fn product_mut(v: &mut AwaitingParentTail) -> &mut Product {
     &mut v.prefix.prefix.prefix.inner
 }
-fn paths() -> crate::intro::Paths {
+fn paths(profile_root: std::path::PathBuf, save_root: std::path::PathBuf) -> crate::intro::Paths {
     crate::intro::Paths {
         compatibility: crate::compatibility::Mode::StrictV14,
         installer: path("OPENMT2001_INSTALLER"),
@@ -94,8 +94,8 @@ fn paths() -> crate::intro::Paths {
         map: path("OPENMT2001_INTRO_MAP"),
         quality: Some("low".into()),
         language: path("OPENMT2001_LANGUAGE"),
-        profile_root: openmt2001::fixtures::scratch("TEXT_PROFILE"),
-        save_root: openmt2001::fixtures::scratch("TEXT_SAVES"),
+        profile_root,
+        save_root,
     }
 }
 #[test]
@@ -654,7 +654,12 @@ fn nonbirth_hide_keeps_animation_and_specialized_ret_effects_then_faults_at_grou
 #[test]
 #[ignore = "supplied originals; actual Assets reaches completed layout once and failed replacement retains owners"]
 fn actual_assets_retains_layout_and_process_runtime_activity_then_rejects_failed_replacement() {
-    let mut published = Box::new(crate::intro::Assets::load(paths()).unwrap());
+    let profile_scratch = openmt2001::fixtures::ScratchDirectory::new("TEXT_PROFILE");
+    let save_scratch = openmt2001::fixtures::ScratchDirectory::new("TEXT_SAVES");
+    let mut published = Box::new(
+        crate::intro::Assets::load(paths(profile_scratch.0.clone(), save_scratch.0.clone()))
+            .unwrap(),
+    );
     assert_eq!(
         published.reordered_main().unwrap().phase(),
         MainPhase::AwaitingBinding
@@ -672,8 +677,8 @@ fn actual_assets_retains_layout_and_process_runtime_activity_then_rejects_failed
     let node = published.reordered_main().unwrap().node(id).unwrap() as *const Node;
     let runtime = &published.process_runtime as *const _;
     let activity = &published.activity as *const _;
-    let mut bad = paths();
-    bad.executable = openmt2001::fixtures::scratch("TEXT_PROFILE").join("absent-tail-original.exe");
+    let mut bad = paths(profile_scratch.0.clone(), save_scratch.0.clone());
+    bad.executable = profile_scratch.0.join("absent-tail-original.exe");
     if let Ok(replacement) = crate::intro::Assets::load(bad) {
         published = Box::new(replacement);
         panic!("missing original published")

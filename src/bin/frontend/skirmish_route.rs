@@ -880,3 +880,139 @@ mod map_action_routing_tests {
         ));
     }
 }
+
+#[cfg(test)]
+impl Route {
+    pub(super) fn routing_test_fixture() -> Self {
+        let (setup_panel, _state) = setup::held_fixture();
+        Self {
+            press: None,
+            keyboard: None,
+            setup_panel,
+            roster_panel: roster::RosterPanel::inert(vec![]),
+            setup: None,
+            setup_input: Default::default(),
+            roster: None,
+            executable: vec![],
+            scripts: PathBuf::new(),
+            strings: vec![],
+            map: vec![],
+            profile: b"Trial".to_vec(),
+            token: 0,
+            save_root: PathBuf::new(),
+            metadata: Default::default(),
+            request: None,
+            busy: false,
+        }
+    }
+}
+
+#[cfg(test)]
+mod held_routing_tests {
+    use super::*;
+    use crate::menu::{
+        Menu,
+        held_routing_tests::{center, sequence, silent},
+    };
+
+    #[test]
+    fn mode3_host_and_offline_lobby_menu_route_cues_without_held_actions() {
+        let scratch = tempfile::tempdir().unwrap();
+        let mut menu = Menu::routing_test_fixture(scratch.path());
+        let (panel, state) = setup::held_fixture();
+        menu.skirmish.setup_panel = panel;
+        menu.skirmish.setup = Some(state);
+        let ok = [525., 415.];
+        let back = [585., 415.];
+        for (point, across) in [(ok, back), (back, ok)] {
+            sequence(&mut menu, point, across);
+            assert!(menu.skirmish.setup.as_ref().unwrap().visible);
+            assert!(menu.skirmish.roster.is_none());
+            assert!(menu.skirmish.request.is_none());
+        }
+        silent(&mut menu, [320., 70.]); // session name
+        menu.skirmish.busy = true;
+        silent(&mut menu, ok);
+        menu.skirmish.busy = false;
+        menu.skirmish
+            .setup
+            .as_mut()
+            .unwrap()
+            .set_maps(vec![], None)
+            .unwrap();
+        silent(&mut menu, ok); // no map: disabled OK
+
+        let domain = openmt2001::skirmish::roster::Roster::new(
+            b"Trial",
+            0,
+            std::array::from_fn(|i| vec![b'A' + i as u8]),
+            [0; 6],
+        )
+        .unwrap();
+        let handoff = setup::Handoff {
+            level_id: 700001,
+            directory: b"trial".to_vec(),
+            map: b"trial.lua".to_vec(),
+            objective_kind: 6,
+            objective_target: 1.,
+            difficulty: 0,
+            session_name: b"Trial".to_vec(),
+        };
+        let state = roster::State::open(handoff, domain).unwrap();
+        menu.skirmish.roster_panel.test_lobby_controls();
+        menu.skirmish.roster = Some(state);
+        let start = center(menu.skirmish.roster_panel.action_bounds(25).unwrap());
+        silent(&mut menu, start); // a single player cannot start
+        for id in [2, 3, 12, 19, 20, 21, 22, 23] {
+            let point = center(menu.skirmish.roster_panel.action_bounds(id).unwrap());
+            silent(&mut menu, point);
+        }
+        for row in 1..6 {
+            menu.skirmish
+                .roster
+                .as_mut()
+                .unwrap()
+                .roster
+                .toggle_ai(row)
+                .unwrap();
+        }
+        let before = menu
+            .skirmish
+            .roster
+            .as_ref()
+            .unwrap()
+            .roster
+            .slots()
+            .clone();
+        for id in (0..12).chain(13..19).chain([24, 25]) {
+            let point = center(menu.skirmish.roster_panel.action_bounds(id).unwrap());
+            let across = center(
+                menu.skirmish
+                    .roster_panel
+                    .action_bounds(if id == 24 { 25 } else { 24 })
+                    .unwrap(),
+            );
+            sequence(&mut menu, point, across);
+            assert_eq!(
+                menu.skirmish.roster.as_ref().unwrap().roster.slots(),
+                &before
+            );
+            assert!(menu.skirmish.roster.as_ref().unwrap().visible);
+            assert!(menu.skirmish.request.is_none());
+        }
+        silent(&mut menu, [150., 110.]); // editable local name
+        menu.pointer(center(menu.skirmish.roster_panel.action_bounds(0).unwrap()));
+        menu.mouse_button(true);
+        assert!(menu.light_click_on_held_entry());
+        assert_eq!(
+            menu.skirmish.roster.as_ref().unwrap().roster.slots(),
+            &before
+        );
+        menu.mouse_button(false);
+        assert!(!menu.light_click_on_held_entry());
+        assert_ne!(
+            menu.skirmish.roster.as_ref().unwrap().roster.slots()[0].token,
+            before[0].token
+        );
+    }
+}

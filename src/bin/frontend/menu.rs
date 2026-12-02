@@ -2759,3 +2759,52 @@ mod older_content_tests {
         assert!(super::mode_available(&catalog, 4));
     }
 }
+
+#[cfg(test)]
+impl Menu {
+    pub(crate) fn routing_test_fixture(root: &std::path::Path) -> Self {
+        let mut strings = vec![vec![]; 2400];
+        strings[0] = (0..95).collect();
+        let assets = Assets {
+            skirmish: Some(skirmish_route::Route::routing_test_fixture()),
+            multiplayer: Some(multiplayer_route::Route::routing_test_fixture()),
+            settings: crate::settings_menu::Assets::routing_test_fixture(),
+            planning: crate::build_view::Assets::routing_test_fixture(),
+            prompts: crate::prompt::Assets::synthetic_frontend(strings.clone()),
+            portrait_prompts: crate::prompt::Assets::synthetic_frontend(strings.clone()),
+            event_list: crate::event_list::Assets::routing_test_fixture(),
+            stats: crate::stats_panel::Assets::input_test_assets(),
+            market_share: crate::market_share_panel::Assets::routing_test_fixture(),
+            cards: crate::card_panel::Assets::routing_test_fixture(),
+            business: crate::business_view::Assets::routing_test_fixture(),
+            auction_notice: crate::auction_notice::Assets::routing_test_fixture(),
+            auction_panel: crate::auction_panel::Assets::routing_test_fixture(),
+            notifications: crate::notice_panel::Assets::routing_test_fixture(),
+            comparison: crate::comparison::Assets::routing_test_fixture(),
+            locator: crate::locator::Assets::routing_test_fixture(),
+            adjustment: crate::business_adjustment::Assets::routing_test_fixture(),
+            profile: Some(crate::profile::Profile::routing_test_fixture(
+                root,
+                vec!["Trial".into(), "Spare".into()],
+            )),
+            scripts_root: Default::default(),
+            original_profiles: Default::default(),
+            catalog: Default::default(),
+            profile_root: root.to_path_buf(),
+            load: Some(crate::load::Load::routing_test_fixture()),
+            single: Some(crate::singleplayer::SinglePlayer::routing_test_fixture()),
+            base: Default::default(),
+            fonts: Default::default(),
+            tab: Default::default(),
+            labels: vec![vec![]; 7],
+            mode_labels: vec![vec![]; 5],
+            language: strings,
+            bounds: vec![[0.; 4]; 7],
+        };
+        Self::new(assets)
+    }
+}
+
+#[cfg(test)]
+#[path = "menu_held_routing_tests.rs"]
+pub(crate) mod held_routing_tests;

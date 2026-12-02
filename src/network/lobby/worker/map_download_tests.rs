@@ -1,7 +1,7 @@
 //! Loopback map download between two workers with synthetic map folders.
 use super::*;
 use crate::network::map_transfer::{CHUNK, checksum};
-use std::{fs, sync::atomic::AtomicUsize};
+use std::fs;
 
 const MAP: &str = "synthetic.lua";
 
@@ -9,13 +9,7 @@ const MAP: &str = "synthetic.lua";
 struct Scripts(PathBuf);
 impl Scripts {
     fn new() -> Self {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let path = crate::fixtures::scratch("map-download").join(format!(
-            "{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        let _ = fs::remove_dir_all(&path);
+        let path = crate::fixtures::unique_scratch("map-download");
         fs::create_dir_all(path.join("MAPS/Multiplayer")).unwrap();
         Self(path)
     }

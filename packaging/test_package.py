@@ -5,12 +5,31 @@ import hashlib
 import io
 import os
 from pathlib import Path
+import re
 import subprocess
+import tarfile
 import tempfile
 import unittest
 from unittest.mock import patch
+import zipfile
 
 import package
+
+
+def unchecked_archive(root, target):
+    """Forge malformed fixtures without passing through the production writer."""
+    staging = root / "_package"
+    base = staging / ("OpenMT2001.app" if target.startswith("macos-") else package.package_name(target))
+    output = root / "dist" / package.archive_name(target)
+    output.parent.mkdir(exist_ok=True)
+    if output.suffix == ".zip":
+        with zipfile.ZipFile(output, "w") as bundle:
+            for path in base.rglob("*"):
+                bundle.write(path, path.relative_to(staging).as_posix())
+    else:
+        with tarfile.open(output, "w:gz") as bundle:
+            bundle.add(base, arcname=base.name)
+    return output
 
 
 class PackagingTests(unittest.TestCase):
@@ -20,9 +39,9 @@ class PackagingTests(unittest.TestCase):
         binary = root / f"target/release/game{suffix}"
         binary.write_bytes(b"synthetic executable\n")
         binary.chmod(0o755)
-        for name in package.DOCS:
+        for name in (*package.DOCS, *package.NOTICE_REFERENCES):
+            (root / name).parent.mkdir(parents=True, exist_ok=True)
             (root / name).write_text("synthetic documentation\n")
-        (root / "third_party/lua4").mkdir(parents=True)
         (root / "third_party/lua4/COPYRIGHT").write_text("synthetic license\n")
         (root / "Cargo.lock").write_text("synthetic lockfile\n")
         (root / "_dependency-licenses").mkdir()
@@ -35,7 +54,7 @@ class PackagingTests(unittest.TestCase):
         if ffmpeg:
             (root / "_ffmpeg/licenses").mkdir(parents=True)
             (root / f"_ffmpeg/ffmpeg{suffix}").write_bytes(b"synthetic ffmpeg\n")
-            for name in (*package.FFMPEG_LICENSES, "ffmpeg-synthetic.tar.xz"):
+            for name in (*package.FFMPEG_LICENSES, package.FFMPEG_SOURCE):
                 (root / "_ffmpeg/licenses" / name).write_text("synthetic notice\n")
 
     def test_platform_archives_contain_only_staged_files(self):
@@ -48,6 +67,9 @@ class PackagingTests(unittest.TestCase):
                 if target.startswith("macos-"):
                     (staged / "Contents/Info.plist").write_bytes(b"synthetic metadata\n")
                     (staged / "Contents/Resources/OpenMT2001.icns").write_bytes(b"synthetic icon\n")
+                    (staged / "Contents/PkgInfo").write_text("synthetic app metadata\n")
+                    (staged / "Contents/_CodeSignature").mkdir()
+                    (staged / "Contents/_CodeSignature/CodeResources").write_text("synthetic signing metadata\n")
                 archive = package.archive(root, target)
                 with contextlib.redirect_stdout(io.StringIO()):
                     names = package.inspect(archive)
@@ -57,8 +79,91 @@ class PackagingTests(unittest.TestCase):
                 self.assertTrue(any(name.endswith(f"/ffmpeg{suffix}") for name in names))
                 self.assertTrue(any(name.endswith("/licenses/ffmpeg/COPYING.LGPLv2.1") for name in names))
                 self.assertTrue(any(name.endswith(f"/licenses/dependencies-{target}.txt") for name in names))
+                for name in (*package.DOCS, *package.NOTICE_REFERENCES):
+                    self.assertTrue(any(member.endswith(f"/{name}") for member in names), name)
                 resources = staged / "Contents/Resources" if target.startswith("macos-") else staged
                 self.assertEqual((resources / "COMMIT").read_text(), "a" * 40 + "\n")
+
+    def test_staging_rejects_unexpected_decoder_files(self):
+        for name in ("licenses/invented-player-data.bin", "licenses/nested/invented.txt",
+                     "licenses/ffmpeg-invented.tar.xz", "invented-local-data.bin"):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                self.fixture(root)
+                unexpected = root / "_ffmpeg" / name
+                unexpected.parent.mkdir(parents=True, exist_ok=True)
+                unexpected.write_text("invented data, never original game content\n")
+                with self.assertRaisesRegex(ValueError, "Unexpected package input"):
+                    package.stage(root, "linux-x86_64")
+                self.assertFalse((root / "_package").exists())
+
+    @unittest.skipUnless(os.name == "posix", "POSIX symlink fixtures")
+    def test_staging_rejects_symlinked_inputs(self):
+        for name in ("_ffmpeg/licenses/SOURCE.txt", "_ffmpeg/licenses", "docs/ALPHA.md", "docs"):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                self.fixture(root)
+                source = root / name
+                replacement = root / "invented-link-target"
+                source.rename(replacement)
+                source.symlink_to(replacement, target_is_directory=replacement.is_dir())
+                with self.assertRaisesRegex(ValueError, "Symlink"):
+                    package.stage(root, "linux-x86_64")
+                self.assertFalse((root / "_package").exists())
+
+    def test_archiving_and_inspection_reject_unexpected_files(self):
+        for target in package.TARGETS:
+            with self.subTest(target=target), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                self.fixture(root, windows=target.startswith("windows-"))
+                with patch.dict(os.environ, OPENMT_COMMIT="a" * 40):
+                    staged = package.stage(root, target)
+                if target.startswith("macos-"):
+                    (staged / "Contents/Info.plist").write_text("synthetic metadata\n")
+                    (staged / "Contents/Resources/OpenMT2001.icns").write_text("synthetic icon\n")
+                resources = staged / "Contents/Resources" if target.startswith("macos-") else staged
+                for name in ("invented-save.bin", "licenses/invented.txt", "invented-empty-directory"):
+                    unexpected = resources / name
+                    unexpected.parent.mkdir(parents=True, exist_ok=True)
+                    if name.endswith("directory"):
+                        unexpected.mkdir()
+                    else:
+                        unexpected.write_text("invented data\n")
+                    with self.assertRaisesRegex(ValueError, "Unexpected package input"):
+                        package.archive(root, target)
+                    if unexpected.is_dir():
+                        unexpected.rmdir()
+                    else:
+                        unexpected.unlink()
+                archive = package.archive(root, target)
+                # Forge an archive outside the writer to test the independent gate.
+                member = staged.name + "/invented-player-data.bin"
+                if archive.suffix == ".zip":
+                    with zipfile.ZipFile(archive, "a") as bundle:
+                        bundle.writestr(member, "invented data\n")
+                else:
+                    (staged / "invented-player-data.bin").write_text("invented data\n")
+                    with tarfile.open(archive, "w:gz") as bundle:
+                        bundle.add(staged, arcname=staged.name)
+                with self.assertRaisesRegex(ValueError, "Unexpected archive member"):
+                    package.inspect(archive)
+
+    def test_packaged_notice_and_guide_links_resolve(self):
+        repository = Path(__file__).resolve().parents[1]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.fixture(root)
+            for name in (*package.DOCS, *package.NOTICE_REFERENCES):
+                (root / name).write_bytes((repository / name).read_bytes())
+            with patch.dict(os.environ, OPENMT_COMMIT="a" * 40):
+                staged = package.stage(root, "linux-x86_64")
+            for document in ("THIRD_PARTY_NOTICES.md", "docs/ALPHA.md"):
+                notice = staged / document
+                for link in re.findall(r"\]\(([^)]+)\)", notice.read_text()):
+                    if "://" not in link:
+                        self.assertTrue((notice.parent / link.split("#")[0]).is_file(), link)
+            for name in package.NOTICE_REFERENCES:
+                self.assertEqual((staged / name).read_bytes(), (repository / name).read_bytes())
 
     def test_staging_rejects_missing_stale_or_wrong_target_notices(self):
         for contents in (None, "", "Target: wrong\n", "Cargo.lock SHA256: old\n"):
@@ -83,7 +188,7 @@ class PackagingTests(unittest.TestCase):
             notice = staged / "licenses/dependencies-linux-x86_64.txt"
             notice.unlink()
             with self.assertRaisesRegex(ValueError, "dependencies-linux-x86_64.txt"):
-                package.inspect(package.archive(root, "linux-x86_64"))
+                package.inspect(unchecked_archive(root, "linux-x86_64"))
 
     def test_macos_inspection_requires_app_metadata_and_icon(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -92,9 +197,8 @@ class PackagingTests(unittest.TestCase):
             with patch.dict(os.environ, OPENMT_COMMIT="c" * 40):
                 app = package.stage(root, "macos-arm64")
             for missing in ("Info.plist", "OpenMT2001.icns"):
-                archive = package.archive(root, "macos-arm64")
                 with self.assertRaisesRegex(ValueError, missing):
-                    package.inspect(archive)
+                    package.inspect(unchecked_archive(root, "macos-arm64"))
                 destination = (app / "Contents/Info.plist" if missing == "Info.plist"
                                else app / "Contents/Resources/OpenMT2001.icns")
                 destination.write_bytes(b"synthetic fixture\n")
@@ -117,17 +221,17 @@ class PackagingTests(unittest.TestCase):
                 suffix = ".exe" if target.startswith("windows-") else ""
                 required = [binaries / f"ffmpeg{suffix}"]
                 required.extend(resources / "licenses/ffmpeg" / name
-                                for name in (*package.FFMPEG_LICENSES, "ffmpeg-synthetic.tar.xz"))
+                                for name in (*package.FFMPEG_LICENSES, package.FFMPEG_SOURCE))
                 for missing in required:
                     with self.subTest(missing=missing.name):
                         original = missing.read_bytes()
                         missing.unlink()
                         with self.assertRaisesRegex(ValueError, "Missing"):
-                            package.inspect(package.archive(root, target))
+                            package.inspect(unchecked_archive(root, target))
                         # A directory with the expected filename cannot stand in for a file.
                         missing.mkdir()
                         with self.assertRaisesRegex(ValueError, "Missing"):
-                            package.inspect(package.archive(root, target))
+                            package.inspect(unchecked_archive(root, target))
                         missing.rmdir()
                         missing.write_bytes(original)
                 with contextlib.redirect_stdout(io.StringIO()):

@@ -584,3 +584,21 @@ mod tests {
         assert_eq!(row.progress_text(), "-1");
     }
 }
+
+// Inert resources for CPU input routing; never rendered or played.
+#[cfg(any(test, feature = "test-support"))]
+impl Assets {
+    pub fn routing_test_fixture() -> Self {
+        Self {
+            base: Default::default(),
+            regions: Default::default(),
+            generic: Default::default(),
+            fonts: Default::default(),
+            tabs: Default::default(),
+            strings: Default::default(),
+            colors: Default::default(),
+            tokens: Default::default(),
+            body: Default::default(),
+        }
+    }
+}

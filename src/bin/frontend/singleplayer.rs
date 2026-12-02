@@ -1423,8 +1423,8 @@ mod tutorial_title_tests {
         let mut panel =
             SinglePlayer::new(&index, &archive, &installer, scripts, &refs, &exe).unwrap();
         let mut catalog = crate::campaign_store::load_catalog(&image, scripts).unwrap();
-        let fresh =
-            openmt2001::fixtures::scratch("FRONTEND").join("capture-fresh-profile-missing.lua");
+        let scratch = openmt2001::fixtures::ScratchDirectory::new("FRONTEND");
+        let fresh = scratch.0.join("capture-fresh-profile-missing.lua");
         assert!(!fresh.exists());
         crate::campaign_store::load_progress(&mut catalog, &fresh).unwrap();
         assert_eq!(super::scenario_rows_for(&catalog).len(), 1);
@@ -3498,7 +3498,8 @@ mod preferred_flow_tests {
     #[ignore = "requires original v1.4 Custom scripts, language, fonts and mesh"]
     fn original_custom_entry_and_empire_description_wrap() {
         let (mut panel, catalog) = supplied();
-        let root = openmt2001::fixtures::scratch("CUSTOM_PICKER");
+        let scratch = openmt2001::fixtures::ScratchDirectory::new("CUSTOM_PICKER");
+        let root = scratch.0.clone();
         let scripts = openmt2001::fixtures::path("MAP")
             .parent()
             .unwrap()
@@ -4457,5 +4458,61 @@ mod campaign_description_tests {
                 .unwrap(),
         );
         assert!(panel.request.is_none() && panel.profile_path.is_none());
+    }
+}
+
+// Inert resources for CPU input routing; never rendered or played.
+#[cfg(test)]
+impl SinglePlayer {
+    pub fn routing_test_fixture() -> Self {
+        Self {
+            custom: Default::default(),
+            scenario: Panel {
+                base: Default::default(),
+                bounds: Default::default(),
+            },
+            tutorial_panel: Panel {
+                base: Default::default(),
+                bounds: Default::default(),
+            },
+            character_panel: Panel {
+                base: Default::default(),
+                bounds: Default::default(),
+            },
+            highlight: Default::default(),
+            generic: Default::default(),
+            characters: Default::default(),
+            fonts: Default::default(),
+            tab: Default::default(),
+            scenario_list_fonts: Default::default(),
+            scenario_list_tab: Default::default(),
+            slot_fonts: Default::default(),
+            slot_tab: Default::default(),
+            title_fonts: Default::default(),
+            title_tab: Default::default(),
+            strings: Default::default(),
+            visible: Default::default(),
+            character_screen: Default::default(),
+            tutorial_screen: Default::default(),
+            sandbox: Default::default(),
+            difficulty: Default::default(),
+            scenario_id: Default::default(),
+            scenario_rows: Default::default(),
+            tutorial_index: Default::default(),
+            character: Default::default(),
+            inspected_slot: Default::default(),
+            biography_first: Default::default(),
+            name: Default::default(),
+            catalog: Default::default(),
+            scripts_root: Default::default(),
+            roster: Default::default(),
+            profile_path: Default::default(),
+            request: Default::default(),
+            busy: Default::default(),
+            message: Default::default(),
+            description_first: Default::default(),
+            pointer_position: Default::default(),
+            ui_tick: Default::default(),
+        }
     }
 }

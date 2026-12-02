@@ -868,26 +868,10 @@ impl Assets {
         text: &[u8],
     ) -> Result<(), String> {
         let mut pages = self.fonts[font].clone();
-        let (offsets, copy) = openmt2001::prompt_queue::wrap(
-            &self.tabs[font],
-            text,
-            (bounds[2] - bounds[0]).trunc() as i32,
-        )?;
-        let height = [12., 10.][font];
-        let top = (bounds[1]
-            + ((bounds[3] - bounds[1]) - (offsets.len() - 1) as f32 * height) * 0.5)
-            .trunc();
-        for (i, pair) in offsets.windows(2).enumerate() {
-            let end = (pair[1] - 1).min(copy.len());
-            ui::text(
-                &mut pages,
-                &self.tabs[font],
-                &copy[pair[0].min(end)..end],
-                [bounds[0], top + i as f32 * height, bounds[2], bounds[3]],
-                true,
-                u32::MAX,
-            )?;
-        }
+        // Auction action, timer and sale captions select style 4. Share the
+        // measured W line height, glyph advances and integer centering already
+        // used by the map headings.
+        ui::text_widget_style4(&mut pages, &self.tabs[font], text, bounds, u32::MAX)?;
         surfaces.extend(pages);
         Ok(())
     }
@@ -1720,4 +1704,66 @@ fn auction_map_renderer_skips_poisoned_observation_without_changing_hover() {
     .unwrap();
     assert_eq!(view.map_hover(), before);
     assert!(view.map_request.is_none());
+}
+
+// Inert resources for CPU input routing; never rendered or played.
+#[cfg(any(test, feature = "test-support"))]
+impl Assets {
+    pub fn routing_test_fixture() -> Self {
+        Self {
+            bid: Panel {
+                base: Default::default(),
+                fill: crate::ui::Surface::solid(),
+                title: std::array::from_fn(|_| Default::default()),
+                regions: Default::default(),
+                backing: std::array::from_fn(|_| Default::default()),
+            },
+            timer: Panel {
+                base: Default::default(),
+                fill: crate::ui::Surface::solid(),
+                title: std::array::from_fn(|_| Default::default()),
+                regions: Default::default(),
+                backing: std::array::from_fn(|_| Default::default()),
+            },
+            top: Panel {
+                base: Default::default(),
+                fill: crate::ui::Surface::solid(),
+                title: std::array::from_fn(|_| Default::default()),
+                regions: Default::default(),
+                backing: std::array::from_fn(|_| Default::default()),
+            },
+            layout: Panel {
+                base: Default::default(),
+                fill: crate::ui::Surface::solid(),
+                title: std::array::from_fn(|_| Default::default()),
+                regions: Default::default(),
+                backing: std::array::from_fn(|_| Default::default()),
+            },
+            map: Panel {
+                base: Default::default(),
+                fill: crate::ui::Surface::solid(),
+                title: std::array::from_fn(|_| Default::default()),
+                regions: Default::default(),
+                backing: std::array::from_fn(|_| Default::default()),
+            },
+            map_texture: crate::ui::Surface::solid(),
+            ownership_texture: crate::ui::Surface::solid(),
+            background: Default::default(),
+            category_titles: Default::default(),
+            character_colors: Default::default(),
+            portraits: Default::default(),
+            buttons: std::array::from_fn(|_| std::array::from_fn(|_| Default::default())),
+            hidden_bid_toggle: std::array::from_fn(|_| Default::default()),
+            textures: std::array::from_fn(|_| std::array::from_fn(|_| crate::ui::Surface::solid())),
+            toggle_indicators: std::array::from_fn(|_| crate::ui::Surface::solid()),
+            fonts: std::array::from_fn(|_| Default::default()),
+            tabs: std::array::from_fn(|_| Default::default()),
+            label_font: Default::default(),
+            label_tab: Default::default(),
+            text_colors: Default::default(),
+            strings: Default::default(),
+            timer_labels: std::array::from_fn(|_| Default::default()),
+            participant_tokens: Vec::new(),
+        }
+    }
 }
