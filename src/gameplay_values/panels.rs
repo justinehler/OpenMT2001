@@ -337,16 +337,16 @@ pub const LOCATOR_LABEL_LAYOUT: [(usize, usize, u32, i32, i32, Option<u32>); 13]
 pub const LOCATOR_CONTROL_REGIONS: [usize; 10] = [3, 4, 21, 22, 23, 25, 26, 28, 30, 31];
 /// Normal, pressed, disabled, hover image ordinals.
 pub const LOCATOR_CONTROL_IMAGES: [[Option<usize>; 4]; 10] = [
-    [Some(0x61), Some(0x62), Some(0x63), None],
-    [Some(0x65), Some(0x66), Some(0x67), None],
-    [Some(0x4f), Some(0x50), Some(0x51), None],
-    [Some(0x55), Some(0x56), Some(0x57), Some(0x8f)],
-    [Some(0x61), Some(0x62), Some(0x63), None],
-    [Some(0x65), Some(0x66), Some(0x67), None],
-    [Some(0x61), Some(0x62), Some(0x63), None],
-    [Some(0x65), Some(0x66), Some(0x67), None],
-    [Some(0x76), Some(0x77), Some(0x78), Some(0x79)],
-    [Some(0x7a), Some(0x7b), Some(0x7c), Some(0x7d)],
+    [Some(0x61), Some(0x63), None, Some(0x62)],
+    [Some(0x65), Some(0x67), None, Some(0x66)],
+    [Some(0x4f), Some(0x51), None, Some(0x50)],
+    [Some(0x55), Some(0x57), Some(0x8f), Some(0x56)],
+    [Some(0x61), Some(0x63), None, Some(0x62)],
+    [Some(0x65), Some(0x67), None, Some(0x66)],
+    [Some(0x61), Some(0x63), None, Some(0x62)],
+    [Some(0x65), Some(0x67), None, Some(0x66)],
+    [Some(0x76), Some(0x78), Some(0x79), Some(0x77)],
+    [Some(0x7a), Some(0x7c), Some(0x7d), Some(0x7b)],
 ];
 pub const LOCATOR_CONTROL_TEXT: [Option<u32>; 10] = [
     None,
@@ -363,6 +363,13 @@ pub const LOCATOR_CONTROL_TEXT: [Option<u32>; 10] = [
 pub const LOCATOR_CONTROL_MODE: u32 = 3;
 pub const LOCATOR_RENT_MODE: u32 = 4;
 pub const LOCATOR_RATIO_TEXT: [u32; 2] = [0x21, 0x20];
+pub const LOCATOR_COMPOSITE_IMAGES: [Option<usize>; 4] = [Some(93), Some(95), None, Some(94)];
+pub const LOCATOR_COMPOSITE_DEPTH: f32 = 0.2;
+pub const LOCATOR_COMPOSITE_CAPACITY: usize = 512;
+pub const LOCATOR_METRIC_LABELS: [usize; 4] = [11, 12, 13, 14];
+pub const LOCATOR_METRIC_REGIONS: [usize; 4] = [16, 17, 18, 19];
+pub const LOCATOR_RATIO_LABELS: [usize; 2] = [15, 16];
+pub const LOCATOR_RATIO_REGIONS: [usize; 2] = [24, 27];
 /// Comparison layout regions in constructor order, indexed in the supplied model.
 pub const COMPARISON_REGIONS: [u32; 51] = [
     18, 13, 14, 15, 16, 17, 25, 20, 21, 22, 23, 24, 32, 27, 28, 29, 30, 31, 39, 34, 35, 36, 37, 38,
