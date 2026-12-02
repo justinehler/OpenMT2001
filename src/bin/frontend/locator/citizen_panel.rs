@@ -10,6 +10,8 @@ impl CitizenTarget {
         x >= l && x < r && y >= t && y < b
     }
 }
+type CitizenSurfaces = (Vec<Surface>, [f32; 4], Vec<CitizenTarget>);
+
 impl Assets {
     /// Mode5 (0x409f60): localized resident fields in the ordinary main panel.
     /// Link targets retain their live category/building identities in Report.
@@ -51,7 +53,7 @@ impl Assets {
         &self,
         report: &openmt2001::citizen::Report,
         scroll: usize,
-    ) -> Result<(Vec<Surface>, [f32; 4], Vec<CitizenTarget>), String> {
+    ) -> Result<CitizenSurfaces, String> {
         let label = |id: u32| -> Result<Vec<u8>, String> {
             self.strings
                 .get(id as usize)
