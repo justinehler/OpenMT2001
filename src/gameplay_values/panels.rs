@@ -314,6 +314,55 @@ pub const CHAT_ENABLED_CONTROLS: [u32; 6] = [0x4f, 0x50, 0x51, 0x52, 0x53, 0x54]
 pub const CHAT_ENABLED_TREE: u32 = 0x55;
 
 pub const VOTING_HIT_MODE: u32 = 1;
+
+pub const LOCATOR_TEXTS: usize = 17;
+pub const LOCATOR_REGIONS: usize = 32;
+pub const LOCATOR_FONT: u32 = 3;
+/// Embedded text index, retained region, alignment, X/Y inset, language id.
+pub const LOCATOR_LABEL_LAYOUT: [(usize, usize, u32, i32, i32, Option<u32>); 13] = [
+    (1, 5, 3, 4, -2, None),
+    (3, 8, 4, 0, 0, Some(0x58d)),
+    (5, 10, 4, 0, 0, Some(0x58f)),
+    (6, 11, 1, 0, 0, Some(0x590)),
+    (7, 12, 1, 0, 0, Some(0x591)),
+    (8, 13, 4, 0, 0, Some(0x592)),
+    (9, 14, 4, 0, 0, Some(0x593)),
+    (11, 16, 4, 0, 0, Some(0x594)),
+    (12, 17, 4, 0, 0, Some(0x594)),
+    (13, 18, 4, 0, 0, Some(0x594)),
+    (14, 19, 4, 0, 0, Some(0x594)),
+    (15, 24, 4, 0, 0, Some(0x595)),
+    (16, 27, 4, 0, 0, Some(0x595)),
+];
+pub const LOCATOR_CONTROL_REGIONS: [usize; 10] = [3, 4, 21, 22, 23, 25, 26, 28, 30, 31];
+/// Normal, pressed, disabled, hover image ordinals.
+pub const LOCATOR_CONTROL_IMAGES: [[Option<usize>; 4]; 10] = [
+    [Some(0x61), Some(0x62), Some(0x63), None],
+    [Some(0x65), Some(0x66), Some(0x67), None],
+    [Some(0x4f), Some(0x50), Some(0x51), None],
+    [Some(0x55), Some(0x56), Some(0x57), Some(0x8f)],
+    [Some(0x61), Some(0x62), Some(0x63), None],
+    [Some(0x65), Some(0x66), Some(0x67), None],
+    [Some(0x61), Some(0x62), Some(0x63), None],
+    [Some(0x65), Some(0x66), Some(0x67), None],
+    [Some(0x76), Some(0x77), Some(0x78), Some(0x79)],
+    [Some(0x7a), Some(0x7b), Some(0x7c), Some(0x7d)],
+];
+pub const LOCATOR_CONTROL_TEXT: [Option<u32>; 10] = [
+    None,
+    None,
+    Some(0x59b),
+    Some(0x59e),
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+];
+pub const LOCATOR_CONTROL_MODE: u32 = 3;
+pub const LOCATOR_RENT_MODE: u32 = 4;
+pub const LOCATOR_RATIO_TEXT: [u32; 2] = [0x21, 0x20];
 /// Comparison layout regions in constructor order, indexed in the supplied model.
 pub const COMPARISON_REGIONS: [u32; 51] = [
     18, 13, 14, 15, 16, 17, 25, 20, 21, 22, 23, 24, 32, 27, 28, 29, 30, 31, 39, 34, 35, 36, 37, 38,
