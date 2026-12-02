@@ -25,6 +25,15 @@ pub fn row_color(selected: bool, hovered: bool, counter: u32) -> Option<u32> {
     }
 }
 
+/// 0x4326d0 includes a terminal blank slot for a full rich-text viewport.
+pub fn rich_scroll_maximum(rows: usize, visible: usize) -> usize {
+    if rows < visible {
+        0
+    } else {
+        rows.saturating_sub(visible).saturating_add(1)
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Layout {
     bounds: [f32; 4],
