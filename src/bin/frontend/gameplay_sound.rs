@@ -39,33 +39,7 @@ pub fn pcm16(path: &Path) -> Result<Vec<f32>, String> {
     let path = crate::transport_audio::original_case_path(path)?;
     let bytes = openmt2001::stall::read(&path, openmt2001::stall_site!("scenario/audio file read"))
         .map_err(|error| format!("{}: {error}", path.display()))?;
-    if bytes.len() < 44
-        || &bytes[..4] != b"RIFF"
-        || &bytes[8..12] != b"WAVE"
-        || &bytes[12..16] != b"fmt "
-        || u32::from_le_bytes(bytes[16..20].try_into().unwrap()) != 16
-        || u16::from_le_bytes(bytes[20..22].try_into().unwrap()) != 1
-        || u16::from_le_bytes(bytes[22..24].try_into().unwrap()) != 1
-        || u32::from_le_bytes(bytes[24..28].try_into().unwrap()) != 22_050
-        || u16::from_le_bytes(bytes[34..36].try_into().unwrap()) != 16
-        || &bytes[36..40] != b"data"
-    {
-        return Err(format!(
-            "{}: unsupported original gameplay PCM format",
-            path.display()
-        ));
-    }
-    let length = u32::from_le_bytes(bytes[40..44].try_into().unwrap()) as usize;
-    if length == 0 || !length.is_multiple_of(2) || bytes.len() < 44 + length {
-        return Err(format!(
-            "{}: invalid original gameplay PCM length",
-            path.display()
-        ));
-    }
-    Ok(bytes[44..44 + length]
-        .chunks_exact(2)
-        .map(|sample| f32::from(i16::from_le_bytes(sample.try_into().unwrap())) / 32768.)
-        .collect())
+    openmt2001::pcm_audio::mono16(&bytes).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 impl Assets {

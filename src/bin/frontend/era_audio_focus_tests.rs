@@ -11,6 +11,7 @@ fn owner() -> (Player, SharedAudio, rodio::mixer::MixerSource) {
         songs: std::array::from_fn(|_| PathBuf::new()),
         before_six: vec![0.5; 65536],
         ffmpeg: PathBuf::new(),
+        report: Default::default(),
     };
     let audio = SharedAudio::new(75, 25);
     let mut player = Player::new(assets);

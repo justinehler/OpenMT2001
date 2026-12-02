@@ -18,6 +18,38 @@ fn step<T>(what: &str, result: io::Result<T>) -> io::Result<T> {
     result.map_err(|error| io::Error::new(error.kind(), format!("{what}: {error}")))
 }
 
+#[derive(Debug)]
+struct PublishedUncertain(std::io::Error);
+impl std::fmt::Display for PublishedUncertain {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "File published, but storage durability could not be confirmed: {}",
+            self.0
+        )
+    }
+}
+impl std::error::Error for PublishedUncertain {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.0)
+    }
+}
+fn uncertain(error: std::io::Error) -> std::io::Error {
+    std::io::Error::new(error.kind(), PublishedUncertain(error))
+}
+/// Publication succeeded even though its final durability confirmation failed.
+pub fn publication_occurred(error: &std::io::Error) -> bool {
+    error
+        .get_ref()
+        .is_some_and(|cause| cause.is::<PublishedUncertain>())
+}
+#[cfg(test)]
+thread_local! { static FAIL_AFTER_PUBLICATION: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+#[cfg(test)]
+pub(crate) fn fail_next_post_publication_sync() {
+    FAIL_AFTER_PUBLICATION.with(|flag| flag.set(true));
+}
+
 pub fn sync_directory(directory: &Path) -> io::Result<()> {
     #[cfg(unix)]
     {
@@ -177,18 +209,19 @@ impl PreparedWrite {
                 format!("publish staging file: {}", error.error),
             )
         })?;
+        #[cfg(test)]
+        if FAIL_AFTER_PUBLICATION.with(|flag| flag.replace(false)) {
+            return Err(uncertain(io::Error::other(
+                "injected post-publication directory sync failure",
+            )));
+        }
         sync_directory(
             self.destination
                 .parent()
                 .filter(|p| !p.as_os_str().is_empty())
                 .unwrap_or(Path::new(".")),
         )
-        .map_err(|error| {
-            io::Error::new(
-                error.kind(),
-                format!("File published, but storage durability could not be confirmed: {error}"),
-            )
-        })
+        .map_err(uncertain)
     }
 }
 

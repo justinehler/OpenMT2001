@@ -4,6 +4,36 @@ use super::{GamePaths, discovery};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
+/// Dialogs show a compact location; metadata retains the complete path.
+pub fn compact_path(path: &Path) -> String {
+    let text = path.to_string_lossy().replace(['\n', '\r', '\t'], " ");
+    if text.chars().count() <= 80 {
+        return text;
+    }
+    let first: String = text.chars().take(28).collect();
+    let mut last: Vec<_> = text.chars().rev().take(47).collect();
+    last.reverse();
+    format!("{first}…{}", last.into_iter().collect::<String>())
+}
+
+/// Engine-authored labels for the directory codes understood by discovery.
+pub fn language_name(code: &str) -> &str {
+    match code.to_ascii_lowercase().as_str() {
+        "dan" => "Danish",
+        "f" => "French",
+        "fin" => "Finnish",
+        "gb" => "English (UK)",
+        "ger" => "German",
+        "hol" => "Dutch",
+        "ita" => "Italian",
+        "nor" => "Norwegian",
+        "spa" => "Spanish",
+        "swe" => "Swedish",
+        "usa" => "English (US)",
+        _ => code,
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SourceSpec {
     pub path: PathBuf,
@@ -19,7 +49,9 @@ impl SourceSpec {
             _ => discovery::digest(&paths.executable)?,
         };
         Ok(Self {
-            path: source.canonicalize().map_err(|e| e.to_string())?,
+            path: if installed { &paths.assets } else { source }
+                .canonicalize()
+                .map_err(|e| e.to_string())?,
             kind: if installed {
                 "Installed folder"
             } else if source.is_file() {
@@ -42,11 +74,11 @@ impl SourceSpec {
     }
     pub fn description(&self) -> String {
         format!(
-            "Found: {}; version: {}; language: {}.\nSource: '{}'\nYour files stay unchanged. No installer will run.",
+            "Found: {}; version: {}; {}.\nFiles: '{}'\nOriginal files stay unchanged.",
             self.kind,
             self.version,
-            self.locale,
-            self.path.display()
+            language_name(&self.locale),
+            compact_path(&self.path)
         )
     }
 }
@@ -82,9 +114,11 @@ impl SetupReport {
             lines.push(format!("Version to be used: {}.", self.effective_version));
         }
         lines.extend(self.findings.iter().cloned());
+        if self.effective_version == "unrecognized" {
+            lines.push("This copy is unverified. Recognized versions: 1.0, 1.2, 1.3, 1.4.".into());
+        }
         lines.push(
-            "Rules target version 1.4 for every copy; some cities or features may be unavailable."
-                .into(),
+            "Rules target version 1.4 for every copy; some features may be unavailable.".into(),
         );
         lines.push("Save setup and start? Cancel keeps your previous setup.".into());
         lines.join("\n\n")
@@ -126,6 +160,26 @@ fn mounted_disc(_: &Path) -> bool {
 mod tests {
     use super::*;
 
+    #[test]
+    fn compact_locations_keep_short_paths_and_bound_long_unicode_paths() {
+        assert_eq!(compact_path(Path::new("invented/game")), "invented/game");
+        let path = format!("/invented/{}/game.iso", "é—".repeat(1000));
+        let display = compact_path(Path::new(&path));
+        assert!(display.chars().count() <= 80);
+        assert!(display.starts_with("/invented/"));
+        assert!(display.ends_with("/game.iso"));
+        assert!(display.contains('…'));
+    }
+    #[test]
+    fn known_language_codes_have_readable_engine_names_and_unknown_codes_are_kept() {
+        for code in super::super::languages() {
+            assert_ne!(language_name(code), code);
+        }
+        assert_eq!(language_name("HOL"), "Dutch");
+        assert_eq!(language_name("gb"), "English (UK)");
+        assert_eq!(language_name("usa"), "English (US)");
+        assert_eq!(language_name("invented-region"), "invented-region");
+    }
     #[test]
     fn the_longest_report_still_fits_a_768_line_screen() {
         // A patched disc image with every kind of finding and long paths.
