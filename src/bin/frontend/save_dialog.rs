@@ -676,7 +676,7 @@ impl View {
         }
     }
     /// The two confirmation children are generic 443360 buttons too. Their
-    /// latch resets on held leave, independently of Save's page controls.
+    /// capture retains the sound latch until release, like Save's page controls.
     pub fn prompt_click_cue(&mut self, pointer: Option<[f32; 2]>, buttons: [[f32; 4]; 2]) -> bool {
         if !self.visible
             || !self.held
@@ -693,8 +693,10 @@ impl View {
                 .find(|(_, bounds)| inside(*bounds, point))
                 .map(|(index, _)| CueTarget::Prompt(index))
         });
-        let cue = target.is_some() && target != self.cue_latch;
-        self.cue_latch = target;
+        let cue = target.is_some() && self.cue_latch.is_none();
+        if cue {
+            self.cue_latch = target;
+        }
         cue
     }
     pub fn open(&mut self, profile_root: &Path) {
@@ -1085,6 +1087,14 @@ impl View {
             self.cue_latch = None;
             return false;
         }
+        if self.scroll_capture.is_some_and(|(index, origin)| {
+            inside(
+                ui::slider_track([LIST_SCROLL, INFO_SCROLL][index], true),
+                origin,
+            )
+        }) {
+            return false;
+        }
         // Save As uses the same mode-3 confirm children (4960f0).
         if self.modal == Some(Modal::Name) {
             let target = pointer.and_then(|p| {
@@ -1094,8 +1104,10 @@ impl View {
                     .find(|(i, b)| inside(*b, p) && self.name_button_enabled(*i == 0))
                     .map(|(i, _)| CueTarget::Prompt(i))
             });
-            let cue = target.is_some() && target != self.cue_latch;
-            self.cue_latch = target;
+            let cue = target.is_some() && self.cue_latch.is_none();
+            if cue {
+                self.cue_latch = target;
+            }
             return cue;
         }
         if self.modal.is_some() {
@@ -1126,8 +1138,10 @@ impl View {
             }
             None
         });
-        let cue = target.is_some() && target != self.cue_latch;
-        self.cue_latch = target;
+        let cue = target.is_some() && self.cue_latch.is_none();
+        if cue {
+            self.cue_latch = target;
+        }
         cue
     }
     /// A finished Save As or Save. The original rebuilds the rows after every
@@ -1459,7 +1473,7 @@ mod tests {
         assert!(view.pointer_click_cue(&assets, Some([50., 375.])));
         assert!(!view.pointer_click_cue(&assets, Some([50., 375.])));
         assert!(!view.pointer_click_cue(&assets, None));
-        assert!(view.pointer_click_cue(&assets, Some([50., 375.])));
+        assert!(!view.pointer_click_cue(&assets, Some([50., 375.])));
         view.mouse(&assets, None, false);
         assert!(!view.pointer_click_cue(&assets, Some([50., 375.])));
         view.mouse(&assets, Some([30., 326.]), true);
@@ -1503,7 +1517,7 @@ mod tests {
             assert!(view.pointer_click_cue(&assets, Some(p)));
             assert!(!view.pointer_click_cue(&assets, Some(p)));
             assert!(!view.pointer_click_cue(&assets, None));
-            assert!(view.pointer_click_cue(&assets, Some(p)));
+            assert!(!view.pointer_click_cue(&assets, Some(p)));
             view.mouse(&assets, None, false);
             assert_eq!(view.modal, Some(Modal::Name));
         }
@@ -1573,7 +1587,7 @@ mod tests {
         assert!(view.prompt_click_cue(Some([300., 285.]), generic_buttons));
         assert!(!view.prompt_click_cue(Some([300., 285.]), generic_buttons));
         assert!(!view.prompt_click_cue(None, generic_buttons));
-        assert!(view.prompt_click_cue(Some([300., 285.]), generic_buttons));
+        assert!(!view.prompt_click_cue(Some([300., 285.]), generic_buttons));
         assert_eq!(
             view.mouse_generic(Some([300., 285.]), false, generic_buttons),
             Some(Action::ExistingSlot("prior.sav".into()))

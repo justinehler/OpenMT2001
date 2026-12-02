@@ -216,7 +216,7 @@ mod campaign_picker_tests {
         }
         assert_eq!(menu.hit(top_row), Some(6));
         menu.pointer(down);
-        assert!(menu.light_click_on_held_entry());
+        assert!(!menu.light_click_on_held_entry());
         tick(&mut menu);
         assert_eq!(menu.hit(top_row), Some(7));
         menu.mouse_button(false);

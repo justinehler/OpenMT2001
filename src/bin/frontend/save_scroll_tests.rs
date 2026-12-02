@@ -7,7 +7,7 @@ fn service_tick(view: &mut View, assets: &Assets, pointer: Option<[f32; 2]>) -> 
 }
 
 #[test]
-fn save_as_buttons_cue_on_entry_and_reentry_without_activating_on_release_off() {
+fn save_as_buttons_capture_the_entry_cue_without_activating_on_release_off() {
     let assets = synthetic_assets();
     for (index, bounds) in NAME_BUTTONS.into_iter().enumerate() {
         let point = Some([(bounds[0] + bounds[2]) * 0.5, (bounds[1] + bounds[3]) * 0.5]);
@@ -29,8 +29,8 @@ fn save_as_buttons_cue_on_entry_and_reentry_without_activating_on_release_off() 
         );
         assert!(!view.pointer_click_cue(&assets, None));
         assert!(
-            view.pointer_click_cue(&assets, point),
-            "held re-entry clicks"
+            !view.pointer_click_cue(&assets, point),
+            "captured held re-entry stays silent"
         );
         assert!(view.mouse(&assets, None, false).is_none());
         assert!(!view.pointer_click_cue(&assets, None));
