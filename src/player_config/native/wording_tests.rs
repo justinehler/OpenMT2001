@@ -13,6 +13,7 @@ fn welcome_explains_full_copy_requirement_and_patch_only_recovery() {
     let mut ui = NativeDialogs {
         launch: &mut launch,
         selected_data: None,
+        storage: None,
         backend: FakeBackend {
             replies: [MessageDialogResult::Cancel].into(),
             ..Default::default()
@@ -37,6 +38,7 @@ fn optional_patch_names_version_and_format_and_allows_the_existing_copy() {
     let mut ui = NativeDialogs {
         launch: &mut launch,
         selected_data: None,
+        storage: None,
         backend: FakeBackend {
             replies: [MessageDialogResult::No].into(),
             ..Default::default()

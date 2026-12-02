@@ -241,8 +241,8 @@ impl DiscPlan {
         format!(
             "Setup will copy {} files from '{}' into a new engine folder under '{}', then check the copied files. They use about {}. Your original files stay unchanged and no installer will run.\n\nYou can add your own version 1.4 patch next, or use the files as supplied.{}",
             self.file_count(),
-            self.source.display(),
-            data.display(),
+            super::setup_report::compact_path(&self.source),
+            super::setup_report::compact_path(data),
             display_size(self.total_bytes),
             if interrupted(data) {
                 "\n\nA previous copy was interrupted. Setup will start again in a new folder; partial files will not be used. Old partial files still take disk space."

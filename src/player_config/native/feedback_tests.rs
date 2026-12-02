@@ -15,11 +15,12 @@ fn installed_setup_reports_checking_phases_through_the_fake_backend() {
     let mut ui = NativeDialogs {
         launch: &mut launch,
         selected_data: None,
+        storage: None,
         backend: FakeBackend {
             replies: [
                 MessageDialogResult::Yes,
                 MessageDialogResult::No,
-                MessageDialogResult::Ok,
+                MessageDialogResult::Yes,
             ]
             .into(),
             picks: [Some(source.assets)].into(),
@@ -60,6 +61,7 @@ fn patch_planning_reports_a_status_before_reading_the_patch() {
     let mut ui = NativeDialogs {
         launch: &mut launch,
         selected_data: None,
+        storage: None,
         backend: FakeBackend {
             replies: [
                 MessageDialogResult::Yes,

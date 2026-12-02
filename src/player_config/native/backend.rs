@@ -5,6 +5,9 @@ use std::path::{Path, PathBuf};
 mod linux;
 
 pub(super) trait Backend {
+    fn open_folder(&mut self, _path: &Path) -> Result<(), String> {
+        Err("Your desktop does not provide a folder opener".into())
+    }
     fn has_failure(&self) -> bool {
         false
     }
@@ -67,7 +70,7 @@ impl MessageDialog {
             (reply, _) => reply,
         }
     }
-    fn explain_standard_buttons(&mut self) {
+    pub(super) fn explain_standard_buttons(&mut self) {
         // rfd's MessageBoxW backend returns Yes/No and cannot rename buttons.
         if let MessageButtons::YesNoCancelCustom(first, second, cancel) = &self.buttons {
             self.description.push_str(&format!(
@@ -118,6 +121,29 @@ pub(super) struct SystemBackend {
     failure: Option<String>,
 }
 impl Backend for SystemBackend {
+    fn open_folder(&mut self, path: &Path) -> Result<(), String> {
+        if !path.is_dir() {
+            return Err("This folder is not available yet".into());
+        }
+        let program = if cfg!(windows) {
+            "explorer.exe"
+        } else if cfg!(target_os = "macos") {
+            "open"
+        } else {
+            "xdg-open"
+        };
+        let mut child = std::process::Command::new(program)
+            .arg(path)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .map_err(|error| error.to_string())?;
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+        Ok(())
+    }
     fn has_failure(&self) -> bool {
         self.failure.is_some()
     }
@@ -196,6 +222,7 @@ pub(super) mod tests {
     use std::collections::VecDeque;
     #[derive(Default)]
     pub(in super::super) struct FakeBackend {
+        pub opened_folders: Vec<PathBuf>,
         pub failure: Option<String>,
         pub statuses: Vec<String>,
         pub replies: VecDeque<MessageDialogResult>,
@@ -204,6 +231,10 @@ pub(super) mod tests {
         pub pickers: Vec<(FileDialog, bool)>,
     }
     impl Backend for FakeBackend {
+        fn open_folder(&mut self, path: &Path) -> Result<(), String> {
+            self.opened_folders.push(path.into());
+            Ok(())
+        }
         fn has_failure(&self) -> bool {
             self.failure.is_some()
         }
@@ -292,6 +323,7 @@ mod windows_results {
             let mut ui = NativeDialogs {
                 launch: &mut launch,
                 selected_data: None,
+                storage: None,
                 backend: FakeBackend {
                     replies: [reply].into(),
                     picks: [Some("invented game".into())].into(),
@@ -320,6 +352,7 @@ mod windows_results {
             let mut ui = NativeDialogs {
                 launch: &mut launch,
                 selected_data: None,
+                storage: None,
                 backend: FakeBackend {
                     replies: [reply.clone()].into(),
                     picks: [Some("invented patch.exe".into())].into(),

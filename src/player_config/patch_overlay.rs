@@ -281,7 +281,7 @@ impl StagedOverlay {
     pub fn report(&self) -> String {
         format!(
             "Patch: '{}', verified in a private copy.",
-            self.patch_file.display()
+            super::setup_report::compact_path(&self.patch_file)
         )
     }
     pub fn record(&self, config: &mut Config) {

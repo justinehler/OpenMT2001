@@ -58,7 +58,7 @@ fn choose_with(
         let description = match &status {
             Ok(available) => format!(
                 "Setup will copy the game files into a new folder here:\n{}\n\nAbout {} needed, including extra working space; {} free. Your original files stay unchanged. Choose another folder to use a different disk.",
-                folder.display(),
+                super::super::setup_report::compact_path(&folder),
                 size(required_space(bytes)),
                 size(*available)
             ),

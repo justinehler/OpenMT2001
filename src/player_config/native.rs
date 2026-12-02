@@ -12,6 +12,7 @@ mod destination;
 mod feedback_tests;
 mod language;
 mod publication;
+mod storage;
 #[cfg(test)]
 mod wording_tests;
 pub use command::{Options, SetupFailure, resolve_with_options};
@@ -107,6 +108,14 @@ enum PatchChoice {
     Cancel,
 }
 trait Dialogs {
+    fn storage_info(
+        &mut self,
+        _file: &Path,
+        _paths: &GamePaths,
+        _source: &SourceSpec,
+        _config: &Config,
+    ) {
+    }
     fn working(&mut self, message: &str) -> Option<super::disc::progress::ProgressWindow> {
         eprintln!("{message}");
         None
@@ -160,8 +169,18 @@ struct NativeDialogs<'a, B = SystemBackend> {
     launch: &'a mut Launch,
     backend: B,
     selected_data: Option<PathBuf>,
+    storage: Option<storage::StorageInfo>,
 }
 impl<B: Backend> Dialogs for NativeDialogs<'_, B> {
+    fn storage_info(
+        &mut self,
+        file: &Path,
+        paths: &GamePaths,
+        source: &SourceSpec,
+        config: &Config,
+    ) {
+        self.storage = Some(storage::StorageInfo::new(file, paths, source, config));
+    }
     fn working(&mut self, message: &str) -> Option<super::disc::progress::ProgressWindow> {
         self.backend.working(message)
     }
@@ -261,6 +280,31 @@ impl<B: Backend> Dialogs for NativeDialogs<'_, B> {
         self.final_report(message, true)
     }
     fn final_report(&mut self, message: &str, warning: bool) -> bool {
+        if let Some(storage) = &self.storage {
+            loop {
+                match MessageDialog::new()
+                    .set_title("OpenMT2001 setup report")
+                    .set_level(if warning {
+                        MessageLevel::Warning
+                    } else {
+                        MessageLevel::Info
+                    })
+                    .set_description(format!("{message}\n\n{}", storage.note()))
+                    .set_buttons(MessageButtons::YesNoCancelCustom(
+                        "Start game".into(),
+                        "Storage details".into(),
+                        "Cancel setup".into(),
+                    ))
+                    .show(&mut self.backend)
+                {
+                    MessageDialogResult::Custom(choice) if choice == "Start game" => return true,
+                    MessageDialogResult::Custom(choice) if choice == "Storage details" => {
+                        storage.show(&mut self.backend)
+                    }
+                    _ => return false,
+                }
+            }
+        }
         MessageDialog::new()
             .set_title("OpenMT2001 setup report")
             .set_level(if warning {
@@ -306,6 +350,7 @@ fn finish(
             })
     });
     if let Some(report) = &mut report {
+        dialogs.storage_info(file, &paths, &report.source, config);
         report.findings.extend(
             notice
                 .as_ref()
@@ -418,7 +463,7 @@ fn optional_patch(
                     &super::disc::existing_ancestor(&data).map_err(|e| e.to_string())?,
                 )
                 .map_err(|e| e.to_string())?;
-                if !dialogs.confirm_disc(&format!("Setup needs about {} to prepare a separate patched copy under '{}'; {} free. Your original files and patch stay unchanged. Continue? Escape or closing the progress window cancels the copy.", super::disc::display_size(plan.total_bytes), data.display(), super::disc::display_size(available))) { return Ok(None); }
+                if !dialogs.confirm_disc(&format!("Setup needs about {} to prepare a separate patched copy under '{}'; {} free. Your original files and patch stay unchanged. Continue? Escape or closing the progress window cancels the copy.", super::disc::display_size(plan.total_bytes), super::setup_report::compact_path(&data), super::disc::display_size(available))) { return Ok(None); }
                 let staged = match dialogs.extract_patch(&plan, &data) {
                     Ok(staged) => staged,
                     Err(error)
@@ -494,6 +539,7 @@ pub fn resolve(
         launch,
         backend: SystemBackend::default(),
         selected_data: None,
+        storage: None,
     };
     let result = resolve_setup_at(setup, &config_path()?, GamePaths::default(), &mut dialogs);
     cancel::complete(result, &mut dialogs.backend)

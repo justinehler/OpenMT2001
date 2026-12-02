@@ -87,6 +87,7 @@ mod tests {
             let mut ui = NativeDialogs {
                 launch: &mut launch,
                 selected_data: None,
+                storage: None,
                 backend: FakeBackend {
                     replies: [reply, MessageDialogResult::Cancel].into(),
                     picks: [None].into(),
@@ -111,6 +112,7 @@ mod tests {
         let mut ui = NativeDialogs {
             launch: &mut launch,
             selected_data: None,
+            storage: None,
             backend: FakeBackend {
                 replies: [MessageDialogResult::Yes, MessageDialogResult::No].into(),
                 picks: [None].into(),
@@ -137,6 +139,7 @@ mod tests {
         let mut ui = NativeDialogs {
             launch: &mut launch,
             selected_data: None,
+            storage: None,
             backend: FakeBackend {
                 failure: Some("invented picker failure".into()),
                 replies: [MessageDialogResult::Yes].into(),
