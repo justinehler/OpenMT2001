@@ -39,6 +39,7 @@ impl Inspection {
             // 0x43c8e0 drops the selected child during the override. Retire
             // captures immediately, including when a modal swallows this edge.
             self.operations.cancel_press();
+            self.auction_panel.cancel_press();
             self.tutorial_go_to_block_pressed = false;
             if let Some(planning) = &mut self.planning {
                 planning.cancel_press();
@@ -62,6 +63,23 @@ impl Inspection {
                 pressed,
             );
         }
+    }
+}
+
+/// The auction's left-edge route shares the primary panels' right override.
+pub(super) fn auction_mouse(
+    panel: &mut crate::auction_panel::View,
+    assets: &crate::auction_panel::Assets,
+    auction: &openmt2001::auction_panel::Auction,
+    pointer: Option<[f32; 2]>,
+    right_held: bool,
+    pressed: bool,
+) -> Option<u32> {
+    if right_held {
+        panel.cancel_press();
+        None
+    } else {
+        panel.mouse(assets, auction, pointer, pressed)
     }
 }
 

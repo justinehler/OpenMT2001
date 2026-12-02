@@ -224,7 +224,7 @@ fn original_auction_panel_resources() {
         assert!(view.pointer_click_cue(&assets, &auction, Some(point)));
         assert!(!view.pointer_click_cue(&assets, &auction, Some(point)));
         assert!(!view.pointer_click_cue(&assets, &auction, None));
-        assert!(view.pointer_click_cue(&assets, &auction, Some(point)));
+        assert!(!view.pointer_click_cue(&assets, &auction, Some(point)));
         assert!(view.tutorial_control_pressed());
         assert_eq!(
             view.mouse(&assets, &auction, Some(point), false),
@@ -535,8 +535,21 @@ impl View {
         self.held = false;
         self.cue_latch = None;
     }
-    /// All six bidder children use generic 43ed20/443360. Its +0x330 latch
-    /// sounds on first held entry, clears on leave, and stays silent on hold.
+    /// 0x43c8e0 and 0x443350 retain the held child until release, including
+    /// its visual and sound feedback (0x443080/0x443360).
+    pub fn button_feedback(
+        &self,
+        assets: &Assets,
+        auction: &openmt2001::auction_panel::Auction,
+        pointer: Option<[f32; 2]>,
+    ) -> (Option<usize>, bool) {
+        if let Some(captured) = self.pressed {
+            (Some(captured), true)
+        } else {
+            (Self::hover(assets, pointer, auction), false)
+        }
+    }
+    /// The captured child's held latch sounds once and stays set off-button.
     pub fn pointer_click_cue(
         &mut self,
         assets: &Assets,
@@ -547,7 +560,7 @@ impl View {
             self.cue_latch = None;
             return false;
         }
-        let hit = Self::hover(assets, pointer, auction);
+        let (hit, _) = self.button_feedback(assets, auction, pointer);
         let cue = hit.is_some() && hit != self.cue_latch;
         self.cue_latch = hit;
         cue
@@ -580,11 +593,11 @@ impl View {
         pointer: Option<[f32; 2]>,
     ) -> Result<(), String> {
         let key = auction.filter(|a| a.visible).map(|a| {
-            let hover = Self::hover(assets, pointer, a);
+            let (hover, pressed) = self.button_feedback(assets, a, pointer);
             let mut panel = a.clone();
             // The room's per-tick cone pulse does not change the HUD geometry.
             panel.spotlights.clear();
-            (panel, hover, hover.is_some() && self.pressed == hover)
+            (panel, hover, pressed)
         });
         if self.key != key {
             self.prepared = key
@@ -1722,6 +1735,14 @@ fn auction_map_renderer_skips_poisoned_observation_without_changing_hover() {
 // Inert resources for CPU input routing; never rendered or played.
 #[cfg(any(test, feature = "test-support"))]
 impl Assets {
+    pub fn input_test_fixture() -> Self {
+        let mut assets = Self::routing_test_fixture();
+        assets.buttons =
+            std::array::from_fn(|i| [10. + i as f32 * 30., 20., 30. + i as f32 * 30., 40.]);
+        assets.hidden_bid_toggle = [180., 20., 200., 40.];
+        assets
+    }
+
     pub fn routing_test_fixture() -> Self {
         Self {
             bid: Panel {
