@@ -1,4 +1,4 @@
-//! Frontend admission shared by the flight hotkey and held flight controls.
+//! Hotkey admission and the independent held flight callback.
 use super::super::Inspection;
 
 pub(in super::super) fn modal(view: &Inspection) -> bool {
@@ -18,19 +18,13 @@ pub(in super::super) fn modal(view: &Inspection) -> bool {
             s.stats.is_some() || s.result_request.is_some() || s.market_share.is_some()
         })
 }
-pub(in super::super) fn blocked(view: &Inspection) -> bool {
-    modal(view)
-        || view.chat_panel.open
-        || view.live_status.as_ref().is_some_and(|s| {
-            s.tutorial_controls.all_disabled || s.tutorial_controls.camera_disabled
-        })
-        || view.ui_graph.as_ref().is_some_and(|graph| {
-            [
-                super::navigation::Group::Primary,
-                super::navigation::Group::Secondary,
-                super::navigation::Group::Tertiary,
-            ]
-            .into_iter()
-            .any(|group| graph.group(group).key_target.is_some())
-        })
+/// 0x4dfd20 reads physical controls independently of chat, UI trees and the
+/// script-owned orbit gate. Ctrl is tested inside the raw flight callback.
+/// Retain the view argument at this host boundary to make that independence
+/// explicit alongside the separate entry-hotkey modal predicate above.
+pub(in super::super) fn input(
+    _view: &Inspection,
+    physical: &super::PhysicalInput,
+) -> Result<openmt2001::camera::primary::FlightInput, String> {
+    physical.flight(true)
 }

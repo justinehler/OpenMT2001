@@ -467,6 +467,10 @@ impl ProcessFrontend {
             self.admit(d.sample);
         }
     }
+    pub(crate) fn effects_enabled(&self) -> bool {
+        let guards = self.activation.guards();
+        guards.active && guards.sound_enabled
+    }
     pub(crate) fn take_samples(&mut self) -> Vec<PhysicalSample> {
         self.ready.drain(..).collect()
     }
@@ -639,7 +643,6 @@ pub(crate) fn project_camera_sample(
                 && view.adjustment.is_none()
                 && !view.options_visible()
                 && view.auction.scene.is_none()
-                && view.prompts.request().is_none()
                 && !view.stats_requested
                 && !view.live_status.as_ref().is_some_and(|s| {
                     s.stats.is_some()

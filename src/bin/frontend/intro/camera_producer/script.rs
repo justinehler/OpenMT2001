@@ -120,6 +120,7 @@ pub(in crate::intro) fn input(
             low_height,
         },
         mode13: Mode13Input {
+            district_keys: [false; 4],
             enable_translation: enabled,
             enable_keyboard: enabled,
             enable_zoom: enabled,

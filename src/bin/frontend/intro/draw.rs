@@ -248,7 +248,6 @@ impl Intro {
                         state,
                         fireworks,
                         fireworks_draw,
-                        fireworks_ticks: 0,
                         music,
                         flyby,
                         flyby_step: None,
@@ -289,13 +288,9 @@ impl Intro {
         }
         let service_tick = (result.started.elapsed().as_secs_f64() * 50.) as usize;
         if let Some(fireworks) = &mut result.fireworks {
-            while result.fireworks_ticks < service_tick {
-                result.fireworks_ticks += 1;
-                fireworks.tick()?;
-                for cue in fireworks.take_sounds() {
-                    view.gameplay_sound_player
-                        .apply(crate::gameplay_sound::Operation::ResultFirework(cue))?;
-                }
+            for cue in result_fireworks_frame(fireworks)? {
+                view.gameplay_sound_player
+                    .apply(crate::gameplay_sound::Operation::ResultFirework(cue))?;
             }
         }
         while result.serviced_ticks < service_tick
@@ -809,8 +804,7 @@ impl Intro {
             view.reframe_pending = true;
         }
         self.refresh_inspection_projection()?;
-        // A modal prompt does not stop the camera callback; inspection_update
-        // removes the player's camera input while one is open instead.
+        // Prompts leave the camera callback and its independent input gate live.
         if !self.inspection.as_ref().is_some_and(|v| {
             v.auction.scene.is_some()
                 || v.result.is_some()
@@ -821,6 +815,12 @@ impl Intro {
         }) {
             self.inspection_update()
                 .map_err(|error| format!("Update city camera: {error}"))?;
+        }
+        // Legacy callbacks above have now advanced the current camera. Audio
+        // reads those triples, independently of render interpolation. Native
+        // endpoints retain the listener published by their ordered owner.
+        if let Some(view) = &mut self.inspection {
+            camera_live::audio::service_frame(view, self.focus.sent() == self.focus.completed())?;
         }
         self.poll_world_sessions()?;
         self.poll_adjustment()?;
@@ -869,4 +869,13 @@ impl Intro {
 
         self.draw_frontend(presenter, None)
     }
+}
+
+/// 0x4b9480 services fireworks once per main/render iteration, separately
+/// from the result controller's central 50 Hz clock.
+pub(super) fn result_fireworks_frame(
+    fireworks: &mut crate::result_presentation::fireworks::Fireworks,
+) -> Result<Vec<crate::result_presentation::fireworks::Cue>, String> {
+    fireworks.tick()?;
+    Ok(fireworks.take_sounds())
 }

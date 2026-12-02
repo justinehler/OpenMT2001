@@ -43,6 +43,7 @@ fn camera_zoom_height(process: &Handle) -> f32 {
                 low_height,
             },
             mode13: Mode13Input {
+                district_keys: [false; 4],
                 enable_translation: false,
                 enable_keyboard: false,
                 enable_zoom: true,

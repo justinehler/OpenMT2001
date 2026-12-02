@@ -109,6 +109,10 @@ impl BlockCameraInertia {
             *start = ((f64::from(*end) - f64::from(*start)) / 20. + f64::from(*start)) as f32;
         }
     }
+    /// Current eased triples, before the renderer applies its phase sample.
+    pub fn current(&self) -> ([f32; 3], [f32; 3]) {
+        (self.start[0], self.start[1])
+    }
     /// Original004e0590. Phase is the fraction of the camera callback interval.
     pub fn sample(&self, phase: f32) -> Result<([f32; 3], [f32; 3]), String> {
         if !phase.is_finite() || !(0. ..=1.).contains(&phase) {
