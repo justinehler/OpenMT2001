@@ -157,3 +157,38 @@ fn profile_and_custom_arrows_capture_direction_across_rows_and_opposite_arrows()
         menu.mouse_button(false);
     }
 }
+
+#[test]
+fn load_rows_require_a_ui_held_sample() {
+    let scratch = tempfile::tempdir().unwrap();
+    let mut menu = Menu::routing_test_fixture(scratch.path());
+    menu.profile.visible = false;
+    menu.load = crate::load::Load::held_arrow_test_fixture();
+    let (a, b) = ([40., 48.], [40., 62.]);
+    menu.pointer(a);
+    menu.mouse_button(true);
+    menu.mouse_button(false);
+    assert!(!menu.load.generic_button_enabled(0), "short click is inert");
+    menu.mouse_button(true);
+    menu.pointer(b);
+    assert!(
+        !menu.load.generic_button_enabled(0),
+        "motion is not a held service"
+    );
+    tick(&mut menu);
+    assert!(menu.load.generic_button_enabled(0));
+    menu.load.activate(0);
+    assert_eq!(
+        menu.load.request.take(),
+        Some(std::path::PathBuf::from("invented-1.sav"))
+    );
+    menu.load.busy = false;
+    menu.pointer(a);
+    menu.mouse_button(false);
+    menu.load.activate(0);
+    assert_eq!(
+        menu.load.request.take(),
+        Some(std::path::PathBuf::from("invented-1.sav")),
+        "release adds no sample"
+    );
+}

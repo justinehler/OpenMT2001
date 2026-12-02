@@ -590,8 +590,6 @@ pub struct View {
     arrow_service_tick: u32,
     pressed: Option<Button>,
     held: bool,
-    /// Where the current press began, until a held service sees it.
-    unserviced_press: Option<[f32; 2]>,
     cue_latch: Option<CueTarget>,
     modal: Option<Modal>,
     modal_pressed: Option<bool>,
@@ -648,6 +646,9 @@ impl View {
             return None;
         }
         self.held = pressed;
+        if pressed {
+            self.arrow_service_tick = self.ui_tick;
+        }
         if !pressed {
             self.cue_latch = None;
             self.clear_arrow_repeats();
@@ -907,16 +908,10 @@ impl View {
             && hovered.is_some_and(|(owner, _)| owner == index)
             && self.step_scroll_arrow(assets, index, part)
     }
-    /// Service held list selection, arrow entry, or the retained scrollbar capture.
-    /// Native 0x432360 held input samples the pointer (0x432260) and
-    /// synchronizes the list (0x432600), including outside the captured track.
-    pub fn drag(&mut self, assets: &Assets, pointer: Option<[f32; 2]>) -> bool {
-        self.drag_inner(assets, pointer, false)
-    }
     /// Consume elapsed 50 Hz process ticks (0x443360), not redraws. Multiple
     /// input services at one tick are silent; a slow redraw catches up ticks.
     pub fn service_held(&mut self, assets: &Assets, pointer: Option<[f32; 2]>) -> bool {
-        let mut changed = self.drag_inner(assets, pointer, false);
+        let mut changed = false;
         let ticks = self.ui_tick.wrapping_sub(self.arrow_service_tick);
         self.arrow_service_tick = self.ui_tick;
         if !self.visible || !self.held || self.busy || self.modal.is_some() {
@@ -928,7 +923,6 @@ impl View {
         changed
     }
     fn drag_inner(&mut self, assets: &Assets, pointer: Option<[f32; 2]>, service: bool) -> bool {
-        self.unserviced_press = None;
         if !self.visible || !self.held || self.busy || self.modal.is_some() {
             return false;
         }
@@ -994,13 +988,10 @@ impl View {
         if !self.visible {
             return None;
         }
-        // A click that ends before any held service gets one before its
-        // release. The original drops it; a tap can deliver both edges at once.
-        if !pressed && let Some(origin) = self.unserviced_press.take() {
-            self.drag(assets, Some(origin));
-        }
-        self.unserviced_press = pointer.filter(|_| pressed);
         self.held = pressed;
+        if pressed {
+            self.arrow_service_tick = self.ui_tick;
+        }
         if !pressed {
             self.cue_latch = None;
             self.clear_arrow_repeats();
@@ -1053,7 +1044,7 @@ impl View {
                 // capture immediately; the track waits for a held service.
                 if self.scroll_arrow_hit(assets, pointer).is_some() {
                     self.scroll_capture = Some((index, point));
-                    self.drag(assets, pointer);
+                    self.sample_arrow_repeat(assets, pointer, false);
                 }
                 return None;
             }
@@ -1192,6 +1183,10 @@ mod save_scroll_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn held_pass(view: &mut View, assets: &Assets, point: Option<[f32; 2]>) -> bool {
+        view.ui_tick = view.ui_tick.wrapping_add(1);
+        view.service_held(assets, point)
+    }
     #[test]
     fn both_scrollbars_follow_held_pointer_and_keep_the_last_sample_on_release() {
         let tab = ui::synthetic_text_font(6, 10);
@@ -1253,14 +1248,14 @@ mod tests {
             view.service_held(&assets, Some(point));
             assert_eq!(first(&view), middle, "first held sample captures track");
             assert!(middle > 0 && middle < maximum);
-            view.drag(&assets, Some([700., track[3] + 50.]));
+            held_pass(&mut view, &assets, Some([700., track[3] + 50.]));
             assert_eq!(first(&view), maximum, "held drag clamps outside the track");
-            view.drag(&assets, Some([-50., track[1] - 50.]));
+            held_pass(&mut view, &assets, Some([-50., track[1] - 50.]));
             assert_eq!(first(&view), 0);
-            view.drag(&assets, Some(point));
+            held_pass(&mut view, &assets, Some(point));
             view.mouse(&assets, Some([700., -50.]), false);
             assert_eq!(first(&view), middle, "release keeps the last held sample");
-            assert!(!view.drag(&assets, Some([700., 700.])));
+            assert!(!held_pass(&mut view, &assets, Some([700., 700.])));
             assert_eq!(first(&view), middle, "movement after release is inert");
             view.mouse(&assets, Some(point), true);
             view.mouse(&assets, Some([point[0], track[1]]), false);
@@ -1277,7 +1272,7 @@ mod tests {
         assets.strings[2001] = vec![33];
         for bounds in [LIST_SCROLL, INFO_SCROLL] {
             view.mouse(&assets, Some([bounds[0] + 8., bounds[1] + 30.]), true);
-            view.drag(&assets, Some([700., 700.]));
+            held_pass(&mut view, &assets, Some([700., 700.]));
             assert_eq!((view.first, view.info_first), (0, 0));
             view.mouse(&assets, None, false);
         }
@@ -1322,13 +1317,13 @@ mod tests {
         assert!(!view.button_enabled(Button::Delete));
         view.mouse(&assets, a, true);
         assert_eq!(view.selected, None, "press is not a held pass");
-        assert!(view.drag(&assets, a));
+        assert!(held_pass(&mut view, &assets, a));
         assert_eq!(view.selected_name(), Some("Save 0"));
         assert!(view.button_enabled(Button::Save) && view.button_enabled(Button::Delete));
         assert!(!view.pointer_click_cue(&assets, a));
         view.info_first = 4;
         view.message = Some("previous failure".into());
-        assert!(view.drag(&assets, b));
+        assert!(held_pass(&mut view, &assets, b));
         assert_eq!(view.selected_name(), Some("Save 1"));
         assert_eq!(
             view.selected_slot().unwrap().metadata,
@@ -1337,26 +1332,26 @@ mod tests {
         assert_eq!(view.info_first, 0);
         assert!(view.message.is_none());
         assert!(!view.pointer_click_cue(&assets, b));
-        assert!(!view.drag(&assets, Some([30., 326.])));
-        assert!(!view.drag(&assets, None));
+        assert!(!held_pass(&mut view, &assets, Some([30., 326.])));
+        assert!(!held_pass(&mut view, &assets, None));
         assert!(view.mouse(&assets, None, false).is_none());
-        assert!(!view.drag(&assets, a));
+        assert!(!held_pass(&mut view, &assets, a));
         assert_eq!(view.selected_name(), Some("Save 1"));
-        // A click shorter than a held service still selects its row.
+        // A click shorter than a held service does not select its row.
         view.mouse(&assets, a, true);
         view.mouse(&assets, a, false);
-        assert_eq!(view.selected_name(), Some("Save 0"));
+        assert_eq!(view.selected_name(), Some("Save 1"));
         // Release itself never samples the row beneath a serviced press.
         view.mouse(&assets, b, true);
-        view.drag(&assets, b);
+        held_pass(&mut view, &assets, b);
         view.mouse(&assets, a, false);
         assert_eq!(view.selected_name(), Some("Save 1"));
         view.mouse(&assets, a, true);
         view.busy = true;
-        assert!(!view.drag(&assets, a));
+        assert!(!held_pass(&mut view, &assets, a));
         view.busy = false;
         view.modal = Some(Modal::Overwrite);
-        assert!(!view.drag(&assets, a));
+        assert!(!held_pass(&mut view, &assets, a));
         view.modal = None;
         view.mouse(&assets, None, false);
         for (point, expected) in [
@@ -1537,7 +1532,7 @@ mod tests {
         view.mouse(&assets, Some([30., 45.]), false);
         assert_eq!(view.selected, None, "release over a row does not select it");
         view.mouse(&assets, Some([30., 45.]), true);
-        view.drag(&assets, Some([30., 45.]));
+        held_pass(&mut view, &assets, Some([30., 45.]));
         view.mouse(&assets, Some([30., 45.]), false);
         assert_eq!(view.selected, Some(0));
         view.mouse(&assets, Some([150., 375.]), true);

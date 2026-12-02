@@ -945,14 +945,6 @@ impl Menu {
             return;
         }
         self.load.pointer(p);
-        if self.load.visible
-            && self.pressed
-            && self.picker_input.scroll_capture.is_none()
-            && self.picker_input.track.is_none()
-            && self.load.held_pointer(None, p)
-        {
-            self.dirty = true;
-        }
         self.profile.pointer(p);
         self.single.pointer(p);
         self.select(self.hit(p), self.pressed);
@@ -1330,15 +1322,6 @@ impl Menu {
             self.profile.list_mouse(false, self.selected);
         }
         if profile_row {
-            self.dirty = true;
-        }
-        if pressed {
-            self.load.press();
-        } else if self.load.visible
-            && self.pressed
-            && let Some(point) = self.pointer_position
-            && self.load.release_unserviced(self.pressed_origin, point)
-        {
             self.dirty = true;
         }
         if pressed {
@@ -2229,6 +2212,8 @@ mod settings_route_tests {
         assert_eq!(selected_path(&mut menu), Some(profile.join("saves/A.sav")));
         assert!(!menu.light_click_on_held_entry());
         menu.pointer(b);
+        assert_eq!(selected_path(&mut menu), Some(profile.join("saves/A.sav")));
+        menu.desktop_ui_event1(desktop_quit::Sample::default(), true);
         assert_eq!(selected_path(&mut menu), Some(profile.join("saves/B.sav")));
         assert!(!menu.light_click_on_held_entry());
         menu.pointer([-50., -50.]);
@@ -2241,8 +2226,8 @@ mod settings_route_tests {
         menu.mouse_button(false);
         assert_eq!(
             selected_path(&mut menu),
-            Some(profile.join("saves/A.sav")),
-            "a click shorter than a service still selects its row"
+            Some(profile.join("saves/B.sav")),
+            "a click shorter than a held service leaves selection alone"
         );
     }
     #[test]
