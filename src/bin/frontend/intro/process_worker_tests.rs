@@ -5,6 +5,8 @@ use camera_producer::{Controls, Initial, Producer};
 use openmt2001::fixtures::ScratchDirectory;
 use process_frontend::{Owner, Phase, ProcessFrontend, Provider};
 use std::time::Duration;
+#[path = "load_mode_boundary_tests.rs"]
+mod load_mode_boundary_tests;
 fn inputs(root: PathBuf) -> (Arc<SceneInputs>, Owner) {
     let mut inputs = camera_producer_live_tests::inputs(root);
     let (process, mut activity) =
