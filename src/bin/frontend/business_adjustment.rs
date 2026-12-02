@@ -602,6 +602,11 @@ impl State {
         self.diagnostic = Some(error);
     }
     pub fn pointer(&mut self, assets: &Assets, point: Option<[i32; 2]>) {
+        // 0x43c8e0/0x443350 retain the pressed action control. Re-picking a
+        // commodity row here would disable its arrows and cancel the hold.
+        if self.edit_repeat.is_active() {
+            return;
+        }
         let row = point.and_then(|p| {
             (0..self.rows.len()).rev().find(|&row| {
                 let b = retail_row_bounds(&assets.regions, row);
@@ -2809,6 +2814,71 @@ mod tests {
             }
             state.mouse(false);
             assert_eq!(state.take_edit_request(), None);
+        }
+    }
+
+    #[test]
+    fn numeric_repeat_keeps_its_row_when_dragged_over_another_row() {
+        use crate::business_edit::Action;
+        let mut assets = refresh_assets_fixture();
+        assets.regions = vec![[0.; 4]; 30];
+        assets.regions[1] = [12., 18., 180., 216.];
+        assets.regions[15] = [12., 18., 180., 216.];
+        for action in [
+            Action::Price {
+                slot: 0,
+                increase: false,
+            },
+            Action::Price {
+                slot: 0,
+                increase: true,
+            },
+            Action::Stock {
+                slot: 0,
+                increase: false,
+            },
+            Action::Stock {
+                slot: 0,
+                increase: true,
+            },
+        ] {
+            for routed_release in [false, true] {
+                let mut state = retail_state_fixture();
+                assets.remembered_row.set(0);
+                assets.retail_numeric = vec![(action, [20., 20., 30., 30.])];
+                state.pointer(&assets, Some([50, 50]));
+                state.mouse(true);
+                assert_eq!(state.take_edit_request(), Some(action));
+                // Move during the initial repeat delay, then service enough
+                // invented frames to observe a pulse without encoding its timing.
+                state.pointer(&assets, Some([50, 140]));
+                let mut repeated = false;
+                for _ in 0..37 {
+                    state.held_update();
+                    if let Some(edit) = state.take_edit_request() {
+                        assert_eq!(edit, action, "keep the pressed row and direction");
+                        repeated = true;
+                    }
+                }
+                assert!(
+                    repeated,
+                    "crossing a row must not cancel the captured arrow"
+                );
+                assert_eq!(state.active_row, 0);
+                assert_eq!(assets.remembered_row.get(), 0);
+                if routed_release {
+                    state.end_edit_repeat();
+                } else {
+                    state.mouse(false);
+                }
+                state.pointer(&assets, Some([50, 140]));
+                assert_eq!(state.active_row, 1, "release restores row selection");
+                assert_eq!(assets.remembered_row.get(), 1);
+                for _ in 0..37 {
+                    state.held_update();
+                    assert_eq!(state.take_edit_request(), None);
+                }
+            }
         }
     }
 
