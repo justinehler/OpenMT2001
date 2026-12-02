@@ -5,8 +5,8 @@ set -euo pipefail
 for variable in MACOS_CERTIFICATE_P12_BASE64 MACOS_CERTIFICATE_PASSWORD MACOS_SIGNING_IDENTITY \
   MACOS_NOTARY_APPLE_ID MACOS_NOTARY_PASSWORD MACOS_NOTARY_TEAM_ID; do
   if [[ -z "${!variable:-}" ]]; then
-    echo 'macOS signing/notarization credentials incomplete; shipping unsigned.'
-    exit 0
+    echo 'macOS signing/notarization credentials incomplete; sealing app with an ad-hoc signature.'
+    exec bash "$(dirname "${BASH_SOURCE[0]}")/adhoc-sign-macos.sh" "$@"
   fi
 done
 
