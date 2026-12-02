@@ -803,11 +803,8 @@ mod mesh_culling_tests {
             fs::write(dir.join("tycoon.bin"), rows.concat()).unwrap();
         };
 
-        let root = std::env::temp_dir().join(format!(
-            "openmt2001-game-options-lang-{}",
-            std::process::id()
-        ));
-        let _ = fs::remove_dir_all(&root);
+        let scratch = openmt2001::fixtures::ScratchDirectory::new("GAME_OPTIONS_LANGUAGE");
+        let root = scratch.0.clone();
         let alphabet: Vec<u8> = (0..95).collect();
         let board_dir = root.join("Standard/fonts/board/usa");
         write_bank(&board_dir, &[alphabet.clone(), b"board-row-1".to_vec()]);

@@ -1,41 +1,11 @@
 use super::original_case_path;
-use std::{
-    fs,
-    io::ErrorKind,
-    path::PathBuf,
-    sync::atomic::{AtomicUsize, Ordering},
-};
+use std::{fs, io::ErrorKind};
 
-struct Scratch(PathBuf);
-impl Scratch {
-    fn new() -> Self {
-        let base = openmt2001::fixtures::scratch("TEST_SCRATCH");
-        fs::create_dir_all(&base).unwrap();
-        // Tests run in parallel, and some clocks are coarse enough to give two
-        // of them the same time.
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let root = base.join(format!(
-            "sound-case-{}-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        fs::create_dir(&root).unwrap();
-        Self(root)
-    }
-}
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
+use openmt2001::fixtures::ScratchDirectory;
 
 #[test]
 fn lower_case_request_returns_on_disk_spelling_on_every_filesystem() {
-    let root = Scratch::new();
+    let root = ScratchDirectory::new("TEST_SCRATCH");
     let disk = root.0.join("SHIPHORN.WAV");
     fs::write(&disk, b"sample").unwrap();
     for name in ["shiphorn.wav", "ShipHorn.wav", "SHIPHORN.WAV"] {
@@ -48,7 +18,7 @@ fn lower_case_request_returns_on_disk_spelling_on_every_filesystem() {
 
 #[test]
 fn exact_spelling_wins_and_multiple_folded_matches_are_rejected() {
-    let root = Scratch::new();
+    let root = ScratchDirectory::new("TEST_SCRATCH");
     fs::write(root.0.join("cue.wav"), []).unwrap();
     // Probe the filesystem rather than the OS: macOS and Windows can also
     // mount case-sensitive volumes. A case-insensitive volume has no collision.
@@ -92,7 +62,7 @@ fn exact_spelling_wins_and_multiple_folded_matches_are_rejected() {
 #[test]
 fn disk_resolution_does_not_merge_case_sensitive_effect_request_keys() {
     use crate::audio_bus::effects::{Owner, Request};
-    let root = Scratch::new();
+    let root = ScratchDirectory::new("TEST_SCRATCH");
     fs::write(root.0.join("CUE.WAV"), []).unwrap();
     let (mixer, _output) = rodio::mixer::mixer(1, 22_050);
     let mut owner = Owner::default();
