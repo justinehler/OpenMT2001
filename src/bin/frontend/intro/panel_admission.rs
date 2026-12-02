@@ -124,12 +124,17 @@ pub(super) fn comparison_mouse(
     right_held: bool,
     down: bool,
     chat_only: bool,
+    status: Option<&crate::live_host::Status>,
 ) -> (Option<usize>, Option<usize>) {
     if right_held {
         comparison.cancel_press();
         (None, None)
     } else {
-        comparison.pointer(assets, point);
+        let enabled = status.and_then(|s| {
+            (s.tutorial_session || s.tutorial_controls.all_disabled)
+                .then_some(s.tutorial_enabled_controls.as_slice())
+        });
+        comparison.pointer_enabled(assets, point, enabled);
         let activated = if chat_only {
             None
         } else {
@@ -190,5 +195,22 @@ impl Inspection {
         } else {
             0
         }
+    }
+}
+
+impl Inspection {
+    pub(super) fn comparison_tutorial_hit(&self, assets: &crate::comparison::Assets) -> bool {
+        self.statistics_visible()
+            && !self.toolbar_right_held
+            && self.comparison.as_ref().is_some_and(|comparison| {
+                comparison.pressed()
+                    || comparison.enabled_cursor_hover(
+                        assets,
+                        self.pointer,
+                        self.live_status
+                            .as_ref()
+                            .map(|s| s.tutorial_enabled_controls.as_slice()),
+                    )
+            })
     }
 }

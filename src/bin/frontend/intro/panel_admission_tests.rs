@@ -592,6 +592,7 @@ fn comparison_event(
         view.toolbar_right_held,
         down,
         chat_only,
+        view.live_status.as_ref(),
     )
 }
 #[test]
@@ -803,4 +804,69 @@ fn tutorial_locked_comparison_and_compass_keep_ordinary_pointer_feedback() {
             );
         }
     }
+}
+
+#[test]
+fn tutorial_comparison_mouse_admits_only_the_individually_enabled_child() {
+    let assets = crate::comparison::Assets::mouse_admission_test_fixture();
+    for enabled in [vec![], vec![77, 78], vec![76], vec![78], vec![76, 77, 78]] {
+        for button in 0..3 {
+            let mut view = view();
+            let mut comparison = comparison_view();
+            comparison.state.open = true;
+            let mode = comparison.state.mode;
+            view.comparison = Some(comparison);
+            let mut status = crate::live_host::Status::routing_test_fixture();
+            status.player_panels = [true; 2];
+            status.tutorial_session = true;
+            status.tutorial_controls.all_disabled = true;
+            status.tutorial_enabled_controls = enabled.clone();
+            view.live_status = Some(status);
+            view.pointer = Some([30 + button as i32 * 38, 630]);
+            assert_eq!(
+                view.comparison_tutorial_hit(&assets),
+                enabled.contains(&(76 + button as u32))
+            );
+            comparison_event(&mut view, &assets, MouseButton::Left, true, false);
+            let (activated, player) =
+                comparison_event(&mut view, &assets, MouseButton::Left, false, false);
+            let allowed = enabled.contains(&(76 + button as u32));
+            assert_eq!(activated, allowed.then_some(button));
+            assert_eq!(player, None);
+            let comparison = view.comparison.as_ref().unwrap();
+            assert_eq!(comparison.state.open, !(button == 0 && allowed));
+            assert_eq!(comparison.state.mode == mode, button == 0 || !allowed);
+        }
+    }
+}
+
+#[test]
+fn tutorial_comparison_mouse_retires_a_press_if_the_child_is_disabled_before_release() {
+    let assets = crate::comparison::Assets::mouse_admission_test_fixture();
+    let mut view = view();
+    let mut comparison = comparison_view();
+    comparison.state.open = true;
+    view.comparison = Some(comparison);
+    let mut status = crate::live_host::Status::routing_test_fixture();
+    status.tutorial_session = true;
+    status.tutorial_controls.all_disabled = true;
+    status.tutorial_enabled_controls = vec![77];
+    view.live_status = Some(status);
+    view.pointer = Some([68, 630]);
+    comparison_event(&mut view, &assets, MouseButton::Left, true, false);
+    assert!(view.comparison.as_ref().unwrap().pressed());
+    view.live_status
+        .as_mut()
+        .unwrap()
+        .tutorial_enabled_controls
+        .clear();
+    assert_eq!(
+        comparison_event(&mut view, &assets, MouseButton::Left, false, false),
+        (None, None)
+    );
+    view.live_status.as_mut().unwrap().tutorial_enabled_controls = vec![77];
+    assert_eq!(
+        comparison_event(&mut view, &assets, MouseButton::Left, false, false),
+        (None, None)
+    );
 }

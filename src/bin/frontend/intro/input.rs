@@ -1138,6 +1138,7 @@ impl Intro {
                         view.toolbar_right_held,
                         pressed,
                         true,
+                        view.live_status.as_ref(),
                     )
                     .1
                 {
@@ -1348,14 +1349,10 @@ impl Intro {
                 status.tutorial_enabled_controls.contains(&103) && view.over_navigator()
                     || status.tutorial_enabled_controls.contains(&73) && view.over_navigation()
                     || status.tutorial_interaction.has_pick_gate() && view.scene_pointer().is_some()
-                    || status
-                        .tutorial_enabled_controls
-                        .iter()
-                        .any(|id| matches!(id, 76..=78))
-                        && view.statistics_visible()
-                        && view.comparison.as_ref().is_some_and(|comparison| {
-                            view.pointer.is_some_and(|point| comparison.contains(point))
-                        })
+                    || self
+                        .menu
+                        .as_ref()
+                        .is_some_and(|menu| view.comparison_tutorial_hit(menu.comparison_assets()))
             }) || tutorial_go_to_block_hit
                 || view.tutorial_go_to_block_pressed
                 || tutorial_locator_hit
@@ -1791,6 +1788,7 @@ impl Intro {
                             view.toolbar_right_held,
                             pressed,
                             false,
+                            view.live_status.as_ref(),
                         );
                         if let Some(player) = player
                             && let Some(chat) =
