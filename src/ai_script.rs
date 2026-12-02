@@ -109,12 +109,8 @@ impl AiScript {
         let mut bindings = String::from("AiChars={}; for i=0,9 do AiChars[i]={index=i} end;\n");
         for (id, (name, count)) in METHODS.iter().enumerate() {
             let host = format!("openmt_ai_{id}");
-            if id >= 10 {
-                // Keep lua_tonumber coercion (including strings/nil) in Lua.
-                runtime.register_coerced(&host, id as u32, &"n".repeat(count + 1))?;
-            } else {
-                runtime.register(&host, id as u32)?;
-            }
+            // Native setters use lua_tonumber for strings and omitted values too.
+            runtime.register_coerced(&host, id as u32, &"n".repeat(count + 1))?;
             let arguments = (0..*count)
                 .map(|i| format!("a{i}"))
                 .collect::<Vec<_>>()
@@ -1303,3 +1299,42 @@ mod delayed_events_tests;
 #[cfg(test)]
 #[path = "ai_script_selection_tests.rs"]
 mod selection_tests;
+
+#[cfg(test)]
+mod coercion_regressions {
+    use super::*;
+
+    #[test]
+    fn early_profile_methods_coerce_strings_and_missing_arguments() {
+        let load = |source: &[u8]| {
+            let mut script = AiScript::new().unwrap();
+            let mut profiles = vec![[0xa5; 0x650]; 10];
+            let mut players = Vec::<crate::player_manager::Player>::new();
+            script
+                .load(&mut profiles, &mut players, source, None, 0)
+                .unwrap();
+            profiles
+        };
+        let expected = load(
+            r#"
+            AiChars[3]:SetFloors(4,6,0,0,0,0,0,0,0,0);
+            AiChars[3]:SetStrategySelectionBias(9,0,0,0);
+            AiChars[3]:SetDifficultyVars(1,7,0,0,0,0,0,0,0,0,0,0,0,0,0,0);
+            AiChars[3]:SetPrestigeBias(0);
+            AiChars[3]:SetBaseValMultiplier(0);
+        "#
+            .as_bytes(),
+        );
+        let actual = load(
+            r#"
+            AiChars[3]:SetFloors('4','6');
+            AiChars[3]:SetStrategySelectionBias('9',nil,{},'bad');
+            AiChars[3]:SetDifficultyVars('1','7');
+            AiChars[3]:SetPrestigeBias();
+            AiChars[3]:SetBaseValMultiplier({});
+        "#
+            .as_bytes(),
+        );
+        assert_eq!(actual, expected);
+    }
+}

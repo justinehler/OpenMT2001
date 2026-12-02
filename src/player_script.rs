@@ -237,7 +237,8 @@ pub fn evaluate(name: &str, source: &[u8], difficulty: i32) -> Result<Vec<Regist
     ] {
         runtime.set_number(name, f64::from(value))?;
     }
-    runtime.register("openmt_register_player", 0)?;
+    // 4dbbc0 converts the first three fields and numeric-gates the optional fourth.
+    runtime.register_coerced("openmt_register_player", 0, "nnnN")?;
     runtime.register("openmt_game_difficulty", 1)?;
     runtime.execute("player bindings",b"Frontend={RegisterPlayer=openmt_register_player}; Game={GetDifficulty=openmt_game_difficulty}",&mut |_,_|Err("unexpected player binding initialization".into()))?;
     let mut registrations = Vec::new();
@@ -248,7 +249,7 @@ pub fn evaluate(name: &str, source: &[u8], difficulty: i32) -> Result<Vec<Regist
                 .map(|value| match value {
                     Value::Number(n) => Ok(*n),
                     Value::Nil => Ok(0.),
-                    _ => Err("RegisterPlayer string conversion is not implemented"),
+                    _ => Err("invalid coerced RegisterPlayer argument"),
                 })
                 .collect::<Result<Vec<_>, _>>()?;
             registrations.push(Registration::from_numbers(&numbers));
@@ -607,5 +608,48 @@ mod tests {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod coercion_regressions {
+    use super::*;
+
+    #[test]
+    fn register_player_coerces_strings_and_defaults_missing_fields() {
+        let rows = evaluate(
+            "invented roster",
+            r#"
+            Frontend.RegisterPlayer('2', '1', '7', '2');
+            Frontend.RegisterPlayer(nil, {}, 'bad', {});
+            Frontend.RegisterPlayer();
+        "#
+            .as_bytes(),
+            0,
+        )
+        .unwrap();
+        assert_eq!(
+            rows,
+            [
+                Registration {
+                    index: 2,
+                    kind: 1,
+                    character: 7,
+                    difficulty: 2
+                },
+                Registration {
+                    index: 0,
+                    kind: 0,
+                    character: 0,
+                    difficulty: 0
+                },
+                Registration {
+                    index: 0,
+                    kind: 0,
+                    character: 0,
+                    difficulty: 0
+                },
+            ]
+        );
     }
 }
