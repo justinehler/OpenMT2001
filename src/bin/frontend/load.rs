@@ -73,8 +73,6 @@ pub struct Load {
     profile_root: PathBuf,
     entries: Vec<Entry>,
     chosen: Option<usize>,
-    /// The current press has had no held service yet.
-    unserviced_press: bool,
     first: usize,
     description_first: usize,
     over_description: bool,
@@ -212,7 +210,6 @@ impl Load {
             profile_root: profile_root.join("profiles").join("_unselected"),
             entries: vec![],
             chosen: None,
-            unserviced_press: false,
             first: 0,
             description_first: 0,
             over_description: false,
@@ -537,7 +534,6 @@ impl Load {
     /// 0x431c90 event 5 selects the current valid row and sends 0x1c to
     /// 0x4950f0. Event 4/6 (press/release) does not change that selection.
     pub fn held_pointer(&mut self, origin: Option<usize>, p: [f32; 2]) -> bool {
-        self.unserviced_press = false;
         if !self.visible || self.busy || self.prompt_pending() {
             return false;
         }
@@ -559,14 +555,6 @@ impl Load {
         self.description_first = 0;
         self.message = None;
         changed
-    }
-    pub fn press(&mut self) {
-        self.unserviced_press = true;
-    }
-    /// A click that ends before any held service gets one before its release.
-    /// The original drops it; a tap can deliver both edges at once.
-    pub fn release_unserviced(&mut self, origin: Option<usize>, p: [f32; 2]) -> bool {
-        std::mem::take(&mut self.unserviced_press) && self.held_pointer(origin, p)
     }
     pub fn is_list_row(&self, hit: Option<usize>) -> bool {
         hit.is_some_and(|i| i >= 3 && i < 3 + self.entries.len())
@@ -1203,7 +1191,6 @@ mod tests {
             profile_root: root.clone(),
             entries: Vec::new(),
             chosen: None,
-            unserviced_press: false,
             first: 0,
             description_first: 0,
             over_description: false,
@@ -1625,7 +1612,6 @@ impl Load {
             profile_root: Default::default(),
             entries: Default::default(),
             chosen: Default::default(),
-            unserviced_press: Default::default(),
             first: Default::default(),
             description_first: Default::default(),
             over_description: Default::default(),

@@ -3838,16 +3838,20 @@ impl Action {
 #[derive(Default, Clone, Copy)]
 struct ListInput {
     down: bool,
-    arrow_services: [u32; 2],
+    capture: Option<Action>,
+    repeat: ui::ButtonRepeat,
 }
 impl ListInput {
     fn mouse(&mut self, action: Action, down: bool) -> Option<Action> {
         self.down = down;
-        self.arrow_services = [0; 2];
-        // 0x443360 mode4 pulses on press; rows (0x431c90) and tracks
-        // (0x432360) wait for phase5, the first held service.
+        self.capture = None;
+        self.repeat.cancel();
+        // 0x443350/0x443360 capture a mode-4 child on press. Rows and
+        // tracks remain free to repick until the first held sample.
         if down && matches!(action, Action::Scroll(_)) {
-            self.service(action)
+            self.capture = Some(action);
+            self.repeat.press();
+            Some(action)
         } else {
             None
         }
@@ -3856,14 +3860,27 @@ impl ListInput {
         if !self.down {
             return None;
         }
-        match action {
-            Action::Scroll(delta) => {
-                let count = &mut self.arrow_services[usize::from(delta > 0)];
-                let pulse = *count == 0 || *count > 10;
-                *count = count.saturating_add(1);
-                pulse.then_some(action)
+        match self.capture {
+            Some(origin @ Action::Scroll(_)) => {
+                // 0x432360 gates scrolling over either physical arrow;
+                // the captured child's counter advances at every service.
+                let pulse = self.repeat.held();
+                return (pulse && matches!(action, Action::Scroll(_))).then_some(origin);
             }
-            Action::Select(_) | Action::ScrollTrack => Some(action),
+            Some(Action::ScrollTrack) => return Some(Action::ScrollTrack),
+            _ => (),
+        }
+        match action {
+            Action::Scroll(_) => {
+                self.capture = Some(action);
+                self.repeat.press();
+                Some(action)
+            }
+            Action::ScrollTrack => {
+                self.capture = Some(action);
+                Some(action)
+            }
+            Action::Select(_) => Some(action),
             _ => None,
         }
     }
@@ -4660,12 +4677,9 @@ impl Locator {
     }
     /// One phase5 input service, including when the pointer is stationary.
     pub fn service_held(&mut self, assets: &Assets, point: Option<[i32; 2]>) {
-        // 432360 phase5 retains the pressed indicator even outside its bounds.
-        let action = if self.pressed == Some(Action::ScrollTrack) {
-            Action::ScrollTrack
-        } else {
-            point.map_or(Action::None, |p| assets.hit(self, p))
-        };
+        // 0x432360 starts track capture on phase 5. ListInput preserves
+        // that ownership, or the pressed arrow, after sampling this hit.
+        let action = point.map_or(Action::None, |p| assets.hit(self, p));
         if let Some(action) = self.list_input.service(action)
             && let Some((layout, count)) = assets.active_list(self)
         {
@@ -4818,13 +4832,14 @@ impl Locator {
     }
     fn mouse_action(&mut self, action: Action, pressed: bool) -> Option<Action> {
         self.dirty |= pressed || self.pressed.is_some();
+        let retained_list = self.list_input.capture.is_some();
         let list_action = self.list_input.mouse(action, pressed);
         if pressed {
             self.pressed = Some(action);
             return list_action;
         }
         let captured = self.pressed.take();
-        (captured == Some(action) && !action.held_list()).then_some(action)
+        (!retained_list && captured == Some(action) && !action.held_list()).then_some(action)
     }
     pub fn cancel_press(&mut self) {
         self.dirty |= self.pressed.is_some() || self.hover.is_some();
