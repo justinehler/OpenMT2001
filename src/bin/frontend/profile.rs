@@ -91,6 +91,7 @@ impl Profiles {
         Ok(())
     }
     fn load(root: PathBuf) -> Result<Self, String> {
+        openmt2001::durable_write::source_paths::check_profile(&root).map_err(|e| e.to_string())?;
         let path = root.join("profiles.txt");
         let raw = match fs::read_to_string(&path) {
             Ok(s) => s,
@@ -136,8 +137,6 @@ impl Profiles {
         })
     }
     fn save(&self) -> Result<(), String> {
-        let root = self.path.parent().ok_or("profile directory")?;
-        fs::create_dir_all(root).map_err(|e| e.to_string())?;
         let raw = format!(
             "OpenMT2001 profiles 1\n{}\n{}",
             self.current.map_or(-1, |i| i as i32),
@@ -146,9 +145,7 @@ impl Profiles {
                 .map(|n| format!("{n}\n"))
                 .collect::<String>()
         );
-        let temporary = root.join("profiles.tmp");
-        fs::write(&temporary, raw).map_err(|e| e.to_string())?;
-        fs::rename(&temporary, &self.path).map_err(|e| e.to_string())
+        openmt2001::durable_write::write(&self.path, raw.as_bytes()).map_err(|e| e.to_string())
     }
 }
 /// A stored or entered profile name: printable Windows-1252 text within the
@@ -1598,9 +1595,8 @@ mod tests {
         profile.input("Alice");
         profile.activate(0);
         assert!(profile.error.is_some());
-        // The temporary write succeeded; publishing over the blocking
-        // directory failed, rather than an unrelated registration operation.
-        assert!(scratch.0.join("profiles.tmp").is_file());
+        // Failed publication removes staging and preserves the blocking entry.
+        assert!(!scratch.0.join(".openmt-write.tmp").exists());
         assert!(scratch.0.join("profiles.txt").is_dir());
         assert!(profile.visible && profile.first_registration);
         assert_eq!(profile.name.as_deref(), Some("Alice"));

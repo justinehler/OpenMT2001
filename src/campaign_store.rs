@@ -298,11 +298,8 @@ pub fn load_progress(catalog: &mut Catalog, path: &Path) -> Result<(), String> {
     Ok(())
 }
 pub fn save_progress(catalog: &Catalog, path: &Path) -> Result<(), String> {
-    fs::create_dir_all(path.parent().ok_or("campaign profile parent missing")?)
-        .map_err(|e| e.to_string())?;
-    let temporary = path.with_extension("tmp");
-    fs::write(&temporary, script::profile_text(catalog)).map_err(|e| e.to_string())?;
-    fs::rename(temporary, path).map_err(|e| e.to_string())
+    crate::durable_write::write(path, script::profile_text(catalog).as_bytes())
+        .map_err(|e| e.to_string())
 }
 /// Test support for campaign continuations: a new V2 profile in which every
 /// level before `level_id` in the original catalog's campaign order has been

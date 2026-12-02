@@ -333,6 +333,10 @@ fn finish(
         items.push(notice.fingerprint.into());
         changed = true;
     }
+    config.protect_sources(file)?;
+    config.protect_game_paths(&paths, file)?;
+    crate::durable_write::source_paths::check(file.parent().ok_or("Configuration parent missing")?)
+        .map_err(|e| e.to_string())?;
     super::asset_view::prepare(
         &mut paths,
         file.parent().ok_or("Configuration parent missing")?,
@@ -499,13 +503,18 @@ fn resolve_flags(
     let all_paths = PATH_FLAGS
         .iter()
         .all(|flag| overrides.iter().any(|(given, _)| given == flag));
-    let mut paths = if all_paths {
-        defaults
+    let saved = if all_paths {
+        None
     } else {
-        Config::load_for_startup(&locate_config()?, &mut notice)?
-            .game
-            .unwrap_or(defaults)
+        let file = locate_config()?;
+        let config = Config::load_for_startup(&file, &mut notice)?;
+        config.protect_sources(&file)?;
+        Some((config, file))
     };
+    let mut paths = saved
+        .as_ref()
+        .and_then(|(config, _)| config.game.clone())
+        .unwrap_or(defaults);
     for (flag, value) in overrides {
         paths.set_path(flag, value.clone());
     }
@@ -520,6 +529,12 @@ fn resolve_flags(
         &paths.language,
     )
     .map_err(|error| error.to_string())?;
+    match &saved {
+        Some((config, file)) => config.protect_game_paths(&paths, file)?,
+        None => {
+            crate::durable_write::source_paths::protect_game(&paths).map_err(|e| e.to_string())?
+        }
+    }
     match version_notice(&paths) {
         Ok(Some(version)) => notice(
             version
@@ -592,6 +607,8 @@ fn resolve_workflow(
                 return Ok(None);
             }
         };
+        crate::durable_write::source_paths::protect(std::slice::from_ref(&folder))
+            .map_err(|e| e.to_string())?;
         let result = match detected {
             super::disc::Detected::Installed(mut paths) => {
                 let mut source = SourceSpec::inspect(&folder, &paths, true)?;
@@ -1530,7 +1547,10 @@ mod tests {
         assert_eq!(paths.assets, defaults.assets);
         assert_eq!(std::fs::read(&config).unwrap(), original);
         assert_eq!(
-            std::fs::read_dir(config.parent().unwrap()).unwrap().count(),
+            std::fs::read_dir(config.parent().unwrap())
+                .unwrap()
+                .filter(|entry| entry.as_ref().unwrap().file_name() != ".openmt-write.lock")
+                .count(),
             1
         );
         assert!(!notices.is_empty());

@@ -340,7 +340,13 @@ mod tests {
         page.close_with_store(&shared_store(&path)).unwrap();
         fs::write(root.join("engine.ini"), legacy).unwrap();
         assert_eq!(load(root, &path).unwrap(), RenderSettings::original());
-        assert_eq!(fs::read_dir(root).unwrap().count(), 3);
+        assert_eq!(
+            fs::read_dir(root)
+                .unwrap()
+                .filter(|e| e.as_ref().unwrap().file_name() != ".openmt-write.lock")
+                .count(),
+            3
+        );
     }
 
     #[test]
