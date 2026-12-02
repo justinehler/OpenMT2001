@@ -34,6 +34,8 @@ pub(crate) fn synthetic(root: &Path) -> BTreeMap<String, Vec<u8>> {
                 "infogrames.mpg",
                 "sound/high/spot_any_ui_lightclick.wav",
                 "fonts/example.tab",
+                "fonts/tahoma12bldnoantip.tab",
+                "fonts/tahoma10bldnoantip.tab",
             ],
         ),
         (
@@ -107,7 +109,7 @@ pub(crate) fn synthetic(root: &Path) -> BTreeMap<String, Vec<u8>> {
         for name in *names {
             let (directory, leaf) = name.rsplit_once('/').unwrap_or(("", name));
             let path = format!("{group}/{name}");
-            let payload = format!("synthetic input {path}\n").into_bytes();
+            let payload = crate::player_config::validation::tests::bytes(&path);
             let directory_at = string(&mut table, directory);
             put32(&mut table, index * 4, directory_at);
             let name_at = string(&mut table, leaf);
@@ -144,7 +146,7 @@ pub(crate) fn synthetic(root: &Path) -> BTreeMap<String, Vec<u8>> {
         "max/archive.bin",
         "max/BuildEditorModels/BuildFile.dat",
     ] {
-        let payload = format!("synthetic loose {path}\n").into_bytes();
+        let payload = crate::player_config::validation::tests::bytes(path);
         let output = disc.join(path);
         fs::create_dir_all(output.parent().unwrap()).unwrap();
         fs::write(output, &payload).unwrap();

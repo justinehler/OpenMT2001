@@ -33,7 +33,10 @@ fn overlay_repairs_missing_files_and_keeps_sources_unchanged() {
         )
         .unwrap();
     staged.paths.validate().unwrap();
-    assert_eq!(fs::read(&staged.paths.executable).unwrap(), vec![17; 70000]);
+    assert_eq!(
+        fs::read(&staged.paths.executable).unwrap(),
+        crate::player_config::validation::tests::bytes("mc.exe")
+    );
     assert_eq!(
         fs::read(staged.paths.language.join("tycoon.bin")).unwrap(),
         b"synthetic text"
@@ -45,7 +48,7 @@ fn overlay_repairs_missing_files_and_keeps_sources_unchanged() {
     assert_eq!(fs::read(&patch).unwrap(), before);
     assert_eq!(
         fs::read(source.assets.join("MC.EXE")).unwrap(),
-        b"synthetic"
+        crate::player_config::validation::tests::bytes("mc.exe")
     );
     assert!(!source.language.join("tycoon.bin").exists());
 }
@@ -64,7 +67,7 @@ fn incomplete_regional_copy_keeps_its_language_when_patched() {
         .unwrap();
     assert_eq!(
         fs::read(staged.paths.language.join("tycoon.bin")).unwrap(),
-        b"synthetic translation"
+        b"synthetic edit"
     );
     assert!(!staged.paths.assets.join("language/usa").exists());
 }
@@ -236,9 +239,17 @@ fn overlaid(folder: &str, directory: &str, name: &str) {
     let added = standard
         .join(directory.trim_start_matches("gamedata\\"))
         .join(name);
-    assert_eq!(fs::read(added).unwrap(), b"synthetic addition");
+    let expected = if name.eq_ignore_ascii_case("DeepRed.tga") {
+        crate::player_config::validation::tests::bytes(name)
+    } else {
+        b"synthetic addition".to_vec()
+    };
+    assert_eq!(fs::read(added).unwrap(), expected);
     for kept in ["infogrames.mpg", "sound/high/spot_any_ui_lightclick.wav"] {
-        assert_eq!(fs::read(standard.join(kept)).unwrap(), b"synthetic");
+        assert_eq!(
+            fs::read(standard.join(kept)).unwrap(),
+            crate::player_config::validation::tests::bytes(kept)
+        );
     }
     assert!(!staged.paths.assets.join("gamedata").exists());
 }
@@ -264,6 +275,9 @@ fn installed_files_replace_cabinet_files_when_a_source_holds_both() {
         .unwrap();
     let standard = staged.paths.assets.join("Standard");
     let read = |name: &str| fs::read(standard.content_join(name)).unwrap();
-    assert_eq!(read("Screens/DeepRed.tga"), b"synthetic");
+    assert_eq!(
+        read("Screens/DeepRed.tga"),
+        crate::player_config::validation::tests::bytes("DeepRed.tga")
+    );
     assert_eq!(read("cabinet.bin"), b"cabinet");
 }

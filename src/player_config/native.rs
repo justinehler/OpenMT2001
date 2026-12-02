@@ -12,6 +12,8 @@ mod destination;
 mod feedback_tests;
 mod language;
 mod publication;
+#[cfg(test)]
+mod repair_tests;
 mod storage;
 #[cfg(test)]
 mod wording_tests;
@@ -37,10 +39,12 @@ pub fn show_error(message: &str) {
         .show(&mut SystemBackend::default());
 }
 /// Modal errors belong only to a double-click launch or a setup flow that
-/// actually opened a picker. Console/automation launches keep stderr + exit code.
+/// actually opened a picker. Desktop shortcuts with arguments also need visible
+/// errors. Console/automation launches keep stderr + exit code.
 #[derive(Debug)]
 pub struct Launch {
     interactive: bool,
+    desktop: bool,
     picker_opened: bool,
     automation: bool,
 }
@@ -57,7 +61,9 @@ impl Launch {
     pub fn from_process() -> Self {
         Self::new(
             std::env::args_os().nth(1).is_some(),
-            cfg!(test) || std::env::var_os("CI").is_some(),
+            cfg!(test)
+                || std::env::var_os("CI").is_some()
+                || std::env::args_os().any(|arg| arg == "--non-interactive"),
             console(),
         )
     }
@@ -70,6 +76,7 @@ impl Launch {
         };
         Self {
             interactive: !has_arguments && !automation && launched_from_desktop,
+            desktop: launched_from_desktop,
             picker_opened: false,
             automation,
         }
@@ -78,7 +85,7 @@ impl Launch {
         !self.automation && !has_path_flags && (requested || self.interactive)
     }
     pub fn show_fatal_dialog(&self) -> bool {
-        self.interactive || self.picker_opened
+        !self.automation && (self.desktop || self.picker_opened)
     }
     fn opened_picker(&mut self) {
         self.picker_opened = true;
@@ -629,7 +636,7 @@ fn resolve_setup_with_data(
     data_directory: impl Fn() -> Result<PathBuf, String>,
 ) -> Result<Option<GamePaths>, String> {
     let mut config =
-        Config::load_for_startup(path, |message| dialogs.configuration_warning(message))?;
+        Config::load_for_setup(path, |message| dialogs.configuration_warning(message))?;
     resolve_workflow(
         setup,
         path,
@@ -650,7 +657,10 @@ fn resolve_workflow(
     config: &mut Config,
     overrides: &[(String, PathBuf)],
 ) -> Result<Option<GamePaths>, String> {
-    if !setup {
+    // A preserved config without usable paths is a source-repair request.
+    // Do not silently substitute a different installation from the working directory.
+    let repair_source = config.game.is_none() && path.is_file();
+    if !setup && !repair_source {
         let paths = config.game.clone().unwrap_or(defaults);
         match paths.validate() {
             Ok(()) => {
@@ -1629,8 +1639,9 @@ mod tests {
             );
             for (arguments, automation) in [(true, false), (false, true), (true, true)] {
                 let launch = Launch::new(arguments, automation, console);
-                assert!(
-                    !launch.show_fatal_dialog(),
+                assert_eq!(
+                    launch.show_fatal_dialog(),
+                    interactive && !automation,
                     "{console:?}: args={arguments}, CI/test={automation}"
                 );
                 assert!(!launch.use_setup(false, false));

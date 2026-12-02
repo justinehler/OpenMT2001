@@ -22,11 +22,15 @@ pub(in crate::player_config) fn tree(root: &Path) -> GamePaths {
         "max/BuildEditorModels/BuildFile.dat",
         "gamedata/Screens/DeepRed.tga",
         "gamedata/infogrames.mpg",
+        "gamedata/fonts/tahoma12bldnoantip.tab",
+        "gamedata/fonts/tahoma10bldnoantip.tab",
+        "scripts/DEFAULT/general.lua",
+        "scripts/DEFAULT/hub.lua",
         "gamedata/sound/high/spot_any_ui_lightclick.wav",
     ] {
         let path = root.join(name);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, b"synthetic").unwrap();
+        fs::write(path, super::super::validation::tests::bytes(name)).unwrap();
     }
     discover(root, None).unwrap()
 }
@@ -79,7 +83,9 @@ fn older_and_unrecognized_metadata_is_advisory_and_changes_notice_identity() {
             .message
             .contains("fixes, text or map changes may be absent")
     );
-    fs::write(&paths.executable, b"another synthetic executable").unwrap();
+    let mut different = fs::read(&paths.executable).unwrap();
+    *different.last_mut().unwrap() ^= 1;
+    fs::write(&paths.executable, different).unwrap();
     let second = version_notice(&paths).unwrap().unwrap();
     assert_ne!(first.fingerprint, second.fingerprint);
     // No hard hash gate: this tree remains structurally valid.
@@ -132,6 +138,9 @@ fn an_install_with_differently_cased_names_is_discovered_and_valid() {
         "GameData/SCREENS/deepred.TGA",
         "GameData/Infogrames.MPG",
         "GameData/Sound/HIGH/Spot_Any_UI_LightClick.WAV",
+        "GameData/fonts/tahoma12bldnoantip.tab",
+        "GameData/fonts/tahoma10bldnoantip.tab",
+        "SCRIPTS/Default/general.lua",
         "Parameters/parameter.prm",
         "SCRIPTS/Default/hub.lua",
         "SCRIPTS/Maps/IntroMap.LUA",
@@ -145,7 +154,7 @@ fn an_install_with_differently_cased_names_is_discovered_and_valid() {
     ] {
         let path = root.join(name);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, b"synthetic").unwrap();
+        fs::write(path, super::super::validation::tests::bytes(name)).unwrap();
     }
     let paths = discover(&root, None).unwrap();
     paths.validate().unwrap();
@@ -165,16 +174,17 @@ fn a_partial_gamedata_folder_beside_standard_is_read_as_one_folder() {
     let paths = discover(root, None).unwrap();
     paths.validate().unwrap();
     // A required file may come from either name.
+    fs::create_dir_all(root.join("gamedata/Screens")).unwrap();
     fs::rename(
-        root.join("Standard/infogrames.mpg"),
-        root.join("gamedata/infogrames.mpg"),
+        root.join("Standard/Screens/DeepRed.tga"),
+        root.join("gamedata/Screens/DeepRed.tga"),
     )
     .unwrap();
     paths.validate().unwrap();
     // Missing from both: name the folder that should hold the complete set.
-    fs::remove_file(root.join("gamedata/infogrames.mpg")).unwrap();
+    fs::remove_file(root.join("gamedata/Screens/DeepRed.tga")).unwrap();
     let error = paths.validate().unwrap_err();
-    let expected = paths.assets.join("Standard").join("infogrames.mpg");
+    let expected = paths.assets.join("Standard").join("Screens/DeepRed.tga");
     assert!(error.contains(&expected.display().to_string()), "{error}");
 }
 

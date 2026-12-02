@@ -220,6 +220,9 @@ impl Assets {
     pub(crate) fn set_spatial_audio(&mut self, enabled: bool) {
         self.transport_audio.spatial_enabled = enabled;
     }
+    pub(crate) fn record_decoder_issue(&self, reason: &str) {
+        openmt2001::media_decoder::record_unavailable(&self.inputs.capabilities, reason);
+    }
     pub fn load(paths: Paths) -> Result<Self, String> {
         Self::load_with_source_options(paths, "")
     }

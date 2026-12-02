@@ -16,7 +16,9 @@ pub mod disc;
 mod discovery;
 pub mod patch_overlay;
 pub mod setup_report;
+pub(crate) mod validation;
 pub use discovery::{VersionNotice, discover, languages, loading_image, version_notice};
+pub use validation::validate_profile_textures;
 #[cfg(feature = "native")]
 mod asset_view;
 #[cfg(feature = "native")]
@@ -57,7 +59,8 @@ impl GamePaths {
     /// Checks required files, never executes mc.exe. Version metadata is advisory;
     /// use `version_notice` to explain older/unrecognized builds.
     pub fn validate(&self) -> Result<(), String> {
-        discovery::validate(self)
+        discovery::validate(self)?;
+        validation::validate(self)
     }
     /// An explicitly supplied flag wins over saved config; unmentioned flags
     /// retain saved values, or the original relative defaults when unsaved.
@@ -104,7 +107,19 @@ impl Config {
     /// it under a unique timestamped backup directory beside the original.
     /// Other I/O errors and future schemas still refuse without moving anything.
     #[cfg(feature = "native")]
-    fn load_for_startup(path: &Path, mut notice: impl FnMut(&str)) -> Result<Self, String> {
+    fn load_for_startup(path: &Path, notice: impl FnMut(&str)) -> Result<Self, String> {
+        Self::load_for_startup_inner(path, notice, false)
+    }
+    #[cfg(feature = "native")]
+    fn load_for_setup(path: &Path, notice: impl FnMut(&str)) -> Result<Self, String> {
+        Self::load_for_startup_inner(path, notice, true)
+    }
+    #[cfg(feature = "native")]
+    fn load_for_startup_inner(
+        path: &Path,
+        mut notice: impl FnMut(&str),
+        repair_sources: bool,
+    ) -> Result<Self, String> {
         let bytes = match fs::read(path) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -113,9 +128,35 @@ impl Config {
             Err(error) => return Err(format!("{}: {error}", path.display())),
         };
         match serde_json::from_slice::<Self>(&bytes) {
-            Ok(config) => config
-                .validate_version()
-                .map_err(|error| format!("{}: {error}", path.display())),
+            Ok(config) => {
+                let mut config = config
+                    .validate_version()
+                    .map_err(|error| format!("{}: {error}", path.display()))?;
+                // Path flags can repair individual saved paths. Only source
+                // setup may discard paths in memory and reopen source selection.
+                if !repair_sources {
+                    return Ok(config);
+                }
+                let failed_launch = fs::read(repair_marker(path))
+                    .ok()
+                    .is_some_and(|marker| marker == config_fingerprint(&bytes));
+                let invalid = config.game.as_ref().and_then(|game| game.validate().err());
+                let invalid_metadata = config
+                    .extensions
+                    .get("acknowledged_inputs")
+                    .is_some_and(|value| !value.is_array());
+                if let Some(error) = invalid.or_else(|| invalid_metadata.then(|| "OpenMT2001 found damaged saved input acknowledgements.".into())).or_else(|| failed_launch.then(|| "OpenMT2001 could not load the previously selected game files. Re-copy the named file from your complete original game, or choose another source.".into()))
+                {
+                    let backup = Self::preserve_source_config(path, &bytes)?;
+                    notice(&format!(
+                        "{error}\n\nOpenMT2001 will open setup again. Your previous settings are kept at '{}'; cancelling setup leaves the current settings unchanged.",
+                        backup.display()
+                    ));
+                    config.game = None;
+                    if invalid_metadata { config.extensions.remove("acknowledged_inputs"); }
+                }
+                Ok(config)
+            }
             Err(error) => {
                 let failure = format!("{}: Invalid configuration: {error}", path.display());
                 let preserve = || -> Result<PathBuf, Box<dyn std::error::Error>> {
@@ -147,6 +188,24 @@ impl Config {
                 Ok(Self::default())
             }
         }
+    }
+    /// Copy rather than move: cancelling repair must leave the previous setup.
+    #[cfg(feature = "native")]
+    fn preserve_source_config(path: &Path, bytes: &[u8]) -> Result<PathBuf, String> {
+        let preserve = || -> Result<PathBuf, Box<dyn std::error::Error>> {
+            let directory = tempfile::Builder::new()
+                .prefix("config.invalid-source-")
+                .tempdir_in(path.parent().ok_or("Configuration parent missing")?)?;
+            let backup = directory
+                .path()
+                .join(path.file_name().ok_or("Configuration filename missing")?);
+            crate::durable_write::write(&backup, bytes)?;
+            let _ = directory.keep();
+            Ok(backup)
+        };
+        preserve().map_err(|error| format!(
+            "OpenMT2001 could not keep a backup of your settings at '{}': {error}. Free some disk space and check that your user settings folder is writable, then try setup again. Your settings have not been removed.", path.display()
+        ))
     }
     pub fn parse(text: &str) -> Result<Self, String> {
         let config: Self =
@@ -222,10 +281,32 @@ impl Config {
             let mut bytes = serde_json::to_vec_pretty(self)?;
             bytes.push(b'\n');
             crate::durable_write::write(path, &bytes)?;
+            // A successful setup supersedes an earlier launch-failure marker.
+            // Failure to remove optional metadata must not undo published paths.
+            if repair_marker(path).is_file() {
+                let _ = crate::durable_write::remove(&repair_marker(path));
+            }
             Ok(())
         };
-        write().map_err(|e| format!("Could not save configuration at '{}': {e}", path.display()))
+        write().map_err(|e| format!("OpenMT2001 could not save settings at '{}': {e}. Free some disk space and check that your user settings folder is writable, then try setup again.", path.display()))
     }
+}
+
+fn repair_marker(path: &Path) -> PathBuf {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(".repair");
+    path.with_file_name(name)
+}
+fn config_fingerprint(bytes: &[u8]) -> Vec<u8> {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes).to_vec()
+}
+/// A downstream asset failure requests source selection on the next desktop
+/// launch. The marker is tied to these exact settings; the settings stay intact.
+pub fn request_source_repair(path: &Path) -> Result<(), String> {
+    let bytes = fs::read(path).map_err(|e| format!("Cannot read settings for recovery: {e}"))?;
+    crate::durable_write::write(&repair_marker(path), &config_fingerprint(&bytes))
+        .map_err(|e| format!("Cannot save the setup recovery request: {e}"))
 }
 
 /// Uses each OS's per-user config location, never the game/install directory.
