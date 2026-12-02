@@ -255,7 +255,7 @@ fn assert_action_tabs(assets: &Assets, view: &mut View, visible: &[usize]) {
         );
         let backing_count = surfaces
             .iter()
-            .filter(|s| [191, 193].contains(&(s.pixels[0] as usize)) && same_rectangle(s))
+            .filter(|s| [191, 192, 193].contains(&(s.pixels[0] as usize)) && same_rectangle(s))
             .count();
         assert_eq!(backing_count, usize::from(visible.contains(&mode)));
 
