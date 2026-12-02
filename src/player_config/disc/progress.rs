@@ -21,6 +21,7 @@ use winit::{
 mod lifecycle;
 use lifecycle::ManagedChild;
 const ENV: &str = "OPENMT2001_SETUP_PROGRESS_WINDOW";
+const TITLE: &str = "OPENMT2001_SETUP_PROGRESS_TITLE";
 
 pub(crate) struct ProgressWindow {
     // Close the writer before shutting down its child.
@@ -30,8 +31,12 @@ pub(crate) struct ProgressWindow {
 }
 impl ProgressWindow {
     pub fn open() -> Result<Self, String> {
+        Self::open_titled("Extracting game files — Escape cancels")
+    }
+    pub fn open_titled(title: &str) -> Result<Self, String> {
         let child = Command::new(std::env::current_exe().map_err(|e| e.to_string())?)
             .env(ENV, "1")
+            .env(TITLE, title)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -63,13 +68,14 @@ impl ProgressWindow {
             last: Instant::now() - Duration::from_secs(1),
         })
     }
-    pub fn update(&mut self, progress: Progress) -> bool {
-        if !self
-            .child
+    pub fn is_running(&mut self) -> bool {
+        self.child
             .0
             .as_mut()
             .is_some_and(|child| matches!(child.try_wait(), Ok(None)))
-        {
+    }
+    pub fn update(&mut self, progress: Progress) -> bool {
+        if !self.is_running() {
             return false;
         }
         if self.last.elapsed() < Duration::from_millis(80)
@@ -164,7 +170,10 @@ impl ApplicationHandler<Update> for App {
             let window = Arc::new(
                 event_loop.create_window(
                     Window::default_attributes()
-                        .with_title("Extracting game files — Escape cancels")
+                        .with_title(
+                            std::env::var(TITLE)
+                                .unwrap_or_else(|_| "Preparing game files — Escape cancels".into()),
+                        )
                         .with_inner_size(winit::dpi::LogicalSize::new(640., 160.))
                         .with_resizable(false),
                 )?,

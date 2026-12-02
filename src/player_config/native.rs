@@ -7,6 +7,8 @@ mod backend;
 use std::path::{Path, PathBuf};
 mod command;
 mod destination;
+#[cfg(test)]
+mod feedback_tests;
 mod language;
 #[cfg(test)]
 mod wording_tests;
@@ -103,6 +105,10 @@ enum PatchChoice {
     Cancel,
 }
 trait Dialogs {
+    fn working(&mut self, message: &str) -> Option<super::disc::progress::ProgressWindow> {
+        eprintln!("{message}");
+        None
+    }
     fn configuration_warning(&mut self, message: &str) {
         eprintln!("{message}");
     }
@@ -151,6 +157,9 @@ struct NativeDialogs<'a, B = SystemBackend> {
     selected_data: Option<PathBuf>,
 }
 impl<B: Backend> Dialogs for NativeDialogs<'_, B> {
+    fn working(&mut self, message: &str) -> Option<super::disc::progress::ProgressWindow> {
+        self.backend.working(message)
+    }
     fn data_destination(&mut self, default: &Path, bytes: u64) -> Result<Option<PathBuf>, String> {
         Ok(destination::choose(
             &mut self.backend,
@@ -255,6 +264,10 @@ impl<B: Backend> Dialogs for NativeDialogs<'_, B> {
             == MessageDialogResult::Ok
     }
 }
+fn work_finished(mut window: Option<super::disc::progress::ProgressWindow>) -> bool {
+    window.as_mut().is_none_or(|window| window.is_running())
+}
+
 fn finish(
     mut paths: GamePaths,
     config: &mut Config,
@@ -263,10 +276,14 @@ fn finish(
     mut report: Option<SetupReport>,
     dialogs: &mut impl Dialogs,
 ) -> Result<Option<GamePaths>, String> {
-    paths.validate()?;
+    let busy = dialogs.working("Checking game files before starting");
+    let checked = paths.validate().and_then(|()| version_notice(&paths));
+    if !work_finished(busy) {
+        return Ok(None);
+    }
+    let notice = checked?;
     let mut updated = config.clone();
     let mut changed = save_game;
-    let notice = version_notice(&paths)?;
     let acknowledged = notice.as_ref().is_some_and(|notice| {
         updated
             .extensions
@@ -369,7 +386,12 @@ fn optional_patch(
                 );
             }
             PatchChoice::File(patch) => {
-                let plan = match super::patch_overlay::OverlayPlan::open(&paths, &patch) {
+                let busy = dialogs.working("Checking the selected patch");
+                let planned = super::patch_overlay::OverlayPlan::open(&paths, &patch);
+                if !work_finished(busy) {
+                    return Ok(None);
+                }
+                let plan = match planned {
                     Ok(plan) => plan,
                     Err(error) => {
                         if dialogs.retry_patch(&error) {
@@ -578,8 +600,22 @@ fn resolve_workflow(
         let Some(folder) = dialogs.pick_folder() else {
             return Ok(None);
         };
-        let detected = match super::disc::detect(&folder) {
-            Ok(detected) => detected,
+        let busy = dialogs.working("Checking the selected game files");
+        let prepared = (|| -> Result<_, String> {
+            let detected = super::disc::detect(&folder)?;
+            let source = match &detected {
+                super::disc::Detected::Installed(paths) => {
+                    Some(SourceSpec::inspect(&folder, paths, true)?)
+                }
+                super::disc::Detected::Disc(_) => None,
+            };
+            Ok((detected, source))
+        })();
+        if !work_finished(busy) {
+            return Ok(None);
+        }
+        let (detected, mut source) = match prepared {
+            Ok(prepared) => prepared,
             Err(error) => {
                 if dialogs.retry(&error) {
                     continue;
@@ -592,7 +628,7 @@ fn resolve_workflow(
         let mut back_to_files = false;
         let result = match detected {
             super::disc::Detected::Installed(mut paths) => {
-                let mut source = SourceSpec::inspect(&folder, &paths, true)?;
+                let mut source = source.take().ok_or("Missing game-file check result")?;
                 for (flag, value) in overrides {
                     paths.set_path(flag, value.clone());
                 }

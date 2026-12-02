@@ -5,6 +5,12 @@ use std::path::{Path, PathBuf};
 mod linux;
 
 pub(super) trait Backend {
+    fn working(
+        &mut self,
+        _message: &str,
+    ) -> Option<crate::player_config::disc::progress::ProgressWindow> {
+        None
+    }
     fn message(&mut self, request: MessageDialog) -> MessageDialogResult;
     fn pick(&mut self, request: FileDialog, folder: bool) -> Option<PathBuf>;
     fn take_failure(&mut self) -> Option<String> {
@@ -109,6 +115,23 @@ pub(super) struct SystemBackend {
     failure: Option<String>,
 }
 impl Backend for SystemBackend {
+    fn working(
+        &mut self,
+        message: &str,
+    ) -> Option<crate::player_config::disc::progress::ProgressWindow> {
+        eprintln!("{message}");
+        match crate::player_config::disc::progress::ProgressWindow::open_titled(&format!(
+            "{message} — close cancels after this check"
+        )) {
+            Ok(window) => Some(window),
+            Err(_) => {
+                MessageDialog::new().set_title("OpenMT2001 is checking your files")
+                    .set_description(format!("{message}. The status window is unavailable. Choose OK to continue and wait while setup checks the files. Large discs and network folders can take several minutes. Your original files stay unchanged."))
+                    .set_buttons(MessageButtons::Ok).show(self);
+                None
+            }
+        }
+    }
     fn take_failure(&mut self) -> Option<String> {
         self.failure.take()
     }
@@ -167,12 +190,20 @@ pub(super) mod tests {
     use std::collections::VecDeque;
     #[derive(Default)]
     pub(in super::super) struct FakeBackend {
+        pub statuses: Vec<String>,
         pub replies: VecDeque<MessageDialogResult>,
         pub picks: VecDeque<Option<PathBuf>>,
         pub messages: Vec<MessageDialog>,
         pub pickers: Vec<(FileDialog, bool)>,
     }
     impl Backend for FakeBackend {
+        fn working(
+            &mut self,
+            message: &str,
+        ) -> Option<crate::player_config::disc::progress::ProgressWindow> {
+            self.statuses.push(message.into());
+            None
+        }
         fn message(&mut self, request: MessageDialog) -> MessageDialogResult {
             self.messages.push(request);
             self.replies.pop_front().expect("unexpected message")
