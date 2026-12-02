@@ -399,7 +399,8 @@ jobs:
           retention-days: 14
 
   checksums:
-    needs: build
+    # The package jobs are added by their own branches and merged with this gate.
+    needs: [build, appimage, linux-packages, windows-installer, macos-dmg]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -413,7 +414,17 @@ jobs:
           path: dist
           merge-multiple: true
       - name: Generate SHA256SUMS
-        run: python packaging/package.py checksums dist
+        # Default success() requires every needed package job to have succeeded.
+        run: >-
+          python packaging/package.py checksums dist
+          --expect openmt2001-linux-x86_64.AppImage
+          --expect openmt2001-linux-x86_64.deb
+          --expect openmt2001-linux-x86_64.rpm
+          --expect openmt2001-linux-x86_64.tar.gz
+          --expect openmt2001-windows-x86_64-setup.exe
+          --expect openmt2001-windows-x86_64.zip
+          --expect openmt2001-macos-arm64.dmg
+          --expect openmt2001-macos-arm64.tar.gz
       - uses: actions/upload-artifact@v4
         with:
           name: SHA256SUMS

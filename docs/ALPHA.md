@@ -6,7 +6,8 @@ preferred**. All copies use the engine's 1.4 rules; selecting an older source
 does not select older rules. Setup recognition is not a guarantee that every
 edition, city or feature works. Campaign, tutorial and audiovisual fidelity
 remain under verification, including visuals against the original throughout
-the game. Builds are unsigned and nightly CI does not establish full playability.
+the game. Signing status varies by platform; nightly CI does not establish full
+playability.
 
 The engine never includes the original executable, installers, patches, scripts,
 maps, text, art, sound, movies, profiles or saves. It reads your executable as
@@ -48,53 +49,75 @@ screen do not supply the rest of the game.
 
 ## Download and check the nightly
 
-1. Open the [nightly pre-release](https://github.com/justinehler/OpenMT2001/releases/tag/nightly).
-   Download `SHA256SUMS` and one matching archive:
+Open the [nightly pre-release](https://github.com/justinehler/OpenMT2001/releases/tag/nightly).
 
-   | Platform | Archive |
-   | --- | --- |
-   | Linux x86_64 | `openmt2001-linux-x86_64.tar.gz` |
-   | macOS Apple Silicon | `openmt2001-macos-arm64.tar.gz` |
-   | Windows x86_64 | `openmt2001-windows-x86_64.zip` |
+### Which file should I download?
 
-2. In the download directory, compute your archive's SHA-256:
+| Platform | Recommended file | Portable alternative | First launch |
+| --- | --- | --- | --- |
+| Linux x86_64 | `openmt2001-linux-x86_64.AppImage` | `openmt2001-linux-x86_64.tar.gz` | No install: make executable if the file manager asks, then double-click. |
+| Windows x86_64 | `openmt2001-windows-x86_64-setup.exe` | `openmt2001-windows-x86_64.zip` | Per-user installer, no admin. Unsigned: SmartScreen **More info > Run anyway** for a download you trust. |
+| macOS Apple Silicon | `openmt2001-macos-arm64.dmg` | `openmt2001-macos-arm64.tar.gz` | Open DMG, drag to Applications. Signed and notarized when signing secrets were present; otherwise unsigned: **Open Anyway**. |
+
+Linux packages: `openmt2001-linux-x86_64.deb` for Ubuntu/Debian/Mint, or
+`openmt2001-linux-x86_64.rpm` for Fedora/openSUSE. Download `SHA256SUMS` too;
+it covers every release file.
+
+macOS apps are signed and notarized by the developer's Apple account when built
+by the nightly workflow with its signing secrets present. Builds from forks are
+ad-hoc sealed only unless configured with their own Apple signing credentials.
+Without those credentials, use **System Settings > Privacy & Security > Open
+Anyway** for a download you trust. Windows downloads are unsigned.
+
+### Check your download
+
+1. Download your chosen file and `SHA256SUMS` from the same nightly.
+2. In the download directory, compute your download's SHA-256:
 
    ```sh
    # Linux
-   sha256sum openmt2001-linux-x86_64.tar.gz
+   sha256sum openmt2001-linux-x86_64.AppImage
    # macOS
-   shasum -a 256 openmt2001-macos-arm64.tar.gz
+   shasum -a 256 openmt2001-macos-arm64.dmg
    ```
 
    ```powershell
    # Windows PowerShell
-   Get-FileHash .\openmt2001-windows-x86_64.zip -Algorithm SHA256
+   Get-FileHash .\openmt2001-windows-x86_64-setup.exe -Algorithm SHA256
    ```
 
    Compare all 64 hexadecimal digits with the matching filename in `SHA256SUMS`
    (letter case does not matter). If they differ, stop and download both again.
    Nightly assets are replaced on subsequent builds; keep a matching set.
    These hashes detect mismatched or damaged downloads; they are not signatures.
-3. Extract the whole archive. Retain its `COMMIT` file to identify your build
-   (macOS: inside `OpenMT2001.app/Contents/Resources/`).
+3. Open the recommended download, or extract the whole portable archive. Retain
+   the installed/extracted `COMMIT` file to identify your build (macOS: inside
+   `OpenMT2001.app/Contents/Resources/`).
 
 ## First launch
 
-Read the archive's `START HERE.txt`. On macOS it is beside the app, with another
+Read the included `START HERE.txt`. On macOS it is beside the app, with another
 copy inside `Contents/Resources`. Fresh-download launches of the published
 Windows and Mac archives on a stranger's machine remain unverified.
 
-- **macOS (Apple Silicon):** move `OpenMT2001.app` to Applications or any folder
-  you choose, then double-click it. An unsigned app without Apple notarization
-  may be blocked.
+- **macOS (Apple Silicon):** open the DMG and drag `OpenMT2001.app` to
+  Applications, then double-click it there. For the portable tarball, extract
+  the app and move it to a folder you choose. An unsigned app without Apple
+  notarization may be blocked.
   If macOS cannot verify the developer or blocks it, open **System Settings >
   Privacy & Security**, scroll to the security section, choose **Open Anyway**
   for OpenMT2001, then open it again. Only approve a download you trust.
-- **Windows:** extract the **whole ZIP first**; do not run inside the ZIP.
-  Double-click `openmt2001.exe`. If SmartScreen says **Windows protected your PC**,
+- **Windows:** run the setup EXE to install for your user, then launch
+  OpenMT2001 from the Start menu. No administrator access is needed. For the
+  portable ZIP, extract the **whole ZIP first** and double-click
+  `openmt2001.exe`; do not run inside the ZIP. If SmartScreen says
+  **Windows protected your PC**,
   use **More info > Run anyway** for a download you trust. The static C runtime
   does not need the Microsoft Visual C++ Redistributable.
-- **Linux:** extract the archive and keep its files together. Use a recent
+- **Linux:** download the AppImage, allow execution in file properties if
+  asked, then double-click it; no installation is needed. Alternatively, install
+  the DEB/RPM with your package manager and launch OpenMT2001 from your app menu.
+  For the portable tarball, extract it and keep its files together. Use a recent
   distribution with the dependencies listed above. A no-argument desktop/file
   manager launch (without a terminal) opens first-run setup. File managers vary
   in whether they run executables. In a terminal, use `./openmt2001 --setup`
