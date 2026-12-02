@@ -95,6 +95,7 @@ pub struct Assets {
     offer_buttons: [[Surface; 3]; 3],
     display: [u32; 2],
     offer_arrows: [[Surface; 3]; 2],
+    period_arrows: [[[Surface; 3]; 2]; 3],
     pub period_bounds: [[f32; 4]; 2],
     amount_bounds: [f32; 4],
     pub amount_arrow_bounds: [[f32; 4]; 2],
@@ -175,6 +176,22 @@ fn world_overlay_point(clip: glam::Vec4, canvas: [f32; 2]) -> [f32; 2] {
         (clip.x / clip.w + 1.) * (canvas[0] * 0.5),
         (1. - clip.y / clip.w) * (canvas[1] * 0.5),
     ]
+}
+
+/// 0x4055f0 places both period arrows using normalized active-image dimensions.
+fn period_arrow_bounds([l, t, r, _]: [f32; 4], [width, height]: [u32; 2]) -> [[f32; 4]; 2] {
+    let aw = width as f32;
+    let ah = height as f32;
+    [
+        [l + aw, t + 45., l + 2. * aw, t + 45. + ah],
+        [r - 3. * aw, t + 45., r - 2. * aw, t + 45. + ah],
+    ]
+}
+
+fn period_arrow_images(generic: &TextureSet<'_>) -> [[Surface; 3]; 2] {
+    [97usize, 101].map(|first| {
+        [first, first + 2, first + 1].map(|i| Surface::from_cached_texture(&generic.textures[i]))
+    })
 }
 
 impl Assets {
@@ -456,6 +473,7 @@ impl Assets {
         let mut city_slider_widths = [generic.textures[105].width, 0, 0];
         let mut offer_buttons =
             vec![[76, 78, 77].map(|i| Surface::from_cached_texture(&generic.textures[i]))];
+        let mut period_arrows = vec![period_arrow_images(&generic)];
         for (bank, path) in [
             "gamedata2/GenericTextures800/textures.gtd",
             "gamedata2/GenericTextures1024/textures.gtd",
@@ -464,6 +482,7 @@ impl Assets {
         .enumerate()
         {
             let textures = TextureSet::parse(payload(path)?).map_err(|e| e.to_string())?;
+            period_arrows.push(period_arrow_images(&textures));
             offer_buttons
                 .push([76, 78, 77].map(|i| Surface::from_cached_texture(&textures.textures[i])));
             city_slider_widths[bank + 1] = textures
@@ -509,12 +528,7 @@ impl Assets {
         }
         let [l, t, r, _] = regions[9];
         let arrow = &generic.textures[97];
-        let aw = arrow.width as f32;
-        let ah = arrow.height as f32;
-        let period_bounds = [
-            [l + aw, t + 45., l + 2. * aw, t + 45. + ah],
-            [r - 3. * aw, t + 45., r - 2. * aw, t + 45. + ah],
-        ];
+        let period_bounds = period_arrow_bounds(regions[9], [arrow.width, arrow.height]);
         //40560c reads the source UI object's originY. This host submits the
         //original frame at origin0, as it does for the named mesh rectangles.
         let amount_bounds = [
@@ -717,6 +731,9 @@ impl Assets {
                 [first, first + 2, first + 1]
                     .map(|i| Surface::from_cached_texture(&generic.textures[i]))
             }),
+            period_arrows: period_arrows
+                .try_into()
+                .map_err(|_| "period arrow bank count")?,
             period_bounds,
             amount_bounds,
             amount_arrow_bounds,
@@ -845,6 +862,14 @@ impl Assets {
             changed = true;
         }
         let (bank, divisor) = ui::resolution_bank(display);
+        let arrow = &self.period_arrows[bank][0][0];
+        self.period_bounds = period_arrow_bounds(
+            self.bounds,
+            [
+                arrow.width * 640 / divisor[0],
+                arrow.height * 480 / divisor[1],
+            ],
+        );
         let image = &self.offer_buttons[bank][0];
         // 405d72..405e4a and 406030..406105 use the active image bank,
         // integer 432ff0/433010 dimensions, then integer half-width centring.
@@ -2100,7 +2125,7 @@ impl Assets {
             for i in 0..2 {
                 self.control_surface(
                     surfaces,
-                    &self.people_arrows[i],
+                    &self.period_arrows[ui::resolution_bank(self.display).0][i],
                     state,
                     33 + i as u32,
                     self.period_bounds[i],

@@ -211,6 +211,10 @@ pub const REPORT_SUBTOTAL_RULE_COLOR: u32 = 0xffe55f49;
 /// Shared side-button backing images: normal, held, hover, selected, disabled.
 pub const SIDE_BUTTON_IMAGES: [usize; 5] = [191, 192, 193, 194, 17];
 
+/// Character-frame colour-word adjustments (0x414349/0x414357).
+pub const AUCTION_PARTICIPANT_FRAME_SUBTRACT: u32 = 0x01000000;
+pub const AUCTION_PARTICIPANT_FRAME_ADD: u32 = 0x7f000000;
+
 /// Name and cash offsets from the participant plate edges (0x414f90).
 pub const AUCTION_PARTICIPANT_TEXT_INSET: f32 = 2.;
 
