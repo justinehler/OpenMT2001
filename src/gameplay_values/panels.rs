@@ -397,3 +397,23 @@ pub const BUILD_LOCKED_CATALOG_RESET: i32 = 999;
 pub const BUILD_KIND_TEXT_IDS: [u32; 3] = [860, 859, 861];
 pub const BUILD_TITLE_ID_DELTA: u32 = 3;
 pub const BUILD_MAIN_MODE: u32 = 1;
+
+pub const REPORT_OWNER_SPAN: u32 = 0x76a4;
+pub const REPORT_TEXT_FONT: u32 = 3;
+/// Embedded text slot, region, alignment, horizontal inset, resource identity.
+pub const REPORT_HEADERS: [[u32; 5]; 14] = [
+    [1, 3, 3, 4, 0],
+    [4, 7, 5, 0, 1],
+    [5, 8, 4, 0, 0x58d],
+    [6, 9, 4, 0, 0x5be],
+    [7, 10, 4, 0, 0x5bf],
+    [8, 11, 4, 0, 0x5c0],
+    [9, 12, 4, 0, 0x5c1],
+    [10, 13, 4, 0, 0x5c2],
+    [11, 14, 4, 0, 0x5c3],
+    [12, 22, 3, 0, 0x5c4],
+    [13, 23, 4, 0, 0x5c5],
+    [14, 24, 4, 0, 0x5c6],
+    [15, 25, 4, 0, 0x5c7],
+    [16, 26, 4, 0, 0x5c8],
+];

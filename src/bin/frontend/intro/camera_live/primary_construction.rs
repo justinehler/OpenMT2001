@@ -678,3 +678,6 @@ pub(crate) mod comparison_construction;
 
 #[path = "build_construction.rs"]
 pub(crate) mod build_construction;
+
+#[path = "business_reports_construction.rs"]
+pub(crate) mod business_reports_construction;
