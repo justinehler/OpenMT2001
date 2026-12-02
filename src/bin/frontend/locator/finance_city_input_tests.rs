@@ -606,3 +606,56 @@ fn pressed_locator_buttons_keep_ownership_across_rows_arrows_and_track() {
         assert_eq!(state.scroll, 3, "wheel resumes after cancellation");
     }
 }
+
+#[test]
+fn scene_replacement_keeps_numeric_hidden_city_origins_after_reordering_or_removal() {
+    let (assets, mut state, scene) = fixture();
+    state.attach_people(crate::city_people::Report {
+        initialized: true,
+        markers: vec![],
+        rows: vec![],
+    });
+    state.attach_prestige(Some(prestige_report(40)));
+    state.attach_ownership(Some(ownership_report(35)));
+    let list = center(assets.city_report_layout().list.bounds);
+    for (page, offset) in [(1, 3), (3, 6)] {
+        click(
+            &mut state,
+            &assets,
+            &scene,
+            center(assets.city_modes.buttons[page]),
+        );
+        route(&mut state, &assets, list).wheel(offset);
+    }
+    click(
+        &mut state,
+        &assets,
+        &scene,
+        center(assets.city_modes.buttons[0]),
+    );
+    assert_eq!([state.prestige_scroll, state.ownership_scroll], [3, 6]);
+    for remove in [false, true] {
+        let (_, mut next, _) = fixture();
+        next.city_people = state.city_people.clone();
+        let mut prestige = prestige_report(40);
+        prestige.rows.reverse();
+        if remove {
+            prestige
+                .rows
+                .retain(|row| *row != crate::city_prestige::Row::Block(3));
+        }
+        next.prestige = Some(prestige);
+        let mut ownership = ownership_report(35);
+        ownership.groups[0].reverse();
+        if remove {
+            ownership.groups[0].retain(|&id| id != 5);
+        }
+        next.ownership = Some(ownership);
+        next.retain_refresh_ui_from(&state, [19; 2], &[], &[])
+            .unwrap();
+        assert_eq!([next.prestige_scroll, next.ownership_scroll], [3, 6]);
+        next.attach_prestige(Some(prestige_report(2)));
+        next.attach_ownership(Some(ownership_report(1)));
+        assert_eq!([next.prestige_scroll, next.ownership_scroll], [0, 0]);
+    }
+}
