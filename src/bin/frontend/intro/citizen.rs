@@ -404,6 +404,9 @@ impl Inspection {
                             .ok_or("citizen camera retired")?;
                         let raw = producer.capture();
                         let selection = producer.select_citizen(&snapshot, first_person)?;
+                        self.hide_adjustment();
+                        self.planning = None;
+                        self.planning_pending = None;
                         self.citizen.select(
                             snapshot,
                             first_person,

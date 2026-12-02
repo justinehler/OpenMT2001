@@ -592,3 +592,64 @@ fn repeated_resident_selection_click_preserves_camera_report_and_follow_mode() {
         .join()
         .unwrap();
 }
+
+#[test]
+fn resident_click_closes_adjustment_only_after_accepted_changed_selection() {
+    use crate::business_edit::Action;
+    std::thread::Builder::new()
+        .stack_size(16 * 1024 * 1024)
+        .spawn(|| {
+            for apartment in [false, true] {
+                let (mut view, requests) = resident_input_view();
+                let edit = if apartment {
+                    Action::Rent { increase: true }
+                } else {
+                    Action::Price {
+                        slot: 0,
+                        increase: true,
+                    }
+                };
+                let mut panel =
+                    crate::business_adjustment::State::input_test_fixture(apartment, true);
+                panel.edit_request = Some(edit);
+                view.adjustment = Some(panel);
+                resident_click(&mut view, false);
+                assert!(
+                    view.adjustment.is_some(),
+                    "keep editor until selection admission"
+                );
+                let (_pool, snapshot) = citizen::snapshot_fixture();
+                reply_resident(&mut view, &requests, snapshot);
+                assert!(view.citizen.active.is_some());
+                assert!(view.adjustment.is_none());
+                assert_eq!(view.retiring_adjustments.len(), 1);
+                assert!(matches!(
+                    requests.try_recv(),
+                    Ok(FreshRequest::WatchResidentReport(_))
+                ));
+                view.poll_retiring_adjustments();
+                let FreshRequest::EditBusiness { action, reply, .. } = requests.try_recv().unwrap()
+                else {
+                    panic!("expected retained edit");
+                };
+                assert_eq!(action, edit);
+                let mut record = [0; 544];
+                if apartment {
+                    record[..4].copy_from_slice(&1u32.to_le_bytes());
+                }
+                reply.send(Ok(record)).unwrap();
+                view.poll_retiring_adjustments();
+                let FreshRequest::EditBusiness { action, reply, .. } = requests.try_recv().unwrap()
+                else {
+                    panic!("expected close submission");
+                };
+                assert_eq!(action, Action::Apply);
+                reply.send(Ok(record)).unwrap();
+                view.poll_retiring_adjustments();
+                assert!(view.retiring_adjustments.is_empty());
+            }
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
