@@ -4,6 +4,7 @@ use crate::game_data::presentation::{
     StrategicGeometry, StrategicSelectors, Trees,
 };
 
+pub mod sky;
 mod stars;
 pub use stars::STARS;
 
@@ -141,3 +142,6 @@ pub const STRATEGIC_SELECTORS: StrategicSelectors = StrategicSelectors {
     commodity_count: 32,
     default_colors: [0xff777777, 0xff777777, 0x66777777, 0x66777777],
 };
+
+/// Phase advance per elapsed tick shared by the water rendering routes.
+pub const WATER_PHASE_TICK_STEP: f32 = f32::from_bits(0x3983126f);

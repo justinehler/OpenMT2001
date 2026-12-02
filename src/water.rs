@@ -126,8 +126,9 @@ impl WaterPhase {
         } else {
             self.previous_tick
         };
-        let mut retained =
-            f64::from(tick.wrapping_sub(previous)) * f64::from(0.00025f32) + f64::from(self.phase);
+        let mut retained = f64::from(tick.wrapping_sub(previous))
+            * f64::from(crate::gameplay_values::render::WATER_PHASE_TICK_STEP)
+            + f64::from(self.phase);
         while retained > 1. {
             retained -= 1.;
         }
