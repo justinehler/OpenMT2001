@@ -985,8 +985,8 @@ mod tests {
     }
     #[test]
     fn publication_produces_complete_distinct_loadable_slots() {
-        let root = std::env::temp_dir().join(format!("omt2-save-{}", std::process::id()));
-        fs::create_dir_all(&root).unwrap();
+        let scratch = crate::fixtures::ScratchDirectory::new("SAVE_PUBLICATION");
+        let root = scratch.0.clone();
         let first = write_new(&root, &TERMINATOR).unwrap();
         let second = write_new(&root, &TERMINATOR).unwrap();
         assert_ne!(first, second);

@@ -1,6 +1,6 @@
 use super::*;
 use crate::save_menu::{self, PreparedAutosave, Target};
-use std::{fs, path::PathBuf, sync::mpsc};
+use std::{fs, sync::mpsc};
 
 fn row(seed: u8, kind: u32) -> [u8; 196] {
     let mut bytes = std::array::from_fn(|i| (i as u8).wrapping_mul(73).wrapping_add(seed));
@@ -229,17 +229,7 @@ fn publication_and_retirement_have_one_ordered_boundary() {
     assert!(!called, "retired cut cannot publish");
 }
 
-struct Scratch(PathBuf);
-impl Scratch {
-    fn new() -> Self {
-        Self(crate::fixtures::unique_scratch("TEST_SCRATCH"))
-    }
-}
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).unwrap();
-    }
-}
+use crate::fixtures::ScratchDirectory;
 fn native(cash: u32) -> Vec<u8> {
     [0x2000u32, 16, 7, 12, cash, 3, u32::MAX, 0]
         .into_iter()
@@ -249,7 +239,7 @@ fn native(cash: u32) -> Vec<u8> {
 
 #[test]
 fn manual_and_automatic_publication_share_cut_and_retirement_protection() {
-    let scratch = Scratch::new();
+    let scratch = ScratchDirectory::new("TEST_SCRATCH");
     let (mut publisher, reader) = channel_serial(37);
     publisher.publish(pair(3, 6), 0).unwrap();
     let cut = reader.read_serial(37).unwrap();
