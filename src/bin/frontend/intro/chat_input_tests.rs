@@ -120,6 +120,16 @@ fn centre(bounds: [f32; 4]) -> [f64; 2] {
 
 // Mirror App's logical-key dispatch, including the city's admission result.
 fn key(intro: &mut Intro, key: Key, pressed: bool, synthetic: bool) {
+    modified_key(intro, key, pressed, synthetic, ModifiersState::empty());
+}
+
+fn modified_key(
+    intro: &mut Intro,
+    key: Key,
+    pressed: bool,
+    synthetic: bool,
+    modifiers: ModifiersState,
+) {
     let admitted = match &key {
         Key::Named(named) => intro.admit_city_key(*named, pressed, false, synthetic),
         _ => true,
@@ -132,7 +142,7 @@ fn key(intro: &mut Intro, key: Key, pressed: bool, synthetic: bool) {
     match crate::chat_panel::inspection_key_route(
         &key,
         state,
-        ModifiersState::empty(),
+        modifiers,
         intro.chat_text_focused(),
         synthetic,
     ) {
@@ -304,5 +314,54 @@ fn non_pausing_notice_retains_chat_text_target_but_options_and_pause_gate_it() {
             intro.inspection.as_ref().unwrap().chat_panel.input,
             b"Test draftz"
         );
+    });
+}
+
+#[test]
+#[ignore = "requires supplied host assets and an offscreen GPU; no window or session"]
+fn synthetic_focus_keys_cannot_edit_or_submit_the_retained_chat_draft() {
+    with_intro(|intro| {
+        let first = portrait(intro, 1);
+        click(intro, first);
+        key(intro, Key::Character("Test draft".into()), true, false);
+        let (sender, requests) = mpsc::channel();
+        intro.inspection.as_mut().unwrap()._fresh_session = Some(sender);
+        intro.inspection_unfocus();
+        for modifiers in [
+            ModifiersState::empty(),
+            ModifiersState::CONTROL,
+            ModifiersState::SUPER,
+        ] {
+            for logical in [
+                Key::Character("x".into()),
+                Key::Named(NamedKey::Space),
+                Key::Named(NamedKey::Backspace),
+                Key::Named(NamedKey::Enter),
+            ] {
+                modified_key(intro, logical.clone(), true, true, modifiers);
+                modified_key(intro, logical, false, true, modifiers);
+                let panel = &intro.inspection.as_ref().unwrap().chat_panel;
+                assert!(panel.open);
+                assert_eq!(panel.input, b"Test draft");
+                assert!(requests.try_recv().is_err());
+            }
+        }
+        // Synthetic releases still retire held camera keys through the window route.
+        intro.inspection.as_mut().unwrap().keys[0] = true;
+        key(intro, Key::Named(NamedKey::ArrowRight), false, true);
+        assert!(!intro.inspection.as_ref().unwrap().keys[0]);
+        key(intro, Key::Character("x".into()), true, false);
+        key(intro, Key::Named(NamedKey::Backspace), true, false);
+        assert_eq!(
+            intro.inspection.as_ref().unwrap().chat_panel.input,
+            b"Test draft"
+        );
+        key(intro, Key::Named(NamedKey::Enter), true, false);
+        assert!(
+            matches!(requests.try_recv(), Ok(FreshRequest::Chat(text, _)) if text == b"Test draft")
+        );
+        let panel = &intro.inspection.as_ref().unwrap().chat_panel;
+        assert!(panel.open);
+        assert!(panel.input.is_empty());
     });
 }
