@@ -32,6 +32,10 @@ mod attract_tests;
 #[path = "menu_profile_original_tests.rs"]
 mod profile_original_tests;
 
+#[cfg(test)]
+#[path = "menu_held_arrow_tests.rs"]
+mod held_arrow_tests;
+
 pub struct Assets {
     skirmish: Option<skirmish_route::Route>,
     multiplayer: Option<multiplayer_route::Route>,
@@ -431,33 +435,57 @@ pub(crate) enum PickerControl {
     Row,
     Radio,
     Repeat,
+    ScrollArrow(usize),
 }
 #[derive(Default)]
 pub(crate) struct PickerInput {
     radio: Option<(u8, usize)>,
-    // Each original arrow owns its counter; leaving pauses it until re-entry.
+    // Entry-repeat state for the other picker control families.
     repeats: Vec<((u8, usize), ui::ButtonRepeat)>,
+    scroll_capture: Option<((u8, usize), usize, ui::ButtonRepeat)>,
 }
 impl PickerInput {
     pub(crate) fn cancel(&mut self) {
         self.radio = None;
         self.repeats.clear();
+        self.scroll_capture = None;
     }
     pub(crate) fn sample(
         &mut self,
         target: Option<((u8, usize), PickerControl)>,
         service: bool,
     ) -> bool {
+        self.sample_target(target, service).is_some()
+    }
+    pub(crate) fn sample_target(
+        &mut self,
+        target: Option<((u8, usize), PickerControl)>,
+        service: bool,
+    ) -> Option<(u8, usize)> {
+        // 0x443350/0x443360 keep the pressed arrow's counter running.
+        // 0x432360 admits its pulse over either arrow of the same scrollbar.
+        if let Some((key, scrollbar, repeat)) = &mut self.scroll_capture {
+            let pulse = service && repeat.held();
+            return (pulse
+                && target.is_some_and(|((page, _), kind)| {
+                    page == key.0 && kind == PickerControl::ScrollArrow(*scrollbar)
+                }))
+            .then_some(*key);
+        }
         let previous = self.radio;
         self.radio = target
             .filter(|(_, kind)| *kind == PickerControl::Radio)
             .map(|(key, _)| key);
-        let Some((key, kind)) = target else {
-            return false;
-        };
-        match kind {
+        let (key, kind) = target?;
+        let pulse = match kind {
             PickerControl::Row => service,
             PickerControl::Radio => previous != Some(key),
+            PickerControl::ScrollArrow(scrollbar) => {
+                let mut repeat = ui::ButtonRepeat::default();
+                repeat.press();
+                self.scroll_capture = Some((key, scrollbar, repeat));
+                true
+            }
             PickerControl::Repeat => {
                 if let Some((_, repeat)) = self.repeats.iter_mut().find(|(id, _)| *id == key) {
                     service && repeat.held()
@@ -468,7 +496,8 @@ impl PickerInput {
                     true
                 }
             }
-        }
+        };
+        pulse.then_some(key)
     }
 }
 fn held_entry_click(last: &mut Option<(u8, usize)>, target: Option<(u8, usize)>) -> bool {
@@ -617,6 +646,7 @@ impl Menu {
         if !self.desktop_quit.active()
             && self.load.visible
             && self.pressed
+            && self.picker_input.scroll_capture.is_none()
             && let Some(point) = self.pointer_position
             && self.load.held_pointer(self.pressed_origin, point)
         {
@@ -912,7 +942,11 @@ impl Menu {
             return;
         }
         self.load.pointer(p);
-        if self.load.visible && self.pressed && self.load.held_pointer(self.pressed_origin, p) {
+        if self.load.visible
+            && self.pressed
+            && self.picker_input.scroll_capture.is_none()
+            && self.load.held_pointer(self.pressed_origin, p)
+        {
             self.dirty = true;
         }
         self.profile.pointer(p);
@@ -951,8 +985,8 @@ impl Menu {
             self.single.held_control(i).map(|kind| ((7, i), kind))
         } else if self.load.visible {
             self.load
-                .scroll_arrow(i)
-                .then_some(((13, i), PickerControl::Repeat))
+                .scroll_arrow_bar(i)
+                .map(|bar| ((13, i), PickerControl::ScrollArrow(bar)))
         } else if self.profile.visible {
             self.profile
                 .scroll_arrow(i)
@@ -967,8 +1001,7 @@ impl Menu {
             return;
         }
         let target = self.picker_target();
-        if self.picker_input.sample(target, service) {
-            let ((page, i), _) = target.unwrap();
+        if let Some((page, i)) = self.picker_input.sample_target(target, service) {
             match page {
                 6 => self.profile.activate(i),
                 13 => self.load.activate(i),
