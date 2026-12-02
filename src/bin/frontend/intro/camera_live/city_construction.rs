@@ -35,6 +35,10 @@ pub struct Tab {
     pub identifier: u32,
     pub publication: usize,
 }
+pub struct Mode {
+    pub image: usize,
+    pub identifier: u32,
+}
 pub struct Resources {
     pub controls: Input,
     pub names: openmt2001::game_data::interface::PanelNames,
@@ -44,6 +48,7 @@ pub struct Resources {
     pub tabs: [Tab; 4],
     pub title_color: u32,
     pub category_labels: [u32; 4],
+    pub city_modes: [Mode; 4],
 }
 impl Resources {
     fn size(&self, image: usize) -> Result<[i32; 2], String> {
@@ -74,6 +79,11 @@ pub struct Report {
     pub value: Option<u32>,
     pub selectable: bool,
     pub rows: Vec<Row>,
+    pub entries: Vec<usize>,
+    pub flags: Vec<Option<u8>>,
+    pub slots: Vec<i32>,
+    pub markers: Vec<u32>,
+    pub states: Vec<u32>,
 }
 pub struct Row {
     pub primary: Vec<u8>,
@@ -95,6 +105,12 @@ pub enum Child {
     Visual(Visual),
     Report(Report),
     Indicator(Indicator),
+    Entry {
+        content: u32,
+        detail: u32,
+        choice: i32,
+        phase_two: bool,
+    },
 }
 pub struct Node {
     pub id: WidgetId,
@@ -151,6 +167,9 @@ pub struct City {
     pub tab_publications: BTreeMap<usize, WidgetId>,
     pub page_publications: Vec<WidgetId>,
     pub category: u32,
+    pub lifecycle: Lifecycle,
+    pub reset_done: bool,
+    pub retained_selection: Option<usize>,
 }
 impl City {
     pub fn begin(builder: &mut Builder) -> Result<Self, String> {
@@ -166,6 +185,9 @@ impl City {
             tab_publications: BTreeMap::new(),
             page_publications: Vec::new(),
             category: 0,
+            lifecycle: Lifecycle::static_birth(),
+            reset_done: false,
+            retained_selection: None,
         })
     }
     fn allocate(
@@ -274,6 +296,11 @@ impl City {
                 value: None,
                 selectable: false,
                 rows: Vec::new(),
+                entries: Vec::new(),
+                flags: Vec::new(),
+                slots: Vec::new(),
+                markers: Vec::new(),
+                states: Vec::new(),
             }),
         );
         let report = self.report_mut(id)?;
@@ -293,7 +320,7 @@ impl City {
         r.texts[0]
             .text
             .style440650(values::CITY_PRIMARY_STYLE, 0, values::CITY_LIST_INSET);
-        r.texts[0].text.line_mode = 1;
+        r.texts[0].text.inset = 1;
         r.texts[0].align(fonts)?;
         r.texts[1].text.style440650(
             values::CITY_SECONDARY_STYLE,
@@ -840,6 +867,746 @@ impl Primary {
     }
 }
 
+/// Fields whose first normal writers belong to40ce40. Poll retention is
+/// separately born in the static panel and survives subsequent reset calls.
+pub struct Lifecycle {
+    pub tab: u32,
+    pub city_page: u32,
+    pub business_page: u32,
+    pub player_page: u32,
+    pub finance_page: u32,
+    pub field460: u32,
+    pub poll_guard: u32,
+    pub enabled: bool,
+    pub inhibit: u32,
+    pub business_index: u32,
+    pub commodity_index: u32,
+    pub poll_phase: u32,
+    pub poll_capture: u32,
+    pub poll_latch: u8,
+}
+impl Lifecycle {
+    fn static_birth() -> Self {
+        Self {
+            tab: 0,
+            city_page: 0,
+            business_page: 0,
+            player_page: 0,
+            finance_page: 0,
+            field460: 0,
+            poll_guard: 0,
+            enabled: false,
+            inhibit: 0,
+            business_index: 0,
+            commodity_index: 0,
+            poll_phase: 0,
+            poll_capture: 0,
+            poll_latch: 0,
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Rebuild {
+    Selectors,
+    PollPanel,
+    PollRows,
+    MarkerColors,
+    Prestige,
+    Properties,
+}
+/// Formatted columns are supplied by the world/language owner. They are
+/// transferred into the SAME retained Texts, never a replacement visible panel.
+#[derive(Default)]
+pub struct Refresh {
+    pub lists: Vec<(Role, Vec<Row>)>,
+    pub captions: Vec<(Role, Vec<u8>)>,
+}
+pub trait Host {
+    fn invalidate_cache(&mut self) -> Result<(), String>;
+    fn rebuild_roster(&mut self) -> Result<(), String>;
+    fn human_enabled(&mut self) -> Result<bool, String>;
+    fn rebuild(&mut self, operation: Rebuild) -> Result<Refresh, String>;
+    fn poll_category(&mut self) -> Result<Option<u32>, String>;
+    fn marker_mode(
+        &mut self,
+        enabled: u8,
+        overlay: Option<u32>,
+        sun: Option<u32>,
+    ) -> Result<(), String>;
+    fn restore_selection(&mut self, selected: Option<usize>) -> Result<(), String>;
+    fn clear_report_selection(&mut self) -> Result<(), String>;
+    fn publish_poll_business(&mut self) -> Result<(), String>;
+    fn clear_indices(&mut self) -> Result<(), String>;
+    /// Actual411860 prelude/finite world effects, including synchronous
+    /// indicator25 notifications. Unsupported adapters must return an error.
+    fn message(&mut self, event: u32, key: u32, value: u32) -> Result<Refresh, String>;
+}
+/// Input commands remain explicit handoffs until the containing dispatcher
+/// joins the source page/finance/poll handlers. Returning one never applies it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    SelectPage(u32),
+    SelectTab(u32),
+    StepCategory(bool),
+    SelectBusiness { row: u32, value: Option<u32> },
+    SelectCommodity { row: u32, value: Option<u32> },
+}
+impl City {
+    fn admitted(&self) -> Result<(), String> {
+        if self.stage != Stage::Complete {
+            return Err("City requires its healthy completed layout".into());
+        }
+        self.owner.require_registered()
+    }
+    fn node_for(&self, role: Role) -> Result<usize, String> {
+        self.roles
+            .get(&role)
+            .copied()
+            .ok_or("City role absent".into())
+    }
+    fn show_role(&mut self, role: Role, shown: bool) -> Result<(), String> {
+        let node = self.node_for(role)?;
+        self.nodes[node].shown = shown;
+        Ok(())
+    }
+    fn toggle(&mut self, role: Role, value: bool) -> Result<(), String> {
+        let node = self.node_for(role)?;
+        self.visual_mut(node)?
+            .scalars
+            .insert(0x336, u32::from(value));
+        Ok(())
+    }
+    fn clear_report(&mut self, role: Role) -> Result<(), String> {
+        let node = self.node_for(role)?;
+        let report = self.report_mut(node)?;
+        report.texts[0].clear()?;
+        report.texts[1].clear()?;
+        report.rows.clear();
+        report.flags.fill(Some(0));
+        report.slots.fill(-1);
+        report.markers.fill(0);
+        report.states.fill(0);
+        let entries = report.entries.clone();
+        report.selected = Some(-1);
+        report.value = Some(0);
+        let indicator = report.indicator;
+        for id in entries {
+            self.nodes[id].shown = false;
+            if let Child::Entry {
+                content,
+                detail,
+                choice,
+                ..
+            } = &mut self.nodes[id].child
+            {
+                *content = 0;
+                *detail = 0;
+                *choice = -1;
+            }
+        }
+        if let Some(indicator) = indicator {
+            self.indicator_mut(indicator)?.extent = 0.;
+        }
+        Ok(())
+    }
+    fn reset_buttons(&mut self, input: &Resources) -> Result<(), String> {
+        for i in 0..6 {
+            let role = Role::Page(i);
+            let node = self.node_for(role)?;
+            self.nodes[node].shown = false;
+            self.toggle(role, false)?;
+            let v = self.visual_mut(node)?;
+            v.scalars.insert(0x333, 0);
+            assign_images(v, &input.controls.images, values::CITY_PAGE_IMAGES)?;
+            self.fifth_image(node, values::CITY_PAGE_FIFTH, input)?;
+        }
+        Ok(())
+    }
+    fn prepare(&mut self, host: &mut impl Host) -> Result<(), String> {
+        self.show_role(Role::Selection(4), false)?;
+        let indicator = self.node_for(Role::Scroll(4))?;
+        self.set_indicator(indicator, false)?;
+        self.show_role(Role::Finance, false)?;
+        let indicator = self.node_for(Role::FinanceScroll)?;
+        self.set_indicator(indicator, false)?;
+        self.show_role(Role::People, false)?;
+        for role in [Role::PollReport, Role::PollSummary] {
+            self.clear_report(role)?;
+            self.show_role(role, false)?;
+        }
+        for role in [
+            Role::PeriodPrevious,
+            Role::PeriodNext,
+            Role::CategoryPrevious,
+            Role::CategoryNext,
+        ] {
+            self.show_role(role, false)?;
+        }
+        let indicator = self.node_for(Role::PollIndicator)?;
+        self.set_indicator(indicator, false)?;
+        self.show_role(Role::Up, false)?;
+        self.show_role(Role::Down, false)?;
+        for i in 0..4 {
+            self.show_role(Role::Selection(i), false)?;
+            let indicator = self.node_for(Role::Scroll(i))?;
+            self.set_indicator(indicator, false)?;
+        }
+        host.marker_mode(0, None, None)?;
+        host.clear_indices()
+    }
+    fn initial_page(
+        &mut self,
+        host: &mut impl Host,
+        input: &Resources,
+        fonts: &mut Fonts,
+    ) -> Result<(), String> {
+        self.prepare(host)?;
+        self.reset_buttons(input)?;
+        let title = self.node_for(Role::Title)?;
+        self.text_mut(title)?.clear()?;
+        self.lifecycle.city_page = 0;
+        for (i, mode) in input.city_modes.iter().enumerate() {
+            let id = self.node_for(Role::Page(i))?;
+            self.nodes[id].shown = true;
+            let b = self.nodes[id].bounds;
+            let factor = values::CITY_CONTOUR_INSET;
+            let image = *input
+                .controls
+                .images
+                .get(&mode.image)
+                .ok_or("City page contour image absent")?;
+            let v = self.visual_mut(id)?;
+            v.icon_bounds = [
+                (f64::from(b[0]) * (1. + factor)) as f32,
+                (f64::from(b[1]) * (1. + factor)) as f32,
+                (f64::from(b[2]) * (1. - factor)) as f32,
+                (f64::from(b[3]) * (1. - factor)) as f32,
+                values::CITY_HALF,
+            ];
+            v.images.insert(0x32c, image);
+            v.scalars.remove(&0x32c);
+            v.scalars.insert(0x38, 0);
+            v.scalars.insert(0x34, mode.identifier);
+        }
+        self.category = 0;
+        let caption = self.node_for(Role::CategoryCaption)?;
+        self.text_mut(caption)?.clear()?;
+        self.text_mut(caption)?
+            .identifier(fonts, input.category_labels[0])?;
+        self.text_mut(title)?
+            .identifier(fonts, values::CITY_INITIAL_PAGE_CAPTION)?;
+        host.marker_mode(1, Some(values::CITY_INITIAL_OVERLAY), Some(0))?;
+        self.show_role(Role::CategoryPrevious, true)?;
+        self.show_role(Role::CategoryNext, true)?;
+        let text = self.text_mut(title)?;
+        text.text.colors[..text.text.group.count as usize].fill(values::CITY_TITLE_MARKER);
+        self.toggle(Role::Page(0), true)?;
+        self.show_role(Role::People, false)
+    }
+    pub fn reset(
+        &mut self,
+        host: &mut impl Host,
+        input: &Resources,
+        fonts: &mut Fonts,
+    ) -> Result<(), String> {
+        self.admitted()?;
+        let result = self.reset_inner(host, input, fonts);
+        if result.is_err() {
+            self.stage = Stage::Failed;
+        } else {
+            self.reset_done = true;
+        }
+        result
+    }
+    fn reset_inner(
+        &mut self,
+        host: &mut impl Host,
+        input: &Resources,
+        fonts: &mut Fonts,
+    ) -> Result<(), String> {
+        self.category = 0;
+        for i in 0..4 {
+            self.toggle(Role::Tab(i), false)?;
+        }
+        self.lifecycle.field460 = values::CITY_NO_INDEX;
+        self.lifecycle.enabled = true;
+        self.next_key = 0;
+        self.lifecycle.poll_guard = values::CITY_NO_INDEX;
+        let indicator = self.node_for(Role::PollIndicator)?;
+        self.set_indicator(indicator, false)?;
+        for role in [Role::Up, Role::Down, Role::PollReport] {
+            self.show_role(role, false)?;
+        }
+        self.lifecycle.inhibit = 0;
+        host.marker_mode(1, None, None)?;
+        for role in [
+            Role::PeriodPrevious,
+            Role::PeriodNext,
+            Role::PeriodCaption,
+            Role::CategoryCaption,
+        ] {
+            self.show_role(role, false)?;
+        }
+        for i in 0..values::CITY_DESCRIPTION_COUNT {
+            self.show_role(Role::Description(i), false)?;
+        }
+        self.lifecycle.business_index = values::CITY_NO_INDEX;
+        self.lifecycle.commodity_index = values::CITY_NO_INDEX;
+        for i in 0..3 {
+            self.show_role(Role::Selection(i), false)?;
+            let indicator = self.node_for(Role::Scroll(i))?;
+            self.set_indicator(indicator, false)?;
+        }
+        let property = self.node_for(Role::Scroll(3))?;
+        self.set_indicator(property, false)?;
+        self.set_indicator(property, false)?;
+        self.show_role(Role::Selection(4), false)?;
+        let owned = self.node_for(Role::Scroll(4))?;
+        self.set_indicator(owned, false)?;
+        self.lifecycle.finance_page = 1;
+        self.reset_buttons(input)?;
+        self.lifecycle.city_page = 0;
+        self.lifecycle.business_page = 0;
+        self.lifecycle.player_page = 0;
+        self.lifecycle.tab = 0;
+        //410ee0(0): reset_contents before the first select_subpage(0).
+        self.prepare(host)?;
+        self.reset_buttons(input)?;
+        let caption = self.node_for(Role::Caption)?;
+        self.text_mut(caption)?.clear()?;
+        self.text_mut(caption)?
+            .identifier(fonts, values::CITY_INITIAL_TAB_CAPTION)?;
+        self.initial_page(host, input, fonts)?;
+        //40ce40 calls select_subpage a second time after select_tab returns.
+        self.initial_page(host, input, fonts)?;
+        self.toggle(Role::Tab(0), true)?;
+        self.owner.events.push(ConstructionEvent::Reset);
+        Ok(())
+    }
+    fn ensure_entries(&mut self, report: usize) -> Result<(), String> {
+        let (requested, old, pitch, scroll) = {
+            let r = self.report_mut(report)?;
+            (
+                r.texts[0]
+                    .text
+                    .group
+                    .count
+                    .checked_add(1)
+                    .ok_or("City row capacity wraps")? as usize,
+                r.entries.len(),
+                r.texts[0].text.pitch,
+                r.texts[0].text.scroll,
+            )
+        };
+        if requested > i32::MAX as usize {
+            return Err("City row capacity leaves signed domain".into());
+        }
+        let b = self.nodes[report].bounds;
+        for row in old..requested {
+            let top = (f64::from(pitch.wrapping_mul(row as i32))
+                + f64::from(scroll)
+                + f64::from(b[1])) as f32;
+            let bounds = [b[0], top, b[2], top + values::CITY_ENTRY_HEIGHT];
+            let entry = self.allocate(
+                0,
+                Some(report),
+                bounds,
+                Child::Entry {
+                    content: 0,
+                    detail: 0,
+                    choice: 0,
+                    phase_two: false,
+                },
+            );
+            self.nodes[entry].shown = false;
+            //Retain the entry before initializing its nested action Visual.
+            self.report_mut(report)?.entries.push(entry);
+            let r = self.report_mut(report)?;
+            r.flags.push(None);
+            r.slots.push(-1);
+            r.markers.push(0);
+            r.states.push(0);
+            let nested = self.visual(bounds, Some(entry), 0)?;
+            let v = self.visual_mut(nested)?;
+            v.scalars.insert(0x13c, values::CITY_CONTROL_MODE);
+            v.scalars.insert(0x2fc, 1);
+        }
+        Ok(())
+    }
+    fn apply_refresh(&mut self, update: Refresh, fonts: &mut Fonts) -> Result<(), String> {
+        for (role, rows) in update.lists {
+            self.clear_report(role)?;
+            let node = self.node_for(role)?;
+            for row in rows {
+                self.ensure_entries(node)?;
+                let report = self.report_mut(node)?;
+                let before = report.texts[0].text.group.count;
+                for (text, raw) in report.texts[..2]
+                    .iter_mut()
+                    .zip([&row.primary, &row.secondary])
+                {
+                    text.text.literal441770_unaligned(fonts, raw, &mut text.x)?;
+                }
+                if report.texts[0].text.group.count != before + 1
+                    || report.texts[1].text.group.count != before + 1
+                {
+                    return Err(
+                        "City formatted row requires one aligned row per retained column".into(),
+                    );
+                }
+                let payload = row.key.map_or(-1, |key| key as i32);
+                report.rows.push(row);
+                self.ensure_entries(node)?;
+                self.report_mut(node)?.slots[before as usize] = payload;
+            }
+        }
+        for (role, raw) in update.captions {
+            let node = self.node_for(role)?;
+            let text = self.text_mut(node)?;
+            text.clear()?;
+            text.text
+                .literal441770_unaligned(fonts, &raw, &mut text.x)?;
+        }
+        Ok(())
+    }
+    fn rebuild(
+        &mut self,
+        host: &mut impl Host,
+        what: Rebuild,
+        fonts: &mut Fonts,
+    ) -> Result<(), String> {
+        let update = host.rebuild(what)?;
+        self.apply_refresh(update, fonts)
+    }
+    pub fn show(
+        &mut self,
+        host: &mut impl Host,
+        fonts: &mut Fonts,
+        group: &mut PointerGroup,
+    ) -> Result<(), String> {
+        self.admitted()?;
+        if !self.reset_done {
+            return Err("City show requires the containing process reset".into());
+        }
+        let result = self.show_inner(host, fonts, group);
+        if result.is_err() {
+            self.stage = Stage::Failed;
+        }
+        result
+    }
+    fn show_inner(
+        &mut self,
+        host: &mut impl Host,
+        fonts: &mut Fonts,
+        group: &mut PointerGroup,
+    ) -> Result<(), String> {
+        if !self.owner.begin_show()? {
+            return Ok(());
+        }
+        host.invalidate_cache()?;
+        self.retained_selection = None;
+        host.rebuild_roster()?;
+        if !host.human_enabled()? {
+            return self.hide_inner(host, group);
+        }
+        self.rebuild(host, Rebuild::Selectors, fonts)?;
+        self.lifecycle.poll_phase = 0;
+        self.rebuild(host, Rebuild::PollPanel, fonts)?;
+        self.clear_report(Role::PollReport)?;
+        self.clear_report(Role::PollSummary)?;
+        if self.lifecycle.poll_guard != values::CITY_NO_INDEX {
+            if self.lifecycle.poll_latch == 0 {
+                self.lifecycle.poll_capture = values::CITY_NO_INDEX;
+                if let Some(category) = host.poll_category()? {
+                    self.lifecycle.poll_capture = category;
+                }
+                self.lifecycle.poll_latch = 1;
+                self.rebuild(host, Rebuild::MarkerColors, fonts)?;
+            }
+            self.rebuild(host, Rebuild::PollRows, fonts)?;
+        }
+        self.rebuild(host, Rebuild::MarkerColors, fonts)?;
+        self.rebuild(host, Rebuild::Prestige, fonts)?;
+        self.rebuild(host, Rebuild::Properties, fonts)?;
+        //Tab3's world-index publication belongs to the actual world adapter.
+        if self.lifecycle.tab == 3 {
+            host.publish_poll_business()?;
+        }
+        self.owner.finish_show();
+        Ok(())
+    }
+    fn hide_inner(&mut self, host: &mut impl Host, group: &mut PointerGroup) -> Result<(), String> {
+        if self.owner.begin_hide()? {
+            host.restore_selection(self.retained_selection)?;
+            host.clear_report_selection()?;
+            host.clear_indices()?;
+            self.owner.finish_hide(group);
+        }
+        Ok(())
+    }
+    pub fn hide(&mut self, host: &mut impl Host, group: &mut PointerGroup) -> Result<(), String> {
+        self.admitted()?;
+        let result = self.hide_inner(host, group);
+        if result.is_err() {
+            self.stage = Stage::Failed;
+        }
+        result
+    }
+    pub fn action(&self, event: u32, key: u32, row: u32) -> Result<Option<Action>, String> {
+        self.admitted()?;
+        if !self.reset_done {
+            return Err("City input requires process reset".into());
+        }
+        let key_of = |role| self.node_for(role).map(|id| self.nodes[id].key);
+        if event == 28 && self.lifecycle.tab == 2 {
+            let (list, action) =
+                if self.lifecycle.business_page == 1 && key == key_of(Role::Selection(0))? {
+                    (0, false)
+                } else if self.lifecycle.business_page == 2 && key == key_of(Role::Selection(1))? {
+                    (1, true)
+                } else {
+                    return Ok(None);
+                };
+            let Child::Report(report) = &self.nodes[self.node_for(Role::Selection(list))?].child
+            else {
+                return Err("City selection child subtype".into());
+            };
+            let value = report.rows.get(row as usize).and_then(|row| row.key);
+            return Ok(Some(if action {
+                Action::SelectCommodity { row, value }
+            } else {
+                Action::SelectBusiness { row, value }
+            }));
+        }
+        if event != 12 {
+            return Ok(None);
+        }
+        let page = key_of(Role::Page(0))?;
+        if let Some(relative) = key.checked_sub(page).filter(|&r| r < 6) {
+            return Ok(Some(Action::SelectPage(relative)));
+        }
+        for role in [Role::PeriodPrevious, Role::CategoryPrevious] {
+            if key == key_of(role)? {
+                return Ok(Some(Action::StepCategory(false)));
+            }
+        }
+        for role in [Role::PeriodNext, Role::CategoryNext] {
+            if key == key_of(role)? {
+                return Ok(Some(Action::StepCategory(true)));
+            }
+        }
+        let tab = key_of(Role::Tab(0))?;
+        if let Some(relative) = key.checked_sub(tab).filter(|&r| r < 4) {
+            return Ok(Some(Action::SelectTab(relative)));
+        }
+        Ok(None)
+    }
+    pub fn message(
+        &mut self,
+        event: u32,
+        key: u32,
+        value: u32,
+        host: &mut impl Host,
+        fonts: &mut Fonts,
+    ) -> Result<(), String> {
+        self.admitted()?;
+        if !self.reset_done {
+            return Err("City event requires process reset".into());
+        }
+        let result = host
+            .message(event, key, value)
+            .and_then(|update| self.apply_refresh(update, fonts));
+        if result.is_err() {
+            self.stage = Stage::Failed;
+        }
+        result
+    }
+    pub fn phase11(
+        &mut self,
+        media_blocked: u8,
+        host: &mut impl Host,
+        fonts: &mut Fonts,
+    ) -> Result<(), String> {
+        self.admitted()?;
+        if self.owner.panel.draw_enabled == 0
+            || self.owner.panel.block34c != 0
+            || media_blocked != 0
+            || self.owner.panel.requested == 0
+        {
+            return Ok(());
+        }
+        let result = (|| {
+            self.message(11, 0, 0, host, fonts)?;
+            let roots = self.owner.panel.children.clone();
+            for id in roots {
+                let WidgetKind::LocatorChild(slot) = id.kind else {
+                    return Err("City root subtype changed".into());
+                };
+                self.child11(slot as usize, host, fonts)?;
+            }
+            Ok(())
+        })();
+        if result.is_err() {
+            self.stage = Stage::Failed;
+        }
+        result
+    }
+    fn child11(
+        &mut self,
+        id: usize,
+        host: &mut impl Host,
+        fonts: &mut Fonts,
+    ) -> Result<(), String> {
+        if !self.nodes[id].shown {
+            return Ok(());
+        }
+        let children = self.nodes[id].children.clone();
+        for child in children {
+            self.child11(child, host, fonts)?;
+        }
+        if !self.nodes[id].shown {
+            return Ok(());
+        }
+        match &mut self.nodes[id].child {
+            Child::Text(_) | Child::Report(_) | Child::Entry { .. } => {}
+            Child::Visual(v) => {
+                let pulse = *v
+                    .scalars
+                    .get(&0x331)
+                    .ok_or("City Visual pulse has no writer")?;
+                v.scalars.insert(0x332, pulse);
+                v.scalars.insert(0x331, 0);
+            }
+            Child::Indicator(_) => {
+                let active = self.indicator_mut(id)?.active;
+                self.set_indicator(id, active)?;
+                let (position, report) = {
+                    let i = self.indicator_mut(id)?;
+                    if i.position <= 0 {
+                        i.position = 0;
+                    }
+                    if i.position as f32 >= i.extent {
+                        i.position = i.extent as i32;
+                    }
+                    (i.position, i.report)
+                };
+                if let Some(report) = report {
+                    let r = self.report_mut(report)?;
+                    if r.selected != Some(position) {
+                        r.texts[0].text.first = position as u32;
+                        r.texts[1].text.first = position as u32;
+                        r.selected = Some(position);
+                    }
+                }
+                let key = self.nodes[id].key;
+                self.message(25, key, position as u32, host, fonts)?;
+            }
+        }
+        Ok(())
+    }
+}
+impl Primary {
+    pub fn reset_city(
+        &mut self,
+        host: &mut impl Host,
+        input: &Resources,
+        fonts: &mut Fonts,
+    ) -> Result<(), String> {
+        if self.phase == Phase::Failed {
+            return Err("Primary failed".into());
+        }
+        let result = self
+            .city
+            .as_mut()
+            .ok_or("City absent")?
+            .reset(host, input, fonts);
+        if result.is_err() {
+            self.phase = Phase::Failed;
+        }
+        result
+    }
+    pub fn show_city(&mut self, host: &mut impl Host, fonts: &mut Fonts) -> Result<(), String> {
+        if self.phase == Phase::Failed {
+            return Err("Primary failed".into());
+        }
+        let result = self.city.as_mut().ok_or("City absent")?.show(
+            host,
+            fonts,
+            self.group.as_mut().ok_or("Primary absent")?,
+        );
+        if result.is_err() {
+            self.phase = Phase::Failed;
+        }
+        result
+    }
+    pub fn hide_city(&mut self, host: &mut impl Host) -> Result<(), String> {
+        if self.phase == Phase::Failed {
+            return Err("Primary failed".into());
+        }
+        let result = self
+            .city
+            .as_mut()
+            .ok_or("City absent")?
+            .hide(host, self.group.as_mut().ok_or("Primary absent")?);
+        if result.is_err() {
+            self.phase = Phase::Failed;
+        }
+        result
+    }
+}
+
+impl Primary {
+    pub fn city_phase11(
+        &mut self,
+        media_blocked: u8,
+        host: &mut impl Host,
+        fonts: &mut Fonts,
+    ) -> Result<(), String> {
+        if self.phase == Phase::Failed {
+            return Err("Primary failed".into());
+        }
+        let result = self
+            .city
+            .as_mut()
+            .ok_or("City absent")?
+            .phase11(media_blocked, host, fonts);
+        if result.is_err() {
+            self.phase = Phase::Failed;
+        }
+        result
+    }
+    pub fn city_message(
+        &mut self,
+        event: u32,
+        key: u32,
+        value: u32,
+        host: &mut impl Host,
+        fonts: &mut Fonts,
+    ) -> Result<(), String> {
+        if self.phase == Phase::Failed {
+            return Err("Primary failed".into());
+        }
+        let result = self
+            .city
+            .as_mut()
+            .ok_or("City absent")?
+            .message(event, key, value, host, fonts);
+        if result.is_err() {
+            self.phase = Phase::Failed;
+        }
+        result
+    }
+    pub fn city_action(&self, event: u32, key: u32, row: u32) -> Result<Option<Action>, String> {
+        if self.phase == Phase::Failed {
+            return Err("Primary failed".into());
+        }
+        self.city
+            .as_ref()
+            .ok_or("City absent")?
+            .action(event, key, row)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -881,6 +1648,10 @@ mod tests {
             }),
             title_color: 0x12345678,
             category_labels: [31, 32, 33, 34],
+            city_modes: std::array::from_fn(|i| Mode {
+                image: i,
+                identifier: 40 + i as u32,
+            }),
         }
     }
     fn fonts() -> Fonts {
@@ -957,6 +1728,7 @@ mod tests {
             c.report_mut(report).unwrap().texts[0].text.font,
             values::CITY_FONT
         );
+        assert_eq!(c.report_mut(report).unwrap().texts[0].text.inset, 1);
         assert!(!c.owner.layout_complete());
         assert!(p.register_panel(&mut c.owner).is_err());
         assert!(c.owner.show().is_err());
@@ -1071,5 +1843,286 @@ mod tests {
         assert!(c.owner.require_registered().is_err());
         assert_eq!(p.group().unwrap().links.len(), 14);
         assert!(p.construct_city(&resources(), &mut fonts()).is_err());
+    }
+    struct World {
+        calls: Vec<&'static str>,
+        enabled: bool,
+        fail: Option<&'static str>,
+    }
+    impl World {
+        fn new() -> Self {
+            Self {
+                calls: Vec::new(),
+                enabled: true,
+                fail: None,
+            }
+        }
+        fn call(&mut self, name: &'static str) -> Result<(), String> {
+            self.calls.push(name);
+            if self.fail == Some(name) {
+                Err("invented tide refusal".into())
+            } else {
+                Ok(())
+            }
+        }
+    }
+    impl Host for World {
+        fn invalidate_cache(&mut self) -> Result<(), String> {
+            self.call("cache")
+        }
+        fn rebuild_roster(&mut self) -> Result<(), String> {
+            self.call("roster")
+        }
+        fn human_enabled(&mut self) -> Result<bool, String> {
+            self.call("human")?;
+            Ok(self.enabled)
+        }
+        fn rebuild(&mut self, what: Rebuild) -> Result<Refresh, String> {
+            self.call(match what {
+                Rebuild::Selectors => "selectors",
+                Rebuild::PollPanel => "poll",
+                Rebuild::PollRows => "poll-rows",
+                Rebuild::MarkerColors => "colors",
+                Rebuild::Prestige => "prestige",
+                Rebuild::Properties => "properties",
+            })?;
+            Ok(match what {
+                Rebuild::PollPanel => Refresh {
+                    captions: vec![(Role::PollCaption, b"iris".to_vec())],
+                    ..Default::default()
+                },
+                Rebuild::Prestige => Refresh {
+                    lists: vec![(
+                        Role::Selection(2),
+                        vec![Row {
+                            primary: b"moss".to_vec(),
+                            secondary: b"4".to_vec(),
+                            key: Some(77),
+                        }],
+                    )],
+                    ..Default::default()
+                },
+                _ => Refresh::default(),
+            })
+        }
+        fn poll_category(&mut self) -> Result<Option<u32>, String> {
+            self.call("category")?;
+            Ok(Some(7))
+        }
+        fn marker_mode(&mut self, _: u8, _: Option<u32>, _: Option<u32>) -> Result<(), String> {
+            self.call("mode")
+        }
+        fn restore_selection(&mut self, _: Option<usize>) -> Result<(), String> {
+            self.call("restore")
+        }
+        fn clear_report_selection(&mut self) -> Result<(), String> {
+            self.call("report-clear")
+        }
+        fn publish_poll_business(&mut self) -> Result<(), String> {
+            self.call("poll-business")
+        }
+        fn clear_indices(&mut self) -> Result<(), String> {
+            self.call("indices")
+        }
+        fn message(&mut self, event: u32, _: u32, _: u32) -> Result<Refresh, String> {
+            self.call(if event == 25 { "scroll" } else { "message" })?;
+            Ok(Refresh::default())
+        }
+    }
+    fn glyphs(raw: &[u8]) -> Vec<u8> {
+        raw.iter().map(|b| b - 32).collect()
+    }
+    #[test]
+    fn reset_show_hide_preserve_labels_nodes_and_poll_retention_in_source_order() {
+        let (mut p, mut f) = complete();
+        let mut host = World::new();
+        assert!(
+            p.city
+                .as_mut()
+                .unwrap()
+                .show(&mut host, &mut f, p.group.as_mut().unwrap())
+                .is_err()
+        );
+        assert!(host.calls.is_empty());
+        let identities = p
+            .city()
+            .unwrap()
+            .nodes
+            .iter()
+            .map(|n| &**n as *const Node)
+            .collect::<Vec<_>>();
+        p.city.as_mut().unwrap().lifecycle.poll_latch = 1;
+        p.city.as_mut().unwrap().lifecycle.poll_capture = 9;
+        p.reset_city(&mut host, &resources(), &mut f).unwrap();
+        let c = p.city.as_mut().unwrap();
+        assert_eq!(c.next_key, 0);
+        assert_eq!(c.lifecycle.poll_capture, 9);
+        assert_eq!(c.lifecycle.poll_latch, 1);
+        assert_eq!(c.lifecycle.business_index, u32::MAX);
+        assert_eq!(c.lifecycle.finance_page, 1);
+        assert!(c.reset_done);
+        assert!(c.nodes[c.roles[&Role::Page(0)]].shown);
+        assert!(!c.nodes[c.roles[&Role::Description(0)]].shown);
+        let caption = c.roles[&Role::Caption];
+        assert!(c.text_mut(caption).unwrap().text.group.count > 0);
+        host.calls.clear();
+        p.show_city(&mut host, &mut f).unwrap();
+        assert_eq!(
+            host.calls,
+            [
+                "cache",
+                "roster",
+                "human",
+                "selectors",
+                "poll",
+                "colors",
+                "prestige",
+                "properties"
+            ]
+        );
+        let c = p.city.as_mut().unwrap();
+        let caption = c.roles[&Role::PollCaption];
+        assert_eq!(
+            c.text_mut(caption).unwrap().text.group.row(0).unwrap(),
+            glyphs(b"iris")
+        );
+        let list = c.roles[&Role::Selection(2)];
+        let entries = c.report_mut(list).unwrap().entries.clone();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(c.nodes.len(), identities.len() + 4);
+        assert_eq!(
+            c.nodes[..identities.len()]
+                .iter()
+                .map(|n| &**n as *const Node)
+                .collect::<Vec<_>>(),
+            identities
+        );
+        let calls = host.calls.clone();
+        p.show_city(&mut host, &mut f).unwrap();
+        assert_eq!(host.calls, calls);
+        let selection = p.city().unwrap().owner.panel.children[0];
+        p.group.as_mut().unwrap().selected = Some(selection);
+        p.hide_city(&mut host).unwrap();
+        assert_eq!(p.group().unwrap().selected, None);
+        assert_eq!(
+            &host.calls[host.calls.len() - 3..],
+            ["restore", "report-clear", "indices"]
+        );
+        p.reset_city(&mut host, &resources(), &mut f).unwrap();
+        let c = p.city.as_mut().unwrap();
+        assert_eq!(c.report_mut(list).unwrap().entries, entries);
+        assert_eq!(
+            c.text_mut(caption).unwrap().text.group.row(0).unwrap(),
+            glyphs(b"iris")
+        );
+    }
+    #[test]
+    fn typed_actions_use_retained_keys_and_do_not_claim_page_handler_activation() {
+        let (mut p, mut f) = complete();
+        let mut host = World::new();
+        p.reset_city(&mut host, &resources(), &mut f).unwrap();
+        let c = p.city.as_mut().unwrap();
+        let key = |c: &City, role| c.nodes[c.roles[&role]].key;
+        assert_eq!(
+            c.action(12, key(c, Role::Page(5)), 0).unwrap(),
+            Some(Action::SelectPage(5))
+        );
+        assert_eq!(
+            c.action(12, key(c, Role::Tab(3)), 0).unwrap(),
+            Some(Action::SelectTab(3))
+        );
+        assert_eq!(
+            c.action(12, key(c, Role::PeriodPrevious), 0).unwrap(),
+            Some(Action::StepCategory(false))
+        );
+        assert_eq!(c.lifecycle.tab, 0);
+        assert_eq!(c.lifecycle.city_page, 0);
+        assert_eq!(c.action(11, key(c, Role::Tab(3)), 0).unwrap(), None);
+        c.lifecycle.tab = 2;
+        c.lifecycle.business_page = 1;
+        assert_eq!(
+            c.action(28, key(c, Role::Selection(0)), 4).unwrap(),
+            Some(Action::SelectBusiness {
+                row: 4,
+                value: None
+            })
+        );
+    }
+    #[test]
+    fn phase11_visits_retained_nested_children_and_respects_media_and_panel_gates() {
+        let (mut p, mut f) = complete();
+        let mut host = World::new();
+        p.reset_city(&mut host, &resources(), &mut f).unwrap();
+        p.show_city(&mut host, &mut f).unwrap();
+        host.calls.clear();
+        let c = p.city.as_mut().unwrap();
+        let tab = c.roles[&Role::Tab(0)];
+        c.visual_mut(tab).unwrap().scalars.insert(0x331, 7);
+        c.phase11(1, &mut host, &mut f).unwrap();
+        assert!(host.calls.is_empty());
+        assert_eq!(c.visual_mut(tab).unwrap().scalars[&0x331], 7);
+        c.owner.panel.block34c = 1;
+        c.phase11(0, &mut host, &mut f).unwrap();
+        assert!(host.calls.is_empty());
+        c.owner.panel.block34c = 0;
+        let indicator = c.roles[&Role::Scroll(2)];
+        c.set_indicator(indicator, true).unwrap();
+        c.phase11(0, &mut host, &mut f).unwrap();
+        assert_eq!(c.visual_mut(tab).unwrap().scalars[&0x331], 0);
+        assert_eq!(c.visual_mut(tab).unwrap().scalars[&0x332], 7);
+        assert_eq!(host.calls[0], "message");
+        assert!(host.calls.contains(&"scroll"));
+    }
+    #[test]
+    fn failed_refresh_and_hide_keep_partial_effects_and_close_containing_replay() {
+        let (mut p, mut f) = complete();
+        let mut host = World::new();
+        p.reset_city(&mut host, &resources(), &mut f).unwrap();
+        host.fail = Some("prestige");
+        assert!(p.show_city(&mut host, &mut f).is_err());
+        assert_eq!(p.phase(), Phase::Failed);
+        let c = p.city.as_mut().unwrap();
+        assert_eq!(c.stage, Stage::Failed);
+        assert_eq!(c.owner.panel.requested, 1);
+        assert_eq!(c.owner.panel.moving, 1);
+        let caption = c.roles[&Role::PollCaption];
+        assert_eq!(
+            c.text_mut(caption).unwrap().text.group.row(0).unwrap(),
+            glyphs(b"iris")
+        );
+        let calls = host.calls.clone();
+        assert!(p.show_city(&mut host, &mut f).is_err());
+        assert_eq!(host.calls, calls);
+        let (mut p, mut f) = complete();
+        let mut host = World::new();
+        p.reset_city(&mut host, &resources(), &mut f).unwrap();
+        p.show_city(&mut host, &mut f).unwrap();
+        p.group.as_mut().unwrap().selected = Some(p.city().unwrap().owner.panel.children[0]);
+        host.fail = Some("report-clear");
+        assert!(p.hide_city(&mut host).is_err());
+        assert!(p.group().unwrap().selected.is_some());
+        assert_eq!(p.city().unwrap().owner.panel.requested, 0);
+        assert_eq!(p.phase(), Phase::Failed);
+    }
+    #[test]
+    fn containing_phase11_failure_preserves_unvisited_pulses_and_forbids_replay() {
+        let (mut p, mut f) = complete();
+        let mut host = World::new();
+        p.reset_city(&mut host, &resources(), &mut f).unwrap();
+        p.show_city(&mut host, &mut f).unwrap();
+        let c = p.city.as_mut().unwrap();
+        let tab = c.roles[&Role::Tab(0)];
+        c.visual_mut(tab).unwrap().scalars.insert(0x331, 12);
+        host.fail = Some("message");
+        assert!(p.city_phase11(0, &mut host, &mut f).is_err());
+        assert_eq!(p.phase(), Phase::Failed);
+        assert_eq!(
+            p.city.as_mut().unwrap().visual_mut(tab).unwrap().scalars[&0x331],
+            12
+        );
+        let calls = host.calls.clone();
+        assert!(p.city_phase11(0, &mut host, &mut f).is_err());
+        assert_eq!(host.calls, calls);
+        assert!(p.city_action(12, 29, 0).is_err());
     }
 }

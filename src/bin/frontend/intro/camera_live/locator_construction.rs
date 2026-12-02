@@ -131,7 +131,7 @@ impl Locator {
             label.text.extent440900(bounds)?;
             label.text.set_font(fonts, values::LOCATOR_FONT)?;
             label.clear()?;
-            label.text.visible = 1;
+            label.text.line_mode = 1;
             if let Some(id) = identifier {
                 label.identifier(fonts, id)?;
             } else {
@@ -292,9 +292,9 @@ impl Locator {
         let c = self.composite.as_mut().unwrap();
         c.child.visual.initialize442600(bounds)?;
         c.secondary.text.depth = values::LOCATOR_COMPOSITE_DEPTH;
-        c.secondary.text.visible = 0;
+        c.secondary.text.line_mode = 0;
         c.secondary.text.set_font(fonts, 0)?;
-        c.primary.text.line_mode = 1;
+        c.primary.text.visible = 1;
         c.primary.clear()?;
         c.primary
             .text
@@ -341,7 +341,7 @@ impl Locator {
         label.text.extent440900(bounds)?;
         label.text.set_font(fonts, values::LOCATOR_FONT)?;
         label.clear()?;
-        label.text.visible = 1;
+        label.text.line_mode = 1;
         label.identifier(
             fonts,
             values::LOCATOR_RATIO_TEXT[self.ratio_modes[which] as usize],
@@ -425,7 +425,7 @@ impl Locator {
             label.text.style440650(values::PANEL_CENTER_STYLE, 0, 0);
             label.text.extent440900(bounds)?;
             label.text.set_font(fonts, values::LOCATOR_FONT)?;
-            label.text.visible = 0;
+            label.text.line_mode = 0;
             Self::literal(label, fonts, &raw)?;
         }
         Ok(())
@@ -858,6 +858,7 @@ mod tests {
         assert!(c.entries.is_empty());
         assert_eq!(c.primary.text.group.count, 0);
         assert_eq!(c.secondary.text.group.count, 0);
+        assert_eq!(c.secondary.text.line_mode, 0);
         assert_eq!(
             l.publications[&Publication::Close],
             l.owner.panel.children[2]
@@ -895,6 +896,8 @@ mod tests {
         assert_eq!(l.composite.as_ref().unwrap().chosen, 1);
         l.event(12, 4, 0, &mut host, &mut f, g).unwrap();
         assert_eq!(l.ratio_modes, [1, 0]);
+        assert_eq!(l.labels[15].text.line_mode, 1);
+        assert_eq!(l.labels[11].text.line_mode, 0);
         l.event(12, 9, 0, &mut host, &mut f, g).unwrap();
         assert_eq!(l.controls[3].visual.scalars[&0x333], 0);
         l.event(12, 3, 0, &mut host, &mut f, g).unwrap();
