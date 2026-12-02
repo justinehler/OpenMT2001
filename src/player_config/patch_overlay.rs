@@ -29,7 +29,7 @@ pub struct OverlayPlan {
     pub total_bytes: u64,
 }
 pub struct StagedOverlay {
-    directory: tempfile::TempDir,
+    directory: super::staging::Directory,
     pub paths: GamePaths,
     patch_file: PathBuf,
     source: GamePaths,
@@ -266,7 +266,7 @@ impl OverlayPlan {
             paths.validate().map_err(io::Error::other)?;
             report(&mut progress, total_bytes, total_bytes, Path::new(""))?;
             Ok(StagedOverlay {
-                directory,
+                directory: directory.into(),
                 paths,
                 patch_file: self.patch_file.clone(),
                 source: self.source.clone(),
@@ -276,12 +276,16 @@ impl OverlayPlan {
     }
 }
 impl StagedOverlay {
+    #[cfg(feature = "native")]
+    pub(super) fn watch_publication(&mut self, file: &Path) {
+        self.directory.watch_config(file);
+    }
     /// The caller can combine this result with source/version or later validation
     /// findings. This extraction step never opens a dialog or saves config.
     pub fn report(&self) -> String {
         format!(
             "Patch: '{}', verified in a private copy.",
-            self.patch_file.display()
+            super::setup_report::compact_path(&self.patch_file)
         )
     }
     pub fn record(&self, config: &mut Config) {

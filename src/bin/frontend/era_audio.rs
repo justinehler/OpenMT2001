@@ -28,6 +28,7 @@ pub struct Assets {
     songs: [PathBuf; 7],
     before_six: Vec<f32>,
     ffmpeg: PathBuf,
+    report: openmt2001::executable::notice::Report,
 }
 
 fn pcm16(path: &Path) -> Result<Vec<f32>, String> {
@@ -75,18 +76,15 @@ fn decode(ffmpeg: &Path, path: &Path) -> Result<Vec<f32>, String> {
         use std::os::windows::process::CommandExt;
         command.creation_flags(0x08000000);
     }
-    let output = command
-        .output()
-        .map_err(|error| format!("{}: {error}", path.display()))?;
-    if !output.status.success() || output.stdout.is_empty() || output.stdout.len() % 8 != 0 {
-        return Err(format!(
-            "{}: era music decode failed: {}",
-            path.display(),
-            String::from_utf8_lossy(&output.stderr)
-        ));
+    let output = openmt2001::media_decoder::capture(
+        &mut command,
+        std::time::Duration::from_secs(15),
+        128 * 1024 * 1024,
+    )?;
+    if output.is_empty() || output.len() % 8 != 0 {
+        return Err("Incomplete decoded music samples".into());
     }
     Ok(output
-        .stdout
         .chunks_exact(4)
         .map(|bytes| f32::from_le_bytes(bytes.try_into().unwrap()))
         .collect())
@@ -116,6 +114,7 @@ impl Assets {
             songs,
             before_six,
             ffmpeg: ffmpeg.to_path_buf(),
+            report: openmt2001::executable::notice::Report::current(),
         })
     }
 }
@@ -197,11 +196,15 @@ impl Player {
             .ok_or("music directory absent")?
             .content_join("music_intro.wma");
         let ffmpeg = self.assets.ffmpeg.clone();
+        let report = self.assets.report.clone();
         let (sender, receiver) = mpsc::channel();
         std::thread::Builder::new()
             .name("openmt-frontend-music".into())
             .spawn(move || {
-                let _ = sender.send(decode(&ffmpeg, &path));
+                let _ = sender.send(Ok(openmt2001::media_decoder::optional_audio(
+                    &report,
+                    decode(&ffmpeg, &path),
+                )));
             })
             .map_err(|error| format!("frontend music decoder thread: {error}"))?;
         self.frontend_with(receiver)
@@ -322,6 +325,9 @@ impl Player {
             old.stop();
         }
         self.change_queued = false;
+        if samples.is_empty() {
+            return Ok(());
+        }
         // Registration applies the current target before any new PCM is appended.
         self.start_song(
             rodio::buffer::SamplesBuffer::new(2, 44_100, samples),
@@ -408,6 +414,7 @@ impl Player {
                 Ok(0)
             }
             Operation::Select { era, repeat } => {
+                let report = self.assets.report.clone();
                 self.select_with(era, repeat, |index, ffmpeg, path| {
                     let (sender, receiver) = mpsc::channel();
                     std::thread::Builder::new()
@@ -415,7 +422,10 @@ impl Player {
                         .spawn(move || {
                             let _diagnostic = openmt2001::stall::register("era-music-decode");
                             let _ = sender.stall_send(
-                                decode(&ffmpeg, &path),
+                                Ok(openmt2001::media_decoder::optional_audio(
+                                    &report,
+                                    decode(&ffmpeg, &path),
+                                )),
                                 openmt2001::stall_site!("channel send"),
                             );
                         })
@@ -493,6 +503,7 @@ pub fn test_player() -> (Player, rodio::mixer::MixerSource) {
         songs: std::array::from_fn(|_| PathBuf::new()),
         before_six: vec![0.5; 65_536],
         ffmpeg: PathBuf::new(),
+        report: Default::default(),
     };
     let mut player = Player::new(assets);
     let (mixer, output) = rodio::mixer::mixer(1, 22_050);
@@ -524,6 +535,7 @@ mod tests {
             songs: std::array::from_fn(|_| PathBuf::new()),
             before_six: vec![],
             ffmpeg: PathBuf::new(),
+            report: Default::default(),
         });
         for era in [7, 8, u32::MAX] {
             player.start_city_music(era).unwrap();
@@ -542,6 +554,7 @@ mod tests {
                 songs: std::array::from_fn(|_| PathBuf::new()),
                 before_six: Vec::new(),
                 ffmpeg: PathBuf::new(),
+                report: Default::default(),
             };
             let mut player = Player::new(assets);
             player.set_levels(initial, 100);
@@ -624,6 +637,7 @@ mod tests {
             songs: std::array::from_fn(|_| PathBuf::new()),
             before_six: vec![0.5; 32_768],
             ffmpeg: PathBuf::new(),
+            report: Default::default(),
         };
         let mut player = Player::new(assets);
         player.set_levels(50, 25);
@@ -647,6 +661,7 @@ mod tests {
             songs: std::array::from_fn(|_| PathBuf::new()),
             before_six: Vec::new(),
             ffmpeg: PathBuf::new(),
+            report: Default::default(),
         };
         let mut player = Player::new(assets);
         let (stale_sender, stale_receiver) = mpsc::channel();
@@ -705,6 +720,7 @@ mod cold_gain_tests {
                 songs: std::array::from_fn(|_| PathBuf::new()),
                 before_six: Vec::new(),
                 ffmpeg: PathBuf::new(),
+                report: Default::default(),
             };
             let mut player = Player::new(assets);
             player.set_levels(level, 100);
@@ -772,6 +788,7 @@ impl Assets {
             songs: std::array::from_fn(|_| Default::default()),
             before_six: Default::default(),
             ffmpeg: Default::default(),
+            report: Default::default(),
         }
     }
 }

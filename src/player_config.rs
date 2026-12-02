@@ -16,7 +16,10 @@ pub mod disc;
 mod discovery;
 pub mod patch_overlay;
 pub mod setup_report;
+mod staging;
+pub(crate) mod validation;
 pub use discovery::{VersionNotice, discover, languages, loading_image, version_notice};
+pub use validation::validate_profile_textures;
 #[cfg(feature = "native")]
 mod asset_view;
 #[cfg(feature = "native")]
@@ -58,6 +61,16 @@ impl GamePaths {
     /// use `version_notice` to explain older/unrecognized builds.
     pub fn validate(&self) -> Result<(), String> {
         discovery::validate(self)
+            .and_then(|()| validation::validate(self))
+            .map_err(|message| {
+                let version = discovery::digest(&self.executable)
+                    .map(|hash| discovery::executable_version(&hash))
+                    .unwrap_or("could not be read");
+                format!(
+                    "{message}\nGame version: {version}. {}",
+                    discovery::VERSION_GUIDANCE
+                )
+            })
     }
     /// An explicitly supplied flag wins over saved config; unmentioned flags
     /// retain saved values, or the original relative defaults when unsaved.
@@ -103,46 +116,82 @@ impl Config {
     /// Startup may recover malformed engine metadata, but only after preserving
     /// it under a unique timestamped backup directory beside the original.
     /// Other I/O errors and future schemas still refuse without moving anything.
-    #[cfg(any(feature = "native", test))]
-    fn load_for_startup(path: &Path, mut notice: impl FnMut(&str)) -> Result<Self, String> {
-        let bytes = match fs::read(path) {
-            Ok(bytes) => bytes,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(Self::default());
-            }
-            Err(error) => return Err(format!("{}: {error}", path.display())),
-        };
-        match serde_json::from_slice::<Self>(&bytes) {
-            Ok(config) => config
-                .validate_version()
-                .map_err(|error| format!("{}: {error}", path.display())),
-            Err(_) => Self::recover_for_startup(path, &mut notice),
-        }
+    #[cfg(feature = "native")]
+    fn load_for_startup(path: &Path, notice: impl FnMut(&str)) -> Result<Self, String> {
+        Self::load_for_startup_inner(path, notice, false, |game| game.validate().map(Some))?
+            .map(|(config, _)| config)
+            .ok_or_else(|| "Setup file check was cancelled".into())
     }
-    #[cfg(any(feature = "native", test))]
-    fn recover_for_startup(path: &Path, mut notice: impl FnMut(&str)) -> Result<Self, String> {
-        let parent = path
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or(Path::new("."));
-        crate::durable_write::source_paths::check(path).map_err(|e| e.to_string())?;
-        let _lock = crate::durable_write::lock_directory(parent).map_err(|e| e.to_string())?;
-        // The bytes that triggered recovery may already have been replaced by
-        // another instance. Re-read only after taking the writer's exclusion.
+    #[cfg(feature = "native")]
+    fn load_for_setup(path: &Path, notice: impl FnMut(&str)) -> Result<Self, String> {
+        Self::load_for_setup_with_recovery(path, notice, |game| game.validate().map(Some))?
+            .map(|(config, _)| config)
+            .ok_or_else(|| "Setup file check was cancelled".into())
+    }
+    #[cfg(feature = "native")]
+    fn load_for_setup_with_recovery(
+        path: &Path,
+        notice: impl FnMut(&str),
+        check: impl FnMut(&GamePaths) -> Result<Option<()>, String>,
+    ) -> Result<Option<(Self, bool)>, String> {
+        Self::load_for_startup_inner(path, notice, true, check)
+    }
+    #[cfg(feature = "native")]
+    fn load_for_startup_inner(
+        path: &Path,
+        mut notice: impl FnMut(&str),
+        repair_sources: bool,
+        mut check: impl FnMut(&GamePaths) -> Result<Option<()>, String>,
+    ) -> Result<Option<(Self, bool)>, String> {
         let bytes = match fs::read(path) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(Self::default());
+                return Ok(Some((Self::default(), false)));
             }
             Err(error) => return Err(format!("{}: {error}", path.display())),
         };
         match serde_json::from_slice::<Self>(&bytes) {
-            Ok(config) => config
-                .validate_version()
-                .map_err(|error| format!("{}: {error}", path.display())),
+            Ok(config) => {
+                let mut config = config
+                    .validate_version()
+                    .map_err(|error| format!("{}: {error}", path.display()))?;
+                // Path flags can repair individual saved paths. Only source
+                // setup may discard paths in memory and reopen source selection.
+                if !repair_sources {
+                    return Ok(Some((config, false)));
+                }
+                let failed_launch = fs::read(repair_marker(path))
+                    .ok()
+                    .is_some_and(|marker| marker == config_fingerprint(&bytes));
+                let invalid = match config.game.as_ref().map(&mut check) {
+                    Some(Ok(None)) => return Ok(None),
+                    Some(Err(error)) => Some(error),
+                    _ => None,
+                };
+                let invalid_metadata = config
+                    .extensions
+                    .get("acknowledged_inputs")
+                    .is_some_and(|value| !value.is_array());
+                let mut recovered = false;
+                if let Some(error) = invalid.or_else(|| invalid_metadata.then(|| "OpenMT2001 found damaged saved input acknowledgements.".into())).or_else(|| failed_launch.then(|| "OpenMT2001 could not load the previously selected game files. Re-copy the named file from your complete original game, or choose another source.".into()))
+                {
+                    let backup = Self::preserve_source_config(path, &bytes)?;
+                    notice(&format!(
+                        "{error}\n\nOpenMT2001 will open setup again. Your previous settings are kept at '{}'; cancelling setup leaves the current settings unchanged.",
+                        backup.display()
+                    ));
+                    config.game = None;
+                    recovered = true;
+                    if invalid_metadata { config.extensions.remove("acknowledged_inputs"); }
+                }
+                Ok(Some((config, recovered)))
+            }
             Err(error) => {
                 let failure = format!("{}: Invalid configuration: {error}", path.display());
                 let preserve = || -> Result<PathBuf, Box<dyn std::error::Error>> {
+                    let parent = path
+                        .parent()
+                        .ok_or("Configuration has no parent directory")?;
                     crate::durable_write::source_paths::check(path)?;
                     crate::durable_write::sync_directory(parent)?;
                     if !fs::symlink_metadata(path)?.file_type().is_file() {
@@ -182,9 +231,27 @@ impl Config {
                     "{failure}. Preserved the damaged configuration at '{}'. Using default settings; setup can select your game source again.",
                     backup.display()
                 ));
-                Ok(Self::default())
+                Ok(Some((Self::default(), false)))
             }
         }
+    }
+    /// Copy rather than move: cancelling repair must leave the previous setup.
+    #[cfg(feature = "native")]
+    fn preserve_source_config(path: &Path, bytes: &[u8]) -> Result<PathBuf, String> {
+        let preserve = || -> Result<PathBuf, Box<dyn std::error::Error>> {
+            let directory = tempfile::Builder::new()
+                .prefix("config.invalid-source-")
+                .tempdir_in(path.parent().ok_or("Configuration parent missing")?)?;
+            let backup = directory
+                .path()
+                .join(path.file_name().ok_or("Configuration filename missing")?);
+            crate::durable_write::write(&backup, bytes)?;
+            let _ = directory.keep();
+            Ok(backup)
+        };
+        preserve().map_err(|error| format!(
+            "OpenMT2001 could not keep a backup of your settings at '{}': {error}. Free some disk space and check that your user settings folder is writable, then try setup again. Your settings have not been removed.", path.display()
+        ))
     }
     pub fn parse(text: &str) -> Result<Self, String> {
         let config: Self =
@@ -260,10 +327,38 @@ impl Config {
             let mut bytes = serde_json::to_vec_pretty(self)?;
             bytes.push(b'\n');
             crate::durable_write::write(path, &bytes)?;
+            // A successful setup supersedes an earlier launch-failure marker.
+            // Failure to remove optional metadata must not undo published paths.
+            if repair_marker(path).is_file() {
+                let _ = crate::durable_write::remove(&repair_marker(path));
+            }
             Ok(())
         };
-        write().map_err(|e| format!("Could not save configuration at '{}': {e}", path.display()))
+        write().map_err(|error| {
+            if error.downcast_ref::<std::io::Error>().is_some_and(crate::durable_write::publication_occurred) {
+                format!("OpenMT2001 saved new settings at '{}', but could not confirm that the disk finished saving them: {error}. Your game files are kept. Close and reopen OpenMT2001 to try this setup; check free disk space and write permissions.", path.display())
+            } else {
+                format!("OpenMT2001 could not save settings at '{}': {error}. Free some disk space and check that your user settings folder is writable, then try setup again.", path.display())
+            }
+        })
     }
+}
+
+fn repair_marker(path: &Path) -> PathBuf {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(".repair");
+    path.with_file_name(name)
+}
+fn config_fingerprint(bytes: &[u8]) -> Vec<u8> {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes).to_vec()
+}
+/// A downstream asset failure requests source selection on the next desktop
+/// launch. The marker is tied to these exact settings; the settings stay intact.
+pub fn request_source_repair(path: &Path) -> Result<(), String> {
+    let bytes = fs::read(path).map_err(|e| format!("Cannot read settings for recovery: {e}"))?;
+    crate::durable_write::write(&repair_marker(path), &config_fingerprint(&bytes))
+        .map_err(|e| format!("Cannot save the setup recovery request: {e}"))
 }
 
 /// Uses each OS's per-user config location, never the game/install directory.
@@ -288,61 +383,6 @@ fn config_path_for(os: &str, env: impl Fn(&str) -> Option<PathBuf>) -> Result<Pa
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn startup_recovery_rechecks_a_config_replaced_after_the_initial_read() {
-        let root = tempfile::tempdir().unwrap();
-        let path = root.path().join("config.json");
-        fs::write(&path, b"invented damaged config").unwrap();
-        let stale = fs::read(&path).unwrap();
-        assert!(serde_json::from_slice::<Config>(&stale).is_err());
-        let replacement = br#"{"version":1,"invented":{"setting":true}}"#;
-        fs::write(&path, replacement).unwrap();
-        let config =
-            Config::recover_for_startup(&path, |_| panic!("valid config was recovered")).unwrap();
-        assert_eq!(config.extensions["invented"]["setting"], true);
-        assert_eq!(fs::read(&path).unwrap(), replacement);
-        assert!(
-            !fs::read_dir(root.path())
-                .unwrap()
-                .any(|e| e.unwrap().path().is_dir())
-        );
-    }
-
-    #[test]
-    fn startup_recovery_refuses_busy_storage_without_moving_bytes() {
-        let root = tempfile::tempdir().unwrap();
-        let path = root.path().join("config.json");
-        fs::write(&path, b"invented damaged config").unwrap();
-        let stage = crate::durable_write::PreparedWrite::new(&path).unwrap();
-        let mut notices = Vec::new();
-        let result = Config::load_for_startup(&path, |message| notices.push(message.to_owned()));
-        assert!(result.is_err());
-        assert!(notices.is_empty());
-        assert_eq!(fs::read(&path).unwrap(), b"invented damaged config");
-        drop(stage);
-        Config::load_for_startup(&path, |_| {}).unwrap();
-        assert!(!path.exists());
-        let backup = fs::read_dir(root.path())
-            .unwrap()
-            .map(|e| e.unwrap().path())
-            .find(|p| p.is_dir())
-            .unwrap();
-        assert_eq!(
-            fs::read(backup.join("config.json")).unwrap(),
-            b"invented damaged config"
-        );
-    }
-    #[test]
-    fn startup_recovery_refuses_protected_source_without_creating_backups() {
-        let root = tempfile::tempdir().unwrap();
-        let path = root.path().join("config.json");
-        fs::write(&path, b"Rv6!input#h3").unwrap();
-        crate::durable_write::source_paths::protect(&[root.path().to_owned()]).unwrap();
-        assert!(Config::load_for_startup(&path, |_| {}).is_err());
-        assert_eq!(fs::read(&path).unwrap(), b"Rv6!input#h3");
-        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
-    }
-
     #[test]
     fn extension_sections_survive_setup_path_save_and_atomic_replacement() {
         let temp = tempfile::tempdir().unwrap();

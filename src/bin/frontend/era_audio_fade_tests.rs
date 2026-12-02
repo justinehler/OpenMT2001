@@ -5,6 +5,7 @@ fn owner(level: u8) -> (Player, rodio::mixer::MixerSource) {
         songs: std::array::from_fn(|i| PathBuf::from(SONGS[i])),
         before_six: Vec::new(),
         ffmpeg: PathBuf::new(),
+        report: Default::default(),
     };
     let mut player = Player::new(assets);
     player.set_levels(level, 100);

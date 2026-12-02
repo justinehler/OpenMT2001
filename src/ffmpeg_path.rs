@@ -74,3 +74,14 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod unicode_path_tests {
+    use super::*;
+    #[test]
+    fn explicit_and_environment_decoder_paths_keep_spaces_and_unicode() {
+        let path = PathBuf::from("A player's café 東京/decoder folder/ffmpeg");
+        assert_eq!(choose(Some(path.clone()), None, None, |_| false), path);
+        assert_eq!(choose(None, Some(path.clone()), None, |_| false), path);
+    }
+}

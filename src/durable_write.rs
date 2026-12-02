@@ -28,6 +28,39 @@ thread_local! {
 pub(crate) fn fail_directory_sync_after(successes: usize, kind: io::ErrorKind) {
     DIRECTORY_SYNC_FAILURE.with(|failure| failure.set(Some((successes, kind))));
 }
+#[derive(Debug)]
+struct PublishedUncertain(&'static str, std::io::Error);
+impl std::fmt::Display for PublishedUncertain {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.0, self.1)
+    }
+}
+impl std::error::Error for PublishedUncertain {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.1)
+    }
+}
+fn uncertain_with(what: &'static str, error: std::io::Error) -> std::io::Error {
+    std::io::Error::new(error.kind(), PublishedUncertain(what, error))
+}
+fn uncertain(error: std::io::Error) -> std::io::Error {
+    uncertain_with(
+        "File published, but storage durability could not be confirmed",
+        error,
+    )
+}
+/// Publication succeeded even though its final durability confirmation failed.
+pub fn publication_occurred(error: &std::io::Error) -> bool {
+    error
+        .get_ref()
+        .is_some_and(|cause| cause.is::<PublishedUncertain>())
+}
+#[cfg(test)]
+thread_local! { static FAIL_AFTER_PUBLICATION: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+#[cfg(test)]
+pub(crate) fn fail_next_post_publication_sync() {
+    FAIL_AFTER_PUBLICATION.with(|flag| flag.set(true));
+}
 
 pub fn sync_directory(directory: &Path) -> io::Result<()> {
     #[cfg(unix)]
@@ -264,6 +297,12 @@ impl PreparedWrite {
             )
         })?;
         committed();
+        #[cfg(test)]
+        if FAIL_AFTER_PUBLICATION.with(|flag| flag.replace(false)) {
+            return Err(uncertain(io::Error::other(
+                "injected post-publication directory sync failure",
+            )));
+        }
         let directory = self
             .destination
             .parent()
@@ -271,34 +310,23 @@ impl PreparedWrite {
             .unwrap_or(Path::new("."));
         // A create-only publish can fall back to hard-link plus best-effort
         // unlink in tempfile. Require removal before acknowledging success.
-        step(
-            "File published, but staging cleanup failed",
-            reclaim_staging(directory),
-        )?;
+        reclaim_staging(directory)
+            .map_err(|error| uncertain_with("File published, but staging cleanup failed", error))?;
         #[cfg(windows)]
-        step(
-            "File published, but storage durability could not be confirmed",
-            OpenOptions::new()
-                .read(true)
-                .write(true)
-                .open(&self.destination)
-                .and_then(|file| file.sync_all()),
-        )?;
-        sync_directory(directory).map_err(|error| {
-            io::Error::new(
-                error.kind(),
-                format!("File published, but storage durability could not be confirmed: {error}"),
-            )
-        })?;
+        OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&self.destination)
+            .and_then(|file| file.sync_all())
+            .map_err(uncertain)?;
+        sync_directory(directory).map_err(uncertain)?;
         #[cfg(target_vendor = "apple")]
-        step(
-            "File published, but storage durability could not be confirmed",
-            OpenOptions::new()
-                .read(true)
-                .write(true)
-                .open(&self.destination)
-                .and_then(|file| file.sync_all()),
-        )?;
+        OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&self.destination)
+            .and_then(|file| file.sync_all())
+            .map_err(uncertain)?;
         Ok(self._lock)
     }
 }
