@@ -354,7 +354,7 @@ mod tests {
     fn caption_origins(surfaces: &[Surface]) -> Vec<[f32; 2]> {
         surfaces
             .iter()
-            .flat_map(|surface| surface.vertices.chunks_exact(6))
+            .flat_map(|surface| surface.vertices.as_chunks::<6>().0.iter())
             .map(|glyph| {
                 std::array::from_fn(|axis| {
                     glyph.iter().map(|v| v[axis]).fold(f32::INFINITY, f32::min)
