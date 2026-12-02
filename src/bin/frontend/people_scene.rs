@@ -236,6 +236,15 @@ impl DrawingDistances {
     }
 }
 
+/// The same camera and detail policy used for the resident render submission.
+#[derive(Clone, Copy)]
+pub struct MarkerView {
+    pub camera: openmt2001::flyby::CameraSample,
+    pub detail: u32,
+    pub distance_scale: f32,
+    pub world_size: [f32; 2],
+}
+
 /// Retained resident identity and selected original model/frame for submission.
 #[derive(Debug)]
 pub struct DrawRequest {
@@ -864,6 +873,75 @@ impl Layer {
         Ok(hit)
     }
 
+    /// 0x4b4f40 uses the visible resident's normal model bounds and current
+    /// descriptor matrix. Marker orientation inherits rotation, but not scale.
+    pub fn markers(
+        &self,
+        frame: MarkerView,
+        descriptor: openmt2001::render_scene::DescriptorId,
+        selected: bool,
+        tick: u32,
+    ) -> Result<Vec<openmt2001::picking::Marker>, String> {
+        let Some(resident) = self.residents.iter().find(|resident| {
+            u16::from_le_bytes(resident.auxiliary[0x30..0x32].try_into().unwrap())
+                == descriptor.kind
+                && u32::from_le_bytes(resident.auxiliary[0x38..0x3c].try_into().unwrap()) as usize
+                    == descriptor.id
+        }) else {
+            return Ok(vec![]);
+        };
+        let policy = Policy::from_detail(frame.detail, frame.distance_scale)?.distances;
+        let [near, _] = camera::city_clip(frame.camera.eye[1])?;
+        if near >= policy.far_distance {
+            return Ok(vec![]);
+        }
+        let projection = QueryProjection::new(
+            frame.world_size[0],
+            frame.world_size[1],
+            frame.camera.vertical_fov,
+            near,
+            policy.far_distance,
+        )?;
+        let view =
+            camera::scene_view_with_up(frame.camera.eye, frame.camera.target, frame.camera.up);
+        if policy
+            .initial_pose(
+                &resident.auxiliary,
+                &resident.definition,
+                8,
+                view,
+                &projection,
+            )?
+            .is_none()
+        {
+            return Ok(vec![]);
+        }
+        let f = |bytes: &[u8], at| f32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+        let bounds = std::array::from_fn(|i| {
+            [
+                f(&resident.definition, i * 12),
+                f(&resident.definition, i * 12 + 4),
+                f(&resident.definition, i * 12 + 8),
+            ]
+        });
+        let matrix = object_matrix(&resident.auxiliary)?;
+        let matrix = std::array::from_fn(|i| matrix[i / 3][i % 3]);
+        let mut markers = openmt2001::picking::block_markers(
+            &bounds,
+            [0.; 3],
+            if selected { 0xff00fe00 } else { 0x9f5f5ffe },
+            selected,
+            tick,
+        )?;
+        for marker in &mut markers {
+            marker.position = camera::transform_scene_point(matrix, marker.position);
+            for (axis, angle) in marker.rotation.iter_mut().enumerate() {
+                *angle += f(&resident.auxiliary, 0x10 + axis * 4);
+            }
+        }
+        Ok(markers.into())
+    }
+
     /// 43e0a0's kinds 1/2 use resident +4/+8 language rows (first/last name).
     pub fn caption(
         &self,
@@ -964,11 +1042,10 @@ pub fn initial_draws(
     Ok(draws)
 }
 
-#[cfg(test)]
-mod tests {
+#[cfg(any(test, feature = "test-support"))]
+mod marker_test_fixture {
     use super::*;
-
-    fn pick_resident(id: u32, kind: u16, position: [f32; 3]) -> Resident {
+    pub(super) fn pick_resident(id: u32, kind: u16, position: [f32; 3]) -> Resident {
         let mut auxiliary = [0; 284];
         for (i, value) in position.into_iter().enumerate() {
             auxiliary[4 + i * 4..8 + i * 4].copy_from_slice(&value.to_le_bytes());
@@ -993,7 +1070,7 @@ mod tests {
         }
     }
 
-    fn pick_layer(residents: Vec<Resident>) -> Layer {
+    pub(super) fn pick_layer(residents: Vec<Resident>) -> Layer {
         let mut tga = vec![0; 18 + 384 * 177 * 4];
         tga[2] = 2;
         tga[12..14].copy_from_slice(&384_u16.to_le_bytes());
@@ -1012,6 +1089,21 @@ mod tests {
             box_faces: PickingBoxFaces::authored(),
         }
     }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn marker_test_layer(position: [f32; 3]) -> Layer {
+    marker_test_fixture::pick_layer(vec![
+        marker_test_fixture::pick_resident(29, 1, position),
+        marker_test_fixture::pick_resident(71, 2, [6., 0., 0.]),
+    ])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use super::marker_test_fixture::{pick_layer, pick_resident};
 
     fn pick_camera() -> openmt2001::flyby::CameraSample {
         openmt2001::flyby::CameraSample {
@@ -1020,6 +1112,46 @@ mod tests {
             up: [0., 1., 0.],
             vertical_fov: 45.,
         }
+    }
+
+    #[test]
+    fn resident_marker_geometry_inherits_current_pose_and_visibility() {
+        let mut resident = pick_resident(37, 2, [3., 0., 2.]);
+        resident.auxiliary[0x14..0x18].copy_from_slice(&90_f32.to_le_bytes());
+        resident.auxiliary[0x1c..0x20].copy_from_slice(&2_f32.to_le_bytes());
+        let mut layer = pick_layer(vec![resident]);
+        let frame = MarkerView {
+            camera: pick_camera(),
+            detail: 50,
+            distance_scale: 1.,
+            world_size: [1024., 768.],
+        };
+        let id = openmt2001::render_scene::DescriptorId { kind: 2, id: 37 };
+        let markers = layer.markers(frame, id, true, 15).unwrap();
+        assert_eq!(markers.len(), 8);
+        // Authored box: yaw exchanges X/Z; actor X scale affects anchors,
+        // while bracket size remains derived from the local model box.
+        for marker in &markers {
+            assert!((marker.position[0] - 3.).abs() <= 1.00001);
+            assert!((marker.position[2] - 2.).abs() <= 2.00001);
+            assert_eq!(marker.scale, [2. * 0.333_333_34; 3]);
+        }
+        assert!((markers[0].position[0] - 4.).abs() < 0.00001);
+        assert!(markers[0].position[2].abs() < 0.00001);
+        assert_eq!(markers[0].rotation, [0., 180., 0.]);
+        assert!(
+            layer
+                .markers(
+                    frame,
+                    openmt2001::render_scene::DescriptorId { kind: 1, ..id },
+                    true,
+                    15
+                )
+                .unwrap()
+                .is_empty()
+        );
+        layer.residents[0].auxiliary[0xb8] = 0;
+        assert!(layer.markers(frame, id, true, 15).unwrap().is_empty());
     }
 
     #[test]
