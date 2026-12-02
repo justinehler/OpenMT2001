@@ -6,6 +6,7 @@ import hashlib
 import os
 from pathlib import Path
 import shutil
+import stat
 import tarfile
 import tomllib
 import zipfile
@@ -14,7 +15,67 @@ import zipfile
 TARGETS = ("linux-x86_64", "windows-x86_64", "macos-arm64")
 TARGET_TRIPLES = dict(zip(TARGETS, ("x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc", "aarch64-apple-darwin")))
 FFMPEG_LICENSES = ("COPYING.LGPLv2.1", "FFmpeg-LICENSE.md", "buildconf.txt", "license.txt", "SOURCE.txt")
-DOCS = ("README.md", "LICENSE", "THIRD_PARTY_NOTICES.md", "COMPATIBILITY.md")
+# Match the source version pinned by build-ffmpeg.sh; never glob local archives.
+FFMPEG_SOURCE = "ffmpeg-8.0.3.tar.xz"
+DOCS = ("README.md", "LICENSE", "THIRD_PARTY_NOTICES.md", "COMPATIBILITY.md", "docs/ALPHA.md")
+# Preserve the relative destinations referenced by THIRD_PARTY_NOTICES.md.
+NOTICE_REFERENCES = ("third_party/lua4/COPYRIGHT", "third_party/lua4/README.md",
+                     "licenses/FFmpeg-LICENSE.md", "licenses/FFmpeg-LGPL-2.1.txt",
+                     "licenses/FFmpeg-SOURCE.txt", "packaging/build-ffmpeg.sh")
+
+
+def parent_directories(files):
+    return {parent.as_posix() for name in files for parent in Path(name).parents if parent != Path(".")}
+
+
+def regular_file(root, name):
+    path = root / name
+    relative = Path(name)
+    if any((root / part).is_symlink() for part in (relative, *relative.parents)):
+        raise ValueError(f"Symlink is not a package input: {path}")
+    if not path.is_file():
+        raise ValueError(f"Missing regular package file: {path}")
+    return path
+
+
+def validate_tree(root, allowed, required=()):
+    """Reject extras, links and special files before any recursive archiving."""
+    if root.is_symlink() or not root.is_dir():
+        raise ValueError(f"Missing regular package directory: {root}")
+    directories = parent_directories(allowed)
+    files = set()
+    for path in root.rglob("*"):
+        name = path.relative_to(root).as_posix()
+        if path.is_symlink():
+            raise ValueError(f"Symlink is not a package input: {path}")
+        if path.is_dir() and name in directories:
+            continue
+        if path.is_dir() and name in allowed:
+            raise ValueError(f"Missing regular package file: {path}")
+        if not path.is_file() or name not in allowed:
+            raise ValueError(f"Unexpected package input: {path}")
+        files.add(name)
+    if missing := set(required) - files:
+        raise ValueError(f"Missing package files: {sorted(missing)}")
+
+
+def package_files(target):
+    macos = target.startswith("macos-")
+    base = "OpenMT2001.app" if macos else package_name(target)
+    binaries = f"{base}/Contents/MacOS" if macos else base
+    resources = f"{base}/Contents/Resources" if macos else base
+    suffix = ".exe" if target.startswith("windows-") else ""
+    required = {f"{binaries}/openmt2001{suffix}", f"{binaries}/ffmpeg{suffix}", f"{resources}/COMMIT"}
+    required.update(f"{resources}/{name}" for name in (*DOCS, *NOTICE_REFERENCES))
+    required.update(f"{resources}/licenses/{name}" for name in
+                    ("OpenMT2001.txt", "Lua4.txt", "Rust-runtime.html", f"dependencies-{target}.txt"))
+    required.update(f"{resources}/licenses/ffmpeg/{name}" for name in (*FFMPEG_LICENSES, FFMPEG_SOURCE))
+    optional = set()
+    if macos:
+        required.update({f"{base}/Contents/Info.plist", f"{resources}/OpenMT2001.icns"})
+        # Written by our app metadata and Apple's signing tools, respectively.
+        optional.update({f"{base}/Contents/PkgInfo", f"{base}/Contents/_CodeSignature/CodeResources"})
+    return required, required | optional
 
 
 def package_name(target):
@@ -43,47 +104,51 @@ def identity(root):
 def stage(root, target):
     dependency_name = f"dependencies-{target}.txt"
     dependency_notices = root / "_dependency-licenses" / dependency_name
-    contents = dependency_notices.read_text(encoding="utf-8")
+    contents = regular_file(root, f"_dependency-licenses/{dependency_name}").read_text(encoding="utf-8")
     digest = hashlib.sha256((root / "Cargo.lock").read_bytes()).hexdigest()
     if not contents.strip() or f"Target: {TARGET_TRIPLES[target]}\n" not in contents or f"Cargo.lock SHA256: {digest}\n" not in contents:
         raise ValueError("Dependency notices are empty, stale or for a different target")
     runtime_notices = root / "_dependency-licenses/Rust-runtime.html"
-    if not runtime_notices.read_text(encoding="utf-8").strip():
+    if not regular_file(root, "_dependency-licenses/Rust-runtime.html").read_text(encoding="utf-8").strip():
         raise ValueError("Rust standard library notices are empty")
     staging = root / "_package"
     if staging.exists():
         raise ValueError("Staging directory already exists; use a clean checkout")
     macos = target.startswith("macos-")
     suffix = ".exe" if target.startswith("windows-") else ""
+    ffmpeg = root / "_ffmpeg"
+    ffmpeg_files = {f"ffmpeg{suffix}", *(f"licenses/{name}" for name in (*FFMPEG_LICENSES, FFMPEG_SOURCE))}
+    validate_tree(ffmpeg, ffmpeg_files, ffmpeg_files)
+    for name in (*DOCS, *NOTICE_REFERENCES, f"target/release/game{suffix}"):
+        regular_file(root, name)
     package = staging / ("OpenMT2001.app" if macos else package_name(target))
     binaries = package / "Contents/MacOS" if macos else package
     resources = package / "Contents/Resources" if macos else package
     binaries.mkdir(parents=True)
     resources.mkdir(parents=True, exist_ok=True)
     shutil.copy2(root / f"target/release/game{suffix}", binaries / f"openmt2001{suffix}")
-    for name in DOCS:
+    for name in (*DOCS, *NOTICE_REFERENCES):
+        (resources / name).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(root / name, resources / name)
     (resources / "COMMIT").write_text(os.environ["OPENMT_COMMIT"] + "\n")
     licenses = resources / "licenses"
-    licenses.mkdir()
+    licenses.mkdir(exist_ok=True)
     shutil.copy2(root / "LICENSE", licenses / "OpenMT2001.txt")
     shutil.copy2(root / "third_party/lua4/COPYRIGHT", licenses / "Lua4.txt")
     shutil.copy2(dependency_notices, licenses / dependency_name)
     shutil.copy2(runtime_notices, licenses / "Rust-runtime.html")
-    # D5 owns the source build and its notices. Only its binary and licenses
-    # are copied, never its build tree or any user-supplied original assets.
-    ffmpeg = root / "_ffmpeg"
-    if ffmpeg.exists():
-        shutil.copy2(ffmpeg / f"ffmpeg{suffix}", binaries / f"ffmpeg{suffix}")
-        if not (ffmpeg / "licenses").is_dir() or not any((ffmpeg / "licenses").iterdir()):
-            raise ValueError("Bundled FFmpeg requires its license files")
-        shutil.copytree(ffmpeg / "licenses", licenses / "ffmpeg")
+    shutil.copy2(ffmpeg / f"ffmpeg{suffix}", binaries / f"ffmpeg{suffix}")
+    (licenses / "ffmpeg").mkdir()
+    for name in (*FFMPEG_LICENSES, FFMPEG_SOURCE):
+        shutil.copy2(ffmpeg / "licenses" / name, licenses / "ffmpeg" / name)
     return package
 
 
 def archive(root, target):
     staging = root / "_package"
     package = staging / ("OpenMT2001.app" if target.startswith("macos-") else package_name(target))
+    required, allowed = package_files(target)
+    validate_tree(staging, allowed, required)
     output = root / "dist" / archive_name(target)
     output.parent.mkdir(exist_ok=True)
     if output.suffix == ".zip":
@@ -102,31 +167,32 @@ def inspect(path):
         raise ValueError(f"Unexpected archive: {path.name}")
     if path.suffix == ".zip":
         with zipfile.ZipFile(path) as bundle:
-            names = set(bundle.namelist())
-            files = {member.filename for member in bundle.infolist() if not member.is_dir()}
+            members = bundle.infolist()
+            entries = [(member.filename, member.is_dir()) for member in members]
+            for member in members:
+                mode = member.external_attr >> 16
+                if stat.S_IFMT(mode) not in (0, stat.S_IFREG, stat.S_IFDIR):
+                    raise ValueError(f"Unsafe archive member type: {member.filename}")
     else:
         with tarfile.open(path) as bundle:
-            names = set(bundle.getnames())
-            files = {member.name for member in bundle.getmembers() if member.isfile()}
-    base = "OpenMT2001.app" if target.startswith("macos-") else package_name(target)
-    binaries = f"{base}/Contents/MacOS" if target.startswith("macos-") else base
-    resources = f"{base}/Contents/Resources" if target.startswith("macos-") else base
-    suffix = ".exe" if target.startswith("windows-") else ""
-    required = {f"{binaries}/openmt2001{suffix}", f"{binaries}/ffmpeg{suffix}", f"{resources}/COMMIT"}
-    if target.startswith("macos-"):
-        required.update({f"{base}/Contents/Info.plist", f"{resources}/OpenMT2001.icns"})
-    required.update(f"{resources}/{name}" for name in DOCS)
-    required.update(f"{resources}/licenses/{name}" for name in ("OpenMT2001.txt", "Lua4.txt", "Rust-runtime.html"))
-    required.add(f"{resources}/licenses/dependencies-{target}.txt")
-    decoder_licenses = f"{resources}/licenses/ffmpeg"
-    required.update(f"{decoder_licenses}/{name}" for name in FFMPEG_LICENSES)
+            members = bundle.getmembers()
+            entries = [(member.name, member.isdir()) for member in members]
+            for member in members:
+                if not member.isfile() and not member.isdir():
+                    raise ValueError(f"Unsafe archive member type: {member.name}")
+    names = {name for name, _ in entries}
+    if len(names) != len(entries):
+        raise ValueError("Duplicate archive members")
+    files = {name for name, directory in entries if not directory}
+    required, allowed = package_files(target)
     if not required.issubset(files):
         raise ValueError(f"Missing package files: {sorted(required - files)}")
-    if not any(name.startswith(f"{decoder_licenses}/ffmpeg-") and name.endswith(".tar.xz") for name in files):
-        raise ValueError("Missing bundled FFmpeg source archive")
+    directories = parent_directories(allowed)
+    for name, directory in entries:
+        expected = directories if directory else allowed
+        if (name.rstrip("/") if directory else name) not in expected:
+            raise ValueError(f"Unexpected archive member: {name}")
     for name in sorted(names):
-        if name.startswith("/") or ".." in Path(name).parts or not name.startswith(base + "/") and name.rstrip("/") != base:
-            raise ValueError(f"Unsafe archive member: {name}")
         print(name)
     return names
 
