@@ -1,4 +1,3 @@
 # Fixed-address reads of the executable outside the named game-data layer,
 # counted per file by tools/check_exe_reads.py (docs/game-data-layers.md).
 # Entries only shrink: do not add or raise one to make a change pass.
-1 src/process_image.rs

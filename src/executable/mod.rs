@@ -11,6 +11,7 @@ pub mod game_data;
 pub mod identity;
 pub(crate) mod instruction_shape;
 pub mod known;
+pub(crate) mod loader;
 pub mod model_references;
 pub mod notice;
 mod panels;
