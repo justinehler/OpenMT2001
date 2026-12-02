@@ -7,7 +7,7 @@ use openmt2001::{
     mesh::CachedMesh,
     pe::PeImage,
     render::SurfaceMode,
-    render_scene::{OwnedDraw, Scene},
+    render_scene::{ModelDetailLighting, OwnedDraw, Scene},
     scene_assets,
 };
 use std::{collections::BTreeMap, sync::Arc};
@@ -105,6 +105,7 @@ impl Resources {
         let light = SunColors::parse(suncols)?.sample(hour, 0)?;
         let palette = Palette::new(light.diffuse, light.ambient, light.diffuse, 0, light.scale);
         let mut draws = self.surfaces.clone();
+        let mut lighting = Vec::new();
         let color = |value: u32| [16, 8, 0].map(|shift| ((value >> shift) & 255) as f32 / 255.);
         for record in pending.records.iter().filter(|record| submitted(record)) {
             let building = buildings
@@ -127,6 +128,13 @@ impl Resources {
                     let draw = draws
                         .get_mut(part.page)
                         .ok_or("scaffold texture page absent")?;
+                    lighting.push(ModelDetailLighting {
+                        draw: part.page,
+                        start: draw.vertices.len(),
+                        normals: part.normals.clone(),
+                        matrix,
+                        view_specular: true,
+                    });
                     for (vertex, &normal) in part.vertices.iter().zip(&part.normals) {
                         let mut vertex = *vertex;
                         let local = [vertex[0], vertex[1], vertex[2]];
@@ -150,6 +158,12 @@ impl Resources {
         scene.vertex_count += draws.iter().map(|draw| draw.vertices.len()).sum::<usize>();
         let start = scene.draws.len();
         scene.draws.extend(draws);
+        for span in &mut lighting {
+            span.draw += start;
+        }
+        // 4b3870 enables view lighting around 4b0cb0. Resolve the current
+        // retained counter and camera before uploading this new page layout.
+        scene.retain_model_detail_lighting(lighting)?;
         Ok(start..scene.draws.len())
     }
 }
@@ -278,6 +292,129 @@ fn instances(building: &[u8; 0x394], progress: u32) -> Result<Vec<Instance>, Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn invented_suncolors() -> Vec<u8> {
+        let mut bytes = vec![0; 18 + 400 * 200 * 4];
+        bytes[2] = 2;
+        bytes[12..14].copy_from_slice(&400u16.to_le_bytes());
+        bytes[14..16].copy_from_slice(&200u16.to_le_bytes());
+        bytes[16..18].copy_from_slice(&[32, 8]);
+        let row = |y: usize, x: usize| 18 + (200 - y) * 400 * 4 + x * 4;
+        bytes[row(97, 37)] = 64;
+        bytes[row(97, 297)] = 192;
+        for i in 0..400 {
+            bytes[row(33, i)..row(33, i) + 4].copy_from_slice(&[64, 64, 64, 255]);
+            bytes[row(65, i)..row(65, i) + 4].copy_from_slice(&[45, 30, (20 + i % 160) as u8, 255]);
+        }
+        bytes
+    }
+
+    fn camera(eye: [f32; 3]) -> openmt2001::flyby::CameraSample {
+        openmt2001::flyby::CameraSample {
+            eye,
+            target: [0.; 3],
+            up: [0., 1., 0.],
+            vertical_fov: 45.,
+        }
+    }
+
+    fn check_retained_lighting(resources: Resources, colors: &[u8]) {
+        let first_camera = camera([150., 180., 220.]);
+        let mut scene =
+            Scene::lighting_test_fixture(SunColors::parse(colors).unwrap(), 8, 0, first_camera)
+                .unwrap();
+        let mut pending = openmt2001::pending_world::State::default();
+        pending.count = 1;
+        pending.records[0] = [0, 0, 1, 0, 25, 0, 0];
+        let mut building = [0; 0x394];
+        building[4..9].copy_from_slice(&[1, 1, 2, 2, 2]);
+        building[0xc..0x10].copy_from_slice(&17_f32.to_le_bytes());
+        building[0x10..0x14].copy_from_slice(&23_f32.to_le_bytes());
+        let span = resources
+            .append(&mut scene, &pending, &[building], colors, 8)
+            .unwrap();
+        let rgb = |scene: &Scene| {
+            scene.draws[span.clone()]
+                .iter()
+                .flat_map(|draw| {
+                    draw.vertices
+                        .iter()
+                        .map(|vertex| [vertex[3], vertex[4], vertex[5]])
+                })
+                .collect::<Vec<_>>()
+        };
+        let before = rgb(&scene);
+        let changed = scene.advance_daylight(8, 512, first_camera).unwrap();
+        assert!(
+            changed.iter().any(|index| span.contains(index)),
+            "scaffold must retain daylight spans"
+        );
+        assert_ne!(
+            before,
+            rgb(&scene),
+            "within-hour scaffold colors must advance"
+        );
+        let changed = scene.reframe(camera([-150., 180., -220.])).unwrap();
+        assert!(
+            changed.iter().any(|index| span.contains(index)),
+            "camera-only updates must shade scaffold highlights"
+        );
+        assert!(
+            scene.draws[span]
+                .iter()
+                .flat_map(|draw| &draw.vertices)
+                .flatten()
+                .all(|value| value.is_finite())
+        );
+    }
+
+    #[test]
+    fn scaffold_retains_within_hour_and_view_lighting() {
+        let frames = Arc::new(
+            (0..32)
+                .map(|_| Model {
+                    flags: 0,
+                    parts: vec![crate::object_scene::Part {
+                        page: 0,
+                        vertices: [[0., 0., 0.], [0., 0., 3.], [2., 0., 0.]]
+                            .map(|position| {
+                                [position[0], position[1], position[2], 1., 1., 1., 0., 0.]
+                            })
+                            .to_vec(),
+                        normals: vec![[0., 1., 0.]; 3],
+                    }],
+                    locators: Vec::new(),
+                })
+                .collect(),
+        );
+        check_retained_lighting(
+            Resources {
+                surfaces: vec![OwnedDraw::texture_page(
+                    SurfaceMode::StaticOpaque,
+                    1,
+                    1,
+                    Arc::from([77, 99, 123, 255]),
+                )],
+                models: vec![frames; 16],
+            },
+            &invented_suncolors(),
+        );
+    }
+
+    #[test]
+    #[ignore = "requires original PE, scenery archive and sun colors"]
+    fn supplied_scaffold_resources_retain_daylight_and_camera_updates() {
+        let read = |key| std::fs::read(openmt2001::fixtures::path(key)).unwrap();
+        let executable = read("EXE");
+        let image = PeImage::parse(&executable).unwrap();
+        let directory = read("ARCHIVE_DIR");
+        let archive = read("ARCHIVE_BIN");
+        let index = ArchiveIndex::parse(&directory, archive.len() as u64).unwrap();
+        check_retained_lighting(
+            Resources::new(&image, &index, &archive).unwrap(),
+            &read("SUNCOLS"),
+        );
+    }
 
     #[test]
     fn negative_first_frame_stops_each_scaffold_edge_loop() {

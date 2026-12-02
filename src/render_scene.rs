@@ -5421,6 +5421,44 @@ mod facade_effects_tests;
 
 #[cfg(any(test, feature = "test-support"))]
 impl Scene {
+    /// Empty animated scene for CPU lighting and retained-layer regressions.
+    pub fn lighting_test_fixture(
+        colors: crate::lighting::SunColors,
+        phase: u32,
+        counter: u32,
+        camera: crate::flyby::CameraSample,
+    ) -> Result<Self, String> {
+        let mut scene = Self::routing_test_fixture();
+        scene.world_size = [640., 480.];
+        scene.animation = Some(Animation {
+            effects_enabled: true,
+            draw_distance_scale: 1.,
+            original_fog: None,
+            fog_enabled: false,
+            width: 640,
+            height: 480,
+            facades: Vec::new(),
+            facade_material: None,
+            facade_images: None,
+            lighting: Vec::new(),
+            water_meshes: Vec::new(),
+            water: crate::water::WaterPhase {
+                previous_tick: 0,
+                phase: 0.,
+            },
+            multitexture: Phases::fresh(),
+            camera: camera.eye,
+            environment_tick: 0,
+            sky: None,
+            suncolors: Some(Arc::new(colors)),
+            daylight_time: None,
+            clouds: None,
+        });
+        scene.advance_daylight(phase, counter, camera)?;
+        scene.reframe(camera)?;
+        Ok(scene)
+    }
+
     pub fn routing_test_fixture() -> Self {
         Self {
             draws: Default::default(),
