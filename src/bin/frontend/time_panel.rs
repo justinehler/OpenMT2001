@@ -1757,7 +1757,7 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!(view.key.as_ref().unwrap().4, "JUSTIN");
+        assert_eq!(view.key.as_ref().unwrap().4, b"JUSTIN".as_slice());
         assert_eq!(view.key.as_ref().unwrap().5, Some(15000f32.to_bits()));
         let fresh = assets
             .prepare_with_controls(
