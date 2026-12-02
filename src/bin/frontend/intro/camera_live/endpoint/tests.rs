@@ -793,8 +793,10 @@ fn camera_sample_and_ready_result_keep_pcm_behind_unavailable_newer_focus_prefix
         }))
         .unwrap();
     });
-    let mut ui = Ui::default();
-    ui.pending_sound_view = Some(view);
+    let mut ui = Ui {
+        pending_sound_view: Some(view),
+        ..Ui::default()
+    };
     let deadline = Instant::now() + Duration::from_secs(10);
     // Existing enqueue notification proves the actual Sample is pending.
     loop {
