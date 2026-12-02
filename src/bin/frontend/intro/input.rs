@@ -786,12 +786,14 @@ impl Intro {
         {
             return;
         }
-        if let Some(planning) = self
-            .inspection
-            .as_mut()
-            .and_then(|view| view.planning.as_mut())
+        if let Some(view) = &mut self.inspection
+            && let Some(planning) = &mut view.planning
         {
-            planning.scroll(delta);
+            planning.input_scroll(
+                view.pointer,
+                [view.mouse_buttons[0], view.toolbar_right_held],
+                delta,
+            );
             return;
         }
         if let Some(view) = &mut self.inspection
@@ -1438,7 +1440,7 @@ impl Intro {
             if let Some(planning) = &mut view.planning {
                 planning.pointer(view.pointer.filter(|_| !event_list_occupied));
                 if button == winit::event::MouseButton::Left {
-                    planning.mouse(pressed);
+                    planning.input_mouse(view.pointer.filter(|_| !event_list_occupied), pressed);
                     let control = planning.take_tutorial_control();
                     if planning.take_placement_request() {
                         let (reply, receiver) = mpsc::channel();
