@@ -502,3 +502,104 @@ fn auction_drag_keeps_captured_feedback_and_cancels_an_outside_release() {
         }
     }
 }
+
+#[test]
+fn surviving_prompt_admits_exposed_property_controls_after_dismissal() {
+    use crate::intro::{dialog_keys, process_frontend::PhysicalSample};
+    use winit::keyboard::{KeyCode, PhysicalKey};
+    let scratch = openmt2001::fixtures::ScratchDirectory::new("PROPERTY_PROMPT_HANDOFF");
+    let menu = crate::menu::Menu::panel_admission_test_fixture(&scratch.0);
+    let blocks = [block()];
+    let mut view = view();
+    view.selected = Some(crate::selection::Hit {
+        category: 0,
+        building: None,
+    });
+    view.toolbar_bounds = [
+        [10., 20., 30., 40.],
+        [10., 50., 30., 70.],
+        [10., 80., 30., 100.],
+    ];
+    let mut category = [0; 380];
+    category[0x74] = 1;
+    category[0x78..0x7c].copy_from_slice(&2u32.to_le_bytes());
+    view.block_information = Some(report(&category));
+    let (sender, _requests) = mpsc::channel();
+    view._fresh_session = Some(sender);
+    let mut status = crate::live_host::Status::routing_test_fixture();
+    status.player_panels = [true; 2];
+    status.tutorial_enabled_controls.clear();
+    view.live_status = Some(status);
+    for context in [17, 29] {
+        view.prompts.submit(crate::prompt::Request {
+            script: None,
+            dialog: Some(crate::human_dialog::Dialog {
+                button_count: 1,
+                context,
+                timeout: false,
+                ..Default::default()
+            }),
+            title: 0,
+            body: 0,
+            dismissal_id: 0,
+            card: None,
+        });
+    }
+    let mut keys = dialog_keys::Input::default();
+    keys.event1(Some(&mut view.prompts.lock()));
+    assert!(view.prompts.blocks_controls());
+    view.pointer = Some([40, 60]);
+    for down in [true, false] {
+        assert_eq!(
+            view.ordinary_toolbar_mouse(&menu, &blocks, MouseButton::Left, down)
+                .unwrap()
+                .2,
+            None
+        );
+    }
+    keys.physical(PhysicalSample::Key {
+        key: PhysicalKey::Code(KeyCode::Enter),
+        down: true,
+        repeat: false,
+    });
+    keys.event1(Some(&mut view.prompts.lock()));
+    assert_eq!(view.prompts.take_dialog_replies()[0].context, 17);
+    view.prompts.finish_dismiss(vec![]);
+    assert!(view.prompts.visible());
+    assert!(!view.prompts.blocks_controls());
+    for action in Action::ALL {
+        let [l, t, r, b] = view.toolbar_bounds[action.index()];
+        view.pointer = Some([(l + r) as i32, (t + b) as i32]);
+        assert!(
+            !menu
+                .prompt_assets()
+                .input_occupied([(l + r) * 0.5, (t + b) * 0.5], [0.; 2])
+        );
+        assert_eq!(
+            view.ordinary_toolbar_mouse(&menu, &blocks, MouseButton::Left, true)
+                .unwrap()
+                .2,
+            None
+        );
+        assert_eq!(
+            view.ordinary_toolbar_mouse(&menu, &blocks, MouseButton::Left, false)
+                .unwrap()
+                .2,
+            Some(action)
+        );
+    }
+    view.live_status.as_mut().unwrap().tutorial_session = true;
+    for down in [true, false] {
+        assert_eq!(
+            view.ordinary_toolbar_mouse(&menu, &blocks, MouseButton::Left, down)
+                .unwrap()
+                .2,
+            None
+        );
+    }
+    view.pointer = Some([640, 580]);
+    assert!(
+        !view.toolbar_policy(&menu, &blocks, true).unwrap().shown,
+        "the surviving prompt still owns its occupied area"
+    );
+}

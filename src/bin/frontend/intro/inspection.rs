@@ -1214,11 +1214,13 @@ impl Inspection {
                         )
                     });
                 shown &= !occupied;
-                for a in Action::ALL {
-                    allowed[a.index()] &= self
-                        .live_status
-                        .as_ref()
-                        .is_some_and(|s| s.tutorial_enabled_controls.contains(&a.tutorial()));
+                if self.prompts.blocks_controls() {
+                    for a in Action::ALL {
+                        allowed[a.index()] &= self
+                            .live_status
+                            .as_ref()
+                            .is_some_and(|s| s.tutorial_enabled_controls.contains(&a.tutorial()));
+                    }
                 }
             }
             if self
