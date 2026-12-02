@@ -886,12 +886,6 @@ impl Intro {
                 let _ = view
                     .hover_colour
                     .upload(&self.renderer, &mut view.prepared, &view.scene);
-                self.renderer.draw_prepared_with_pavement_labels(
-                    &self.frame_target.world_color_view,
-                    &self.frame_target.world_depth_view,
-                    &view.prepared,
-                    &self.sidewalk_labels,
-                );
                 if view.dust.active && view.dust.prepared.is_some() {
                     // Recompute the billboard basis after camera movement, even
                     //between authoritative point updates from the worker.
@@ -905,15 +899,15 @@ impl Intro {
                             view.scene.fog,
                         )?;
                     }
-                    self.renderer.draw_world_overlay(
-                        &self.frame_target.world_color_view,
-                        &self.frame_target.world_depth_view,
-                        view.dust
-                            .prepared
-                            .as_ref()
-                            .ok_or("dust draw lost prepared resources")?,
-                    );
                 }
+                self.renderer.draw_city_with_pavement_labels(
+                    &self.frame_target.world_color_view,
+                    &self.frame_target.world_depth_view,
+                    &view.prepared,
+                    &self.sidewalk_labels,
+                    view.dust.prepared.as_ref().filter(|_| view.dust.active),
+                    &view.scene.city_light_passes(),
+                );
                 for index in 0..self.mr_monopoly_draws {
                     self.renderer.update_camera(
                         &self.mr_monopoly,

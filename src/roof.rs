@@ -25,6 +25,8 @@ pub struct RoofMesh {
     pub uvs: Vec<[f32; 2]>,
     pub triangles: Vec<[u32; 3]>,
     pub pitched_triangle_start: usize,
+    /// Prefix assigned to the second flat material when layer one is a cap.
+    pub secondary_triangle_count: usize,
 }
 
 /// Lot paving appended by 004873b1..00487577, using roof texture 8.
@@ -35,6 +37,7 @@ pub(crate) fn ground_mesh([width, depth]: [u8; 2]) -> RoofMesh {
         uvs: Vec::new(),
         triangles: Vec::new(),
         pitched_triangle_start: 0,
+        secondary_triangle_count: 0,
     };
     if width == 0 || depth == 0 {
         return mesh;
@@ -73,6 +76,11 @@ fn cap(triangles: &mut Vec<[u32; 3]>, polygon: &[[u16; 3]], start: u32) {
 /// Native vertex and triangle order for equal roof material IDs, including
 /// duplicated positions used for separate face attributes.
 pub fn mesh(layers: &[PreparedLayer]) -> RoofMesh {
+    mesh_with_split_materials(layers, false)
+}
+
+pub fn mesh_with_split_materials(layers: &[PreparedLayer], split: bool) -> RoofMesh {
+    let mut secondary = 0..0;
     let mut out = Vec::new();
     let mut uvs = Vec::new();
     let mut triangles = Vec::new();
@@ -89,6 +97,7 @@ pub fn mesh(layers: &[PreparedLayer]) -> RoofMesh {
         if identical_next {
             continue;
         }
+        let triangle_start = triangles.len();
         let top = (f64::from(layer.base) + f64::from(layer.height)) as f32;
         let start = out.len() as u32;
         let n = points.len() as u32;
@@ -162,6 +171,13 @@ pub fn mesh(layers: &[PreparedLayer]) -> RoofMesh {
             }
             cap(&mut triangles, &polygon, start + n * 6);
         }
+        if split && i == 1 && layer.kind & 1 != 0 {
+            secondary = triangle_start..triangles.len();
+        }
+    }
+    let secondary_triangle_count = secondary.len();
+    if secondary_triangle_count > 0 {
+        triangles[..secondary.end].rotate_right(secondary_triangle_count);
     }
     let pitched_triangle_start = triangles.len();
     for layer in layers {
@@ -270,6 +286,7 @@ pub fn mesh(layers: &[PreparedLayer]) -> RoofMesh {
         uvs,
         triangles,
         pitched_triangle_start,
+        secondary_triangle_count,
     }
 }
 
@@ -322,6 +339,64 @@ fn normalize(v: [f32; 2]) -> [f32; 2] {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn landscape_second_cap_keeps_its_own_material_triangle_prefix() {
+        use crate::geometry::FacadePoint;
+        let layer = |extent, height| PreparedLayer {
+            flags: 0,
+            base: 0.,
+            height,
+            kind: 1,
+            repetitions: 1,
+            parameters: [0.; 2],
+            surface: 1,
+            points: [
+                [0., 0.],
+                [extent, 0.],
+                [extent, extent],
+                [0., extent],
+                [0., 0.],
+            ]
+            .into_iter()
+            .enumerate()
+            .map(|(i, position)| FacadePoint {
+                position,
+                edge: 0,
+                group: 0,
+                u: i as f32,
+                repetitions: 1.,
+            })
+            .collect(),
+        };
+        let layers = [layer(3., 3.), layer(2., 2.)];
+        let ordinary = mesh(&layers);
+        let split = mesh_with_split_materials(&layers, true);
+        assert_eq!(ordinary.positions, split.positions);
+        assert_eq!(ordinary.uvs, split.uvs);
+        assert_eq!(split.secondary_triangle_count, 2);
+        for triangle in &split.triangles[..split.secondary_triangle_count] {
+            assert!(
+                triangle
+                    .iter()
+                    .all(|&i| split.positions[i as usize][1] == 2.)
+            );
+        }
+        for triangle in
+            &split.triangles[split.secondary_triangle_count..split.pitched_triangle_start]
+        {
+            assert!(
+                triangle
+                    .iter()
+                    .all(|&i| split.positions[i as usize][1] == 3.)
+            );
+        }
+        let mut before = ordinary.triangles;
+        let mut after = split.triangles;
+        before.sort();
+        after.sort();
+        assert_eq!(before, after);
+    }
+
     #[test]
     #[ignore = "requires private original BuildFile and native roof observations"]
     fn matches_native_roof_positions() {
