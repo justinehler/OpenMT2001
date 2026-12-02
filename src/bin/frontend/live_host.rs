@@ -5625,3 +5625,7 @@ impl Status {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "live_host/navigator_tutorial_tests.rs"]
+mod navigator_tutorial_tests;

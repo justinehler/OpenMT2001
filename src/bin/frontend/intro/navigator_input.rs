@@ -348,3 +348,7 @@ mod tests {
 #[cfg(all(test, target_os = "linux"))]
 #[path = "navigator_input_original_tests.rs"]
 mod original_tests;
+
+#[cfg(test)]
+#[path = "navigator_tutorial_tests.rs"]
+mod tutorial_tests;
