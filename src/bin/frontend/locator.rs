@@ -4827,7 +4827,8 @@ impl Locator {
             self.dirty |= self.selected != Some(kind);
             self.selected = Some(kind);
             self.retain_strategic_action(action);
-            self.tutorial_activated = tutorial_control(action);
+            // 0x431c90 sends selection event28 on held passes. 0x411860
+            // retains that choice without calling the tutorial dispatcher.
             return;
         }
         let offset = if self.city_info {

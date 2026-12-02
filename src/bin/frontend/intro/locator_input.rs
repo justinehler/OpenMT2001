@@ -9,6 +9,7 @@ pub(crate) struct Route<'a> {
     pub enabled: bool,
     pub right_held: bool,
 }
+
 impl Route<'_> {
     pub fn pointer(&mut self) {
         let point = (self.enabled && !self.right_held)
@@ -20,6 +21,18 @@ impl Route<'_> {
     pub fn wheel(&mut self, delta: i32) {
         if self.enabled && !self.right_held {
             self.locator.scroll_at(self.assets, self.point, delta);
+        }
+    }
+
+    /// Rows repick during phase5, so recheck current script admission on each
+    /// pass. Selection event28 is independent of the tab tutorial callbacks.
+    pub fn held(&mut self, enabled_controls: Option<&[u32]>) {
+        let allowed = self
+            .locator
+            .tutorial_control_at(self.assets, self.point)
+            .is_none_or(|id| enabled_controls.is_none_or(|ids| ids.contains(&id)));
+        if self.enabled && !self.right_held && allowed {
+            self.locator.service_held(self.assets, self.point);
         }
     }
 
@@ -52,3 +65,7 @@ impl Route<'_> {
         Some(self.locator.mouse(self.assets, scene, self.point, pressed))
     }
 }
+
+#[cfg(test)]
+#[path = "locator_input_tests.rs"]
+mod tests;
