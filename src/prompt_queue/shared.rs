@@ -80,6 +80,8 @@ impl SharedState {
                 last: Some(0),
                 cursor: state.cursor,
                 pressed: state.pressed,
+                controls_blocked: state.controls_blocked,
+                keys_armed: state.keys_armed,
                 ..Default::default()
             },
         })
@@ -233,7 +235,7 @@ mod tests {
             let current = ui.snapshot([5.; 2]).unwrap();
             assert_ne!(old.generation(), current.generation());
             assert!(!current.state().input_captured());
-            assert!(!current.state().slots[0].keys_armed);
+            assert!(!current.state().keys_armed);
             if dialog {
                 ui.dialog_mouse(current.generation(), false, &[bounds]);
             } else {

@@ -307,6 +307,7 @@ fn production_dialog_keys_held_press_cannot_answer_full_queue_replacement() {
         h.prompts.submit(request(2, context));
     }
     h.prompts.submit(request(2, 8));
+    h.event1(true); // Allocation resets the panel flag, even for a queued record.
     h.key(KeyCode::Enter, true, false);
     h.event1(true);
     assert_eq!(h.prompts.take_dialog_replies()[0].context, 4);
@@ -329,6 +330,7 @@ fn production_dialog_keys_simultaneous_edges_resume_after_callback_and_close() {
     let mut h = Harness::new();
     h.open(1);
     h.prompts.submit(request(0, 29));
+    h.event1(true); // Arm after the latest activation.
     h.key(KeyCode::Enter, true, false);
     h.key(KeyCode::Backspace, true, false);
     h.event1(true);
@@ -531,4 +533,57 @@ fn keypad_enter_does_not_dismiss_a_notice_or_answer_a_dialog() {
     h.key(KeyCode::NumpadEnter, true, false);
     h.event1(true);
     h.no_reply();
+}
+
+#[test]
+fn first_event_after_queued_head_promotion_accepts_a_fresh_reply_edge() {
+    for dialog in [false, true] {
+        let mut h = Harness::new();
+        for context in [17, 29] {
+            h.prompts.submit(if dialog {
+                request(2, context)
+            } else {
+                notice(context)
+            });
+        }
+        h.event1(true);
+        h.key(KeyCode::Enter, true, false);
+        assert_eq!(h.event1(true), (!dialog).then_some(17));
+        if dialog {
+            assert_eq!(h.prompts.take_dialog_replies()[0].context, 17);
+        }
+        h.prompts.finish_dismiss(vec![]);
+        // No intervening primary UI event: release Return and press Backspace
+        // before the promoted record's very first visit.
+        h.key(KeyCode::Enter, false, false);
+        h.key(KeyCode::Backspace, true, false);
+        assert_eq!(h.event1(true), (!dialog).then_some(29));
+        if dialog {
+            let replies = h.prompts.take_dialog_replies();
+            assert_eq!((replies[0].context, replies[0].button), (29, 1));
+        }
+        h.prompts.finish_dismiss(vec![]);
+        assert!(h.prompts.request().is_none());
+    }
+}
+
+#[test]
+fn callback_allocation_resets_panel_arming_even_with_an_existing_successor() {
+    let mut h = Harness::new();
+    h.prompts.submit(request(2, 17));
+    h.prompts.submit(request(2, 29));
+    h.event1(true);
+    h.key(KeyCode::Enter, true, false);
+    h.event1(true);
+    assert_eq!(h.prompts.take_dialog_replies()[0].context, 17);
+    h.prompts.finish_dismiss(vec![request(2, 41)]);
+    h.key(KeyCode::Enter, false, false);
+    h.key(KeyCode::Backspace, true, false);
+    h.event1(true);
+    h.no_reply(); // The callback's activation legitimately reset the panel flag.
+    h.key(KeyCode::Backspace, false, false);
+    h.event1(true);
+    h.key(KeyCode::Backspace, true, false);
+    h.event1(true);
+    assert_eq!(h.prompts.take_dialog_replies()[0].context, 29);
 }

@@ -305,7 +305,6 @@ pub struct Slot {
     pub active: bool,
     pub next: Option<usize>,
     pub remaining: i32,
-    keys_armed: bool,
 }
 #[derive(Default)]
 pub struct State {
@@ -326,6 +325,10 @@ pub struct State {
     carried_backspace: bool,
     promotion_pending: bool,
     head_generation: u64,
+    /// Activation disables the city tree; dismissal enables it even with a successor.
+    controls_blocked: bool,
+    /// 0x42a1f0 arms the panel, not individual queued records.
+    keys_armed: bool,
 }
 impl State {
     /// Session teardown discards the queue without reusing an input identity.
@@ -338,9 +341,6 @@ impl State {
     fn invalidate_head_input(&mut self) {
         self.head_generation = self.head_generation.wrapping_add(1);
         self.cancel_press();
-        if let Some(at) = self.head {
-            self.slots[at].keys_armed = false;
-        }
     }
     /// Admission requests promotion even when another queued head is visible.
     pub fn take_promotion(&mut self) -> bool {
@@ -366,11 +366,14 @@ impl State {
     pub fn visible(&self) -> bool {
         self.head.is_some() && !self.timeout_pending
     }
-    /// Tutorial messages leave controls and picking to the independent script gates.
+    /// 0x429d50 enables the city tree after unlinking, even with a queued head.
+    /// Tutorial messages also leave controls to the independent script gates.
     pub fn blocks_controls(&self) -> bool {
-        self.request().is_some_and(|r| {
-            !(r.script.is_some_and(|s| !s.timeout) && r.dialog.is_some_and(|d| d.button_count == 0))
-        })
+        self.controls_blocked
+            && self.request().is_some_and(|r| {
+                !(r.script.is_some_and(|s| !s.timeout)
+                    && r.dialog.is_some_and(|d| d.button_count == 0))
+            })
     }
     /// Apply script closes at their position among newly created requests.
     pub fn apply_requests(&mut self, requests: Vec<Request>, closes: &[usize]) {
@@ -392,6 +395,8 @@ impl State {
     /// last-created request; return that replaced payload for host diagnostics.
     pub fn submit(&mut self, mut request: Request) -> Option<Request> {
         self.promotion_pending = true;
+        self.controls_blocked = true;
+        self.keys_armed = false;
         let free = self.slots.iter().position(|s| !s.active);
         let at = free.or(self.last).expect("full prompt queue has last slot");
         let replaced = if free.is_none() {
@@ -418,7 +423,6 @@ impl State {
                 active: true,
                 next: None,
                 remaining: 1000,
-                keys_armed: false,
             };
         }
         if let Some(ticks) = request.dialog.and_then(|d| d.timeout_ticks) {
@@ -436,7 +440,6 @@ impl State {
             self.head = Some(at);
         }
         self.slots[at].request = Some(request);
-        self.slots[at].keys_armed = false;
         if self.head == Some(at) {
             self.invalidate_head_input();
         }
@@ -604,7 +607,7 @@ impl State {
             return self.backspace_head();
         }
         let notice = self.slots[at].request.as_ref()?.dialog.is_none();
-        if !std::mem::replace(&mut self.slots[at].keys_armed, true) {
+        if !std::mem::replace(&mut self.keys_armed, true) {
             return None;
         }
         if notice {
@@ -689,6 +692,7 @@ impl State {
         }
         self.pressed = false;
         self.timeout_pending = false;
+        self.controls_blocked = false;
         (id != 0).then_some(id)
     }
     /// Host shortcut when dismissal dispatch cannot reenter the presenter.

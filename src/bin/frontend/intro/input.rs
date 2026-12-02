@@ -1286,7 +1286,7 @@ impl Intro {
             let options_button = button == winit::event::MouseButton::Left
                 && !prompt_input_occupied
                 && view.options_button_input(&self.assets.time_panel);
-            if (view.prompts.blocks_controls() || prompt_input_occupied)
+            if city_ui::prompt_captures(&view.prompts, prompt_input_occupied)
                 && !options_button
                 && !tutorial_locator_hit
                 && !tutorial_property_hit

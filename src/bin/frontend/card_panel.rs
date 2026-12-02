@@ -26,12 +26,18 @@ impl Input {
         entry: Entry,
         pointer: Option<[f32; 2]>,
     ) -> Option<usize> {
-        if let Some(panel) = panel {
-            (0..4).find(|&i| panel.buttons[i] && pointer.is_some_and(|p| hit(assets.buttons[i], p)))
+        // 0x428dc0 dispatches the eligible icon even while its panel is shown.
+        if entry.can_open() && pointer.is_some_and(|p| hit(assets.entry, p)) {
+            Some(4)
         } else {
-            (entry.can_open() && pointer.is_some_and(|p| hit(assets.entry, p))).then_some(4)
+            panel.and_then(|panel| {
+                (0..4).find(|&i| {
+                    panel.buttons[i] && pointer.is_some_and(|p| hit(assets.buttons[i], p))
+                })
+            })
         }
     }
+
     pub fn captured(&self) -> bool {
         self.pressed.is_some() || self.entry_pressed
     }
@@ -43,31 +49,24 @@ impl Input {
         pointer: Option<[f32; 2]>,
         down: bool,
     ) -> Option<openmt2001::session::cards::Action> {
-        if let Some(panel) = panel {
-            let hovered = (0..4)
-                .find(|&i| panel.buttons[i] && pointer.is_some_and(|p| hit(assets.buttons[i], p)))
-                .map(|i| i as u32);
-            if down {
-                self.pressed = hovered;
-                None
-            } else {
-                let prior = self.pressed.take();
-                (prior.is_some() && prior == hovered).then_some(
-                    openmt2001::session::cards::Action::Button {
-                        event: 12,
-                        button: prior.unwrap_or(0),
-                    },
-                )
-            }
+        let hovered = Self::click_target(assets, panel, entry, pointer).map(|i| i as u32);
+        if down {
+            self.entry_pressed = hovered == Some(4);
+            self.pressed = hovered.filter(|&i| i < 4);
+            None
         } else {
-            let inside = pointer.is_some_and(|p| hit(assets.entry, p));
-            if down {
-                self.entry_pressed = inside && entry.can_open();
-                None
+            let prior = if std::mem::take(&mut self.entry_pressed) {
+                self.pressed = None;
+                Some(4)
             } else {
-                let activate =
-                    std::mem::take(&mut self.entry_pressed) && inside && entry.can_open();
-                activate.then_some(openmt2001::session::cards::Action::Open)
+                self.pressed.take()
+            };
+            match prior.filter(|&i| Some(i) == hovered) {
+                Some(4) => Some(openmt2001::session::cards::Action::Open),
+                Some(button) => {
+                    Some(openmt2001::session::cards::Action::Button { event: 12, button })
+                }
+                None => None,
             }
         }
     }
@@ -368,6 +367,11 @@ mod tests {
             panel.buttons[i] = true;
             let mut input = Input::default();
             assert!(input.mouse(&assets, Some(panel), entry, p, true).is_none());
+            assert!(matches!(
+                input.mouse(&assets, Some(panel), entry, p, false),
+                Some(openmt2001::session::cards::Action::Button { event: 12, button }) if button == i as u32
+            ));
+            assert!(input.mouse(&assets, Some(panel), entry, p, true).is_none());
             assert!(
                 input
                     .mouse(&assets, Some(panel), entry, None, false)
@@ -383,8 +387,8 @@ mod tests {
         );
         assert_eq!(
             Input::click_target(&assets, Some(panel), entry, p),
-            None,
-            "entry hidden by card"
+            Some(4),
+            "eligible entry refreshes the shown card"
         );
         assert_eq!(
             Input::click_target(&assets, Some(panel), entry, Some([50., 100.])),
