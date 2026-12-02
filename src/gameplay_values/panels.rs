@@ -362,3 +362,7 @@ pub const COMPARISON_AMOUNT_STYLE: u32 = 5;
 pub const COMPARISON_CAPTION_STYLE: u32 = 4;
 pub const COMPARISON_NAME_WIDTH_IMAGE: usize = 110;
 pub const COMPARISON_TUTORIALS: [u32; 3] = [77, 78, 76];
+
+/// Common descriptor orientation and type for the Tertiary catalog.
+pub const AUCTION_DESCRIPTOR_ANGLE: f32 = 180.;
+pub const AUCTION_DESCRIPTOR_KIND: u16 = 11;

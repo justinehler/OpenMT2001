@@ -62,8 +62,14 @@ pub struct Prompt {
 }
 impl Prompt {
     pub fn begin(builder: &mut Builder) -> Result<Self, String> {
+        Self::begin_for(builder, PanelId::OtherPrimary(9))
+    }
+    pub(crate) fn begin_for(builder: &mut Builder, id: PanelId) -> Result<Self, String> {
+        if !matches!(id, PanelId::OtherPrimary(9) | PanelId::Auction(6)) {
+            return Err("Modal identity requires its actual registration".into());
+        }
         Ok(Self {
-            owner: PanelOwner::bind(builder, PanelId::OtherPrimary(9), 0x12b0, None)?,
+            owner: PanelOwner::bind(builder, id, 0x12b0, None)?,
             records: std::array::from_fn(|_| Record {
                 labels: std::array::from_fn(|_| RetainedText::new([0.; 4])),
                 text_count: 0,
@@ -181,7 +187,7 @@ impl Prompt {
                 .children
                 .iter()
                 .copied()
-                .find(|id| id.kind == WidgetKind::PrimaryChild(i as u32))
+                .find(|id| *id == self.owner.child_id(i as u32))
                 .unwrap()
         });
         host.publish_buttons(ids)?;

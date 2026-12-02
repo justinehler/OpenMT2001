@@ -455,3 +455,51 @@ impl CpuResources {
         Ok(Some(key))
     }
 }
+
+impl CpuResources {
+    /// Tertiary catalog ownership precedes its ascending descriptor copies.
+    pub(super) fn insert_auction_model(
+        &mut self,
+        models: &openmt2001::game_data::interface::PanelModels,
+        model: CpuModel,
+    ) -> Result<(), String> {
+        let PanelId::Auction(ordinal) = model.source.panel else {
+            return Err("Auction catalog requires a Tertiary identity".into());
+        };
+        let actual =
+            super::registration::asset(models, super::navigation::Group::Tertiary, ordinal)?;
+        let normalize = |s: &str| s.replace('\\', "/").to_ascii_lowercase();
+        if normalize(&actual) != normalize(&model.source.path)
+            || self.models.contains_key(&model.source.panel)
+            || self.descriptors.contains_key(&model.source.panel)
+        {
+            return Err("Auction catalog path or unique ownership differs".into());
+        }
+        self.models.insert(model.source.panel, model);
+        Ok(())
+    }
+    pub(super) fn prepare_auction_descriptor(&mut self, ordinal: u8) -> Result<(), String> {
+        use openmt2001::gameplay_values::panels as values;
+        let id = PanelId::Auction(ordinal);
+        if !super::registration::entries(super::navigation::Group::Tertiary)
+            .iter()
+            .any(|e| e.id == id)
+            || self.descriptors.contains_key(&id)
+        {
+            return Err("Auction descriptor ordinal or replay".into());
+        }
+        let model = self.model(id)?;
+        let descriptor = CpuDescriptor {
+            slot: id,
+            reference: Some(id),
+            position: [0.; 3],
+            frame: 0,
+            alpha: u8::MAX,
+            angle_x: values::AUCTION_DESCRIPTOR_ANGLE,
+            kind: values::AUCTION_DESCRIPTOR_KIND,
+            definition: model.definition,
+        };
+        self.descriptors.insert(id, descriptor);
+        Ok(())
+    }
+}

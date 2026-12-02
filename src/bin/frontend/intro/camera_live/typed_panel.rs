@@ -29,10 +29,14 @@ impl PanelOwner {
         span: u32,
         names: Option<[Option<&[u8]>; 2]>,
     ) -> Result<Self, String> {
-        let entry = registration::PRIMARY
-            .iter()
+        let group = match id {
+            PanelId::Auction(_) => Group::Tertiary,
+            _ => Group::Primary,
+        };
+        let entry = registration::entries(group)
+            .into_iter()
             .find(|e| e.id == id)
-            .ok_or("Unknown Primary panel")?;
+            .ok_or("Unknown typed panel")?;
         let identity = match entry.descriptor {
             registration::Descriptor::Model(_) => DescriptorIdentity::Archive(id),
             registration::Descriptor::Special(_) if id == PanelId::OtherPrimary(17) => {
@@ -44,7 +48,7 @@ impl PanelOwner {
         builder.admit_span(p, span)?;
         builder.panel(p)?;
         builder.spans.insert(p, span);
-        builder.bind_descriptor_prefix(p, identity, names, Group::Primary)?;
+        builder.bind_descriptor_prefix(p, identity, names, group)?;
         let c = &builder.cells;
         let panel = Self::bound_fields(c, &builder.resources, id, p)?;
         Ok(Self {
@@ -71,7 +75,10 @@ impl PanelOwner {
             (descriptor.frame, descriptor.position, descriptor.alpha)
         };
         Ok(ui_graph::Panel {
-            group: Group::Primary,
+            group: match id {
+                PanelId::Auction(_) => Group::Tertiary,
+                _ => Group::Primary,
+            },
             requested: c.byte(p + 0x345)?,
             moving: c.byte(p + 0x344)?,
             seeking: c.byte(p + 0x347)?,
@@ -142,11 +149,17 @@ impl PanelOwner {
             primitive,
         ))
     }
-    pub fn child(&mut self, key: u32) -> WidgetId {
-        let id = WidgetId {
+    pub fn child_id(&self, key: u32) -> WidgetId {
+        WidgetId {
             panel: self.id,
-            kind: WidgetKind::PrimaryChild(key),
-        };
+            kind: match self.id {
+                PanelId::Auction(_) => WidgetKind::AuctionChild(key),
+                _ => WidgetKind::PrimaryChild(key),
+            },
+        }
+    }
+    pub fn child(&mut self, key: u32) -> WidgetId {
+        let id = self.child_id(key);
         self.panel.children.push(id);
         self.events.push(ConstructionEvent::Child(key));
         id
@@ -155,8 +168,8 @@ impl PanelOwner {
         if self.complete {
             return Err("Panel layout cannot replay".into());
         }
-        let p = registration::PRIMARY
-            .iter()
+        let p = registration::entries(self.panel.group)
+            .into_iter()
             .find(|e| e.id == self.id)
             .ok_or("Unknown panel")?
             .object;
@@ -172,6 +185,13 @@ impl PanelOwner {
     }
     pub fn layout_complete(&self) -> bool {
         self.complete
+    }
+    pub fn require_unregistered(&self) -> Result<(), String> {
+        if self.registered {
+            Err("Panel is already registered".into())
+        } else {
+            Ok(())
+        }
     }
     pub fn mark_registered(&mut self) -> Result<(), String> {
         if !self.complete || self.registered {

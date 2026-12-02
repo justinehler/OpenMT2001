@@ -48,6 +48,7 @@ pub enum WidgetKind {
     LocatorChild(u32),
     WorldLabel(u32),
     PrimaryChild(u32),
+    AuctionChild(u32),
     PrimaryInput(u32),
     Unported(u32),
 }
