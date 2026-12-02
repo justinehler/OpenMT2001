@@ -18,7 +18,17 @@ fn fixture() -> (Inspection, crate::selection::Assets) {
             height: 8,
             kind: 0,
             quality: 0,
-            saved_business: None,
+            saved_business: Some(openmt2001::render_scene::SavedBusinessInspection {
+                slot: 3,
+                record: [0; 544],
+                owner_character: None,
+                business_type: 0,
+                name_text_id: 0,
+                account: openmt2001::economy::BusinessAccount {
+                    cost_balance: 0.,
+                    balance: 0.,
+                },
+            }),
             initialized_business: None,
             initialized_apartment: None,
             saved_owner_character: None,
@@ -347,5 +357,87 @@ fn adjustment_outside_miss_keeps_panel_and_pending_edits_survive_selection() {
             requests.try_recv().is_err(),
             "hiding does not synthesize an OK event"
         );
+    }
+}
+
+#[test]
+fn unlinked_city_building_click_keeps_selection_but_pavement_still_selects() {
+    for live in [false, true] {
+        let (mut view, assets) = fixture();
+        view.scene.inspection_buildings[0].saved_business = None;
+        view.selected = None;
+        view.adjustment = Some(crate::business_adjustment::State::input_test_fixture(
+            false, false,
+        ));
+        view.pointer = Some([640, 480]);
+        view.world_pointer = Some([640, 480]);
+        let epoch = crate::intro::citizen::tests::epoch();
+        let (sender, requests) = mpsc::channel();
+        view._fresh_session = Some(sender);
+        if live {
+            let (publisher, _reader) = crate::save_menu::camera_source::channel(epoch);
+            let initial = camera_producer::Initial::prepare(
+                None,
+                None,
+                camera_producer::Controls::read(&view),
+            )
+            .unwrap();
+            let mut parked = Some(camera_producer::new_process_owner().unwrap());
+            view.camera_producer =
+                Some(camera_producer::Producer::attach(&mut parked, publisher, &initial).unwrap());
+            view.camera_epoch = Some(epoch);
+        }
+        let camera = view.camera;
+        let raw = view
+            .camera_producer
+            .as_ref()
+            .map(camera_producer::Producer::capture);
+        click(&mut view, &assets, false);
+        if live {
+            let FreshRequest::CameraTurn { turn, reply } = requests.try_recv().unwrap() else {
+                panic!("expected world turn")
+            };
+            let (payload, completed) = camera_producer::tests::selection_payload(
+                turn,
+                camera_producer::Resolved::UnlinkedBlock(0),
+            );
+            reply.send(Ok(payload)).unwrap();
+            view.service_camera_turns(&assets, None);
+            assert_eq!(completed.try_recv().unwrap(), Ok(vec![]));
+        }
+        assert_eq!(view.selected, None);
+        assert!(view.adjustment.is_some());
+        assert_eq!(view.camera.eye, camera.eye);
+        assert_eq!(view.camera.target, camera.target);
+        assert_eq!(
+            view.camera_producer
+                .as_ref()
+                .map(camera_producer::Producer::capture),
+            raw
+        );
+        assert!(view.camera_turns.is_empty());
+        assert!(view.save_dialog.message.is_none());
+        // Removing only the related descriptor leaves the same property's pavement.
+        view.scene.inspection_buildings.clear();
+        view.double_click.clear();
+        click(&mut view, &assets, false);
+        if live {
+            let FreshRequest::CameraTurn { turn, reply } = requests.try_recv().unwrap() else {
+                panic!("expected pavement turn")
+            };
+            let (payload, completed) =
+                camera_producer::tests::selection_payload(turn, camera_producer::Resolved::Local);
+            reply.send(Ok(payload)).unwrap();
+            view.service_camera_turns(&assets, None);
+            assert_eq!(completed.try_recv().unwrap(), Ok(vec![]));
+        }
+        assert_eq!(
+            view.selected,
+            Some(Hit {
+                category: 0,
+                building: None
+            })
+        );
+        assert!(view.adjustment.is_none());
     }
 }

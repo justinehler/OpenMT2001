@@ -76,6 +76,16 @@ pub(super) fn mouse(
             }
             return;
         }
+        if view.camera_producer.is_none()
+            && !view.strategic
+            && picked.and_then(|hit| hit.building).is_some_and(|index| {
+                let building = &view.scene.inspection_buildings[index];
+                building.business().is_none() && building.initialized_apartment.is_none()
+            })
+        {
+            // 0x4c3a20 leaves the committed target and its panels intact.
+            return;
+        }
         if let Err(error) = view.close_citizen() {
             view.save_dialog.fail(error);
             return;

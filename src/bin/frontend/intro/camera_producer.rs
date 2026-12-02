@@ -636,7 +636,7 @@ pub(super) fn transfer(
 mod script_tests;
 #[cfg(test)]
 #[path = "camera_producer_tests.rs"]
-mod tests;
+pub(super) mod tests;
 
 /// Identity only. Dynamic XZ/kind/entrance words always come from the admitted
 /// Session, never from geometry/Status. None is the genuine unlinked building.
@@ -1100,20 +1100,9 @@ impl Core {
                     view.normal_return = None;
                     kind = Some(13);
                 }
-                Resolved::UnlinkedBlock(category) => {
-                    stage_block(
-                        category,
-                        crate::selection::Hit {
-                            category: selected.category,
-                            building: None,
-                        },
-                        BlockOrigin::Selection,
-                        live_yaw,
-                        &mut view,
-                        &mut bank,
-                        assets,
-                    )?;
-                    kind = Some(12);
+                Resolved::UnlinkedBlock(_) => {
+                    // 0x4c3a20 rejects an invalid related link before any commit.
+                    raw = RawCommit::None;
                 }
                 Resolved::Local | Resolved::Suppressed => {
                     return Err(

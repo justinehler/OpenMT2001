@@ -126,7 +126,10 @@ impl Inspection {
                     continue;
                 }
             };
-            if matches!(payload.input, camera_producer::Resolved::Suppressed) {
+            if matches!(
+                payload.input,
+                camera_producer::Resolved::Suppressed | camera_producer::Resolved::UnlinkedBlock(_)
+            ) {
                 payload.receipt.complete(Ok(Vec::new()));
                 continue;
             }
