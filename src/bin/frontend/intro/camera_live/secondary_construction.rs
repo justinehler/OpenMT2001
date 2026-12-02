@@ -77,14 +77,10 @@ impl Secondary {
         Ok(())
     }
     fn register(group: &mut PointerGroup, owner: &mut PanelOwner) -> Result<(), String> {
-        let entries = registration::entries(Group::Secondary);
-        let next = entries.get(group.links.len()).ok_or("Secondary is full")?;
-        if owner.id != next.id || owner.panel.group != Group::Secondary || !owner.layout_complete()
-        {
-            return Err("Secondary registration requires completed next slot".into());
+        if owner.panel.group != Group::Secondary {
+            return Err("Secondary requires its own panel group".into());
         }
-        group.links.register(owner.id)?;
-        owner.mark_registered()
+        owner.register_in_group(group)
     }
 }
 /// Descriptor rows come from supplied resources. Text and asset names remain

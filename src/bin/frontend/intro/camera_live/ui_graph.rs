@@ -48,8 +48,11 @@ pub enum WidgetKind {
     LocatorChild(u32),
     WorldLabel(u32),
     PrimaryChild(u32),
-    FrontendChild(u32),
     PrimaryInput(u32),
+    FrontendChild(u32),
+    FrontendInput(u32),
+    AuctionChild(u32),
+    AuctionInput(u32),
     Unported(u32),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

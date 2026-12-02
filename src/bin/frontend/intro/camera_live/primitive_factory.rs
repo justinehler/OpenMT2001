@@ -801,3 +801,10 @@ pub(crate) mod primary_construction;
 
 #[path = "secondary_construction.rs"]
 pub(crate) mod secondary_construction;
+
+#[path = "frontend_confirmation_construction.rs"]
+pub(crate) mod frontend_confirmation_construction;
+
+#[cfg(test)]
+#[path = "frontend_test_support.rs"]
+mod frontend_test_support;

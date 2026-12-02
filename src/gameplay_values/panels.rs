@@ -370,3 +370,8 @@ pub const RESUME_ACTION_SLOTS: [usize; 4] = [0, 2, 1, 4];
 pub const RESUME_FONT: u32 = 4;
 pub const RESUME_MENU_MODE: i32 = 4;
 pub const RESUME_CLICK_EVENT: u32 = 12;
+
+// Secondary archive descriptor construction.
+pub const FRONTEND_DESCRIPTOR_ANGLE: f32 = 180.;
+pub const FRONTEND_DESCRIPTOR_KIND: u16 = 11;
+pub const FRONTEND_CONFIRMATION_SPAN: u32 = 0x388;
