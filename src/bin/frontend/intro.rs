@@ -3263,3 +3263,7 @@ mod cursor_input_tests;
 #[cfg(test)]
 #[path = "intro/planner_widget_live_tests.rs"]
 mod planner_widget_live_tests;
+
+#[cfg(test)]
+#[path = "intro/rereview_live_tests.rs"]
+mod rereview_live_tests;

@@ -63,7 +63,7 @@ pub(in crate::intro) fn held(view: &mut Inspection, assets: &Assets) {
     {
         view.operations.held_update(assets);
         tutorial_events(view);
-    } else {
+    } else if !view.toolbar_right_held {
         view.operations.cancel_press();
     }
 }

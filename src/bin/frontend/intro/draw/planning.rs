@@ -127,7 +127,7 @@ impl Intro {
                 {
                     planning.service_held();
                     planning.held_update();
-                } else {
+                } else if !view.toolbar_right_held {
                     planning.cancel_press();
                 }
                 tutorial_control = planning.take_tutorial_control();
