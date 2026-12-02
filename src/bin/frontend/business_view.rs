@@ -1747,7 +1747,7 @@ mod tests {
             assets.strings[id] = text.bytes().map(|b| b - 32).collect();
         }
         assets.color = 0xffffffff;
-        assets.palette = (0..19).map(|i| 0xff000000 | (i + 1) * 0x010307).collect();
+        assets.palette = (0..19).map(|i| 0xff000000 | ((i + 1) * 0x010307)).collect();
         assets.information = ui::mpp_modes(assets.bounds, [12, 18]).unwrap();
         assets.modes = std::array::from_fn(|i| [-30., i as f32 * 24., -12., i as f32 * 24. + 18.]);
         assets.detail_buttons = [[18., 140., 30., 158.], [160., 140., 172., 158.]];
