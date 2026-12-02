@@ -344,6 +344,14 @@ def inspect_appimage(path):
                 return offset
             offset = data.find(b"hsqs", offset + 4)
         raise ValueError("Missing or truncated embedded SquashFS filesystem")
+def inspect_deb(path):
+    from linux_packages import inspect_deb as inspect_native
+    return inspect_native(path)
+
+
+def inspect_rpm(path):
+    from linux_packages import inspect_rpm as inspect_native
+    return inspect_native(path)
 
 
 def checksums(directory):
@@ -367,6 +375,7 @@ def main():
         command.add_argument("--target", choices=TARGETS, required=True)
     commands.add_parser("inspect").add_argument("archives", nargs="+", type=Path)
     commands.add_parser("inspect-appimage").add_argument("path", type=Path)
+    commands.add_parser("inspect-linux-packages").add_argument("packages", nargs="+", type=Path)
     commands.add_parser("checksums").add_argument("directory", type=Path)
     args = parser.parse_args()
     root = Path.cwd()
@@ -381,6 +390,14 @@ def main():
             inspect(path)
     elif args.command == "inspect-appimage":
         inspect_appimage(args.path)
+    elif args.command == "inspect-linux-packages":
+        for path in args.packages:
+            if path.suffix == ".deb":
+                inspect_deb(path)
+            elif path.suffix == ".rpm":
+                inspect_rpm(path)
+            else:
+                raise ValueError(f"Unexpected native Linux package: {path.name}")
     elif args.command == "checksums":
         checksums(args.directory)
 
