@@ -22,11 +22,15 @@ pub(in crate::player_config) fn tree(root: &Path) -> GamePaths {
         "max/BuildEditorModels/BuildFile.dat",
         "gamedata/Screens/DeepRed.tga",
         "gamedata/infogrames.mpg",
+        "gamedata/fonts/tahoma12bldnoantip.tab",
+        "gamedata/fonts/tahoma10bldnoantip.tab",
+        "scripts/DEFAULT/general.lua",
+        "scripts/DEFAULT/hub.lua",
         "gamedata/sound/high/spot_any_ui_lightclick.wav",
     ] {
         let path = root.join(name);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, b"synthetic").unwrap();
+        fs::write(path, super::super::validation::tests::bytes(name)).unwrap();
     }
     discover(root, None).unwrap()
 }
@@ -79,7 +83,9 @@ fn older_and_unrecognized_metadata_is_advisory_and_changes_notice_identity() {
             .message
             .contains("fixes, text or map changes may be absent")
     );
-    fs::write(&paths.executable, b"another synthetic executable").unwrap();
+    let mut different = fs::read(&paths.executable).unwrap();
+    *different.last_mut().unwrap() ^= 1;
+    fs::write(&paths.executable, different).unwrap();
     let second = version_notice(&paths).unwrap().unwrap();
     assert_ne!(first.fingerprint, second.fingerprint);
     // No hard hash gate: this tree remains structurally valid.
@@ -111,7 +117,7 @@ fn sources_needing_extraction_get_specific_next_steps() {
     assert!(
         discover(temp.path(), None)
             .unwrap_err()
-            .contains("explicit path flags")
+            .contains("patch alone")
     );
 }
 
@@ -132,6 +138,9 @@ fn an_install_with_differently_cased_names_is_discovered_and_valid() {
         "GameData/SCREENS/deepred.TGA",
         "GameData/Infogrames.MPG",
         "GameData/Sound/HIGH/Spot_Any_UI_LightClick.WAV",
+        "GameData/fonts/tahoma12bldnoantip.tab",
+        "GameData/fonts/tahoma10bldnoantip.tab",
+        "SCRIPTS/Default/general.lua",
         "Parameters/parameter.prm",
         "SCRIPTS/Default/hub.lua",
         "SCRIPTS/Maps/IntroMap.LUA",
@@ -145,7 +154,7 @@ fn an_install_with_differently_cased_names_is_discovered_and_valid() {
     ] {
         let path = root.join(name);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, b"synthetic").unwrap();
+        fs::write(path, super::super::validation::tests::bytes(name)).unwrap();
     }
     let paths = discover(&root, None).unwrap();
     paths.validate().unwrap();
@@ -165,16 +174,17 @@ fn a_partial_gamedata_folder_beside_standard_is_read_as_one_folder() {
     let paths = discover(root, None).unwrap();
     paths.validate().unwrap();
     // A required file may come from either name.
+    fs::create_dir_all(root.join("gamedata/Screens")).unwrap();
     fs::rename(
-        root.join("Standard/infogrames.mpg"),
-        root.join("gamedata/infogrames.mpg"),
+        root.join("Standard/Screens/DeepRed.tga"),
+        root.join("gamedata/Screens/DeepRed.tga"),
     )
     .unwrap();
     paths.validate().unwrap();
     // Missing from both: name the folder that should hold the complete set.
-    fs::remove_file(root.join("gamedata/infogrames.mpg")).unwrap();
+    fs::remove_file(root.join("gamedata/Screens/DeepRed.tga")).unwrap();
     let error = paths.validate().unwrap_err();
-    let expected = paths.assets.join("Standard").join("infogrames.mpg");
+    let expected = paths.assets.join("Standard").join("Screens/DeepRed.tga");
     assert!(error.contains(&expected.display().to_string()), "{error}");
 }
 
@@ -191,4 +201,30 @@ fn an_extracted_copy_keeps_its_language_under_a_cabinet_group() {
         assert_eq!(paths.language, fs::canonicalize(language).unwrap());
         paths.validate().unwrap();
     }
+}
+
+#[test]
+fn source_failures_keep_diagnoses_and_explain_detected_version_support() {
+    let temp = tempfile::tempdir().unwrap();
+    let pieces = temp.path().join("pieces");
+    fs::create_dir_all(pieces.join("Standard")).unwrap();
+    let error = super::super::disc::detect(&pieces).err().unwrap();
+    assert!(error.contains("installer or patch"), "{error}");
+    assert!(error.contains("only a patch"), "{error}");
+    let paths = tree(&temp.path().join("source"));
+    let source =
+        super::super::setup_report::SourceSpec::inspect(&paths.assets, &paths, true).unwrap();
+    let report = super::super::setup_report::SetupReport::inspect(source, &paths).unwrap();
+    assert!(report.description().contains("unverified"));
+    assert!(report.description().contains("1.0, 1.2, 1.3, 1.4"));
+    fs::write(&paths.executable, []).unwrap();
+    let error = paths.validate().unwrap_err();
+    assert!(error.contains("Game version: unrecognized"), "{error}");
+    assert!(error.contains("1.0, 1.2, 1.3, 1.4"), "{error}");
+    let huge = temp.path().join("oversized.exe");
+    fs::File::create(&huge)
+        .unwrap()
+        .set_len(64 * 1024 * 1024 + 1)
+        .unwrap();
+    assert!(digest(&huge).unwrap_err().contains("Re-copy"));
 }

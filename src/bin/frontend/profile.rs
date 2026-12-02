@@ -14,6 +14,16 @@ use std::{
     path::{Path, PathBuf},
 };
 
+fn profile_item<'a, T>(items: &'a [T], index: usize, file: &str) -> Result<&'a T, String> {
+    items.get(index).ok_or_else(|| format!("OpenMT2001 cannot use profile asset '{file}': required item {index} is missing. Re-copy the complete archive from your original game, or choose another source in setup."))
+}
+
+/// Startup needs the profile controls as well as a valid collection header.
+/// A short but parseable archive must return an error before any screen indexes it.
+pub fn validate_profile_textures(bytes: &[u8]) -> Result<TextureSet<'_>, String> {
+    openmt2001::player_config::validate_profile_textures(bytes)
+}
+
 pub struct Profiles {
     pub names: Vec<String>,
     pub current: Option<usize>,
@@ -247,18 +257,25 @@ impl Profile {
         let uv = mesh.uvs();
         let mut base = vec![];
         for part in mesh.parts.iter().take(4).chain(mesh.parts.get(6)) {
-            let tex = TextureSet::parse(payload(mesh.texture_names[part.texture as usize])?)
-                .map_err(|e| e.to_string())?;
-            let mut s = Surface::from_cached_texture(&tex.textures[0]);
+            let tex = TextureSet::parse(payload(profile_item(
+                &mesh.texture_names,
+                part.texture as usize,
+                "login_select.tm",
+            )?)?)
+            .map_err(|e| e.to_string())?;
+            let mut s =
+                Surface::from_cached_texture(profile_item(&tex.textures, 0, "profile texture")?);
             for i in part.vertex_indices() {
+                let pos = profile_item(&pos, i, "login_select.tm positions")?;
+                let uv = profile_item(&uv, i, "login_select.tm UVs")?;
                 s.vertices
-                    .push([pos[i][0], -pos[i][1], 0.5, 1., 1., 1., uv[i][0], uv[i][1]]);
+                    .push([pos[0], -pos[1], 0.5, 1., 1., 1., uv[0], uv[1]]);
                 s.alpha.push(255);
             }
             base.push(s);
         }
-        let generic = TextureSet::parse(payload("gamedata2\\GenericTextures640\\textures.gtd")?)
-            .map_err(|e| e.to_string())?;
+        let generic =
+            validate_profile_textures(payload("gamedata2\\GenericTextures640\\textures.gtd")?)?;
         let mut slider_textures = vec![Surface::solid(); 109];
         for first in [105, 93] {
             for state in 0..4 {
@@ -271,8 +288,12 @@ impl Profile {
             }
         }
         for (part, texture) in [(7, 287), (8, 273), (9, 274)] {
-            let mut s = Surface::from_cached_texture(&generic.textures[texture]);
-            let [l, t, r, b] = regions[part].bounds;
+            let mut s = Surface::from_cached_texture(profile_item(
+                &generic.textures,
+                texture,
+                "GenericTextures640/textures.gtd",
+            )?);
+            let [l, t, r, b] = profile_item(&regions, part, "login_select.tm")?.bounds;
             s.quad(
                 [[l, t], [l, b], [r, b], [r, t]],
                 [[0., 0.], [0., 1.], [1., 1.], [1., 0.]],
@@ -287,17 +308,27 @@ impl Profile {
             .collect();
         let pos = mesh.positions(0)?;
         let uv = mesh.uvs();
-        let tex = TextureSet::parse(payload(mesh.texture_names[0])?).map_err(|e| e.to_string())?;
-        let mut border = Surface::from_cached_texture(&tex.textures[0]);
-        for i in mesh.parts[0].vertex_indices() {
+        let tex = TextureSet::parse(payload(profile_item(
+            &mesh.texture_names,
+            0,
+            "confirm_panel.tm",
+        )?)?)
+        .map_err(|e| e.to_string())?;
+        let mut border =
+            Surface::from_cached_texture(profile_item(&tex.textures, 0, "profile texture")?);
+        for i in profile_item(&mesh.parts, 0, "confirm_panel.tm")?.vertex_indices() {
+            let pos = profile_item(&pos, i, "confirm_panel.tm positions")?;
+            let uv = profile_item(&uv, i, "confirm_panel.tm UVs")?;
             border
                 .vertices
-                .push([pos[i][0], -pos[i][1], 0.5, 1., 1., 1., uv[i][0], uv[i][1]]);
+                .push([pos[0], -pos[1], 0.5, 1., 1., 1., uv[0], uv[1]]);
             border.alpha.push(255);
         }
         let fonts = TextureSet::parse(payload("gamedata2\\font640\\textures.gtd")?)
             .map_err(|e| e.to_string())?
-            .textures[2..4]
+            .textures
+            .get(2..4)
+            .ok_or("profile font640/textures.gtd is incomplete")?
             .iter()
             .map(Surface::from_cached_texture)
             .collect();
@@ -307,11 +338,13 @@ impl Profile {
             .map_err(|e| e.to_string())?;
         let list_fonts = TextureSet::parse(payload("gamedata2\\font640\\textures.gtd")?)
             .map_err(|e| e.to_string())?
-            .textures[6..8]
+            .textures
+            .get(6..8)
+            .ok_or("profile font640/textures.gtd is incomplete")?
             .iter()
             .map(Surface::from_cached_texture)
             .collect();
-        let mut list_bounds = regions[5].bounds;
+        let mut list_bounds = profile_item(&regions, 5, "login_select.tm")?.bounds;
         // 42e000 insets the text viewport vertically by one on each edge;
         // 42df90 uses font3, gap2, and scroll=-1 (cancelling its top inset).
         list_bounds[3] -= 2.;

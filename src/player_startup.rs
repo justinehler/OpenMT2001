@@ -2,7 +2,7 @@
 use std::{
     fmt,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Command,
 };
 
 #[derive(Debug, PartialEq, Eq)]
@@ -12,7 +12,10 @@ pub enum PlayerFacingError {
         flag: &'static str,
         kind: &'static str,
     },
-    FfmpegUnavailable(PathBuf),
+    FfmpegUnavailable {
+        path: PathBuf,
+        reason: String,
+    },
 }
 
 impl fmt::Display for PlayerFacingError {
@@ -23,9 +26,9 @@ impl fmt::Display for PlayerFacingError {
                 "Could not find the {kind} at '{}'; pass {flag} with its location (see 'Nightly alpha builds' in the README).",
                 path.display()
             ),
-            Self::FfmpegUnavailable(path) => write!(
+            Self::FfmpegUnavailable { path, reason } => write!(
                 f,
-                "Could not run FFmpeg ('{}'), which the original movies and compressed audio need; install it on PATH or pass --ffmpeg with its location (see 'Nightly alpha builds' in the README).",
+                "OpenMT2001 skipped movies and compressed music because FFmpeg ('{}') could not run: {reason}. Re-extract the complete trusted engine archive. If the decoder was blocked, review Windows security history or macOS Privacy & Security. A custom decoder can be selected with --ffmpeg or OPENMT2001_FFMPEG.",
                 path.display()
             ),
         }
@@ -66,21 +69,16 @@ pub fn validate_paths(
 
 /// Probe the same command (including PATH lookup) that media decoding uses.
 pub fn check_ffmpeg(ffmpeg: &Path) -> Result<(), PlayerFacingError> {
-    let mut command = Command::new(ffmpeg);
-    command
-        .arg("-version")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x08000000);
-    }
-    match command.status() {
-        Ok(status) if status.success() => Ok(()),
-        _ => Err(PlayerFacingError::FfmpegUnavailable(ffmpeg.to_path_buf())),
-    }
+    crate::media_decoder::capture(
+        Command::new(ffmpeg).arg("-version"),
+        std::time::Duration::from_secs(3),
+        64 * 1024,
+    )
+    .map(|_| ())
+    .map_err(|reason| PlayerFacingError::FfmpegUnavailable {
+        path: ffmpeg.into(),
+        reason,
+    })
 }
 
 #[cfg(test)]
@@ -176,13 +174,35 @@ mod tests {
         let install = Install::new();
         let path = install.0.join("absent-ffmpeg");
         let error = check_ffmpeg(&path).unwrap_err();
-        assert_eq!(
-            error.to_string(),
-            format!(
-                "Could not run FFmpeg ('{}'), which the original movies and compressed audio need; install it on PATH or pass --ffmpeg with its location (see 'Nightly alpha builds' in the README).",
-                path.display()
-            )
-        );
+        let message = error.to_string();
+        assert!(message.contains(&path.display().to_string()));
+        assert!(message.contains("Re-extract the complete trusted engine archive"));
+        assert!(message.contains("Windows security"));
+        assert!(message.contains("macOS Privacy & Security"));
+        assert!(message.contains("--ffmpeg or OPENMT2001_FFMPEG"));
         assert_eq!(error.to_string().lines().count(), 1);
+    }
+}
+
+#[cfg(test)]
+mod decoder_message_tests {
+    use super::*;
+    #[test]
+    fn blocked_failed_and_stalled_decoder_reasons_are_retained() {
+        for reason in [
+            "permission denied",
+            "decoder exited unsuccessfully",
+            "decoder did not finish before the time limit",
+        ] {
+            let error = PlayerFacingError::FfmpegUnavailable {
+                path: PathBuf::from("A player's café/ffmpeg"),
+                reason: reason.into(),
+            };
+            let message = error.to_string();
+            assert!(message.contains(reason));
+            assert!(message.contains("A player's café/ffmpeg"));
+            assert!(message.contains("skipped movies"));
+            assert!(message.contains("Re-extract"));
+        }
     }
 }
