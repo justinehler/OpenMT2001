@@ -351,6 +351,7 @@ impl Intro {
                         locator_blocked: false,
                         information: None,
                         details_visible: true,
+                        details_transition: Default::default(),
                         details_pressed: false,
                         toolbar_input: Default::default(),
                         city_click: Default::default(),
@@ -602,6 +603,7 @@ impl Intro {
                                     }
                                 }
                                 view.details_visible = previous.details_visible;
+                                view.details_transition = previous.details_transition;
                                 view.toolbar_input = std::mem::take(&mut previous.toolbar_input);
                                 // Read the current event-thread sample; never
                                 // derive it from a snapshot's stale camera flags.

@@ -174,6 +174,7 @@ fn inspection(assets: &Assets) -> Inspection {
         reframe_pending: Default::default(),
         information: None,
         details_visible: Default::default(),
+        details_transition: Default::default(),
         details_pressed: Default::default(),
         toolbar_input: Default::default(),
         city_click: Default::default(),

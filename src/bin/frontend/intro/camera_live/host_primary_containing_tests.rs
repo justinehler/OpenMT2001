@@ -143,6 +143,7 @@ pub(crate) fn inspection_products(
         reframe_pending: false,
         information: None,
         details_visible: true,
+        details_transition: Default::default(),
         details_pressed: false,
         toolbar_input: Default::default(),
         city_click: Default::default(),

@@ -9,6 +9,40 @@ use openmt2001::{
 };
 pub use text_entry::{text_entry, text_entry_style0};
 
+/// Render-side model frame shared by the main and comparison owners.
+/// 0x43bce0 takes one step per interface pass; 0x41fc80 activates at frame 9.
+#[derive(Clone, Copy)]
+pub struct PanelTransition {
+    frame: usize,
+}
+impl Default for PanelTransition {
+    fn default() -> Self {
+        Self::settled(true)
+    }
+}
+impl PanelTransition {
+    pub fn settled(open: bool) -> Self {
+        Self {
+            frame: if open { 9 } else { 0 },
+        }
+    }
+    pub fn frame(self) -> usize {
+        self.frame
+    }
+    pub fn advance(&mut self, open: bool) -> bool {
+        let previous = self.frame;
+        if open && self.frame < 9 {
+            self.frame += 1;
+        } else if !open && self.frame > 0 {
+            self.frame -= 1;
+        }
+        self.frame != previous
+    }
+    pub fn body_active(self, open: bool) -> bool {
+        open && self.frame == 9
+    }
+}
+
 /// Original 443360 mode 4: pulse on press, skip held counts 1..=10,
 /// then pulse on every input service. Release and cancellation are silent.
 #[derive(Clone, Copy, Default)]

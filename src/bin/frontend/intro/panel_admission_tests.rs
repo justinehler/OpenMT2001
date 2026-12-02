@@ -1141,3 +1141,174 @@ fn right_override_retained_card_comparison_and_vote_latches_reject_outside_relea
     view.pointer = None;
     assert!(!view.market_share_mouse(&vote, false));
 }
+
+#[test]
+fn ranked_portrait_images_follow_the_armed_slot_through_refresh_and_override() {
+    let assets = crate::comparison::Assets::mouse_admission_test_fixture();
+    let mut view = view();
+    let mut status = crate::live_host::Status::routing_test_fixture();
+    status.player_panels = [true; 2];
+    status.network_enabled = true;
+    view.live_status = Some(status);
+    view.comparison = Some(comparison_view());
+    view.pointer = Some([144, 630]);
+    view.comparison_feedback(&assets);
+    assert_eq!(
+        view.comparison.as_ref().unwrap().portrait_feedback(),
+        Some((5, 2))
+    );
+    comparison_event(&mut view, &assets, MouseButton::Left, true, false);
+    assert_eq!(
+        view.comparison.as_ref().unwrap().portrait_feedback(),
+        Some((5, 1))
+    );
+    let comparison = view.comparison.as_mut().unwrap();
+    let mut data = comparison.data.clone();
+    for (player, values) in &mut data.rows {
+        *values = [(20 - *player) as f32; 9];
+    }
+    let mode = comparison.state.mode;
+    let presentation = openmt2001::comparison::Presentation::new(&data.values(mode));
+    comparison.apply_live(&openmt2001::comparison::Snapshot {
+        data,
+        mode,
+        up: [[true; 6]; 9],
+        presentation,
+    });
+    assert_eq!(comparison.portrait_feedback(), Some((0, 1)));
+    comparison_event(&mut view, &assets, MouseButton::Right, true, false);
+    view.comparison_feedback(&assets);
+    assert_eq!(view.comparison.as_ref().unwrap().portrait_feedback(), None);
+    assert_eq!(
+        comparison_event(&mut view, &assets, MouseButton::Left, false, false),
+        (None, None)
+    );
+    comparison_event(&mut view, &assets, MouseButton::Right, false, false);
+    view.comparison_feedback(&assets);
+    assert_eq!(
+        view.comparison.as_ref().unwrap().portrait_feedback(),
+        Some((0, 1))
+    );
+    assert_eq!(
+        comparison_event(&mut view, &assets, MouseButton::Left, false, false),
+        (None, Some(0))
+    );
+    assert_eq!(
+        view.comparison.as_ref().unwrap().portrait_feedback(),
+        Some((0, 2))
+    );
+    assert_eq!(
+        comparison_event(&mut view, &assets, MouseButton::Left, false, false),
+        (None, None)
+    );
+}
+
+#[test]
+fn tutorial_comparison_feedback_waits_for_the_open_frame_and_survives_override() {
+    let assets = crate::comparison::Assets::mouse_admission_test_fixture();
+    let mut view = view();
+    let mut comparison = comparison_view();
+    comparison.state.open = false;
+    for _ in 0..9 {
+        comparison.advance_animation();
+    }
+    comparison.state.open = true;
+    let mode = comparison.state.mode;
+    view.comparison = Some(comparison);
+    let mut status = crate::live_host::Status::routing_test_fixture();
+    status.player_panels = [true; 2];
+    status.tutorial_session = true;
+    status.tutorial_controls.all_disabled = true;
+    status.tutorial_enabled_controls = vec![77];
+    view.live_status = Some(status);
+    view.pointer = Some([68, 630]);
+    for _ in 0..8 {
+        view.comparison.as_mut().unwrap().advance_animation();
+        view.comparison_feedback(&assets);
+        assert_eq!(
+            view.comparison
+                .as_ref()
+                .unwrap()
+                .input_feedback_test_value(),
+            (None, None)
+        );
+        for down in [true, false] {
+            assert_eq!(
+                comparison_event(&mut view, &assets, MouseButton::Left, down, false),
+                (None, None)
+            );
+        }
+        assert_eq!(view.comparison.as_ref().unwrap().state.mode, mode);
+    }
+    view.comparison.as_mut().unwrap().advance_animation();
+    view.comparison_feedback(&assets);
+    assert_eq!(
+        view.comparison
+            .as_ref()
+            .unwrap()
+            .input_feedback_test_value(),
+        (Some(1), None)
+    );
+    comparison_event(&mut view, &assets, MouseButton::Left, true, false);
+    comparison_event(&mut view, &assets, MouseButton::Right, true, false);
+    view.comparison_feedback(&assets);
+    assert_eq!(
+        view.comparison
+            .as_ref()
+            .unwrap()
+            .input_feedback_test_value(),
+        (None, None)
+    );
+    comparison_event(&mut view, &assets, MouseButton::Right, false, false);
+    view.comparison_feedback(&assets);
+    assert_eq!(
+        view.comparison
+            .as_ref()
+            .unwrap()
+            .input_feedback_test_value(),
+        (Some(1), Some(1))
+    );
+    view.live_status
+        .as_mut()
+        .unwrap()
+        .tutorial_enabled_controls
+        .clear();
+    view.comparison_feedback(&assets);
+    assert_eq!(
+        view.comparison
+            .as_ref()
+            .unwrap()
+            .input_feedback_test_value(),
+        (None, None)
+    );
+    assert_eq!(
+        comparison_event(&mut view, &assets, MouseButton::Left, false, false),
+        (None, None)
+    );
+}
+
+#[test]
+fn vote_hover_and_pressed_images_clear_on_override_without_losing_the_release_latch() {
+    let assets = crate::market_share_panel::Assets::mouse_admission_test_fixture();
+    let mut view = view();
+    view.pointer = Some([30, 30]);
+    let normal = view.market_share_panel.button_image();
+    view.market_share_panel
+        .move_pointer(&assets, Some([15., 15.]));
+    let hover = view.market_share_panel.button_image();
+    assert_ne!(normal, hover);
+    assert!(!view.market_share_mouse(&assets, true));
+    let pressed = view.market_share_panel.button_image();
+    assert_ne!(pressed, normal);
+    assert_ne!(pressed, hover);
+    view.track_panel_right_button(MouseButton::Right, true);
+    assert_eq!(view.market_share_panel.button_image(), normal);
+    for down in [true, false] {
+        assert!(!view.market_share_mouse(&assets, down));
+    }
+    assert_eq!(view.market_share_panel.button_image(), normal);
+    view.track_panel_right_button(MouseButton::Right, false);
+    assert!(view.market_share_mouse(&assets, false));
+    assert_eq!(view.market_share_panel.button_image(), hover);
+    assert!(!view.market_share_mouse(&assets, false));
+}

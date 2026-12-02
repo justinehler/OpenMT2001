@@ -1477,6 +1477,7 @@ struct Inspection {
     reframe_pending: bool,
     information: Option<(PreparedScene, [f32; 4])>,
     details_visible: bool,
+    details_transition: crate::ui::PanelTransition,
     details_pressed: bool,
     toolbar_input: crate::locator::toolbar_collapse::Input,
     city_click: city_click::Input,
@@ -1485,7 +1486,7 @@ struct Inspection {
     toolbar_right_held: bool,
     toolbar_bounds: [[f32; 4]; 3],
     toolbar_regions: [Option<[f32; 4]>; 3],
-    detail_icons: [PreparedScene; 2],
+    detail_icons: [PreparedScene; 6],
     detail_bounds: [f32; 4],
     camera: CameraSample,
     controls: openmt2001::camera::BlockCamera,
@@ -1772,6 +1773,7 @@ impl Intro {
     }
     pub(crate) fn dialog_ui_event1(&mut self) -> Result<(), String> {
         self.navigator_pointer_pass()?;
+        self.advance_panel_transitions();
         let active = !self.focus_pending() && self.loading.is_none();
         let Some(view) = self.inspection.as_mut().filter(|view| {
             active
@@ -3306,6 +3308,10 @@ mod planner_widget_live_tests;
 #[cfg(test)]
 #[path = "intro/input_followup_tests.rs"]
 mod input_followup_tests;
+
+#[cfg(test)]
+#[path = "intro/panel_feedback_tests.rs"]
+mod panel_feedback_tests;
 
 #[cfg(test)]
 #[path = "intro/rereview_live_tests.rs"]

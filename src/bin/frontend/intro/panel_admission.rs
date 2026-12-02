@@ -132,6 +132,7 @@ pub(super) fn comparison_mouse(
             (s.tutorial_session || s.tutorial_controls.all_disabled)
                 .then_some(s.tutorial_enabled_controls.as_slice())
         });
+        comparison.set_networked(status.is_some_and(|s| s.network_enabled));
         comparison.pointer_enabled(assets, point, enabled);
         let activated = if chat_only {
             None
@@ -179,9 +180,12 @@ impl Inspection {
             (s.tutorial_session || s.tutorial_controls.all_disabled)
                 .then_some(s.tutorial_enabled_controls.as_slice())
         });
+        let active = self.statistics_visible() && self.interface_input_enabled();
+        let networked = self.live_status.as_ref().is_some_and(|s| s.network_enabled);
         if let Some(comparison) = &mut self.comparison {
             comparison.set_city_view(city_view);
-            if self.toolbar_right_held {
+            comparison.set_networked(networked);
+            if self.toolbar_right_held || !active {
                 comparison.leave_pointer();
             } else {
                 comparison.pointer_enabled(

@@ -385,3 +385,58 @@ fn blank_and_continuation_list_presses_can_drag_to_enabled_candidates_beside_pro
         .join()
         .unwrap();
 }
+
+#[test]
+fn opening_body_keeps_pause_and_right_override_gates_until_activation() {
+    std::thread::Builder::new()
+        .stack_size(16 * 1024 * 1024)
+        .spawn(|| {
+            let (assets, mut view) = fixture();
+            let mut status = crate::live_host::Status::routing_test_fixture();
+            status.player_panels = [true; 2];
+            view.live_status = Some(status);
+            pointer(&mut view, [20, assets.layout.list_top as i32 + 5]);
+            assert!(mouse(&mut view, &assets, MouseButton::Left, true));
+            assert!(view.operations.captured());
+            view.track_panel_right_button(MouseButton::Right, true);
+            view.details_visible = false;
+            for _ in 0..9 {
+                view.details_transition.advance(false);
+            }
+            view.details_visible = true;
+            held(&mut view, &assets, false);
+            assert!(
+                view.operations.captured(),
+                "right override retains the armed child"
+            );
+            assert_eq!(view.operations.selected, None);
+            view.track_panel_right_button(MouseButton::Right, false);
+            held(&mut view, &assets, false);
+            assert!(
+                !view.operations.captured(),
+                "inactive body retires the old gesture"
+            );
+            view.live_status.as_mut().unwrap().interface_input_enabled = false;
+            mouse(&mut view, &assets, MouseButton::Left, true);
+            held(&mut view, &assets, false);
+            assert!(!view.operations.captured());
+            assert_eq!(view.operations.selected, None);
+            view.live_status.as_mut().unwrap().interface_input_enabled = true;
+            for _ in 0..8 {
+                view.details_transition.advance(true);
+                assert!(!mouse(&mut view, &assets, MouseButton::Left, true));
+                held(&mut view, &assets, false);
+                mouse(&mut view, &assets, MouseButton::Left, false);
+                assert!(!view.operations.captured());
+                assert_eq!(view.operations.selected, None);
+            }
+            view.details_transition.advance(true);
+            assert!(mouse(&mut view, &assets, MouseButton::Left, true));
+            held(&mut view, &assets, false);
+            assert_eq!(view.operations.selected, Some(0));
+            mouse(&mut view, &assets, MouseButton::Left, false);
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
