@@ -2428,7 +2428,7 @@ impl PendingRuntime<'_> {
                 Event::ModelHeight { building } => {
                     let handle =
                         u32::from_le_bytes(buildings[building][0x170..0x174].try_into().unwrap());
-                    Ok(geometry.model_height(handle)?.to_bits())
+                    Ok(geometry.demolition_height(handle)?.to_bits())
                 }
                 Event::Remove {
                     category,
