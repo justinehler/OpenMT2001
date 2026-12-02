@@ -4778,6 +4778,9 @@ impl Locator {
                 self.player_info = false;
                 self.city_info = false;
             }
+            // 0x411860 leaves the active side tab selected without rebuilding it.
+            Action::City if self.city_info => (),
+            Action::Player if self.player_info => (),
             Action::City => {
                 // 0x410ee0 re-applies the retained City page on a tab change.
                 // Showing the existing panel (0x40f550) does not do this.
@@ -4789,13 +4792,13 @@ impl Locator {
                     self.people_mode = 0;
                 }
                 self.poll_info = false;
-                self.open = !self.open || !self.city_info;
+                self.open = true;
                 self.city_info = true;
                 self.player_info = false;
             }
             Action::Player => {
                 self.poll_info = false;
-                self.open = !self.open || !self.player_info;
+                self.open = true;
                 self.player_info = true;
                 self.city_info = false;
                 if let Err(e) = self.player.refresh() {

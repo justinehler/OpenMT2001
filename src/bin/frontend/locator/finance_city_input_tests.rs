@@ -82,3 +82,39 @@ fn finance_pointer_uses_hover_images_and_keeps_the_selected_portrait() {
     assert_eq!(state.hover, None);
     assert!(!images(&assets, &state).contains(&101));
 }
+
+fn click(state: &mut Locator, assets: &Assets, scene: &Scene, point: [i32; 2]) {
+    route(state, assets, point).pointer();
+    assert_eq!(route(state, assets, point).button(scene, true), Some(None));
+    assert_eq!(route(state, assets, point).button(scene, false), Some(None));
+}
+
+#[test]
+fn active_finance_and_city_tabs_keep_the_body_and_retained_choices() {
+    let (assets, mut state, scene) = fixture();
+    state.city_people = Some(crate::city_people::Report {
+        initialized: true,
+        markers: vec![],
+        rows: vec![],
+    });
+    for (point, city) in [([32, 178], false), ([32, 130], true), ([32, 178], false)] {
+        click(&mut state, &assets, &scene, point);
+        assert!(state.body_open());
+        assert_eq!((state.city_info, state.player_info), (city, !city));
+        state.people_mode = 2;
+        state.player.scroll = 2;
+        state.player.today = false;
+        for _ in 0..2 {
+            click(&mut state, &assets, &scene, point);
+            assert!(state.body_open());
+            assert_eq!(state.people_mode, 2);
+            assert_eq!(state.player.scroll, 2);
+            assert!(!state.player.today);
+        }
+        // Independent body visibility must also survive reselecting the tab.
+        state.open = false;
+        click(&mut state, &assets, &scene, point);
+        assert!(!state.open);
+        state.open = true;
+    }
+}
