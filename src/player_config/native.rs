@@ -97,6 +97,9 @@ enum PatchChoice {
     Cancel,
 }
 trait Dialogs {
+    fn configuration_warning(&mut self, message: &str) {
+        eprintln!("{message}");
+    }
     fn pick_folder(&mut self) -> Option<PathBuf>;
     fn choose_language(&mut self, _paths: &mut GamePaths) -> Result<bool, String> {
         Ok(true)
@@ -137,6 +140,15 @@ struct NativeDialogs<'a> {
     launch: &'a mut Launch,
 }
 impl Dialogs for NativeDialogs<'_> {
+    fn configuration_warning(&mut self, message: &str) {
+        eprintln!("{message}");
+        MessageDialog::new()
+            .set_title("OpenMT2001 configuration recovery")
+            .set_level(MessageLevel::Warning)
+            .set_description(message)
+            .set_buttons(MessageButtons::Ok)
+            .show();
+    }
     fn pick_folder(&mut self) -> Option<PathBuf> {
         self.launch.opened_picker();
         // Native pickers cannot portably select files and folders together.
@@ -321,6 +333,10 @@ fn finish(
         items.push(notice.fingerprint.into());
         changed = true;
     }
+    config.protect_sources(file)?;
+    config.protect_game_paths(&paths, file)?;
+    crate::durable_write::source_paths::check(file.parent().ok_or("Configuration parent missing")?)
+        .map_err(|e| e.to_string())?;
     super::asset_view::prepare(
         &mut paths,
         file.parent().ok_or("Configuration parent missing")?,
@@ -439,9 +455,10 @@ const PATH_FLAGS: [&str; 5] = [
     "--language",
 ];
 
-/// Path-flag launches never enter native UI and never write configuration or
-/// asset aliases. Supplying all five paths also bypasses config *location* and
-/// loading entirely, including malformed or future configuration files.
+/// Path-flag launches never enter native UI, persist selected paths or create
+/// asset aliases. Partial flags can recover a malformed config into a backup.
+/// Supplying all five paths bypasses config location and loading entirely,
+/// including malformed or future configuration files.
 /// `None` means interactive setup was cancelled; exit successfully.
 pub fn resolve(
     overrides: &[(String, PathBuf)],
@@ -486,11 +503,18 @@ fn resolve_flags(
     let all_paths = PATH_FLAGS
         .iter()
         .all(|flag| overrides.iter().any(|(given, _)| given == flag));
-    let mut paths = if all_paths {
-        defaults
+    let saved = if all_paths {
+        None
     } else {
-        Config::load(&locate_config()?)?.game.unwrap_or(defaults)
+        let file = locate_config()?;
+        let config = Config::load_for_startup(&file, &mut notice)?;
+        config.protect_sources(&file)?;
+        Some((config, file))
     };
+    let mut paths = saved
+        .as_ref()
+        .and_then(|(config, _)| config.game.clone())
+        .unwrap_or(defaults);
     for (flag, value) in overrides {
         paths.set_path(flag, value.clone());
     }
@@ -505,6 +529,12 @@ fn resolve_flags(
         &paths.language,
     )
     .map_err(|error| error.to_string())?;
+    match &saved {
+        Some((config, file)) => config.protect_game_paths(&paths, file)?,
+        None => {
+            crate::durable_write::source_paths::protect_game(&paths).map_err(|e| e.to_string())?
+        }
+    }
     match version_notice(&paths) {
         Ok(Some(version)) => notice(
             version
@@ -532,7 +562,8 @@ fn resolve_setup_with_data(
     dialogs: &mut impl Dialogs,
     data_directory: impl Fn() -> Result<PathBuf, String>,
 ) -> Result<Option<GamePaths>, String> {
-    let mut config = Config::load(path)?;
+    let mut config =
+        Config::load_for_startup(path, |message| dialogs.configuration_warning(message))?;
     resolve_workflow(
         setup,
         path,
@@ -576,6 +607,8 @@ fn resolve_workflow(
                 return Ok(None);
             }
         };
+        crate::durable_write::source_paths::protect(std::slice::from_ref(&folder))
+            .map_err(|e| e.to_string())?;
         let result = match detected {
             super::disc::Detected::Installed(mut paths) => {
                 let mut source = SourceSpec::inspect(&folder, &paths, true)?;
@@ -697,6 +730,9 @@ mod tests {
         }
     }
     impl Dialogs for Ui {
+        fn configuration_warning(&mut self, message: &str) {
+            self.errors.push(message.into());
+        }
         fn confirm_disc(&mut self, _: &str) -> bool {
             self.accept
         }
@@ -728,6 +764,147 @@ mod tests {
             self.accept
         }
     }
+    #[test]
+    fn corrupt_config_recovery_keeps_bytes_and_allows_setup_and_startup() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = install(&temp.path().join("source"));
+        let file = temp.path().join("config/config.json");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        for setup in [false, true] {
+            let broken = b"{synthetic spill t27";
+            std::fs::write(&file, broken).unwrap();
+            let mut ui = Ui::new(vec![source.assets.clone()]);
+            let paths = resolve_setup_at(setup, &file, source.clone(), &mut ui)
+                .unwrap()
+                .unwrap();
+            paths.validate().unwrap();
+            assert_eq!(paths.executable, source.executable);
+            assert_eq!(ui.picks, usize::from(setup));
+            assert_eq!(ui.errors.len(), 1);
+            assert!(ui.errors[0].contains("Invalid configuration"));
+            assert!(ui.errors[0].contains("Using default settings"));
+            assert_eq!(
+                Config::load(&file).unwrap().game,
+                setup.then(|| paths.clone())
+            );
+        }
+        let backups: Vec<_> = std::fs::read_dir(file.parent().unwrap())
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| {
+                path.file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with("config.json.corrupt-")
+            })
+            .collect();
+        assert_eq!(
+            backups.len(),
+            2,
+            "repeated recovery must preserve both backups"
+        );
+        for backup in backups {
+            assert!(
+                backup
+                    .file_name()
+                    .unwrap()
+                    .to_str()
+                    .unwrap()
+                    .starts_with("config.json.corrupt-")
+            );
+            assert_eq!(
+                std::fs::read(backup.join("config.json")).unwrap(),
+                b"{synthetic spill t27"
+            );
+        }
+    }
+
+    #[test]
+    fn corrupt_config_recovery_preserves_binary_input_when_setup_is_cancelled() {
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("config.json");
+        let broken = [0xff, 0x00, 0xa5];
+        std::fs::write(&file, broken).unwrap();
+        let mut ui = Ui::new(vec![]);
+        assert!(
+            resolve_setup_at(true, &file, missing(temp.path()), &mut ui)
+                .unwrap()
+                .is_none()
+        );
+        assert!(!file.exists());
+        assert_eq!(ui.picks, 1);
+        assert_eq!(ui.errors.len(), 1);
+        let backup = std::fs::read_dir(temp.path())
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        assert_eq!(std::fs::read(backup.join("config.json")).unwrap(), broken);
+    }
+
+    #[test]
+    fn corrupt_config_recovery_keeps_future_versions_and_io_errors_untouched() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = install(&temp.path().join("source"));
+        let file = temp.path().join("config/config.json");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let future = br#"{"version":42,"future":{"invented":true}}"#;
+        std::fs::write(&file, future).unwrap();
+        let mut ui = Ui::new(vec![]);
+        assert!(
+            resolve_setup_at(true, &file, source.clone(), &mut ui)
+                .unwrap_err()
+                .contains("Unsupported configuration version 42")
+        );
+        assert_eq!(std::fs::read(&file).unwrap(), future);
+        assert_eq!(
+            std::fs::read_dir(file.parent().unwrap()).unwrap().count(),
+            1
+        );
+        let directory = temp.path().join("a-directory");
+        std::fs::create_dir(&directory).unwrap();
+        assert!(resolve_setup_at(true, &directory, source, &mut ui).is_err());
+        assert!(directory.is_dir());
+        assert_eq!(ui.picks, 0);
+        assert!(ui.errors.is_empty());
+    }
+
+    #[test]
+    fn corrupt_config_recovery_allows_console_startup_with_defaults() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = install(&temp.path().join("source"));
+        let file = temp.path().join("config.json");
+        let broken = br#"{"version":"damaged"}"#;
+        std::fs::write(&file, broken).unwrap();
+        let mut notices = Vec::new();
+        let paths = resolve_flags(
+            &[],
+            || Ok(file.clone()),
+            source.clone(),
+            |message| notices.push(message.to_owned()),
+        )
+        .unwrap();
+        assert_eq!(paths, source);
+        assert!(
+            notices
+                .iter()
+                .any(|notice| notice.contains("Using default settings"))
+        );
+        assert!(!file.exists());
+        let backup = std::fs::read_dir(temp.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| {
+                path.file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with("config.json.corrupt-")
+            })
+            .unwrap();
+        assert_eq!(std::fs::read(backup.join("config.json")).unwrap(), broken);
+    }
+
     #[test]
     fn patch_setup_repairs_missing_files_and_rerun_replaces_saved_paths() {
         let scratch = crate::fixtures::ScratchDirectory::new("PATCH_SETUP_UI");
@@ -1067,7 +1244,7 @@ mod tests {
             assert_eq!(source.version, label);
             let report = SetupReport::inspect(source, &paths).unwrap();
             let mut ui = Ui::new(vec![]);
-            let file = temp.path().join(label).join("config/config.json");
+            let file = temp.path().join("storage").join(label).join("config.json");
             assert!(
                 finish(
                     paths,
@@ -1370,7 +1547,10 @@ mod tests {
         assert_eq!(paths.assets, defaults.assets);
         assert_eq!(std::fs::read(&config).unwrap(), original);
         assert_eq!(
-            std::fs::read_dir(config.parent().unwrap()).unwrap().count(),
+            std::fs::read_dir(config.parent().unwrap())
+                .unwrap()
+                .filter(|entry| entry.as_ref().unwrap().file_name() != ".openmt-write.lock")
+                .count(),
             1
         );
         assert!(!notices.is_empty());

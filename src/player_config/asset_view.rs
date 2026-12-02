@@ -24,7 +24,8 @@ pub(super) fn prepare(paths: &mut GamePaths, config_directory: &Path) -> Result<
         Sha256::digest(source.as_os_str().as_encoded_bytes())
     );
     let view = config_directory.join("installations").join(key);
-    fs::create_dir_all(&view).map_err(|e| format!("Cannot create '{}': {e}", view.display()))?;
+    crate::durable_write::create_directories(&view)
+        .map_err(|e| format!("Cannot create '{}': {e}", view.display()))?;
     for name in ["parameters", "scripts", "profiles", "US"] {
         let target = source.content_join(name);
         if target.is_dir() {

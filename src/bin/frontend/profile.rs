@@ -77,8 +77,8 @@ impl Profiles {
         });
         self.save()?;
         // Once the profile list is published, a cleanup error must not roll
-        // the in-memory selection back to a deleted profile. Registration
-        // retries cleanup before that same encoded identity can be reused.
+        // the in-memory selection back to a deleted profile. Cleanup belongs
+        // only to this confirmed deletion, never to later registration.
         if let Err(error) = self.clear_orphan_progress(&name) {
             eprintln!("Profile progress cleanup: {error}");
         }
@@ -91,6 +91,7 @@ impl Profiles {
         Ok(())
     }
     fn load(root: PathBuf) -> Result<Self, String> {
+        openmt2001::durable_write::source_paths::check_profile(&root).map_err(|e| e.to_string())?;
         let path = root.join("profiles.txt");
         let raw = match fs::read_to_string(&path) {
             Ok(s) => s,
@@ -136,8 +137,6 @@ impl Profiles {
         })
     }
     fn save(&self) -> Result<(), String> {
-        let root = self.path.parent().ok_or("profile directory")?;
-        fs::create_dir_all(root).map_err(|e| e.to_string())?;
         let raw = format!(
             "OpenMT2001 profiles 1\n{}\n{}",
             self.current.map_or(-1, |i| i as i32),
@@ -146,9 +145,7 @@ impl Profiles {
                 .map(|n| format!("{n}\n"))
                 .collect::<String>()
         );
-        let temporary = root.join("profiles.tmp");
-        fs::write(&temporary, raw).map_err(|e| e.to_string())?;
-        fs::rename(&temporary, &self.path).map_err(|e| e.to_string())
+        openmt2001::durable_write::write(&self.path, raw.as_bytes()).map_err(|e| e.to_string())
     }
 }
 /// A stored or entered profile name: printable Windows-1252 text within the
@@ -718,9 +715,8 @@ impl Profile {
                     self.open_notice(Notice::Duplicate);
                     return Ok(());
                 }
-                self.store.clear_orphan_progress(name)?;
-                self.store.clear_orphan_options(name)?;
-                self.store.clear_orphan_saves(name)?;
+                // A lost index does not make surviving profile files disposable.
+                // Re-registering this encoded identity recovers its existing data.
                 self.store.names.push(name.clone());
                 self.chosen = Some(self.store.names.len() - 1);
                 self.store.current = self.chosen;
@@ -1203,6 +1199,56 @@ mod tests {
     }
 
     #[test]
+    fn registration_after_index_loss_preserves_surviving_profile_files() {
+        let scratch = Scratch::new();
+        let mut profile = scratch.load();
+        profile.input("Birch");
+        profile.activate(0);
+        assert!(profile.error.is_none());
+        let identity = b"Birch";
+        let selected = crate::save_menu::selected_profile_root(&scratch.0, identity);
+        let options = crate::profile_settings::profile_path(&scratch.0, identity);
+        let paths = [
+            crate::campaign_store::profile_path(&scratch.0, identity),
+            options.clone(),
+            options.with_extension("board"),
+            crate::preferred_token::path(&scratch.0, identity),
+            crate::profile_settings::session_name_path(&selected),
+            selected.join("saves").join("Invented.sav"),
+        ];
+        for (i, path) in paths.iter().enumerate() {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, format!("invented surviving data {i}")).unwrap();
+        }
+        fs::remove_file(scratch.0.join("profiles.txt")).unwrap();
+
+        let mut recovered = scratch.load();
+        recovered.input("Birch");
+        recovered.activate(0);
+        assert!(recovered.error.is_none(), "{:?}", recovered.error);
+        assert_eq!(scratch.load().store.current_code_page().unwrap(), identity);
+        for (i, path) in paths.iter().enumerate() {
+            assert_eq!(
+                fs::read(path).unwrap(),
+                format!("invented surviving data {i}").as_bytes()
+            );
+        }
+
+        // An explicit confirmed Delete still owns removal of these files.
+        recovered.open_selection();
+        recovered.activate(1);
+        recovered.activate(0);
+        assert!(recovered.error.is_none());
+        for path in paths {
+            assert!(
+                !path.exists(),
+                "{} survived confirmed Delete",
+                path.display()
+            );
+        }
+    }
+
+    #[test]
     fn opening_selection_reveals_active_row_on_every_open() {
         let scratch = Scratch::new();
         for (active, first) in [(0, 0), (3, 0), (6, 0), (7, 1), (9, 3)] {
@@ -1549,9 +1595,8 @@ mod tests {
         profile.input("Alice");
         profile.activate(0);
         assert!(profile.error.is_some());
-        // The temporary write succeeded; publishing over the blocking
-        // directory failed, rather than an unrelated registration operation.
-        assert!(scratch.0.join("profiles.tmp").is_file());
+        // Failed publication removes staging and preserves the blocking entry.
+        assert!(!scratch.0.join(".openmt-write.tmp").exists());
         assert!(scratch.0.join("profiles.txt").is_dir());
         assert!(profile.visible && profile.first_registration);
         assert_eq!(profile.name.as_deref(), Some("Alice"));

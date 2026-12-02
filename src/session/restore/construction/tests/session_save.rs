@@ -115,6 +115,13 @@ fn encode_with_cards(
     for i in 0..4 {
         put(&mut lights, i * 24 + 4, 1);
     }
+    let mut saved_player_metadata = [[0; 48]; 6];
+    for (metadata, player) in saved_player_metadata
+        .iter_mut()
+        .zip(&roster.manager.players)
+    {
+        metadata[4..8].copy_from_slice(&player.bytes[0x154..0x158]);
+    }
     let projection = SaveProjection {
         script_camera,
         live_commands: queue,
@@ -140,7 +147,7 @@ fn encode_with_cards(
         catalog: &catalog,
         campaign_profile: &None,
         skirmish_map: &None,
-        saved_player_metadata: &[[0; 48]; 6],
+        saved_player_metadata: &saved_player_metadata,
         history: &Default::default(),
         random_registry: &crate::player_manager::RandomRegistry {
             process: [1, 2, 3],

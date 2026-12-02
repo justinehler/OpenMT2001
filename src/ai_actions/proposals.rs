@@ -50,7 +50,8 @@ pub fn duplicate(player: &Player, proposal: &[u8; 0x68]) -> Result<bool, String>
     Ok(false)
 }
 ///478240 returns after all stores and increments the shared identity sequence.
-/// No-free-slot native writes before the offer bank are explicitly unsupported.
+/// A full bank retains index -1: its write lands in the preceding player bytes.
+/// Reproduce that retained-state overwrite without indexing outside the buffer.
 pub fn admit(
     player: &mut Player,
     proposal: &mut [u8; 0x68],
@@ -87,24 +88,24 @@ pub fn admit(
         total.add_f32(f32::from_bits(word(&player.bytes, 0x1430)))?;
         put(&mut player.bytes, 0x1430, total.to_f32().to_bits());
     }
-    let index = (0..10)
-        .find(|&i| {
-            let at = 0x248 + i * 0x68;
-            [8, 0x10, 0xc]
+    let selected = (0..10).find(|&i| {
+        let at = 0x248 + i * 0x68;
+        [8, 0x10, 0xc]
+            .iter()
+            .all(|&a| word(&player.bytes, at + a) == 0)
+            && [0x14, 0x18]
                 .iter()
-                .all(|&a| word(&player.bytes, at + a) == 0)
-                && [0x14, 0x18]
-                    .iter()
-                    .all(|&a| word(&player.bytes, at + a) == u32::MAX)
-        })
-        .ok_or("AI proposal native no-free-slot overwrite is unsupported")?;
-    let at = 0x248 + index * 0x68;
+                .all(|&a| word(&player.bytes, at + a) == u32::MAX)
+    });
+    let (at, slot) = selected.map_or((0x248 - 0x68, u8::MAX), |index| {
+        (0x248 + index * 0x68, index as u8)
+    });
     let next = word(&player.bytes, at + 0x20);
     let previous = word(&player.bytes, at + 0x24);
     player.bytes[at..at + 0x68].copy_from_slice(proposal);
     put(&mut player.bytes, at + 0x20, next);
     put(&mut player.bytes, at + 0x24, previous);
-    player.bytes[at + 4] = index as u8;
+    player.bytes[at + 4] = slot;
     let owner = u32::from(player.bytes[0x1bc]);
     put(&mut player.bytes, at + 0x18, owner);
     *identity = identity.wrapping_add(1);
@@ -226,6 +227,59 @@ pub fn transaction(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn full_bank_keeps_reservation_and_writes_preceding_retained_record() {
+        let mut player = Player {
+            reference: 0x1234_0000,
+            bytes: vec![0; 0x1e50],
+            auxiliaries: vec![],
+        };
+        player.bytes[0x1bc] = 3;
+        player.bytes[0x1404] = 10;
+        put(&mut player.bytes, 0x1430, 17.5f32.to_bits());
+        // Ten ready proposals form the complete retained list. The incoming
+        // proposal differs from every row, so it must reach the free-slot scan.
+        for index in 0..10 {
+            let at = 0x248 + index * 0x68;
+            put(&mut player.bytes, at + 8, 1);
+            put(&mut player.bytes, at + 0x10, 4);
+            let next = if index < 9 {
+                player.reference + (at + 0x68) as u32
+            } else {
+                0
+            };
+            put(&mut player.bytes, at + 0x20, next);
+        }
+        let at = 0x248 - 0x68;
+        put(&mut player.bytes, at + 0x20, 0x1234_5678);
+        put(&mut player.bytes, at + 0x24, 0x8765_4321);
+        let before = player.bytes.clone();
+        let mut proposal = [0x35; 0x68];
+        put(&mut proposal, 8, 1);
+        put(&mut proposal, 0x10, 6);
+        put(&mut proposal, 0x4c, 43.75f32.to_bits());
+        let mut identity = 73;
+        assert!(
+            admit(&mut player, &mut proposal, &mut identity, |_, _, _| {
+                panic!("no quote callback for this proposal")
+            })
+            .unwrap()
+        );
+        let mut expected = before;
+        expected[at..at + 0x68].copy_from_slice(&proposal);
+        put(&mut expected, at + 0x20, 0x1234_5678);
+        put(&mut expected, at + 0x24, 0x8765_4321);
+        expected[at + 4] = u8::MAX;
+        put(&mut expected, at + 0x18, 3);
+        put(&mut expected, at, 74);
+        expected[0x1404] = 11;
+        put(&mut expected, 0x1430, 60.5f32.to_bits());
+        assert_eq!(identity, 74);
+        assert_eq!(word(&proposal, 0x60), 43.75f32.to_bits());
+        assert_eq!(player.bytes, expected);
+    }
+
     struct Reader<'a>(&'a [u8]);
     impl<'a> Reader<'a> {
         fn take(&mut self, n: usize) -> &'a [u8] {

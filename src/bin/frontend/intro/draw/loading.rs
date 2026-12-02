@@ -19,7 +19,7 @@ impl Intro {
                 self.loading = None;
                 let refreshing = self.refreshing_fresh;
                 self.refreshing_fresh = false;
-                let result = result.and_then(|loaded| {
+                let result = result.and_then(|mut loaded| {
                     let camera_initial = if loaded.camera_publisher.is_some() {
                         Some(camera_producer::Initial::from_loaded(&loaded, camera_producer::Controls {
                                 camera: inspection_camera, controls: inspection_controls,
@@ -474,6 +474,17 @@ impl Intro {
                         view.return_camera = initial.normal_return;
                         view.camera_producer = Some(camera_producer::Producer::attach(&mut self.camera_parked,
                             loaded.camera_publisher.expect("prepared unique publisher"), &initial)?);
+                    }
+                    if !refreshing
+                        && let Err(error) = loaded.interim_load_mode.install(
+                            &mut view, &self.assets.selection, self.assets.navigation.camera,
+                        )
+                    {
+                        if let Some(producer) = view.camera_producer.take() {
+                            let (owner, _) = producer.retire();
+                            self.camera_parked = Some(owner);
+                        }
+                        return Err(error.into());
                     }
                     Ok((view, plan, camera_inbox, property_install,pending_music_era))
                 });

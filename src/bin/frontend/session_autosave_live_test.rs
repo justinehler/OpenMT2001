@@ -8,6 +8,21 @@ use std::{path::Path, sync::Arc};
 
 use openmt2001::scheduler;
 
+fn assert_save_directory(directory: &Path, saves: &[&str]) {
+    let mut actual: Vec<_> = std::fs::read_dir(directory)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    // Durable writers retain one lock inode so concurrent writers cannot
+    // acquire different locks. Every other entry must be a published save;
+    // this still detects leaked staging files, backups and extra saves.
+    let mut expected = vec![".openmt-write.lock".to_owned()];
+    expected.extend(saves.iter().map(|name| (*name).to_owned()));
+    actual.sort();
+    expected.sort();
+    assert_eq!(actual, expected);
+}
+
 fn presentation(event: crate::fresh_city::tick::Event<'_>) -> Result<u32, String> {
     use crate::fresh_city::tick::Event;
     match event {
@@ -189,7 +204,7 @@ fn run(era: bool) {
         assert!(matches!(real_host.autosave_status,Some(crate::save_menu::AutosaveStatus::Failed{
             error:crate::save_menu::AutosaveFailure::UnsupportedCamera,..})));
         assert_eq!(std::fs::read(&prior).unwrap(),bytes);
-        assert_eq!(std::fs::read_dir(prior.parent().unwrap()).unwrap().count(),1);
+        assert_save_directory(prior.parent().unwrap(), &["autosave.sav"]);
         // The actual Host derives93bbb9 from network state, without a new option.
         recovering.world.clock.calendar=[23,0,0,23,0];recovering.world.clock.timing=[1000,624,624,14999,0,1];
         real_host.autosave_status=None;real_host.policy.scheduler.network_enabled=true;
@@ -275,7 +290,7 @@ fn run(era: bool) {
             assert!(matches!(real_host.autosave_status,Some(crate::save_menu::AutosaveStatus::Failed{
                 error:crate::save_menu::AutosaveFailure::UnsupportedState(_),..})));
             assert_eq!(std::fs::read(&prior).unwrap(),automatic);
-            assert_eq!(std::fs::read_dir(prior.parent().unwrap()).unwrap().count(),2);
+            assert_save_directory(prior.parent().unwrap(), &["autosave.sav", "SameSnapshot.sav"]);
         }
 
     }).unwrap().join().unwrap();
@@ -390,7 +405,7 @@ fn tutorial_midnight_publishes_overwrites_and_restarts_original_scripts() {
         let replaced = std::fs::read(&destination).unwrap();
         assert_ne!(bytes, replaced);
         assert_eq!(SaveFile::parse(&replaced).unwrap().clock().unwrap().calendar, [0, 0, 0, 23, 2]);
-        assert_eq!(std::fs::read_dir(destination.parent().unwrap()).unwrap().count(), 1);
+        assert_save_directory(destination.parent().unwrap(), &["autosave.sav"]);
         source.world.clock.calendar = [23, 0, 0, 23, 2];
         source.world.clock.timing = [3000, 1874, 624, 14999, 0, 1];
         host.policy.scheduler.network_enabled = true;
