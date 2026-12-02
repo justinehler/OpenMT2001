@@ -503,3 +503,19 @@ pub const LOBBY_READY_END: usize = 24;
 pub const LOBBY_CANCEL: usize = 24;
 pub const LOBBY_LAUNCH: usize = 25;
 pub const LOBBY_CANCEL_PANELS: [u8; 2] = [4, 21];
+
+pub const FRONT_HUB_SPAN: u32 = 0x3b8;
+pub const FRONT_HUB_SLOTS: [usize; 7] = [1, 6, 0, 2, 4, 3, 5];
+pub const FRONT_HUB_FINGERPRINT_BOUNDS: [[f32; 4]; 3] = [
+    [0., 0., 200., 100.],
+    [0., 35., 200., 100.],
+    [0., 50., 200., 100.],
+];
+pub const FRONT_HUB_FINGERPRINT_FONTS: [u32; 3] = [4, 2, 2];
+pub const FRONT_HUB_FINGERPRINT_STYLE: u32 = 1;
+pub const FRONT_HUB_ACTION_FONT: u32 = 4;
+pub const FRONT_HUB_TARGETS: [u8; 6] = [16, 18, 21, 1, 11, 5];
+pub const FRONT_HUB_IDLE_LIMIT: i32 = 6000;
+pub const FRONT_HUB_ORBIT: [f32; 6] = [-53., 5., 44., 30., 30., 0.0005];
+pub const FRONT_HUB_ORBIT_HIGH: f32 = 15.;
+pub const FRONT_HUB_CAMERA_KIND: i32 = 15;
