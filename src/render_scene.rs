@@ -4928,3 +4928,36 @@ mod road_era_tests;
 #[cfg(test)]
 #[path = "render_scene/draw_distance_tests.rs"]
 mod draw_distance_tests;
+
+#[cfg(any(test, feature = "test-support"))]
+impl Scene {
+    pub fn routing_test_fixture() -> Self {
+        Self {
+            draws: Default::default(),
+            descriptor_spans: Default::default(),
+            camera: Default::default(),
+            world_size: Default::default(),
+            fog: Default::default(),
+            building_count: Default::default(),
+            city_structures: Default::default(),
+            category_model_heights: Default::default(),
+            inspection_buildings: Default::default(),
+            saved_category_owners: Default::default(),
+            saved_business_catalog: Default::default(),
+            saved_commodity_rows: Default::default(),
+            saved_players: Default::default(),
+            vertex_count: Default::default(),
+            diagnostics: Default::default(),
+            animation: Default::default(),
+            runtime_patches: Default::default(),
+            ground_colors: Default::default(),
+            street_furniture: Default::default(),
+            street_furniture_era: Default::default(),
+            street_furniture_detail: Default::default(),
+            halos: Default::default(),
+            station_details: Default::default(),
+            road_pages: Default::default(),
+            road_era: Default::default(),
+        }
+    }
+}

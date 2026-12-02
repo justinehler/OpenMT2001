@@ -416,3 +416,18 @@ mod tests {
         }
     }
 }
+
+// Inert resources for CPU input routing; never rendered or played.
+#[cfg(any(test, feature = "test-support"))]
+impl Assets {
+    pub fn routing_test_fixture() -> Self {
+        Self {
+            border: Default::default(),
+            pages: Default::default(),
+            tab: Default::default(),
+            strings: Default::default(),
+            labels: Default::default(),
+            root_bounds: std::array::from_fn(|_| Default::default()),
+        }
+    }
+}

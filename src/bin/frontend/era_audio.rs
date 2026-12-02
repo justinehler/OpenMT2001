@@ -763,3 +763,15 @@ impl Player {
             .map(|song| (song.is_paused(), song.volume()))
     }
 }
+
+// Inert resources for CPU input routing; never rendered or played.
+#[cfg(any(test, feature = "test-support"))]
+impl Assets {
+    pub fn routing_test_fixture() -> Self {
+        Self {
+            songs: std::array::from_fn(|_| Default::default()),
+            before_six: Default::default(),
+            ffmpeg: Default::default(),
+        }
+    }
+}

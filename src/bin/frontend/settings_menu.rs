@@ -1935,3 +1935,28 @@ mod settings_draw_tests;
 
 #[path = "settings_board.rs"]
 mod board_panel;
+
+// Inert resources for CPU input routing; never rendered or played.
+#[cfg(any(test, feature = "test-support"))]
+impl Assets {
+    pub fn routing_test_fixture() -> Self {
+        Self {
+            panels: std::array::from_fn(|_| Panel {
+                base: Default::default(),
+                regions: Default::default(),
+            }),
+            boards: Default::default(),
+            board_pitch: Default::default(),
+            fonts: Default::default(),
+            font1: Default::default(),
+            font3: Default::default(),
+            slider_textures: Default::default(),
+            radio_buttons: std::array::from_fn(|_| crate::ui::Surface::solid()),
+            checkboxes: std::array::from_fn(|_| crate::ui::Surface::solid()),
+            tab: Default::default(),
+            tab1: Default::default(),
+            tab3: Default::default(),
+            strings: Default::default(),
+        }
+    }
+}

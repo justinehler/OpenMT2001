@@ -621,3 +621,19 @@ fn peer_names_all_bytes_lengths_and_format_tokens_stay_literal_in_auction_notice
         }
     }
 }
+
+// Inert resources for CPU input routing; never rendered or played.
+#[cfg(any(test, feature = "test-support"))]
+impl Assets {
+    pub fn routing_test_fixture() -> Self {
+        Self {
+            layouts: Default::default(),
+            portraits: Default::default(),
+            buttons: std::array::from_fn(|_| crate::ui::Surface::solid()),
+            fonts: std::array::from_fn(|_| Default::default()),
+            tabs: std::array::from_fn(|_| Default::default()),
+            strings: Default::default(),
+            category_titles: std::array::from_fn(|_| Default::default()),
+        }
+    }
+}
