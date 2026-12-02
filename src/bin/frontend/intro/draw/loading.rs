@@ -336,6 +336,7 @@ impl Intro {
                         people,
                         people_pending: None,
                         last_people_query: Instant::now(),
+                        marker_updates: Default::default(),
                         vehicles,
                         vehicles_pending: None,
                         transport,

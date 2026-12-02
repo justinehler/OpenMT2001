@@ -135,6 +135,7 @@ fn inspection(assets: &Assets) -> Inspection {
         people: None,
         people_pending: None,
         last_people_query: std::time::Instant::now(),
+        marker_updates: Default::default(),
         vehicles: None,
         vehicles_pending: None,
         transport: None,

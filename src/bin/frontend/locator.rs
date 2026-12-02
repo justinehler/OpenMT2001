@@ -4601,6 +4601,24 @@ impl Locator {
         self.open = true;
         self.dirty = true;
     }
+    pub fn apply_people_markers(&mut self, markers: Vec<crate::people_markers::Marker>) {
+        let report = self
+            .city_people
+            .get_or_insert_with(|| crate::city_people::Report {
+                initialized: false,
+                rows: vec![],
+                markers: vec![],
+            });
+        if report.markers != markers {
+            report.markers = markers;
+            self.dirty = true;
+        }
+    }
+    pub fn resident_markers(&self) -> &[crate::people_markers::Marker] {
+        self.city_people
+            .as_ref()
+            .map_or(&[], |report| report.markers.as_slice())
+    }
     pub fn apply_people_rows(&mut self, rows: Vec<crate::city_people::Row>) {
         if let Some(report) = &mut self.city_people
             && report.rows != rows

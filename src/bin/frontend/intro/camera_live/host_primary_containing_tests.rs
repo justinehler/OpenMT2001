@@ -104,6 +104,7 @@ pub(crate) fn inspection_products(
         people: None,
         people_pending: None,
         last_people_query: now,
+        marker_updates: Default::default(),
         vehicles: None,
         vehicles_pending: None,
         transport: None,

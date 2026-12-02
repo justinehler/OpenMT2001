@@ -911,6 +911,13 @@ impl SceneInputs {
                             FreshRequest::NextCitizen { after, reply } => {
                                 let _ = reply.send(citizen::Snapshot::next(&session, after));
                             }
+                            FreshRequest::ResidentMarkers { reply } => {
+                                let _ = reply.send(openmt2001::people_markers::from_world(
+                                    &session.world,
+                                    assets.image,
+                                    &session.roster.manager,
+                                ));
+                            }
                             FreshRequest::Residents { reply } => {
                                 let result = crate::people_scene::Layer::from_resources(
                                     &session,
