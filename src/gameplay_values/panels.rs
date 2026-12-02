@@ -372,3 +372,11 @@ pub const RESUME_MENU_MODE: i32 = 4;
 pub const RESUME_CLICK_EVENT: u32 = 12;
 
 pub const FRONTEND_CONFIRMATION_SPAN: u32 = 0x388;
+
+// Secondary name entry construction.
+pub const FRONTEND_ACTION_FONT: u32 = 1;
+pub const FRONTEND_INPUT_STYLE: u32 = 4;
+pub const FRONTEND_REGISTRATION_SPAN: u32 = 0x49c;
+pub const FRONTEND_REGISTRATION_TITLE: u32 = 0x645;
+pub const FRONTEND_REGISTRATION_WIDTH: i32 = 0x5a;
+pub const FRONTEND_NAME_LENGTH: i32 = 0xd7;
