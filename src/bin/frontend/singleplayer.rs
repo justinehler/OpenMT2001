@@ -277,6 +277,99 @@ mod campaign_picker_tests {
         }
 
         #[test]
+        fn completed_catalog_rows_outside_the_view_do_not_paint_ticks() {
+            let ids = [100140, 100141, 100142, 100143];
+            let mut records = catalog(&ids);
+            for id in ids {
+                records.set_level_info(id as u32, 0, [1, 0, 0]);
+            }
+            let mut picker = open(records);
+            picker.tutorial_panel.bounds[8][3] = 127.;
+            picker.tab = picker.scenario_list_tab.clone();
+            picker.title_tab = picker.tab.clone();
+            picker.fonts = vec![Surface::solid(), Surface::solid()];
+            picker.scenario_list_fonts = picker.fonts.clone();
+            picker.title_fonts = picker.fonts.clone();
+            picker.generic = vec![Surface::solid(); TUTORIAL_COMPLETION_TICK + 1];
+            let visible = picker.tutorial_list_layout().unwrap().visible_rows();
+            assert!(visible > 0 && visible < ids.len());
+            assert_eq!(picker.count(), ids.len() + 2);
+            let surfaces = picker.tutorial_surfaces(None, false).unwrap();
+            let text_and_shapes = 1
+                + picker.fonts.len()
+                + picker.scenario_list_fonts.len()
+                + picker.title_fonts.len();
+            assert_eq!(surfaces.len() - text_and_shapes, visible);
+        }
+
+        #[test]
+        fn duplicate_ids_preserve_each_rows_title_and_pending_state() {
+            let mut records = Catalog::default();
+            for (directory, title, description) in [
+                ("amber", "Amber sail", "First invented lesson."),
+                ("blue", "Blue oar", "Second invented lesson."),
+            ] {
+                records
+                    .register(
+                        Registration {
+                            id: 100161,
+                            directory: directory.as_bytes().to_vec(),
+                            labels: Labels::Literal {
+                                title: title.as_bytes().to_vec(),
+                                description: description.as_bytes().to_vec(),
+                            },
+                            checksum: 0,
+                        },
+                        false,
+                        true,
+                    )
+                    .unwrap();
+            }
+            // SetLevelInfo updates only the first matching record. Native open
+            // still discovers the second registration's own unfinished flags.
+            records.set_level_info(100161, 0, [0, 1, 0]);
+            let mut picker = open(records);
+            assert_eq!(picker.tutorial_index, Some(1));
+            picker.tab = picker.scenario_list_tab.clone();
+            picker.title_tab = picker.tab.clone();
+            picker.fonts = vec![Surface::solid(), Surface::solid()];
+            picker.scenario_list_fonts = picker.fonts.clone();
+            picker.title_fonts = picker.fonts.clone();
+            picker.tutorial_panel.bounds[10] = [340., 97., 600., 117.];
+            picker.tutorial_panel.bounds[11] = [340., 120., 600., 270.];
+            let surfaces = picker.tutorial_surfaces(None, false).unwrap();
+            let mut expected = picker.scenario_list_fonts.clone();
+            for (row, title) in ["Amber sail", "Blue oar"].into_iter().enumerate() {
+                ui::list_text(
+                    &mut expected,
+                    &picker.scenario_list_tab,
+                    &ascii(title),
+                    picker.tutorial_list_layout().unwrap(),
+                    row,
+                )
+                .unwrap();
+            }
+            // Details and launch resolve the row's locator ID to the first
+            // single-player record, as 49cc00 does, unlike the row captions.
+            CampaignDescription::child(
+                &picker.scenario_list_tab,
+                &ascii("First invented lesson."),
+                picker.tutorial_panel.bounds[11],
+            )
+            .unwrap()
+            .paint(&mut expected, &picker.scenario_list_tab, 0)
+            .unwrap();
+            for (page, expected) in expected.iter().enumerate() {
+                assert_eq!(surfaces[3 + page].vertices, expected.vertices);
+            }
+            picker.activate(0);
+            assert!(matches!(
+                picker.request.unwrap().preview,
+                Preview::Scenario(100161)
+            ));
+        }
+
+        #[test]
         fn open_and_reload_preselect_first_unfinished_registered_row() {
             let scratch = Scratch::new();
             let mut records = catalog(&[100099, 100044, 100033]);
@@ -2136,15 +2229,30 @@ fn scenario_cup_rect(row: usize, cup: usize) -> [f32; 4] {
     [left, top, left + 17., top + 14.]
 }
 
+fn tutorial_level(
+    catalog: Option<&openmt2001::level_catalog::Catalog>,
+    id: u32,
+) -> Option<&openmt2001::level_catalog::Level> {
+    catalog?
+        .levels
+        .iter()
+        .find(|level| level.single_player() && level.id() == id)
+}
+
 fn tutorial_completed(catalog: Option<&openmt2001::level_catalog::Catalog>, id: u32) -> [bool; 3] {
-    catalog
-        .and_then(|c| c.find(id).map(|i| c.levels[i].completed()))
+    tutorial_level(catalog, id)
+        .map(|level| level.completed())
         .unwrap_or([false; 3])
+}
+
+struct TutorialRow<'a> {
+    id: u32,
+    record: Option<&'a openmt2001::level_catalog::Level>,
 }
 
 fn tutorial_rows(
     catalog: Option<&openmt2001::level_catalog::Catalog>,
-) -> impl Iterator<Item = u32> {
+) -> impl Iterator<Item = TutorialRow<'_>> {
     // 49c800 preserves registration order, taking only single-player records
     // with the tutorial flag. Unlock and custom flags do not filter this list.
     let registered = catalog.into_iter().flat_map(|catalog| {
@@ -2152,24 +2260,29 @@ fn tutorial_rows(
             .levels
             .iter()
             .filter(|level| level.single_player() && level.tutorial())
-            .map(|level| level.id())
+            .map(|level| TutorialRow {
+                id: level.id(),
+                record: Some(level),
+            })
     });
     // Fixed-list fallback only when no records are available. A populated
     // catalog with no tutorial registrations intentionally produces no rows.
     let fallback = crate::scenarios::TUTORIALS
         .iter()
         .filter(move |_| catalog.is_none_or(|catalog| catalog.levels.is_empty()))
-        .map(|tutorial| tutorial.id);
+        .map(|tutorial| TutorialRow {
+            id: tutorial.id,
+            record: None,
+        });
     registered.chain(fallback)
 }
 
 fn tutorial_preselection(catalog: &openmt2001::level_catalog::Catalog) -> Option<usize> {
     // 49c890 skips tutorials completed at any difficulty. When all are done,
     // the original requests the row past the list, leaving no visible selection.
-    tutorial_rows(Some(catalog)).position(|id| {
-        !tutorial_completed(Some(catalog), id)
-            .into_iter()
-            .any(|done| done)
+    tutorial_rows(Some(catalog)).position(|row| {
+        row.record
+            .is_none_or(|level| level.completed() == [false; 3])
     })
 }
 
@@ -2179,7 +2292,9 @@ fn tutorial_tick_rows(
     // 49cb0a reads only the Easy flag, unlike the open-time selection rule.
     tutorial_rows(catalog)
         .enumerate()
-        .filter_map(move |(row, id)| tutorial_completed(catalog, id)[0].then_some(row))
+        .filter_map(move |(row, tutorial)| {
+            tutorial_completed(catalog, tutorial.id)[0].then_some(row)
+        })
 }
 
 fn tutorial_tick_rect(row: usize) -> [f32; 4] {
@@ -2878,6 +2993,14 @@ impl SinglePlayer {
         else {
             return fallback;
         };
+        self.record_text(level, title, fallback)
+    }
+    fn record_text(
+        &self,
+        level: &openmt2001::level_catalog::Level,
+        title: bool,
+        fallback: Vec<u8>,
+    ) -> Vec<u8> {
         match level.labels() {
             openmt2001::level_catalog::Labels::Localized {
                 title: name,
@@ -2905,7 +3028,11 @@ impl SinglePlayer {
     fn tutorial_record_text(&self, title: bool) -> Vec<u8> {
         self.tutorial_index
             .and_then(|row| tutorial_rows(self.catalog.as_ref()).nth(row))
-            .map(|id| self.scenario_record_text_at(id, title))
+            .map(|row| {
+                tutorial_level(self.catalog.as_ref(), row.id)
+                    .map(|level| self.record_text(level, title, vec![]))
+                    .unwrap_or_else(|| self.scenario_record_text_at(row.id, title))
+            })
             .unwrap_or_else(|| {
                 if title {
                     self.strings.get(0x66e).cloned().unwrap_or_default()
@@ -2985,7 +3112,10 @@ impl SinglePlayer {
                     let Some(row) = self.tutorial_index else {
                         return;
                     };
-                    let Some(id) = tutorial_rows(self.catalog.as_ref()).nth(row) else {
+                    let Some(id) = tutorial_rows(self.catalog.as_ref())
+                        .nth(row)
+                        .map(|row| row.id)
+                    else {
                         return;
                     };
                     let Some(catalog) = self.catalog.clone() else {
@@ -3352,7 +3482,7 @@ impl SinglePlayer {
             0xffffffff,
         )?;
         let layout = self.tutorial_list_layout()?;
-        for (row, id) in tutorial_rows(self.catalog.as_ref()).enumerate() {
+        for (row, tutorial) in tutorial_rows(self.catalog.as_ref()).enumerate() {
             ui::list_highlight(
                 &mut shapes,
                 layout,
@@ -3361,10 +3491,14 @@ impl SinglePlayer {
                 selected == Some(2 + row),
                 self.ui_tick,
             );
+            let title = match tutorial.record {
+                Some(level) => self.record_text(level, true, vec![]),
+                None => self.scenario_record_text_at(tutorial.id, true),
+            };
             ui::list_text(
                 &mut list_fonts,
                 &self.scenario_list_tab,
-                &self.scenario_record_text_at(id, true),
+                &title,
                 layout,
                 row,
             )?;
@@ -3404,7 +3538,10 @@ impl SinglePlayer {
         surfaces.extend(fonts);
         surfaces.extend(list_fonts);
         surfaces.extend(title_fonts);
-        for row in tutorial_tick_rows(self.catalog.as_ref()) {
+        // 49c970 visits only the list child's visible range when drawing ticks.
+        for row in
+            tutorial_tick_rows(self.catalog.as_ref()).filter(|&row| row < layout.visible_rows())
+        {
             self.image(
                 &mut surfaces,
                 TUTORIAL_COMPLETION_TICK,
