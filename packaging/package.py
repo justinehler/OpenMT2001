@@ -231,7 +231,13 @@ def archive(root, target):
                 bundle.write(path, path.relative_to(staging).as_posix())
     else:
         with tarfile.open(output, "w:gz") as bundle:
-            bundle.add(package, arcname=package.name)
+            def launcher_mode(member):
+                # File systems without Unix modes (Windows test runs) must still archive the launcher as 0755.
+                if member.name.endswith("/OpenMT2001.desktop"):
+                    member.mode = 0o755
+                return member
+
+            bundle.add(package, arcname=package.name, filter=launcher_mode)
             if target.startswith("macos-"):
                 bundle.add(staging / START_GUIDE, arcname=START_GUIDE)
     return output
