@@ -340,8 +340,8 @@ impl CpuDescriptor {
             position: [0.; 3],
             frame: 0,
             alpha: 255,
-            angle_x: 180.,
-            kind: 11,
+            angle_x: openmt2001::gameplay_values::panels::FRONTEND_DESCRIPTOR_ANGLE,
+            kind: openmt2001::gameplay_values::panels::FRONTEND_DESCRIPTOR_KIND,
             definition: model.definition,
         })
     }
@@ -449,6 +449,26 @@ impl CpuResources {
         let descriptor = CpuDescriptor::archive(self.model(entry.id)?, group)?;
         self.descriptors.insert(entry.id, descriptor);
         Ok(entry.id)
+    }
+    /// Bind one supplied model for an independent specialized-layout caller.
+    /// Containing groups instead load the complete catalog before ordinal copies.
+    pub(super) fn insert_group_model(
+        &mut self,
+        models: &openmt2001::game_data::interface::PanelModels,
+        group: super::navigation::Group,
+        model: CpuModel,
+    ) -> Result<(), String> {
+        let id = model.source.panel;
+        let entry = super::registration::entries(group)
+            .into_iter()
+            .find(|e| e.id == id)
+            .ok_or("Archive group model slot absent")?;
+        let super::registration::Descriptor::Model(ordinal) = entry.descriptor else {
+            return Err("Archive group model requires descriptor".into());
+        };
+        self.insert_unbound_group_model(models, model, group)?;
+        self.prepare_group_descriptor(group, ordinal)?;
+        Ok(())
     }
     pub fn descriptor(&self, id: PanelId) -> Result<&CpuDescriptor, String> {
         self.descriptors

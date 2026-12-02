@@ -805,3 +805,6 @@ pub(crate) mod secondary_construction;
 #[cfg(test)]
 #[path = "frontend_test_support.rs"]
 mod frontend_test_support;
+
+#[path = "frontend_controls.rs"]
+pub(crate) mod frontend_controls;

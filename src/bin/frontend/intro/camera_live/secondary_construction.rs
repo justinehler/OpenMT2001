@@ -85,6 +85,9 @@ impl Secondary {
         Ok(())
     }
     fn register(group: &mut PointerGroup, owner: &mut PanelOwner) -> Result<(), String> {
+        if owner.panel.group != Group::Secondary {
+            return Err("Secondary requires its own panel group".into());
+        }
         owner.register_in_group(group)
     }
 }
