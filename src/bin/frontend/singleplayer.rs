@@ -3983,6 +3983,11 @@ mod participant_biography_contract_tests {
             })
             .expect("fixture needs distinct active opponent");
         let other = menu.single.participant_character(slot).unwrap();
+        // Keep the supplied font and geometry, but exercise first-line state
+        // with invented biography text rather than a particular asset's prose.
+        let description = menu.single.characters[other].description;
+        menu.single.strings[description] =
+            ascii(&"Robin builds tiny gardens beside the river. ".repeat(12));
         let roster_before = menu
             .single
             .custom
@@ -4189,8 +4194,23 @@ mod participant_biography_contract_tests {
         assert_eq!(menu.single.request.as_ref().unwrap().profile_path, profile);
         menu.select(Some(1), false);
         menu.activate(); // actual Menu Back to Custom
+        assert!(menu.single.visible && !menu.single.character_screen);
+        assert_eq!(menu.single.custom.as_ref().unwrap().selected, None);
+        assert!(!menu.single.keyboard_enabled(0));
+        menu.select(Some(0), false);
+        menu.activate(); // rebuilt picker has no level selected; Start is disabled
+        assert!(!menu.single.character_screen);
+        assert!(menu.single.request.is_none());
+        assert!(matches!(
+            menu.single.custom.as_ref().unwrap().rows.get(row),
+            Some(custom::Row::Level(i)) if *i == chosen
+        ));
+        menu.select(Some(11 + row), false);
+        menu.activate(); // reselect the authored level in the rebuilt picker
+        assert!(menu.single.keyboard_enabled(0));
         menu.select(Some(0), false);
         menu.activate(); // reopen ordinary Character
+        assert!(menu.single.character_screen && !menu.single.busy);
         assert_eq!(menu.single.inspected_slot, 0);
         assert_eq!(menu.single.character, human);
         menu.single.inspected_slot = slot;
