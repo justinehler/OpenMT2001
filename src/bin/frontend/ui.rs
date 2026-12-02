@@ -951,8 +951,8 @@ pub fn text_widget_style5(
     Ok(())
 }
 /// Original 440650 style 9 used by Graphics Options. Each wrapped row is
-/// centered separately. Its vertical measure is the greatest glyph
-/// y-offset plus glyph height in that row, not the font's W line height.
+/// centered separately. Vertical centering uses the first row's greatest glyph
+/// y-offset plus height for every row; advancing still uses the W line height.
 pub fn text_widget_style9(
     pages: &mut [Surface],
     tab: &[u8],
@@ -978,23 +978,21 @@ pub fn text_widget_style9(
             &wrapped[range[0].min(end)..end]
         })
         .collect::<Vec<_>>();
-    let heights = rows
-        .iter()
-        .map(|row| {
-            row.iter()
-                .map(|&glyph| {
-                    let record = 4 + usize::from(glyph) * 44;
-                    let height =
-                        i32::from_le_bytes(tab[record + 36..record + 40].try_into().unwrap());
-                    let offset =
-                        i32::from_le_bytes(tab[record + 40..record + 44].try_into().unwrap());
-                    height + offset
-                })
-                .max()
-                .unwrap_or(0)
+    // 0x4406a0 calls 0x4e79b0 for row zero once, then reuses that
+    // extent for the entire block. Later rows cannot move the first baseline.
+    let first_height = rows
+        .first()
+        .into_iter()
+        .flat_map(|row| row.iter())
+        .map(|&glyph| {
+            let record = 4 + usize::from(glyph) * 44;
+            let height = i32::from_le_bytes(tab[record + 36..record + 40].try_into().unwrap());
+            let offset = i32::from_le_bytes(tab[record + 40..record + 44].try_into().unwrap());
+            height.wrapping_add(offset) as u32
         })
-        .collect::<Vec<_>>();
-    let total_height: i32 = heights.iter().sum();
+        .max()
+        .unwrap_or(0) as i32;
+    let total_height = first_height.wrapping_mul(rows.len().max(1) as i32);
     let w_at = 4 + usize::from(b'W' - 32) * 44 + 36;
     let line_advance = i32::from_le_bytes(tab[w_at..w_at + 4].try_into().unwrap());
     let mut y = bounds[1].trunc() + ((span[1] - f64::from(total_height)) * 0.5).trunc() as f32;

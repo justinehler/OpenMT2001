@@ -45,3 +45,49 @@ fn list_glyphs_retain_overhang_and_uvs_on_both_pages() {
         }
     }
 }
+
+#[test]
+fn style9_centers_mixed_rows_from_the_first_extent_and_keeps_line_pitch() {
+    let mut tab = font_table();
+    metric(&mut tab, 1, 36, 4);
+    metric(&mut tab, 1, 40, 1);
+    metric(&mut tab, 2, 36, 18);
+    metric(&mut tab, 2, 40, 2);
+    metric(&mut tab, usize::from(b'W' - 32), 36, 8);
+    let mut pages = [Surface::solid(), Surface::solid()];
+    text_widget_style9(&mut pages, &tab, &[1, 0, 2], [10., 20., 25., 70.], u32::MAX).unwrap();
+    let vertices = &pages[0].vertices;
+    assert_eq!(vertices.len(), 12);
+    assert_eq!(
+        vertices[2][1], 40.5,
+        "two rows use the first extent of five"
+    );
+    assert_eq!(vertices[8][1], 49.5, "second row advances by the W pitch");
+    let first_positions = vertices.iter().map(|v| [v[0], v[1]]).collect::<Vec<_>>();
+    metric(&mut tab, 2, 36, 31);
+    let mut taller = [Surface::solid(), Surface::solid()];
+    text_widget_style9(
+        &mut taller,
+        &tab,
+        &[1, 0, 2],
+        [10., 20., 25., 70.],
+        u32::MAX,
+    )
+    .unwrap();
+    assert_eq!(&taller[0].vertices[..6], &vertices[..6]);
+    assert_eq!(taller[0].vertices[8][1], first_positions[8][1]);
+}
+
+#[test]
+fn style9_empty_text_emits_no_geometry() {
+    let mut pages = [Surface::solid(), Surface::solid()];
+    text_widget_style9(
+        &mut pages,
+        &font_table(),
+        &[],
+        [10., 20., 25., 70.],
+        u32::MAX,
+    )
+    .unwrap();
+    assert!(pages.iter().all(|page| page.vertices.is_empty()));
+}
