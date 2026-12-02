@@ -490,3 +490,20 @@ pub const FRONTEND_BOARD_LABEL_IDS: [u32; 2] = [1568, 1569];
 pub const FRONTEND_BOARD_LABEL_FONTS: [u32; 2] = [4, 3];
 pub const FRONTEND_BOARD_CAPACITY: usize = 100;
 pub const FRONTEND_BOARD_LIST_BOTTOM: f32 = 2.;
+
+// Secondary save browser and native rich-list row semantics.
+pub const FRONTEND_SAVE_BROWSER_SPAN: u32 = 0x53c;
+pub const FRONTEND_SAVE_BROWSER_TITLE: u32 = 1626;
+pub const FRONTEND_SAVE_LABEL_COLOR: u8 = 16;
+pub const FRONTEND_SAVE_HEADING_IDS: [u32; 2] = [1627, 1633];
+pub const FRONTEND_SAVE_LIST_STYLES: [u32; 2] = [0, 2];
+pub const FRONTEND_SAVE_LIST_OFFSETS: [i32; 2] = [0, 3];
+pub const FRONTEND_SAVE_LIST_FONT: u32 = 2;
+pub const FRONTEND_SAVE_LIST_BOTTOM: f32 = 25.;
+pub const FRONTEND_SAVE_SELECTION_ACTIONS: [usize; 2] = [3, 1];
+pub const FRONTEND_SAVE_ASSOCIATION_ROW: usize = 1;
+pub const FRONTEND_SAVE_ASSOCIATION_VALUE: i32 = 1;
+pub const FRONTEND_RICH_ROW_COLORS: [u8; 4] = [10, 16, 0, 10];
+pub const FRONTEND_RICH_COLUMN_COLOR: u8 = 9;
+pub const FRONTEND_RICH_ITEM_MODE: u32 = 2;
+pub const FRONTEND_RICH_HEADER_MODE: u32 = 1;

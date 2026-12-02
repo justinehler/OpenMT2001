@@ -212,6 +212,7 @@ pub struct OrdinaryList {
     pub source_key: u32,
     pub bounds: [f32; 4],
     pub product: Option<List<WidgetId>>,
+    pub row_visuals: Vec<Box<Visual>>,
     pub indicator: Option<WidgetId>,
     pub field18: u32,
     birth: Option<ListBirth<WidgetId>>,
@@ -224,6 +225,7 @@ impl OrdinaryList {
             source_key,
             bounds,
             product: None,
+            row_visuals: Vec::new(),
             indicator: None,
             field18: 1,
             birth: Some(ListBirth::new(id)),
@@ -242,6 +244,19 @@ impl OrdinaryList {
                 .layout_retained(self.bounds, fonts, &mut self.field18)?,
         );
         self.birth = None;
+        Ok(())
+    }
+    /// Retain the concrete Visual belonging to each ordinary-list row.
+    pub fn ensure_rows(&mut self) -> Result<(), String> {
+        let list = self.product.as_mut().ok_or("Ordinary list incomplete")?;
+        list.ensure()?;
+        for entry in &list.entries[self.row_visuals.len()..] {
+            self.row_visuals.push(Box::new(Visual::normal_fields()));
+            let visual = self.row_visuals.last_mut().unwrap();
+            visual.initialize442600(entry.bounds[..4].try_into().unwrap())?;
+            visual.scalars.insert(0x13c, values::FRONTEND_ACTION_MODE);
+            visual.scalars.insert(0x2fc, 1);
+        }
         Ok(())
     }
     pub fn clear(&mut self, fonts: &mut Fonts) -> Result<(), String> {
@@ -277,6 +292,7 @@ pub struct Scroll {
     pub id: WidgetId,
     pub source_key: u32,
     pub track: [f32; 4],
+    pub disabled: u8,
     pub position: i32,
     pub extent: f32,
     pub vertical: bool,
@@ -298,6 +314,7 @@ impl Scroll {
             id,
             source_key,
             track: [0.; 4],
+            disabled: 0,
             position: 0,
             extent: values::FRONTEND_SCROLL_EXTENT,
             vertical,
