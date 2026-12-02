@@ -33,6 +33,8 @@ mod end_failure;
 pub(crate) mod focus;
 #[path = "intro/frontend_draw.rs"]
 mod frontend_draw;
+#[path = "intro/interim_load_mode.rs"]
+mod interim_load_mode;
 #[path = "intro/menu_preferences.rs"]
 pub(crate) mod menu_preferences;
 #[path = "intro/opening.rs"]
@@ -1012,6 +1014,7 @@ struct LoadedInspection {
     imported_cameras: Option<openmt2001::camera::bank::Capture>,
     saved_viewpoint: Option<(CameraSample, openmt2001::camera::BlockCamera)>,
     saved_prior_mode: Option<u32>,
+    interim_load_mode: interim_load_mode::Pending,
     saved_auction: Option<crate::session_save::AuctionContinuation>,
     restored_presentation: Vec<openmt2001::session::restore::Presentation>,
     auction_requests: Option<mpsc::Receiver<crate::auction_bridge::Request>>,
