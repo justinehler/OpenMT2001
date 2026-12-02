@@ -25,8 +25,8 @@ jobs:
       (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     environment: release
     runs-on: macos-15
-    # Apple's notary service can take well over 20 minutes for a first submission from a new team: wait up to 75.
-    timeout-minutes: 100
+    # Allow two notarization submissions, each waiting up to 75 minutes.
+    timeout-minutes: 150
     permissions:
       contents: read
     steps:
@@ -60,10 +60,6 @@ jobs:
         env:
           MACOS_SIGNED: ${{ steps.sign.outputs.signed }}
         run: test "$MACOS_SIGNED" = true
-      - name: Clean up macOS signing material
-        if: always()
-        shell: bash
-        run: bash packaging/cleanup-macos-signing.sh
       - name: Archive and inspect notarized package
         shell: bash
         run: |
@@ -88,6 +84,83 @@ jobs:
         with:
           name: openmt2001-macos-arm64-signed
           path: dist/openmt2001-macos-arm64.tar.gz
+          if-no-files-found: error
+          retention-days: 14
+
+      # Upload the signed, verified archive BEFORE the dmg steps so a dmg failure cannot lose it.
+      - name: Build macOS disk image from the stapled app
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash packaging/make-dmg-macos.sh _package/OpenMT2001.app dist/openmt2001-macos-arm64.dmg
+      - name: Sign and notarize macOS disk image
+        id: dmg-sign
+        shell: bash
+        env:
+          MACOS_CERT_P12_BASE64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+          APPLE_API_KEY_P8_BASE64: ${{ secrets.APPLE_API_KEY_P8_BASE64 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: bash packaging/sign-dmg-macos.sh dist/openmt2001-macos-arm64.dmg
+      - name: Require notarized disk image before publishing
+        shell: bash
+        env:
+          MACOS_DMG_SIGNED: ${{ steps.dmg-sign.outputs.signed }}
+        run: test "$MACOS_DMG_SIGNED" = true
+      - name: Clean up macOS signing material
+        if: always()
+        shell: bash
+        run: bash packaging/cleanup-macos-signing.sh
+      - name: Verify mounted macOS disk image
+        shell: bash
+        run: |
+          set -euo pipefail
+          dmg=dist/openmt2001-macos-arm64.dmg
+          python3 packaging/package.py inspect-dmg "$dmg"
+          hdiutil verify "$dmg"
+          hdiutil imageinfo "$dmg"
+          proof="$RUNNER_TEMP/dmg-proof"
+          mkdir -p "$proof"
+          ditto --rsrc --extattr "$dmg" "$proof/openmt2001-macos-arm64.dmg"
+          quarantine="0083;$(printf %x "$(date +%s)");Safari;"
+          xattr -w com.apple.quarantine "$quarantine" "$proof/openmt2001-macos-arm64.dmg"
+          mountpoint="$RUNNER_TEMP/dmgmount"
+          mkdir -p "$mountpoint"
+          trap 'hdiutil detach "$mountpoint"' EXIT
+          hdiutil attach -readonly -nobrowse -noverify -mountpoint "$mountpoint" "$proof/openmt2001-macos-arm64.dmg"
+          app="$mountpoint/OpenMT2001.app"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          test -L "$mountpoint/Applications"
+          test "$(readlink "$mountpoint/Applications")" = /Applications
+          test -f "$mountpoint/START HERE.txt"
+          diff -r "_package/OpenMT2001.app" "$app"
+          # The image stays read-only: quarantine a preserved copy of its app.
+          ditto --rsrc --extattr "$app" "$proof/OpenMT2001.app"
+          xattr -w com.apple.quarantine "$quarantine" "$proof/OpenMT2001.app"
+          hdiutil detach "$mountpoint"
+          trap - EXIT
+          check() {
+            printf 'Quarantine proof:'
+            printf ' %q' "$@"
+            printf '\n'
+            "$@"
+          }
+          check codesign --verify --deep --strict --verbose=2 "$proof/OpenMT2001.app"
+          check codesign --verify --strict --verbose=2 "$proof/openmt2001-macos-arm64.dmg"
+          check spctl --assess --type execute -vv "$proof/OpenMT2001.app"
+          check spctl --assess --type open --context context:primary-signature -vv "$proof/openmt2001-macos-arm64.dmg"
+          check xcrun stapler validate "$proof/OpenMT2001.app"
+          check xcrun stapler validate "$proof/openmt2001-macos-arm64.dmg"
+      - name: Remove macOS disk image scratch
+        if: always()
+        shell: bash
+        run: rm -rf "$RUNNER_TEMP/dmg-proof" "$RUNNER_TEMP/dmgmount"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: openmt2001-macos-arm64-dmg-signed
+          path: dist/openmt2001-macos-arm64.dmg
           if-no-files-found: error
           retention-days: 14
 
@@ -120,7 +193,12 @@ jobs:
           set -euo pipefail
           short="${GITHUB_SHA::7}"
           macos_notice='macOS build is ad-hoc sealed (not notarized)'
-          if [[ "$MACOS_SIGNED" == true ]]; then macos_notice='macOS build is Developer ID signed and notarized'; fi
+          if [[ "$MACOS_SIGNED" == true ]]; then
+            macos_notice='macOS build is Developer ID signed and notarized (archive)'
+            if [[ -f dist/openmt2001-macos-arm64.dmg ]]; then
+              macos_notice='macOS build is Developer ID signed and notarized (archive and dmg)'
+            fi
+          fi
           gh release delete nightly --cleanup-tag --yes 2>/dev/null || true
           gh release create nightly dist/* --prerelease --target "$GITHUB_SHA" \
             --title "Nightly alpha $(date -u +%F) ($short)" \

@@ -18,6 +18,8 @@ from windows_imports import check_windows_gui, check_windows_imports, pe_details
 from macos_app import png
 
 
+MACOS_DMG = "openmt2001-macos-arm64.dmg"
+
 TARGETS = ("linux-x86_64", "windows-x86_64", "macos-arm64")
 TARGET_TRIPLES = dict(zip(TARGETS, ("x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc", "aarch64-apple-darwin")))
 FFMPEG_LICENSES = ("COPYING.LGPLv2.1", "FFmpeg-LICENSE.md", "buildconf.txt", "license.txt", "SOURCE.txt")
@@ -292,10 +294,34 @@ def inspect(path):
     return names
 
 
+def inspect_dmg(path):
+    """Check the UDIF envelope; hdiutil verifies its compressed contents on macOS."""
+    size = path.stat().st_size
+    if size <= 512:
+        raise ValueError("DMG is too small for a UDIF payload and trailer")
+    with path.open("rb") as image:
+        image.seek(-512, os.SEEK_END)
+        trailer = image.read(512)
+    if trailer[:4] != b"koly":
+        raise ValueError("Missing UDIF trailer magic at EOF-512")
+    if int.from_bytes(trailer[8:12], "big") != 512:
+        raise ValueError("Invalid UDIF trailer size")
+    # Both the compressed data fork and XML block map must fit before the
+    # trailer. A signed image can also have a signature in that region.
+    for name, offset in (("data fork", 24), ("XML block map", 216)):
+        start = int.from_bytes(trailer[offset:offset + 8], "big")
+        length = int.from_bytes(trailer[offset + 8:offset + 16], "big")
+        if not length or start + length > size - 512:
+            raise ValueError(f"Invalid UDIF {name} size")
+    print(f"{path.name}: UDIF trailer valid ({size} bytes)")
+
+
 def checksums(directory):
     archives = sorted(directory.glob("openmt2001-*"))
-    if {path.name for path in archives} != {archive_name(target) for target in TARGETS}:
-        raise ValueError("Expected exactly the three platform archives")
+    required = {archive_name(target) for target in TARGETS}
+    names = {path.name for path in archives}
+    if not required <= names or names - required - {MACOS_DMG}:
+        raise ValueError("Expected the three platform archives and optional signed macOS DMG")
     lines = []
     for path in archives:
         with path.open("rb") as source:
@@ -311,12 +337,16 @@ def select_artifacts(directory):
     selected = next((path for path in candidates if path.exists()), None)
     if selected is None:
         raise ValueError("Missing macOS artifact (signed or ad-hoc)")
+    dmg_artifact = directory / f"{macos_name}-dmg-signed"
+    if dmg_artifact.exists() and selected != candidates[0]:
+        raise ValueError("Signed DMG requires the signed macOS app artifact")
     files = []
     discarded = []
     # Validate every input before moving anything. Artifacts contain only the
     # canonical archive, so unexpected files cannot silently become release assets.
     expected = {package_name(target): archive_name(target) for target in TARGETS if target != "macos-arm64"}
     expected.update({path.name: archive_name("macos-arm64") for path in candidates})
+    expected[dmg_artifact.name] = MACOS_DMG
     expected["SHA256SUMS"] = "SHA256SUMS"
     for artifact in sorted(directory.iterdir()):
         if artifact.name not in expected:
@@ -343,6 +373,8 @@ def select_artifacts(directory):
             artifact.rmdir()
     signed = selected == candidates[0]
     print("Selected macOS artifact: " + ("signed and notarized" if signed else "ad-hoc sealed (not notarized)"))
+    if not (directory / MACOS_DMG).exists():
+        print("No signed macOS DMG available; no unsigned DMG is built or published.")
     return signed
 
 
@@ -354,6 +386,7 @@ def main():
         command = commands.add_parser(name)
         command.add_argument("--target", choices=TARGETS, required=True)
     commands.add_parser("inspect").add_argument("archives", nargs="+", type=Path)
+    commands.add_parser("inspect-dmg").add_argument("images", nargs="+", type=Path)
     commands.add_parser("checksums").add_argument("directory", type=Path)
     selection = commands.add_parser("select-artifacts")
     selection.add_argument("directory", type=Path)
@@ -369,6 +402,9 @@ def main():
     elif args.command == "inspect":
         for path in args.archives:
             inspect(path)
+    elif args.command == "inspect-dmg":
+        for path in args.images:
+            inspect_dmg(path)
     elif args.command == "checksums":
         checksums(args.directory)
     elif args.command == "select-artifacts":
