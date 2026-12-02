@@ -45,19 +45,15 @@ impl Inspection {
                 self.tooltip = None;
                 self.tooltip_state = None;
             }
-            // 0x43c8e0 drops the selected child during the override. Retire
-            // captures immediately, including when a modal swallows this edge.
-            self.market_share_panel.cancel_press();
-            self.card_input.cancel_press();
+            // 0x43c8e0 sends leave during the override; 0x443360 retains
+            // release-mode arming across leave and subsequent re-entry.
+            self.market_share_panel.leave_pointer();
             if let Some(comparison) = &mut self.comparison {
-                comparison.cancel_press();
+                comparison.leave_pointer();
             }
-            self.operations.cancel_press();
+
             self.auction_panel.cancel_press();
             self.tutorial_go_to_block_pressed = false;
-            if let Some(planning) = &mut self.planning {
-                planning.cancel_press();
-            }
         }
     }
 
@@ -68,7 +64,6 @@ impl Inspection {
         pressed: bool,
     ) {
         if self.toolbar_right_held {
-            self.operations.cancel_press();
             self.operations.pointer(assets, None);
         } else if button == MouseButton::Left {
             self.operations.mouse(
@@ -106,7 +101,6 @@ pub(super) fn planning_mouse(
     pressed: bool,
 ) -> bool {
     if right_held {
-        planning.cancel_press();
         false
     } else if button == MouseButton::Left {
         planning.input_mouse(pointer, pressed);
@@ -127,7 +121,7 @@ pub(super) fn comparison_mouse(
     status: Option<&crate::live_host::Status>,
 ) -> (Option<usize>, Option<usize>) {
     if right_held {
-        comparison.cancel_press();
+        comparison.leave_pointer();
         (None, None)
     } else {
         let enabled = status.and_then(|s| {
@@ -155,7 +149,7 @@ impl Inspection {
         down: bool,
     ) -> bool {
         if self.toolbar_right_held {
-            self.market_share_panel.cancel_press();
+            self.market_share_panel.leave_pointer();
             false
         } else {
             self.market_share_panel.pointer(
@@ -183,12 +177,15 @@ impl Inspection {
         });
         if let Some(comparison) = &mut self.comparison {
             comparison.set_city_view(city_view);
-            comparison.pointer_enabled(
-                assets,
-                self.pointer
-                    .filter(|_| self.adjustment.is_none() && !self.toolbar_right_held),
-                enabled,
-            );
+            if self.toolbar_right_held {
+                comparison.leave_pointer();
+            } else {
+                comparison.pointer_enabled(
+                    assets,
+                    self.pointer.filter(|_| self.adjustment.is_none()),
+                    enabled,
+                );
+            }
         }
     }
     pub(in crate::intro) fn navigation_feedback(&self) -> usize {

@@ -38,10 +38,6 @@ impl Input {
         }
     }
 
-    pub fn cancel_press(&mut self) {
-        self.pressed = None;
-        self.entry_pressed = false;
-    }
     pub fn captured(&self) -> bool {
         self.pressed.is_some() || self.entry_pressed
     }

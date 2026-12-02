@@ -259,13 +259,13 @@ fn right_override_blocks_business_modes_information_detail_and_conversion_mouse_
     assert_eq!(view.operations.selected, None);
     business_event(&mut view, &assets, MouseButton::Right, false);
     business_event(&mut view, &assets, MouseButton::Left, true);
-    super::super::management::held(&mut view, &assets);
+    super::super::management::held(&mut view, &assets, false);
     business_event(&mut view, &assets, MouseButton::Left, false);
     assert_eq!(view.operations.selected, Some(0));
 }
 
 #[test]
-fn right_override_blocks_business_actions_and_retires_interrupted_captures() {
+fn right_override_blocks_business_dispatch_and_retains_armed_release_actions() {
     use openmt2001::business_controls::Action as BusinessAction;
     let assets = crate::business_view::Assets::mouse_admission_test_fixture();
     for (mode, expected) in [
@@ -283,14 +283,16 @@ fn right_override_blocks_business_actions_and_retires_interrupted_captures() {
                 assert!(view.operations.captured());
             }
             business_event(&mut view, &assets, MouseButton::Right, true);
-            assert!(!view.operations.captured());
+            assert_eq!(view.operations.captured(), interrupt);
+            super::super::management::held(&mut view, &assets, false);
             business_click(&mut view, &assets);
             assert_eq!(view.operations.action, None);
             business_event(&mut view, &assets, MouseButton::Right, false);
             business_event(&mut view, &assets, MouseButton::Left, false);
             assert_eq!(
-                view.operations.action, None,
-                "a canceled press cannot survive Right release"
+                view.operations.action,
+                interrupt.then_some(expected),
+                "an armed release survives Right override"
             );
             business_click(&mut view, &assets);
             assert_eq!(view.operations.action, Some(expected));
@@ -312,7 +314,7 @@ fn planner_event(view: &mut Inspection, button: MouseButton, pressed: bool) {
 }
 
 #[test]
-fn right_override_blocks_planner_confirm_cancel_and_retires_interrupted_captures() {
+fn right_override_blocks_planner_dispatch_and_retains_armed_release_actions() {
     for cancel in [false, true] {
         for interrupt in [false, true] {
             let mut view = view();
@@ -323,7 +325,10 @@ fn right_override_blocks_planner_confirm_cancel_and_retires_interrupted_captures
                 assert!(view.planning.as_ref().unwrap().tutorial_control_pressed());
             }
             planner_event(&mut view, MouseButton::Right, true);
-            assert!(!view.planning.as_ref().unwrap().tutorial_control_pressed());
+            assert_eq!(
+                view.planning.as_ref().unwrap().tutorial_control_pressed(),
+                interrupt
+            );
             for pressed in [true, false] {
                 planner_event(&mut view, MouseButton::Left, pressed);
             }
@@ -332,7 +337,11 @@ fn right_override_blocks_planner_confirm_cancel_and_retires_interrupted_captures
             planner_event(&mut view, MouseButton::Right, false);
             planner_event(&mut view, MouseButton::Left, false);
             let planning = view.planning.as_ref().unwrap();
-            assert!(!planning.submit && !planning.close);
+            assert_eq!(planning.close, interrupt && cancel);
+            assert_eq!(planning.submit, interrupt && !cancel);
+            if interrupt {
+                continue;
+            }
             for pressed in [true, false] {
                 planner_event(&mut view, MouseButton::Left, pressed);
             }
@@ -513,57 +522,70 @@ fn card_event(
     view.card_mouse(assets, button, pressed);
 }
 
-#[test]
-fn card_right_override_blocks_entry_and_actions_and_retires_interrupted_presses() {
+fn assert_card_request(requests: &mpsc::Receiver<FreshRequest>, index: i32) {
     use openmt2001::session::cards::Action as CardAction;
+    let FreshRequest::Card(action) = requests.try_recv().unwrap() else {
+        panic!("expected card action")
+    };
+    match action {
+        CardAction::Open => assert_eq!(index, 4),
+        CardAction::Button { event, button } => {
+            assert_eq!(event, 12);
+            assert_eq!(button, index as u32);
+        }
+        _ => panic!("unexpected card action"),
+    }
+    assert!(requests.try_recv().is_err());
+}
+
+#[test]
+fn card_right_override_blocks_dispatch_and_retains_armed_release_actions() {
     let assets = crate::card_panel::Assets::mouse_admission_test_fixture();
     for index in 0..5 {
         for interrupt in [false, true] {
-            let mut view = view();
-            let (sender, requests) = mpsc::channel();
-            view._fresh_session = Some(sender);
-            let mut status = crate::live_host::Status::routing_test_fixture();
-            status.card_entry = crate::card_panel::Entry {
-                enabled: true,
-                mode: 1,
-                target: false,
-            };
-            status.card = Some(crate::card_panel::Panel {
-                card: 9,
-                body: 7,
-                amount: None,
-                buttons: [true; 4],
-            });
-            view.live_status = Some(status);
-            view.pointer = Some([if index == 4 { 210 } else { index * 40 + 10 }, 30]);
-            if interrupt {
-                card_event(&mut view, &assets, MouseButton::Left, true);
-                assert!(view.card_input.captured());
-            }
-            card_event(&mut view, &assets, MouseButton::Right, true);
-            assert!(!view.card_input.captured());
-            for pressed in [true, false] {
-                card_event(&mut view, &assets, MouseButton::Left, pressed);
-            }
-            assert!(requests.try_recv().is_err());
-            card_event(&mut view, &assets, MouseButton::Right, false);
-            card_event(&mut view, &assets, MouseButton::Left, false);
-            assert!(requests.try_recv().is_err());
-            for pressed in [true, false] {
-                card_event(&mut view, &assets, MouseButton::Left, pressed);
-            }
-            let FreshRequest::Card(action) = requests.try_recv().unwrap() else {
-                panic!("expected card action")
-            };
-            match action {
-                CardAction::Open => assert_eq!(index, 4),
-                CardAction::Button { event, button } => {
-                    assert_eq!(event, 12);
-                    assert_eq!(button, index as u32);
+            for suppressed_left_edges in [false, true] {
+                let mut view = view();
+                let (sender, requests) = mpsc::channel();
+                view._fresh_session = Some(sender);
+                let mut status = crate::live_host::Status::routing_test_fixture();
+                status.card_entry = crate::card_panel::Entry {
+                    enabled: true,
+                    mode: 1,
+                    target: false,
+                };
+                status.card = Some(crate::card_panel::Panel {
+                    card: 9,
+                    body: 7,
+                    amount: None,
+                    buttons: [true; 4],
+                });
+                view.live_status = Some(status);
+                view.pointer = Some([if index == 4 { 210 } else { index * 40 + 10 }, 30]);
+                if interrupt {
+                    card_event(&mut view, &assets, MouseButton::Left, true);
                 }
-                _ => panic!("unexpected card action"),
+                card_event(&mut view, &assets, MouseButton::Right, true);
+                assert_eq!(view.card_input.captured(), interrupt);
+                if suppressed_left_edges {
+                    for pressed in [true, false] {
+                        card_event(&mut view, &assets, MouseButton::Left, pressed);
+                    }
+                }
+                assert!(requests.try_recv().is_err());
+                card_event(&mut view, &assets, MouseButton::Right, false);
+                card_event(&mut view, &assets, MouseButton::Left, false);
+                if interrupt {
+                    assert_card_request(&requests, index);
+                } else {
+                    assert!(requests.try_recv().is_err());
+                }
+                card_event(&mut view, &assets, MouseButton::Left, false);
+                assert!(requests.try_recv().is_err());
+                for pressed in [true, false] {
+                    card_event(&mut view, &assets, MouseButton::Left, pressed);
+                }
+                assert_card_request(&requests, index);
             }
-            assert!(requests.try_recv().is_err());
         }
     }
 }
@@ -596,7 +618,7 @@ fn comparison_event(
     )
 }
 #[test]
-fn comparison_right_override_blocks_controls_and_portraits_and_retires_presses() {
+fn comparison_right_override_blocks_dispatch_and_retains_armed_release_actions() {
     let assets = crate::comparison::Assets::mouse_admission_test_fixture();
     for chat_only in [false, true] {
         for index in 0..9 {
@@ -604,36 +626,66 @@ fn comparison_right_override_blocks_controls_and_portraits_and_retires_presses()
                 continue;
             }
             for interrupt in [false, true] {
-                let mut view = view();
-                let mut comparison = comparison_view();
-                comparison.state.open = true;
-                let mode = comparison.state.mode;
-                view.comparison = Some(comparison);
-                view.pointer = Some([30 + index * 38, 630]);
-                if interrupt {
-                    comparison_event(&mut view, &assets, MouseButton::Left, true, chat_only);
-                }
-                comparison_event(&mut view, &assets, MouseButton::Right, true, chat_only);
-                for down in [true, false] {
+                for suppressed_left_edges in [false, true] {
+                    let mut view = view();
+                    let mut comparison = comparison_view();
+                    comparison.state.open = true;
+                    let mode = comparison.state.mode;
+                    view.comparison = Some(comparison);
+                    view.pointer = Some([30 + index * 38, 630]);
+                    if interrupt {
+                        comparison_event(&mut view, &assets, MouseButton::Left, true, chat_only);
+                    }
+                    comparison_event(&mut view, &assets, MouseButton::Right, true, chat_only);
                     assert_eq!(
-                        comparison_event(&mut view, &assets, MouseButton::Left, down, chat_only),
+                        view.comparison
+                            .as_ref()
+                            .unwrap()
+                            .input_feedback_test_value(),
                         (None, None)
                     );
-                }
-                assert!(view.comparison.as_ref().unwrap().state.open);
-                assert_eq!(view.comparison.as_ref().unwrap().state.mode, mode);
-                comparison_event(&mut view, &assets, MouseButton::Right, false, chat_only);
-                assert_eq!(
-                    comparison_event(&mut view, &assets, MouseButton::Left, false, chat_only),
-                    (None, None)
-                );
-                comparison_event(&mut view, &assets, MouseButton::Left, true, chat_only);
-                let (activated, player) =
-                    comparison_event(&mut view, &assets, MouseButton::Left, false, chat_only);
-                if index < 3 {
-                    assert_eq!(activated, Some(index as usize));
-                } else {
-                    assert!(player.is_some());
+                    assert_eq!(
+                        view.comparison.as_ref().unwrap().pressed(),
+                        interrupt && index < 3
+                    );
+                    if suppressed_left_edges {
+                        for down in [true, false] {
+                            assert_eq!(
+                                comparison_event(
+                                    &mut view,
+                                    &assets,
+                                    MouseButton::Left,
+                                    down,
+                                    chat_only
+                                ),
+                                (None, None)
+                            );
+                        }
+                    }
+                    assert!(view.comparison.as_ref().unwrap().state.open);
+                    assert_eq!(view.comparison.as_ref().unwrap().state.mode, mode);
+                    comparison_event(&mut view, &assets, MouseButton::Right, false, chat_only);
+                    let (activated, player) =
+                        comparison_event(&mut view, &assets, MouseButton::Left, false, chat_only);
+                    assert_eq!(
+                        activated,
+                        (interrupt && index < 3).then_some(index as usize)
+                    );
+                    assert_eq!(player.is_some(), interrupt && index >= 3);
+                    assert_eq!(
+                        comparison_event(&mut view, &assets, MouseButton::Left, false, chat_only),
+                        (None, None)
+                    );
+                    // Restore the starting layout after a retained collapse.
+                    view.comparison.as_mut().unwrap().state.open = true;
+                    comparison_event(&mut view, &assets, MouseButton::Left, true, chat_only);
+                    let (activated, player) =
+                        comparison_event(&mut view, &assets, MouseButton::Left, false, chat_only);
+                    if index < 3 {
+                        assert_eq!(activated, Some(index as usize));
+                    } else {
+                        assert!(player.is_some());
+                    }
                 }
             }
         }
@@ -641,26 +693,31 @@ fn comparison_right_override_blocks_controls_and_portraits_and_retires_presses()
 }
 
 #[test]
-fn vote_right_override_blocks_dismissal_and_retires_interrupted_presses() {
+fn vote_right_override_blocks_dispatch_and_retains_armed_release_actions() {
     let assets = crate::market_share_panel::Assets::mouse_admission_test_fixture();
     for interrupt in [false, true] {
-        let mut view = view();
-        view.pointer = Some([30, 30]);
-        if interrupt {
+        for suppressed_left_edges in [false, true] {
+            let mut view = view();
+            view.pointer = Some([30, 30]);
+            if interrupt {
+                assert!(!view.market_share_mouse(&assets, true));
+            }
+            view.track_panel_right_button(MouseButton::Right, true);
+            if suppressed_left_edges {
+                for down in [true, false] {
+                    assert!(!view.market_share_mouse(&assets, down));
+                }
+            }
+            view.track_panel_right_button(MouseButton::Right, false);
+            assert_eq!(view.market_share_mouse(&assets, false), interrupt);
+            assert!(!view.market_share_mouse(&assets, false));
             assert!(!view.market_share_mouse(&assets, true));
+            assert!(view.market_share_mouse(&assets, false));
+            assert!(!view.market_share_mouse(&assets, false));
+            view.pointer = None;
+            assert!(!view.market_share_mouse(&assets, true));
+            assert!(!view.market_share_mouse(&assets, false));
         }
-        view.track_panel_right_button(MouseButton::Right, true);
-        for down in [true, false] {
-            assert!(!view.market_share_mouse(&assets, down));
-        }
-        view.track_panel_right_button(MouseButton::Right, false);
-        assert!(!view.market_share_mouse(&assets, false));
-        assert!(!view.market_share_mouse(&assets, true));
-        assert!(view.market_share_mouse(&assets, false));
-        assert!(!view.market_share_mouse(&assets, false));
-        view.pointer = None;
-        assert!(!view.market_share_mouse(&assets, true));
-        assert!(!view.market_share_mouse(&assets, false));
     }
 }
 
@@ -939,4 +996,47 @@ fn comparison_portrait_release_resolves_the_current_player_in_the_armed_rank_slo
             }
         }
     }
+}
+
+#[test]
+fn right_override_retained_card_comparison_and_vote_latches_reject_outside_releases() {
+    let card = crate::card_panel::Assets::mouse_admission_test_fixture();
+    let comparison = crate::comparison::Assets::mouse_admission_test_fixture();
+    let vote = crate::market_share_panel::Assets::mouse_admission_test_fixture();
+    let mut view = view();
+    let (sender, requests) = mpsc::channel();
+    view._fresh_session = Some(sender);
+    let mut status = crate::live_host::Status::routing_test_fixture();
+    status.card_entry = crate::card_panel::Entry {
+        enabled: true,
+        mode: 1,
+        target: false,
+    };
+    view.live_status = Some(status);
+    view.pointer = Some([210, 30]);
+    card_event(&mut view, &card, MouseButton::Left, true);
+    card_event(&mut view, &card, MouseButton::Right, true);
+    card_event(&mut view, &card, MouseButton::Right, false);
+    view.pointer = None;
+    card_event(&mut view, &card, MouseButton::Left, false);
+    assert!(requests.try_recv().is_err());
+    assert!(!view.card_input.captured());
+    view.comparison = Some(comparison_view());
+    for index in [1, 3] {
+        view.pointer = Some([30 + index * 38, 630]);
+        comparison_event(&mut view, &comparison, MouseButton::Left, true, false);
+        comparison_event(&mut view, &comparison, MouseButton::Right, true, false);
+        comparison_event(&mut view, &comparison, MouseButton::Right, false, false);
+        view.pointer = None;
+        assert_eq!(
+            comparison_event(&mut view, &comparison, MouseButton::Left, false, false),
+            (None, None)
+        );
+    }
+    view.pointer = Some([30, 30]);
+    assert!(!view.market_share_mouse(&vote, true));
+    view.track_panel_right_button(MouseButton::Right, true);
+    view.track_panel_right_button(MouseButton::Right, false);
+    view.pointer = None;
+    assert!(!view.market_share_mouse(&vote, false));
 }

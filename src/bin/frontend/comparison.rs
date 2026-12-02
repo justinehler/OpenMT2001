@@ -64,6 +64,7 @@ pub struct View {
     presentation: Presentation,
     presentation_mode: usize,
     chat_pressed: Option<usize>,
+    pointer_suspended: bool,
     /// Original 427210 under interface mode 3 (City View): the panel is held
     /// open and its open/close toggle (row 8) is hidden.
     city_view: bool,
@@ -86,6 +87,7 @@ impl View {
             up: [[true; 6]; 9],
             live: false,
             chat_pressed: None,
+            pointer_suspended: false,
             city_view: false,
             opened_for_city_view: false,
             selector_time: None,
@@ -167,6 +169,7 @@ impl View {
         // Replacing the scene keeps the ranked portrait child armed;
         // 0x427210 resolves its current player only at release.
         self.chat_pressed = old.chat_pressed;
+        self.pointer_suspended = old.pointer_suspended;
         self.prepared = None;
     }
     pub fn apply_live(&mut self, snapshot: &Snapshot) {
@@ -209,6 +212,7 @@ impl View {
         point: Option<[i32; 2]>,
         enabled_controls: Option<&[u32]>,
     ) {
+        self.dirty |= std::mem::take(&mut self.pointer_suspended);
         let enabled =
             |button: usize| enabled_controls.is_none_or(|ids| ids.contains(&(76 + button as u32)));
         let hover = point
@@ -225,7 +229,7 @@ impl View {
     }
     #[cfg(any(test, feature = "test-support"))]
     pub fn input_feedback_test_value(&self) -> (Option<usize>, Option<usize>) {
-        (self.hover, self.pressed)
+        (self.hover, self.pressed.filter(|_| !self.pointer_suspended))
     }
     pub fn enabled_cursor_hover(
         &self,
@@ -291,6 +295,12 @@ impl View {
         self.dirty = true;
         activated
     }
+    /// Phase 3 removes feedback without clearing the child's release latch.
+    pub fn leave_pointer(&mut self) {
+        self.hover = None;
+        self.pointer_suspended = true;
+        self.dirty = true;
+    }
     pub fn cancel_press(&mut self) {
         self.chat_pressed = None;
         self.pressed = None;
@@ -317,7 +327,7 @@ impl View {
                 &self.up[self.state.mode],
                 &self.presentation,
                 self.hover,
-                self.pressed,
+                self.pressed.filter(|_| !self.pointer_suspended),
                 self.toggle_visible(),
                 self.selector_colour,
             )?);

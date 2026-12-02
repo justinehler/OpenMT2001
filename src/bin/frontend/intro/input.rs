@@ -917,6 +917,13 @@ impl Intro {
                 }
                 return;
             }
+            // 0x4ba580 suspends the interface traversal while player-paused.
+            // Keep the outer refresh and the independent resume-key path alive.
+            if !view.interface_input_enabled() {
+                view.mouse_buttons = [false; 2];
+                view.drag = [0; 2];
+                return;
+            }
             // Mode4 captures input before any primary-group hit test, including
             // the installed navigator path and its staged GUI input owner.
             if let Some(menu) = &self.menu
@@ -1815,7 +1822,7 @@ impl Intro {
                         view.mouse_buttons[0] = false;
                         view.double_click.clear();
                     } else if button == winit::event::MouseButton::Right {
-                        comparison.cancel_press();
+                        comparison.leave_pointer();
                         view.mouse_buttons[1] = false;
                         view.drag = [0; 2];
                     }
@@ -2352,9 +2359,6 @@ impl Inspection {
                 || entry_hit
                 || self.card_input.captured()
             {
-                if self.toolbar_right_held {
-                    self.card_input.cancel_press();
-                }
                 if self.interface_input_enabled()
                     && !self.toolbar_right_held
                     && button == winit::event::MouseButton::Left

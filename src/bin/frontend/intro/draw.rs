@@ -11,6 +11,8 @@ mod camera_requests;
 mod camera_worker;
 #[path = "draw/city_overlays.rs"]
 mod city_overlays;
+#[path = "draw/city_panel_order.rs"]
+mod city_panel_order;
 #[path = "draw/inspection.rs"]
 mod inspection;
 #[path = "draw/loading.rs"]
