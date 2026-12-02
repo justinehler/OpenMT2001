@@ -592,6 +592,8 @@ impl BuildManager {
             s.bounds[1] -= grow;
             s.bounds[3] += grow;
         }
+        let adjusted = s.bounds;
+        self.controls[i].bounds = adjusted;
         Ok(())
     }
     /// Completes the remaining allocation graph. Texts are separate allocated
@@ -743,12 +745,8 @@ impl BuildManager {
         }
         if let Body::Indicator(s) = &mut self.control_mut(Role::CatalogScroll)?.body {
             s.attached = Some(catalog_id);
-            s.active = 0;
-            s.disabled = 1;
-            for a in &mut s.arrows {
-                a.disabled = 1;
-            }
         }
+        self.set_indicator_active(Role::CatalogScroll, 0)?;
         let span = values::BUILD_PRODUCTS_HEIGHT_SUBTRACTIONS
             .into_iter()
             .fold(b[3] - b[1], |v, s| v - s)
@@ -820,23 +818,34 @@ impl BuildManager {
         self.text(
             Role::FloorHeading,
             self.line(values::BUILD_FLOOR_HEADING_TOP),
-            values::BUILD_TEXT_FONT,
+            values::BUILD_QUALITY_FONT,
             fonts,
         )?;
         self.text(
             Role::Floors,
             self.line(values::BUILD_FLOOR_HEADING_TOP),
-            values::BUILD_TEXT_FONT,
+            values::BUILD_QUALITY_FONT,
             fonts,
         )?;
         self.identifier(
             Role::FloorHeading,
             values::BUILD_TEXT_IDS[6],
-            values::BUILD_HEADING_COLOR_INDEX,
-            values::PANEL_LEFT_STYLE,
+            values::BUILD_VALUE_COLOR_INDEX,
+            values::BUILD_ADJUSTMENT_HEADING_STYLE,
             fonts,
         )?;
         Self::literal(self.text_mut(Role::Floors)?, fonts, &r.floors)?;
+        self.text_mut(Role::FloorHeading)?
+            .text
+            .set_font(fonts, values::BUILD_TEXT_FONT)?;
+        self.text_mut(Role::Floors)?
+            .text
+            .set_font(fonts, values::BUILD_TEXT_FONT)?;
+        {
+            let t = self.text_mut(Role::FloorHeading)?;
+            t.text.colors[..t.text.group.count as usize]
+                .fill(values::BUILD_HEADING_COLOR_INDEX as u8);
+        }
         self.text_mut(Role::Floors)?.text.style440650(
             values::COMPARISON_AMOUNT_STYLE,
             values::PANEL_KEEP_STYLE_OFFSET,
@@ -883,16 +892,27 @@ impl BuildManager {
                 &r.space,
             ),
         ] {
-            self.text(head, self.line(top), values::BUILD_TEXT_FONT, fonts)?;
-            self.text(value, self.line(top), values::BUILD_TEXT_FONT, fonts)?;
+            self.text(head, self.line(top), values::BUILD_QUALITY_FONT, fonts)?;
+            self.text(value, self.line(top), values::BUILD_QUALITY_FONT, fonts)?;
             self.identifier(
                 head,
                 id,
-                values::BUILD_HEADING_COLOR_INDEX,
-                values::PANEL_LEFT_STYLE,
+                values::BUILD_VALUE_COLOR_INDEX,
+                values::BUILD_ADJUSTMENT_HEADING_STYLE,
                 fonts,
             )?;
             Self::literal(self.text_mut(value)?, fonts, bytes)?;
+            self.text_mut(head)?
+                .text
+                .set_font(fonts, values::BUILD_TEXT_FONT)?;
+            self.text_mut(value)?
+                .text
+                .set_font(fonts, values::BUILD_TEXT_FONT)?;
+            {
+                let t = self.text_mut(head)?;
+                t.text.colors[..t.text.group.count as usize]
+                    .fill(values::BUILD_HEADING_COLOR_INDEX as u8);
+            }
             self.text_mut(value)?.text.style = values::COMPARISON_AMOUNT_STYLE;
         }
         self.text(
@@ -926,20 +946,21 @@ impl BuildManager {
                 values::BUILD_QUALITY_FONT,
                 fonts,
             )?;
-            self.text_mut(Role::QualityCaption(i))?
-                .text
-                .set_font(fonts, values::BUILD_QUALITY_FONT)?;
-            self.identifier(
-                Role::QualityCaption(i),
-                values::BUILD_TEXT_IDS[9 + i],
-                if i == 1 {
-                    values::BUILD_HEADING_COLOR_INDEX
-                } else {
-                    values::BUILD_VALUE_COLOR_INDEX
-                },
+            let t = self.text_mut(Role::QualityCaption(i))?;
+            t.text.set_font(fonts, values::BUILD_QUALITY_FONT)?;
+            t.text.resize_unaligned(&mut t.x)?;
+            let color = if i == 1 {
+                values::BUILD_HEADING_COLOR_INDEX
+            } else {
+                values::BUILD_VALUE_COLOR_INDEX
+            };
+            t.text.colors[..t.text.group.count as usize].fill(color as u8);
+            t.identifier(fonts, values::BUILD_TEXT_IDS[9 + i])?;
+            t.text.style440650(
                 values::PANEL_LEFT_STYLE,
-                fonts,
-            )?;
+                values::PANEL_KEEP_STYLE_OFFSET,
+                values::PANEL_KEEP_STYLE_OFFSET,
+            );
         }
         self.text(
             Role::Header,
@@ -1132,21 +1153,43 @@ impl BuildManager {
         result
     }
     fn set_indicator_active(&mut self, role: Role, value: u8) -> Result<(), String> {
+        let range = if role == Role::CatalogScroll {
+            let Body::Rich(r) = &self.control(Role::Catalog)?.body else {
+                unreachable!()
+            };
+            Some(
+                (r.texts[0].text.group.count.max(r.texts[1].text.group.count) as i32)
+                    .wrapping_sub(r.texts[0].text.visible as i32)
+                    .wrapping_add(1) as f32,
+            )
+        } else {
+            None
+        };
         let c = self.control_mut(role)?;
         c.shown = value;
         let Body::Indicator(s) = &mut c.body else {
             unreachable!()
         };
         s.active = value;
-        // All reset/show step-zero indicators have nonpositive ranges.
-        s.disabled = 1;
-        for a in &mut s.arrows {
-            a.disabled = 1;
-            a.visual.scalars.insert(0x333, 1);
-            a.visual.scalars.insert(0x335, 0);
+        if let Some(range) = range {
+            s.extent = range;
         }
-        if value != 0 && s.extent > 0. {
-            return Err("Build active indicator range requires its planner consumer".into());
+        let disabled = if value == 0 {
+            1
+        } else if s.extent <= 0. {
+            s.extent = 0.;
+            1
+        } else {
+            0
+        };
+        c.disabled = disabled;
+        s.disabled = disabled;
+        for a in &mut s.arrows {
+            a.disabled = disabled;
+            a.visual.scalars.insert(0x333, disabled as u32);
+            if disabled != 0 {
+                a.visual.scalars.insert(0x335, 0);
+            }
         }
         Ok(())
     }
@@ -1178,6 +1221,17 @@ impl BuildManager {
         }
         if let Body::Indicator(s) = &mut self.control_mut(Role::CatalogScroll)?.body {
             s.position = 0;
+            let span = if s.vertical {
+                s.track[3] - s.track[1]
+            } else {
+                s.track[2] - s.track[0]
+            };
+            let denominator = s.extent + 1.;
+            let unit = span / denominator;
+            s.center = unit * 0.5;
+            if !s.center.is_finite() {
+                return Err("Build catalog scroll leaves finite indicator domain".into());
+            }
         }
         host.catalog_scroll_changed(0)?;
         if let Body::Profile(p) = &mut self.control_mut(Role::Products)?.body {
@@ -1482,6 +1536,36 @@ mod tests {
                 let path = format!("authored/panel_{i}.tm");
                 data.models.primary[i as usize] = path.as_bytes().to_vec();
                 let mut model = primitive::model(5);
+                if entry.id == PanelId::G {
+                    for i in 0..10 {
+                        let first = model.frames[0].len();
+                        let l = 13. + i as f32 * 3.;
+                        let top = 31. + i as f32 * 2.;
+                        for frame in &mut model.frames {
+                            frame.extend([
+                                [l, -top - 320., 2.],
+                                [l + 240., -top - 320., 2.],
+                                [l, -top, 2.],
+                            ]);
+                        }
+                        let part = model.parts.len();
+                        model
+                            .parts
+                            .push(crate::intro::camera_live::panel_models::CpuPart {
+                                header: model.parts[0].header,
+                                indices: vec![first, first + 1, first + 2],
+                            });
+                        let name = if i < 6 {
+                            format!("ZONE_{i}")
+                        } else {
+                            format!("BUTTON_{}", i - 6)
+                        };
+                        let mut record = [0; 35];
+                        record[..name.len()].copy_from_slice(name.as_bytes());
+                        record[33] = part as u8;
+                        model.records35.push(record);
+                    }
+                }
                 model.source.panel = entry.id;
                 model.source.path = path;
                 Some(model)
@@ -1492,11 +1576,11 @@ mod tests {
     fn resources() -> Resources {
         Resources {
             regions: std::array::from_fn(|i| RegionDescription {
-                name: format!("zone{i}"),
+                name: format!("ZONE_{i}"),
                 colors: [i as u32; 4],
             }),
             stages: std::array::from_fn(|i| StageDescription {
-                name: format!("button{i}"),
+                name: format!("BUTTON_{i}"),
                 image: i,
             }),
             images: (0..8).map(|i| (i, ImageRef::Invalid)).collect(),
@@ -1593,6 +1677,25 @@ mod tests {
         let (_, g, _, _, _) = controls();
         assert_eq!(g.phase, ConstructionPhase::Controls);
         assert_eq!(g.owner.panel.children.len(), 43);
+        let floor = g.control(Role::FloorSlider).unwrap();
+        assert_eq!(
+            floor.bounds[3] - floor.bounds[1],
+            values::BUILD_INDICATOR_MINIMUM
+        );
+
+        assert_eq!(g.control(Role::CatalogScroll).unwrap().shown, 0);
+        let Body::Rich(catalog) = &g.control(Role::Catalog).unwrap().body else {
+            panic!()
+        };
+        let expected = (catalog.texts[0].text.group.count as i32)
+            .wrapping_sub(catalog.texts[0].text.visible as i32)
+            .wrapping_add(1) as f32;
+        let Body::Indicator(scroll) = &g.control(Role::CatalogScroll).unwrap().body else {
+            panic!()
+        };
+        assert_eq!(scroll.extent, expected);
+        assert!(scroll.arrows.iter().all(|a| a.visual.scalars[&0x333] == 1));
+
         let expected = [
             Role::Title,
             Role::Cancel,
@@ -1845,6 +1948,13 @@ mod tests {
         g.reset(&mut w, &b, &r, &mut f).unwrap();
         assert_eq!(g.picked, None);
         assert!(w.calls.iter().any(|c| c == "remove 41 73"));
+        let Body::Indicator(scroll) = &g.control(Role::CatalogScroll).unwrap().body else {
+            panic!()
+        };
+        assert_eq!(scroll.position, 0);
+        assert!(scroll.center.is_finite());
+        assert_ne!(scroll.center, 0.);
+
         assert_eq!(
             g.text_mut(Role::Title).unwrap().text.group.row(0).unwrap(),
             title
@@ -1909,5 +2019,45 @@ mod tests {
         assert!(g.show(&show_input(), &mut w, &b, &r, &mut f).is_err());
         assert!(g.clear_selection().is_err());
         assert_eq!(w.calls, calls);
+    }
+    #[test]
+    fn adjustment_captions_format_before_font_change_and_empty_color_fill_stays_empty() {
+        let mut p = primary();
+        let mut g = BuildManager::begin(&mut p.builder).unwrap();
+        let mut bank = resources();
+        bank.images = (0..200).map(|i| (i, ImageRef::Invalid)).collect();
+        g.construct_stages(&mut p.builder, &bank).unwrap();
+        assert!(g.regions[0].bounds[2] > g.regions[0].bounds[0]);
+        assert_eq!(g.stages[0].bounds[1], 43. - values::BUILD_STAGE_OFFSETS[0]);
+        for region in &mut g.regions {
+            region.bounds = [0., 0., 80., 320.];
+        }
+        let mut f = fonts();
+        for glyph in 0..=255 {
+            let at = 4 + glyph * 44 + 32;
+            f.fonts.get_mut(&values::BUILD_TEXT_FONT).unwrap().table[at..at + 4]
+                .copy_from_slice(&1i32.to_le_bytes());
+        }
+        let mut r = control_resources();
+        r.floors = b"Q Q Q Q Q Q Q Q Q Q".to_vec();
+        g.construct_controls(&bank, &r, &mut f).unwrap();
+        let floors = g.text_mut(Role::Floors).unwrap();
+        assert_eq!(floors.text.font, values::BUILD_TEXT_FONT);
+        assert!(floors.text.group.count > 1);
+        for role in [Role::FloorHeading, Role::DesignHeading, Role::StockHeading] {
+            assert_eq!(
+                g.text_mut(role).unwrap().text.style,
+                values::BUILD_ADJUSTMENT_HEADING_STYLE
+            );
+        }
+        for i in 0..3 {
+            let t = g.text_mut(Role::QualityCaption(i)).unwrap();
+            assert!(t.text.group.count > 0);
+            assert!(
+                t.text.colors[..t.text.group.count as usize]
+                    .iter()
+                    .all(|&c| c == 0)
+            );
+        }
     }
 }
