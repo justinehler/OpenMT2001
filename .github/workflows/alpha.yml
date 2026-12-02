@@ -16,28 +16,36 @@ concurrency:
 jobs:
   build:
     uses: ./.github/workflows/package.yml
-    secrets: inherit
 
   publish:
     needs: build
-    if: github.ref == 'refs/heads/main'
+    if: always() && needs.build.outputs.build-result == 'success' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
           path: dist
-          merge-multiple: true
+          merge-multiple: false
+      - name: Select platform archives (prefer notarized macOS)
+        id: archives
+        run: python3 packaging/package.py select-artifacts dist --github-output "$GITHUB_OUTPUT"
       - name: Replace the nightly pre-release
         env:
+          MACOS_SIGNED: ${{ steps.archives.outputs.macos_signed }}
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
           short="${GITHUB_SHA::7}"
+          macos_notice='macOS build is ad-hoc sealed (not notarized)'
+          if [[ "$MACOS_SIGNED" == true ]]; then macos_notice='macOS build is Developer ID signed and notarized'; fi
           gh release delete nightly --cleanup-tag --yes 2>/dev/null || true
           gh release create nightly dist/* --prerelease --target "$GITHUB_SHA" \
             --title "Nightly alpha $(date -u +%F) ($short)" \
-            --notes "Automated alpha build of main at $short. Unsigned and untested beyond CI. This alpha supports setup and play testing with your own Monopoly Tycoon 1.0, 1.2, 1.3 and 1.4 files; 1.4 is preferred. All copies use the engine's 1.4 rules. Setup recognition does not guarantee every edition, city or feature works; campaign, tutorial and audiovisual fidelity remain under verification. See the [alpha tester guide](https://github.com/$GH_REPO/blob/$GITHUB_SHA/docs/ALPHA.md), also included as docs/ALPHA.md in the package resources."
+            --notes "Automated alpha build of main at $short. ${macos_notice}. Windows and Linux builds are unsigned. Untested beyond CI. This alpha supports setup and play testing with your own Monopoly Tycoon 1.0, 1.2, 1.3 and 1.4 files; 1.4 is preferred. All copies use the engine's 1.4 rules. Setup recognition does not guarantee every edition, city or feature works; campaign, tutorial and audiovisual fidelity remain under verification. See the [alpha tester guide](https://github.com/$GH_REPO/blob/$GITHUB_SHA/docs/ALPHA.md), also included as docs/ALPHA.md in the package resources."

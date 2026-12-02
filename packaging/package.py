@@ -75,8 +75,9 @@ def package_files(target):
     optional = set()
     if macos:
         required.update({f"{base}/Contents/Info.plist", f"{resources}/OpenMT2001.icns"})
-        # Written by our app metadata and Apple's signing tools, respectively.
-        optional.update({f"{base}/Contents/PkgInfo", f"{base}/Contents/_CodeSignature/CodeResources"})
+        # App metadata, code signature, and the ticket written by stapler.
+        optional.update({f"{base}/Contents/PkgInfo", f"{base}/Contents/_CodeSignature/CodeResources",
+                         f"{base}/Contents/CodeResources"})
     return required, required | optional
 
 
@@ -223,6 +224,48 @@ def checksums(directory):
     (directory / "SHA256SUMS").write_text("".join(lines), encoding="ascii")
 
 
+def select_artifacts(directory):
+    """Flatten separate artifact downloads without racing two macOS archives."""
+    macos_name = package_name("macos-arm64")
+    candidates = [directory / f"{macos_name}-{kind}" for kind in ("signed", "adhoc")]
+    selected = next((path for path in candidates if path.exists()), None)
+    if selected is None:
+        raise ValueError("Missing macOS artifact (signed or ad-hoc)")
+    files = []
+    discarded = []
+    # Validate every input before moving anything. Artifacts contain only the
+    # canonical archive, so unexpected files cannot silently become release assets.
+    expected = {package_name(target): archive_name(target) for target in TARGETS if target != "macos-arm64"}
+    expected.update({path.name: archive_name("macos-arm64") for path in candidates})
+    expected["SHA256SUMS"] = "SHA256SUMS"
+    for artifact in sorted(directory.iterdir()):
+        if artifact.name not in expected:
+            raise ValueError(f"Unexpected artifact: {artifact.name}")
+        name = expected[artifact.name]
+        validate_tree(artifact, {name}, {name})
+        source = regular_file(artifact, name)
+        (discarded if artifact in candidates and artifact != selected else files).append(source)
+    for source in files:
+        destination = directory / source.name
+        if destination == source.parent:
+            # The checksum artifact and its sole file are both SHA256SUMS.
+            temporary = directory / ".selected-SHA256SUMS"
+            source.replace(temporary)
+            destination.rmdir()
+            temporary.replace(destination)
+        else:
+            source.replace(destination)
+    for source in discarded:
+        source.unlink()
+    for name in expected:
+        artifact = directory / name
+        if artifact.is_dir():
+            artifact.rmdir()
+    signed = selected == candidates[0]
+    print("Selected macOS artifact: " + ("signed and notarized" if signed else "ad-hoc sealed (not notarized)"))
+    return signed
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -232,6 +275,9 @@ def main():
         command.add_argument("--target", choices=TARGETS, required=True)
     commands.add_parser("inspect").add_argument("archives", nargs="+", type=Path)
     commands.add_parser("checksums").add_argument("directory", type=Path)
+    selection = commands.add_parser("select-artifacts")
+    selection.add_argument("directory", type=Path)
+    selection.add_argument("--github-output", type=Path)
     args = parser.parse_args()
     root = Path.cwd()
     if args.command == "identity":
@@ -245,6 +291,11 @@ def main():
             inspect(path)
     elif args.command == "checksums":
         checksums(args.directory)
+    elif args.command == "select-artifacts":
+        signed = select_artifacts(args.directory)
+        if args.github_output:
+            with args.github_output.open("a", encoding="utf-8") as output:
+                output.write(f"macos_signed={str(signed).lower()}\n")
 
 
 if __name__ == "__main__":
