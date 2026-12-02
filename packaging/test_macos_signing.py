@@ -136,7 +136,9 @@ class WorkflowSigningTests(unittest.TestCase):
         self.assertIn("package.py inspect dist/openmt2001-macos-arm64.tar.gz", archive)
         signing = workflow_steps()
         self.assertIn("name: openmt2001-macos-arm64-adhoc", signing[1])
-        self.assertIn("name: openmt2001-macos-arm64-signed", signing[-2])
+        signed = next(i for i, step in enumerate(signing) if "name: openmt2001-macos-arm64-signed" in step)
+        build_dmg = next(i for i, step in enumerate(signing) if step.startswith("name: Build macOS disk image"))
+        self.assertLess(signed, build_dmg)  # a dmg failure cannot lose the signed archive
         self.assertIn("name: openmt2001-macos-arm64-dmg-signed", signing[-1])
         self.assertIn("runner.os == 'macOS' && '-adhoc'", workflow_steps("build")[-1])
 

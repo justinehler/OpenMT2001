@@ -71,9 +71,13 @@ class DmgWorkflowTests(unittest.TestCase):
                     'name: Verify archived notarized', 'name: Build macOS disk image',
                     'name: Sign and notarize macOS disk image', 'name: Require notarized disk image',
                     'name: Clean up macOS signing', 'name: Verify mounted',
-                    'name: Remove macOS disk image scratch', 'uses: actions/upload-artifact')
+                    'name: Remove macOS disk image scratch')
         positions = [next(i for i, step in enumerate(steps) if step.startswith(prefix)) for prefix in prefixes]
         self.assertEqual(positions, sorted(set(positions)))
+        # The signed archive is uploaded after its verification and BEFORE any dmg step.
+        signed_upload = next(i for i, step in enumerate(steps) if 'name: openmt2001-macos-arm64-signed' in step)
+        self.assertGreater(signed_upload, positions[3])
+        self.assertLess(signed_upload, positions[4])
         self.assertIn('make-dmg-macos.sh _package/OpenMT2001.app dist/openmt2001-macos-arm64.dmg', job)
         self.assertIn('run: test "$MACOS_DMG_SIGNED" = true', job)
         self.assertIn('name: openmt2001-macos-arm64-dmg-signed', steps[-1])
