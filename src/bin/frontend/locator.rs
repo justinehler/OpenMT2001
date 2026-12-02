@@ -2802,20 +2802,12 @@ impl Assets {
                         continue;
                     }
                     let point = world_overlay_point(clip, canvas);
-                    let label = crate::strategic_labels::label_point(
+                    let mut fonts = self.ownership_fonts.clone();
+                    for q in crate::strategic_labels::label_glyphs(
+                        &self.ownership_tab,
+                        &self.short_labels[id],
                         point,
                         self.ownership_label_widths[id],
-                    );
-                    let mut fonts = self.ownership_fonts.clone();
-                    for q in openmt2001::font::Font::parse(&self.ownership_tab)?.layout(
-                        &self.short_labels[id],
-                        openmt2001::font::Layout {
-                            origin: [label[0].trunc() + 2., label[1].trunc()],
-                            depth: 0.5,
-                            scale: 1.,
-                            gap: 0,
-                            baseline: -1,
-                        },
                     )? {
                         fonts[q.page].quad(
                             q.positions.map(|p| [p[0], p[1]]),
