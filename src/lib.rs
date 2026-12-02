@@ -47,6 +47,7 @@ pub mod light_pools;
 pub mod lighting;
 pub mod market;
 pub mod material;
+pub mod media_decoder;
 pub mod mesh;
 pub mod mmpx;
 pub mod navigator_map;

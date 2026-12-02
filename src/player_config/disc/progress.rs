@@ -22,7 +22,7 @@ const CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
 const OPEN_FAILED: &str = "OpenMT2001 could not open the extraction progress window in time; no files were extracted. Try setup again. If it keeps happening, check whether Windows security or macOS privacy settings blocked the engine helper.";
 
 pub(crate) struct ProgressWindow {
-    child: Child,
+    child: Option<Child>,
     input: Option<mpsc::SyncSender<String>>,
     last: Instant,
 }
@@ -45,17 +45,22 @@ fn stop_with(timeout: Duration, mut exited: impl FnMut() -> bool, mut kill: impl
         std::thread::sleep(Duration::from_millis(10));
     }
 }
-fn stop(child: &mut Child) {
+fn stop(child: Child) {
     // RefCell permits the two callbacks to share the child without unsafe code.
     let child = std::cell::RefCell::new(child);
     stop_with(
         CLOSE_TIMEOUT,
-        || matches!(child.borrow_mut().try_wait(), Ok(Some(_)) | Err(_)),
+        || matches!(child.borrow_mut().try_wait(), Ok(Some(_))),
         || {
             let _ = child.borrow_mut().kill();
         },
     );
-    let _ = child.borrow_mut().try_wait();
+    let mut child = child.into_inner();
+    if !matches!(child.try_wait(), Ok(Some(_))) {
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+    }
 }
 impl ProgressWindow {
     pub fn open() -> Result<Self, String> {
@@ -74,7 +79,7 @@ impl ProgressWindow {
             });
         }
         if let Err(error) = handshake(&ready, OPEN_TIMEOUT) {
-            stop(&mut child);
+            stop(child);
             return Err(error);
         }
         let (input, receiver) = mpsc::sync_channel::<String>(1);
@@ -90,13 +95,16 @@ impl ProgressWindow {
             });
         }
         Ok(Self {
-            child,
+            child: Some(child),
             input: Some(input),
             last: Instant::now() - Duration::from_secs(1),
         })
     }
     pub fn update(&mut self, progress: Progress) -> bool {
-        if !matches!(self.child.try_wait(), Ok(None)) {
+        let Some(child) = self.child.as_mut() else {
+            return false;
+        };
+        if !matches!(child.try_wait(), Ok(None)) {
             return false;
         }
         if self.last.elapsed() < Duration::from_millis(80)
@@ -124,7 +132,9 @@ impl ProgressWindow {
 impl Drop for ProgressWindow {
     fn drop(&mut self) {
         self.input.take();
-        stop(&mut self.child);
+        if let Some(child) = self.child.take() {
+            stop(child);
+        }
     }
 }
 

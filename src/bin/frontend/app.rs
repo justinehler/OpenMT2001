@@ -5,7 +5,10 @@ use openmt2001::stall::SenderExt;
 use std::{
     path::{Path, PathBuf},
     process::Command,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 use winit::{
@@ -134,6 +137,7 @@ struct Assets {
     deepred: Pixels,
     warning: Pixels,
     loading: Pixels,
+    decoder_notice: Option<String>,
 }
 fn command(ffmpeg: &Path, movie: &Path, args: &[&str]) -> Result<Vec<u8>, Error> {
     let mut command = Command::new(ffmpeg);
@@ -147,40 +151,38 @@ fn command(ffmpeg: &Path, movie: &Path, args: &[&str]) -> Result<Vec<u8>, Error>
         use std::os::windows::process::CommandExt;
         command.creation_flags(0x08000000); // helper has no visible console
     }
-    let output = command.output()?;
-    if !output.status.success() {
-        return Err(format!(
-            "Media decode failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        )
-        .into());
-    }
-    Ok(output.stdout)
+    openmt2001::media_decoder::capture(&mut command, Duration::from_secs(15), 256 * 1024 * 1024)
+        .map_err(Into::into)
 }
 fn load_intro_music(
     ffmpeg: PathBuf,
     path: PathBuf,
+    cancel: Arc<AtomicBool>,
 ) -> std::sync::mpsc::Receiver<Result<Vec<f32>, String>> {
     let (sender, receiver) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let decoded = crate::transport_audio::original_case_path(&path)
-            .and_then(|path| {
-                command(
-                    &ffmpeg,
-                    &path,
-                    &["-vn", "-ac", "2", "-ar", "44100", "-f", "f32le"],
-                )
-                .map_err(|error| error.to_string())
-            })
-            .and_then(|bytes| {
-                if bytes.is_empty() || !bytes.len().is_multiple_of(8) {
-                    return Err("Incomplete original intro music samples".to_owned());
-                }
-                Ok(bytes
-                    .chunks_exact(4)
-                    .map(|sample| f32::from_le_bytes(sample.try_into().unwrap()))
-                    .collect())
-            });
+        let decoded = openmt2001::media_decoder::cancellable(cancel, || {
+            crate::transport_audio::original_case_path(&path)
+                .and_then(|path| {
+                    command(
+                        &ffmpeg,
+                        &path,
+                        &["-vn", "-ac", "2", "-ar", "44100", "-f", "f32le"],
+                    )
+                    .map_err(|error| error.to_string())
+                })
+                .and_then(|bytes| {
+                    if bytes.is_empty() || !bytes.len().is_multiple_of(8) {
+                        return Err("Incomplete original intro music samples".to_owned());
+                    }
+                    Ok(bytes
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .map(|sample| f32::from_le_bytes(*sample))
+                        .collect())
+                })
+        });
         let _ = sender.stall_send(decoded, openmt2001::stall_site!("channel send"));
     });
     receiver
@@ -193,42 +195,78 @@ fn image(path: PathBuf) -> Result<Pixels, Error> {
         bytes: image.into_raw(),
     })
 }
+type Splash = (Vec<u8>, Vec<f32>);
+fn decode_splash(root: &Path, ffmpeg: &Path) -> Result<Splash, Error> {
+    let path = root.content_join("Standard/infogrames.mpg");
+    let movie = command(
+        ffmpeg,
+        &path,
+        &[
+            "-an",
+            "-vf",
+            "scale=320:240,fps=25",
+            "-pix_fmt",
+            "rgba",
+            "-f",
+            "rawvideo",
+        ],
+    )?;
+    if movie.is_empty() || !movie.len().is_multiple_of(320 * 240 * 4) {
+        return Err("Incomplete movie frames".into());
+    }
+    let audio = command(
+        ffmpeg,
+        &path,
+        &["-vn", "-ac", "2", "-ar", "44100", "-f", "f32le"],
+    )?;
+    if !audio.len().is_multiple_of(8) {
+        return Err("Incomplete movie audio".into());
+    }
+    Ok((
+        movie,
+        audio
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|bytes| f32::from_le_bytes(*bytes))
+            .collect(),
+    ))
+}
+struct SplashLoading {
+    receiver: std::sync::mpsc::Receiver<Result<Splash, String>>,
+    cancel: Arc<AtomicBool>,
+}
+impl SplashLoading {
+    fn start(root: PathBuf, ffmpeg: PathBuf) -> Result<Self, String> {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let worker_cancel = cancel.clone();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::Builder::new()
+            .name("openmt-publisher-movie".into())
+            .spawn(move || {
+                let decoded = openmt2001::media_decoder::cancellable(worker_cancel, || {
+                    openmt2001::player_startup::check_ffmpeg(&ffmpeg).map_err(|e| e.to_string())?;
+                    decode_splash(&root, &ffmpeg).map_err(|e| e.to_string())
+                });
+                let _ = sender.send(decoded);
+            })
+            .map_err(|e| e.to_string())?;
+        Ok(Self { receiver, cancel })
+    }
+}
+impl Drop for SplashLoading {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+        // Give the decoder's bounded poll time to terminate/reap its child.
+        let _ = self.receiver.recv_timeout(Duration::from_secs(2));
+    }
+}
 impl Assets {
-    fn load(root: &Path, language: &Path, ffmpeg: &Path, skip_splash: bool) -> Result<Self, Error> {
-        let (movie, audio) = if skip_splash {
-            (Vec::new(), Vec::new())
-        } else {
-            let movie_path = root.content_join("Standard/infogrames.mpg");
-            let movie = command(
-                ffmpeg,
-                &movie_path,
-                &[
-                    "-an",
-                    "-vf",
-                    "scale=320:240,fps=25",
-                    "-pix_fmt",
-                    "rgba",
-                    "-f",
-                    "rawvideo",
-                ],
-            )?;
-            if movie.is_empty() || !movie.len().is_multiple_of(320 * 240 * 4) {
-                return Err("Incomplete original movie frames".into());
-            }
-            let audio = command(
-                ffmpeg,
-                &movie_path,
-                &["-vn", "-ac", "2", "-ar", "44100", "-f", "f32le"],
-            )?;
-            let audio = audio
-                .chunks_exact(4)
-                .map(|b| f32::from_le_bytes(b.try_into().unwrap()))
-                .collect();
-            (movie, audio)
-        };
+    fn load(root: &Path, language: &Path) -> Result<Self, Error> {
         Ok(Self {
-            movie,
-            audio,
+            movie: Vec::new(),
+            audio: Vec::new(),
+            decoder_notice: None,
             ui_light_click: crate::gameplay_sound::pcm16(
                 &root.content_join("Standard/sound/high/spot_any_ui_lightclick.wav"),
             )?,
@@ -248,6 +286,9 @@ impl Assets {
 }
 struct App {
     intro_loading: std::sync::mpsc::Receiver<Result<crate::intro::Assets, String>>,
+    intro_worker_done: std::sync::mpsc::Receiver<()>,
+    decoder_cancel: Arc<AtomicBool>,
+    splash_loading: Option<SplashLoading>,
     intro: Option<crate::intro::Intro>,
     cursors: Option<crate::cursor::Cursors>,
     cursor_mode: Option<crate::cursor::Presentation>,
@@ -319,6 +360,16 @@ impl FrameProfile {
             self.draw_time = Duration::ZERO;
             self.slowest = Duration::ZERO;
         }
+    }
+}
+impl Drop for App {
+    fn drop(&mut self) {
+        self.decoder_cancel.store(true, Ordering::Relaxed);
+        self.splash_loading.take();
+        if let Some(loading) = self.intro_music_loading.take() {
+            let _ = loading.recv_timeout(Duration::from_secs(2));
+        }
+        let _ = self.intro_worker_done.recv_timeout(Duration::from_secs(2));
     }
 }
 impl App {
@@ -414,6 +465,7 @@ impl App {
             self.intro_music_loading = Some(load_intro_music(
                 self.intro_music_decoder.clone(),
                 self.intro_music_path.clone(),
+                self.decoder_cancel.clone(),
             ));
             self.intro_music_attempted = true;
         }
@@ -449,11 +501,23 @@ impl App {
                 self.intro_music_loading = None;
                 self.intro_music_token = None;
                 eprintln!("Intro music unavailable: {error}");
+                if let Some(intro) = &self.intro {
+                    openmt2001::media_decoder::record_unavailable(
+                        &intro.capabilities(),
+                        "FFmpeg or the selected music could not be decoded.",
+                    );
+                }
             }
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                 self.intro_music_loading = None;
                 self.intro_music_token = None;
                 eprintln!("Intro music decoder disconnected");
+                if let Some(intro) = &self.intro {
+                    openmt2001::media_decoder::record_unavailable(
+                        &intro.capabilities(),
+                        "The optional music decoder stopped.",
+                    );
+                }
             }
             Err(std::sync::mpsc::TryRecvError::Empty) => {}
         }
@@ -491,7 +555,40 @@ impl App {
             |line| eprintln!("{line}"),
         )
     }
+    /// Return immediately while the movie worker is pending; the caller draws
+    /// the loading image and keeps close/skip input active.
+    fn poll_splash(&mut self) -> bool {
+        let Some(loading) = &self.splash_loading else {
+            return false;
+        };
+        let decoded = match loading.receiver.try_recv() {
+            Ok(decoded) => decoded,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return true,
+            Err(error) => Err(error.to_string()),
+        };
+        self.splash_loading.take();
+        match decoded {
+            Ok((movie, audio)) => {
+                self.assets.movie = movie;
+                self.assets.audio = audio;
+                self.since = Instant::now();
+                self.update_movie_audio();
+            }
+            Err(error) => {
+                eprintln!("Publisher movie skipped: {error}");
+                self.assets.decoder_notice =
+                    Some("FFmpeg is missing, blocked or could not decode this media.".into());
+                self.menu_onload = true;
+                self.stage = 3;
+                self.since = Instant::now();
+            }
+        }
+        false
+    }
     fn advance(&mut self) {
+        if self.stage == 0 {
+            self.splash_loading.take();
+        }
         if self.stage == 0
             && let Some(sink) = &self.movie_sink
         {
@@ -926,10 +1023,23 @@ impl App {
                 }
             }
             WindowEvent::RedrawRequested => {
+                if self.stage == 0 && self.poll_splash() {
+                    let image = &self.assets.loading;
+                    if let Some(presenter) = &mut self.presenter
+                        && let Err(error) = presenter.draw(image.width, image.height, &image.bytes)
+                    {
+                        self.failure = Some(error.to_string());
+                        event_loop.exit();
+                    }
+                    return;
+                }
                 if self.stage == 3 {
                     if self.intro.is_none() {
                         match self.intro_loading.try_recv() {
                             Ok(Ok(mut assets)) => {
+                                if let Some(reason) = self.assets.decoder_notice.take() {
+                                    assets.record_decoder_issue(&reason);
+                                }
                                 self.cursors = assets.hardware_cursors.take().map(|images| {
                                     crate::cursor::Cursors::new(
                                         images,
@@ -1483,9 +1593,25 @@ pub fn run(
     )?;
     let repair_source_on_failure = launch.show_fatal_dialog() && path_overrides.is_empty();
     let ffmpeg = openmt2001::ffmpeg_path::resolve(ffmpeg);
-    openmt2001::player_startup::check_ffmpeg(&ffmpeg)?;
-    let assets = Assets::load(&root, &language, &ffmpeg, skip_splash)
+    let mut assets = Assets::load(&root, &language)
         .map_err(|error| source_load_failure(error, repair_source_on_failure))?;
+    let splash_loading = if skip_splash {
+        None
+    } else {
+        match SplashLoading::start(root.clone(), ffmpeg.clone()) {
+            Ok(loading) => Some(loading),
+            Err(error) => {
+                eprintln!("Publisher movie skipped: {error}");
+                assets.decoder_notice = Some("The movie decoder helper could not start.".into());
+                None
+            }
+        }
+    };
+    let skip_splash = skip_splash || splash_loading.is_none();
+    let menu_onload = menu_onload || assets.decoder_notice.is_some();
+    let decoder_cancel = Arc::new(AtomicBool::new(false));
+    let worker_cancel = decoder_cancel.clone();
+    let (done_sender, intro_worker_done) = std::sync::mpsc::channel();
     let music_path = root.content_join("Standard/sound/music/music_intro.wma");
     let music_decoder = ffmpeg.clone();
     let (intro_sender, intro_loading) = std::sync::mpsc::channel();
@@ -1502,19 +1628,25 @@ pub fn run(
         profile_root,
     };
     std::thread::spawn(move || {
-        let _ = intro_sender.stall_send(
-            crate::intro::Assets::load_with_source_options(paths, &source_options).map(
-                |mut assets| {
-                    assets.set_spatial_audio(spatial_audio);
-                    assets
-                },
-            ),
-            openmt2001::stall_site!("channel send"),
-        );
+        openmt2001::media_decoder::cancellable(worker_cancel, || {
+            let _ = intro_sender.stall_send(
+                crate::intro::Assets::load_with_source_options(paths, &source_options).map(
+                    |mut assets| {
+                        assets.set_spatial_audio(spatial_audio);
+                        assets
+                    },
+                ),
+                openmt2001::stall_site!("channel send"),
+            );
+        });
+        let _ = done_sender.send(());
     });
     let now = Instant::now();
     let mut app = App {
         intro_loading,
+        intro_worker_done,
+        decoder_cancel,
+        splash_loading,
         intro: None,
         cursors: None,
         cursor_mode: None,
@@ -1566,7 +1698,7 @@ pub fn run(
         profile.finish();
     }
     result?;
-    if let Some(error) = app.failure {
+    if let Some(error) = app.failure.take() {
         return Err(error.into());
     }
     Ok(())
@@ -1981,5 +2113,47 @@ mod profile_startup_tests {
         assert!(error.contains("textures.gtd"));
         assert!(error.contains("Re-copy"));
         assert!(error.contains("setup"));
+    }
+}
+
+#[cfg(test)]
+mod splash_loading_tests {
+    use super::*;
+    #[test]
+    fn unavailable_decoder_finishes_as_an_optional_movie_failure() {
+        let scratch = tempfile::tempdir().unwrap();
+        let loading = SplashLoading::start(
+            scratch.path().into(),
+            scratch.path().join("missing decoder"),
+        )
+        .unwrap();
+        let error = loading
+            .receiver
+            .recv_timeout(Duration::from_secs(4))
+            .unwrap()
+            .unwrap_err();
+        assert!(error.contains("skipped movies"));
+        assert!(error.contains("Re-extract"));
+    }
+    #[test]
+    fn closing_loading_cancels_a_pending_worker_without_waiting_for_gpu() {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let worker = cancel.clone();
+        let thread = std::thread::spawn(move || {
+            while !worker.load(Ordering::Relaxed) {
+                std::thread::yield_now();
+            }
+            let _ = sender.send(Err("cancelled".into()));
+        });
+        let loading = SplashLoading { receiver, cancel };
+        assert!(matches!(
+            loading.receiver.try_recv(),
+            Err(std::sync::mpsc::TryRecvError::Empty)
+        ));
+        let start = Instant::now();
+        drop(loading);
+        thread.join().unwrap();
+        assert!(start.elapsed() < Duration::from_secs(1));
     }
 }
