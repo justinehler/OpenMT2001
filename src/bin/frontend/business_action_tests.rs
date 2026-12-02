@@ -490,12 +490,13 @@ fn refurbish_draws_centered_white_header_and_each_price() {
         .fold(f32::NEG_INFINITY, f32::max);
     // Native centering uses width-minus-one advances and integer rounding.
     assert_eq!((left + right) / 2., 114.5);
-    // The price's right edge stays in the list, left of the scrollbar.
+    // Inset 3 and the final glyph's width-minus-one advance leave the
+    // full glyph edge two units inside the list, before the half-pixel shift.
     for index in [27, 48] {
         let q = &font.vertices[index * 6..(index + 1) * 6];
         assert_eq!(
             q.iter().map(|v| v[0]).fold(f32::NEG_INFINITY, f32::max),
-            179.5
+            177.5
         );
     }
     assert!(
@@ -856,21 +857,14 @@ fn refurbish_names_use_rich_text_origin_at_each_scroll_offset() {
         // Header first, followed by the first visible name. Compare a full-size
         // glyph at the rich-text origin, not a resolution-specific capture.
         let header_glyphs = "ref: Kiosks".len();
-        let mut expected = assets.fonts[0].clone();
-        let mut bounds = list.text_bounds(0);
-        bounds[0] = list.text_origin(0)[0];
-        ui::text(
-            &mut expected,
-            &assets.tabs[0],
-            &assets.strings[129],
-            bounds,
-            false,
-            assets.color,
-        )
-        .unwrap();
         let actual =
             &font.vertices[header_glyphs * 6..(header_glyphs + assets.strings[129].len()) * 6];
-        assert_eq!(actual, expected[0].vertices);
+        for (index, glyph) in actual.chunks_exact(6).enumerate() {
+            // Invented 4x8 glyphs advance three units from logical (35,123).
+            assert_eq!(&glyph[5][..2], &[34.5 + index as f32 * 3., 122.5]);
+            assert_eq!(glyph[1][0] - glyph[0][0], 4.);
+            assert_eq!(glyph[0][1] - glyph[5][1], 8.);
+        }
     }
 }
 
@@ -929,4 +923,172 @@ fn refurbish_action_uses_active_bank_for_every_button_state() {
             assert_eq!(view.action.is_some(), selected.is_some());
         }
     }
+}
+
+#[test]
+fn refurbish_wrapping_adds_rows_without_scaling_names_or_quotes() {
+    for display in [[640, 480], [800, 600], [1024, 768]] {
+        let mut assets = assets();
+        assets.bounds = [32.75, 20.5, 112.75, 153.];
+        assets.action_buttons = std::array::from_fn(|_| {
+            std::array::from_fn(|_| {
+                let mut image = Surface::solid();
+                image.width = 100;
+                image.height = 12;
+                image
+            })
+        });
+        assets.update_display(display);
+        for (id, name) in [
+            (129, "AAAAAA BBBBBB CCCCCC DDDDDD"),
+            (130, "EEEEEE FFFFFF GGGGGG"),
+            (131, "HH"),
+        ] {
+            assets.strings[id] = ascii(name);
+        }
+        let mut data = inspection();
+        data.conversions = (0..3)
+            .map(|i| crate::business_operations::Conversion {
+                kind: i,
+                label: 129 + i,
+                price: (i + 1) as f32 * 100.,
+            })
+            .collect();
+        let mut view = View {
+            mode: 3,
+            inspection: Some(data),
+            ..Default::default()
+        };
+        for (scroll, expected, probes) in [
+            (
+                0,
+                "AAAAAA BBBBBB CCCCCCDDDDDD$100.00EEEEEE FFFFFF GGGGGG",
+                vec![
+                    (0, [34.5, 123.5]),
+                    (20, [34.5, 133.5]),
+                    (26, [71.5, 133.5]),
+                    (33, [34.5, 143.5]),
+                ],
+            ),
+            (
+                1,
+                "DDDDDD$100.00EEEEEE FFFFFF GGGGGG$200.00",
+                vec![(0, [34.5, 123.5]), (13, [34.5, 133.5]), (33, [71.5, 143.5])],
+            ),
+            (
+                2,
+                "EEEEEE FFFFFF GGGGGG$200.00HH$300.00",
+                vec![(0, [34.5, 123.5]), (20, [71.5, 133.5]), (27, [34.5, 143.5])],
+            ),
+        ] {
+            view.scroll = scroll;
+            let output = assets.surfaces(&view, 128).unwrap();
+            let glyphs = bold(&output)
+                .vertices
+                .chunks_exact(6)
+                .filter(|q| q[5][1] >= 123.5)
+                .collect::<Vec<_>>();
+            let actual = glyphs
+                .iter()
+                .map(|q| (q[0][6] as u8 + 32) as char)
+                .collect::<String>();
+            assert_eq!(
+                actual, expected,
+                "physical rows at {display:?}, scroll {scroll}"
+            );
+            for (i, origin) in probes {
+                assert_eq!(&glyphs[i][5][..2], &origin);
+            }
+            for q in glyphs {
+                assert_eq!(q[1][0] - q[0][0], 4.);
+                assert_eq!(q[0][1] - q[5][1], 8.);
+            }
+        }
+        view.scroll = 0;
+        assert_eq!(
+            view.cursor_target(&assets, Some([40., 136.])),
+            None,
+            "continuation row is not enabled"
+        );
+        click(&mut view, &assets, [40., 145., 44., 149.]);
+        assert_eq!(view.selected, Some(1));
+        view.scroll = 999;
+        view.pointer(&assets, None);
+        assert_eq!(
+            view.scroll, 3,
+            "five physical rows, three visible, plus final blank"
+        );
+        assert_eq!(
+            view.cursor_target(&assets, Some([40., 126.])),
+            None,
+            "quote-only row is not enabled"
+        );
+        click(&mut view, &assets, [40., 135., 44., 139.]);
+        assert_eq!(view.selected, Some(2));
+    }
+}
+
+#[test]
+fn refurbish_quotes_wrap_at_full_width_and_keep_oversize_glyphs() {
+    let mut assets = assets();
+    assets.bounds = [32., 20., 112., 300.];
+    assets.layout = Layout::new(assets.bounds, [64, 16]);
+    assets.strings[129] = ascii("AA");
+    assets.strings[130] = ascii("BB");
+    assets.strings[2243] = ascii("QQQQQQ QQQQQQ QQQQQQ");
+    assets.palette[0] = 0xff123456;
+    assets.palette[9] = 0xffabcdef;
+    let mut data = inspection();
+    data.conversions[0].price = 100.;
+    data.conversions[1].price = 200.;
+    let view = View {
+        mode: 3,
+        inspection: Some(data),
+        ..Default::default()
+    };
+    let output = assets.surfaces(&view, 128).unwrap();
+    let glyphs = bold(&output)
+        .vertices
+        .chunks_exact(6)
+        .filter(|q| q[5][1] >= 122.5)
+        .collect::<Vec<_>>();
+    // Each quote wraps after two six-letter words. The first quote row
+    // shares its name row (6 + 39 <= 62); the second adds a physical row.
+    let encoded = glyphs
+        .iter()
+        .map(|q| (q[0][6] as u8 + 32) as char)
+        .collect::<String>();
+    assert_eq!(
+        encoded,
+        "AAQQQQQQ QQQQQQQQQQQQ100.00BBQQQQQQ QQQQQQQQQQQQ200.00"
+    );
+    assert_eq!(&glyphs[0][5][..2], &[34.5, 122.5]);
+    assert_eq!(&glyphs[2][5][..2], &[53.5, 122.5]);
+    assert_eq!(&glyphs[15][5][..2], &[56.5, 132.5]);
+    assert_eq!(&glyphs[27][5][..2], &[34.5, 142.5]);
+    assert_eq!(&glyphs[2][0][3..6], &[18. / 255., 52. / 255., 86. / 255.]);
+    assert_eq!(
+        &glyphs[15][0][3..6],
+        &[171. / 255., 205. / 255., 239. / 255.]
+    );
+    assert!(
+        glyphs
+            .iter()
+            .all(|q| q[1][0] - q[0][0] == 4. && q[0][1] - q[5][1] == 8.)
+    );
+    // An indivisible quote wider than the column keeps its native size;
+    // its left edge may extend beyond the list rather than being clipped.
+    assets.strings[2243] = ascii("QQQQQQQQQQQQQQQQQQQQQQQQ");
+    let output = assets.surfaces(&view, 128).unwrap();
+    let glyphs = bold(&output)
+        .vertices
+        .chunks_exact(6)
+        .filter(|q| q[5][1] >= 122.5)
+        .collect::<Vec<_>>();
+    assert_eq!(&glyphs[2][5][..2], &[3.5, 132.5]);
+    assert!(
+        glyphs
+            .iter()
+            .all(|q| q[1][0] - q[0][0] == 4. && q[0][1] - q[5][1] == 8.)
+    );
 }

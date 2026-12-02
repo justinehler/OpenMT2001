@@ -77,6 +77,14 @@ fn report_number_glyphs(value: f64) -> Result<Vec<u8>, String> {
         .map(|b| b - 32)
         .collect())
 }
+struct ConversionTextRow {
+    name: Vec<u8>,
+    price: Vec<u8>,
+    final_price_line: bool,
+    // 4319e0 enables only the first physical row of each appended name.
+    candidate: Option<usize>,
+}
+
 fn detail_button_bounds([l, t, r, _]: [f32; 4], [w, h]: [u32; 2]) -> [[f32; 4]; 2] {
     let half = (w / 2) as f32;
     let (w, h) = (w as f32, h as f32);
@@ -368,6 +376,57 @@ impl Assets {
             [1., 3.],
         )
     }
+    fn conversion_rows(&self, data: &Inspection) -> Result<Vec<ConversionTextRow>, String> {
+        let bounds = self.conversion_list()?.text_bounds(0);
+        let span = bounds[2] - bounds[0];
+        let mut rows = Vec::new();
+        for (candidate, conversion) in data.conversions.iter().enumerate() {
+            let names = list_text_lines(
+                &self.tabs[0],
+                self.strings
+                    .get(conversion.label as usize)
+                    .ok_or("conversion name missing")?,
+                span - 2.,
+            )?;
+            // 431a10 measures the last name row and the first incoming quote
+            // row. The quote is wrapped in its full-width scratch column.
+            let prices = list_text_lines(&self.tabs[0], &self.money(conversion.price)?, span)?;
+            let separate = openmt2001::business_report::text::value_wrap(
+                [bounds[0], bounds[2]],
+                1,
+                [
+                    ui::text_width(&self.tabs[0], names.last().unwrap(), 1.)?,
+                    ui::text_width(&self.tabs[0], &prices[0], 1.)?,
+                ],
+            )?;
+            let price_start = names.len() - 1 + usize::from(separate);
+            let count = names.len().max(price_start + prices.len());
+            rows.extend((0..count).map(|i| {
+                ConversionTextRow {
+                    name: names.get(i).cloned().unwrap_or_default(),
+                    price: i
+                        .checked_sub(price_start)
+                        .and_then(|i| prices.get(i))
+                        .cloned()
+                        .unwrap_or_default(),
+                    final_price_line: i + 1 == price_start + prices.len(),
+                    candidate: (i == 0).then_some(candidate),
+                }
+            }));
+        }
+        Ok(rows)
+    }
+    fn conversion_extent(&self, data: &Inspection) -> Result<usize, String> {
+        Ok(ui::list_slider_extent(
+            self.conversion_rows(data)?.len(),
+            self.conversion_list()?.visible_rows(),
+        ) as usize)
+    }
+    fn conversion_hit(&self, data: &Inspection, point: [f32; 2], first: usize) -> Option<usize> {
+        let rows = self.conversion_rows(data).ok()?;
+        let row = self.conversion_list().ok()?.hit(point, first, rows.len())?;
+        rows[row].candidate
+    }
     fn conversion_scrollbar(&self) -> [f32; 4] {
         [
             self.bounds[2] - 16.,
@@ -605,7 +664,7 @@ impl Assets {
                         + (slot + extra_rows + if slot >= 12 { heading_extra } else { 0 }) as f32
                             * self.report_line_height as f32;
                     if slot >= 12 && row.label == 66 {
-                        // 406d00/406e50 mark the next (total) row; 430ff2
+                        // 406d00/406e50 mark the next (total) row; 42f740
                         // draws its rule after all preceding wrapped rows.
                         let mut rule = Surface::solid();
                         rule.line(
@@ -919,51 +978,48 @@ impl Assets {
                 )?;
                 if state.mode == 3 {
                     let list = self.conversion_list()?;
-                    // 4326d0 includes one final blank slot; 432600 admits
-                    // that inclusive extent as the last scroll offset.
-                    let maximum =
-                        ui::list_slider_extent(data.conversions.len(), list.visible_rows());
+                    let rows = self.conversion_rows(data)?;
+                    // 4326d0 includes one final blank slot after the physical
+                    // text rows, including wrapped names and overflow quotes.
+                    let maximum = ui::list_slider_extent(rows.len(), list.visible_rows());
                     let first = state.scroll.min(maximum as usize);
-                    for (i, row) in data
-                        .conversions
+                    for (visible, row) in rows
                         .iter()
-                        .enumerate()
                         .skip(first)
                         .take(list.visible_rows())
+                        .enumerate()
                     {
-                        let rect = list.text_bounds(i - first);
+                        let rect = list.text_bounds(visible);
                         let mut tint = Surface::solid();
-                        // 406b42 calls 430b50: enabled hover pulses with
-                        // 822d38, and the selected band is painted over it.
                         ui::list_highlight(
                             &mut tint,
                             list,
-                            i - first,
-                            state.selected == Some(i),
-                            state.hovered == Some(9 + i),
+                            visible,
+                            row.candidate.is_some_and(|i| state.selected == Some(i)),
+                            row.candidate.is_some_and(|i| state.hovered == Some(9 + i)),
                             state.ui_tick,
                         );
                         surfaces.push(tint);
-                        let price = self.money(row.price)?;
-                        let width = ui::text_width(&self.tabs[0], &price, 1.)? as f32;
-                        text(
-                            &mut font,
-                            &self.strings[row.label as usize],
-                            [
-                                list.text_origin(i - first)[0],
-                                rect[1],
-                                rect[2] - width - 4.,
-                                rect[3],
-                            ],
-                            false,
-                        )?;
-                        ui::text_fit(
+                        paint_list_line(
                             &mut font,
                             &self.tabs[0],
-                            &price,
-                            rect,
-                            true,
-                            self.palette[9],
+                            &row.name,
+                            list.text_origin(visible),
+                            self.color,
+                        )?;
+                        // 4406a0 style2 rounds the right-aligned origin before
+                        // adding trunc(left); the second column's inset is 3.
+                        let width = ui::text_width(&self.tabs[0], &row.price, 1.)? as f64;
+                        let x = rect[0].trunc()
+                            + ((f64::from(rect[2]) - f64::from(rect[0]) - width - 3. + 0.5).trunc()
+                                as f32);
+                        paint_list_line(
+                            &mut font,
+                            &self.tabs[0],
+                            &row.price,
+                            [x, rect[1]],
+                            // 431a10 styles the final incoming quote row.
+                            self.palette[if row.final_price_line { 9 } else { 0 }],
                         )?;
                     }
                     let mut slider = Surface::solid();
@@ -1106,9 +1162,8 @@ impl View {
         }
     }
     fn scroll_to_pointer(&mut self, assets: &Assets, point: [f32; 2]) {
-        if let (Some(data), Ok(list)) = (&self.inspection, assets.conversion_list()) {
-            let maximum =
-                ui::list_slider_extent(data.conversions.len(), list.visible_rows()) as usize;
+        if let Some(data) = &self.inspection {
+            let maximum = assets.conversion_extent(data).unwrap_or(0);
             self.scroll = (ui::slider_selection(
                 ui::slider_track(assets.conversion_scrollbar(), true),
                 point[1],
@@ -1127,11 +1182,10 @@ impl View {
         self.scroll_repeat.cancel();
     }
     fn scroll_arrow(&mut self, assets: &Assets, arrow: usize) {
-        let maximum = self.inspection.as_ref().map_or(0, |data| {
-            assets.conversion_list().map_or(0, |list| {
-                ui::list_slider_extent(data.conversions.len(), list.visible_rows()) as usize
-            })
-        });
+        let maximum = self
+            .inspection
+            .as_ref()
+            .map_or(0, |data| assets.conversion_extent(data).unwrap_or(0));
         self.scroll = if arrow == 200 {
             self.scroll.saturating_sub(1)
         } else {
@@ -1183,11 +1237,9 @@ impl View {
     pub fn pointer(&mut self, assets: &Assets, point: Option<[f32; 2]>) {
         self.pointer = point;
         if self.mode == 3
-            && let (Some(data), Ok(list)) = (&self.inspection, assets.conversion_list())
+            && let Some(data) = &self.inspection
         {
-            self.scroll = self
-                .scroll
-                .min(ui::list_slider_extent(data.conversions.len(), list.visible_rows()) as usize);
+            self.scroll = self.scroll.min(assets.conversion_extent(data).unwrap_or(0));
         }
         if self.mode == 3
             && self.pressed == Some(202)
@@ -1209,8 +1261,8 @@ impl View {
                 !matches!(id, 200..=201)
                     || self.inspection.as_ref().is_some_and(|data| {
                         assets
-                            .conversion_list()
-                            .is_ok_and(|list| data.conversions.len() > list.visible_rows())
+                            .conversion_extent(data)
+                            .is_ok_and(|maximum| maximum > 0)
                     })
             })
     }
@@ -1236,19 +1288,12 @@ impl View {
             && data.permissions.convert
             && data.owned
             && self.action_pending.is_none())
-        .then(|| {
-            point.and_then(|p| {
-                assets
-                    .conversion_list()
-                    .ok()?
-                    .hit(p, self.scroll, data.conversions.len())
-            })
-        })
+        .then(|| point.and_then(|p| assets.conversion_hit(data, p, self.scroll)))
         .flatten();
         let scrollbar = (self.mode == 3
-            && assets.conversion_list().is_ok_and(|list| {
-                ui::list_slider_extent(data.conversions.len(), list.visible_rows()) > 0
-            }))
+            && assets
+                .conversion_extent(data)
+                .is_ok_and(|maximum| maximum > 0))
         .then(|| {
             point.and_then(|p| {
                 let bounds = assets.conversion_scrollbar();
@@ -1307,8 +1352,7 @@ impl View {
                 && data.owned
                 && self.action_pending.is_none()
                 && let Some(p) = point
-                && let Ok(list) = assets.conversion_list()
-                && let Some(row) = list.hit(p, self.scroll, data.conversions.len())
+                && let Some(row) = assets.conversion_hit(data, p, self.scroll)
             {
                 self.selected = Some(row);
                 // 408430 emits7 after an eligible candidate quote is shown.
@@ -1496,7 +1540,7 @@ mod tests {
             tabs: [ui::synthetic_text_font(6, 9), vec![], vec![]],
             title_fonts: vec![],
             title_tab: vec![],
-            strings: vec![],
+            strings: vec![vec![]; 2245],
             modes: std::array::from_fn(rect),
             bounds: [0., 0., 180., 300.],
             title_text_bounds: [0.; 4],
@@ -1618,7 +1662,7 @@ mod tests {
     use super::*;
     fn input_fixture() -> (Assets, View) {
         let bounds = [0., 0., 196., 320.];
-        let mut tab = vec![0; 4 + 96 * 44];
+        let mut tab = ui::synthetic_text_font(0, 8);
         let at = 4 + usize::from(b'W' - 32) * 44 + 36;
         tab[at..at + 4].copy_from_slice(&8i32.to_le_bytes());
         let assets = Assets {
@@ -1632,7 +1676,7 @@ mod tests {
             tabs: [tab, vec![], vec![]],
             title_fonts: vec![],
             title_tab: vec![],
-            strings: vec![],
+            strings: vec![vec![]; 2245],
             modes: [[-10.; 4]; 6],
             bounds,
             title_text_bounds: bounds,
