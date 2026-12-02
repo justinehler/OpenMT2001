@@ -3,10 +3,10 @@
 import struct
 import unittest
 
-from windows_imports import check_windows_imports, pe_imports
+from windows_imports import check_windows_gui, check_windows_imports, pe_details, pe_imports
 
 
-def invented_pe(imports=("KERNEL32.dll",), delayed=()):
+def invented_pe(imports=("KERNEL32.dll",), delayed=(), subsystem=2):
     data = bytearray(0x1200)
     data[:2] = b"MZ"
     struct.pack_into("<I", data, 0x3c, 0x80)
@@ -15,6 +15,7 @@ def invented_pe(imports=("KERNEL32.dll",), delayed=()):
     struct.pack_into("<H", data, 0x94, 0xf0)
     struct.pack_into("<H", data, 0x98, 0x20b)
     struct.pack_into("<I", data, 0x98 + 60, 0x200)
+    struct.pack_into("<H", data, 0x98 + 68, subsystem)
     struct.pack_into("<I", data, 0x98 + 108, 16)
     data[0x188:0x190] = b".invent\0"
     struct.pack_into("<IIII", data, 0x190, 0x1000, 0x1000, 0x1000, 0x200)
@@ -39,6 +40,33 @@ def invented_pe(imports=("KERNEL32.dll",), delayed=()):
 
 
 class WindowsImportsTests(unittest.TestCase):
+    def test_gui_subsystem_is_reported_and_console_is_rejected(self):
+        self.assertEqual(pe_details(invented_pe())[0], 2)
+        self.assertEqual(check_windows_gui(invented_pe(), "invented.exe"), 2)
+        for subsystem in (0, 1, 3, 9):
+            with self.subTest(subsystem=subsystem), self.assertRaisesRegex(
+                    ValueError, f"PE subsystem {subsystem}; expected 2"):
+                check_windows_gui(invented_pe(subsystem=subsystem), "invented.exe")
+
+    def test_staging_checks_only_game_subsystem_and_inspection_reports_it(self):
+        import contextlib
+        import io
+        from pathlib import Path
+        import tempfile
+        from package import check_windows_binaries
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            (root / "openmt2001.exe").write_bytes(invented_pe())
+            (root / "ffmpeg.exe").write_bytes(invented_pe(subsystem=3))
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                check_windows_binaries(root)
+            self.assertIn("openmt2001.exe PE subsystem: 2", output.getvalue())
+            self.assertIn("ffmpeg.exe PE subsystem: 3", output.getvalue())
+            (root / "openmt2001.exe").write_bytes(invented_pe(subsystem=3))
+            with self.assertRaisesRegex(ValueError, "expected 2"):
+                check_windows_binaries(root)
+
     def test_normal_and_delay_imports_use_rvas_not_file_offsets(self):
         data = invented_pe(("KERNEL32.dll", "msvcrt.dll"), ("USER32.dll",))
         self.assertEqual(pe_imports(data), {"KERNEL32.dll", "msvcrt.dll", "USER32.dll"})

@@ -8,6 +8,41 @@ use std::{
 
 const ROTATE_BYTES: u64 = 8 * 1024 * 1024;
 
+#[derive(Clone, Copy)]
+struct OutputHandle {
+    terminal: bool,
+    file_type: Option<libc::mode_t>,
+}
+
+impl OutputHandle {
+    fn inspect(descriptor: i32, terminal: bool) -> Self {
+        let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
+        // SAFETY: fstat writes the entire stat on success; no fields are read
+        // if the descriptor is closed or fstat otherwise fails.
+        let file_type = if unsafe { libc::fstat(descriptor, stat.as_mut_ptr()) } == 0 {
+            Some(unsafe { stat.assume_init() }.st_mode & libc::S_IFMT)
+        } else {
+            None
+        };
+        Self {
+            terminal,
+            file_type,
+        }
+    }
+
+    fn caller_provided(self) -> bool {
+        self.terminal
+            || matches!(
+                self.file_type,
+                Some(libc::S_IFIFO | libc::S_IFREG | libc::S_IFSOCK)
+            )
+    }
+}
+
+fn should_redirect(stdout: OutputHandle, stderr: OutputHandle) -> bool {
+    !stdout.caller_provided() && !stderr.caller_provided()
+}
+
 fn log_directory(home: &Path) -> io::Result<PathBuf> {
     if !home.is_absolute() {
         return Err(io::Error::other("HOME must be an absolute directory"));
@@ -34,13 +69,15 @@ fn open_log(directory: &Path) -> io::Result<File> {
 }
 
 pub fn initialize() -> io::Result<()> {
-    // Preserve command-line output for source builds and terminal users.
+    // Preserve command-line output, including shell pipes and file redirects.
     let executable = std::env::current_exe()?;
     if !executable
         .parent()
         .is_some_and(|parent| parent.ends_with("Contents/MacOS"))
-        || io::stdout().is_terminal()
-        || io::stderr().is_terminal()
+        || !should_redirect(
+            OutputHandle::inspect(1, io::stdout().is_terminal()),
+            OutputHandle::inspect(2, io::stderr().is_terminal()),
+        )
     {
         return Ok(());
     }
@@ -73,6 +110,50 @@ pub fn initialize() -> io::Result<()> {
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn redirects_only_when_both_outputs_have_no_caller_destination() {
+        let unavailable = [
+            OutputHandle {
+                terminal: false,
+                file_type: None,
+            },
+            // /dev/null and other non-terminal character devices.
+            OutputHandle {
+                terminal: false,
+                file_type: Some(libc::S_IFCHR),
+            },
+        ];
+        for stdout in unavailable {
+            for stderr in unavailable {
+                assert!(should_redirect(stdout, stderr));
+            }
+        }
+        let destinations = [
+            OutputHandle {
+                terminal: true,
+                file_type: Some(libc::S_IFCHR),
+            },
+            OutputHandle {
+                terminal: false,
+                file_type: Some(libc::S_IFIFO),
+            },
+            OutputHandle {
+                terminal: false,
+                file_type: Some(libc::S_IFREG),
+            },
+            OutputHandle {
+                terminal: false,
+                file_type: Some(libc::S_IFSOCK),
+            },
+        ];
+        for destination in destinations {
+            for other in unavailable.into_iter().chain(destinations) {
+                assert!(!should_redirect(destination, other));
+                assert!(!should_redirect(other, destination));
+            }
+        }
+    }
 
     #[test]
     fn log_is_private_appends_and_rotates_the_previous_run() {
