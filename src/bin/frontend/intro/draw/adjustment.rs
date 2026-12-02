@@ -13,6 +13,10 @@ impl Intro {
             view.poll_retiring_adjustments();
         }
         let close;
+        let interface_input = self
+            .inspection
+            .as_ref()
+            .is_none_or(|view| view.interface_input_enabled());
         let input_blocked = self.inspection.as_ref().is_some_and(|view| {
             view.options_visible()
                 || view.settings_visible()
@@ -42,12 +46,12 @@ impl Intro {
             }; // the existing visible report is the owner
 
             state.ui_tick = counter;
-            if admitted && !input_blocked {
+            if interface_input && admitted && !input_blocked {
                 if let Some(menu) = &self.menu {
                     state.pointer(menu.adjustment_assets(), view.pointer);
                 }
                 state.service_held();
-            } else {
+            } else if interface_input {
                 state.cancel_press();
             }
             if state.activity.is_none()

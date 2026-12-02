@@ -4267,42 +4267,11 @@ impl Locator {
                 self.owned_rows.len(),
                 owned_visible,
             ));
-        // Each native City list has its own retained origin, including while hidden.
-        self.prestige_scroll = match (&old.prestige, &self.prestige) {
-            (Some(a), Some(b)) => remap_scroll(
-                &a.rows,
-                old.prestige_scroll,
-                &b.rows,
-                self.city_visible_rows,
-                Clone::clone,
-            ),
-            _ => 0,
-        };
-        // Group header identity is roster slot; category identity is block ID.
-        let keys = |report: &crate::city_ownership::Ownership| {
-            report
-                .groups
-                .iter()
-                .enumerate()
-                .flat_map(|(slot, group)| {
-                    std::iter::once((0, slot)).chain(if group.is_empty() {
-                        vec![(1, slot)]
-                    } else {
-                        group.iter().map(|&id| (2, id)).collect()
-                    })
-                })
-                .collect::<Vec<_>>()
-        };
-        self.ownership_scroll = match (&old.ownership, &self.ownership) {
-            (Some(a), Some(b)) => remap_scroll(
-                &keys(a),
-                old.ownership_scroll,
-                &keys(b),
-                self.city_visible_rows,
-                |r| *r,
-            ),
-            _ => 0,
-        };
+        // 0x4308d0 / 0x432600 retain numeric origins while the lists rebuild.
+        // Selection identities are independent of each list's scroll offset.
+        self.prestige_scroll = old.prestige_scroll;
+        self.ownership_scroll = old.ownership_scroll;
+        self.clamp_city_scroll();
         self.city_selection = old.city_selection;
         self.animation_tick = old.animation_tick;
         self.hover_tick = old.hover_tick;
@@ -4654,6 +4623,22 @@ impl Locator {
         self.polls = polls;
         self.dirty = true;
     }
+    pub fn poll_active(&self) -> bool {
+        self.poll_info
+    }
+    pub fn poll_entry_clears_selection(&self) -> bool {
+        !self.poll_info
+            && self
+                .strategic_state
+                .as_ref()
+                .is_none_or(|s| s.poll_phase == 0)
+    }
+    /// The native strategic owner publishes its own selected property.
+    pub fn sync_poll_selection(&mut self, category: Option<usize>) {
+        if self.poll_info && self.strategic_state.is_none() {
+            self.select_poll_category(category);
+        }
+    }
     pub fn select_poll_category(&mut self, category: Option<usize>) {
         if self.poll_category != category {
             self.poll_category = category;
@@ -4892,6 +4877,13 @@ impl Locator {
                 self.clamp_city_scroll();
             }
             Action::Poll => {
+                // 0x410ee0 waits for a new property request at phase zero.
+                if self.poll_entry_clears_selection() {
+                    self.poll_category = None;
+                    if let Some(owner) = &mut self.strategic_state {
+                        owner.field460 = u32::MAX;
+                    }
+                }
                 self.open = !self.open || !self.poll_info;
                 self.poll_info = true;
                 self.city_info = false;
@@ -7367,6 +7359,28 @@ pub mod refresh_ui_tests {
         ];
         (assets, state, point)
     }
+    pub fn city_scroll_input_fixture() -> (Assets, Locator) {
+        let (mut assets, mut state, _) = property_link_fixture(true);
+        assets.city_modes.buttons = std::array::from_fn(|i| {
+            let left = 50. + i as f32 * 30.;
+            [left, 30., left + 20., 45.]
+        });
+        state.city_visible_rows = assets.city_report_layout().list.visible_rows();
+        (assets, state)
+    }
+    pub fn city_scroll_input_points(assets: &Assets) -> [[f64; 2]; 5] {
+        std::array::from_fn(|i| {
+            let b = if i < 4 {
+                assets.city_modes.buttons[i]
+            } else {
+                assets.city_report_layout().list.bounds
+            };
+            [f64::from(b[0] + b[2]), f64::from(b[1] + b[3])]
+        })
+    }
+    pub fn city_scroll_origins(state: &Locator) -> [usize; 2] {
+        [state.prestige_scroll, state.ownership_scroll]
+    }
     fn report(value: i32) -> crate::city_people::Report {
         crate::city_people::Report {
             initialized: true,
@@ -8642,3 +8656,10 @@ mod property_amount_tests {
 #[cfg(test)]
 #[path = "locator/finance_city_input_tests.rs"]
 mod finance_city_input_tests;
+
+#[cfg(any(test, feature = "test-support"))]
+impl Locator {
+    pub fn poll_selection_test_value(&self) -> Option<usize> {
+        self.poll_category
+    }
+}

@@ -203,6 +203,7 @@ impl Inspection {
                 std::mem::take(&mut pending.posts),
                 |state| {
                     if state.strategic && !view.strategic {
+                        view.citizen.enter_strategic();
                         view.hide_adjustment();
                         view.planning = None;
                         view.planning_pending = None;
@@ -234,6 +235,7 @@ impl Inspection {
                         } => (true, false),
                         camera_producer::Event::Actor { .. } => (false, false),
                         camera_producer::Event::ChooseView { .. } => (true, true),
+                        camera_producer::Event::Compass { .. } => (false, false),
                         _ => (true, false),
                     };
                     if reset_keys {
@@ -673,7 +675,9 @@ impl Inspection {
         open_adjustment: bool,
         picks: Vec<crate::tutorial_two_interaction::Pick>,
     ) -> Result<&mut camera_producer::Pending, String> {
-        self.close_citizen()?;
+        if !matches!(event, camera_producer::Event::Compass { .. }) {
+            self.close_citizen()?;
+        }
         let turn = camera_producer::Turn {
             epoch: self
                 .camera_epoch
@@ -756,7 +760,9 @@ impl Inspection {
         }
         let current = camera_producer::Controls::read(self);
         if let Some(normal) = self.return_camera.take() {
+            let selected = self.selected;
             normal.put(self);
+            self.selected = selected;
             self.strategic = false;
         } else {
             self.return_camera = Some(current);
@@ -772,7 +778,6 @@ impl Inspection {
         self.hovered = None;
         self.title_state = None;
         self.reframe_pending = true;
-        self.keys = [false; 4];
         self.taps = [false; 4];
         self.drag = [0; 2];
     }
@@ -1359,7 +1364,6 @@ impl Inspection {
             || self.save_visible()
             || self.toolbar_right_held
             || self.chat_panel.open
-            || self.prompts.blocks_controls()
             || self.stats_requested
             || self
                 .live_status
@@ -1368,13 +1372,29 @@ impl Inspection {
         {
             return false;
         }
+        let prompt_occupied = self.prompts.request().is_some()
+            && (self.prompts.input_captured()
+                || menu.is_some_and(|menu| {
+                    self.pointer.is_some_and(|point| {
+                        menu.prompt_assets().input_occupied(
+                            point.map(|v| v as f32 * 0.5),
+                            self.live_status
+                                .as_ref()
+                                .map_or([0.; 2], |s| s.tutorial_interaction.prompt_offset()),
+                        )
+                    })
+                }));
+        if prompt_occupied {
+            return false;
+        }
+        let prompt_blocks = self.prompts.blocks_controls();
         let disabled = self
             .live_status
             .as_ref()
             .is_some_and(|s| s.tutorial_session || s.tutorial_controls.all_disabled);
         if self.over_navigation()
             && self.auction.scene.is_none()
-            && (!disabled
+            && (!(disabled || prompt_blocks)
                 || self
                     .live_status
                     .as_ref()
@@ -1386,11 +1406,10 @@ impl Inspection {
         {
             return true;
         }
-        if disabled
-            || !self
-                .live_status
-                .as_ref()
-                .is_some_and(|s| s.time_display.visible)
+        if !self
+            .live_status
+            .as_ref()
+            .is_some_and(|s| s.time_display.visible)
         {
             return false;
         }
@@ -1401,8 +1420,20 @@ impl Inspection {
         let pointer = self.pointer.map(|p| p.map(|v| v as f32 * 0.5));
         pointer
             .and_then(|point| self.time_target(time, point, auction))
-            .is_some()
+            .is_some_and(|button| {
+                button == crate::time_panel::Button::Options
+                    || !prompt_blocks
+                        && self
+                            .live_status
+                            .as_ref()
+                            .is_none_or(|s| !s.tutorial_controls.all_disabled)
+            })
             || (!auction
+                && !prompt_blocks
+                && self
+                    .live_status
+                    .as_ref()
+                    .is_none_or(|s| !s.tutorial_controls.all_disabled)
                 && (self.ui_graph.is_none()
                     || self.graph_input(camera_live::ui_graph::PanelId::Clock))
                 && self
