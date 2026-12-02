@@ -1198,8 +1198,10 @@ impl View {
         if self.mode != 3 || self.inspection.is_none() {
             self.scroll_repeat.cancel();
         } else if let Some(arrow @ 200..=201) = self.pressed
-            && self.hovered == Some(arrow)
+            // 0x443360 keeps counting while captured; 0x432360 admits
+            // pulses over either arrow, using the originally pressed child.
             && self.scroll_repeat.held()
+            && matches!(self.hovered, Some(200..=201))
         {
             self.scroll_arrow(assets, arrow);
         }
@@ -1811,6 +1813,42 @@ mod tests {
             }
             assert_eq!(view.scroll, (10 + delta) as usize);
             assert!(!view.captured());
+        }
+    }
+    #[test]
+    fn refurbish_arrow_capture_counts_outside_and_repeats_over_either_arrow() {
+        let (assets, _) = input_fixture();
+        let arrows = ui::slider_arrows(assets.conversion_scrollbar(), true);
+        for (index, delta) in [(0, -1isize), (1, 1)] {
+            let (_, mut view) = input_fixture();
+            view.mode = 3;
+            view.scroll = 6;
+            view.selected = Some(12);
+            let origin = center(arrows[index]);
+            let opposite = center(arrows[1 - index]);
+            view.mouse(&assets, origin, true);
+            assert_eq!(view.scroll, (6 + delta) as usize);
+            view.pointer(&assets, None);
+            for _ in 0..openmt2001::gameplay_values::panels::BUTTON_REPEAT_PAUSE_TICKS {
+                view.held_update(&assets);
+            }
+            assert_eq!(view.scroll, (6 + delta) as usize);
+            view.pointer(&assets, opposite);
+            view.held_update(&assets);
+            assert_eq!(view.scroll, (6 + 2 * delta) as usize);
+            view.pointer(
+                &assets,
+                center(ui::slider_track(assets.conversion_scrollbar(), true)),
+            );
+            view.held_update(&assets);
+            assert_eq!(view.scroll, (6 + 2 * delta) as usize);
+            view.pointer(&assets, origin);
+            view.held_update(&assets);
+            assert_eq!(view.scroll, (6 + 3 * delta) as usize);
+            view.mouse(&assets, opposite, false);
+            view.held_update(&assets);
+            assert_eq!(view.scroll, (6 + 3 * delta) as usize);
+            assert_eq!(view.selected, Some(12));
         }
     }
     #[test]

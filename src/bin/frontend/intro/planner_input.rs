@@ -7,6 +7,7 @@ impl State {
         // with neither mouse button held. 0x431c90 links this list's slider.
         let point = point.map(|p| p.map(|v| v as f32 * 0.5));
         if !buttons.into_iter().any(|down| down)
+            && !self.button_down
             && self.message.is_none()
             && !self.close
             && !self.placement_choices_pending
@@ -27,11 +28,11 @@ impl State {
 mod planner_widget_tests {
     use super::*;
 
-    fn planner() -> State {
+    pub(super) fn planner() -> State {
         planner_with_businesses(0, 24)
     }
 
-    fn planner_with_businesses(kind: u32, count: usize) -> State {
+    pub(super) fn planner_with_businesses(kind: u32, count: usize) -> State {
         let mut rows = [[0; openmt2001::business_pool::BUSINESS_INFO_SIZE];
             openmt2001::business_pool::BUSINESS_INFO_COUNT];
         let first = if kind == 2 { rows.len() - 1 } else { 0 };
@@ -100,6 +101,13 @@ mod planner_widget_tests {
             state.input_scroll(point(BUSINESS_LIST), buttons, -1);
             assert_eq!(state.scroll, before);
         }
+        state.input_mouse(point(BUSINESS_LIST), true);
+        state.input_scroll(point(BUSINESS_LIST), [false; 2], -1);
+        assert_eq!(
+            state.scroll, before,
+            "planner capture suppresses wheel input"
+        );
+        state.input_mouse(point(BUSINESS_LIST), false);
         state.step = 2;
         state.input_scroll(point(BUSINESS_LIST), [false; 2], -1);
         assert_eq!(state.scroll, before);
@@ -176,7 +184,7 @@ mod planner_widget_tests {
         }
     }
 
-    fn design_planner(floor_range: bool, styles: usize) -> State {
+    pub(super) fn design_planner(floor_range: bool, styles: usize) -> State {
         let mut state = planner();
         state.step = 3;
         state.business = Some(0);
@@ -244,5 +252,61 @@ mod planner_widget_tests {
         assert!(state.pointer_click_cue());
         state.input_mouse(None, false);
         assert_eq!(state.quality, 1);
+    }
+
+    #[test]
+    fn use_arrow_capture_counts_outside_and_repeats_in_its_original_direction() {
+        let arrows = [BUSINESS_UP, BUSINESS_DOWN];
+        for (index, delta) in [(0, -1isize), (1, 1)] {
+            let mut state = planner();
+            state.step = 1;
+            state.display_rows = (0..24).map(BusinessRow::Business).collect();
+            state.input_scroll(point(BUSINESS_LIST), [false; 2], -6);
+            let origin = point(arrows[index]);
+            let opposite = point(arrows[1 - index]);
+            assert!(state.input_mouse(origin, true));
+            assert_eq!(state.scroll, (6 + delta) as usize);
+            state.pointer(None);
+            for _ in 0..openmt2001::gameplay_values::panels::BUTTON_REPEAT_PAUSE_TICKS {
+                state.held_update();
+            }
+            assert_eq!(state.scroll, (6 + delta) as usize);
+            state.pointer(opposite);
+            state.held_update();
+            assert_eq!(state.scroll, (6 + 2 * delta) as usize);
+            state.pointer(point(ui::slider_track(BUSINESS_SCROLL, true)));
+            state.held_update();
+            assert_eq!(state.scroll, (6 + 2 * delta) as usize);
+            state.pointer(origin);
+            state.held_update();
+            assert_eq!(state.scroll, (6 + 3 * delta) as usize);
+            state.input_mouse(opposite, false);
+            state.held_update();
+            assert_eq!(state.scroll, (6 + 3 * delta) as usize);
+            state.input_mouse(origin, true);
+            let before_cancel = state.scroll;
+            state.cancel_press();
+            state.pointer(opposite);
+            for _ in 0..=openmt2001::gameplay_values::panels::BUTTON_REPEAT_PAUSE_TICKS {
+                state.held_update();
+            }
+            assert_eq!(state.scroll, before_cancel);
+        }
+    }
+}
+
+#[cfg(test)]
+impl State {
+    pub(crate) fn widget_test_fixture(kind: u32, count: usize) -> Self {
+        planner_widget_tests::planner_with_businesses(kind, count)
+    }
+    pub(crate) fn widget_test_design() -> Self {
+        planner_widget_tests::design_planner(false, 1)
+    }
+    pub(crate) fn widget_test_scroll(&self) -> usize {
+        self.scroll
+    }
+    pub(crate) fn widget_test_slider_captured(&self) -> bool {
+        self.slider_capture.is_some()
     }
 }

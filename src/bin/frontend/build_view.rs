@@ -1817,25 +1817,29 @@ impl State {
         // 432360 permits it for both the arrows and the wheel.
         ui::list_slider_extent(self.display_rows.len(), BUSINESS_ROWS) as usize
     }
-    fn scroll_arrow_held(&self) -> bool {
-        self.step == 1
-            && self.message.is_none()
-            && self.button_down
-            && self.pointer.zip(self.pressed).is_some_and(|(p, origin)| {
-                [BUSINESS_UP, BUSINESS_DOWN]
-                    .iter()
-                    .any(|&r| hit(r, p) && hit(r, origin))
-            })
+    fn captured_scroll_arrow(&self) -> Option<i32> {
+        if self.step != 1 || self.message.is_some() || !self.button_down {
+            return None;
+        }
+        let origin = self.pressed?;
+        if hit(BUSINESS_UP, origin) {
+            Some(1)
+        } else if hit(BUSINESS_DOWN, origin) {
+            Some(-1)
+        } else {
+            None
+        }
     }
     pub fn held_update(&mut self) {
         if self.close || self.placement_choices_pending || self.placement_pending.is_some() {
             self.scroll_repeat.cancel();
-        } else if self.scroll_arrow_held() && self.scroll_repeat.held() {
-            self.scroll(if hit(BUSINESS_UP, self.pointer.unwrap()) {
-                1
-            } else {
-                -1
-            });
+        } else if let Some(delta) = self.captured_scroll_arrow()
+            // 0x443360 advances the captured child's count even off-arrow.
+            && self.scroll_repeat.held()
+            && self.pointer.is_some_and(|p| hit(BUSINESS_UP, p) || hit(BUSINESS_DOWN, p))
+        {
+            // 0x432360 accepts either arrow's bounds, retaining the sender.
+            self.scroll(delta);
         }
         self.refresh_business_preview();
     }
@@ -2026,9 +2030,9 @@ impl State {
         self.dirty = true;
         if down {
             self.pressed = Some(p);
-            if self.scroll_arrow_held() {
+            if let Some(delta) = self.captured_scroll_arrow() {
                 self.scroll_repeat.press();
-                self.scroll(if hit(BUSINESS_UP, p) { 1 } else { -1 });
+                self.scroll(delta);
                 return true;
             }
             if self.step == 1 && hit(ui::slider_track(BUSINESS_SCROLL, true), p) {

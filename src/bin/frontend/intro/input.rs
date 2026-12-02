@@ -802,7 +802,11 @@ impl Intro {
         if let Some(view) = &mut self.inspection
             && let Some(planning) = &mut view.planning
         {
-            planning.input_scroll(view.pointer, view.mouse_buttons, delta);
+            planning.input_scroll(
+                view.pointer,
+                [view.mouse_buttons[0], view.toolbar_right_held],
+                delta,
+            );
             return;
         }
         if let Some(view) = &mut self.inspection
