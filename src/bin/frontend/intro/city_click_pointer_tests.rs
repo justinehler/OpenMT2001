@@ -37,6 +37,7 @@ pub(super) fn input_host(assets: Assets, root: &std::path::Path) -> Intro {
     let mr_monopoly = PreparedScene::default();
     let sidewalk_labels = PreparedScene::default();
     Intro {
+        autosave_notice: Default::default(),
         software_cursor,
         camera_worker: None,
         camera_worker_failure: None,

@@ -124,7 +124,7 @@ fn resolve_source_at(
     options: Options,
     file: &Path,
 ) -> Result<Option<GamePaths>, String> {
-    let mut config = Config::load(file)?;
+    let mut config = Config::load_for_startup(file, |message| eprintln!("{message}"))?;
     let reuse_saved = options.source.is_none();
     let saved_source = config
         .extensions
@@ -187,6 +187,42 @@ fn resolve_source_at(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn corrupt_config_does_not_block_unattended_setup() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = crate::player_config::discovery::tests::tree(&temp.path().join("source"));
+        let file = temp.path().join("config/config.json");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let broken = b"invented truncated JSON";
+        std::fs::write(&file, broken).unwrap();
+        let paths = resolve_source_at(
+            &[],
+            true,
+            Options {
+                source: Some(source.assets.clone()),
+                non_interactive: true,
+                ..Options::default()
+            },
+            &file,
+        )
+        .unwrap()
+        .unwrap();
+        paths.validate().unwrap();
+        assert_eq!(paths.executable, source.executable);
+        assert_eq!(Config::load(&file).unwrap().game, Some(paths));
+        let backup = std::fs::read_dir(file.parent().unwrap())
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| {
+                path.file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with("config.json.corrupt-")
+            })
+            .unwrap();
+        assert_eq!(std::fs::read(backup.join("config.json")).unwrap(), broken);
+    }
+
     #[test]
     fn incomplete_locale_can_be_selected_before_optional_patch_repair() {
         let temp = tempfile::tempdir().unwrap();

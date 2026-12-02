@@ -8,10 +8,9 @@ mod modified_label;
 #[cfg(feature = "native")]
 pub use modified_label::format_modified_local;
 use std::{
-    fs::{self, OpenOptions},
-    io::Write,
+    fs,
     path::{Path, PathBuf},
-    time::{SystemTime, UNIX_EPOCH},
+    time::SystemTime,
 };
 
 /// V2 uses the campaign store's reversible profile key for save isolation.
@@ -111,6 +110,7 @@ pub fn matching_legacy_paths(
 /// cannot reveal old slots. Every directory is resolved before removing its
 /// known regular files; no recursive filesystem operation is used.
 pub fn clear_profile_saves(app_root: &Path, name: &[u8]) -> Result<(), String> {
+    crate::durable_write::source_paths::check(app_root).map_err(|e| e.to_string())?;
     reject_reference(app_root)?;
     let app = match fs::canonicalize(app_root) {
         Ok(path) => path,
@@ -151,6 +151,8 @@ pub fn clear_profile_saves(app_root: &Path, name: &[u8]) -> Result<(), String> {
                             if actual_saves.parent() != Some(actual_selected.as_path()) {
                                 return Err("Selected V2 saves escapes its profile".into());
                             }
+                            let _storage_lock = crate::durable_write::lock_directory(&saves)
+                                .map_err(|e| format!("Lock profile saves: {e}"))?;
                             let mut files = Vec::new();
                             for entry in fs::read_dir(&saves)
                                 .map_err(|e| format!("List profile saves: {e}"))?
@@ -161,13 +163,17 @@ pub fn clear_profile_saves(app_root: &Path, name: &[u8]) -> Result<(), String> {
                                     return Err("Unexpected non-file in selected V2 saves".into());
                                 }
                                 let path = entry.path();
+                                if entry.file_name() == ".openmt-write.lock" {
+                                    continue;
+                                }
                                 let is_save = path
                                     .extension()
                                     .is_some_and(|ext| ext.eq_ignore_ascii_case("sav"));
-                                let is_stage = path
-                                    .file_name()
-                                    .and_then(|s| s.to_str())
-                                    .is_some_and(|s| s.starts_with(".V2-") && s.ends_with(".tmp"));
+                                let is_stage =
+                                    path.file_name().and_then(|s| s.to_str()).is_some_and(|s| {
+                                        (s.starts_with(".V2-") && s.ends_with(".tmp"))
+                                            || s == ".openmt-write.tmp"
+                                    });
                                 if !is_save && !is_stage {
                                     return Err("Unexpected file in selected V2 saves".into());
                                 }
@@ -177,14 +183,14 @@ pub fn clear_profile_saves(app_root: &Path, name: &[u8]) -> Result<(), String> {
                                 fs::remove_file(path)
                                     .map_err(|e| format!("Delete profile save: {e}"))?;
                             }
-                            fs::remove_dir(&saves)
-                                .map_err(|e| format!("Remove selected V2 saves: {e}"))?;
+                            crate::durable_write::sync_directory(&saves)
+                                .map_err(|e| format!("Sync deleted profile saves: {e}"))?;
                         }
                         Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
                         Err(error) => return Err(format!("Inspect selected V2 saves: {error}")),
                     }
-                    fs::remove_dir(&selected)
-                        .map_err(|e| format!("Remove selected V2 profile: {e}"))?;
+                    // Retain the saves directory and its advisory lock inode.
+                    // Removing a lock would let concurrent writers use two locks.
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
                 Err(error) => return Err(format!("Inspect selected V2 profile: {error}")),
@@ -329,6 +335,7 @@ fn reject_reference(path: &Path) -> Result<(), String> {
 }
 
 fn writable_directory(profile_root: &Path) -> Result<PathBuf, String> {
+    crate::durable_write::source_paths::check(profile_root).map_err(|e| e.to_string())?;
     reject_reference(profile_root)?;
     let root = if profile_root.exists() {
         fs::canonicalize(profile_root).map_err(|e| format!("Save profile root: {e}"))?
@@ -338,7 +345,8 @@ fn writable_directory(profile_root: &Path) -> Result<PathBuf, String> {
             .find(|path| path.exists())
             .ok_or("Save profile root has no existing ancestor")?;
         reject_reference(&fs::canonicalize(ancestor).map_err(|e| format!("Save ancestor: {e}"))?)?;
-        fs::create_dir_all(profile_root).map_err(|e| format!("Create V2 profile root: {e}"))?;
+        crate::durable_write::create_directories(profile_root)
+            .map_err(|e| format!("Create V2 profile root: {e}"))?;
         fs::canonicalize(profile_root).map_err(|e| format!("Save profile root: {e}"))?
     };
     reject_reference(&root)?;
@@ -348,7 +356,8 @@ fn writable_directory(profile_root: &Path) -> Result<PathBuf, String> {
             &fs::canonicalize(&directory).map_err(|e| format!("Save directory: {e}"))?,
         )?;
     }
-    fs::create_dir_all(&directory).map_err(|e| format!("Create V2 save directory: {e}"))?;
+    crate::durable_write::create_directories(&directory)
+        .map_err(|e| format!("Create V2 save directory: {e}"))?;
     let canonical = fs::canonicalize(&directory).map_err(|e| format!("Save directory: {e}"))?;
     reject_reference(&canonical)?;
     if !canonical.starts_with(&root) {
@@ -363,51 +372,21 @@ pub fn write_new(profile_root: &Path, bytes: &[u8]) -> Result<PathBuf, String> {
     crate::save::SaveFile::parse(bytes)?;
     let canonical = writable_directory(profile_root)?;
     let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
+        .duration_since(std::time::UNIX_EPOCH)
         .map_err(|e| format!("Save clock: {e}"))?
         .as_millis();
     for sequence in 0..1000u32 {
         let name = format!("V2-{stamp}-{sequence:03}");
-        let temporary = canonical.join(format!(".{name}.tmp"));
         let destination = canonical.join(format!("{name}.sav"));
-        if destination.exists() {
-            continue;
-        }
-        let mut file = match OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temporary)
-        {
-            Ok(file) => file,
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(format!("Create V2 save: {e}")),
-        };
-        let result = (|| -> Result<(), String> {
-            file.write_all(bytes)
-                .map_err(|e| format!("Write V2 save: {e}"))?;
-            file.sync_all().map_err(|e| format!("Flush V2 save: {e}"))?;
-            drop(file);
-            Ok(())
-        })();
-        if let Err(error) = result {
-            let _ = fs::remove_file(&temporary);
-            return Err(error);
-        }
-        match fs::hard_link(&temporary, &destination) {
-            Ok(()) => {
-                // The complete published slot is authoritative even if a
-                // temporary-name cleanup fails after publication.
-                if let Err(error) = fs::remove_file(&temporary) {
-                    eprintln!("Published V2 save; temporary cleanup failed: {error}");
-                }
-            }
-            Err(error) => {
-                let _ = fs::remove_file(&temporary);
-                if error.kind() == std::io::ErrorKind::AlreadyExists {
-                    continue;
-                }
-                return Err(format!("Publish V2 save: {error}"));
-            }
+        let mut stage = crate::durable_write::PreparedWrite::new(&destination)
+            .map_err(|e| format!("Create V2 save: {e}"))?;
+        stage
+            .write_and_sync(bytes)
+            .map_err(|e| format!("Write V2 save: {e}"))?;
+        match stage.publish(false) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(format!("Publish V2 save: {error}")),
         }
         return Ok(destination);
     }
@@ -528,51 +507,21 @@ fn write_target_inner(
     };
     let directory = writable_directory(profile_root)?;
     let destination = directory.join(&destination_id);
-    let nonce = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|e| format!("Save clock: {e}"))?
-        .as_nanos();
-    for sequence in 0..100u32 {
-        let temporary =
-            directory.join(format!(".V2-{}-{nonce}-{sequence}.tmp", std::process::id()));
-        let mut file = match OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temporary)
-        {
-            Ok(file) => file,
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(error) => return Err(format!("Create V2 save: {error}")),
-        };
-        let result = file.write_all(bytes).and_then(|()| file.sync_all());
-        drop(file);
-        if let Err(error) = result {
-            let _ = fs::remove_file(&temporary);
-            return Err(format!("Write V2 save: {error}"));
-        }
-        let publish = || {
-            match target {
-                Target::NewName(_) => fs::hard_link(&temporary, &destination),
-                Target::ExistingSlot(_) => fs::rename(&temporary, &destination),
-            }
-            .map_err(|error| format!("Publish V2 save: {error}"))
-        };
-        let published = match source {
-            Some((reader, snapshot)) => reader.with_live(snapshot, publish),
-            None => publish(),
-        };
-        if let Err(error) = published {
-            let _ = fs::remove_file(&temporary);
-            return Err(error);
-        }
-        if matches!(target, Target::NewName(_))
-            && let Err(error) = fs::remove_file(&temporary)
-        {
-            eprintln!("Published V2 save; temporary cleanup failed: {error}");
-        }
-        return Ok(destination);
-    }
-    Err("Unable to allocate V2 save staging file".into())
+    let mut stage = crate::durable_write::PreparedWrite::new(&destination)
+        .map_err(|e| format!("Create V2 save: {e}"))?;
+    stage
+        .write_and_sync(bytes)
+        .map_err(|e| format!("Write V2 save: {e}"))?;
+    let publish = || {
+        stage
+            .publish(matches!(target, Target::ExistingSlot(_)))
+            .map_err(|e| format!("Publish V2 save: {e}"))
+    };
+    match source {
+        Some((reader, snapshot)) => reader.with_live(snapshot, publish),
+        None => publish(),
+    }?;
+    Ok(destination)
 }
 
 /// Recoverable save attempts never become simulation failure.
@@ -597,8 +546,7 @@ pub enum AutosaveStatus {
 /// opened before native producer mutations and never truncates the old slot.
 /// Only owned bytes and this destination cross the encode callback boundary.
 pub struct PreparedAutosave {
-    file: Option<fs::File>,
-    temporary: PathBuf,
+    stage: crate::durable_write::PreparedWrite,
     destination: PathBuf,
     previous: Option<fs::Metadata>,
 }
@@ -644,31 +592,13 @@ impl PreparedAutosave {
         let directory = writable_directory(selected_profile_root)?;
         let destination = autosave_destination(&directory)?;
         let previous = autosave_metadata(&destination)?;
-        let nonce = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(|e| e.to_string())?
-            .as_nanos();
-        for sequence in 0..100u32 {
-            let temporary =
-                directory.join(format!(".V2-{}-{nonce}-{sequence}.tmp", std::process::id()));
-            match OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&temporary)
-            {
-                Ok(file) => {
-                    return Ok(Self {
-                        file: Some(file),
-                        temporary,
-                        destination,
-                        previous,
-                    });
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                Err(error) => return Err(format!("Create V2 save: {error}")),
-            }
-        }
-        Err("Unable to allocate V2 save staging file".into())
+        let stage = crate::durable_write::PreparedWrite::new(&destination)
+            .map_err(|e| format!("Create V2 save: {e}"))?;
+        Ok(Self {
+            stage,
+            destination,
+            previous,
+        })
     }
     pub fn destination(&self) -> &Path {
         &self.destination
@@ -690,13 +620,9 @@ impl PreparedAutosave {
         source: Option<(&camera_source::Reader, &camera_source::Snapshot)>,
     ) -> Result<PathBuf, String> {
         crate::save::SaveFile::parse(&bytes)?;
-        let mut file = self
-            .file
-            .take()
-            .ok_or("Autosave staging file already closed")?;
-        let write = file.write_all(&bytes).and_then(|()| file.sync_all());
-        drop(file);
-        write.map_err(|e| format!("Write V2 save: {e}"))?;
+        self.stage
+            .write_and_sync(&bytes)
+            .map_err(|e| format!("Write V2 save: {e}"))?;
         let publish = || {
             let directory = self
                 .destination
@@ -707,9 +633,9 @@ impl PreparedAutosave {
             }
             let now = autosave_metadata(&self.destination)?;
             match (&self.previous, &now) {
-                (None, None) => fs::hard_link(&self.temporary, &self.destination),
+                (None, None) => self.stage.publish(false),
                 (Some(before), Some(after)) if same_autosave_file(before, after) => {
-                    fs::rename(&self.temporary, &self.destination)
+                    self.stage.publish(true)
                 }
                 _ => {
                     return Err("Autosave slot changed during capture; prior file preserved".into());
@@ -724,18 +650,6 @@ impl PreparedAutosave {
         Ok(self.destination.clone())
     }
 }
-impl Drop for PreparedAutosave {
-    fn drop(&mut self) {
-        // Windows requires closing the writer before deleting the temporary.
-        drop(self.file.take());
-        match fs::remove_file(&self.temporary) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => eprintln!("Autosave temporary cleanup failed: {error}"),
-        }
-    }
-}
-
 /// Called only after the Save Game panel's original 497c70 confirmation.
 /// The opaque ID must still name a regular file in the writable V2 profile.
 pub fn delete_slot(profile_root: &Path, id: &str) -> Result<(), String> {
@@ -750,7 +664,7 @@ pub fn delete_slot(profile_root: &Path, id: &str) -> Result<(), String> {
     {
         return Err("Selected V2 save slot is no longer a regular file".into());
     }
-    fs::remove_file(&path).map_err(|e| format!("Delete V2 save: {e}"))
+    crate::durable_write::remove(&path).map_err(|e| format!("Delete V2 save: {e}"))
 }
 
 /// Preserve untouched native camera bytes when available; replace only the

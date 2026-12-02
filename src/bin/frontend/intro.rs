@@ -33,6 +33,8 @@ mod end_failure;
 pub(crate) mod focus;
 #[path = "intro/frontend_draw.rs"]
 mod frontend_draw;
+#[path = "intro/interim_load_mode.rs"]
+mod interim_load_mode;
 #[path = "intro/menu_preferences.rs"]
 pub(crate) mod menu_preferences;
 #[path = "intro/opening.rs"]
@@ -68,6 +70,7 @@ use std::{
 mod construction_scaffold;
 #[path = "intro/content_notice.rs"]
 mod content_notice;
+use crate::autosave_notice;
 
 // Normal city reset004b9d40 loads53.0 from00545acc into renderer slot14.
 const NORMAL_CITY_VERTICAL_FOV: f32 = openmt2001::gameplay_values::camera::CITY_VERTICAL_FOV;
@@ -1015,6 +1018,7 @@ struct LoadedInspection {
     imported_cameras: Option<openmt2001::camera::bank::Capture>,
     saved_viewpoint: Option<(CameraSample, openmt2001::camera::BlockCamera)>,
     saved_prior_mode: Option<u32>,
+    interim_load_mode: interim_load_mode::Pending,
     saved_auction: Option<crate::session_save::AuctionContinuation>,
     restored_presentation: Vec<openmt2001::session::restore::Presentation>,
     auction_requests: Option<mpsc::Receiver<crate::auction_bridge::Request>>,
@@ -1697,6 +1701,7 @@ pub struct Intro {
     fog_enabled: bool,
     world_size: [f32; 2],
     content_notice: content_notice::Overlay,
+    autosave_notice: autosave_notice::Overlay,
     engine_page: crate::render_settings::EnginePage,
     engine_store: crate::render_settings::storage::Store,
     engine_page_prepared: Option<(
@@ -2215,6 +2220,7 @@ impl Intro {
                 settings.frame_layout,
             ),
             content_notice: Default::default(),
+            autosave_notice: Default::default(),
             engine_page,
             engine_store: engine_store.clone(),
             engine_page_prepared: None,
@@ -2344,6 +2350,20 @@ impl Intro {
         self.content_notice.draw(
             &self.assets.inputs.capabilities,
             self.started.elapsed().as_secs(),
+            self.inspection
+                .as_ref()
+                .and_then(|view| view.live_status.as_ref())
+                .and_then(|status| status.autosave.as_ref()),
+            &self.assets.settings_menu,
+            &self.renderer,
+            &self.frame_target,
+        )?;
+        self.autosave_notice.draw(
+            self.inspection
+                .as_ref()
+                .filter(|view| !view.options_visible() && view.result.is_none())
+                .and_then(|view| view.live_status.as_ref())
+                .and_then(|status| status.autosave.as_ref()),
             &self.assets.settings_menu,
             &self.renderer,
             &self.frame_target,

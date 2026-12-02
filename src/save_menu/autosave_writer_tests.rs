@@ -1,6 +1,7 @@
 //! Fixed-slot and failure-preservation regressions.
 use super::*;
 use crate::fixtures::ScratchDirectory;
+use std::{fs::OpenOptions, io::Write};
 fn native(cash: u32) -> Vec<u8> {
     let mut bytes = Vec::new();
     for value in [0x2000u32, 16, 7, 12, cash, 3, u32::MAX, 0] {
@@ -83,7 +84,13 @@ fn manual_autosave_names_are_replaced_by_each_midnight_write() {
             assert_eq!(slots.len(), 1);
             assert_eq!(slots[0].id, format!("{name}.sav"));
             assert_eq!(slots[0].metadata, Ok([7, 12, cash, 3]));
-            assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
+            assert_eq!(
+                fs::read_dir(path.parent().unwrap())
+                    .unwrap()
+                    .filter(|e| e.as_ref().unwrap().file_name() != ".openmt-write.lock")
+                    .count(),
+                1
+            );
         }
     }
 }
@@ -115,7 +122,13 @@ fn trailing_dots_and_spaces_save_list_load_and_overwrite() {
         );
         assert_eq!(fs::read(&path).unwrap(), native(20));
         assert_eq!(list_slots(&root).unwrap()[0].metadata, Ok([7, 12, 20, 3]));
-        assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
+        assert_eq!(
+            fs::read_dir(path.parent().unwrap())
+                .unwrap()
+                .filter(|e| e.as_ref().unwrap().file_name() != ".openmt-write.lock")
+                .count(),
+            1
+        );
     }
     for name in ["", ".", ".."] {
         assert!(write_target(&scratch.0, &Target::NewName(name.into()), &native(10)).is_err());
@@ -134,17 +147,22 @@ fn manual_autosave_is_preserved_when_encoding_writing_or_renaming_fails() {
     assert_eq!(fs::read(&path).unwrap(), native(10));
 
     let mut prepared = PreparedAutosave::prepare(&scratch.0).unwrap();
-    prepared.file = Some(fs::File::open(&prepared.temporary).unwrap());
+    prepared.stage.fail_writes();
     assert!(prepared.publish(native(20)).is_err());
     assert_eq!(fs::read(&path).unwrap(), native(10));
 
-    let mut prepared = PreparedAutosave::prepare(&scratch.0).unwrap();
-    let stage = prepared.temporary.clone();
-    prepared.temporary = scratch.0.join("saves/missing-stage");
+    let prepared = PreparedAutosave::prepare(&scratch.0).unwrap();
+    let stage = prepared.stage.staging_path().to_owned();
+    fs::remove_file(&stage).unwrap();
     assert!(prepared.publish(native(30)).is_err());
-    fs::remove_file(stage).unwrap();
     assert_eq!(fs::read(&path).unwrap(), native(10));
-    assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
+    assert_eq!(
+        fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .filter(|e| e.as_ref().unwrap().file_name() != ".openmt-write.lock")
+            .count(),
+        1
+    );
 }
 #[test]
 fn encoding_write_and_publish_failures_preserve_prior_without_permission_changes() {
@@ -162,16 +180,21 @@ fn encoding_write_and_publish_failures_preserve_prior_without_permission_changes
     );
     let mut prepared = PreparedAutosave::prepare(&root).unwrap();
     // A real read-only handle gives write_all an I/O error; no chmod/elevation.
-    prepared.file = Some(fs::File::open(&prepared.temporary).unwrap());
+    prepared.stage.fail_writes();
     assert!(prepared.publish(native(31)).is_err());
     assert_eq!(fs::read(&path).unwrap(), native(17));
-    let mut prepared = PreparedAutosave::prepare(&root).unwrap();
-    let actual_temporary = prepared.temporary.clone();
-    prepared.temporary = root.join("saves/nonexistent-owned-stage");
+    let prepared = PreparedAutosave::prepare(&root).unwrap();
+    let actual_temporary = prepared.stage.staging_path().to_owned();
+    fs::remove_file(&actual_temporary).unwrap();
     assert!(prepared.publish(native(47)).is_err());
-    fs::remove_file(actual_temporary).unwrap();
     assert_eq!(fs::read(&path).unwrap(), native(17));
-    assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
+    assert_eq!(
+        fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .filter(|e| e.as_ref().unwrap().file_name() != ".openmt-write.lock")
+            .count(),
+        1
+    );
 }
 #[test]
 fn abandoned_capture_and_failed_write_allow_retry_in_the_same_fixed_slot() {
@@ -187,7 +210,7 @@ fn abandoned_capture_and_failed_write_allow_retry_in_the_same_fixed_slot() {
     // The host prepares storage before asking the camera/encoder. An early
     // unsupported-state return drops this request without calling publish.
     let prepared = PreparedAutosave::prepare(&root).unwrap();
-    let stage = prepared.temporary.clone();
+    let stage = prepared.stage.staging_path().to_owned();
     assert!(stage.is_file());
     drop(prepared);
     assert!(!stage.exists());
@@ -196,12 +219,18 @@ fn abandoned_capture_and_failed_write_allow_retry_in_the_same_fixed_slot() {
     // Exercise an actual write error, then a fresh request in this process.
     // Filesystem contents, rather than the codec, are the recovery oracle.
     let mut prepared = PreparedAutosave::prepare(&root).unwrap();
-    let stage = prepared.temporary.clone();
-    prepared.file = Some(fs::File::open(&stage).unwrap());
+    let stage = prepared.stage.staging_path().to_owned();
+    prepared.stage.fail_writes();
     assert!(prepared.publish(native(31)).is_err());
     assert!(!stage.exists());
     assert_eq!(fs::read(&path).unwrap(), prior);
-    assert_eq!(fs::read_dir(directory).unwrap().count(), 1);
+    assert_eq!(
+        fs::read_dir(directory)
+            .unwrap()
+            .filter(|e| e.as_ref().unwrap().file_name() != ".openmt-write.lock")
+            .count(),
+        1
+    );
 
     assert_eq!(
         PreparedAutosave::prepare(&root)
@@ -211,7 +240,13 @@ fn abandoned_capture_and_failed_write_allow_retry_in_the_same_fixed_slot() {
         path
     );
     assert_eq!(fs::read(&path).unwrap(), native(47));
-    assert_eq!(fs::read_dir(directory).unwrap().count(), 1);
+    assert_eq!(
+        fs::read_dir(directory)
+            .unwrap()
+            .filter(|e| e.as_ref().unwrap().file_name() != ".openmt-write.lock")
+            .count(),
+        1
+    );
 }
 #[test]
 fn fixed_slot_refuses_directory_case_collision_and_changed_slot() {
@@ -248,7 +283,13 @@ fn fixed_slot_refuses_two_case_variants_when_the_filesystem_allows_them() {
     assert!(prepared.publish(native(30)).is_err());
     assert_eq!(fs::read(manual).unwrap(), native(10));
     assert_eq!(fs::read(lower).unwrap(), native(20));
-    assert_eq!(fs::read_dir(directory).unwrap().count(), 2);
+    assert_eq!(
+        fs::read_dir(directory)
+            .unwrap()
+            .filter(|e| e.as_ref().unwrap().file_name() != ".openmt-write.lock")
+            .count(),
+        2
+    );
 }
 #[cfg(unix)]
 #[test]

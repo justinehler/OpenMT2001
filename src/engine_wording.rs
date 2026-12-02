@@ -262,3 +262,11 @@ mod tests {
         }
     }
 }
+
+/// Engine limitation, rather than a notice copied from the original game.
+pub fn unsupported_auction_save_notice() -> Notice {
+    Notice {
+        title: b"No mid-auction resume yet.".to_vec(),
+        body: b"Pick a save from city play.".to_vec(),
+    }
+}

@@ -26,6 +26,7 @@ pub mod players;
 pub mod process;
 pub mod render;
 pub mod residents;
+pub mod saved_view;
 pub mod scene;
 pub mod smoke;
 pub mod street;

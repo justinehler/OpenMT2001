@@ -21,6 +21,7 @@ pub mod clock;
 pub mod code_page;
 pub mod compatibility;
 pub mod decimal_text;
+pub mod durable_write;
 pub mod economy;
 pub mod engine_wording;
 pub mod era;
