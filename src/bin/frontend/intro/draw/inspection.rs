@@ -234,7 +234,18 @@ impl Intro {
                     && view.city_click.held
                     && (!view.prompts.blocks_controls() || tutorial_allowed)
                 {
-                    locator.service_held(menu.locator_assets(), point);
+                    let enabled_controls = view.live_status.as_ref().and_then(|status| {
+                        (status.tutorial_session || status.tutorial_controls.all_disabled)
+                            .then_some(status.tutorial_enabled_controls.as_slice())
+                    });
+                    locator_input::Route {
+                        locator,
+                        assets: menu.locator_assets(),
+                        point,
+                        enabled: input,
+                        right_held: view.mouse_buttons[1],
+                    }
+                    .held(enabled_controls);
                 } else if interface_input && locator.pressed() {
                     locator.cancel_press();
                 }
