@@ -6,7 +6,11 @@ import io
 import os
 from pathlib import Path
 import re
+import shutil
+import stat
+import struct
 import subprocess
+import sys
 import tarfile
 import tempfile
 import unittest
@@ -44,6 +48,9 @@ class PackagingTests(unittest.TestCase):
         for name in (*package.DOCS, *package.NOTICE_REFERENCES):
             (root / name).parent.mkdir(parents=True, exist_ok=True)
             (root / name).write_text("synthetic documentation\n")
+        launcher = root / "packaging/linux/OpenMT2001.desktop"
+        launcher.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(Path(__file__).with_name("linux") / launcher.name, launcher)
         (root / "third_party/lua4/COPYRIGHT").write_text("synthetic license\n")
         (root / "Cargo.lock").write_text("synthetic lockfile\n")
         (root / "_dependency-licenses").mkdir()
@@ -122,6 +129,69 @@ class PackagingTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "Unexpected package input"):
                     package.stage(root, "linux-x86_64")
                 self.assertFalse((root / "_package").exists())
+
+    def test_linux_launcher_and_generated_icon_are_required_and_executable(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.fixture(root)
+            with patch.dict(os.environ, OPENMT_COMMIT="a" * 40):
+                staged = package.stage(root, "linux-x86_64")
+            launcher = staged / "OpenMT2001.desktop"
+            self.assertEqual(stat.S_IMODE(launcher.stat().st_mode), 0o755)
+            icon = (staged / "openmt2001.png").read_bytes()
+            self.assertEqual(icon[:8], b"\x89PNG\r\n\x1a\n")
+            self.assertEqual(struct.unpack_from(">II", icon, 16), (256, 256))
+            # The compile-time embed generator and archive use identical artwork.
+            generated = root / "embedded.png"
+            subprocess.run([sys.executable, str(Path(__file__).with_name("linux") / "icon.py"), str(generated)], check=True)
+            self.assertEqual(generated.read_bytes(), icon)
+            for name in ("OpenMT2001.desktop", "openmt2001.png"):
+                with self.subTest(name=name):
+                    missing = staged / name
+                    data, mode = missing.read_bytes(), stat.S_IMODE(missing.stat().st_mode)
+                    missing.unlink()
+                    with self.assertRaisesRegex(ValueError, "Missing package files"):
+                        package.archive(root, "linux-x86_64")
+                    with self.assertRaisesRegex(ValueError, "Missing package files"):
+                        package.inspect(unchecked_archive(root, "linux-x86_64"))
+                    missing.write_bytes(data)
+                    missing.chmod(mode)
+            launcher.chmod(0o644)
+            with self.assertRaisesRegex(ValueError, "mode 0755"):
+                package.archive(root, "linux-x86_64")
+            with self.assertRaisesRegex(ValueError, "mode 0755"):
+                package.inspect(unchecked_archive(root, "linux-x86_64"))
+
+    @unittest.skipUnless(os.name == "posix", "Linux launcher uses a POSIX shell")
+    def test_linux_desktop_exec_handles_spaces_and_apostrophes(self):
+        source = Path(__file__).with_name("linux") / "OpenMT2001.desktop"
+        contents = source.read_text()
+        self.assertTrue(contents.startswith("[Desktop Entry]\n"))
+        keys = dict(line.split("=", 1) for line in contents.splitlines() if "=" in line)
+        for key, value in {"Type": "Application", "Name": "OpenMT2001", "Terminal": "false",
+                           "Categories": "Game;Simulation;", "StartupWMClass": "openmt2001",
+                           "Icon": "openmt2001"}.items():
+            self.assertEqual(keys[key], value)
+        self.assertTrue(keys["Comment"].strip())
+        if validator := shutil.which("desktop-file-validate"):
+            subprocess.run([validator, str(source)], check=True, capture_output=True)
+        # Decode Desktop Entry string escapes, then Exec's double-quoted arguments.
+        # Field codes expand AFTER tokenization, keeping %k a single argument.
+        command = keys["Exec"].replace("\\\\", "\\")
+        arguments = [re.sub(r'\\(["`$\\])', r'\1', quoted) if quoted else plain
+                     for quoted, plain in re.findall(r'"((?:\\.|[^"\\])*)"|(\S+)', command)]
+        self.assertEqual(arguments[-1], "%k")
+        for name in ("downloaded game", "player's downloaded game"):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as directory:
+                extracted = Path(directory) / name
+                extracted.mkdir()
+                launcher = extracted / source.name
+                shutil.copyfile(source, launcher)
+                stub = extracted / "openmt2001"
+                stub.write_text('#!/bin/sh\npwd -P > launched-from\n')
+                stub.chmod(0o755)
+                subprocess.run([*arguments[:-1], str(launcher)], cwd=directory, check=True)
+                self.assertEqual((extracted / "launched-from").read_text().strip(), str(extracted.resolve()))
 
     def test_windows_staging_rejects_crt_imports_in_either_executable(self):
         for name in ("target/release/game.exe", "_ffmpeg/ffmpeg.exe"):

@@ -41,6 +41,8 @@ mod app;
 mod building_models_tests;
 #[path = "frontend/card_panel.rs"]
 pub mod card_panel;
+#[path = "frontend/desktop_entry.rs"]
+mod desktop_entry;
 #[path = "frontend/headless.rs"]
 mod headless;
 #[path = "frontend/intro.rs"]
@@ -89,6 +91,7 @@ fn main() -> std::process::ExitCode {
                 println!("{}", app::HELP);
                 return std::process::ExitCode::SUCCESS;
             }
+            Ok(app::CommandLine::DesktopEntry(action)) => return desktop_entry::run(action),
             Ok(app::CommandLine::Run(options)) => Some(*options),
             Err(error) => {
                 eprintln!("{error}");

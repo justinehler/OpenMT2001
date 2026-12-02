@@ -14,6 +14,7 @@ import zipfile
 from windows_imports import check_windows_imports
 from linux_versions import check_linux_versions
 from windows_imports import check_windows_gui, check_windows_imports, pe_details
+from macos_app import png
 
 
 TARGETS = ("linux-x86_64", "windows-x86_64", "macos-arm64")
@@ -75,6 +76,8 @@ def package_files(target):
                     ("OpenMT2001.txt", "Lua4.txt", "Rust-runtime.html", f"dependencies-{target}.txt"))
     required.update(f"{resources}/licenses/ffmpeg/{name}" for name in (*FFMPEG_LICENSES, FFMPEG_SOURCE))
     optional = set()
+    if target.startswith("linux-"):
+        required.update({f"{base}/OpenMT2001.desktop", f"{base}/openmt2001.png"})
     if macos:
         required.update({f"{base}/Contents/Info.plist", f"{resources}/OpenMT2001.icns"})
         # Written by our app metadata and Apple's signing tools, respectively.
@@ -170,6 +173,11 @@ def stage(root, target):
     (licenses / "ffmpeg").mkdir()
     for name in (*FFMPEG_LICENSES, FFMPEG_SOURCE):
         shutil.copy2(ffmpeg / "licenses" / name, licenses / "ffmpeg" / name)
+    if target.startswith("linux-"):
+        launcher = regular_file(root, "packaging/linux/OpenMT2001.desktop")
+        shutil.copy2(launcher, package / launcher.name)
+        (package / launcher.name).chmod(0o755)
+        (package / "openmt2001.png").write_bytes(png(256))
     if target.startswith("windows-"):
         check_windows_binaries(package)
     return package
@@ -180,6 +188,8 @@ def archive(root, target):
     package = staging / ("OpenMT2001.app" if target.startswith("macos-") else package_name(target))
     required, allowed = package_files(target)
     validate_tree(staging, allowed, required)
+    if target.startswith("linux-") and stat.S_IMODE((package / "OpenMT2001.desktop").stat().st_mode) != 0o755:
+        raise ValueError("Linux desktop launcher must have mode 0755")
     if target.startswith("windows-"):
         check_windows_binaries(package)
     if target.startswith("linux-"):
@@ -215,6 +225,8 @@ def inspect(path):
             for member in members:
                 if not member.isfile() and not member.isdir():
                     raise ValueError(f"Unsafe archive member type: {member.name}")
+                if target.startswith("linux-") and member.name == f"{package_name(target)}/OpenMT2001.desktop" and member.mode != 0o755:
+                    raise ValueError("Linux desktop launcher must have mode 0755")
     names = {name for name, _ in entries}
     if len(names) != len(entries):
         raise ValueError("Duplicate archive members")
