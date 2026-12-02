@@ -115,6 +115,8 @@ pub enum SurfaceMode {
     Clouds,
     /// Original state 1 with prepared diffuse and specular vertex colors.
     StaticLit,
+    /// Original mode 3: culled, alpha-tested replacement with depth writes.
+    StaticCutout,
     /// Opaque state-1 page pass, also the original state-2 facade fallback.
     StaticOpaque,
     /// Original state 6/7: stage 1 blends texture with current RGB using
@@ -160,6 +162,10 @@ fn diffuse_fragment_constants(mode: SurfaceMode) -> &'static [(&'static str, f64
     // These draws share their color/alpha shader, not their mip bias.
     match mode {
         SurfaceMode::Overlay | SurfaceMode::UiDepth => &[("diffuse_mip_bias", -0.5)],
+        SurfaceMode::StaticCutout => &[(
+            "cutout_alpha_ref",
+            crate::gameplay_values::render::DETAIL_ALPHA_REF,
+        )],
         _ => &[],
     }
 }
@@ -297,6 +303,7 @@ pub struct Renderer {
     ui_depth_pipeline: wgpu::RenderPipeline,
     single_sample_ui: Option<[wgpu::RenderPipeline; 2]>,
     static_pipeline: wgpu::RenderPipeline,
+    static_cutout_pipeline: wgpu::RenderPipeline,
     sky_pipeline: wgpu::RenderPipeline,
     star_pipeline: wgpu::RenderPipeline,
     star_size: Option<wgpu::Buffer>,
@@ -473,6 +480,7 @@ impl Renderer {
                 SurfaceMode::Sky
                     | SurfaceMode::Celestial
                     | SurfaceMode::StaticLit
+                    | SurfaceMode::StaticCutout
                     | SurfaceMode::StaticOpaque
                     | SurfaceMode::FacadeBlend
                     | SurfaceMode::LandlordMedallion
@@ -495,7 +503,10 @@ impl Renderer {
                 })
             } else if matches!(
                 mode,
-                SurfaceMode::Diagnostic | SurfaceMode::StaticOpaque | SurfaceMode::FacadeBlend
+                SurfaceMode::Diagnostic
+                    | SurfaceMode::StaticOpaque
+                    | SurfaceMode::StaticCutout
+                    | SurfaceMode::FacadeBlend
             ) {
                 None
             } else {
@@ -667,6 +678,7 @@ impl Renderer {
                         | SurfaceMode::StaticLit
                         | SurfaceMode::StaticOpaque
                         | SurfaceMode::LandlordMedallion => "static_fragment",
+                        SurfaceMode::StaticCutout => "cutout_fragment",
                         SurfaceMode::TreeFoliage => "tree_fragment",
                         SurfaceMode::ChimneySmoke => "smoke_fragment",
                         SurfaceMode::FacadeBlend => "facade_fragment",
@@ -709,6 +721,7 @@ impl Renderer {
         let water_first_pipeline = make_pipeline(SurfaceMode::WaterFirst, sample_count);
         let water_quality_pipeline = make_pipeline(SurfaceMode::WaterQuality, sample_count);
         let static_pipeline = make_pipeline(SurfaceMode::StaticLit, sample_count);
+        let static_cutout_pipeline = make_pipeline(SurfaceMode::StaticCutout, sample_count);
         let sky_pipeline = make_pipeline(SurfaceMode::Sky, sample_count);
         let star_pipeline = make_pipeline(SurfaceMode::Stars, sample_count);
         let result_particle_pipeline = make_pipeline(SurfaceMode::ResultParticles, sample_count);
@@ -760,6 +773,7 @@ impl Renderer {
             celestial_pipeline,
             cloud_pipeline,
             static_pipeline,
+            static_cutout_pipeline,
             static_opaque_pipeline,
             facade_pipeline,
             landlord_medallion_pipeline,
@@ -1731,6 +1745,7 @@ impl Renderer {
             SurfaceMode::Celestial => &self.celestial_pipeline,
             SurfaceMode::Clouds => &self.cloud_pipeline,
             SurfaceMode::StaticLit => &self.static_pipeline,
+            SurfaceMode::StaticCutout => &self.static_cutout_pipeline,
             SurfaceMode::StaticOpaque => &self.static_opaque_pipeline,
             SurfaceMode::FacadeBlend => &self.facade_pipeline,
             SurfaceMode::LandlordMedallion => &self.landlord_medallion_pipeline,
