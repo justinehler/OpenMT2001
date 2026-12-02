@@ -266,6 +266,53 @@ fn city_pointer_capture_sounds_once_until_release_and_admits_first_held_entry() 
                 view.tooltip_state.unwrap().0,
                 crate::locator::toolbar_collapse::Action::Lease.tooltip()
             );
+            let locator = intro.menu.as_mut().unwrap().locator_caption_test_assets();
+            locator.city_layout.buttons[0] = [100., 100., 120., 120.];
+            locator.city_layout.buttons[1] = [130., 100., 150., 120.];
+            locator.property_lease_available.fill(true);
+            for (category, id) in [(1, 1806), (4, 1809), (5, 1813)] {
+                intro.assets.selection.blocks[0].id = category;
+                let view = intro.inspection.as_mut().unwrap();
+                let report = view.block_information.as_mut().unwrap();
+                report.categories[category] = None;
+                report.railroads = Some(crate::utility_report::Railroads {
+                    totals: [0.; 4],
+                    freight: 0.,
+                });
+                view.camera_focus.clear_child();
+                intro.inspection_cursor([280., 220.], [1280, 960]);
+                for down in [true, false] {
+                    intro.inspection_mouse(MouseButton::Left, down);
+                }
+                let view = intro.inspection.as_mut().unwrap();
+                assert_eq!(
+                    view.panel_tooltip(
+                        intro.menu.as_ref().unwrap(),
+                        &intro.assets.selection.blocks
+                    )
+                    .unwrap()
+                    .1,
+                    id
+                );
+                camera_live::focus::present(
+                    view,
+                    &intro.assets,
+                    intro.menu.as_ref(),
+                    &intro.renderer,
+                )
+                .unwrap();
+                for _ in 0..26 {
+                    view.camera_focus.advance();
+                }
+                camera_live::focus::present(
+                    view,
+                    &intro.assets,
+                    intro.menu.as_ref(),
+                    &intro.renderer,
+                )
+                .unwrap();
+                assert_eq!(view.tooltip_state.unwrap().0, id);
+            }
         })
         .unwrap()
         .join()

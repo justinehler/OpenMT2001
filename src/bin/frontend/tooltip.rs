@@ -16,7 +16,9 @@ const ICON_IDS: [u32; 8] = [1146, 1147, 1148, 12, 29, 50, 52, 1141];
 const CITY_IDS: [u32; 4] = [1150, 1151, 1152, 1153];
 const COMPASS_IDS: [u32; 2] = [1142, 1143];
 const SPEED_IDS: [u32; 2] = [1144, 1145];
-const PANEL_IDS: [u32; 7] = [1, 2, 1157, 1158, 1159, 1160, 1161];
+const PANEL_IDS: [u32; 12] = [
+    1, 2, 1157, 1158, 1159, 1160, 1161, 1806, 1807, 1808, 1809, 1813,
+];
 const HUD_IDS: [u32; 2] = [1489, 1681];
 pub struct Tooltip {
     pages: Vec<Surface>,
@@ -26,7 +28,7 @@ pub struct Tooltip {
     city_labels: [Vec<u8>; 4],
     compass_labels: [Vec<u8>; 2],
     speed_labels: [Vec<u8>; 2],
-    panel_labels: [Vec<u8>; 7],
+    panel_labels: [Vec<u8>; PANEL_IDS.len()],
     hud_labels: [Vec<u8>; 2],
 }
 impl Tooltip {
@@ -161,9 +163,10 @@ impl Tooltip {
         })
     }
     fn focus_identifier(&self, text_id: u32) -> Result<&[u8], String> {
+        if let Some(index) = PANEL_IDS.iter().position(|&id| id == text_id) {
+            return Ok(&self.panel_labels[index]);
+        }
         let name = match text_id {
-            1..=2 => &self.panel_labels[(text_id - 1) as usize],
-            1157..=1161 => &self.panel_labels[(text_id - 1157) as usize + 2],
             1150..=1153 => &self.city_labels[(text_id - 1150) as usize],
             1489 => &self.hud_labels[0],
             1681 => &self.hud_labels[1],
@@ -296,7 +299,7 @@ pub fn block_tab_at(buttons: &[[f32; 4]], count: usize, point: [i32; 2]) -> Opti
 
 fn panel_labels(
     language: &openmt2001::packed_language::PackedLanguage,
-) -> Result<[Vec<u8>; 7], String> {
+) -> Result<[Vec<u8>; PANEL_IDS.len()], String> {
     PANEL_IDS
         .map(|id| language.row(id).map(<[u8]>::to_vec))
         .into_iter()

@@ -390,3 +390,60 @@ fn unavailable_lease_has_caption_without_activation_or_tutorial_admission() {
         .join()
         .unwrap();
 }
+
+#[test]
+fn special_report_tab_uses_class_caption_and_respects_hidden_tabs() {
+    std::thread::Builder::new()
+        .stack_size(16 * 1024 * 1024)
+        .spawn(|| {
+            let scratch = openmt2001::fixtures::ScratchDirectory::new("SPECIAL_CAPTION_CPU");
+            let mut menu = crate::menu::Menu::routing_test_fixture(&scratch.0);
+            let layout = menu.locator_caption_test_assets();
+            layout.city_layout.buttons[0] = [100., 100., 120., 120.];
+            layout.city_layout.buttons[1] = [130., 100., 150., 120.];
+            layout.property_lease_available.fill(true);
+            let mut report = caption_report();
+            report.railroads = Some(crate::utility_report::Railroads {
+                totals: [0.; 4],
+                freight: 0.,
+            });
+            for category in 1..=8 {
+                report.categories[category] = None;
+            }
+            let mut view = caption_view();
+            view.block_information = Some(report);
+            let mut blocks = caption_blocks();
+            for (category, id) in [
+                (0, 1158),
+                (1, 1806),
+                (2, 1807),
+                (3, 1808),
+                (4, 1809),
+                (5, 1813),
+                (8, 1813),
+            ] {
+                blocks[0].id = category;
+                view.selected = Some(crate::selection::Hit {
+                    category: 0,
+                    building: None,
+                });
+                view.pointer = Some([280, 220]);
+                assert_eq!(
+                    view.panel_tooltip(&menu, &blocks),
+                    Some((camera_live::focus::ChildKey::MainTab(1), id))
+                );
+                view.pointer = Some([220, 220]);
+                assert_eq!(view.panel_tooltip(&menu, &blocks).unwrap().1, 1157);
+            }
+            blocks[0].id = 1;
+            menu.locator_caption_test_assets().property_lease_available[1] = false;
+            view.pointer = Some([280, 220]);
+            assert_eq!(view.panel_tooltip(&menu, &blocks), None);
+            menu.locator_caption_test_assets().property_lease_available[1] = true;
+            view.utility_report.open_property_offer(1);
+            assert_eq!(view.panel_tooltip(&menu, &blocks), None);
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}

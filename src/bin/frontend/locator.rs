@@ -1005,12 +1005,25 @@ impl Assets {
         }
         // Special-property tab2 has its own classification-dependent caption.
         // Do not substitute an ordinary Land Rent caption for that control.
-        let count = if report.categories[category].is_some() {
-            self.property_tab_count(report, category)
+        let count = self.property_tab_count(report, category);
+        let (index, ordinary) =
+            crate::tooltip::block_tab_at(&self.city_layout.buttons, count, point)?;
+        let identifier = if index == 1 && report.categories[category].is_none() {
+            if let Some(utility) = report
+                .utility_categories
+                .iter()
+                .position(|&id| id == category)
+            {
+                1806 + utility as u32
+            } else if report.railroad_categories.contains(&category) {
+                1813
+            } else {
+                return None;
+            }
         } else {
-            1
+            ordinary
         };
-        crate::tooltip::block_tab_at(&self.city_layout.buttons, count, point)
+        Some((index, identifier))
     }
     fn property_report_layout(
         &self,
