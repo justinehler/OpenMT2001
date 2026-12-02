@@ -2084,6 +2084,19 @@ impl Assets {
         let rows = businesses.rows(category, state.property_tab, previous);
         let period = matches!(state.property_tab, 2 | 3) && !matches!(rows, [Row::Empty]);
         if period {
+            // 401130 paints the selector backing inside the arrow endpoints.
+            let [left, top, _, bottom] = self.period_bounds[0];
+            let mut band = Surface::solid();
+            band.rect(
+                [
+                    left + 2.,
+                    top + 2.,
+                    self.period_bounds[1][0] + 5.,
+                    bottom - 2.,
+                ],
+                [report_text::PEOPLE_BACKING_COLOR; 4],
+            );
+            surfaces.push(band);
             for i in 0..2 {
                 self.control_surface(
                     surfaces,
@@ -8072,3 +8085,7 @@ fn peer_names_all_bytes_lengths_and_tokens_draw_in_finance_titles() {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "locator/report_decoration_tests.rs"]
+mod report_decoration_tests;
