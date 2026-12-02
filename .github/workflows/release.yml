@@ -38,7 +38,7 @@ jobs:
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          macos_notice='macOS build is ad-hoc sealed (not notarized)'
+          macos_notice='macOS build is ad-hoc sealed (not notarized); no DMG is available'
           if [[ "$MACOS_SIGNED" == true ]]; then macos_notice='macOS build is Developer ID signed and notarized'; fi
           cd dist
           sha256sum --check SHA256SUMS
