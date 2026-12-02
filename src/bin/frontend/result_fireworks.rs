@@ -6,17 +6,17 @@ use openmt2001::{
     game_data::presentation::FIREWORK_FADES, gameplay_values::fireworks as values, pe::PeImage,
 };
 
-const EMITTER_LIMIT: usize = 30;
-const PARTICLES_PER_KIND: usize = 90;
+const EMITTER_LIMIT: usize = values::RESULT_EMITTER_LIMIT;
+const PARTICLES_PER_KIND: usize = values::RESULT_PARTICLES_PER_KIND;
 // Original454f10 ->4ebf40: capacity750, independent of flags0x200.
 // Shared with the dedicated result GPU owner; generic particles keep512.
-pub(super) const POINT_CAPACITY: usize = 750;
+pub(super) const POINT_CAPACITY: usize = values::RESULT_POINT_CAPACITY;
 const ANGLE_STEP: f64 = 0.017_453_292_5; // Original double at 525bb8.
 // A stock launch can stay active after its lifetime becomes negative.
 // 453210 indexes the original alpha data with that signed lifetime.
 const ALPHA_PREFIX: usize = 256;
-const DT: f32 = f32::from_bits(0x3dcccccd); // 52508c.
-const GRAVITY: f32 = f32::from_bits(0x3ca3d70b); // 525bc4.
+const DT: f32 = values::RESULT_DT; // 52508c.
+const GRAVITY: f32 = values::RESULT_GRAVITY; // 525bc4.
 
 #[derive(Clone, Copy, Debug)]
 pub struct Point {
@@ -141,7 +141,9 @@ impl Fireworks {
         // 454650 stores color 6 = white before drawing a launch spark.
         let random = self.next() & 0x3ff;
         let multiplier = values::LAUNCH_SPEED_MULTIPLIERS[usize::from(kind)];
-        let speed = (((random as f32 * (1. / 1024.)) * 0.1 + 1.) * 6.) * multiplier;
+        let speed = (((random as f32 * (1. / 1024.)) * values::RESULT_LAUNCH_SPEED_VARIATION + 1.)
+            * values::RESULT_LAUNCH_SPEED)
+            * multiplier;
         let mut velocity = [0., speed, 0.];
         for (a, b) in [(1, 2), (0, 2), (0, 1)] {
             let angle = ((self.next() % 6) as i32 - 3) as f32 * ANGLE_STEP as f32;
@@ -169,7 +171,7 @@ impl Fireworks {
             (z as f32 * (1. / 1024.)) * self.spawn_width[1] + self.origin[2],
         ];
         let launch = self.initial_launch(kind, origin);
-        self.emitters[index] = Some(Emitter::new(kind, 6., launch));
+        self.emitters[index] = Some(Emitter::new(kind, values::RESULT_EMITTER_SIZE, launch));
         if kind == 3 {
             self.sounds.push(Cue::LaunchWhistle);
         }
@@ -207,7 +209,9 @@ impl Fireworks {
         let x = self.next() & 0x3ff;
         let z = self.next() & 0x3ff;
         let launch = emitter.launch[0].as_ref().unwrap();
-        let offset = |value: u32| value as f32 * (1. / 1024.) * 0.1 - 0.05;
+        let offset = |value: u32| {
+            value as f32 * (1. / 1024.) * values::RESULT_TRAIL_WIDTH - values::RESULT_TRAIL_CENTER
+        };
         let particle = Particle {
             active: 1,
             life: launch.life & 0xff,
@@ -264,7 +268,11 @@ impl Fireworks {
                 let rgb = self.color(palette);
                 let life = values::BURST_LIFE_DEFAULT - (self.next() & 7) as i32;
                 let size_random = self.next() & 0x3ff;
-                let size = ((50. * 0.01 * size_random as f32 * (1. / 1024.)) + 1.)
+                let size = ((values::RESULT_KIND_FOUR_SIZE_VARIATION
+                    * 0.01
+                    * size_random as f32
+                    * (1. / 1024.))
+                    + 1.)
                     * values::BURST_SIZE_MULTIPLIER_KIND_4;
                 Self::insert_burst(
                     emitter,
@@ -345,7 +353,10 @@ impl Fireworks {
                     (self.next() & 0xf) as i32 + if matches!(emitter.kind, 1 | 5) { 5 } else { 1 };
                 let x = self.next() & 0x3ff;
                 let z = self.next() & 0x3ff;
-                let offset = |value: u32| value as f32 * (1. / 1024.) * 0.1 - 0.05;
+                let offset = |value: u32| {
+                    value as f32 * (1. / 1024.) * values::RESULT_TRAIL_WIDTH
+                        - values::RESULT_TRAIL_CENTER
+                };
                 let particle = Particle {
                     active: 1,
                     life,
@@ -388,14 +399,17 @@ impl Fireworks {
                     launch.life += 1;
                 }
                 let random = self.next() & 0x3ff;
-                let threshold = emitter.size * 0.2 * random as f32 * (1. / 1024.);
+                let threshold = emitter.size
+                    * values::RESULT_BURST_THRESHOLD_SCALE
+                    * random as f32
+                    * (1. / 1024.);
                 if threshold < launch.velocity[1] {
                     self.launch_trail(&mut emitter);
                 } else {
                     launch.active = 0;
                     self.burst(&mut emitter);
                     emitter.phase = 2;
-                    self.burst_countdown = 30;
+                    self.burst_countdown = values::RESULT_REPEAT_BURST_DELAY;
                 }
             } else if emitter.phase == 2 {
                 if emitter.kind == 5 && self.burst_countdown != -1 {
@@ -515,7 +529,11 @@ mod tests {
 
     fn controlled_effect(kind: u8, rng: u32) -> Fireworks {
         let mut emitters = vec![None; EMITTER_LIMIT];
-        emitters[0] = Some(Emitter::new(kind, 6., controlled_particle()));
+        emitters[0] = Some(Emitter::new(
+            kind,
+            values::RESULT_EMITTER_SIZE,
+            controlled_particle(),
+        ));
         let setting = values::RESULT_SETTINGS[0];
         Fireworks {
             emitter_count: 1,
@@ -637,9 +655,9 @@ mod tests {
             for target in emitters.iter_mut().take(20) {
                 let launch = particle(next_id);
                 next_id += 1;
-                let mut emitter = Emitter::new(0, 6., launch);
+                let mut emitter = Emitter::new(0, values::RESULT_EMITTER_SIZE, launch);
                 emitter.phase = 2;
-                let take = remaining.min(90);
+                let take = remaining.min(PARTICLES_PER_KIND);
                 for slot in 0..take {
                     emitter.burst[slot] = Some(particle(next_id));
                     next_id += 1;
@@ -667,7 +685,15 @@ mod tests {
                 sounds: Vec::new(),
             }
         };
-        for count in [511, 512, 513, 749, 750, 751, 1820] {
+        for count in [
+            511,
+            512,
+            513,
+            POINT_CAPACITY - 1,
+            POINT_CAPACITY,
+            POINT_CAPACITY + 1,
+            1820,
+        ] {
             let mut effect = fixture(count);
             let points = effect.tick().unwrap().to_vec();
             assert_eq!(
@@ -675,7 +701,7 @@ mod tests {
                 count,
                 "root count is not collector-clamped"
             );
-            assert_eq!(points.len(), count.min(750));
+            assert_eq!(points.len(), count.min(POINT_CAPACITY));
             for (id, point) in points.iter().enumerate() {
                 assert_eq!(
                     point.position,
@@ -758,7 +784,7 @@ mod tests {
         ] {
             let mut effect = Fireworks::new(&image, 0, 13289).unwrap();
             let launch = effect.initial_launch(kind, [0.; 3]);
-            let mut emitter = Emitter::new(kind, 6., launch);
+            let mut emitter = Emitter::new(kind, values::RESULT_EMITTER_SIZE, launch);
             effect.burst(&mut emitter);
             assert_eq!(
                 effect.take_sounds(),

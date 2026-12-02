@@ -137,3 +137,6 @@ pub const AUCTION_SEAT_HALF_STEP: f32 = 1.4;
 
 /// Horizontal spacing between consecutive auction bidder seats.
 pub const AUCTION_SEAT_STEP: f32 = 2.8;
+
+/// Angular increment in radians of the auction spotlight fan.
+pub const AUCTION_SPOTLIGHT_ANGLE_STEP: f32 = 0.19634955;

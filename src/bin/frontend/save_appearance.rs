@@ -5,6 +5,7 @@ use glam::{Mat4, Vec3, Vec4};
 use openmt2001::{
     archive::ArchiveIndex,
     font::{Font, Layout},
+    gameplay_values::appearance as appearance_values,
     pe::PeImage,
     render::SurfaceMode,
     render_scene::OwnedDraw,
@@ -73,7 +74,10 @@ impl Assets {
     /// 485200's 0x01010201 constructor. The archive supplies font pages.
     pub fn with_font4(mut self, tab: &[u8], business_value: &[u8]) -> Result<Self, String> {
         Font::parse(tab)?;
-        if self.font4.len() != 2 || business_value.is_empty() || business_value.len() > 100 {
+        if self.font4.len() != 2
+            || business_value.is_empty()
+            || business_value.len() > appearance_values::SIGN_MAX_GLYPHS
+        {
             return Err("appearance font4 pages or localized label unavailable".into());
         }
         self.font4_tab = tab.to_vec();
@@ -269,7 +273,7 @@ pub fn sign_geometry(width: f32, height: f32) -> Result<SignGeometry, String> {
     let bottom = -(height * 0.5);
     let top = height * 0.5;
     let mut positions = [[0.; 3]; 8];
-    for (layer, z) in [0.2f32, 0.1f32].into_iter().enumerate() {
+    for (layer, z) in appearance_values::SIGN_LAYER_DEPTHS.into_iter().enumerate() {
         for (i, (x, y)) in [(left, bottom), (right, bottom), (left, top), (right, top)]
             .into_iter()
             .enumerate()
@@ -279,16 +283,7 @@ pub fn sign_geometry(width: f32, height: f32) -> Result<SignGeometry, String> {
     }
     Ok(SignGeometry {
         positions,
-        uv: [
-            [1., 1.],
-            [0., 1.],
-            [1., 0.],
-            [0., 0.],
-            [0.45, 0.45],
-            [0.55, 0.45],
-            [0.45, 0.55],
-            [0.55, 0.55],
-        ],
+        uv: appearance_values::SIGN_UV,
         indices: [0, 1, 2, 1, 3, 2, 4, 5, 6, 5, 7, 6],
     })
 }
@@ -318,7 +313,7 @@ pub fn text_sign_geometry(
     width: f32,
     height: f32,
 ) -> Result<TextSignGeometry, String> {
-    if glyphs.is_empty() || glyphs.len() > 100 {
+    if glyphs.is_empty() || glyphs.len() > appearance_values::SIGN_MAX_GLYPHS {
         return Err("appearance text sign has invalid glyph count".into());
     }
     let backing = sign_geometry(width, height)?;
@@ -347,10 +342,10 @@ pub fn text_sign_geometry(
         return Err("appearance text sign has empty or nonfinite glyph bounds".into());
     }
     let center = [(low[0] + high[0]) * 0.5, (low[1] + high[1]) * 0.5];
-    let sx =
-        ((f64::from(width) / f64::from(span[0])) * f64::from(f32::from_bits(0x3f66_6666))) as f32;
-    let sy =
-        ((f64::from(height) / f64::from(span[1])) * f64::from(f32::from_bits(0x3f59_999a))) as f32;
+    let sx = ((f64::from(width) / f64::from(span[0]))
+        * f64::from(appearance_values::TEXT_SIGN_FILL[0])) as f32;
+    let sy = ((f64::from(height) / f64::from(span[1]))
+        * f64::from(appearance_values::TEXT_SIGN_FILL[1])) as f32;
     let mut positions = Vec::with_capacity(quads.len() * 4 + 4);
     let mut uv = Vec::with_capacity(quads.len() * 4 + 4);
     let mut colors = Vec::with_capacity(quads.len() * 4 + 4);
@@ -362,7 +357,7 @@ pub fn text_sign_geometry(
             positions.push([
                 (point[0] - center[0]) * sx,
                 (-point[1] - center[1]) * sy,
-                0.2,
+                appearance_values::SIGN_LAYER_DEPTHS[0],
             ]);
             uv.push(tex);
             colors.push(0xffff_ffff);
@@ -436,7 +431,7 @@ pub fn vertical_text_sign_geometry(
     text_back: bool,
 ) -> Result<TextSignGeometry, String> {
     if glyphs.is_empty()
-        || glyphs.len() > 100
+        || glyphs.len() > appearance_values::SIGN_MAX_GLYPHS
         || !width.is_finite()
         || !height.is_finite()
         || width <= 0.
@@ -483,8 +478,9 @@ pub fn vertical_text_sign_geometry(
             start + 2,
             start + 3,
         ]);
-        cursor =
-            (f64::from(cursor) - f64::from(gh) * f64::from(f32::from_bits(0x3f99_999a))) as f32;
+        cursor = (f64::from(cursor)
+            - f64::from(gh) * f64::from(appearance_values::VERTICAL_TEXT_LINE_ADVANCE))
+            as f32;
     }
     let mut low = [f32::INFINITY; 2];
     let mut high = [f32::NEG_INFINITY; 2];
@@ -514,7 +510,7 @@ pub fn vertical_text_sign_geometry(
             * f64::from(scale[0])) as f32;
         vertex[1] = ((f64::from(vertex[1]) + f64::from(offset[1])) as f32 as f64
             * f64::from(scale[1])) as f32;
-        vertex[2] = 0.2;
+        vertex[2] = appearance_values::SIGN_LAYER_DEPTHS[0];
     }
     if text_back {
         let front = positions.clone();
@@ -544,10 +540,18 @@ pub fn vertical_text_sign_geometry(
     positions.extend_from_slice(&[
         [-(width * 0.5), -(height * 0.5), 0.],
         [width * 0.5, -(height * 0.5), 0.],
-        [-(width * 0.5), height * 0.5, 0.1],
-        [width * 0.5, height * 0.5, 0.1],
+        [
+            -(width * 0.5),
+            height * 0.5,
+            appearance_values::SIGN_LAYER_DEPTHS[1],
+        ],
+        [
+            width * 0.5,
+            height * 0.5,
+            appearance_values::SIGN_LAYER_DEPTHS[1],
+        ],
     ]);
-    uv.extend_from_slice(&[[0.5, 0.5], [4.5, 0.5], [0.5, 12.5], [4.5, 12.5]]);
+    uv.extend_from_slice(&appearance_values::VERTICAL_FRAME_UV);
     colors.extend_from_slice(&[0xffff_0000; 4]);
     let font_page_indices = [page_indices[0].len(), page_indices[1].len()];
     let mut indices = page_indices.into_iter().flatten().collect::<Vec<_>>();
@@ -578,15 +582,15 @@ pub fn awning_geometry(width: f32, height: f32) -> Result<AwningGeometry, String
     if !width.is_finite() || !height.is_finite() || width <= 0. || height <= 0. {
         return Err("appearance awning dimensions must be positive finite".into());
     }
-    let span = width * 0.9f32;
+    let span = width * appearance_values::AWNING_WIDTH_SCALE;
     let half = span * 0.5f32;
-    let v_step = height * 1.5f32 * 0.125f32;
-    let step = f32::from_bits(0x3e49_0e56);
+    let v_step = height * appearance_values::AWNING_V_SCALE * appearance_values::AWNING_V_STEP;
+    let step = appearance_values::AWNING_ANGLE_STEP;
     let mut positions = [[0.; 3]; 42];
     let mut uv = [[0.; 2]; 42];
     let mut indices = [0u16; 102];
     let mut side_angle = step;
-    for segment in 0..=8 {
+    for segment in 0..=appearance_values::AWNING_SEGMENTS {
         let (y, z) = if segment == 0 {
             (height, 0.)
         } else if segment == 1 {
@@ -607,7 +611,7 @@ pub fn awning_geometry(width: f32, height: f32) -> Result<AwningGeometry, String
             positions[index] = [x, y, z];
             uv[index] = [if side == 0 { 0. } else { span }, segment as f32 * v_step];
         }
-        if segment < 8 {
+        if segment < appearance_values::AWNING_SEGMENTS {
             let at = segment * 6;
             let a = (segment * 2) as u16;
             indices[at..at + 6].copy_from_slice(&[a, a + 1, a + 2, a + 1, a + 3, a + 2]);
@@ -617,19 +621,19 @@ pub fn awning_geometry(width: f32, height: f32) -> Result<AwningGeometry, String
         let base = 18 + cap * 10;
         positions[base] = [x, 0., 0.];
         positions[base + 1] = [x, height, 0.];
-        uv[base] = [0.45, 0.45];
-        uv[base + 1] = [0.45, 0.45];
+        uv[base] = appearance_values::AWNING_CAP_UV[0];
+        uv[base + 1] = appearance_values::AWNING_CAP_UV[0];
         let mut angle = 0f64;
-        for segment in 1..=8 {
+        for segment in 1..=appearance_values::AWNING_SEGMENTS {
             angle += f64::from(step);
             positions[base + 1 + segment] = [
                 x,
                 (angle.cos() * f64::from(height)) as f32,
                 (angle.sin() * f64::from(height)) as f32,
             ];
-            uv[base + 1 + segment] = [0.5, 0.5];
+            uv[base + 1 + segment] = appearance_values::AWNING_CAP_UV[1];
         }
-        for segment in 0..8 {
+        for segment in 0..appearance_values::AWNING_SEGMENTS {
             let at = 48 + cap * 24 + segment * 3;
             let rim = (base + 1 + segment) as u16;
             let triangle = if cap == 0 {
@@ -643,13 +647,23 @@ pub fn awning_geometry(width: f32, height: f32) -> Result<AwningGeometry, String
     let last = positions[16];
     positions[38] = last;
     positions[39] = positions[17];
-    positions[40] = [last[0], last[1] - 0.5f32, last[2]];
+    positions[40] = [
+        last[0],
+        last[1] - appearance_values::AWNING_FLAP_HEIGHT,
+        last[2],
+    ];
     positions[41] = [
         positions[39][0],
-        positions[39][1] - 0.5f32,
+        positions[39][1] - appearance_values::AWNING_FLAP_HEIGHT,
         positions[39][2],
     ];
-    uv[38..42].copy_from_slice(&[[0., 0.0625], [span, 0.0625], [0., 0.9375], [span, 0.9375]]);
+    let [upper_v, lower_v] = appearance_values::AWNING_FLAP_V;
+    uv[38..42].copy_from_slice(&[
+        [0., upper_v],
+        [span, upper_v],
+        [0., lower_v],
+        [span, lower_v],
+    ]);
     indices[96..].copy_from_slice(&[38, 39, 40, 39, 41, 40]);
     Ok(AwningGeometry {
         positions,
@@ -671,9 +685,9 @@ pub fn banner_geometry(width: f32, height: f32) -> Result<BannerGeometry, String
     if !width.is_finite() || !height.is_finite() || width <= 0. || height <= 0. {
         return Err("appearance banner dimensions must be positive finite".into());
     }
-    let w = width * 0.9f32;
-    let h = height * 0.9f32;
-    let base = height * 0.7f32;
+    let w = width * appearance_values::BANNER_SCALE;
+    let h = height * appearance_values::BANNER_SCALE;
+    let base = height * appearance_values::BANNER_BASE_HEIGHT;
     let mut positions = [[0.; 3]; 20];
     let mut uv = [[0.; 2]; 20];
     let mut indices = [0u16; 36];
@@ -689,43 +703,43 @@ pub fn banner_geometry(width: f32, height: f32) -> Result<BannerGeometry, String
     };
     quad(
         0,
-        w * -0.45f32,
-        w * 0.45f32,
-        base - h * 0.7f32,
-        base + h * 0.45f32,
-        0.,
+        w * appearance_values::BANNER_X[0][0],
+        w * appearance_values::BANNER_X[0][1],
+        base - h * appearance_values::BANNER_BACK_BOTTOM,
+        base + h * appearance_values::BANNER_BACK_TOP,
+        appearance_values::BANNER_DEPTHS[0],
     );
     quad(
         1,
-        w * -0.15f32,
-        w * 0.15f32,
-        base - h * 0.1f32,
-        base + h * 0.35f32,
-        0.1,
+        w * appearance_values::BANNER_X[1][0],
+        w * appearance_values::BANNER_X[1][1],
+        base - h * appearance_values::BANNER_UPPER_BOTTOM,
+        base + h * appearance_values::BANNER_UPPER_TOP,
+        appearance_values::BANNER_DEPTHS[1],
     );
     quad(
         2,
-        w * 0.15f32,
-        w * -0.15f32,
-        base - h * 0.1f32,
-        base + h * 0.35f32,
-        -0.1,
+        w * appearance_values::BANNER_X[2][0],
+        w * appearance_values::BANNER_X[2][1],
+        base - h * appearance_values::BANNER_UPPER_BOTTOM,
+        base + h * appearance_values::BANNER_UPPER_TOP,
+        appearance_values::BANNER_DEPTHS[2],
     );
     quad(
         3,
-        w * -0.35f32,
-        w * 0.35f32,
-        base - h * 0.6f32,
-        base - h * 0.2f32,
-        0.1,
+        w * appearance_values::BANNER_X[3][0],
+        w * appearance_values::BANNER_X[3][1],
+        base - h * appearance_values::BANNER_LOWER_BOTTOM,
+        base - h * appearance_values::BANNER_LOWER_TOP,
+        appearance_values::BANNER_DEPTHS[1],
     );
     quad(
         4,
-        w * 0.35f32,
-        w * -0.35f32,
-        base - h * 0.6f32,
-        base - h * 0.2f32,
-        -0.1,
+        w * appearance_values::BANNER_X[4][0],
+        w * appearance_values::BANNER_X[4][1],
+        base - h * appearance_values::BANNER_LOWER_BOTTOM,
+        base - h * appearance_values::BANNER_LOWER_TOP,
+        appearance_values::BANNER_DEPTHS[2],
     );
     indices[..12].copy_from_slice(&double_sign_indices()[..12]);
     for part in 1..=4 {

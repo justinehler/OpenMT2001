@@ -12,6 +12,8 @@
 //! so code that needs one asks the store for it as for any other game data.
 pub mod ai;
 pub mod ai_weights;
+pub mod appearance;
+pub mod audio;
 pub mod behaviour;
 pub mod board_blocks;
 pub mod camera;
@@ -25,6 +27,7 @@ pub mod process;
 pub mod render;
 pub mod residents;
 pub mod scene;
+pub mod smoke;
 pub mod street;
 pub mod transport;
 pub mod world;

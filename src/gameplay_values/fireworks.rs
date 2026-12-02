@@ -131,3 +131,28 @@ pub const BURST_SIZE_MULTIPLIER_KIND_4: f32 = 2.5;
 
 /// Base particle size added to the random draw for other burst kinds.
 pub const BURST_SIZE_BASE_OTHER: f32 = 2.0;
+
+/// Maximum result emitters, particles per kind, and submitted points.
+pub const RESULT_EMITTER_LIMIT: usize = 30;
+pub const RESULT_PARTICLES_PER_KIND: usize = 90;
+pub const RESULT_POINT_CAPACITY: usize = 750;
+
+/// Simulation time step and per-update vertical gravity decrease.
+pub const RESULT_DT: f32 = f32::from_bits(0x3dcccccd);
+pub const RESULT_GRAVITY: f32 = f32::from_bits(0x3ca3d70b);
+
+/// Launch-speed variation and base speed before the kind multiplier.
+pub const RESULT_LAUNCH_SPEED_VARIATION: f32 = 0.1;
+pub const RESULT_LAUNCH_SPEED: f32 = 6.;
+
+/// Initial emitter size, and trail random offset width and centering.
+pub const RESULT_EMITTER_SIZE: f32 = 6.;
+pub const RESULT_TRAIL_WIDTH: f32 = 0.1;
+pub const RESULT_TRAIL_CENTER: f32 = 0.05;
+
+/// Random size variation percentage for kind-four bursts.
+pub const RESULT_KIND_FOUR_SIZE_VARIATION: f32 = 50.;
+
+/// Launch-to-burst velocity threshold scale and repeat-burst delay.
+pub const RESULT_BURST_THRESHOLD_SCALE: f32 = 0.2;
+pub const RESULT_REPEAT_BURST_DELAY: i32 = 30;

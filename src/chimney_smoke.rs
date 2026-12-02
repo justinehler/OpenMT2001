@@ -1,11 +1,15 @@
 //! City smoke: 004b2ac0/004b5cb0 initialize, 004b5db0 updates,
 //! and 004b60d0 submits camera-facing points. Emitters are world locators,
 //! not BuildFile details or flags on individual building models.
-use crate::{archive::ArchiveIndex, gameplay_values::scene as scene_values, mesh::CachedMesh};
+use crate::{
+    archive::ArchiveIndex,
+    gameplay_values::{scene as scene_values, smoke as smoke_values},
+    mesh::CachedMesh,
+};
 
 pub const LOCATOR_MODEL: &str = "gamedata2/NEW_building stuff/smoke_stack_locators.tm";
 pub const RNG_REFERENCE: u32 = 0x8b2250;
-pub const SLOTS: usize = 20;
+pub const SLOTS: usize = smoke_values::PUFF_SLOTS;
 
 /// 004b5d05's additional emitter precedes every locator from the TM model.
 const FIXED_POSITION: [f32; 3] = scene_values::CHIMNEY_SMOKE_FIXED_POSITION;
@@ -36,8 +40,8 @@ impl Default for Puff {
             fading: false,
             position: [0.; 3],
             drift: 0.,
-            rise: 0.7,
-            size: 4.,
+            rise: smoke_values::INITIAL_RISE,
+            size: smoke_values::EMPTY_SIZE,
             alpha: 0,
         }
     }
@@ -132,54 +136,65 @@ impl Smoke {
     /// this state, so pause and camera motion cannot age or spawn puffs.
     pub fn tick(&mut self, logic_tick: u32) {
         for emitter in &mut self.emitters {
-            if logic_tick.is_multiple_of(10)
+            if logic_tick.is_multiple_of(smoke_values::SPAWN_INTERVAL)
                 && let Some(puff) = emitter.puffs.iter_mut().find(|puff| !puff.active)
             {
-                let initial_size = random(&mut self.random_state) % 101;
-                let direction = random(&mut self.random_state) % 101;
+                let initial_size =
+                    random(&mut self.random_state) % smoke_values::INITIAL_RANDOM_RANGE;
+                let direction = random(&mut self.random_state) % smoke_values::INITIAL_RANDOM_RANGE;
                 *puff = Puff {
                     active: true,
                     fading: false,
                     position: [emitter.origin[0], emitter.origin[1], -emitter.origin[2]],
-                    drift: (f64::from(if direction < 50 {
+                    drift: (f64::from(if direction < smoke_values::NEGATIVE_DRIFT_THRESHOLD {
                         -direction
                     } else {
                         direction
-                    }) * f64::from(0.001f32)) as f32,
-                    rise: 0.7,
-                    size: (f64::from(initial_size) * f64::from(0.05f32) + 3.) as f32,
+                    }) * f64::from(smoke_values::DRIFT_SCALE)) as f32,
+                    rise: smoke_values::INITIAL_RISE,
+                    size: (f64::from(initial_size) * f64::from(smoke_values::INITIAL_SIZE_SCALE)
+                        + smoke_values::INITIAL_SIZE_BASE) as f32,
                     alpha: 0,
                 };
             }
             // Newly spawned particles participate in the same update.
             for puff in emitter.puffs.iter_mut().filter(|puff| puff.active) {
-                let step = random(&mut self.random_state) % 6;
-                let z_delta = (f64::from(1.1f32) - f64::from(puff.rise)) * 2. * -0.25;
+                let step = random(&mut self.random_state) % smoke_values::MOTION_RANDOM_RANGE;
+                let z_delta = (f64::from(smoke_values::Z_REFERENCE_RISE) - f64::from(puff.rise))
+                    * smoke_values::Z_DRIFT_FACTORS[0]
+                    * smoke_values::Z_DRIFT_FACTORS[1];
                 puff.position[0] = (f64::from(puff.position[0]) + f64::from(puff.drift)) as f32;
                 puff.position[1] = ((f64::from(puff.rise)
-                    - (f64::from(step) + 0.1) * f64::from(0.0125f32))
+                    - (f64::from(step) + smoke_values::MOTION_RANDOM_OFFSET)
+                        * f64::from(smoke_values::MOTION_RANDOM_SCALE))
                     + f64::from(puff.position[1])) as f32;
                 puff.position[2] = (f64::from(puff.position[2]) + z_delta) as f32;
                 if puff.fading {
-                    let (divisor, scale) = if puff.size >= 15. {
-                        (puff.size as i32 + 1, 0.1f32)
+                    let (divisor, scale) = if puff.size >= smoke_values::LARGE_FADE_SIZE {
+                        (puff.size as i32 + 1, smoke_values::FADE_SCALES[0])
                     } else {
-                        (5, 0.4f32) // The original width stays at 4.
+                        (
+                            smoke_values::SMALL_FADE_DIVISOR,
+                            smoke_values::FADE_SCALES[1],
+                        ) // The original width stays at 4.
                     };
                     let decrement = random(&mut self.random_state) % divisor + 1;
                     puff.alpha =
                         (f64::from(puff.alpha) - f64::from(decrement) * f64::from(scale)) as i32;
                 } else {
-                    puff.alpha += 10;
+                    puff.alpha += smoke_values::ALPHA_INCREASE;
                     if puff.alpha >= 255 {
                         puff.alpha = 255;
                         puff.fading = true;
                     }
                 }
-                if puff.rise > 0.1f32 {
-                    puff.rise = (f64::from(puff.rise) - f64::from(0.01f32)) as f32;
+                if puff.rise > smoke_values::MINIMUM_RISE {
+                    puff.rise =
+                        (f64::from(puff.rise) - f64::from(smoke_values::RISE_DECREASE)) as f32;
                 }
-                puff.size = (f64::from(puff.size) + 4. * 0.05) as f32;
+                puff.size = (f64::from(puff.size)
+                    + smoke_values::GROWTH_FACTORS[0] * smoke_values::GROWTH_FACTORS[1])
+                    as f32;
                 if puff.alpha <= 0 && puff.fading {
                     puff.active = false;
                     puff.position = [emitter.origin[0], emitter.origin[1], -emitter.origin[2]];
@@ -251,7 +266,12 @@ mod tests {
                 .map(|emitter| emitter.origin)
                 .collect::<Vec<_>>(),
             [
-                [FIXED_POSITION[0], 64., -FIXED_POSITION[2]],
+                [
+                    FIXED_POSITION[0],
+                    (f64::from(FIXED_POSITION[1]) + scene_values::CHIMNEY_SMOKE_LOCATOR_LIFT_Y)
+                        as f32,
+                    -FIXED_POSITION[2]
+                ],
                 [10., 22., -30.],
                 [40., 52., -60.]
             ]
@@ -280,8 +300,11 @@ mod tests {
         );
         assert_eq!(first.drift.to_bits(), 0xbd3020c5);
         assert_eq!(first.size.to_bits(), 0x40a33333);
-        assert_eq!(first.alpha, 10);
-        assert_eq!(first.rise, (f64::from(0.7f32) - f64::from(0.01f32)) as f32);
+        assert_eq!(first.alpha, smoke_values::ALPHA_INCREASE);
+        assert_eq!(
+            first.rise,
+            (f64::from(smoke_values::INITIAL_RISE) - f64::from(smoke_values::RISE_DECREASE)) as f32
+        );
         assert!(first.position[1] > 62. && first.position[2] < FIXED_POSITION[2]);
         assert!((first.size - 5.1).abs() < 0.00001);
         let frozen = smoke.clone();
@@ -324,7 +347,8 @@ mod tests {
         assert!(!smoke.emitters[0].puffs[0].active);
         smoke.tick(40);
         assert_eq!(
-            smoke.emitters[0].puffs[0].alpha, 10,
+            smoke.emitters[0].puffs[0].alpha,
+            smoke_values::ALPHA_INCREASE,
             "first free slot is reused"
         );
     }
