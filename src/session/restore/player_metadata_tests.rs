@@ -76,15 +76,23 @@ fn check_entry() {
         bytes
     };
     let mut metadata = [0; 48];
-    let prefix = [0; 440];
-    for kind in [1u32, 2, u32::MAX] {
-        metadata[4..8].copy_from_slice(&kind.to_le_bytes());
+    let mut prefix = [0; 440];
+    for (setup_kind, player_kind) in [
+        (1u32, 0u32),
+        (3, 0),
+        (u32::MAX - 1, 0),
+        (0, 3),
+        (0, u32::MAX),
+    ] {
+        metadata[4..8].copy_from_slice(&setup_kind.to_le_bytes());
+        prefix[0x150..0x154].copy_from_slice(&player_kind.to_le_bytes());
         assert_eq!(
             load_error(&encode(&metadata, &prefix)),
-            "saved player kind disagrees with its metadata or is unsupported"
+            "saved player kind is unsupported or cannot hold its AI metadata"
         );
     }
     metadata.fill(0);
+    prefix.fill(0);
     assert_eq!(
         load_error(&encode(&metadata[..47], &prefix)),
         "invalid saved player pair"
@@ -93,10 +101,20 @@ fn check_entry() {
         load_error(&encode(&metadata, &prefix[..439])),
         "invalid saved player pair"
     );
-    // A later attempt with a valid pair passes player preflight. This
-    // deliberately incomplete stream then refuses at missing level metadata.
-    assert_eq!(
-        load_error(&encode(&metadata, &prefix)),
-        "missing save table 2000"
-    );
+    // Every supported setup/runtime combination that fits its allocation
+    // passes preflight, including converted and eliminated players. These
+    // deliberately incomplete streams then refuse at missing level metadata.
+    for setup_kind in [0u32, 1, 2, u32::MAX] {
+        for player_kind in 0u32..=2 {
+            if setup_kind == 1 && player_kind == 0 {
+                continue;
+            }
+            metadata[4..8].copy_from_slice(&setup_kind.to_le_bytes());
+            prefix[0x150..0x154].copy_from_slice(&player_kind.to_le_bytes());
+            assert_eq!(
+                load_error(&encode(&metadata, &prefix)),
+                "missing save table 2000"
+            );
+        }
+    }
 }
