@@ -19,6 +19,24 @@ from macos_app import png
 
 
 TARGETS = ("linux-x86_64", "windows-x86_64", "macos-arm64")
+# Public download names and their purpose; portable archive names stay stable.
+RELEASE_FILES = {
+    "linux-x86_64": [
+        ("openmt2001-linux-x86_64.AppImage", "recommended"),
+        ("openmt2001-linux-x86_64.deb", "Ubuntu/Debian/Mint"),
+        ("openmt2001-linux-x86_64.rpm", "Fedora/openSUSE"),
+        ("openmt2001-linux-x86_64.tar.gz", "portable"),
+    ],
+    "windows-x86_64": [
+        ("openmt2001-windows-x86_64-setup.exe", "recommended"),
+        ("openmt2001-windows-x86_64.zip", "portable"),
+    ],
+    "macos-arm64": [
+        ("openmt2001-macos-arm64.dmg", "recommended"),
+        ("openmt2001-macos-arm64.tar.gz", "portable"),
+    ],
+}
+RELEASE_FILE_NAMES = tuple(name for files in RELEASE_FILES.values() for name, _ in files)
 TARGET_TRIPLES = dict(zip(TARGETS, ("x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc", "aarch64-apple-darwin")))
 FFMPEG_LICENSES = ("COPYING.LGPLv2.1", "FFmpeg-LICENSE.md", "buildconf.txt", "license.txt", "SOURCE.txt")
 # Match the source version pinned by build-ffmpeg.sh; never glob local archives.
@@ -284,13 +302,22 @@ def inspect(path):
     return names
 
 
-def checksums(directory):
+def checksums(directory, expected=()):
+    """Hash every release file present; callers can require additional formats."""
+    expected = {name for files in RELEASE_FILES.values() for name, role in files
+                if role == "portable"} | set(expected)
+    allowed = set(RELEASE_FILE_NAMES)
+    if unknown := expected - allowed:
+        raise ValueError(f"Unknown expected release files: {sorted(unknown)}")
     archives = sorted(directory.glob("openmt2001-*"))
-    if {path.name for path in archives} != {archive_name(target) for target in TARGETS}:
-        raise ValueError("Expected exactly the three platform archives")
+    names = {path.name for path in archives}
+    if missing := expected - names:
+        raise ValueError(f"Missing expected release files: {sorted(missing)}")
+    if unexpected := names - allowed:
+        raise ValueError(f"Unexpected release files: {sorted(unexpected)}")
     lines = []
     for path in archives:
-        with path.open("rb") as source:
+        with regular_file(directory, path.name).open("rb") as source:
             digest = hashlib.file_digest(source, "sha256").hexdigest()
         lines.append(f"{digest}  {path.name}\n")
     (directory / "SHA256SUMS").write_text("".join(lines), encoding="ascii")
@@ -304,7 +331,10 @@ def main():
         command = commands.add_parser(name)
         command.add_argument("--target", choices=TARGETS, required=True)
     commands.add_parser("inspect").add_argument("archives", nargs="+", type=Path)
-    commands.add_parser("checksums").add_argument("directory", type=Path)
+    checksum_command = commands.add_parser("checksums")
+    checksum_command.add_argument("directory", type=Path)
+    checksum_command.add_argument("--expect", action="append", default=[], choices=RELEASE_FILE_NAMES,
+                                  metavar="NAME", help="require this release file (repeatable)")
     args = parser.parse_args()
     root = Path.cwd()
     if args.command == "identity":
@@ -317,7 +347,7 @@ def main():
         for path in args.archives:
             inspect(path)
     elif args.command == "checksums":
-        checksums(args.directory)
+        checksums(args.directory, args.expect)
 
 
 if __name__ == "__main__":

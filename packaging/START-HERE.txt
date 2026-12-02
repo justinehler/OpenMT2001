@@ -12,8 +12,12 @@ a patch alone is not a complete game source. Setup reads these files without
 running the original game, installer or patch. Keep your originals backed up.
 @@ macos-start
 START ON macOS (Apple Silicon)
-Extract the archive. Move OpenMT2001.app to Applications, or any folder you
-choose, and double-click it. Keep the bundled FFmpeg inside the app.
+Recommended: open openmt2001-macos-arm64.dmg and drag OpenMT2001.app to
+Applications, then double-click it there. Portable: extract
+openmt2001-macos-arm64.tar.gz and move the app to any folder you choose.
+Keep the bundled FFmpeg inside the app. Nightly apps are signed and notarized
+by the developer when Apple signing secrets are present; otherwise they are
+ad-hoc sealed only (including unconfigured forks).
 
 If macOS cannot verify the developer or blocks the app, open System Settings
 > Privacy & Security, scroll to the security section, and choose "Open Anyway"
@@ -27,15 +31,24 @@ The published Mac archive has not yet been tested as a fresh download on a
 stranger's machine.
 @@ windows-start
 START ON WINDOWS (64-bit)
-Extract the WHOLE zip first. Do not run the program from inside the zip.
-Keep the extracted files together and double-click openmt2001.exe.
+Recommended: run openmt2001-windows-x86_64-setup.exe, then launch OpenMT2001
+from the Start menu. It installs for your user without administrator access.
+Portable: extract the WHOLE openmt2001-windows-x86_64.zip first. Do not run
+from inside the zip. Keep the files together and double-click openmt2001.exe.
+Windows downloads are unsigned.
 If SmartScreen says "Windows protected your PC", choose More info > Run anyway
 for a download you trust. The build uses the static C runtime.
 The published Windows archive has not yet been tested as a fresh download on
 a stranger's machine.
 @@ linux-start
 START ON LINUX (x86_64)
-Extract the archive and keep its files together. Use a recent distribution.
+Recommended: download openmt2001-linux-x86_64.AppImage, make it executable
+in file properties if asked, then double-click it. No install is needed.
+For Ubuntu/Debian/Mint, install openmt2001-linux-x86_64.deb with your package
+manager; for Fedora/openSUSE, use openmt2001-linux-x86_64.rpm. Then launch
+OpenMT2001 from your app menu. Portable: extract
+openmt2001-linux-x86_64.tar.gz and keep its files together.
+Use a recent distribution.
 [[LINUX-MIN-DISTRO]]
 [[LINUX-LAUNCHER]]
 You can also run ./openmt2001 in a terminal. On first start from a terminal,
