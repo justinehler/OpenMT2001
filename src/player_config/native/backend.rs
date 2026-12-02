@@ -5,6 +5,9 @@ use std::path::{Path, PathBuf};
 mod linux;
 
 pub(super) trait Backend {
+    fn has_failure(&self) -> bool {
+        false
+    }
     fn working(
         &mut self,
         _message: &str,
@@ -115,6 +118,9 @@ pub(super) struct SystemBackend {
     failure: Option<String>,
 }
 impl Backend for SystemBackend {
+    fn has_failure(&self) -> bool {
+        self.failure.is_some()
+    }
     fn working(
         &mut self,
         message: &str,
@@ -190,6 +196,7 @@ pub(super) mod tests {
     use std::collections::VecDeque;
     #[derive(Default)]
     pub(in super::super) struct FakeBackend {
+        pub failure: Option<String>,
         pub statuses: Vec<String>,
         pub replies: VecDeque<MessageDialogResult>,
         pub picks: VecDeque<Option<PathBuf>>,
@@ -197,6 +204,12 @@ pub(super) mod tests {
         pub pickers: Vec<(FileDialog, bool)>,
     }
     impl Backend for FakeBackend {
+        fn has_failure(&self) -> bool {
+            self.failure.is_some()
+        }
+        fn take_failure(&mut self) -> Option<String> {
+            self.failure.take()
+        }
         fn working(
             &mut self,
             message: &str,
