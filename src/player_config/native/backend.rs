@@ -38,8 +38,28 @@ impl MessageDialog {
         self.buttons = buttons;
         self
     }
-    pub fn show(self, backend: &mut impl Backend) -> MessageDialogResult {
-        backend.message(self)
+    pub fn show(mut self, backend: &mut impl Backend) -> MessageDialogResult {
+        if cfg!(windows) {
+            self.explain_standard_buttons();
+        }
+        let buttons = self.buttons.clone();
+        match (backend.message(self), buttons) {
+            (MessageDialogResult::Yes, MessageButtons::YesNoCancelCustom(first, _, _)) => {
+                MessageDialogResult::Custom(first)
+            }
+            (MessageDialogResult::No, MessageButtons::YesNoCancelCustom(_, second, _)) => {
+                MessageDialogResult::Custom(second)
+            }
+            (reply, _) => reply,
+        }
+    }
+    fn explain_standard_buttons(&mut self) {
+        // rfd's MessageBoxW backend returns Yes/No and cannot rename buttons.
+        if let MessageButtons::YesNoCancelCustom(first, second, cancel) = &self.buttons {
+            self.description.push_str(&format!(
+                "\n\nYes: {first}. No: {second}. Cancel: {cancel}."
+            ));
+        }
     }
 }
 
@@ -154,5 +174,82 @@ pub(super) mod tests {
         assert!(matches!(backend.messages[0].level, MessageLevel::Warning));
         assert_eq!(backend.pickers[0].0.filters[0].1, ["iso"]);
         assert!(!backend.pickers[0].1);
+    }
+}
+
+#[cfg(test)]
+mod windows_results {
+    use super::super::{Console, Dialogs, Launch, NativeDialogs, PatchChoice};
+    use super::{tests::FakeBackend, *};
+    #[test]
+    fn windows_generic_buttons_have_explicit_instructions() {
+        let mut request = MessageDialog::new()
+            .set_description("Choose files.")
+            .set_buttons(MessageButtons::YesNoCancelCustom(
+                "Folder".into(),
+                "ISO".into(),
+                "Quit".into(),
+            ));
+        request.explain_standard_buttons();
+        assert_eq!(
+            request.description,
+            "Choose files.\n\nYes: Folder. No: ISO. Cancel: Quit."
+        );
+    }
+    #[test]
+    fn standard_windows_source_answers_open_the_matching_picker() {
+        for (reply, folder) in [
+            (MessageDialogResult::Yes, true),
+            (MessageDialogResult::No, false),
+        ] {
+            let mut launch = Launch::new(
+                false,
+                false,
+                Console::Windows {
+                    attached_processes: 1,
+                },
+            );
+            let mut ui = NativeDialogs {
+                launch: &mut launch,
+                backend: FakeBackend {
+                    replies: [reply].into(),
+                    picks: [Some("invented game".into())].into(),
+                    ..Default::default()
+                },
+            };
+            assert_eq!(ui.pick_folder(), Some("invented game".into()));
+            assert_eq!(ui.backend.pickers[0].1, folder);
+            assert!(ui.launch.picker_opened);
+        }
+    }
+    #[test]
+    fn standard_windows_patch_answers_choose_skip_or_cancel() {
+        for reply in [
+            MessageDialogResult::Yes,
+            MessageDialogResult::No,
+            MessageDialogResult::Cancel,
+        ] {
+            let mut launch = Launch::new(
+                false,
+                false,
+                Console::Windows {
+                    attached_processes: 1,
+                },
+            );
+            let mut ui = NativeDialogs {
+                launch: &mut launch,
+                backend: FakeBackend {
+                    replies: [reply.clone()].into(),
+                    picks: [Some("invented patch.exe".into())].into(),
+                    ..Default::default()
+                },
+            };
+            let choice = ui.pick_patch("Invented installation");
+            match reply {
+                MessageDialogResult::Yes => assert!(matches!(choice, PatchChoice::File(_))),
+                MessageDialogResult::No => assert!(matches!(choice, PatchChoice::Skip)),
+                _ => assert!(matches!(choice, PatchChoice::Cancel)),
+            }
+        }
     }
 }
