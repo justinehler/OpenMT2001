@@ -436,3 +436,16 @@ pub const REPORT_HIGHLIGHT_MODE: u32 = 2;
 pub const REPORT_DETAIL_MODE: u32 = 4;
 pub const REPORT_CONTROL_MODE: u32 = 3;
 pub const REPORT_CONTROL_CAPTION_STYLE: u32 = 4;
+pub const REPORT_VALUE_FIRST_CELL: usize = 22;
+pub const REPORT_PRODUCT_ROWS: usize = 6;
+pub const REPORT_VALUE_COLUMN_ORDER: [usize; 6] = [1, 2, 6, 3, 4, 5];
+pub const REPORT_VALUE_REGIONS: [usize; 7] = [15, 16, 17, 18, 19, 20, 21];
+pub const REPORT_COMMODITY_WIDTH: f32 = 20.;
+pub const REPORT_COMMODITY_INSET: i32 = 20;
+pub const REPORT_VALUE_PITCH: i32 = 17;
+pub const REPORT_VALUE_SCROLL: i32 = 2;
+pub const REPORT_TOTAL_ORDER: [[usize; 3]; 4] =
+    [[3, 16, 26], [0, 13, 23], [1, 14, 24], [2, 15, 25]];
+pub const REPORT_VALUE_STYLE: u32 = 1;
+pub const REPORT_COMMODITY_STYLE: u32 = 0;
+pub const REPORT_TOTAL_STYLE: u32 = 4;

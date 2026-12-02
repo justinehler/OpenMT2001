@@ -341,6 +341,345 @@ impl Primary {
     }
 }
 
+/// Formatted values come from the live business/economy adapter. No original
+/// formatter literals, names or saved-record pointers are embedded here.
+pub struct ProductValues {
+    pub commodity_caption: u32,
+    pub formatted: [Vec<u8>; 6],
+}
+pub struct Values {
+    pub products: [Option<ProductValues>; 6],
+    pub totals: [Vec<u8>; 4],
+}
+pub struct Presentation {
+    pub title: Vec<u8>,
+    pub product_count: usize,
+    pub same_owner: bool,
+}
+/// Required synchronous host operations; there are no successful defaults.
+/// scan receives the SAME retained dropdown and Fonts, so its selection
+/// callbacks can observe the actual list while it is incrementally populated.
+pub trait Host {
+    fn active_building(&mut self) -> Result<Option<u32>, String>;
+    fn linked_business(&mut self, building: u32) -> Result<Option<u32>, String>;
+    fn business_index(&mut self, building: u32) -> Result<u32, String>;
+    fn classification(&mut self, business: u32) -> Result<i32, String>;
+    fn scan(&mut self, dropdown: &mut Dropdown, fonts: &mut Fonts) -> Result<(), String>;
+    fn values(&mut self, columns: [u32; 3]) -> Result<Values, String>;
+    fn presentation(&mut self) -> Result<Presentation, String>;
+    fn disable_main(&mut self) -> Result<(), String>;
+    fn present_main(&mut self) -> Result<(), String>;
+    fn queue_business_updates(&mut self) -> Result<(), String>;
+}
+impl Dropdown {
+    pub fn reset_items(&mut self) -> Result<(), String> {
+        self.primary.clear()?;
+        self.secondary.clear()?;
+        self.values.clear();
+        self.chosen = 0;
+        Ok(())
+    }
+    pub fn append(&mut self, business: u32, raw: &[u8], fonts: &mut Fonts) -> Result<bool, String> {
+        if self.values.len() >= values::REPORT_DROPDOWN_LIMIT {
+            return Ok(false);
+        }
+        self.secondary
+            .text
+            .literal441770_unaligned(fonts, raw, &mut self.secondary.x)?;
+        self.values.push(business);
+        let b = self.primary.text.bounds;
+        let top = self.primary.text.pitch as f32 + b[1] + values::REPORT_DROPDOWN_INSET;
+        self.secondary.text.extent440900([
+            b[0],
+            top,
+            b[2],
+            top + (self
+                .primary
+                .text
+                .pitch
+                .wrapping_mul(self.values.len() as i32)) as f32,
+        ])?;
+        Ok(true)
+    }
+    ///441eb0 copies a row directly; it does not reformat it or select a font.
+    ///The caller must synchronously deliver the resulting business selection.
+    pub fn select(&mut self, row: usize) -> Result<u32, String> {
+        let value = *self
+            .values
+            .get(row)
+            .ok_or("Reports dropdown row outside retained choices")?;
+        self.chosen = row;
+        self.primary.clear()?;
+        let glyphs = self.secondary.text.group.row(row as u32)?.to_vec();
+        let group = super::super::super::case_zero_text::Group {
+            offsets: vec![0, glyphs.len() as u32 + 1],
+            bytes: glyphs,
+            count: 1,
+        };
+        self.primary.text.group.append(&group)?;
+        self.primary.text.dirty = 0;
+        Ok(value)
+    }
+}
+impl BusinessReports {
+    fn ready(&self) -> Result<(), String> {
+        if self.phase != ConstructionPhase::Complete {
+            return Err("Reports lifecycle outside completed owner".into());
+        }
+        self.owner.require_registered()
+    }
+    fn close_on_error<T>(&mut self, result: Result<T, String>) -> Result<T, String> {
+        if result.is_err() {
+            self.phase = ConstructionPhase::Failed;
+        }
+        result
+    }
+    fn row_mut(&mut self, slot: u32) -> Result<&mut Row, String> {
+        self.rows
+            .iter_mut()
+            .find(|r| r.slot == slot)
+            .map(|r| &mut **r)
+            .ok_or("Reports row absent".into())
+    }
+    fn available(host: &mut impl Host, classified: bool) -> Result<bool, String> {
+        let Some(initial) = host.active_building()? else {
+            return Ok(false);
+        };
+        if host.linked_business(initial)?.is_none() {
+            return Ok(false);
+        }
+        if classified {
+            let current = host
+                .active_building()?
+                .ok_or("Reports active selection vanished during linked-business probe")?;
+            let index = host.business_index(current)?;
+            if host.classification(index)? != 0 {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+    fn header(
+        &mut self,
+        slot: usize,
+        bounds: [f32; 4],
+        style: u32,
+        inset: i32,
+        scroll: i32,
+        line_mode: u8,
+        raw: &[u8],
+        fonts: &mut Fonts,
+    ) -> Result<(), String> {
+        let t = self
+            .cells
+            .get_mut(slot)
+            .ok_or("Reports embedded cell outside retained array")?;
+        t.text.style440650(style, inset, scroll);
+        t.text.extent440900(bounds)?;
+        t.text.set_font(fonts, values::REPORT_TEXT_FONT)?;
+        t.clear()?;
+        t.text.line_mode = line_mode;
+        t.text.literal441770_unaligned(fonts, raw, &mut t.x)
+    }
+    fn apply_values(&mut self, update: Values, fonts: &mut Fonts) -> Result<(), String> {
+        for cell in self.cells.iter_mut().skip(values::REPORT_VALUE_FIRST_CELL) {
+            cell.clear()?;
+        }
+        for (row, product) in update.products.into_iter().enumerate().rev() {
+            let Some(product) = product else { continue };
+            let scroll = values::REPORT_VALUE_PITCH
+                .wrapping_mul(row as i32)
+                .wrapping_add(values::REPORT_VALUE_SCROLL);
+            let mut bounds = self.regions[values::REPORT_VALUE_REGIONS[0]];
+            bounds[2] += values::REPORT_COMMODITY_WIDTH;
+            let t = &mut self.cells[values::REPORT_VALUE_FIRST_CELL + row];
+            t.text.style440650(
+                values::REPORT_COMMODITY_STYLE,
+                values::REPORT_COMMODITY_INSET,
+                scroll,
+            );
+            t.text.extent440900(bounds)?;
+            t.text.set_font(fonts, values::REPORT_TEXT_FONT)?;
+            t.clear()?;
+            t.text.line_mode = 0;
+            t.identifier(fonts, product.commodity_caption)?;
+            for column in values::REPORT_VALUE_COLUMN_ORDER {
+                self.header(
+                    values::REPORT_VALUE_FIRST_CELL + column * values::REPORT_PRODUCT_ROWS + row,
+                    self.regions[values::REPORT_VALUE_REGIONS[column]],
+                    values::REPORT_VALUE_STYLE,
+                    0,
+                    scroll,
+                    0,
+                    &product.formatted[column - 1],
+                    fonts,
+                )?;
+            }
+        }
+        for [total, slot, region] in values::REPORT_TOTAL_ORDER {
+            self.header(
+                slot,
+                self.regions[region],
+                values::REPORT_TOTAL_STYLE,
+                0,
+                0,
+                1,
+                &update.totals[total],
+                fonts,
+            )?;
+        }
+        self.cells[4].clear()
+    }
+    fn refresh_values(
+        &mut self,
+        host: &mut impl Host,
+        fonts: &mut Fonts,
+        group: &mut PointerGroup,
+    ) -> Result<(), String> {
+        if !Self::available(host, false)? {
+            self.hide_inner(host, group)?;
+            return Ok(());
+        }
+        let update = host.values(self.columns.ok_or("Reports columns have no final writer")?)?;
+        self.apply_values(update, fonts)
+    }
+    fn present(
+        &mut self,
+        own_rows: bool,
+        host: &mut impl Host,
+        fonts: &mut Fonts,
+        group: &mut PointerGroup,
+    ) -> Result<(), String> {
+        if !Self::available(host, true)? {
+            self.hide_inner(host, group)?;
+            return Ok(());
+        }
+        let update = host.presentation()?;
+        if update.product_count > values::REPORT_PRODUCT_ROWS {
+            return Err("Reports presentation exceeds retained product controls".into());
+        }
+        for row in self.rows.iter_mut().filter(|r| (10..34).contains(&r.slot)) {
+            row.shown = 0;
+        }
+        for product in (0..update.product_count).rev() {
+            for first in values::REPORT_DETAIL_SLOT_STARTS {
+                for side in 0..2 {
+                    self.row_mut(first + product as u32 * 2 + side)?.shown = 1;
+                }
+            }
+        }
+        if own_rows {
+            for row in self.rows.iter_mut().filter(|r| (10..34).contains(&r.slot)) {
+                row.visual.scalars.insert(0x333, 1);
+                row.visual.scalars.insert(0x335, 0);
+            }
+            if update.same_owner {
+                for first in values::REPORT_DETAIL_SLOT_STARTS {
+                    for side in 0..2 {
+                        self.row_mut(first + side)?.visual.scalars.insert(0x333, 0);
+                    }
+                }
+            }
+        }
+        let t = &mut self.cells[1];
+        t.clear()?;
+        t.text
+            .literal441770_unaligned(fonts, &update.title, &mut t.x)
+    }
+    pub fn show(
+        &mut self,
+        host: &mut impl Host,
+        fonts: &mut Fonts,
+        group: &mut PointerGroup,
+    ) -> Result<(), String> {
+        self.ready()?;
+        let result = (|| {
+            if self.owner.begin_show()? {
+                if !Self::available(host, true)? {
+                    self.hide_inner(host, group)?;
+                    self.owner.finish_show();
+                    return Ok(());
+                }
+                let row = self.row_mut(1)?;
+                row.visual.scalars.insert(0x333, 1);
+                row.visual.scalars.insert(0x335, 0);
+                host.scan(
+                    self.dropdown.as_mut().ok_or("Reports dropdown absent")?,
+                    fonts,
+                )?;
+                self.refresh_values(host, fonts, group)?;
+                self.present(true, host, fonts, group)?;
+                host.disable_main()?;
+                self.owner.finish_show();
+            }
+            Ok(())
+        })();
+        self.close_on_error(result)
+    }
+    fn hide_inner(&mut self, host: &mut impl Host, group: &mut PointerGroup) -> Result<(), String> {
+        if self.owner.begin_hide()? {
+            host.queue_business_updates()?;
+            host.present_main()?;
+            self.owner.finish_hide(group);
+        }
+        Ok(())
+    }
+    pub fn hide(&mut self, host: &mut impl Host, group: &mut PointerGroup) -> Result<(), String> {
+        self.ready()?;
+        let result = self.hide_inner(host, group);
+        self.close_on_error(result)
+    }
+    ///The specialized +20 clear-selection slot inherits the native RET body.
+    pub fn reset(&mut self) -> Result<(), String> {
+        self.ready()?;
+        self.owner.events.push(ConstructionEvent::Reset);
+        Ok(())
+    }
+}
+impl Primary {
+    pub fn show_business_reports(
+        &mut self,
+        host: &mut impl Host,
+        fonts: &mut Fonts,
+    ) -> Result<(), String> {
+        if self.phase == Phase::Failed {
+            return Err("Primary failed".into());
+        }
+        let result = self
+            .business_reports
+            .as_mut()
+            .ok_or("Reports absent")?
+            .show(host, fonts, self.group.as_mut().ok_or("Primary absent")?);
+        if result.is_err() {
+            self.phase = Phase::Failed;
+        }
+        result
+    }
+    pub fn hide_business_reports(&mut self, host: &mut impl Host) -> Result<(), String> {
+        if self.phase == Phase::Failed {
+            return Err("Primary failed".into());
+        }
+        let result = self
+            .business_reports
+            .as_mut()
+            .ok_or("Reports absent")?
+            .hide(host, self.group.as_mut().ok_or("Primary absent")?);
+        if result.is_err() {
+            self.phase = Phase::Failed;
+        }
+        result
+    }
+    pub fn reset_business_reports(&mut self) -> Result<(), String> {
+        if self.phase == Phase::Failed {
+            return Err("Primary failed".into());
+        }
+        self.business_reports
+            .as_mut()
+            .ok_or("Reports absent")?
+            .reset()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -578,5 +917,198 @@ mod tests {
             p.construct_business_reports(&r, &control_resources(), &mut f)
                 .is_err()
         );
+    }
+    struct World {
+        active: Option<u32>,
+        calls: Vec<String>,
+        switch_in_link: bool,
+        fail_queue: bool,
+        bad_values: bool,
+    }
+    impl Default for World {
+        fn default() -> Self {
+            Self {
+                active: Some(41),
+                calls: Vec::new(),
+                switch_in_link: false,
+                fail_queue: false,
+                bad_values: false,
+            }
+        }
+    }
+    impl Host for World {
+        fn active_building(&mut self) -> Result<Option<u32>, String> {
+            self.calls.push("active".into());
+            Ok(self.active)
+        }
+        fn linked_business(&mut self, b: u32) -> Result<Option<u32>, String> {
+            self.calls.push(format!("linked {b}"));
+            if self.switch_in_link {
+                self.switch_in_link = false;
+                self.active = Some(73);
+            }
+            Ok(Some(19))
+        }
+        fn business_index(&mut self, b: u32) -> Result<u32, String> {
+            self.calls.push(format!("index {b}"));
+            Ok(b + 1)
+        }
+        fn classification(&mut self, b: u32) -> Result<i32, String> {
+            self.calls.push(format!("class {b}"));
+            Ok(0)
+        }
+        fn scan(&mut self, d: &mut Dropdown, f: &mut Fonts) -> Result<(), String> {
+            self.calls.push("scan".into());
+            d.reset_items()?;
+            d.append(50, b"Orb", f)?;
+            d.append(51, b"Mist", f)?;
+            self.active = Some(d.select(0)?);
+            Ok(())
+        }
+        fn values(&mut self, _: [u32; 3]) -> Result<Values, String> {
+            self.calls.push("values".into());
+            Ok(Values {
+                products: std::array::from_fn(|row| {
+                    if row == 0 {
+                        Some(ProductValues {
+                            commodity_caption: if self.bad_values { u32::MAX - 2 } else { 23 },
+                            formatted: std::array::from_fn(|i| format!("{}q", i + 1).into_bytes()),
+                        })
+                    } else {
+                        None
+                    }
+                }),
+                totals: [b"72".to_vec(), b"8".to_vec(), b"9".to_vec(), b"81".to_vec()],
+            })
+        }
+        fn presentation(&mut self) -> Result<Presentation, String> {
+            self.calls.push("presentation".into());
+            Ok(Presentation {
+                title: b"Planet".to_vec(),
+                product_count: 1,
+                same_owner: true,
+            })
+        }
+        fn disable_main(&mut self) -> Result<(), String> {
+            self.calls.push("disable main".into());
+            Ok(())
+        }
+        fn present_main(&mut self) -> Result<(), String> {
+            self.calls.push("present main".into());
+            Ok(())
+        }
+        fn queue_business_updates(&mut self) -> Result<(), String> {
+            self.calls.push("queue".into());
+            if self.fail_queue {
+                Err("authored queue refusal".into())
+            } else {
+                Ok(())
+            }
+        }
+    }
+    fn complete() -> (Primary, BusinessReports, Fonts) {
+        let (mut p, mut b, f, _, _) = controls();
+        b.finish(&mut p.builder).unwrap();
+        frontier(&mut p, 6);
+        p.register_panel(&mut b.owner).unwrap();
+        (p, b, f)
+    }
+    #[test]
+    fn show_refreshes_same_labels_resamples_selection_and_preserves_reset_state() {
+        let (mut p, mut b, mut f) = complete();
+        let mut w = World {
+            switch_in_link: true,
+            ..Default::default()
+        };
+        let rows = b
+            .rows
+            .iter()
+            .map(|r| &**r as *const Row)
+            .collect::<Vec<_>>();
+        let cells = b
+            .cells
+            .iter()
+            .map(|t| t as *const RetainedText)
+            .collect::<Vec<_>>();
+        b.show(&mut w, &mut f, p.group.as_mut().unwrap()).unwrap();
+        assert!(w.calls.iter().any(|c| c == "index 73"));
+        let calls = w
+            .calls
+            .iter()
+            .filter(|c| ["scan", "values", "presentation", "disable main"].contains(&c.as_str()))
+            .map(String::as_str)
+            .collect::<Vec<_>>();
+        assert_eq!(calls, ["scan", "values", "presentation", "disable main"]);
+        assert_eq!(b.dropdown.as_ref().unwrap().values, [50, 51]);
+        assert_eq!(b.cells[4].text.group.count, 0);
+        assert!(b.cells[28].text.group.count > 0);
+        assert_eq!(b.row_mut(10).unwrap().shown, 1);
+        assert_eq!(b.row_mut(12).unwrap().shown, 0);
+        assert_eq!(b.row_mut(10).unwrap().visual.scalars[&0x333], 0);
+        let title = b.cells[1].text.group.row(0).unwrap().to_vec();
+        b.product = Some(3);
+        b.columns = Some([1, 2, 1]);
+        b.reset().unwrap();
+        assert_eq!(b.product, Some(3));
+        assert_eq!(b.columns, Some([1, 2, 1]));
+        assert_eq!(b.cells[1].text.group.row(0).unwrap(), title);
+        p.group.as_mut().unwrap().selected = Some(b.rows[0].id);
+        b.hide(&mut w, p.group.as_mut().unwrap()).unwrap();
+        assert_eq!(p.group().unwrap().selected, None);
+        assert_eq!(&w.calls[w.calls.len() - 2..], ["queue", "present main"]);
+        assert_eq!(
+            rows,
+            b.rows
+                .iter()
+                .map(|r| &**r as *const Row)
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            cells,
+            b.cells
+                .iter()
+                .map(|t| t as *const RetainedText)
+                .collect::<Vec<_>>()
+        );
+    }
+    #[test]
+    fn invalid_selection_hides_before_scan_and_failed_hide_preserves_selection() {
+        let (mut p, mut b, mut f) = complete();
+        let mut w = World {
+            active: None,
+            ..Default::default()
+        };
+        b.show(&mut w, &mut f, p.group.as_mut().unwrap()).unwrap();
+        assert_eq!(b.owner.panel.requested, 0);
+        assert!(!w.calls.iter().any(|c| c == "scan"));
+        assert_eq!(&w.calls[w.calls.len() - 2..], ["queue", "present main"]);
+        w.active = Some(31);
+        b.show(&mut w, &mut f, p.group.as_mut().unwrap()).unwrap();
+        w.fail_queue = true;
+        p.group.as_mut().unwrap().selected = Some(b.rows[0].id);
+        assert!(b.hide(&mut w, p.group.as_mut().unwrap()).is_err());
+        assert_eq!(b.phase, ConstructionPhase::Failed);
+        assert_eq!(b.owner.panel.moving, 1);
+        assert!(p.group().unwrap().selected.is_some());
+        let calls = w.calls.clone();
+        assert!(b.reset().is_err());
+        assert!(b.show(&mut w, &mut f, p.group.as_mut().unwrap()).is_err());
+        assert_eq!(w.calls, calls);
+    }
+    #[test]
+    fn failed_value_refresh_keeps_partial_writes_and_never_replays_host_calls() {
+        let (mut p, mut b, mut f) = complete();
+        let mut w = World {
+            bad_values: true,
+            ..Default::default()
+        };
+        assert!(b.show(&mut w, &mut f, p.group.as_mut().unwrap()).is_err());
+        assert_eq!(b.phase, ConstructionPhase::Failed);
+        assert_eq!(b.owner.panel.requested, 1);
+        assert_eq!(b.dropdown.as_ref().unwrap().values, [50, 51]);
+        assert!(!w.calls.iter().any(|c| c == "presentation"));
+        let calls = w.calls.clone();
+        assert!(b.show(&mut w, &mut f, p.group.as_mut().unwrap()).is_err());
+        assert_eq!(w.calls, calls);
     }
 }
