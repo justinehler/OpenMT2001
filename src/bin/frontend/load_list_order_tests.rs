@@ -641,3 +641,19 @@ impl Load {
         [self.first, self.description_first]
     }
 }
+
+impl Load {
+    pub(crate) fn scoped_import_test_fixture(root: &Path, imports: &Path) -> Self {
+        let mut load = synthetic_load(root, root, imports);
+        load.bounds[23] = [400., 400., 450., 430.];
+        load.bounds[24] = [460., 400., 510., 430.];
+        load.bounds[22] = [520., 400., 570., 430.];
+        load
+    }
+    pub(crate) fn import_test_paths(&self) -> Vec<PathBuf> {
+        self.entries
+            .iter()
+            .map(|entry| entry.path.clone())
+            .collect()
+    }
+}

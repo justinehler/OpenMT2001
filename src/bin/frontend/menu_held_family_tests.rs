@@ -281,3 +281,97 @@ fn button_origin_hold_cannot_select_a_profile_or_load_row() {
     assert!(!menu.load.generic_button_enabled(0), "Back owns the hold");
     assert!(menu.load.visible);
 }
+
+#[test]
+fn profile_imports_follow_the_active_profile_while_global_imports_stay_shared() {
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path();
+    let bytes: Vec<_> = [0x2000u32, 16, 77, 5, 9, 12, u32::MAX, 0]
+        .into_iter()
+        .flat_map(u32::to_le_bytes)
+        .collect();
+    let trial = crate::save_menu::selected_profile_root(root, b"Trial");
+    let spare = crate::save_menu::selected_profile_root(root, b"Spare");
+    let shared = root.join("shared-imports");
+    for (directory, file) in [
+        (&trial, "Trial.sav"),
+        (&spare, "Spare.sav"),
+        (&shared, "Global.sav"),
+        (&trial.join("imports"), "Scoped.sav"),
+    ] {
+        fs::create_dir_all(directory).unwrap();
+        fs::write(directory.join(file), &bytes).unwrap();
+    }
+    let unassigned = root.join("profiles/unassigned-imports");
+    fs::create_dir_all(&unassigned).unwrap();
+    fs::write(unassigned.join("Unassigned.sav"), &bytes).unwrap();
+    let mut sources = vec![shared.clone(), trial.join("imports")];
+    sources.push(unassigned.clone());
+    #[cfg(unix)]
+    {
+        let alias = root.join("import-alias");
+        std::os::unix::fs::symlink(trial.join("imports"), &alias).unwrap();
+        // A profile's imports alias cannot expose another profile's directory.
+        std::os::unix::fs::symlink(trial.join("imports"), spare.join("imports")).unwrap();
+        sources.push(alias);
+    }
+    for imports in sources {
+        let mut menu = Menu::routing_test_fixture(root);
+        menu.profile.visible = false;
+        menu.assets.bounds[0] = [10., 10., 50., 30.];
+        menu.assets.bounds[4] = [60., 10., 100., 30.];
+        menu.load = crate::load::Load::scoped_import_test_fixture(root, &imports);
+        let click = |menu: &mut Menu, point| {
+            menu.pointer(point);
+            menu.mouse_button(true);
+            menu.mouse_button(false);
+        };
+        for (profile, owned) in [(0, trial.join("Trial.sav")), (1, spare.join("Spare.sav"))] {
+            if profile == 1 {
+                click(&mut menu, [480., 415.]); // Load Back.
+                click(&mut menu, [30., 20.]); // Player Selection.
+                menu.pointer([210., 216.]);
+                menu.mouse_button(true);
+                tick(&mut menu);
+                menu.mouse_button(false);
+                click(&mut menu, [290., 365.]); // Confirm selected profile.
+            }
+            click(&mut menu, [80., 20.]); // Open Load through the main menu.
+            assert!(menu.load.visible);
+            let paths = menu.load.import_test_paths();
+            assert!(
+                paths.contains(&owned),
+                "active profile owns direct imports: {paths:?}"
+            );
+            assert_eq!(
+                paths.contains(&shared.join("Global.sav")),
+                imports == shared
+            );
+            assert_eq!(
+                paths.contains(&unassigned.join("Unassigned.sav")),
+                imports == unassigned
+            );
+            assert_eq!(
+                paths.contains(&trial.join("imports/Scoped.sav")),
+                profile == 0
+            );
+            assert!(!paths.contains(&spare.join("imports/Scoped.sav")));
+            assert!(!paths.contains(&if profile == 0 {
+                spare.join("Spare.sav")
+            } else {
+                trial.join("Trial.sav")
+            }));
+            menu.pointer([40., 48.]);
+            menu.mouse_button(true);
+            tick(&mut menu);
+            menu.mouse_button(false);
+            click(&mut menu, [425., 415.]); // Load the sampled imported row.
+            assert!(
+                menu.load.request.take().is_some(),
+                "invented import remains loadable"
+            );
+            menu.load.busy = false;
+        }
+        assert!(trial.join("Trial.sav").exists() && spare.join("Spare.sav").exists());
+    }
+}
