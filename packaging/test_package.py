@@ -109,6 +109,23 @@ class PackagingTests(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, "imports CRT redistributable"):
                         package.stage(root, "windows-x86_64")
 
+    def test_windows_staging_and_inspection_reject_console_game(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.fixture(root, windows=True)
+            (root / "target/release/game.exe").write_bytes(invented_pe(subsystem=3))
+            with patch.dict(os.environ, OPENMT_COMMIT="a" * 40):
+                with self.assertRaisesRegex(ValueError, "expected 2"):
+                    package.stage(root, "windows-x86_64")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.fixture(root, windows=True)
+            with patch.dict(os.environ, OPENMT_COMMIT="a" * 40):
+                staged = package.stage(root, "windows-x86_64")
+            (staged / "openmt2001.exe").write_bytes(invented_pe(subsystem=3))
+            with self.assertRaisesRegex(ValueError, "expected 2"):
+                package.inspect(unchecked_archive(root, "windows-x86_64"))
+
     def test_windows_archive_rechecks_staged_executables(self):
         for name in ("openmt2001.exe", "ffmpeg.exe"):
             for data in (invented_pe((), ("MSVCP140.dll",)), b"not a PE file"):

@@ -7,8 +7,8 @@ Only normal and delay-load import names are inspected, not LoadLibrary calls.
 import struct
 
 
-def pe_imports(data):
-    """Return DLL names from normal and delay imports; reject malformed input."""
+def pe_details(data):
+    """Return subsystem and DLL names; reject malformed PE32+ input."""
     def require(offset, size):
         if offset < 0 or size < 0 or offset + size > len(data):
             raise ValueError("Truncated PE data")
@@ -30,6 +30,7 @@ def pe_imports(data):
     require(optional, optional_size)
     if machine != 0x8664 or optional_size < 112 or unpack("<H", optional)[0] != 0x20b:
         raise ValueError("Expected a PE32+ x86-64 executable")
+    subsystem, = unpack("<H", optional + 68)
     directory_count, = unpack("<I", optional + 108)
     if directory_count > (optional_size - 112) // 8:
         raise ValueError("Data directories exceed optional header")
@@ -88,7 +89,20 @@ def pe_imports(data):
             names.add(dll_name(unpack("<I", entry + name_offset)[0]))
         else:
             raise ValueError("Unterminated import directory")
-    return names
+    return subsystem, names
+
+
+def pe_imports(data):
+    """Return DLL names from normal and delay imports."""
+    return pe_details(data)[1]
+
+
+def check_windows_gui(data, label):
+    """The shipped game must double-click without allocating a console."""
+    subsystem, _ = pe_details(data)
+    if subsystem != 2:
+        raise ValueError(f"{label} PE subsystem {subsystem}; expected 2 (Windows GUI)")
+    return subsystem
 
 
 def check_windows_imports(data, label):

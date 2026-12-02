@@ -11,7 +11,7 @@ import tarfile
 import tomllib
 import zipfile
 
-from windows_imports import check_windows_imports
+from windows_imports import check_windows_gui, check_windows_imports, pe_details
 
 
 TARGETS = ("linux-x86_64", "windows-x86_64", "macos-arm64")
@@ -93,7 +93,12 @@ def check_windows_binaries(package):
     # FFmpeg is a separate MinGW executable, not a library linked into Rust.
     for name in ("openmt2001.exe", "ffmpeg.exe"):
         path = package / name
-        imports = check_windows_imports(path.read_bytes(), name)
+        data = path.read_bytes()
+        if name == "openmt2001.exe":
+            check_windows_gui(data, name)
+        subsystem, _ = pe_details(data)
+        print(f"{name} PE subsystem: {subsystem}")
+        imports = check_windows_imports(data, name)
         print(f"{name} imports: {', '.join(sorted(imports))}")
 
 
@@ -206,6 +211,11 @@ def inspect(path):
         expected = directories if directory else allowed
         if (name.rstrip("/") if directory else name) not in expected:
             raise ValueError(f"Unexpected archive member: {name}")
+    if target.startswith("windows-"):
+        name = f"{package_name(target)}/openmt2001.exe"
+        with zipfile.ZipFile(path) as bundle:
+            subsystem = check_windows_gui(bundle.read(name), name)
+        print(f"{name} PE subsystem: {subsystem} (Windows GUI)")
     for name in sorted(names):
         print(name)
     return names
