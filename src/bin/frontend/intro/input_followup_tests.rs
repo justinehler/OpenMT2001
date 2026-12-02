@@ -145,3 +145,130 @@ fn strategic_secondary_captions_stay_cleared_through_right_hold() {
         }
     });
 }
+
+#[test]
+#[ignore = "requires supplied host assets and an offscreen GPU; input is invented"]
+fn tutorial_enabled_business_captions_survive_global_disable_and_notice() {
+    chat_input_tests::with_intro(|intro| {
+        let (business, operations) = crate::business_view::caption_input_fixture();
+        *intro.menu.as_mut().unwrap().business_caption_test_assets() = business;
+        let occupied_point = (0..480)
+            .flat_map(|y| (0..640).map(move |x| [x, y]))
+            .find(|p| {
+                intro
+                    .menu
+                    .as_ref()
+                    .unwrap()
+                    .prompt_assets()
+                    .input_occupied(p.map(|v| v as f32), [0.; 2])
+            })
+            .unwrap();
+        let view = intro.inspection.as_mut().unwrap();
+        view.operations = operations;
+        view.details_visible = true;
+        view.detail_bounds = [500., 400., 520., 420.];
+        let status = view.live_status.as_mut().unwrap();
+        status.tutorial_session = true;
+        status.tutorial_controls.all_disabled = true;
+        status
+            .tutorial_interaction
+            .position_prompt_parts(Some(900.), Some(600.));
+        view.prompts.submit(crate::prompt::Request {
+            script: None,
+            dialog: None,
+            title: 0,
+            body: 0,
+            dismissal_id: 17,
+            card: None,
+        });
+        for (target, point) in [
+            (0, [40, 80]),
+            (1, [40, 130]),
+            (2, [40, 180]),
+            (3, [40, 230]),
+            (4, [40, 280]),
+            (5, [40, 330]),
+            (100, [180, 420]),
+            (101, [240, 420]),
+        ] {
+            let control = if target < 6 {
+                9 + target as u32
+            } else {
+                15 + (target - 100) as u32
+            };
+            let view = intro.inspection.as_mut().unwrap();
+            view.operations.mode = 0;
+            view.operations.info = 0;
+            view.camera_focus.clear_child();
+            view.live_status
+                .as_mut()
+                .unwrap()
+                .tutorial_enabled_controls
+                .clear();
+            intro.inspection_cursor(point.map(|v| f64::from(v) * 0.5), [640, 480]);
+            present(intro);
+            assert!(
+                intro
+                    .inspection
+                    .as_ref()
+                    .unwrap()
+                    .panel_tooltip(intro.menu.as_ref().unwrap(), &[])
+                    .is_none()
+            );
+            intro
+                .inspection
+                .as_mut()
+                .unwrap()
+                .live_status
+                .as_mut()
+                .unwrap()
+                .tutorial_enabled_controls
+                .push(control);
+            present(intro);
+            for _ in 0..26 {
+                intro.inspection.as_mut().unwrap().camera_focus.advance();
+            }
+            present(intro);
+            let view = intro.inspection.as_ref().unwrap();
+            let caption = view
+                .panel_tooltip(intro.menu.as_ref().unwrap(), &[])
+                .unwrap();
+            assert_eq!(
+                caption.0,
+                camera_live::focus::ChildKey::BusinessControl(target)
+            );
+            assert_eq!(view.tooltip_state.unwrap().0, caption.1);
+            intro.inspection_mouse(MouseButton::Left, true);
+            intro.inspection_mouse(MouseButton::Left, false);
+            let view = intro.inspection.as_mut().unwrap();
+            view.operations.mode = 0;
+            view.operations.info = 0;
+            view.live_status
+                .as_mut()
+                .unwrap()
+                .tutorial_interaction
+                .position_prompt_parts(
+                    Some(point[0] as f32 * 0.5 - occupied_point[0] as f32),
+                    Some(point[1] as f32 * 0.5 - occupied_point[1] as f32),
+                );
+            present(intro);
+            assert!(
+                intro
+                    .inspection
+                    .as_ref()
+                    .unwrap()
+                    .panel_tooltip(intro.menu.as_ref().unwrap(), &[])
+                    .is_none()
+            );
+            intro
+                .inspection
+                .as_mut()
+                .unwrap()
+                .live_status
+                .as_mut()
+                .unwrap()
+                .tutorial_interaction
+                .position_prompt_parts(Some(900.), Some(600.));
+        }
+    });
+}

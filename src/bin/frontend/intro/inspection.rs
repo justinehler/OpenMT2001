@@ -351,6 +351,25 @@ impl Inspection {
         blocks: &[openmt2001::board::Block],
     ) -> Option<(camera_live::focus::ChildKey, u32)> {
         use camera_live::{focus::ChildKey, ui_graph::PanelId};
+        let enabled_business_child = !self.strategic
+            && self.details_visible
+            && self.operations.building.is_some()
+            && self
+                .operations
+                .caption_at(
+                    menu.business_assets(),
+                    self.pointer.map(|p| p.map(|v| v as f32 * 0.5)),
+                )
+                .is_some_and(|(target, _)| {
+                    let control = if target < 6 {
+                        9 + target as u32
+                    } else {
+                        15 + (target - 100) as u32
+                    };
+                    self.live_status
+                        .as_ref()
+                        .is_some_and(|s| s.tutorial_enabled_controls.contains(&control))
+                });
         if self.toolbar_right_held
             || !self.city_layers().hud_visible()
             || self.settings_visible()
@@ -359,7 +378,7 @@ impl Inspection {
             || self.adjustment.is_some()
             || self.auction.scene.is_some()
             || self.chat_panel.open
-            || self.prompts.blocks_controls()
+            || self.prompts.blocks_controls() && !enabled_business_child
             || self
                 .live_status
                 .as_ref()
@@ -368,6 +387,17 @@ impl Inspection {
             return None;
         }
         let point = self.pointer?;
+        if self.prompts.request().is_some()
+            && (self.prompts.input_captured()
+                || menu.prompt_assets().input_occupied(
+                    point.map(|v| v as f32 * 0.5),
+                    self.live_status
+                        .as_ref()
+                        .map_or([0.; 2], |s| s.tutorial_interaction.prompt_offset()),
+                ))
+        {
+            return None;
+        }
         // 48dd40 re-enables a single control after 48dca0 disables the tree.
         // 43e800 tests that child's byte, including the packed toggle (4276b2).
         if !self.city_view() && self.comparison_cursor_hover(menu) {
@@ -381,6 +411,7 @@ impl Inspection {
             .live_status
             .as_ref()
             .is_some_and(|s| s.tutorial_controls.all_disabled)
+            && !enabled_business_child
         {
             return None;
         }
