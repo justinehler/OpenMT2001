@@ -106,6 +106,8 @@ pub struct Primary {
     voting: Option<voting_construction::Voting>,
     event_list: Option<event_list_construction::EventList>,
     chat: Option<chat_construction::Chat>,
+    city_notice: Option<city_notice_construction::CityNotice>,
+    auction_notice: Option<auction_notice_construction::AuctionNotice>,
     current_chat: Option<PanelId>,
     group: Option<PointerGroup>,
     events: Vec<Event>,
@@ -151,6 +153,8 @@ impl Primary {
             voting: None,
             event_list: None,
             chat: None,
+            city_notice: None,
+            auction_notice: None,
             current_chat: None,
             group: None,
             events,
@@ -418,6 +422,8 @@ impl Primary {
 #[path = "primary_construction_tests.rs"]
 mod tests;
 
+#[path = "auction_notice_construction.rs"]
+pub(crate) mod auction_notice_construction;
 #[path = "city_notice_construction.rs"]
 pub(crate) mod city_notice_construction;
 #[path = "typed_panel.rs"]

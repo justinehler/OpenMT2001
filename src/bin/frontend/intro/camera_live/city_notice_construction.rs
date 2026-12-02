@@ -81,6 +81,46 @@ pub struct CityNotice {
     phase: Phase,
     events: Vec<Event>,
 }
+impl super::Primary {
+    pub fn city_notice(&self) -> Option<&CityNotice> {
+        self.city_notice.as_ref()
+    }
+    pub fn city_notice_mut(&mut self) -> Option<&mut CityNotice> {
+        self.city_notice.as_mut()
+    }
+    pub fn hide_city_notice(&mut self) -> Result<(), String> {
+        self.city_notice
+            .as_mut()
+            .ok_or("City notice absent")?
+            .hide(self.group.as_mut().ok_or("Primary group absent")?)
+    }
+    /// Retain this real owner at its containing call boundary. Missing earlier
+    /// registrations reject before construction and cannot become placeholders.
+    pub fn construct_city_notice(&mut self, fonts: &mut Fonts) -> Result<(), String> {
+        if self.phase == super::Phase::Failed
+            || self.city_notice.is_some()
+            || self
+                .group
+                .as_ref()
+                .and_then(|g| crate::intro::camera_live::registration::PRIMARY.get(g.links.len()))
+                .map(|e| e.id)
+                != Some(ID)
+        {
+            return Err("City notice requires its exact next Primary slot".into());
+        }
+        let result = (|| {
+            self.city_notice = Some(CityNotice::begin(&mut self.builder)?);
+            let city = self.city_notice.as_mut().unwrap();
+            city.layout(&mut self.builder, fonts)?;
+            self.group.as_mut().unwrap().links.register(ID)?;
+            city.owner.mark_registered()
+        })();
+        if result.is_err() {
+            self.phase = super::Phase::Failed;
+        }
+        result
+    }
+}
 impl CityNotice {
     /// Birth constructs the embedded texts before binding the non-null,
     /// model-less descriptor. The same shared font manager is borrowed later.
@@ -485,7 +525,7 @@ mod tests {
         assert_eq!(panel.handle_phase(4, Some(point), true).unwrap(), None);
     }
     #[test]
-    fn containing_registration_refuses_to_skip_missing_primary_slots() {
+    fn containing_registration_rejects_skips_then_retains_city_at_actual_slot() {
         let mut data = (*primitive_factory::tests::data()).clone();
         let mut models = Vec::new();
         for entry in registration::PRIMARY {
@@ -515,12 +555,35 @@ mod tests {
         primary
             .construct_world(&input, [0; 600], &mut fonts)
             .unwrap();
-        let mut city = CityNotice::begin(&mut primary.builder).unwrap();
-        city.layout(&mut primary.builder, &mut fonts).unwrap();
-        assert!(city.show().is_err());
-        assert!(primary.register_panel(&mut city.owner).is_err());
+        assert!(primary.construct_city_notice(&mut fonts).is_err());
+        assert!(primary.city_notice().is_none());
         assert_eq!(primary.group().unwrap().links.len(), 1);
-        assert_eq!(primary.group().unwrap().links.head, Some(PanelId::D));
-        assert!(city.owner.require_registered().is_err());
+        // Invented predecessor-link fixture tests only this call boundary; it
+        // does not claim any missing preceding layouts or full graph activation.
+        primary.group = Some(PointerGroup::after_constructor(
+            registration::PRIMARY
+                .iter()
+                .take_while(|e| e.id != ID)
+                .map(|e| e.id)
+                .collect(),
+            None,
+        ));
+        primary.construct_city_notice(&mut fonts).unwrap();
+        assert_eq!(primary.group().unwrap().links.head, Some(ID));
+        assert_eq!(primary.group().unwrap().links.tail, Some(PanelId::D));
+        assert_eq!(
+            primary.group().unwrap().links.len(),
+            registration::PRIMARY.len()
+        );
+        assert!(
+            primary
+                .city_notice()
+                .unwrap()
+                .owner
+                .require_registered()
+                .is_ok()
+        );
+        assert!(primary.construct_city_notice(&mut fonts).is_err());
+        assert!(primary.require_complete().is_err());
     }
 }
