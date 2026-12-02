@@ -956,9 +956,6 @@ impl Menu {
         self.profile.pointer(p);
         self.single.pointer(p);
         self.select(self.hit(p), self.pressed);
-        if self.profile.visible && self.profile.list_mouse(self.pressed, self.selected) {
-            self.dirty = true;
-        }
         self.service_picker_controls(false);
     }
     fn picker_target(&self) -> Option<((u8, usize), PickerControl)> {
@@ -983,7 +980,7 @@ impl Menu {
         } else if self.profile.visible {
             self.profile
                 .scroll_arrow(i)
-                .then_some(((6, i), PickerControl::Repeat))
+                .then_some(((6, i), PickerControl::ScrollArrow(0)))
         } else {
             None
         }
@@ -992,6 +989,18 @@ impl Menu {
         if !self.pressed {
             self.picker_input.cancel();
             return;
+        }
+        if self.profile.visible
+            && self.picker_input.scroll_capture.is_none()
+            && self.picker_input.track.is_none()
+        {
+            if service {
+                let hit = self.pointer_position.and_then(|p| self.hit(p));
+                self.dirty |= self.profile.list_mouse(true, hit);
+            }
+            if self.profile.list_captured() {
+                return;
+            }
         }
         // 0x432360/0x432980 capture a track on its first held sample.
         if service && self.picker_input.scroll_capture.is_none() {
@@ -1249,7 +1258,7 @@ impl Menu {
         self.sync_main_panel();
     }
     fn mouse_button_inner(&mut self, pressed: bool, participant_down: bool) {
-        let retained_track = self.picker_input.track.is_some();
+        let retained_track = self.picker_input.track.is_some() || self.profile.list_captured();
         if !pressed {
             self.picker_input.cancel();
         }
@@ -1316,7 +1325,10 @@ impl Menu {
         if pressed && let Some(point) = self.pointer_position {
             self.select(self.hit(point), false);
         }
-        let profile_row = self.profile.visible && self.profile.list_mouse(pressed, self.selected);
+        let profile_row = self.profile.visible && self.profile.is_list_row(self.selected);
+        if !pressed {
+            self.profile.list_mouse(false, self.selected);
+        }
         if profile_row {
             self.dirty = true;
         }

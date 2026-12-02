@@ -597,32 +597,32 @@ impl Profile {
         self.pointer_position = Some(p);
         self.notice_keys.cursor(p);
     }
-    /// 42eae0 selects on the first held event; release or leaving the list
-    /// clears the latch without reverting the selected row.
-    /// Return true for list rows so Menu never activates them again on release.
-    pub fn list_mouse(&mut self, pressed: bool, target: Option<usize>) -> bool {
-        let held = self.list_held;
-        self.list_held = false;
-        if self.name.is_some() || self.notice.is_some() {
-            return false;
+    pub fn is_list_row(&self, target: Option<usize>) -> bool {
+        target.is_some_and(|i| i >= 4 && i < 4 + self.store.names.len())
+    }
+    pub fn list_captured(&self) -> bool {
+        self.visible && self.name.is_none() && self.notice.is_none() && self.list_held
+    }
+    /// Service 0x42eae0 phase 5, or clear its capture on release.
+    /// 0x42e410 retains the entire list after the first held sample.
+    pub fn list_mouse(&mut self, held: bool, target: Option<usize>) -> bool {
+        if !held || self.name.is_some() || self.notice.is_some() {
+            self.list_held = false;
+            return self.name.is_none() && self.notice.is_none() && self.is_list_row(target);
         }
-        // A held event over an empty part of the list still latches it.
-        self.list_held = pressed
-            && self.pointer_position.is_some_and(|[x, y]| {
+        let row = target.filter(|_| self.is_list_row(target)).map(|i| i - 4);
+        let in_list = row.is_some()
+            || self.pointer_position.is_some_and(|[x, y]| {
                 let [l, t, r, b] = self.assets.bounds[5];
                 x >= l && x <= r && y >= t && y <= b
             });
-        let Some(row) = target.and_then(|i| i.checked_sub(4)) else {
-            return false;
-        };
-        if row >= self.store.names.len() {
-            return false;
+        if !self.list_held && in_list {
+            self.list_held = true;
+            if let Some(row) = row {
+                self.chosen = Some(row);
+            }
         }
-        self.list_held = pressed;
-        if pressed && !held {
-            self.chosen = Some(row);
-        }
-        true
+        row.is_some()
     }
     pub fn drag_track(&mut self, origin: Option<usize>, p: [f32; 2]) -> bool {
         if self.name.is_some()
@@ -1577,7 +1577,7 @@ mod tests {
         strings
     }
     #[test]
-    fn profile_list_selects_on_press_and_keeps_selection_after_drag_off() {
+    fn profile_list_selects_on_first_held_sample_and_keeps_selection_after_drag_off() {
         let mut profile = profile(PathBuf::from("unused"));
         profile.chosen = Some(0);
         let alice = profile.hit([210., 205.]);
@@ -1647,7 +1647,7 @@ mod tests {
         profile.list_mouse(true, Some(4));
         assert_eq!(profile.chosen, Some(1), "empty list space also latches");
         profile.list_mouse(false, None);
-        // 42eae0 handles held entry too; leaving the list clears its latch.
+        // A released list can acquire a new held entry. Physical leave alone cannot rearm it.
         profile.pointer([100., 100.]);
         profile.list_mouse(true, None);
         profile.list_mouse(true, Some(4));
@@ -2160,6 +2160,7 @@ impl Profile {
         confirm[4] = [200., 265., 300., 290.];
         confirm[6] = [340., 265., 440., 290.];
         let mut bounds = vec![[0.; 4]; 14];
+        bounds[5] = [198., 200., 440., 250.];
         for (i, part) in [11, 10, 13, 12].into_iter().enumerate() {
             bounds[part] = [50. + i as f32 * 100., 350., 130. + i as f32 * 100., 380.];
         }
