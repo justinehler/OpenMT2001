@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 mod command;
 mod destination;
 mod language;
+#[cfg(test)]
+mod wording_tests;
 pub use command::{Options, SetupFailure, resolve_with_options};
 
 fn retry(backend: &mut impl Backend, message: &str) -> bool {
@@ -15,7 +17,7 @@ fn retry(backend: &mut impl Backend, message: &str) -> bool {
         .set_title("OpenMT2001 setup")
         .set_level(MessageLevel::Error)
         .set_description(format!(
-            "{message}\n\nChoose OK to select a game source again, or Cancel to quit."
+            "{message}\n\nChoose OK to choose your full game folder or disc again. If you have only a patch, locate your own full copy first. Cancel closes setup."
         ))
         .set_buttons(MessageButtons::OkCancel)
         .show(backend)
@@ -172,12 +174,12 @@ impl<B: Backend> Dialogs for NativeDialogs<'_, B> {
         // Choose the source kind, then select exactly one source.
         match MessageDialog::new()
             .set_title("OpenMT2001 setup")
-            .set_description("Choose your own installed game folder, a mounted/physical disc or copied disc folder, or an ISO disc image. No installer will be run.")
+            .set_description("OpenMT2001 needs the files from your own full copy of Monopoly Tycoon. Choose its installed folder, an original or copied disc folder, or an ISO disc image. A version 1.4 patch alone is not a full game; you can add your own patch after choosing the full copy. If you do not have the original files, close setup and locate your own copy before trying again. Your files stay unchanged and no installer will run.")
             .set_buttons(MessageButtons::YesNoCancelCustom("Folder or disc".into(), "ISO file".into(), "Cancel".into()))
             .show(&mut self.backend)
         {
-            MessageDialogResult::Custom(choice) if choice == "Folder or disc" => FileDialog::new().set_title("Select your game folder or disc root").pick_folder(&mut self.backend),
-            MessageDialogResult::Custom(choice) if choice == "ISO file" => FileDialog::new().set_title("Select your game disc ISO").add_filter("ISO disc image", &["iso"]).pick_file(&mut self.backend),
+            MessageDialogResult::Custom(choice) if choice == "Folder or disc" => FileDialog::new().set_title("Choose your installed game folder or the top-level folder of your disc").pick_folder(&mut self.backend),
+            MessageDialogResult::Custom(choice) if choice == "ISO file" => FileDialog::new().set_title("Choose an ISO image of your original game disc").add_filter("ISO disc image", &["iso"]).pick_file(&mut self.backend),
             _ => None,
         }
     }
@@ -188,13 +190,13 @@ impl<B: Backend> Dialogs for NativeDialogs<'_, B> {
     fn pick_patch(&mut self, _source: &str) -> PatchChoice {
         match MessageDialog::new()
             .set_title("OpenMT2001 optional patch")
-            .set_description(format!("{_source}\n\nUse a patch file you already have? Setup reads its payload into a separate private copy. Your source and patch stay unchanged. You can skip this step."))
+            .set_description(format!("{_source}\n\nOptional: add your own version 1.4 patch (.exe). Setup can read supported patch files without running them; other download formats may not work. It copies the game into a separate engine folder and leaves your files unchanged. Choose Skip patch to use your current copy."))
             .set_buttons(MessageButtons::YesNoCancelCustom("Choose patch".into(), "Skip patch".into(), "Cancel setup".into()))
             .show(&mut self.backend)
         {
             MessageDialogResult::Custom(choice) if choice == "Choose patch" => FileDialog::new()
-                .set_title("Select your own patch file (read only, never run)")
-                .add_filter("Patch archive", &["exe"]).pick_file(&mut self.backend)
+                .set_title("Choose your version 1.4 patch file (it will not be run)")
+                .add_filter("Patch file (.exe)", &["exe"]).pick_file(&mut self.backend)
                 .map(PatchChoice::File).unwrap_or(PatchChoice::Cancel),
             MessageDialogResult::Custom(choice) if choice == "Skip patch" => PatchChoice::Skip,
             _ => PatchChoice::Cancel,
@@ -384,7 +386,7 @@ fn optional_patch(
                     &super::disc::existing_ancestor(&data).map_err(|e| e.to_string())?,
                 )
                 .map_err(|e| e.to_string())?;
-                if !dialogs.confirm_disc(&format!("Patch staging and overlay need {} bytes under '{}'; {available} bytes available. Your source and patch stay unchanged. Continue?", plan.total_bytes, data.display())) { return Ok(None); }
+                if !dialogs.confirm_disc(&format!("Setup needs about {} to prepare a separate patched copy under '{}'; {} free. Your original files and patch stay unchanged. Continue? Escape or closing the progress window cancels the copy.", super::disc::display_size(plan.total_bytes), data.display(), super::disc::display_size(available))) { return Ok(None); }
                 let staged = match dialogs.extract_patch(&plan, &data) {
                     Ok(staged) => staged,
                     Err(error)
@@ -625,8 +627,8 @@ fn resolve_workflow(
                     )
                     .map_err(|e| e.to_string())?;
                     if !dialogs.confirm_disc(&format!(
-                        "{}\n\n{available} bytes available. Continue? Escape or closing the progress window cancels extraction.",
-                        plan.description(&data)
+                        "{}\n\n{} free. Continue? Escape or closing the progress window cancels the copy.",
+                        plan.description(&data), super::disc::display_size(available)
                     )) {
                         return Ok(None);
                     }

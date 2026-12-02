@@ -20,6 +20,14 @@ pub(super) mod tests;
 const MAX_BYTES: u64 = 32 << 30;
 const GROUPS: &[&str] = &["Standard", "US", "EURO1", "EURO2", "parameters", "scripts"];
 
+pub(super) fn display_size(bytes: u64) -> String {
+    if bytes >= 1024 * 1024 * 1024 {
+        format!("{:.1} GB", bytes as f64 / (1024. * 1024. * 1024.))
+    } else {
+        format!("{:.1} MB", bytes as f64 / (1024. * 1024.))
+    }
+}
+
 pub enum Detected {
     Installed(GamePaths),
     Disc(Box<DiscPlan>),
@@ -27,13 +35,18 @@ pub enum Detected {
 /// Detects one folder (mounted media, copied disc or installed game) or ISO.
 /// No source file is ever opened for writing or launched.
 pub fn detect(path: &Path) -> Result<Detected, String> {
-    if path.is_dir()
-        && let Ok(paths) = super::discover(path, None)
-    {
-        return Ok(Detected::Installed(paths));
-    }
-    DiscPlan::open(path).map(|p| Detected::Disc(Box::new(p)))
-        .map_err(|e| format!("Cannot read a complete game disc at '{}': {e}. Choose a mounted disc, copied disc folder, installed game folder, or a 2048-byte-sector ISO file.", path.display()))
+    let folder_error = if path.is_dir() {
+        match super::discover(path, None) {
+            Ok(paths) => return Ok(Detected::Installed(paths)),
+            Err(error) => Some(error),
+        }
+    } else {
+        None
+    };
+    DiscPlan::open(path).map(|p| Detected::Disc(Box::new(p))).map_err(|error| {
+        let folder = folder_error.map(|error| format!("\n\nFolder check: {error}")).unwrap_or_default();
+        format!("Cannot read complete game files from '{}'.{folder}\n\nDisc/image check: {error}\n\nChoose the installed folder containing mc.exe and gamedata, the top-level folder of your original disc, or an ISO image of that disc. If you have only a patch, locate your own full copy first.", path.display())
+    })
 }
 
 pub struct DiscPlan {
@@ -226,13 +239,13 @@ impl DiscPlan {
     }
     pub fn description(&self, data: &Path) -> String {
         format!(
-            "Read {} files from '{}', expand/copy exactly {} bytes into a new private folder under '{}', verify the files, then save the five game paths. The source is unchanged and no installer is run.\n\nSetup can optionally read your own patch file next, or you can skip it. Every version uses the same engine rules.{}",
+            "Setup will copy {} files from '{}' into a new engine folder under '{}', then check the copied files. They use about {}. Your original files stay unchanged and no installer will run.\n\nYou can add your own version 1.4 patch next, or use the files as supplied.{}",
             self.file_count(),
             self.source.display(),
-            self.total_bytes,
             data.display(),
+            display_size(self.total_bytes),
             if interrupted(data) {
-                "\n\nAn interrupted extraction was found. This attempt will redo the extraction in a fresh folder; partial data is never used."
+                "\n\nA previous copy was interrupted. Setup will start again in a new folder; partial files will not be used. Old partial files still take disk space."
             } else {
                 ""
             }

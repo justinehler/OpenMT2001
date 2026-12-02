@@ -8,13 +8,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub(super) fn size(bytes: u64) -> String {
-    if bytes >= 1024 * 1024 * 1024 {
-        format!("{:.1} GB", bytes as f64 / (1024. * 1024. * 1024.))
-    } else {
-        format!("{:.1} MB", bytes as f64 / (1024. * 1024.))
-    }
-}
+use super::super::disc::display_size as size;
 fn required_space(bytes: u64) -> u64 {
     // Leave room for allocation, metadata, and small concurrent engine writes.
     bytes.saturating_add((bytes / 20).max(64 * 1024 * 1024))

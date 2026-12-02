@@ -68,7 +68,7 @@ fn write_log(path: &Path, message: &str) -> std::io::Result<()> {
     let text: String = message.chars().take(4096).collect();
     crate::durable_write::write(path, text.as_bytes())
 }
-const HELP: &str = "OpenMT2001 could not open a setup window. On Ubuntu or Debian, install the dialog helper with: sudo apt install zenity\nThen open OpenMT2001 again. You can also select your files from a terminal: openmt2001 --setup --source \"/path/to/your/game-folder-or-disc.iso\"";
+const HELP: &str = "OpenMT2001 could not open a setup window. On Ubuntu or Debian, install the dialog helper with: sudo apt install zenity\nThen open OpenMT2001 again. From the extracted engine folder, you can also select your files from a terminal: ./openmt2001 --setup --source \"/path/to/your/game-folder-or-disc.iso\"";
 fn unavailable(runtime: &mut impl Runtime, context: &str, errors: &[String]) {
     runtime.report(&format!(
         "{HELP}\n\n{context}\n\nDetails: {}",

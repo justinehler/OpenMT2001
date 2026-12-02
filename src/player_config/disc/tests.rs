@@ -355,7 +355,7 @@ fn cancellation_and_crash_leftovers_redo_without_half_config() {
     fs::create_dir_all(&leftover).unwrap();
     fs::write(leftover.join(".incomplete"), b"").unwrap();
     fs::write(leftover.join("mc.exe"), b"partial").unwrap();
-    assert!(plan.description(&data).contains("interrupted extraction"));
+    assert!(plan.description(&data).contains("copy was interrupted"));
     let staged = plan.extract(&data, |_| Ok(u64::MAX), |_| true).unwrap();
     let paths = staged.save(&mut Config::default(), &config_file).unwrap();
     assert_eq!(walk(&paths.assets), expected);
@@ -518,4 +518,30 @@ fn original_disc_folder_and_iso_match_every_preserved_engine_file() {
             plan.total_bytes
         );
     }
+}
+
+#[test]
+fn bad_folder_keeps_the_installed_and_disc_diagnoses_and_explains_the_next_step() {
+    let temp = tempfile::tempdir().unwrap();
+    let folder = temp.path().join("invented downloads");
+    fs::create_dir(&folder).unwrap();
+    let error = detect(&folder).err().unwrap();
+    assert!(error.contains("Folder check:"));
+    assert!(error.contains("Disc/image check:"));
+    assert!(error.contains("containing mc.exe and gamedata"));
+    assert!(error.contains("only a patch"));
+    assert!(!error.contains("2048-byte-sector"));
+}
+#[test]
+fn copy_confirmation_uses_player_words_and_readable_space_units() {
+    let temp = tempfile::tempdir().unwrap();
+    let folder = temp.path().join("invented disc");
+    synthetic(&folder);
+    let plan = plan(&folder);
+    let text = plan.description(&temp.path().join("engine data"));
+    assert!(text.contains("copy"));
+    assert!(text.contains("MB"));
+    assert!(text.contains("original files stay unchanged"));
+    assert!(!text.contains("five game paths"));
+    assert!(!text.contains("exactly"));
 }
