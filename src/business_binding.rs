@@ -470,15 +470,29 @@ pub fn bind(
             .categories
             .get_mut(identity as usize)
             .ok_or("landscape identity leaves table")?;
-        let value = (f64::from(volume)
-            * f64::from(
-                image
-                    .game_data()?
-                    .get(crate::game_data::economy::PROPERTY_VOLUME)
-                    .map_err(|e| e.to_string())?
-                    .scale,
-            )
-            + f64::from(f32::from_bits(word(target, 0x84)))) as f32;
+        let scale = image
+            .game_data()?
+            .get(crate::game_data::economy::PROPERTY_VOLUME)
+            .map_err(|e| e.to_string())?
+            .scale;
+        let previous = f32::from_bits(word(target, 0x84));
+        // 463909..463915 retains FILD(volume) * scale + previous through
+        // the category's single f32 store, in the caller's precision context.
+        let value = match (
+            crate::x87::Sum::from_f32(scale),
+            crate::x87::Sum::from_f32(previous),
+        ) {
+            (Ok(scale), Ok(previous)) => input
+                .precision
+                .add(
+                    input
+                        .precision
+                        .mul(crate::x87::Sum::from_i32(volume), scale),
+                    previous,
+                )
+                .to_f32(),
+            _ => (f64::from(volume) * f64::from(scale) + f64::from(previous)) as f32,
+        };
         target[0x84..0x88].copy_from_slice(&value.to_le_bytes());
     }
     if let Some(player) = world.player(world.businesses[business][0xa])?
@@ -503,6 +517,92 @@ mod tests {
         env!("CARGO_MANIFEST_DIR"),
         "/tests/support/building_image.rs"
     ));
+
+    #[test]
+    fn landscape_attachment_retains_the_product_until_the_category_store() {
+        use crate::{
+            game_data::{SourceId, StoreBuilder, economy::*},
+            x87::Precision,
+        };
+
+        let bytes = fixture();
+        let scale = 1. + 2_f32.powi(-12);
+        let prior = 2_f32.powi(-42);
+        let mut data = StoreBuilder::new(crate::executable::notice::Report::default());
+        data.declare(CONSTRUCTION_PARAMETERS, SourceId(0), 0, vec![], vec![])
+            .unwrap();
+        data.insert(
+            CONSTRUCTION_PARAMETERS,
+            crate::gameplay_values::economy::CONSTRUCTION_PARAMETERS,
+            false,
+        )
+        .unwrap();
+        data.declare(PROPERTY_VOLUME, SourceId(0), 0, vec![], vec![])
+            .unwrap();
+        data.insert(PROPERTY_VOLUME, PropertyVolume { scale }, false)
+            .unwrap();
+        let data = data.finish().unwrap();
+        let image = PeImage::with_game_data(&bytes, &data).unwrap();
+        // 17 * 241 * 1 = 4097. Its product with the invented scale is
+        // exactly an f32 midpoint; the prior value selects its upper neighbour
+        // at PC64 but is lost at PC53 before the single category store.
+        assert_eq!(
+            ((4097_f64 * f64::from(scale) + f64::from(prior)) as f32).to_bits(),
+            0x4580_1000
+        );
+        for (precision, expected) in [
+            (Precision::Pc53, 0x4580_1000),
+            (Precision::Pc64, 0x4580_1001),
+        ] {
+            let mut buildings = [[0; 0x394]];
+            buildings[0][6..9].copy_from_slice(&[16, 240, 1]);
+            buildings[0][0x1c..0x20].copy_from_slice(&u32::MAX.to_le_bytes());
+            buildings[0][0x40..0x44].copy_from_slice(&0x617628_u32.to_le_bytes());
+            let mut businesses = [[0; 0x220]];
+            businesses[0][..4].copy_from_slice(&2_u32.to_le_bytes());
+            let mut categories = [[0; 0x17c]; 52];
+            categories[0][0x84..0x88].copy_from_slice(&prior.to_le_bytes());
+            let catalog = BusinessCatalog::from_rows([[0; 0x74]; 45]);
+            let mut available = vec![];
+            let mut cursor = None;
+            let mut world = World {
+                buildings: &mut buildings,
+                businesses: &mut businesses,
+                categories: &mut categories,
+                category_base: 0x617628,
+                catalog: &catalog,
+                available: &mut available,
+                availability_cursor: &mut cursor,
+                players: &[],
+                resident_count: 0,
+            };
+            bind(
+                &mut world,
+                &Inputs {
+                    precision,
+                    business: 0,
+                    building: 0,
+                    stock_argument: 0,
+                    hour: 0,
+                    discount: 0.,
+                    notifications: false,
+                },
+                &image,
+                &mut |call, _| {
+                    assert!(matches!(
+                        call,
+                        Call::RefreshCategory { .. }
+                            | Call::InitializeStock { .. }
+                            | Call::RefreshBuilding { .. }
+                    ));
+                    Ok(())
+                },
+            )
+            .unwrap();
+            assert_eq!(word(&world.categories[0], 0x84), expected, "{precision:?}");
+            assert_eq!(world.buildings[0][0x14..0x18], 4_u32.to_le_bytes());
+        }
+    }
 
     #[test]
     fn attached_and_refreshed_rent_drives_daily_tenant_and_landlord_transfers() {
