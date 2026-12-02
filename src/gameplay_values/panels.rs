@@ -251,3 +251,5 @@ pub const RESIDENT_NAME_LINE_STEP: f32 = 10.;
 
 pub const LOBBY_CHAT_MAX_BYTES: usize = 50;
 pub const LOBBY_CHAT_MAX_WIDTH: i32 = 250;
+
+pub const RESIDENT_MONETARY_HEADING: u32 = 0x4a1;
