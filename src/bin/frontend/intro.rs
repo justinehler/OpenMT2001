@@ -2544,6 +2544,13 @@ impl Intro {
             && view._fresh_session.is_some()
         {
             gates.active = true;
+            gates.poll = (
+                view.camera_epoch.map_or(0, |epoch| epoch.serial()),
+                self.assets
+                    .process_runtime
+                    .count822d38()
+                    .map_err(|e| e.to_string())?,
+            );
             gates.modal = view.options_visible()
                 || view.save_visible()
                 || view.stats_requested

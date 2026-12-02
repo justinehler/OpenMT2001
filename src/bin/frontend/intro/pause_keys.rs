@@ -25,9 +25,12 @@ pub(super) fn suppressed(process: &Handle) -> Result<bool, String> {
 #[derive(Default)]
 pub(super) struct Input {
     held: [bool; 2],
+    last_poll: Option<(u64, u32)>,
 }
 #[derive(Default, Clone, Copy)]
 pub(super) struct Gates {
+    /// World identity plus the existing 50 Hz process counter.
+    pub poll: (u64, u32),
     pub active: bool,
     pub modal: bool,
     pub text_entry: bool,
@@ -60,8 +63,11 @@ impl Input {
             && !gates.modal
             && !gates.suppressed
             && (index == 0 || !gates.text_entry)
+            && self.last_poll != Some(gates.poll)
         {
+            // 0x4ba580 ORs F1/P before calling the pause helper once.
             route.toggle_player_pause()?;
+            self.last_poll = Some(gates.poll);
         }
         Ok(())
     }
