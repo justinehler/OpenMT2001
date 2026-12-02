@@ -1672,3 +1672,36 @@ mod tests {
         assert!(groups[0].iter().all(Option::is_none));
     }
 }
+
+// Inert resources for CPU input routing; never rendered or played.
+#[cfg(any(test, feature = "test-support"))]
+impl Assets {
+    pub fn routing_test_fixture() -> Self {
+        Self {
+            spatial_enabled: Default::default(),
+            train_motion: Default::default(),
+            train_toot: Default::default(),
+            road_ambient: Default::default(),
+            road_motor: Default::default(),
+            resident_crowd: Default::default(),
+            coast: Default::default(),
+            near_aircraft: Default::default(),
+            later_aircraft: Default::default(),
+            ship_engine: Default::default(),
+            ship_horn: Default::default(),
+            ocean_liner: Default::default(),
+            crane_start: Default::default(),
+            crane_end: Default::default(),
+            crane_lift: Default::default(),
+            crane_loop: Default::default(),
+            construction_scaffold: Default::default(),
+            construction_saw: Default::default(),
+            construction_hammer: Default::default(),
+            block_factory: Default::default(),
+            block_school: Default::default(),
+            block_park_one: Default::default(),
+            block_park_two: Default::default(),
+            block_owl: Default::default(),
+        }
+    }
+}

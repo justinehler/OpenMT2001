@@ -1684,3 +1684,29 @@ mod held_cue_tests {
         }
     }
 }
+
+#[cfg(any(test, feature = "test-support"))]
+impl Assets {
+    pub fn routing_test_fixture() -> Self {
+        let mut assets = Self::input_test_assets();
+        for index in 0..9 {
+            let name = match index {
+                0 => "STATS_OK_BUTTON".into(),
+                1 => "STATS_LEFT_CHANGER".into(),
+                2 => "STATS_RIGHT_CHANGER".into(),
+                _ => format!("STATS_TOKEN_ICON{}", index - 2),
+            };
+            assets.regions.retain(|(n, _)| *n != name);
+            assets.regions.push((
+                name,
+                [
+                    60. + index as f32 * 50.,
+                    100.,
+                    100. + index as f32 * 50.,
+                    130.,
+                ],
+            ));
+        }
+        assets
+    }
+}

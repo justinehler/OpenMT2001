@@ -1072,3 +1072,20 @@ mod focus_tests {
 mod auction_entry_tests {
     include!("gameplay_sound_auction_entry_tests.rs");
 }
+
+#[cfg(any(test, feature = "test-support"))]
+impl Player {
+    /// A retained mixer makes cue delivery observable without an audio device.
+    pub fn routing_test_fixture() -> (Self, rodio::mixer::MixerSource) {
+        let mut player = Self::new(Assets {
+            ui_light_click: vec![0.5; 4096],
+            ..Default::default()
+        });
+        let (mixer, source) = rodio::mixer::mixer(1, 22_050);
+        player.bus.connect_test_output(&mixer, 1, 22_050);
+        (player, source)
+    }
+    pub fn routing_test_click_count(&self) -> usize {
+        self.ui_click_cues.len()
+    }
+}
