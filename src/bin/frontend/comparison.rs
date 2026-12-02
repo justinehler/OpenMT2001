@@ -52,6 +52,21 @@ pub fn verify_runtime(
     data
 }
 
+/// Resolve the original constructor's region order from the same indexed
+/// supplied model geometry consumed by the visible comparison loader.
+pub fn retained_regions(
+    mut region: impl FnMut(u32) -> Result<[f32; 4], String>,
+) -> Result<[[f32; 4]; 51], String> {
+    let mut out = [[0.; 4]; 51];
+    for (slot, part) in openmt2001::gameplay_values::panels::COMPARISON_REGIONS
+        .into_iter()
+        .enumerate()
+    {
+        out[slot] = region(part)?;
+    }
+    Ok(out)
+}
+
 pub struct View {
     pub data: Data,
     pub state: State,
@@ -503,6 +518,15 @@ impl Assets {
                 &std::fs::read(installer.content_join("Standard/SUNCOLS.tga"))
                     .map_err(|e| e.to_string())?,
             )?,
+        })
+    }
+    /// Borrow the already parsed expanded layout, without loading a second asset owner.
+    pub fn construction_regions(&self) -> Result<[[f32; 4]; 51], String> {
+        retained_regions(|part| {
+            self.regions[1]
+                .get(part as usize)
+                .copied()
+                .ok_or("Comparison layout region absent".into())
         })
     }
     pub fn chat_layout(&self) -> &crate::chat_panel::Layout {

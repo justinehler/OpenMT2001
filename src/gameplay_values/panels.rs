@@ -253,6 +253,38 @@ pub const VOTING_DURATION: u32 = 750;
 pub const VOTING_FONTS: [u32; 5] = [2, 0, 1, 3, 1];
 pub const PANEL_CENTER_STYLE: u32 = 4;
 pub const PANEL_KEEP_STYLE_OFFSET: i32 = -999;
+/// Clock construction region, text and image parameters.
+pub const CLOCK_ASSET_REGION_ORDER: [usize; 12] = [3, 0, 2, 6, 7, 8, 10, 11, 12, 1, 9, 13];
+pub const CLOCK_LABEL_LAYOUT: [(usize, u32); 3] = [(7, 3), (8, 3), (5, 4)];
+pub const CLOCK_TEXT_INSET: i32 = 4;
+pub const CLOCK_TEXT_FONT: u32 = 2;
+pub const CLOCK_ICON_FONT: u32 = 3;
+pub const CLOCK_ICON_MODE: u32 = 3;
+pub const CLOCK_ICON_STYLE: u32 = 4;
+pub const CLOCK_CHANCE_IMAGES: [usize; 4] = [285; 4];
+pub const CLOCK_CASH_INVALID: f32 = -1.;
+pub const CLOCK_ICON_LAYOUT: [(usize, [usize; 4], Option<u32>, Option<u32>); 3] = [
+    (10, [82, 84, usize::MAX, 83], Some(1115), None),
+    (3, [usize::MAX; 4], None, Some(1141)),
+    (11, [285; 4], None, Some(1489)),
+];
+
+/// Bottom-navigation source layout and control parameters.
+pub const BOTTOM_REGIONS: [u32; 2] = [0, 3];
+pub const BOTTOM_CONTROL_SHIFTS: [f32; 3] = [0., 75., -37.];
+pub const BOTTOM_CONTROL_IMAGES: [[usize; 4]; 3] = [
+    [117, 115, usize::MAX, 116],
+    [191, 193, 17, 192],
+    [191, 193, 17, 192],
+];
+pub const BOTTOM_FAST_IMAGES: [usize; 4] = [193, 191, 17, 194];
+pub const BOTTOM_SPEED_ALTERNATE_IMAGES: [usize; 2] = [194, 192];
+pub const BOTTOM_OVERLAYS: [Option<usize>; 3] = [None, Some(303), Some(65)];
+pub const BOTTOM_MANAGER_CAPTION: u32 = 1681;
+pub const BOTTOM_MODE_CAPTIONS: [u32; 2] = [1142, 1143];
+pub const BOTTOM_SPEED_CAPTIONS: [u32; 2] = [1144, 1145];
+pub const BOTTOM_STRATEGIC_MODE: u32 = 3;
+pub const BOTTOM_CONTROL_MODE: u32 = 3;
 
 pub const EVENT_ROWS: usize = 5;
 pub const EVENT_LABELS: usize = EVENT_ROWS * 2 + 1;
@@ -282,3 +314,24 @@ pub const CHAT_ENABLED_CONTROLS: [u32; 6] = [0x4f, 0x50, 0x51, 0x52, 0x53, 0x54]
 pub const CHAT_ENABLED_TREE: u32 = 0x55;
 
 pub const VOTING_HIT_MODE: u32 = 1;
+/// Comparison layout regions in constructor order, indexed in the supplied model.
+pub const COMPARISON_REGIONS: [u32; 51] = [
+    18, 13, 14, 15, 16, 17, 25, 20, 21, 22, 23, 24, 32, 27, 28, 29, 30, 31, 39, 34, 35, 36, 37, 38,
+    46, 41, 42, 43, 44, 45, 53, 48, 49, 50, 51, 52, 59, 60, 61, 62, 63, 64, 4, 5, 54, 65, 66, 56,
+    67, 57, 58,
+];
+pub const COMPARISON_CONTROL_REGIONS: [usize; 9] = [36, 37, 38, 39, 40, 41, 45, 46, 49];
+pub const COMPARISON_CONTROL_IMAGES: [[usize; 4]; 3] = [
+    [97, 99, usize::MAX, 98],
+    [101, 103, usize::MAX, 102],
+    [88, 90, usize::MAX, 89],
+];
+pub const COMPARISON_TOGGLE_IMAGES: [usize; 2] = [72, 71];
+pub const COMPARISON_FRAME_TARGETS: [i32; 2] = [1, 10];
+pub const COMPARISON_TEXT_FONT: u32 = 3;
+pub const COMPARISON_NAME_INSET: f32 = 13.;
+pub const COMPARISON_NAME_STYLE: u32 = 3;
+pub const COMPARISON_AMOUNT_STYLE: u32 = 5;
+pub const COMPARISON_CAPTION_STYLE: u32 = 4;
+pub const COMPARISON_NAME_WIDTH_IMAGE: usize = 110;
+pub const COMPARISON_TUTORIALS: [u32; 3] = [77, 78, 76];

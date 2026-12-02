@@ -11,6 +11,13 @@ use openmt2001::{
 // Gameplay reset4b9d40 loads53 degrees (545acc). Strategic entry4b5509
 // changes the pose/mode but retains that renderer projection.
 pub const STRATEGIC_VERTICAL_FOV: f32 = openmt2001::gameplay_values::camera::CITY_VERTICAL_FOV;
+/// The two layout regions shared by visible and retained E construction.
+pub fn retained_regions(
+    mut region: impl FnMut(u32) -> Result<[f32; 4], String>,
+) -> Result<[[f32; 4]; 2], String> {
+    let [backing, compass] = openmt2001::gameplay_values::panels::BOTTOM_REGIONS;
+    Ok([region(backing)?, region(compass)?])
+}
 pub struct Navigation {
     pub bounds: [f32; 4],
     pub camera: CameraSample,
@@ -40,18 +47,20 @@ impl Navigation {
         let image = PeImage::parse(executable)?;
         // Original425120 resolves NAV_BACKING_MAIN (original region0);
         //425440 fills it at depth0.5 before the three textured controls.
+        let [backing_bounds, bounds] = retained_regions(|part| {
+            regions
+                .get(part as usize)
+                .copied()
+                .ok_or("missing bottom navigation layout region".into())
+        })?;
         let mut backing = Surface::solid();
         let color = image
             .game_data()?
             .get(openmt2001::game_data::front_end::PANEL_COLORS)
             .map_err(|error| error.to_string())?
             .body();
-        backing.rect(
-            *regions.first().ok_or("missing navigation backing")?,
-            [color; 4],
-        );
+        backing.rect(backing_bounds, [color; 4]);
         surfaces.push(backing);
-        let bounds = *regions.get(3).ok_or("missing compass region")?;
         let textures = images.textures()?;
         // Original425172..4251a5 assigns normal117, hover116, pressed115;
         // original4c0f9f registers the GTD at68ae28 in source order.
