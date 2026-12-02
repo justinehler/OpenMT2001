@@ -641,6 +641,143 @@ fn resident_follow_scene_updates_supply_current_minimap_eye_and_yaw() {
 }
 
 #[test]
+fn primary_report_activity_resident_poll_keeps_fields_until_callback_and_honors_visibility() {
+    use openmt2001::{primary_report_activity as activity, render_scene::Scene};
+    let mut view = super::super::camera_live::host_primary_containing_tests::inspection_products(
+        Scene::routing_test_fixture(),
+        [0.; 4],
+        [0.; 4],
+        [0.; 4],
+        crate::auction_audio::Assets::routing_test_fixture(),
+        crate::transport_audio::Assets::routing_test_fixture(),
+        crate::era_audio::Assets::routing_test_fixture(),
+        crate::gameplay_sound::Assets::default(),
+    );
+    let (pool, snapshot) = snapshot_fixture();
+    let report = snapshot.report.clone();
+    let controls = camera_producer::Controls::read(&view);
+    view.citizen.select(
+        snapshot,
+        false,
+        Return {
+            controls,
+            raw: Capture::from_records([[0; 196]; 2]),
+            selection: None,
+            details: false,
+        },
+    );
+    view.details_visible = true;
+    view.camera_epoch = Some(epoch());
+    view.citizen.last_query = Some(Instant::now());
+    let (sender, requests) = mpsc::channel();
+    view._fresh_session = Some(sender);
+    view.poll_citizen().unwrap();
+    let FreshRequest::WatchResidentReport(watch) = requests.try_recv().unwrap() else {
+        panic!("resident poll must install an activity subscription");
+    };
+    let mut watch = Some(watch);
+    let mut changed = report.clone();
+    changed.cash = Some(812.5);
+    // Feed the same one-shot pose reply used by the 100 ms polling path.
+    // Its report fields must not bypass the shared activity callback.
+    let active = &view.citizen.active.as_ref().unwrap().snapshot;
+    let pose = Snapshot {
+        query: active.query.clone(),
+        source: active.source.clone(),
+        binding: active.binding.clone(),
+        report: changed.clone(),
+        follow: active.follow,
+        indoor_category: active.indoor_category,
+    };
+    let reply = request(&mut view.citizen, view.camera_epoch.unwrap(), None);
+    reply
+        .send(Ok(Some(pose)))
+        .unwrap_or_else(|_| panic!("pose reply closed"));
+    view.poll_citizen().unwrap();
+    assert_eq!(
+        view.citizen.active.as_ref().unwrap().snapshot.report,
+        report
+    );
+    let mut tasks = openmt2001::timers::startup_tasks([0; 20]);
+    tasks.retain(|task| u32::from_le_bytes(task[16..20].try_into().unwrap()) == 0x4baa10);
+    for step in [1999, 1] {
+        openmt2001::timers::dispatch(&mut tasks, step, |_, address, _| {
+            assert_eq!(address, 0x4baa10);
+            activity::tick(&mut watch, false, |_| Ok(changed.clone()))
+        })
+        .unwrap();
+        view.poll_citizen().unwrap();
+        assert_eq!(
+            view.citizen.active.as_ref().unwrap().snapshot.report,
+            if step == 1999 {
+                report.clone()
+            } else {
+                changed.clone()
+            }
+        );
+    }
+    for hidden_by_options in [false, true] {
+        view.details_visible = hidden_by_options;
+        view.game_options.open(hidden_by_options);
+        view.poll_citizen().unwrap();
+        activity::tick(&mut watch, false, |_| {
+            panic!("hidden/collapsed panel sampled")
+        })
+        .unwrap();
+    }
+    view.game_options.open(false);
+    view.details_visible = true;
+    view.poll_citizen().unwrap();
+    let mut graph = camera_live::ui_graph::refresh_fixture([0; 600]);
+    let main = graph.panel_mut(camera_live::ui_graph::PanelId::A).unwrap();
+    main.requested = 1;
+    main.moving = 0;
+    main.draw_enabled = 1;
+    graph
+        .group_mut(camera_live::navigation::Group::Primary)
+        .enabled = 0;
+    view.ui_graph = Some(graph);
+    view.poll_citizen().unwrap();
+    activity::tick(&mut watch, false, |_| {
+        panic!("disabled primary group sampled")
+    })
+    .unwrap();
+    view.ui_graph
+        .as_mut()
+        .unwrap()
+        .group_mut(camera_live::navigation::Group::Primary)
+        .enabled = 1;
+    view.ui_graph
+        .as_mut()
+        .unwrap()
+        .panel_mut(camera_live::ui_graph::PanelId::A)
+        .unwrap()
+        .block34c = 1;
+    view.poll_citizen().unwrap();
+    activity::tick(&mut watch, false, |_| panic!("locked main panel sampled")).unwrap();
+    view.ui_graph
+        .as_mut()
+        .unwrap()
+        .panel_mut(camera_live::ui_graph::PanelId::A)
+        .unwrap()
+        .block34c = 0;
+    view.poll_citizen().unwrap();
+    activity::tick(&mut watch, true, |_| {
+        panic!("media gate must prevent sampling")
+    })
+    .unwrap();
+    view.poll_citizen().unwrap();
+    assert_eq!(
+        view.citizen.active.as_ref().unwrap().snapshot.report,
+        changed
+    );
+    view.citizen.cancel_pending();
+    activity::tick(&mut watch, false, |_| panic!("retired report sampled")).unwrap();
+    assert!(watch.is_none());
+    drop(pool);
+}
+
+#[test]
 fn resident_follow_snapshot_uses_category_world_center() {
     use camera_producer::{Controls, Initial, Producer, new_process_owner};
     let mut category = [0; 0x17c];

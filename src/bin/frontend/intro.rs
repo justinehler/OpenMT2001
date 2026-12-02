@@ -1294,6 +1294,8 @@ enum FreshRequest {
         reply: mpsc::Sender<Result<[u8; 544], String>>,
     },
     ReportActivity(openmt2001::business_report::activity::Subscription),
+    WatchOperations(openmt2001::primary_report_activity::OperationsWatch),
+    WatchResidentReport(openmt2001::primary_report_activity::ResidentWatch),
     WatchAuctionMap(
         std::sync::Weak<std::sync::Mutex<openmt2001::auction_panel::map_hover::Activity>>,
     ),
