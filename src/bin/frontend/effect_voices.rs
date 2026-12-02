@@ -88,6 +88,22 @@ pub struct Owner {
     streamed: [Option<Entry>; 10],
 }
 impl Owner {
+    /// The caller has already decoded the resource from its supplied file.
+    /// Resource occupancy is independent of the four playback cells.
+    pub fn preload(&mut self, name: &str) -> bool {
+        if self.cached.len() >= openmt2001::gameplay_values::audio::CACHED_SAMPLE_RESOURCE_LIMIT {
+            return false;
+        }
+        let path = Request {
+            name,
+            streamed: false,
+            looping: false,
+            unique: false,
+        }
+        .path();
+        self.cached.entry(path).or_default();
+        true
+    }
     pub fn set_listener(&mut self, listener: Listener) {
         self.listener.set(listener);
         for entry in self
@@ -151,6 +167,12 @@ impl Owner {
         let slots: &mut [Option<Entry>] = if request.streamed {
             &mut self.streamed
         } else {
+            // 0x4aaa50 requires a free resource group before searching for
+            // an existing named group. Stopped voices do not free resources.
+            if self.cached.len() >= openmt2001::gameplay_values::audio::CACHED_SAMPLE_RESOURCE_LIMIT
+            {
+                return None;
+            }
             self.cached.entry(path.clone()).or_default()
         };
         if request.unique
@@ -375,5 +397,70 @@ mod tests {
             assert!(handles[0].empty());
             assert!(!handles[1].empty());
         }
+    }
+}
+
+#[cfg(test)]
+mod resource_tests {
+    use super::*;
+    use crate::audio_bus::focus::SharedAudio;
+    use openmt2001::gameplay_values::audio::CACHED_SAMPLE_RESOURCE_LIMIT;
+
+    fn request(name: &str, streamed: bool) -> Request<'_> {
+        Request {
+            name,
+            streamed,
+            looping: false,
+            unique: false,
+        }
+    }
+    #[test]
+    fn cached_resource_limit_precedes_existing_name_lookup_and_survives_voice_retirement() {
+        let audio = SharedAudio::new(67, 83);
+        let (mixer, _output) = rodio::mixer::mixer(1, 22_050);
+        let pcm = vec![0.375; 4096];
+        let mut handles = Vec::new();
+        for index in 0..CACHED_SAMPLE_RESOURCE_LIMIT {
+            let name = format!("authored-resource-{index}.wav");
+            handles.push(
+                audio
+                    .effect(&mixer, request(&name, false), &pcm, 0.7)
+                    .unwrap(),
+            );
+        }
+        assert!(
+            audio
+                .effect(&mixer, request("authored-overflow.wav", false), &pcm, 0.7)
+                .is_none(),
+            "a full resource table denies a new sample"
+        );
+        assert!(
+            audio
+                .effect(&mixer, request("authored-resource-0.wav", false), &pcm, 0.7)
+                .is_none(),
+            "the original free-group check precedes even an existing-name lookup"
+        );
+        assert!(
+            audio
+                .effect(&mixer, request("authored-stream.wav", true), &pcm, 0.7)
+                .is_some(),
+            "streamed voices have their own pool"
+        );
+        for handle in handles {
+            handle.stop();
+        }
+        audio.service_effects();
+        assert!(
+            audio
+                .effect(&mixer, request("authored-overflow.wav", false), &pcm, 0.7)
+                .is_none(),
+            "voice retirement does not release the sample resource"
+        );
+        audio.reset_effects();
+        assert!(
+            audio
+                .effect(&mixer, request("authored-overflow.wav", false), &pcm, 0.7)
+                .is_some()
+        );
     }
 }

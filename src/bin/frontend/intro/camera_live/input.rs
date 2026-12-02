@@ -10,8 +10,8 @@ use winit::{
 #[derive(Default)]
 pub struct PhysicalInput {
     left_shift: bool,
-    held: [bool; 6],
-    taps: [bool; 6],
+    held: [bool; 8],
+    taps: [bool; 8],
     modifiers: [bool; 4],
     buttons: [bool; 2],
     delta: [i32; 2],
@@ -42,6 +42,8 @@ impl PhysicalInput {
             PhysicalKey::Code(KeyCode::ArrowUp) => 3,
             PhysicalKey::Code(KeyCode::PageUp) => 4,
             PhysicalKey::Code(KeyCode::PageDown) => 5,
+            PhysicalKey::Code(KeyCode::Period) => 6,
+            PhysicalKey::Code(KeyCode::Comma) => 7,
             _ => return,
         };
         self.taps[index] |= down && !self.held[index];
@@ -102,6 +104,10 @@ impl PhysicalInput {
         ))
     }
 
+    pub fn district_keys(&self) -> [bool; 4] {
+        [6, 7, 5, 4].map(|i| self.held[i] || self.taps[i])
+    }
+
     pub fn flight(
         &self,
         enabled: bool,
@@ -120,14 +126,14 @@ impl PhysicalInput {
     /// Exactly one successful central consumes edges/delta, even mode4/6 or
     /// a disabled callback. Later catchup callbacks retain held input only.
     pub fn consumed(&mut self) {
-        self.taps = [false; 6];
+        self.taps = [false; 8];
         self.delta = [0; 2];
     }
 
     pub fn unfocus(&mut self) {
         self.left_shift = false;
-        self.held = [false; 6];
-        self.taps = [false; 6];
+        self.held = [false; 8];
+        self.taps = [false; 8];
         self.modifiers = [false; 4];
         self.buttons = [false; 2];
         self.delta = [0; 2];

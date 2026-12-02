@@ -298,6 +298,8 @@ pub struct Mode12Input {
 /// separate mode12 visibility gate does not occur in this callback.
 #[derive(Clone, Copy, Debug)]
 pub struct Mode13Input {
+    /// Period, comma, PageDown, PageUp, used only by district kind11.
+    pub district_keys: [bool; 4],
     pub enable_translation: bool,
     pub enable_keyboard: bool,
     pub enable_zoom: bool,
@@ -532,6 +534,9 @@ impl Primary {
                         self.store(at, Sum::from_i32(500))?;
                     }
                 }
+                if self.word(0) == 11 {
+                    self.district_key_controls(i.district_keys, i.low_height)?;
+                }
                 if self.word(0xa8) != 2 && i.buttons == [false, true] {
                     effects.push(CursorRequest {
                         state: 2,
@@ -569,6 +574,46 @@ impl Primary {
             low_height: i.low_height,
         })?);
         Ok(effects)
+    }
+    /// Kind11's held shortcut schedule precedes yaw and shared drag zoom.
+    fn district_key_controls(&mut self, keys: [bool; 4], low_height: bool) -> Result<()> {
+        use crate::gameplay_values::camera as values;
+        for (held, subtract) in [(keys[0], false), (keys[1], true)] {
+            if held {
+                let step = Sum::from_f32(values::DISTRICT_RADIUS_KEY_STEP)?;
+                let mut radius = self.ext(0xb0)?;
+                radius.add(if subtract { step.negated() } else { step });
+                self.store(0xb0, radius)?;
+            }
+        }
+        let minimum = if low_height {
+            values::DISTRICT_LOW_MIN_HEIGHT
+        } else {
+            values::DISTRICT_MIN_HEIGHT
+        };
+        let mut lower_limit = Sum::from_f32(minimum)?;
+        lower_limit.add_f32(values::DISTRICT_HEIGHT_KEY_STEP)?;
+        for (held, lower) in [(keys[2], true), (keys[3], false)] {
+            let admitted = if lower {
+                lower_limit.compare(self.ext(0x38)?) != Ordering::Greater
+            } else {
+                self.ext(0x38)?
+                    .compare(Sum::from_f32(values::DISTRICT_RAISE_MAX_HEIGHT)?)
+                    != Ordering::Greater
+            };
+            if held && admitted {
+                for (at, step) in [
+                    (0x38, values::DISTRICT_HEIGHT_KEY_STEP),
+                    (0xb0, values::DISTRICT_HEIGHT_RADIUS_KEY_STEP),
+                ] {
+                    let mut value = self.ext(at)?;
+                    let step = Sum::from_f32(step)?;
+                    value.add(if lower { step.negated() } else { step });
+                    self.store(at, value)?;
+                }
+            }
+        }
+        Ok(())
     }
     fn mode12_inner(
         &mut self,
@@ -856,6 +901,7 @@ mod mode13_tests {
     }
     fn input() -> Mode13Input {
         Mode13Input {
+            district_keys: [false; 4],
             enable_translation: true,
             enable_keyboard: true,
             enable_zoom: false,

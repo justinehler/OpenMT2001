@@ -2513,6 +2513,7 @@ fn original_tutorial_one_holds_pacific_block_view_through_second_prompt() {
                             controls: &mut active.controls,
                             building_angle: &mut active.building_angle,
                             building_camera: active.building,
+                            build_visible: false,
                             saved_camera: active.saved,
                             inertia: &mut active.inertia,
                         },

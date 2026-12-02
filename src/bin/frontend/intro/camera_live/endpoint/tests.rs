@@ -45,6 +45,7 @@ fn input() -> Input {
             low_height: false,
         },
         mode13: Mode13Input {
+            district_keys: [false; 4],
             enable_translation: true,
             enable_keyboard: true,
             enable_zoom: true,

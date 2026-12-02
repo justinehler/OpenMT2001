@@ -504,9 +504,29 @@ impl Fireworks {
     pub fn tick_count(&self) -> usize {
         self.tick
     }
-    /// Drain in native tick order, including catch-up ticks in the result UI.
+    /// Drain the cues produced by this main/render iteration.
     pub fn take_sounds(&mut self) -> Vec<Cue> {
         std::mem::take(&mut self.sounds)
+    }
+}
+
+/// Authored CPU input; no executable, graphics or audio device is used.
+#[cfg(any(test, feature = "test-support"))]
+impl Fireworks {
+    pub fn routing_test_fixture() -> Self {
+        Self {
+            emitter_count: 1,
+            spawn_width: [23., 31.],
+            origin: [4., 5., 6.],
+            rng: 37,
+            emitters: vec![None; EMITTER_LIMIT],
+            alpha: [[255; ALPHA_PREFIX + 256]; 2],
+            burst_countdown: -1,
+            tick: 0,
+            submitted_count: 0,
+            points: Vec::new(),
+            sounds: Vec::new(),
+        }
     }
 }
 
