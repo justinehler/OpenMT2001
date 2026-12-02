@@ -72,7 +72,8 @@ pub fn optional(name: &str) -> Option<PathBuf> {
 }
 
 /// Returns an existing, absolute directory that a test may create uniquely
-/// named children in.
+/// named children in. This is a shared root, not an owned test directory; use
+/// [`ScratchDirectory::new`] for isolated data that is removed on drop.
 ///
 /// `OPENMT2001_<NAME>` overrides the location. Otherwise the directory is
 /// `<NAME>` (lowercased) under `OPENMT2001_SCRATCH`, or under the system
@@ -96,6 +97,7 @@ pub fn scratch(name: &str) -> PathBuf {
 
 /// Exclusively creates a fresh child of [`scratch`], independent of clock
 /// resolution. The caller owns the directory and must arrange its cleanup.
+/// Prefer [`ScratchDirectory::new`] when the directory need not outlive its owner.
 pub fn unique_scratch(name: &str) -> PathBuf {
     use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -121,6 +123,7 @@ fn create_unique_scratch(root: &Path, mut next: impl FnMut() -> String) -> PathB
 }
 
 /// An exclusively owned test directory, removed on drop, including unwinding.
+#[must_use = "keep the scratch owner alive until all directory users have finished"]
 pub struct ScratchDirectory(pub PathBuf);
 
 impl ScratchDirectory {
@@ -354,7 +357,7 @@ mod tests {
 
     #[test]
     fn scratch_isolates_parallel_owners_and_cleans_up_after_unwinding() {
-        let owners = std::thread::scope(|scope| {
+        let mut owners = std::thread::scope(|scope| {
             let workers = (0..32)
                 .map(|i| {
                     scope.spawn(move || {
@@ -377,6 +380,16 @@ mod tests {
             paths.iter().collect::<std::collections::HashSet<_>>().len(),
             32
         );
+        for (i, owner) in &owners {
+            assert_eq!(
+                std::fs::read_to_string(owner.0.join("owner")).unwrap(),
+                i.to_string()
+            );
+        }
+        let (_, first) = owners.pop().unwrap();
+        let removed = first.0.clone();
+        drop(first);
+        assert!(!removed.exists());
         for (i, owner) in &owners {
             assert_eq!(
                 std::fs::read_to_string(owner.0.join("owner")).unwrap(),
