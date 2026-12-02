@@ -4630,6 +4630,7 @@ impl Locator {
         if let Action::Select(kind) = action {
             self.dirty |= self.selected != Some(kind);
             self.selected = Some(kind);
+            self.retain_strategic_action(action);
             self.tutorial_activated = tutorial_control(action);
             return;
         }
@@ -4773,6 +4774,10 @@ impl Locator {
                 self.open = !self.open || !self.player_info;
                 self.player_info = true;
                 self.city_info = false;
+                if let Err(e) = self.player.refresh() {
+                    eprintln!("Player report: {e}");
+                    self.player.rows.clear();
+                }
             }
             Action::PlayerSelect { player, .. } => {
                 if let Some(position) = self.player.players.iter().position(|&p| p == player) {
@@ -4813,6 +4818,7 @@ impl Locator {
             Action::Select(_) | Action::Scroll(_) | Action::ScrollTrack => unreachable!(),
             Action::None => (),
         }
+        self.retain_strategic_action(action);
         self.dirty = true;
         None
     }
