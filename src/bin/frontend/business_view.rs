@@ -37,6 +37,7 @@ pub struct Assets {
     title_backgrounds: Vec<Surface>,
     textures: Vec<Surface>,
     action_buttons: [[Surface; 4]; 3],
+    detail_arrows: [[Surface; 6]; 3],
     display: [u32; 2],
     fonts: [Vec<Surface>; 3],
     tabs: [Vec<u8>; 3],
@@ -76,6 +77,62 @@ fn report_number_glyphs(value: f64) -> Result<Vec<u8>, String> {
         .map(|b| b - 32)
         .collect())
 }
+struct ConversionTextRow {
+    name: Vec<u8>,
+    price: Vec<u8>,
+    final_price_line: bool,
+    // 4319e0 enables only the first physical row of each appended name.
+    candidate: Option<usize>,
+}
+
+fn detail_button_bounds([l, t, r, _]: [f32; 4], [w, h]: [u32; 2]) -> [[f32; 4]; 2] {
+    let half = (w / 2) as f32;
+    let (w, h) = (w as f32, h as f32);
+    let y = t + 140.;
+    let left = l + w + half;
+    let right = r - w - w - half;
+    [[left, y, left + w, y + h], [right, y, right + w, y + h]]
+}
+
+// 441770 wraps the input before 4406a0 assigns native-size row origins.
+fn list_text_lines(tab: &[u8], text: &[u8], width: f32) -> Result<Vec<Vec<u8>>, String> {
+    let (offsets, bytes) =
+        openmt2001::prompt_queue::wrap_with_gap(tab, text, width.trunc() as i32, -1)?;
+    let mut lines = offsets
+        .windows(2)
+        .map(|range| {
+            let end = range[1].saturating_sub(1).min(bytes.len());
+            bytes[range[0].min(end)..end].to_vec()
+        })
+        .collect::<Vec<_>>();
+    if lines.is_empty() {
+        lines.push(Vec::new());
+    }
+    Ok(lines)
+}
+fn paint_list_line(
+    pages: &mut [Surface],
+    tab: &[u8],
+    text: &[u8],
+    origin: [f32; 2],
+    color: u32,
+) -> Result<(), String> {
+    use openmt2001::font::{Font, Layout};
+    for glyph in Font::parse(tab)?.layout(
+        text,
+        Layout {
+            origin,
+            depth: 0.5,
+            scale: 1.,
+            gap: -1,
+            baseline: 0,
+        },
+    )? {
+        pages[glyph.page].quad(glyph.positions.map(|p| [p[0], p[1]]), glyph.uv, [color; 4]);
+    }
+    Ok(())
+}
+
 impl Assets {
     pub fn apply_board(
         &mut self,
@@ -154,6 +211,8 @@ impl Assets {
             .map(Surface::from_cached_texture)
             .collect::<Vec<_>>();
         let mut action_buttons = vec![[76, 77, 78, 143].map(|i| textures[i].clone())];
+        let arrow_images = openmt2001::gameplay_values::panels::BUSINESS_DETAIL_ARROW_IMAGES;
+        let mut detail_arrows = vec![arrow_images.map(|i| textures[i].clone())];
         for path in [
             "gamedata2/GenericTextures800/textures.gtd",
             "gamedata2/GenericTextures1024/textures.gtd",
@@ -161,6 +220,8 @@ impl Assets {
             let bank = TextureSet::parse(payload(path)?).map_err(|e| e.to_string())?;
             action_buttons
                 .push([76, 77, 78, 143].map(|i| Surface::from_cached_texture(&bank.textures[i])));
+            detail_arrows
+                .push(arrow_images.map(|i| Surface::from_cached_texture(&bank.textures[i])));
         }
         let font = TextureSet::parse(payload("gamedata2/font640/textures.gtd")?)
             .map_err(|e| e.to_string())?;
@@ -170,15 +231,8 @@ impl Assets {
         };
         let layout = Layout::new(bounds, [textures[76].width, textures[76].height]);
         let information = ui::mpp_modes(bounds, [textures[13].width, textures[13].height])?;
-        let detail_buttons = {
-            let w = textures[97].width as f32;
-            let h = textures[97].height as f32;
-            let half = (textures[97].width / 2) as f32;
-            let y = bounds[1] + 140.;
-            let l = bounds[0] + w + half;
-            let r = bounds[2] - w - w - half;
-            [[l, y, l + w, y + h], [r, y, r + w, y + h]]
-        };
+        let detail_buttons =
+            detail_button_bounds(bounds, [textures[97].width, textures[97].height]);
         Ok(Self {
             base,
             title_backgrounds,
@@ -186,6 +240,9 @@ impl Assets {
             action_buttons: action_buttons
                 .try_into()
                 .map_err(|_| "business action bank count")?,
+            detail_arrows: detail_arrows
+                .try_into()
+                .map_err(|_| "business detail bank count")?,
             display: [640, 480],
             fonts: [
                 font.textures[6..8]
@@ -250,6 +307,26 @@ impl Assets {
                 image.height * 480 / divisor[1],
             ],
         );
+        self.detail_buttons = detail_button_bounds(self.bounds, self.detail_size());
+    }
+
+    fn detail_size(&self) -> [u32; 2] {
+        let (bank, divisor) = ui::resolution_bank(self.display);
+        let image = &self.detail_arrows[bank][0];
+        [
+            image.width * 640 / divisor[0],
+            image.height * 480 / divisor[1],
+        ]
+    }
+    fn detail_caption_bounds(&self) -> [f32; 4] {
+        let [w, h] = self.detail_size();
+        let top = self.bounds[1] + 138.;
+        [
+            self.bounds[0] + 2. * w as f32 - 5.,
+            top,
+            self.bounds[2] - w as f32 - (w / 2) as f32 - 5.,
+            top + h as f32,
+        ]
     }
 
     pub fn bounds(&self) -> [f32; 4] {
@@ -298,6 +375,57 @@ impl Assets {
             &self.tabs[0],
             [1., 3.],
         )
+    }
+    fn conversion_rows(&self, data: &Inspection) -> Result<Vec<ConversionTextRow>, String> {
+        let bounds = self.conversion_list()?.text_bounds(0);
+        let span = bounds[2] - bounds[0];
+        let mut rows = Vec::new();
+        for (candidate, conversion) in data.conversions.iter().enumerate() {
+            let names = list_text_lines(
+                &self.tabs[0],
+                self.strings
+                    .get(conversion.label as usize)
+                    .ok_or("conversion name missing")?,
+                span - 2.,
+            )?;
+            // 431a10 measures the last name row and the first incoming quote
+            // row. The quote is wrapped in its full-width scratch column.
+            let prices = list_text_lines(&self.tabs[0], &self.money(conversion.price)?, span)?;
+            let separate = openmt2001::business_report::text::value_wrap(
+                [bounds[0], bounds[2]],
+                1,
+                [
+                    ui::text_width(&self.tabs[0], names.last().unwrap(), 1.)?,
+                    ui::text_width(&self.tabs[0], &prices[0], 1.)?,
+                ],
+            )?;
+            let price_start = names.len() - 1 + usize::from(separate);
+            let count = names.len().max(price_start + prices.len());
+            rows.extend((0..count).map(|i| {
+                ConversionTextRow {
+                    name: names.get(i).cloned().unwrap_or_default(),
+                    price: i
+                        .checked_sub(price_start)
+                        .and_then(|i| prices.get(i))
+                        .cloned()
+                        .unwrap_or_default(),
+                    final_price_line: i + 1 == price_start + prices.len(),
+                    candidate: (i == 0).then_some(candidate),
+                }
+            }));
+        }
+        Ok(rows)
+    }
+    fn conversion_extent(&self, data: &Inspection) -> Result<usize, String> {
+        Ok(ui::list_slider_extent(
+            self.conversion_rows(data)?.len(),
+            self.conversion_list()?.visible_rows(),
+        ) as usize)
+    }
+    fn conversion_hit(&self, data: &Inspection, point: [f32; 2], first: usize) -> Option<usize> {
+        let rows = self.conversion_rows(data).ok()?;
+        let row = self.conversion_list().ok()?.hit(point, first, rows.len())?;
+        rows[row].candidate
     }
     fn conversion_scrollbar(&self) -> [f32; 4] {
         [
@@ -387,7 +515,13 @@ impl Assets {
                 let mut backing = self.textures[if i == 5 {
                     111
                 } else if state.mode == i {
+                    // 41e3d1 installs the toggle backing in the fifth native slot;
+                    // 443080 applies it after the hover/held/disabled states.
+                    openmt2001::gameplay_values::panels::SIDE_BUTTON_IMAGES[3]
+                } else if state.pressed == Some(i) {
                     openmt2001::gameplay_values::panels::SIDE_BUTTON_IMAGES[1]
+                } else if state.hovered == Some(i) {
+                    openmt2001::gameplay_values::panels::SIDE_BUTTON_IMAGES[2]
                 } else {
                     openmt2001::gameplay_values::panels::SIDE_BUTTON_IMAGES[0]
                 }]
@@ -489,6 +623,17 @@ impl Assets {
                 .iter()
                 .enumerate()
                 .map(|(i, row)| (i + 12, row));
+                let header = if state.detail == 1 { 65 } else { 72 };
+                let heading_lines = list_text_lines(
+                    &self.tabs[0],
+                    &self.strings[header],
+                    self.bounds[2] - self.bounds[0] - 2.,
+                )?;
+                let heading_extra = if matches!(state.detail, 1 | 2) {
+                    heading_lines.len() - 1
+                } else {
+                    0
+                };
                 let mut extra_rows = 0usize;
                 let mut summary_overflows = 0usize;
                 for (slot, row) in summary.chain(detail) {
@@ -516,9 +661,10 @@ impl Assets {
                     };
                     let y = self.bounds[1]
                         + 33.
-                        + (slot + extra_rows) as f32 * self.report_line_height as f32;
+                        + (slot + extra_rows + if slot >= 12 { heading_extra } else { 0 }) as f32
+                            * self.report_line_height as f32;
                     if slot >= 12 && row.label == 66 {
-                        // 406d00/406e50 mark the next (total) row; 430ff2
+                        // 406d00/406e50 mark the next (total) row; 42f740
                         // draws its rule after all preceding wrapped rows.
                         let mut rule = Surface::solid();
                         rule.line(
@@ -571,32 +717,31 @@ impl Assets {
                     }
                 }
                 if matches!(state.detail, 1 | 2) {
-                    let header = if state.detail == 1 { 65 } else { 72 };
                     //The explicit type1 list header is separate from widget+24.
                     let y = self.bounds[1]
                         + 33.
                         + (11 + summary_overflows) as f32 * self.report_line_height as f32;
-                    // 430e8d backs the heading from the next row's origin.
-                    let bottom = y + self.report_line_height as f32;
+                    // 42fa34 backs the heading across the full list width,
+                    // from ten units above the following physical row.
+                    let bottom = y + heading_lines.len() as f32 * self.report_line_height as f32;
                     let mut band = Surface::solid();
                     band.rect(
-                        [
-                            self.bounds[0] + 1.,
-                            bottom - 10.,
-                            self.bounds[2] - 1.,
-                            bottom,
-                        ],
+                        [self.bounds[0], bottom - 10., self.bounds[2], bottom],
                         [self.palette[17]; 4],
                     );
                     surfaces.push(band);
-                    ui::text_fit(
-                        &mut font,
-                        &self.tabs[0],
-                        &self.strings[header],
-                        [self.bounds[0], y, self.bounds[2], self.bounds[3]],
-                        false,
-                        self.palette[16],
-                    )?;
+                    for (line, text) in heading_lines.iter().enumerate() {
+                        paint_list_line(
+                            &mut font,
+                            &self.tabs[0],
+                            text,
+                            [
+                                self.bounds[0].trunc() + 3.,
+                                y.trunc() + line as f32 * self.report_line_height as f32,
+                            ],
+                            self.palette[16],
+                        )?;
+                    }
                 }
             }
             if state.mode == 0
@@ -686,38 +831,30 @@ impl Assets {
                         self.detail_buttons[0][0] + 2.,
                         top,
                         self.detail_buttons[1][0] + 5.,
-                        top + self.textures[97].height as f32 - 4.,
+                        top + self.detail_size()[1] as f32 - 4.,
                     ],
                     [0xcc183088; 4],
                 );
                 surfaces.push(selector_band);
                 for (i, rect) in self.detail_buttons.iter().enumerate() {
-                    let texture = 97
-                        + i * 4
-                        + if state.pressed == Some(7 + i) {
-                            2
-                        } else if state.hovered == Some(7 + i) {
-                            1
-                        } else {
-                            0
-                        };
-                    let mut arrow = self.textures[texture].clone();
+                    let phase = if state.pressed == Some(7 + i) {
+                        2
+                    } else if state.hovered == Some(7 + i) {
+                        1
+                    } else {
+                        0
+                    };
+                    let (bank, _) = ui::resolution_bank(self.display);
+                    let mut arrow = self.detail_arrows[bank][i * 3 + phase].clone();
                     quad(&mut arrow, *rect, 0xffffffff);
                     surfaces.push(arrow);
                 }
                 // 407b07 creates a font3/style4 widget, centered on both axes.
-                let width = self.textures[97].width;
-                let top = self.detail_buttons[0][1] - 2.;
                 ui::text_widget_style4(
                     &mut font,
                     &self.tabs[0],
                     &self.strings[1502 + state.detail],
-                    [
-                        self.bounds[0] + 2. * width as f32 - 5.,
-                        top,
-                        self.bounds[2] - width as f32 - (width / 2) as f32 - 5.,
-                        top + self.textures[97].height as f32,
-                    ],
+                    self.detail_caption_bounds(),
                     self.color,
                 )?;
             }
@@ -841,51 +978,48 @@ impl Assets {
                 )?;
                 if state.mode == 3 {
                     let list = self.conversion_list()?;
-                    // 4326d0 includes one final blank slot; 432600 admits
-                    // that inclusive extent as the last scroll offset.
-                    let maximum =
-                        ui::list_slider_extent(data.conversions.len(), list.visible_rows());
+                    let rows = self.conversion_rows(data)?;
+                    // 4326d0 includes one final blank slot after the physical
+                    // text rows, including wrapped names and overflow quotes.
+                    let maximum = ui::list_slider_extent(rows.len(), list.visible_rows());
                     let first = state.scroll.min(maximum as usize);
-                    for (i, row) in data
-                        .conversions
+                    for (visible, row) in rows
                         .iter()
-                        .enumerate()
                         .skip(first)
                         .take(list.visible_rows())
+                        .enumerate()
                     {
-                        let rect = list.text_bounds(i - first);
+                        let rect = list.text_bounds(visible);
                         let mut tint = Surface::solid();
-                        // 406b42 calls 430b50: enabled hover pulses with
-                        // 822d38, and the selected band is painted over it.
                         ui::list_highlight(
                             &mut tint,
                             list,
-                            i - first,
-                            state.selected == Some(i),
-                            state.hovered == Some(9 + i),
+                            visible,
+                            row.candidate.is_some_and(|i| state.selected == Some(i)),
+                            row.candidate.is_some_and(|i| state.hovered == Some(9 + i)),
                             state.ui_tick,
                         );
                         surfaces.push(tint);
-                        let price = self.money(row.price)?;
-                        let width = ui::text_width(&self.tabs[0], &price, 1.)? as f32;
-                        text(
-                            &mut font,
-                            &self.strings[row.label as usize],
-                            [
-                                list.text_origin(i - first)[0],
-                                rect[1],
-                                rect[2] - width - 4.,
-                                rect[3],
-                            ],
-                            false,
-                        )?;
-                        ui::text_fit(
+                        paint_list_line(
                             &mut font,
                             &self.tabs[0],
-                            &price,
-                            rect,
-                            true,
-                            self.palette[9],
+                            &row.name,
+                            list.text_origin(visible),
+                            self.color,
+                        )?;
+                        // 4406a0 style2 rounds the right-aligned origin before
+                        // adding trunc(left); the second column's inset is 3.
+                        let width = ui::text_width(&self.tabs[0], &row.price, 1.)? as f64;
+                        let x = rect[0].trunc()
+                            + ((f64::from(rect[2]) - f64::from(rect[0]) - width - 3. + 0.5).trunc()
+                                as f32);
+                        paint_list_line(
+                            &mut font,
+                            &self.tabs[0],
+                            &row.price,
+                            [x, rect[1]],
+                            // 431a10 styles the final incoming quote row.
+                            self.palette[if row.final_price_line { 9 } else { 0 }],
                         )?;
                     }
                     let mut slider = Surface::solid();
@@ -1028,9 +1162,8 @@ impl View {
         }
     }
     fn scroll_to_pointer(&mut self, assets: &Assets, point: [f32; 2]) {
-        if let (Some(data), Ok(list)) = (&self.inspection, assets.conversion_list()) {
-            let maximum =
-                ui::list_slider_extent(data.conversions.len(), list.visible_rows()) as usize;
+        if let Some(data) = &self.inspection {
+            let maximum = assets.conversion_extent(data).unwrap_or(0);
             self.scroll = (ui::slider_selection(
                 ui::slider_track(assets.conversion_scrollbar(), true),
                 point[1],
@@ -1049,11 +1182,10 @@ impl View {
         self.scroll_repeat.cancel();
     }
     fn scroll_arrow(&mut self, assets: &Assets, arrow: usize) {
-        let maximum = self.inspection.as_ref().map_or(0, |data| {
-            assets.conversion_list().map_or(0, |list| {
-                ui::list_slider_extent(data.conversions.len(), list.visible_rows()) as usize
-            })
-        });
+        let maximum = self
+            .inspection
+            .as_ref()
+            .map_or(0, |data| assets.conversion_extent(data).unwrap_or(0));
         self.scroll = if arrow == 200 {
             self.scroll.saturating_sub(1)
         } else {
@@ -1105,11 +1237,9 @@ impl View {
     pub fn pointer(&mut self, assets: &Assets, point: Option<[f32; 2]>) {
         self.pointer = point;
         if self.mode == 3
-            && let (Some(data), Ok(list)) = (&self.inspection, assets.conversion_list())
+            && let Some(data) = &self.inspection
         {
-            self.scroll = self
-                .scroll
-                .min(ui::list_slider_extent(data.conversions.len(), list.visible_rows()) as usize);
+            self.scroll = self.scroll.min(assets.conversion_extent(data).unwrap_or(0));
         }
         if self.mode == 3
             && self.pressed == Some(202)
@@ -1131,8 +1261,8 @@ impl View {
                 !matches!(id, 200..=201)
                     || self.inspection.as_ref().is_some_and(|data| {
                         assets
-                            .conversion_list()
-                            .is_ok_and(|list| data.conversions.len() > list.visible_rows())
+                            .conversion_extent(data)
+                            .is_ok_and(|maximum| maximum > 0)
                     })
             })
     }
@@ -1158,19 +1288,12 @@ impl View {
             && data.permissions.convert
             && data.owned
             && self.action_pending.is_none())
-        .then(|| {
-            point.and_then(|p| {
-                assets
-                    .conversion_list()
-                    .ok()?
-                    .hit(p, self.scroll, data.conversions.len())
-            })
-        })
+        .then(|| point.and_then(|p| assets.conversion_hit(data, p, self.scroll)))
         .flatten();
         let scrollbar = (self.mode == 3
-            && assets.conversion_list().is_ok_and(|list| {
-                ui::list_slider_extent(data.conversions.len(), list.visible_rows()) > 0
-            }))
+            && assets
+                .conversion_extent(data)
+                .is_ok_and(|maximum| maximum > 0))
         .then(|| {
             point.and_then(|p| {
                 let bounds = assets.conversion_scrollbar();
@@ -1229,8 +1352,7 @@ impl View {
                 && data.owned
                 && self.action_pending.is_none()
                 && let Some(p) = point
-                && let Ok(list) = assets.conversion_list()
-                && let Some(row) = list.hit(p, self.scroll, data.conversions.len())
+                && let Some(row) = assets.conversion_hit(data, p, self.scroll)
             {
                 self.selected = Some(row);
                 // 408430 emits7 after an eligible candidate quote is shown.
@@ -1412,12 +1534,13 @@ mod tests {
             title_backgrounds: vec![],
             textures: vec![],
             action_buttons: std::array::from_fn(|_| std::array::from_fn(|_| Surface::solid())),
+            detail_arrows: std::array::from_fn(|_| std::array::from_fn(|_| Surface::solid())),
             display: [640, 480],
             fonts: Default::default(),
             tabs: [ui::synthetic_text_font(6, 9), vec![], vec![]],
             title_fonts: vec![],
             title_tab: vec![],
-            strings: vec![],
+            strings: vec![vec![]; 2245],
             modes: std::array::from_fn(rect),
             bounds: [0., 0., 180., 300.],
             title_text_bounds: [0.; 4],
@@ -1539,7 +1662,7 @@ mod tests {
     use super::*;
     fn input_fixture() -> (Assets, View) {
         let bounds = [0., 0., 196., 320.];
-        let mut tab = vec![0; 4 + 96 * 44];
+        let mut tab = ui::synthetic_text_font(0, 8);
         let at = 4 + usize::from(b'W' - 32) * 44 + 36;
         tab[at..at + 4].copy_from_slice(&8i32.to_le_bytes());
         let assets = Assets {
@@ -1547,12 +1670,13 @@ mod tests {
             title_backgrounds: vec![],
             textures: vec![],
             action_buttons: std::array::from_fn(|_| std::array::from_fn(|_| Surface::solid())),
+            detail_arrows: std::array::from_fn(|_| std::array::from_fn(|_| Surface::solid())),
             display: [640, 480],
             fonts: Default::default(),
             tabs: [tab, vec![], vec![]],
             title_fonts: vec![],
             title_tab: vec![],
-            strings: vec![],
+            strings: vec![vec![]; 2245],
             modes: [[-10.; 4]; 6],
             bounds,
             title_text_bounds: bounds,
@@ -1736,6 +1860,14 @@ mod tests {
                 surface
             })
             .collect();
+        assets.detail_arrows = std::array::from_fn(|_| {
+            std::array::from_fn(|_| {
+                let mut image = Surface::solid();
+                image.width = 12;
+                image.height = 18;
+                image
+            })
+        });
         assets.strings = vec![Vec::new(); 2300];
         assets.strings[9] = b"Alpha %s Beta %s".iter().map(|b| b - 32).collect();
         for (id, text) in [
@@ -1757,21 +1889,21 @@ mod tests {
     }
 
     #[test]
-    fn detail_heading_band_rule_and_centered_caption_reach_draw_list() {
+    fn detail_heading_band_and_wrapped_glyphs_keep_native_geometry() {
         use openmt2001::business_report::{Row, Value};
-        let (mut assets, mut view) = draw_fixture();
-        // A wrapping summary and detail value must move decorations with their rows.
-        for wrap in [false, true] {
-            assets.strings[3] = vec![1; if wrap { 38 } else { 1 }];
+        for display in [[640, 480], [800, 600], [1024, 768]] {
+            let (mut assets, mut view) = draw_fixture();
+            assets.bounds = [10.75, 20.5, 80.75, 300.];
+            assets.update_display(display);
+            assets.strings[65] = b"Amber Coral Ivory".iter().map(|b| b - 32).collect();
+            assets.strings[72] = assets.strings[65].clone();
+            assets.strings[3] = vec![1];
             let data = view.inspection.as_mut().unwrap();
-            data.report.summary = vec![Row {
-                label: 3,
-                value: Value::Integer(123),
-            }];
+            data.report.summary.clear();
             data.report.income = vec![
                 Row {
                     label: 3,
-                    value: Value::Integer(123),
+                    value: Value::Empty,
                 },
                 Row {
                     label: 66,
@@ -1782,104 +1914,146 @@ mod tests {
             for detail in [1, 2] {
                 view.detail = detail;
                 let output = assets.surfaces(&view, 0).unwrap();
-                let y = assets.bounds[1]
-                    + 33.
-                    + (11 + usize::from(wrap)) as f32 * assets.report_line_height as f32;
-                let bottom = y + assets.report_line_height as f32;
                 let mut band = Surface::solid();
-                band.rect(
-                    [
-                        assets.bounds[0] + 1.,
-                        bottom - 10.,
-                        assets.bounds[2] - 1.,
-                        bottom,
-                    ],
-                    [assets.palette[17]; 4],
-                );
+                // Two ten-unit rows put the backing above the following row.
+                band.rect([10.75, 173.5, 80.75, 183.5], [assets.palette[17]; 4]);
                 assert!(
                     output.iter().any(|s| s.vertices == band.vertices),
-                    "detail heading band"
+                    "full-width band"
                 );
-                let total_y = assets.bounds[1]
-                    + 33.
-                    + (13 + 2 * usize::from(wrap)) as f32 * assets.report_line_height as f32;
                 let mut rule = Surface::solid();
-                // Derive the shared rule's colour and rasterization from the block report painter.
-                crate::locator::report_text::Layout {
-                    bounds: [
-                        assets.bounds[0] - 1.,
-                        total_y - 3.,
-                        assets.bounds[2] + 2.,
-                        assets.bounds[3],
-                    ],
-                }
-                .paint_subtotal_rule(&mut rule, 0);
+                rule.line(
+                    [11.75, 195.5],
+                    [79.75, 195.5],
+                    openmt2001::gameplay_values::panels::REPORT_SUBTOTAL_RULE_COLOR,
+                );
                 assert!(
                     output.iter().any(|s| s.vertices == rule.vertices),
-                    "detail subtotal rule"
+                    "total after wrapped heading"
                 );
-                let mut heading = [Surface::solid(), Surface::solid()];
-                ui::text_fit(
-                    &mut heading,
-                    &assets.tabs[0],
-                    &assets.strings[if detail == 1 { 65 } else { 72 }],
-                    [assets.bounds[0], y, assets.bounds[2], assets.bounds[3]],
-                    false,
-                    assets.palette[16],
-                )
-                .unwrap();
-                let mut caption = [Surface::solid(), Surface::solid()];
-                let width = assets.textures[97].width as f32;
-                let top = assets.detail_buttons[0][1] - 2.;
-                ui::text_widget_style4(
-                    &mut caption,
-                    &assets.tabs[0],
-                    &assets.strings[1502 + detail],
-                    [
-                        assets.bounds[0] + 2. * width - 5.,
-                        top,
-                        assets.bounds[2] - width - (assets.textures[97].width / 2) as f32 - 5.,
-                        top + assets.textures[97].height as f32,
-                    ],
-                    assets.color,
-                )
-                .unwrap();
-                for expected in [heading, caption] {
-                    assert!(!expected[0].vertices.is_empty());
-                    assert!(
-                        output.iter().any(|s| s
-                            .vertices
-                            .windows(expected[0].vertices.len())
-                            .any(|vertices| vertices == expected[0].vertices)),
-                        "heading or caption glyphs"
-                    );
+                let mut tint = Surface::solid();
+                tint.rect([0., 0., 1., 1.], [assets.palette[16]; 4]);
+                let glyphs = output
+                    .iter()
+                    .flat_map(|s| s.vertices.as_chunks::<6>().0.iter())
+                    .filter(|q| q[0][3..6] == tint.vertices[0][3..6])
+                    .collect::<Vec<_>>();
+                assert_eq!(glyphs.len(), 16); // Amber Coral / Ivory, wrap space omitted.
+                assert_eq!(&glyphs[0][5][..2], &[12.5, 162.5]);
+                assert_eq!(&glyphs[11][5][..2], &[12.5, 172.5]);
+                for q in glyphs {
+                    assert_eq!(q[1][0] - q[0][0], 6.);
+                    assert_eq!(q[0][1] - q[5][1], 7.);
                 }
             }
         }
     }
 
     #[test]
-    fn business_side_icons_use_lit_selection_and_unmodified_art() {
-        let (assets, mut view) = draw_fixture();
-        for mode in [0, 3] {
-            view.mode = mode;
+    fn detail_caption_normalizes_the_active_arrow_bank_before_wrapping() {
+        for (display, expected, glyphs, first) in [
+            ([640, 480], [29.75, 158.5, 147.75, 176.5], 31, [35.5, 159.5]),
+            ([800, 600], [37.75, 158.5, 141.75, 181.5], 30, [63.5, 158.5]),
+            (
+                [1024, 768],
+                [47.75, 158.5, 134.75, 186.5],
+                30,
+                [65.5, 160.5],
+            ),
+            (
+                [1280, 960],
+                [29.75, 158.5, 147.75, 176.5],
+                31,
+                [35.5, 159.5],
+            ),
+            (
+                [1600, 1200],
+                [37.75, 158.5, 141.75, 181.5],
+                30,
+                [63.5, 158.5],
+            ),
+        ] {
+            let (mut assets, mut view) = draw_fixture();
+            assets.bounds = [10.75, 20.5, 170.75, 300.];
+            assets.detail_arrows = [[12, 18], [21, 29], [35, 45]].map(|size| {
+                std::array::from_fn(|_| {
+                    let mut image = Surface::solid();
+                    [image.width, image.height] = size;
+                    image
+                })
+            });
+            assets.update_display(display);
+            assert_eq!(assets.detail_caption_bounds(), expected);
+            assets.strings[1503] = b"aaaaaaaaaa bbbbbbbbbb cccccccccc"
+                .iter()
+                .map(|b| b - 32)
+                .collect();
+            // Use a unique caption colour and no report text.
+            assets.color = 0xff123456;
+            view.inspection.as_mut().unwrap().report.summary.clear();
+            view.inspection.as_mut().unwrap().report.expenses =
+                vec![openmt2001::business_report::Row {
+                    label: 3,
+                    value: openmt2001::business_report::Value::Empty,
+                }];
             let output = assets.surfaces(&view, 0).unwrap();
-            for i in 0..6 {
-                let backing = &output[2 + i * 2];
-                let expected = if i == 5 {
-                    111
-                } else {
-                    openmt2001::gameplay_values::panels::SIDE_BUTTON_IMAGES[usize::from(i == mode)]
+            let mut tint = Surface::solid();
+            tint.rect([0., 0., 1., 1.], [assets.color; 4]);
+            let actual = output
+                .iter()
+                .flat_map(|s| s.vertices.as_chunks::<6>().0.iter())
+                .filter(|q| q[0][3..6] == tint.vertices[0][3..6])
+                .collect::<Vec<_>>();
+            assert_eq!(actual.len(), glyphs, "caption rows at {display:?}");
+            assert_eq!(&actual[0][5][..2], &first, "caption origin at {display:?}");
+            assert!(actual.iter().all(|q| q[1][0] - q[0][0] == 6.));
+        }
+    }
+
+    #[test]
+    fn business_side_icons_use_lit_selection_and_unmodified_art() {
+        let (_, mut view) = draw_fixture();
+        for display in [[640, 480], [800, 600], [1024, 768]] {
+            let (mut assets, _) = draw_fixture();
+            assets.update_display(display);
+            // Mark the art independently of the draw path's state selection.
+            for (slot, tag) in [(0, 71), (1, 72), (2, 73), (3, 74)] {
+                let image = openmt2001::gameplay_values::panels::SIDE_BUTTON_IMAGES[slot];
+                assets.textures[image] = {
+                    let mut image = Surface::solid();
+                    image.pixels[0] = tag;
+                    image
                 };
-                assert_eq!(
-                    backing.pixels, assets.textures[expected].pixels,
-                    "mode {mode}, button {i}"
-                );
-                let icon = &output[3 + i * 2];
-                assert!(icon.vertices.iter().all(|v| v[3..6] == [1.; 3]));
-                assert!(icon.alpha.iter().all(|&alpha| alpha == 255));
-                if i == 2 {
-                    assert_eq!(icon.pixels, assets.textures[67].pixels);
+            }
+            for mode in [0, 3] {
+                view.mode = mode;
+                for (hovered, pressed, other_tag) in [
+                    (None, None, 71),
+                    (Some(2), None, 73),
+                    (Some(2), Some(2), 72),
+                ] {
+                    view.hovered = hovered;
+                    view.pressed = pressed;
+                    let output = assets.surfaces(&view, 0).unwrap();
+                    for i in 0..6 {
+                        let backing = &output[2 + i * 2];
+                        let expected = if i == 5 {
+                            111
+                        } else if i == mode {
+                            74
+                        } else if i == 2 {
+                            other_tag
+                        } else {
+                            71
+                        };
+                        assert_eq!(backing.pixels[0], expected, "mode {mode}, button {i}");
+                        let icon = &output[3 + i * 2];
+                        assert!(icon.vertices.iter().all(|v| v[3..6] == [1.; 3]));
+                        assert!(icon.alpha.iter().all(|&alpha| alpha == 255));
+                        if i == 2 {
+                            assert_eq!(icon.pixels, assets.textures[67].pixels);
+                        }
+                    }
                 }
             }
         }

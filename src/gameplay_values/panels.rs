@@ -208,8 +208,8 @@ pub const AUCTION_FRAMES: AuctionFrames = AuctionFrames {
 /// Salmon separator shared by report lists.
 pub const REPORT_SUBTOTAL_RULE_COLOR: u32 = 0xffe55f49;
 
-/// Shared side-button backing images: normal, selected, hover and disabled.
-pub const SIDE_BUTTON_IMAGES: [usize; 4] = [191, 192, 193, 194];
+/// Shared side-button backing images: normal, held, hover, selected, disabled.
+pub const SIDE_BUTTON_IMAGES: [usize; 5] = [191, 192, 193, 194, 17];
 
 /// Name and cash offsets from the participant plate edges (0x414f90).
 pub const AUCTION_PARTICIPANT_TEXT_INSET: f32 = 2.;
@@ -225,3 +225,6 @@ pub const POLL_HEADING_HEIGHT: f32 = 10.;
 /// Font manager spacing and baseline used by strategic label widgets.
 pub const STRATEGIC_LABEL_GAP: i32 = -1;
 pub const STRATEGIC_LABEL_BASELINE: i32 = 0;
+
+/// Left and right business detail arrows, each in normal/hover/held order.
+pub const BUSINESS_DETAIL_ARROW_IMAGES: [usize; 6] = [97, 98, 99, 101, 102, 103];
