@@ -1,39 +1,9 @@
+use super::scroll_test_support::{synthetic_assets, view};
 use super::*;
 
-fn synthetic_assets() -> Assets {
-    let (tab, map) = ui::text_field::synthetic_font();
-    Assets {
-        base: Vec::new(),
-        bounds: vec![[0., 0., 100., 20.]; 26],
-        list_layout: openmt2001::frontend_list::Layout::new([32., 95., 303., 357.], 12., 3.)
-            .unwrap(),
-        info_layout: openmt2001::frontend_list::Layout::new([338., 287., 588., 379.], 12., 3.)
-            .unwrap(),
-        font1: vec![Surface::solid(); 2],
-        font2: vec![Surface::solid(); 2],
-        font4: vec![Surface::solid(); 2],
-        tab1: tab.clone(),
-        tab2: tab.clone(),
-        tab4: tab,
-        strings: vec![map; 0x700],
-        level_text: openmt2001::level_text::LevelTextCatalog::default(),
-        slider_textures: vec![Surface::solid(); 109],
-    }
-}
-
-fn view(rows: usize) -> View {
-    View {
-        visible: true,
-        slots: (0..rows)
-            .map(|i| crate::save_menu::Slot {
-                id: format!("{i}.sav"),
-                name: format!("Slot{i}"),
-                modified: None,
-                metadata: Err("synthetic row".into()),
-            })
-            .collect(),
-        ..View::default()
-    }
+fn service_tick(view: &mut View, assets: &Assets, pointer: Option<[f32; 2]>) -> bool {
+    view.ui_tick = view.ui_tick.wrapping_add(1);
+    view.service_held(assets, pointer)
 }
 
 #[test]
@@ -133,12 +103,12 @@ fn save_held_scroll_arrows_repeat_pause_clamp_and_stay_inert_without_overflow() 
     assert_eq!(view.first, 1);
     // Counts 1..=4 produce no step.
     for _ in 1..=4 {
-        assert!(!view.service_held(&assets, Some(down)));
+        assert!(!service_tick(&mut view, &assets, Some(down)));
         assert_eq!(view.first, 1);
     }
     // Moving off the arrow pauses the counter without resetting it.
     for _ in 0..5 {
-        assert!(!view.service_held(&assets, Some(off)));
+        assert!(!service_tick(&mut view, &assets, Some(off)));
         assert_eq!(view.first, 1);
     }
     // Re-entering the arrow on pointer move does not pulse or skip ticks.
@@ -146,18 +116,18 @@ fn save_held_scroll_arrows_repeat_pause_clamp_and_stay_inert_without_overflow() 
     assert_eq!(view.first, 1);
     // Remaining skipped counts 5..=10 produce no step.
     for _ in 5..=10 {
-        assert!(!view.service_held(&assets, Some(down)));
+        assert!(!service_tick(&mut view, &assets, Some(down)));
         assert_eq!(view.first, 1);
     }
     // After count 10, every service tick steps by one.
-    assert!(view.service_held(&assets, Some(down)));
+    assert!(service_tick(&mut view, &assets, Some(down)));
     assert_eq!(view.first, 2);
-    assert!(view.service_held(&assets, Some(down)));
+    assert!(service_tick(&mut view, &assets, Some(down)));
     assert_eq!(view.first, 3);
     // Pausing after the delay resumes immediately on the next service tick.
-    assert!(!view.service_held(&assets, Some(off)));
+    assert!(!service_tick(&mut view, &assets, Some(off)));
     assert_eq!(view.first, 3);
-    assert!(view.service_held(&assets, Some(down)));
+    assert!(service_tick(&mut view, &assets, Some(down)));
     assert_eq!(view.first, 4);
     // Release does not add an extra step and clears the repeat counter.
     view.mouse(&assets, Some(down), false);
@@ -167,14 +137,14 @@ fn save_held_scroll_arrows_repeat_pause_clamp_and_stay_inert_without_overflow() 
     view.mouse(&assets, Some(down), true);
     assert_eq!(view.first, 5);
     for _ in 1..=10 {
-        assert!(!view.service_held(&assets, Some(down)));
+        assert!(!service_tick(&mut view, &assets, Some(down)));
     }
     assert_eq!(view.first, 5);
     for expected in 6..=maximum {
-        assert!(view.service_held(&assets, Some(down)));
+        assert!(service_tick(&mut view, &assets, Some(down)));
         assert_eq!(view.first, expected);
     }
-    assert!(!view.service_held(&assets, Some(down)));
+    assert!(!service_tick(&mut view, &assets, Some(down)));
     assert_eq!(view.first, maximum);
     view.mouse(&assets, Some(down), false);
     assert_eq!(view.first, maximum);
@@ -183,14 +153,14 @@ fn save_held_scroll_arrows_repeat_pause_clamp_and_stay_inert_without_overflow() 
     view.mouse(&assets, Some(up), true);
     assert_eq!(view.first, maximum - 1);
     for _ in 1..=10 {
-        assert!(!view.service_held(&assets, Some(up)));
+        assert!(!service_tick(&mut view, &assets, Some(up)));
     }
     assert_eq!(view.first, maximum - 1);
     for expected in (0..maximum - 1).rev() {
-        assert!(view.service_held(&assets, Some(up)));
+        assert!(service_tick(&mut view, &assets, Some(up)));
         assert_eq!(view.first, expected);
     }
-    assert!(!view.service_held(&assets, Some(up)));
+    assert!(!service_tick(&mut view, &assets, Some(up)));
     assert_eq!(view.first, 0);
     view.mouse(&assets, Some(up), false);
     assert_eq!(view.first, 0);
@@ -202,7 +172,7 @@ fn save_held_scroll_arrows_repeat_pause_clamp_and_stay_inert_without_overflow() 
         short.mouse(&assets, Some(arrow), true);
         assert_eq!(short.first, 0);
         for _ in 0..15 {
-            assert!(!short.service_held(&assets, Some(arrow)));
+            assert!(!service_tick(&mut short, &assets, Some(arrow)));
         }
         short.mouse(&assets, Some(arrow), false);
         assert_eq!(short.first, 0);

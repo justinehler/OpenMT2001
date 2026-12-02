@@ -531,3 +531,81 @@ fn load_held_scroll_arrows_repeat_pause_clamp_and_stay_inert_without_overflow() 
         assert_eq!(load.first, 0);
     }
 }
+
+#[test]
+fn save_and_load_arrow_pointer_routes_have_identical_ui_tick_traces() {
+    use crate::{
+        menu::{PickerControl, PickerInput},
+        save_dialog::scroll_test_support as save,
+    };
+    let root = Path::new("unused");
+    let mut load = synthetic_load(root, root, root);
+    load.visible = true;
+    load.entries = (0..200)
+        .map(|i| Entry {
+            path: PathBuf::from(format!("{i}.sav")),
+            name: format!("Invented slot {i}"),
+            metadata: Err("invented metadata".into()),
+            modified: None,
+            writable_id: None,
+        })
+        .collect();
+    let assets = save::synthetic_assets();
+    let mut save = save::view(200);
+    let mut picker = PickerInput::default();
+    let arrow = ui::slider_arrows(LIST_SCROLL, true)[1];
+    let point = [(arrow[0] + arrow[2]) / 2., (arrow[1] + arrow[3]) / 2.];
+    // The Load route uses the real pointer/hit/activate entry points and the
+    // same picker service as Menu; no direct row-index mutations.
+    let load_sample = |load: &mut Load, picker: &mut PickerInput, service| {
+        load.pointer(point);
+        let target = load
+            .hit(point)
+            .filter(|&i| load.scroll_arrow(i))
+            .map(|i| ((13, i), PickerControl::Repeat));
+        if picker.sample(target, service) {
+            load.activate(target.unwrap().0.1);
+        }
+    };
+    save.mouse(&assets, Some(point), true);
+    load.press();
+    load_sample(&mut load, &mut picker, false);
+    let mut save_trace = vec![save::first(&save)];
+    let mut load_trace = vec![load.first];
+    let mut expected_trace = vec![1];
+    let pause = u32::from(openmt2001::gameplay_values::panels::BUTTON_REPEAT_PAUSE_TICKS);
+    // Vary redraws per UI tick, including catch-up ticks with no redraw.
+    // The in-city Save service is called on redraws; Load receives event1.
+    for tick in 1..=40 {
+        load_sample(&mut load, &mut picker, true);
+        let redraws = if tick % 3 == 0 { 0 } else { 3 };
+        save.ui_tick = tick;
+        for _ in 0..redraws {
+            save.drag(&assets, Some(point));
+            save.service_held(&assets, Some(point));
+        }
+        if redraws != 0 {
+            save_trace.push(save::first(&save));
+            load_trace.push(load.first);
+            expected_trace.push(1 + tick.saturating_sub(pause) as usize);
+        }
+    }
+    assert_eq!(
+        save_trace, load_trace,
+        "Save and Load must use UI ticks, not redraws"
+    );
+    assert_eq!(
+        load_trace, expected_trace,
+        "press, pause, then one row per UI tick"
+    );
+    let stopped = load.first;
+    save.mouse(&assets, Some(point), false);
+    picker.cancel();
+    for tick in 41..=50 {
+        save.ui_tick = tick;
+        save.drag(&assets, Some(point));
+        save.service_held(&assets, Some(point));
+        assert_eq!(save::first(&save), stopped, "release stops Save");
+        assert_eq!(load.first, stopped, "release stops Load");
+    }
+}
