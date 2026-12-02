@@ -14,6 +14,10 @@ use std::{
 const LOCK: &str = ".openmt-write.lock";
 const STAGING: &str = ".openmt-write.tmp";
 
+fn step<T>(what: &str, result: io::Result<T>) -> io::Result<T> {
+    result.map_err(|error| io::Error::new(error.kind(), format!("{what}: {error}")))
+}
+
 pub fn sync_directory(directory: &Path) -> io::Result<()> {
     #[cfg(unix)]
     {
@@ -69,19 +73,22 @@ pub(crate) fn lock_directory(directory: &Path) -> io::Result<File> {
             "Engine storage lock must be a regular file",
         ));
     }
-    let lock = options.open(lock_path)?;
+    let lock = step("open storage lock", options.open(lock_path))?;
     if !lock.metadata()?.is_file() {
         return Err(io::Error::other(
             "Engine storage lock must be a regular file",
         ));
     }
-    lock.try_lock().map_err(|error| match error {
-        TryLockError::WouldBlock => io::Error::new(
-            io::ErrorKind::WouldBlock,
-            "Engine storage is busy; retry saving",
-        ),
-        TryLockError::Error(error) => error,
-    })?;
+    step(
+        "lock storage",
+        lock.try_lock().map_err(|error| match error {
+            TryLockError::WouldBlock => io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "Engine storage is busy; retry saving",
+            ),
+            TryLockError::Error(error) => error,
+        }),
+    )?;
     Ok(lock)
 }
 
@@ -104,10 +111,10 @@ impl PreparedWrite {
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or(Path::new("."));
-        create_directories(directory)?;
+        step("create storage directory", create_directories(directory))?;
         // Keep canonical paths in the owner: retargeting a caller's directory
         // alias must not redirect publication or RAII temporary cleanup.
-        let directory = fs::canonicalize(directory)?;
+        let directory = step("resolve storage directory", fs::canonicalize(directory))?;
         let destination = directory.join(name);
         source_paths::check(&destination)?;
         let lock = lock_directory(&directory)?;
@@ -121,7 +128,8 @@ impl PreparedWrite {
         let temporary = tempfile::Builder::new()
             .prefix(STAGING)
             .rand_bytes(0)
-            .tempfile_in(&directory)?;
+            .tempfile_in(&directory);
+        let temporary = step("create staging file", temporary)?;
         // Establish directory-sync support before changing the destination.
         sync_directory(&directory)?;
         Ok(Self {
@@ -135,9 +143,9 @@ impl PreparedWrite {
             .temporary
             .as_mut()
             .ok_or_else(|| io::Error::other("Staging file already closed"))?;
-        file.write_all(bytes)?;
-        file.flush()?;
-        file.as_file().sync_all()
+        step("write staging file", file.write_all(bytes))?;
+        step("flush staging file", file.flush())?;
+        step("sync staging file", file.as_file().sync_all())
     }
     #[cfg(test)]
     pub(crate) fn staging_path(&self) -> &Path {
@@ -163,7 +171,12 @@ impl PreparedWrite {
         } else {
             temporary.persist_noclobber(&self.destination)
         }
-        .map_err(|error| error.error)?;
+        .map_err(|error| {
+            io::Error::new(
+                error.error.kind(),
+                format!("publish staging file: {}", error.error),
+            )
+        })?;
         sync_directory(
             self.destination
                 .parent()
