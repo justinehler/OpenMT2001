@@ -97,6 +97,12 @@ pub const LANDING_LIGHTS: LandingLights = LandingLights {
     depth_offset: 0.0,
 };
 
+/// Collector radius scale used by the flashing city lights (004b5760).
+pub const CITY_PULSE_RADIUS_SCALE: f32 = 1.0;
+
+/// Lowest detail setting disables the city pulse pass (00452770).
+pub const CITY_PULSE_DISABLED_DETAIL: u8 = 0;
+
 /// Size and height offset of the flashing city lights, and the positions of
 /// the two the locator model does not place.
 pub const FLASHING_LIGHTS: FlashingLights = FlashingLights {

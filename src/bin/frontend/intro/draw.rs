@@ -532,8 +532,11 @@ impl Intro {
         update_city_pulse(
             &self.assets.city_pulse,
             &self.renderer,
-            view.pulse_draw,
-            view.pulse_state.as_ref(),
+            (
+                view.pulse_draw,
+                view.pulse_state.as_ref(),
+                view.settings_menu.graphics.detail,
+            ),
             view.camera,
             &mut view.scene,
             &mut view.prepared,
