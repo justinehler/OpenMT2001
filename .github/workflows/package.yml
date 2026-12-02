@@ -58,7 +58,29 @@ jobs:
         shell: bash
         run: python packaging/dependency_licenses.py --target '${{ matrix.target }}' --rust-toolchain '${{ env.RUST_VERSION }}'
       - name: Build release game
-        run: cargo +${{ env.RUST_VERSION }} build --locked --release --features native --bin game
+        # Only packaged releases lose symbols/paths; local debug, test and
+        # fidelity builds keep their existing diagnostics and profile settings.
+        shell: python
+        env:
+          CARGO_PROFILE_RELEASE_STRIP: symbols
+        run: |
+          import os
+          from pathlib import Path
+          import subprocess
+
+          env = os.environ.copy()
+          roots = [(Path.cwd().resolve(), "/openmt2001"),
+                   (Path(env.get("CARGO_HOME", Path.home() / ".cargo")).resolve(), "/cargo")]
+          flags = []
+          for root, replacement in roots:
+              # Native Windows paths and forward-slash spellings can both
+              # reach rustc. Encoded flags preserve spaces on every target.
+              for spelling in sorted({str(root), root.as_posix()}):
+                  flags.append(f"--remap-path-prefix={spelling}={replacement}")
+          env["CARGO_ENCODED_RUSTFLAGS"] = "\x1f".join(flags)
+          subprocess.run(["cargo", "+" + env["RUST_VERSION"], "build", "--locked",
+                          "--release", "--features", "native", "--bin", "game"],
+                         env=env, check=True)
       - name: Restore bundled FFmpeg
         id: ffmpeg-cache
         uses: actions/cache@v4
