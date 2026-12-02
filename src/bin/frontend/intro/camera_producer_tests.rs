@@ -799,6 +799,7 @@ fn tutorial_blockcam_flies_into_block_view_while_camera_control_is_disabled() {
                 controls: &mut active.controls,
                 building_angle: &mut active.building_angle,
                 building_camera: active.building,
+                build_visible: false,
                 saved_camera: active.saved,
                 inertia: &mut active.inertia,
             },

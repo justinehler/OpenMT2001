@@ -828,6 +828,7 @@ struct LegacyCamera<'a> {
     controls: &'a mut openmt2001::camera::BlockCamera,
     building_angle: &'a mut f32,
     building_camera: bool,
+    build_visible: bool,
     saved_camera: bool,
     inertia: &'a mut openmt2001::camera::BlockCameraInertia,
 }
@@ -841,7 +842,22 @@ fn legacy_camera_callback(
     invert_vertical: bool,
     low_height: bool,
 ) -> Result<(), String> {
-    let (eye, target) = if input.buttons == [true, true] {
+    // 0x482620 excludes Build from translation only, including its clamp.
+    let translation_blocked = camera.build_visible && !camera.building_camera;
+    let input = if translation_blocked {
+        CameraCallbackInput {
+            keys: [false; 4],
+            drag: if input.buttons == [false, true] {
+                input.drag
+            } else {
+                [0; 2]
+            },
+            ..input
+        }
+    } else {
+        input
+    };
+    let (eye, target) = if input.buttons == [true, true] && !translation_blocked {
         crate::navigation::pan_tick(
             camera.controls,
             camera.building_camera.then_some(camera.building_angle),
@@ -862,7 +878,7 @@ fn legacy_camera_callback(
     } else {
         mode12_input_tick_with_height(
             camera.controls,
-            camera.saved_camera,
+            camera.saved_camera || translation_blocked,
             input.keys,
             input.drag,
             sensitivity,
@@ -2918,6 +2934,7 @@ impl Intro {
                         controls: &mut view.controls,
                         building_angle: &mut view.building_angle,
                         building_camera: view.building_camera,
+                        build_visible: view.planning.is_some(),
                         saved_camera: view.saved_camera,
                         inertia: &mut view.inertia,
                     },
@@ -3240,3 +3257,7 @@ mod city_audio_retirement_tests;
 #[cfg(all(test, target_os = "linux"))]
 #[path = "intro/chat_open_tests.rs"]
 mod chat_open_tests;
+
+#[cfg(test)]
+#[path = "intro/camera_controls_tests.rs"]
+mod camera_controls_tests;
