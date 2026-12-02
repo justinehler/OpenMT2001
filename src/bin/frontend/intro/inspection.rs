@@ -1162,7 +1162,7 @@ impl Inspection {
             let allowed = self.live_status.as_ref().is_none_or(|status| {
                 !(status.tutorial_session || status.tutorial_controls.all_disabled)
                     || planning
-                        .tutorial_control_at()
+                        .tutorial_input_control_at()
                         .is_some_and(|id| status.tutorial_enabled_controls.contains(&id))
             });
             // Outside the buttons the footprint placement still uses the world cursor.

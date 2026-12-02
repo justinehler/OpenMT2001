@@ -1200,7 +1200,7 @@ impl Intro {
                     planning.tutorial_control_pressed()
                         || planning.tutorial_drag_at()
                             && view.selected.is_some_and(|hit| hit.building.is_none())
-                        || planning.tutorial_control_at().is_some_and(|id| {
+                        || planning.tutorial_input_control_at().is_some_and(|id| {
                             view.live_status.as_ref().is_some_and(|status| {
                                 status.tutorial_enabled_controls.contains(&id)
                             })

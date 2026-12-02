@@ -1385,9 +1385,7 @@ impl State {
                             || self.tutorial_build_type == kind as i32)
                 })
                 .map(|_| 86),
-            // The attached scrollbar shares the list's input permission, but
-            // scrolling does not publish the business-selection callback.
-            1 if self.hovered_business().is_some() || hit(BUSINESS_SCROLL, p) => Some(87),
+            1 => self.hovered_business().map(|_| 87),
             2 => None,
             3 if self.kind != 2 => {
                 if let Some(q) = QUALITY.iter().position(|r| hit(*r, p)) {
@@ -1403,6 +1401,16 @@ impl State {
             }
             _ => None,
         }
+    }
+    /// Input permission includes the attached scrollbar, which emits no
+    /// business-selection callback. Keep callback lookup on the actual rows.
+    pub fn tutorial_input_control_at(&self) -> Option<u32> {
+        self.tutorial_control_at().or_else(|| {
+            (self.step == 1
+                && self.message.is_none()
+                && self.pointer.is_some_and(|p| hit(BUSINESS_SCROLL, p)))
+            .then_some(87)
+        })
     }
     fn completed_choice_at(&self, p: [f32; 2]) -> Option<usize> {
         // 0x420f20 overlays the captions with transparent mode-3 children,
@@ -5251,20 +5259,23 @@ mod type_list_tests {
         for _ in 0..6 {
             state.pointer(Some(point(BUSINESS_DOWN)));
             assert_eq!(
-                state.tutorial_control_at(),
+                state.tutorial_input_control_at(),
                 Some(87),
                 "enabled list must admit its down arrow"
             );
-            state.mouse(true);
+            assert_eq!(state.tutorial_control_at(), None);
+            assert!(state.mouse(true), "native arrow acts on press");
             // Camera suppression has no authority over this captured press.
             assert!(state.tutorial_control_pressed());
             state.pointer(Some(point(BUSINESS_DOWN)));
-            assert!(state.mouse(false));
+            assert!(!state.service_held(), "arrow must not select a business");
+            assert!(!state.mouse(false), "release must not scroll twice");
             assert_eq!(state.take_tutorial_control(), None);
         }
         assert_eq!(state.scroll, 6);
         state.pointer(Some(point(BUSINESS_UP)));
-        assert_eq!(state.tutorial_control_at(), Some(87));
+        assert_eq!(state.tutorial_input_control_at(), Some(87));
+        assert_eq!(state.tutorial_control_at(), None);
         assert!(click(&mut state, point(BUSINESS_UP)));
         assert_eq!(state.scroll, 5);
         assert!(click(&mut state, business_row_points().nth(7).unwrap()));
@@ -5284,16 +5295,17 @@ mod type_list_tests {
         };
         state.pointer(Some(point(track[1] + 1.)));
         assert_eq!(
-            state.tutorial_control_at(),
+            state.tutorial_input_control_at(),
             Some(87),
             "enabled list must admit its track"
         );
+        assert_eq!(state.tutorial_control_at(), None);
         state.mouse(true);
         state.pointer(Some(point(track[3] - 1.)));
         state.mouse(false);
-        assert_eq!(state.scroll, 8);
+        assert_eq!(state.scroll, 9, "native maximum retains one empty row");
         assert_eq!(state.take_tutorial_control(), None);
-        assert!(click(&mut state, business_row_points().nth(4).unwrap()));
+        assert!(click(&mut state, business_row_points().nth(3).unwrap()));
         assert_eq!((state.business, state.step), (Some(12), 2));
     }
 
@@ -5318,7 +5330,7 @@ mod type_list_tests {
         assert!(click(&mut state, [360, 315]));
         assert_eq!(state.scroll, 1);
         state.scroll_input(-100, false, false);
-        assert_eq!(state.scroll, 8);
+        assert_eq!(state.scroll, 9, "native maximum retains one empty row");
         state.scroll_input(100, false, false);
         assert_eq!(state.scroll, 0);
         state.pointer(Some(business_row_points().next().unwrap()));
