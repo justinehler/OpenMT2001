@@ -95,10 +95,11 @@ impl TextNamespace {
         self.native_rows
     }
 
-    pub(crate) fn complete(&self) -> bool {
+    pub(crate) fn complete_or(&self, covered: impl Fn(u32) -> bool) -> bool {
         self.rows
             .iter()
-            .all(|r| matches!(r, Binding::Row(_) | Binding::Legacy(_)))
+            .enumerate()
+            .all(|(id, r)| matches!(r, Binding::Row(_) | Binding::Legacy(_)) || covered(id as u32))
     }
 
     pub(crate) fn accepts(&self, off: &[u8], bin: &[u8]) -> bool {
@@ -139,6 +140,26 @@ impl TextNamespace {
             }
         }
         Ok(())
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn from_offset_runs(
+        keys: usize,
+        off: &[u8],
+        bin: &[u8],
+        runs: &[(u32, u32, u32)],
+    ) -> Result<Self, String> {
+        let offset_runs: Vec<_> = runs
+            .iter()
+            .map(|&(canonical, native, count)| super::text_banks::OffsetRun {
+                canonical,
+                native,
+                count,
+            })
+            .collect();
+        let mut result = Self::unresolved(keys, off, bin);
+        result.bind_offsets(&offset_runs)?;
+        Ok(result)
     }
 
     pub(crate) fn for_bank(off: &[u8], bin: &[u8], rows: usize) -> Self {

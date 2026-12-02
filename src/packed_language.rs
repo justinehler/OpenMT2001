@@ -3,7 +3,7 @@
 //! The `test_*` functions are fixtures for the binary's tests.
 use crate::content_path::ContentPath as _;
 use crate::executable::text::{NativeTextRow, TextKey, TextNamespace};
-use std::{fs, ops::Range, path::Path};
+use std::{collections::BTreeMap, fs, ops::Range, path::Path};
 
 /// All row references are IDs re-resolved through this one current allocation.
 /// Neither a copied alphabet nor cached row slices survive a board replacement.
@@ -12,6 +12,7 @@ pub struct PackedLanguage {
     bytes: Vec<u8>,
     ranges: Vec<Range<usize>>,
     neutral: Vec<u8>,
+    fallbacks: BTreeMap<u32, Vec<u8>>,
     namespace: TextNamespace,
 }
 impl PackedLanguage {
@@ -62,17 +63,23 @@ impl PackedLanguage {
         if !namespace.accepts(off, &bytes) {
             return Err("text namespace belongs to a different bank extent".into());
         }
-        if !namespace.complete() {
+        if !namespace.complete_or(|id| crate::engine_wording::label_for_row(id).is_some()) {
             crate::content_notice::once(
                 crate::content_notice::Feature::Labels,
                 "Some supplied language labels have no validated canonical identity; using neutral text.",
             );
         }
-        let neutral = neutral_label(&bytes[ranges[0].clone()]);
+        let map = &bytes[ranges[0].clone()];
+        let neutral = neutral_label(map);
+        let fallbacks = crate::engine_wording::ROW_LABELS
+            .iter()
+            .map(|&(id, text)| (id, encode_label(map, text)))
+            .collect();
         Ok(Self {
             bytes,
             ranges,
             neutral,
+            fallbacks,
             namespace,
         })
     }
@@ -115,6 +122,9 @@ impl PackedLanguage {
         {
             Some(range) => Ok(&self.bytes[range.clone()]),
             None => {
+                if let Some(fallback) = self.fallbacks.get(&id) {
+                    return Ok(fallback);
+                }
                 crate::content_notice::once(
                     crate::content_notice::Feature::Labels,
                     "A label's canonical identity is unavailable in the supplied language bank; using neutral text.",
@@ -134,10 +144,13 @@ impl PackedLanguage {
     pub fn rows(&self) -> Vec<&[u8]> {
         (0..self.row_count())
             .map(|id| {
+                let id = id as u32;
                 self.namespace
-                    .native_row(TextKey(id as u32))
+                    .native_row(TextKey(id))
                     .and_then(|row| self.ranges.get(row.0 as usize))
-                    .map_or(self.neutral.as_slice(), |r| &self.bytes[r.clone()])
+                    .map(|r| &self.bytes[r.clone()])
+                    .or_else(|| self.fallbacks.get(&id).map(Vec::as_slice))
+                    .unwrap_or(self.neutral.as_slice())
             })
             .collect()
     }
@@ -195,6 +208,26 @@ impl PackedLanguage {
         *self = Self::test_rows(rows);
     }
     #[cfg(any(test, feature = "test-support"))]
+    pub fn load_with_offset_runs(
+        path: &Path,
+        keys: usize,
+        runs: &[(u32, u32, u32)],
+    ) -> Result<Self, String> {
+        let read = |extension| {
+            let named = path.with_extension(extension);
+            let p = match (named.parent(), named.file_name()) {
+                (Some(folder), Some(name)) => folder.content_join(name),
+                _ => named,
+            };
+            fs::read(&p).map_err(|e| format!("{}: {e}", p.display()))
+        };
+        let off = read("off")?;
+        let bin = read("bin")?;
+        let namespace = TextNamespace::from_offset_runs(keys, &off, &bin, runs)?;
+        Self::parse_with_namespace(&off, bin, namespace)
+            .map_err(|e| format!("{}: {e}", path.display()))
+    }
+    #[cfg(any(test, feature = "test-support"))]
     pub fn test_byte(&mut self, at: usize, value: u8) {
         self.bytes[at] = value;
     }
@@ -231,14 +264,22 @@ pub fn overlay_rows(
     }
     Ok(())
 }
-/// Encode our own label through the user's character map, never assuming ASCII
-/// bytes are glyph indices. An incomplete alphabet falls back to its '?' glyph.
-fn neutral_label(map: &[u8]) -> Vec<u8> {
+/// Encode plain ASCII text through the user's character map, never assuming
+/// ASCII bytes are glyph indices. Characters outside printable ASCII or absent
+/// from an incomplete alphabet fall back to its '?' glyph.
+fn encode_label(map: &[u8], text: &str) -> Vec<u8> {
     let fallback = map.get(usize::from(b'?' - 32)).copied().unwrap_or(0);
-    b"Unavailable"
-        .iter()
-        .map(|b| map.get(usize::from(*b - 32)).copied().unwrap_or(fallback))
+    text.bytes()
+        .map(|b| {
+            b.checked_sub(32)
+                .and_then(|index| map.get(usize::from(index)).copied())
+                .unwrap_or(fallback)
+        })
         .collect()
+}
+
+fn neutral_label(map: &[u8]) -> Vec<u8> {
+    encode_label(map, "Unavailable")
 }
 
 #[cfg(test)]
@@ -489,7 +530,11 @@ mod namespace_tests {
         for id in 0..canonical.row_count() as u32 {
             if bank.row_range(id).is_err() {
                 missing += 1;
-                assert!(bank.row(id).unwrap() == bank.neutral, "missing key {id}");
+                let expected = bank.fallbacks.get(&id).unwrap_or(&bank.neutral);
+                assert!(
+                    bank.row(id).unwrap() == expected.as_slice(),
+                    "missing key {id}"
+                );
             } else if expected_native_count == 2428 && revised.iter().any(|&(key, _)| key == id) {
                 let (_, native) = revised.iter().find(|&&(key, _)| key == id).unwrap();
                 // Four bounded one-row revisions, confirmed between unchanged
@@ -555,5 +600,120 @@ mod older_content_tests {
         assert!(base.overlay(0, &short).is_err());
         assert!(base.overlay(99, &short).is_err());
         assert!(PackedLanguage::parse(&[2, 0], vec![0]).is_err());
+    }
+
+    #[test]
+    fn load_with_offset_runs_resolves_deleted_rows_and_preserves_identity() {
+        let write_bank = |dir: &Path, rows: &[Vec<u8>]| {
+            let off: Vec<u8> = rows
+                .iter()
+                .flat_map(|r| u16::try_from(r.len()).unwrap().to_le_bytes())
+                .collect();
+            fs::write(dir.join("tycoon.off"), off).unwrap();
+            fs::write(dir.join("tycoon.bin"), rows.concat()).unwrap();
+        };
+
+        let alphabet: Vec<u8> = (0..95).collect();
+        let shifted_dir = tempfile::tempdir().unwrap();
+        let mut shifted_rows = vec![alphabet.clone()];
+        shifted_rows.extend((1..1685).map(|i| format!("shifted-native-{i}").into_bytes()));
+        write_bank(shifted_dir.path(), &shifted_rows);
+
+        // Simulate 3 deleted rows at canonical 10..13 so canonical 1678..=1682
+        // map to native 1675..=1679.
+        let shifted = PackedLanguage::load_with_offset_runs(
+            &shifted_dir.path().join("tycoon"),
+            1688,
+            &[(0, 0, 10), (13, 10, 1675)],
+        )
+        .unwrap();
+        let projected = shifted.rows();
+        for (canonical, native) in [(1678, 1675), (1680, 1677), (1679, 1676), (1682, 1679)] {
+            let expected = format!("shifted-native-{native}").into_bytes();
+            assert_eq!(shifted.row(canonical).unwrap(), expected);
+            assert_eq!(projected[canonical as usize], expected);
+        }
+        assert_eq!(shifted.row(10).unwrap(), neutral_label(&alphabet));
+        assert_eq!(shifted.row(12).unwrap(), neutral_label(&alphabet));
+
+        let identity_dir = tempfile::tempdir().unwrap();
+        let mut identity_rows = vec![alphabet];
+        identity_rows.extend((1..1688).map(|i| format!("identity-row-{i}").into_bytes()));
+        write_bank(identity_dir.path(), &identity_rows);
+
+        let identity = PackedLanguage::load(&identity_dir.path().join("tycoon")).unwrap();
+        let identity_projected = identity.rows();
+        for id in [1678, 1680, 1679, 1682] {
+            let expected = format!("identity-row-{id}").into_bytes();
+            assert_eq!(identity.row(id).unwrap(), expected);
+            assert_eq!(identity_projected[id as usize], expected);
+        }
+    }
+
+    #[test]
+    fn absent_known_rows_use_engine_wording_without_notice_and_supplied_rows_win() {
+        use crate::executable::notice::Report;
+
+        let write_bank = |dir: &Path, rows: &[Vec<u8>]| {
+            let off: Vec<u8> = rows
+                .iter()
+                .flat_map(|r| u16::try_from(r.len()).unwrap().to_le_bytes())
+                .collect();
+            fs::write(dir.join("tycoon.off"), off).unwrap();
+            fs::write(dir.join("tycoon.bin"), rows.concat()).unwrap();
+        };
+
+        // Invented non-identity character map so encoding through row 0 is tested.
+        let alphabet: Vec<u8> = (0u8..95).map(|i| i.wrapping_add(100)).collect();
+
+        // 1) Invented bank lacking canonical ids 2226..=2240 (15 rows), all covered
+        // by engine wording: both row() and rows() return encoded wording, no notice.
+        let report = Report::default();
+        let scope = report.enter();
+        let lacking_dir = tempfile::tempdir().unwrap();
+        let mut lacking_rows = vec![alphabet.clone()];
+        lacking_rows.extend((1..2226).map(|i| format!("native-{i}").into_bytes()));
+        lacking_rows.push(b"native-tail".to_vec());
+        write_bank(lacking_dir.path(), &lacking_rows);
+
+        let lacking = PackedLanguage::load_with_offset_runs(
+            &lacking_dir.path().join("tycoon"),
+            2242,
+            &[(0, 0, 2226), (2241, 2226, 1)],
+        )
+        .unwrap();
+        let projected = lacking.rows();
+        for id in [2226, 2227, 2228, 2239, 2240] {
+            let expected =
+                encode_label(&alphabet, crate::engine_wording::label_for_row(id).unwrap());
+            assert_eq!(lacking.row(id).unwrap(), expected);
+            assert_eq!(projected[id as usize], expected);
+        }
+        assert_eq!(lacking.row(2241).unwrap(), b"native-tail");
+        assert!(report.notices().is_empty(), "{:?}", report.notices());
+
+        // An absent id outside the table still returns the neutral label and raises a notice.
+        assert_eq!(lacking.row(9999).unwrap(), neutral_label(&alphabet));
+        assert_eq!(report.notices().len(), 1);
+        assert_eq!(report.notices()[0].feature, "Labels");
+        drop(scope);
+
+        // 2) A bank that supplies row 2239 keeps its own bytes unchanged.
+        let present_dir = tempfile::tempdir().unwrap();
+        let mut present_rows = vec![alphabet.clone()];
+        present_rows.extend((1..=2240).map(|i| format!("player-row-{i}").into_bytes()));
+        write_bank(present_dir.path(), &present_rows);
+
+        let present = PackedLanguage::load(&present_dir.path().join("tycoon")).unwrap();
+        let present_projected = present.rows();
+        assert_eq!(present.row(2239).unwrap(), b"player-row-2239");
+        assert_eq!(present_projected[2239], b"player-row-2239");
+
+        // 3) Characters missing from a short alphabet fall back to '?' just like neutral_label.
+        let mut short_map = vec![0u8; usize::from(b'?' - 32) + 1];
+        short_map[usize::from(b'?' - 32)] = 77;
+        short_map[usize::from(b' ' - 32)] = 5;
+        let encoded = encode_label(&short_map, "A ?");
+        assert_eq!(encoded, vec![77, 5, 77]);
     }
 }
