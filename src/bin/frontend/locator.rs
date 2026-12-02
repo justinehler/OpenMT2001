@@ -8573,6 +8573,8 @@ impl Locator {
         record[0x154..0x15f].copy_from_slice(b"Test Player");
         state.attach_players(crate::player_info::State::new(&[record]).unwrap());
         state.open = true;
+        // attach_people selects the city page; this fixture shows finance instead.
+        state.city_info = false;
         state.player_info = true;
         state
     }
