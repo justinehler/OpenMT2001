@@ -229,7 +229,14 @@ impl Intro {
                         .as_ref()
                         .is_none_or(|graph| graph.input(camera_live::ui_graph::PanelId::C));
                 let point = input.then_some(view.pointer).flatten();
-                locator.pointer(menu.locator_assets(), point);
+                locator_input::Route {
+                    locator,
+                    assets: menu.locator_assets(),
+                    point,
+                    enabled: input,
+                    right_held: view.mouse_buttons[1],
+                }
+                .pointer();
                 let tutorial_allowed = locator
                     .tutorial_control_at(menu.locator_assets(), point)
                     .is_some_and(|id| {

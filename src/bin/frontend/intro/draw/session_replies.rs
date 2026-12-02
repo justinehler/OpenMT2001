@@ -326,6 +326,7 @@ impl Intro {
                         if status.financial.is_some() {
                             openmt2001::stall::hud_delivered();
                         }
+                        view.apply_pending_input_admission(&mut status);
                         view.live_status = Some(status);
                         view.status_pending = None;
                     }

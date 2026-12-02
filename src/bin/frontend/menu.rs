@@ -2918,6 +2918,12 @@ mod older_content_tests {
 
 #[cfg(test)]
 impl Menu {
+    #[cfg(test)]
+    pub(crate) fn panel_admission_test_fixture(root: &std::path::Path) -> Self {
+        let mut menu = Self::routing_test_fixture(root);
+        menu.assets.locator = crate::locator::Assets::toolbar_admission_test_fixture();
+        menu
+    }
     pub(crate) fn routing_test_fixture(root: &std::path::Path) -> Self {
         let mut strings = vec![vec![]; 2400];
         strings[0] = (0..95).collect();

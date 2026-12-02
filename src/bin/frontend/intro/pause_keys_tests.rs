@@ -70,7 +70,7 @@ impl Harness {
                             .send(host.options(&mut pause, &mut timers, open))
                             .unwrap();
                     }
-                    FreshRequest::ToggleSpeed => host.toggle_speed(),
+                    FreshRequest::ToggleSpeed => host.toggle_speed_control(&pause),
                     _ => panic!("unexpected input request"),
                 }
                 snapshots_tx
@@ -271,7 +271,7 @@ fn pause_keys_ignore_network_menus_modals_and_p_in_text_entry() {
     );
 }
 #[test]
-fn pause_keys_preserve_options_script_reasons_and_clickable_speed() {
+fn pause_keys_preserve_options_script_reasons_and_gate_speed() {
     let mut h = Harness::new(false, Some(1));
     h.key(KeyCode::F1, true, false, active());
     assert_eq!(&h.finish(true).pause.bytes[..4], &[0, 1, 0, 1]);
@@ -282,9 +282,9 @@ fn pause_keys_preserve_options_script_reasons_and_clickable_speed() {
     assert_eq!(&h.finish(false).pause.bytes[..4], &[1, 1, 0, 1]);
     assert_eq!(&h.options(false).pause.bytes[..4], &[0, 1, 0, 1]);
     h.tx.send(FreshRequest::ToggleSpeed).unwrap();
-    let fast = h.finish(false);
-    assert_eq!(fast.speed, 4);
-    assert_eq!(fast.pause.bytes[3], 1);
+    let paused = h.finish(false);
+    assert_eq!(paused.speed, 1);
+    assert_eq!(paused.pause.bytes[3], 1);
     h.key(KeyCode::F1, false, false, active());
     h.key(KeyCode::F1, true, false, active());
     let resumed = h.finish(true);
@@ -293,7 +293,9 @@ fn pause_keys_preserve_options_script_reasons_and_clickable_speed() {
         resumed.timers[0][0], 0,
         "script reason still owns the logic group"
     );
-    assert_eq!(resumed.speed, 4);
+    assert_eq!(resumed.speed, 1);
+    h.tx.send(FreshRequest::ToggleSpeed).unwrap();
+    assert_eq!(h.finish(false).speed, 4);
 }
 #[test]
 fn pause_keys_release_and_focus_loss_retire_press_latches() {
@@ -413,5 +415,18 @@ fn simultaneous_f1_and_p_toggle_once_per_poll_in_either_event_order() {
             0,
             "separate polls still toggle separately"
         );
+    }
+}
+
+#[test]
+fn pause_prefix_publishes_the_changed_reason_before_the_next_status() {
+    let mut h = Harness::new(false, None);
+    assert_eq!(h.route.take_player_pause_reason(), None);
+    for (code, expected) in [(KeyCode::F1, 1), (KeyCode::KeyP, 0)] {
+        h.key(code, true, false, active());
+        h.finish(true);
+        assert_eq!(h.route.take_player_pause_reason(), Some(expected));
+        assert_eq!(h.route.take_player_pause_reason(), None);
+        h.key(code, false, false, active());
     }
 }

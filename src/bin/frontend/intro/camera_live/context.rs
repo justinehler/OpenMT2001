@@ -205,6 +205,7 @@ impl<'a> UiContext<'a> {
         joins: &'a UiJoins,
         sound: SoundBoundary,
     ) -> Result<Self, String> {
+        view.refresh_cursor_pause();
         let state = view
             .camera_ui
             .as_ref()
@@ -645,6 +646,7 @@ pub fn ui_cursor_pass(
     assets: &Assets,
     menu: Option<&crate::menu::Menu>,
 ) -> Result<(), String> {
+    view.refresh_cursor_pause();
     let Some(state) = view.camera_ui.as_ref() else {
         return Ok(());
     };
@@ -669,7 +671,9 @@ pub fn ui_cursor_pass(
         )
     } else {
         u32::from(
-            menu.is_some_and(|menu| view.control_cursor_hover(menu, &assets.selection.blocks)),
+            view.hud_control_cursor_hover(&assets.time_panel, menu)
+                || menu
+                    .is_some_and(|menu| view.control_cursor_hover(menu, &assets.selection.blocks)),
         )
     };
     let world_pass = requested == 0 && modal.is_none() && view.settings_menu.page.is_none();
@@ -677,7 +681,22 @@ pub fn ui_cursor_pass(
     // pointer over a panel or an actionable control) leaves the pick empty
     // and skips the pass, so a control's own cursor stands.
     let hover = if world_pass && view.scene_pointer().is_some() {
-        view.hovered.map(super::cursor::WorldPick::from_hit)
+        view.hovered
+            .map(super::cursor::WorldPick::from_hit)
+            .or_else(|| {
+                // The resident scan publishes its descriptor to the world owner and
+                // deliberately clears the property-only hit (0x4c2ba0/0x4c2f80).
+                view.world_caption_pointer(&assets.time_panel, menu)?;
+                view.camera_focus
+                    .world_target()
+                    .filter(|target| {
+                        matches!(
+                            target,
+                            crate::tooltip::world::Target::Descriptor { kind: 1 | 2, .. }
+                        )
+                    })
+                    .map(super::cursor::WorldPick::from_target)
+            })
     } else {
         None
     };

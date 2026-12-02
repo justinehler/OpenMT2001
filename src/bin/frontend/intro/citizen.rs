@@ -480,4 +480,4 @@ pub(super) fn snapshot_fixture() -> (openmt2001::resident::AuxiliaryPool, Snapsh
 
 #[cfg(test)]
 #[path = "citizen_tests.rs"]
-mod tests;
+pub(super) mod tests;

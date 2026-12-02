@@ -109,6 +109,7 @@ fn inspection(assets: &Assets) -> Inspection {
         pulse_draw: None,
         pulse_state: None,
         status_pending: None,
+        pending_input_admission: None,
         environment_pending: None,
         environment_tick: Default::default(),
         environment_time: None,

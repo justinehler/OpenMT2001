@@ -1,19 +1,10 @@
 name: Package game
 on:
   workflow_call:
-    secrets:
-      MACOS_CERTIFICATE_P12_BASE64:
-        required: false
-      MACOS_CERTIFICATE_PASSWORD:
-        required: false
-      MACOS_SIGNING_IDENTITY:
-        required: false
-      MACOS_NOTARY_APPLE_ID:
-        required: false
-      MACOS_NOTARY_PASSWORD:
-        required: false
-      MACOS_NOTARY_TEAM_ID:
-        required: false
+    outputs:
+      build-result:
+        description: Successful platform builds and checksums, independent of signing
+        value: ${{ jobs.checksums.outputs.build-result }}
 permissions:
   contents: read
 env:
@@ -131,19 +122,8 @@ jobs:
           else
             echo 'macOS app metadata hook pending; executable is in Contents/MacOS.'
           fi
-      - name: Sign and notarize macOS app when configured
-        if: runner.os == 'macOS' && github.event_name != 'pull_request'
-        shell: bash
-        env:
-          MACOS_CERTIFICATE_P12_BASE64: ${{ secrets.MACOS_CERTIFICATE_P12_BASE64 }}
-          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
-          MACOS_SIGNING_IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
-          MACOS_NOTARY_APPLE_ID: ${{ secrets.MACOS_NOTARY_APPLE_ID }}
-          MACOS_NOTARY_PASSWORD: ${{ secrets.MACOS_NOTARY_PASSWORD }}
-          MACOS_NOTARY_TEAM_ID: ${{ secrets.MACOS_NOTARY_TEAM_ID }}
-        run: bash packaging/sign-macos.sh _package/OpenMT2001.app
-      - name: Ad-hoc sign macOS app for pull requests
-        if: runner.os == 'macOS' && github.event_name == 'pull_request'
+      - name: Ad-hoc sign macOS app
+        if: runner.os == 'macOS'
         shell: bash
         run: bash packaging/adhoc-sign-macos.sh _package/OpenMT2001.app
       - name: Windows signing hook (disabled)
@@ -168,23 +148,96 @@ jobs:
           tar -xzf dist/openmt2001-macos-arm64.tar.gz -C "$scratch"
           app="$scratch/OpenMT2001.app"
           codesign --verify --deep --strict --verbose=2 "$app"
-          if spctl --assess --type execute -vv "$app"; then
-            echo 'Gatekeeper accepted the archived app.'
-          else
-            echo 'Gatekeeper assessment rejected the archived app (expected for ad-hoc signing).'
-          fi
+          spctl --assess --type execute -vv "$app" || echo 'Gatekeeper rejection is expected for ad-hoc signing.'
+          xcrun stapler validate "$app" || echo 'No notarization ticket is expected for ad-hoc signing.'
           xattr -lr "$app"
       - uses: actions/upload-artifact@v4
         with:
-          name: openmt2001-${{ matrix.target }}
+          name: openmt2001-${{ matrix.target }}${{ runner.os == 'macOS' && '-adhoc' || '' }}
           path: dist/*
           if-no-files-found: error
           retention-days: 14
 
-  checksums:
+  # Only this isolated job can reach the main-only release environment.
+  macos-sign:
     needs: build
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'push')
+    environment: release
+    runs-on: macos-15
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: openmt2001-macos-arm64-adhoc
+          path: unsigned
+      - name: Restore staged macOS package
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 packaging/package.py inspect unsigned/openmt2001-macos-arm64.tar.gz
+          mkdir _package
+          tar -xzf unsigned/openmt2001-macos-arm64.tar.gz -C _package
+      - name: Sign and notarize macOS app
+        id: sign
+        shell: bash
+        env:
+          MACOS_CERT_P12_BASE64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+          APPLE_API_KEY_P8_BASE64: ${{ secrets.APPLE_API_KEY_P8_BASE64 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: bash packaging/sign-macos.sh _package/OpenMT2001.app
+      - name: Require notarized signing before publishing signed artifact
+        shell: bash
+        env:
+          MACOS_SIGNED: ${{ steps.sign.outputs.signed }}
+        run: test "$MACOS_SIGNED" = true
+      - name: Clean up macOS signing material
+        if: always()
+        shell: bash
+        run: bash packaging/cleanup-macos-signing.sh
+      - name: Archive and inspect notarized package
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 packaging/package.py archive --target macos-arm64
+          python3 packaging/package.py inspect dist/openmt2001-macos-arm64.tar.gz
+      - name: Verify archived notarized macOS app
+        shell: bash
+        run: |
+          set -euo pipefail
+          scratch=$(mktemp -d "$RUNNER_TEMP/openmt-archive.XXXXXX")
+          trap 'rm -rf "$scratch"' EXIT
+          tar -xzf dist/openmt2001-macos-arm64.tar.gz -C "$scratch"
+          app="$scratch/OpenMT2001.app"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          assessment=$(spctl --assess --type execute -vv "$app" 2>&1) || { printf '%s\n' "$assessment"; exit 1; }
+          printf '%s\n' "$assessment"
+          grep -q 'accepted' <<< "$assessment"
+          grep -q 'Notarized Developer ID' <<< "$assessment"
+          xcrun stapler validate "$app"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: openmt2001-macos-arm64-signed
+          path: dist/openmt2001-macos-arm64.tar.gz
+          if-no-files-found: error
+          retention-days: 14
+
+  checksums:
+    needs: [build, macos-sign]
+    if: always() && needs.build.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    outputs:
+      build-result: ${{ steps.build-result.outputs.result }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -194,7 +247,9 @@ jobs:
         with:
           pattern: openmt2001-*
           path: dist
-          merge-multiple: true
+          merge-multiple: false
+      - name: Select platform archives (prefer notarized macOS)
+        run: python packaging/package.py select-artifacts dist
       - name: Generate SHA256SUMS
         run: python packaging/package.py checksums dist
       - uses: actions/upload-artifact@v4
@@ -203,3 +258,8 @@ jobs:
           path: dist/SHA256SUMS
           if-no-files-found: error
           retention-days: 14
+      # Callers can publish after a signing failure, but only once every build
+      # and the checksum artifact have succeeded.
+      - name: Record successful platform builds
+        id: build-result
+        run: echo 'result=success' >> "$GITHUB_OUTPUT"

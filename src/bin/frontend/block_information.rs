@@ -74,6 +74,13 @@ pub fn rows(
     }
     Ok(result)
 }
+/// 0x404850: toolbar admission precedes the later construction message gate.
+pub fn construction_available(category: &[u8], current_roster_slot: u8) -> bool {
+    let rights = u32::from_le_bytes(category[0x78..0x7c].try_into().unwrap());
+    rights == 2
+        || rights == 1 && category[0x74] != 0
+        || rights == 0 && u16::from(category[5]) == u16::from(current_roster_slot) + 1
+}
 #[derive(Clone)]
 pub struct Report {
     pub initialized: bool,
@@ -89,6 +96,7 @@ pub struct Report {
     pub title_colors: [u32; 52],
     pub businesses: Option<business::Report>,
     pub lease_available: [bool; 52],
+    pub build_available: [bool; 52],
 }
 impl Report {
     /// Information, lease, and Building Rights, in toolbar order. Utilities
@@ -337,8 +345,10 @@ impl Report {
         let mut owners = [0; 52];
         let mut leases = [0; 52];
         let mut lease_available = [false; 52];
+        let mut build_available = [false; 52];
         for (i, b) in category_records.iter().enumerate() {
             lease_available[i] = b[0x74] != 0;
+            build_available[i] = construction_available(b, current_roster_slot);
             if b.len() >= 0x98 {
                 title_colors[i] = u32::from_le_bytes(b[0x94..0x98].try_into().unwrap());
             }
@@ -375,6 +385,7 @@ impl Report {
             title_colors,
             businesses: None,
             lease_available,
+            build_available,
         })
     }
 }
@@ -405,6 +416,7 @@ mod tests {
             title_colors: [0; 52],
             businesses: None,
             lease_available: [true; 52],
+            build_available: [true; 52],
         };
         for category in report
             .utility_categories
@@ -441,6 +453,7 @@ mod tests {
             title_colors: [0; 52],
             businesses: None,
             lease_available: [false; 52],
+            build_available: [false; 52],
         };
         // Native loads begin with no payout owners. An auction can also make
         // the previous payout's owners differ from the current categories.

@@ -143,6 +143,7 @@ fn text(surface: &Surface) -> String {
 fn click(view: &mut View, assets: &Assets, rect: [f32; 4]) {
     let p = Some([(rect[0] + rect[2]) / 2., (rect[1] + rect[3]) / 2.]);
     view.mouse(assets, p, true);
+    view.held_update(assets);
     view.mouse(assets, p, false);
 }
 
@@ -574,6 +575,19 @@ fn refurbish_quote_tracks_selection_and_hides_after_reset() {
     click(&mut view, &assets, list.highlight(0));
     let (tx, rx) = std::sync::mpsc::channel();
     view.action_pending = Some(rx);
+    tx.send(Ok(false)).unwrap();
+    view.poll();
+    assert_eq!(view.selected, Some(0));
+    assert_quote(&view, "Price for repaint:$920.00");
+    assert!(view.enabled_cursor_hover(
+        &assets,
+        Some([
+            (assets.layout.action[0] + assets.layout.action[2]) * 0.5,
+            (assets.layout.action[1] + assets.layout.action[3]) * 0.5,
+        ])
+    ));
+    let (tx, rx) = std::sync::mpsc::channel();
+    view.action_pending = Some(rx);
     tx.send(Ok(true)).unwrap();
     view.poll();
     assert_eq!(view.selected, None);
@@ -609,6 +623,7 @@ fn refurbish_scrollbar_changes_visible_rows_and_hit_selection() {
     let track = ui::slider_track(assets.conversion_scrollbar(), true);
     view.mouse(&assets, Some([188., track[1]]), true);
     view.pointer(&assets, Some([188., track[3] + 30.]));
+    view.held_update(&assets);
     view.mouse(&assets, Some([188., track[3] + 30.]), false);
     assert_eq!(view.scroll, 41 - list.visible_rows());
     click(&mut view, &assets, list.highlight(list.visible_rows() - 2));
@@ -730,6 +745,7 @@ fn refurbish_short_lists_disable_scrollbar_and_full_lists_admit_blank_slot() {
         view.mouse(&assets, point, true);
         let bottom = Some([(track[0] + track[2]) * 0.5, track[3] + 30.]);
         view.pointer(&assets, bottom);
+        view.held_update(&assets);
         view.mouse(&assets, bottom, false);
         assert_eq!(view.scroll, maximum);
         if enabled {
@@ -1012,7 +1028,9 @@ fn refurbish_wrapping_adds_rows_without_scaling_names_or_quotes() {
             None,
             "continuation row is not enabled"
         );
-        click(&mut view, &assets, [40., 145., 44., 149.]);
+        view.mouse(&assets, Some([42., 147.]), true);
+        view.held_update(&assets);
+        view.mouse(&assets, Some([42., 147.]), false);
         assert_eq!(view.selected, Some(1));
         view.scroll = 999;
         view.pointer(&assets, None);
@@ -1025,7 +1043,9 @@ fn refurbish_wrapping_adds_rows_without_scaling_names_or_quotes() {
             None,
             "quote-only row is not enabled"
         );
-        click(&mut view, &assets, [40., 135., 44., 139.]);
+        view.mouse(&assets, Some([42., 137.]), true);
+        view.held_update(&assets);
+        view.mouse(&assets, Some([42., 137.]), false);
         assert_eq!(view.selected, Some(2));
     }
 }
