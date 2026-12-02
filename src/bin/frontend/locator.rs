@@ -1299,15 +1299,17 @@ impl Assets {
         state: &crate::utility_report::View,
     ) -> Result<(), String> {
         let mut fonts = self.fonts.clone();
-        report_text::paint_selection_status(
+        if report_text::paint_selection_status(
             &mut fonts,
             &self.tab,
             self.bounds,
             &self.strings,
             state,
             self.text_palette[0],
-        )?;
-        surfaces.extend(fonts);
+        )? > 0
+        {
+            surfaces.extend(fonts);
+        }
         Ok(())
     }
     pub fn land_rent_pointer(

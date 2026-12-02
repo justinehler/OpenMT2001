@@ -251,7 +251,8 @@ pub fn rights_message_bounds([l, t, r, _]: [f32; 4]) -> [f32; 4] {
     [l + 5., t + 80., r - 5., t + 180.]
 }
 
-/// Page+0xc4 caption refreshed by 405540, using synthetic-testable drawing.
+/// 401300 paints Page+0xc4 only in lease mode with inactive offer controls.
+/// Report mode (401060) and rights mode own their separate body contents.
 pub fn paint_selection_status(
     fonts: &mut [Surface],
     tab: &[u8],
@@ -259,18 +260,24 @@ pub fn paint_selection_status(
     strings: &[Vec<u8>],
     state: &crate::utility_report::View,
     color: u32,
-) -> Result<(), String> {
-    if let Some(id) = state.selection_caption() {
-        paint_title(
+) -> Result<usize, String> {
+    let active_offer = state
+        .property_panel_state()
+        .is_some_and(|i| i.panel.visible == 1 && i.panel.action_visible != 0);
+    if state.property_offer_open()
+        && !active_offer
+        && let Some(id) = state.selection_caption()
+    {
+        return paint_title(
             fonts,
             tab,
             rights_message_bounds(bounds),
             &strings[id as usize],
             Align::Left,
             color,
-        )?;
+        );
     }
-    Ok(())
+    Ok(0)
 }
 
 /// A 43e9a0 text control with 440540's defaults (no insets, no line gap,
@@ -415,6 +422,23 @@ mod tests {
         assert_eq!(paint(&state), 0, "rights explanation owns its page");
         state.open_property_offer(4);
         assert!(paint(&state) > 0, "inactive lease page shows the notice");
+        let mut panel = openmt2001::property_offer::Panel {
+            visible: 1,
+            action_visible: 1,
+            ..Default::default()
+        };
+        let inspection = |panel| openmt2001::session::property::Inspection {
+            category: 4,
+            owned: false,
+            panel,
+            submitted: false,
+        };
+        state.apply_property_inspection(4, Ok(inspection(panel)));
+        assert_eq!(paint(&state), 0, "active lease controls own their area");
+        panel.visible = 0;
+        panel.action_visible = 0;
+        state.apply_property_inspection(4, Ok(inspection(panel)));
+        assert!(paint(&state) > 0, "inactive lease after refresh");
         state.close_property_offer();
         assert_eq!(paint(&state), 0, "returning to the retained report");
         state.open_property_offer(4);
