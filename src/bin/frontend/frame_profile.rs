@@ -5,16 +5,20 @@
 //! runs concurrently with drawing and is not part of the draw-time sum.
 //! Scene is draw CPU preparation (city/menu/UI geometry, hourly lighting and
 //! materials, buffer uploads and worker-reply handling), excluding the measured
-//! encode/submit/acquire/present spans. Encode spans Renderer::submit and the
-//! surface blit through encoder.finish; submit spans only queue.submit. Acquire
-//! spans get_current_texture, including failed attempts. Present spans
+//! encode/submit/acquire/present spans. Encode spans scene/UI, dynamic copies,
+//! optional resolve/FXAA and surface blit through encoder.finish; submit spans
+//! only queue.submit. Acquire spans get_current_texture, including failed attempts. Present spans
 //! pre_present_notify + queue.present. Missing phases print '-'. GPU completion
 //! remains in the existing PRESENT line; these phases measure CPU wall time.
 //! In particular acquire/present include surface pacing and GPU backpressure,
 //! not GPU execution time. Host samples have their own denominator: a worker
 //! may run zero or several Host::frame calls during one draw. Reports detach
 //! the interval under the lock, then sort and log without blocking that worker.
+//! FRAMECOST retains the last 240 draw-start-to-draw-start frames. Simulation
+//! is the sum of worker calls completed in each interval (concurrent with draw).
+//! Rest includes event-loop pacing and work outside Intro::draw.
 use std::{
+    collections::VecDeque,
     sync::{Arc, Mutex, OnceLock},
     time::{Duration, Instant},
 };
@@ -53,6 +57,7 @@ impl Window {
         }
     }
 }
+#[derive(Clone, Copy)]
 struct Frame {
     started: Instant,
     phases: [Option<Duration>; PHASES],
@@ -64,6 +69,22 @@ struct State {
     windows: [Window; 2],
     frame: Option<Frame>,
     last_present: Option<Instant>,
+    pending: Option<(Frame, Duration)>,
+    host_elapsed: Duration,
+    costs: Costs,
+}
+impl State {
+    fn finish_pending(&mut self, now: Instant) {
+        if let Some((frame, draw)) = self.pending.take() {
+            self.costs.push(CostFrame::new(
+                frame,
+                draw,
+                now.saturating_duration_since(frame.started),
+                self.host_elapsed,
+            ));
+        }
+        self.host_elapsed = Duration::ZERO;
+    }
 }
 #[derive(Clone, Default)]
 pub struct Profile(Arc<Mutex<State>>);
@@ -72,16 +93,22 @@ impl Profile {
     pub fn from_env() -> Option<Self> {
         static PROFILE: OnceLock<Option<Profile>> = OnceLock::new();
         PROFILE
-            .get_or_init(|| std::env::var_os("OPENMT2001_PROFILE_PACE").map(|_| Self::default()))
+            .get_or_init(|| Self::enabled(std::env::var_os("OPENMT2001_PROFILE_PACE").is_some()))
             .clone()
+    }
+
+    fn enabled(enabled: bool) -> Option<Self> {
+        enabled.then(Self::default)
     }
 
     pub fn begin_frame(&self) {
         let Ok(mut state) = self.0.lock() else {
             return;
         };
+        let now = Instant::now();
+        state.finish_pending(now);
         state.frame = Some(Frame {
-            started: Instant::now(),
+            started: now,
             phases: [None; PHASES],
             presented: false,
             interval: None,
@@ -98,6 +125,7 @@ impl Profile {
         let elapsed = frame.started.elapsed();
         // Loading or retiring an inspection can change the path during draw.
         state.windows[usize::from(city)].accumulate(frame, elapsed);
+        state.pending = Some((frame, elapsed));
     }
 
     pub fn record(&self, phase: Phase, elapsed: Duration) {
@@ -136,11 +164,11 @@ impl Profile {
     }
 
     pub fn report(&self) {
-        let mut windows = {
+        let (mut windows, costs) = {
             let Ok(mut state) = self.0.lock() else {
                 return;
             };
-            std::mem::take(&mut state.windows)
+            (std::mem::take(&mut state.windows), state.costs.clone())
         };
         for (index, window) in windows.iter_mut().enumerate() {
             if window.draws.is_empty() && window.phases.iter().all(Vec::is_empty) {
@@ -185,6 +213,15 @@ impl Profile {
                 window.phases[Phase::Host as usize].len(),
             );
         }
+        costs.report();
+    }
+
+    /// Flush the final, possibly partial, frame on normal or error exit.
+    pub fn finish(&self) {
+        if let Ok(mut state) = self.0.lock() {
+            state.finish_pending(Instant::now());
+        }
+        self.report();
     }
 }
 
@@ -194,7 +231,94 @@ impl Drop for HostSample<'_> {
         let elapsed = self.1.elapsed();
         if let Ok(mut state) = self.0.0.lock() {
             state.windows[1].phases[Phase::Host as usize].push(elapsed);
+            state.host_elapsed += elapsed;
         }
+    }
+}
+
+const COST_WINDOW: usize = 240;
+const COST_NAMES: [&str; 9] = [
+    "simulation",
+    "scene",
+    "encode",
+    "submit",
+    "acquire",
+    "present",
+    "rest",
+    "draw",
+    "frame",
+];
+#[derive(Clone)]
+struct CostFrame {
+    times: [Duration; COST_NAMES.len()],
+    presented: bool,
+}
+impl CostFrame {
+    fn new(frame: Frame, draw: Duration, interval: Duration, host: Duration) -> Self {
+        let mut times = [Duration::ZERO; COST_NAMES.len()];
+        for (time, phase) in times[..PHASES].iter_mut().zip(frame.phases) {
+            *time = phase.unwrap_or_default();
+        }
+        let render: Duration = times[2..PHASES].iter().copied().sum();
+        times[0] = host;
+        times[1] = draw.saturating_sub(render);
+        times[6] = interval.saturating_sub(draw);
+        times[7] = draw;
+        times[8] = interval;
+        Self {
+            times,
+            presented: frame.presented,
+        }
+    }
+}
+#[derive(Clone, Default)]
+struct Costs(VecDeque<CostFrame>);
+impl Costs {
+    fn push(&mut self, frame: CostFrame) {
+        if self.0.capacity() == 0 {
+            self.0.reserve(COST_WINDOW);
+        }
+        if self.0.len() == COST_WINDOW {
+            self.0.pop_front();
+        }
+        self.0.push_back(frame);
+    }
+
+    fn fps(&self) -> f64 {
+        let seconds: f64 = self
+            .0
+            .iter()
+            .map(|frame| frame.times[8].as_secs_f64())
+            .sum();
+        if seconds == 0. {
+            0.
+        } else {
+            self.0.iter().filter(|frame| frame.presented).count() as f64 / seconds
+        }
+    }
+
+    fn report(&self) {
+        if self.0.is_empty() {
+            return;
+        }
+        let fields: Vec<_> = COST_NAMES
+            .iter()
+            .enumerate()
+            .map(|(index, name)| {
+                let mut samples: Vec<_> = self.0.iter().map(|frame| frame.times[index]).collect();
+                let d = Distribution::new(&mut samples);
+                format!(
+                    "{name}={:.2}/{:.2}/{:.2}/{:.2}/{:.2}ms",
+                    d.mean, d.p50, d.p95, d.p99, d.max
+                )
+            })
+            .collect();
+        eprintln!(
+            "FRAMECOST n={} fps={:.1} {}",
+            self.0.len(),
+            self.fps(),
+            fields.join(" ")
+        );
     }
 }
 
@@ -231,6 +355,134 @@ impl Distribution {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn invented_frame(presented: bool) -> Frame {
+        Frame {
+            started: Instant::now(),
+            phases: [
+                None,
+                None,
+                Some(Duration::from_millis(3)),
+                Some(Duration::from_millis(2)),
+                Some(Duration::from_millis(4)),
+                Some(Duration::from_millis(1)),
+            ],
+            presented,
+            interval: None,
+        }
+    }
+
+    #[test]
+    fn rolling_costs_sum_render_costs_but_keep_concurrent_simulation_separate() {
+        let ms = Duration::from_millis;
+        let frame = CostFrame::new(invented_frame(true), ms(16), ms(20), ms(7));
+        assert_eq!(
+            frame.times,
+            [
+                ms(7),
+                ms(6),
+                ms(3),
+                ms(2),
+                ms(4),
+                ms(1),
+                ms(4),
+                ms(16),
+                ms(20)
+            ]
+        );
+        assert_eq!(frame.times[1..=6].iter().copied().sum::<Duration>(), ms(20));
+        let mut costs = Costs::default();
+        costs.push(frame);
+        costs.push(CostFrame::new(
+            invented_frame(false),
+            ms(16),
+            ms(30),
+            Duration::ZERO,
+        ));
+        assert_eq!(costs.fps(), 20.);
+        assert_eq!(Costs::default().fps(), 0.);
+    }
+
+    #[test]
+    fn rolling_window_wrap_keeps_only_the_newest_frames_and_exact_statistics() {
+        let mut costs = Costs::default();
+        assert_eq!(costs.0.capacity(), 0);
+        for value in 1..=COST_WINDOW + 3 {
+            costs.push(CostFrame::new(
+                invented_frame(true),
+                Duration::ZERO,
+                Duration::from_millis(value as u64),
+                Duration::ZERO,
+            ));
+        }
+        assert_eq!(costs.0.len(), COST_WINDOW);
+        assert_eq!(costs.0.front().unwrap().times[8], Duration::from_millis(4));
+        assert_eq!(costs.0.back().unwrap().times[8], Duration::from_millis(243));
+        let mut samples: Vec<_> = costs.0.iter().map(|frame| frame.times[8]).collect();
+        let d = Distribution::new(&mut samples);
+        assert_eq!(
+            (d.mean, d.p50, d.p95, d.p99, d.max),
+            (123.5, 123., 231., 241., 243.)
+        );
+        let capacity = costs.0.capacity();
+        costs.push(CostFrame::new(
+            invented_frame(false),
+            Duration::ZERO,
+            Duration::ZERO,
+            Duration::ZERO,
+        ));
+        assert_eq!(costs.0.capacity(), capacity);
+    }
+
+    #[test]
+    fn frame_boundary_accumulates_worker_calls_including_zero_tick_frames() {
+        let mut state = State::default();
+        let ms = Duration::from_millis;
+        let frame = invented_frame(true);
+        state.pending = Some((frame, ms(16)));
+        state.host_elapsed += ms(2);
+        state.host_elapsed += ms(5);
+        state.finish_pending(frame.started + ms(20));
+        assert_eq!(state.costs.0[0].times[0], ms(7));
+        assert_eq!(state.host_elapsed, Duration::ZERO);
+        state.pending = Some((frame, ms(16)));
+        state.finish_pending(frame.started + ms(25));
+        assert_eq!(state.costs.0[1].times[0], Duration::ZERO);
+        state.finish_pending(frame.started + ms(30));
+        assert_eq!(state.costs.0.len(), 2);
+    }
+
+    #[test]
+    fn exit_flushes_the_last_frame_and_reports_keep_the_rolling_history() {
+        let profile = Profile::default();
+        profile.begin_frame();
+        profile.end_frame(true);
+        profile.finish();
+        {
+            let state = profile.0.lock().unwrap();
+            assert!(state.pending.is_none());
+            assert_eq!(state.costs.0.len(), 1);
+            assert!(state.costs.0[0].times[8] >= state.costs.0[0].times[7]);
+        }
+        profile.finish();
+        assert_eq!(profile.0.lock().unwrap().costs.0.len(), 1);
+    }
+
+    #[test]
+    fn disabled_profile_has_no_allocated_state_or_sampling_work() {
+        // enabled(false) returns None before constructing the Arc, mutex, rings
+        // or clocks. The real loop uses these same lazy Option guards.
+        let profile = Profile::enabled(false);
+        assert!(profile.is_none());
+        let sample = profile
+            .as_ref()
+            .map(|_| -> Instant { panic!("disabled clock read") });
+        assert!(sample.is_none());
+        if let Some(profile) = profile {
+            profile.begin_frame();
+            panic!("disabled profiler ran");
+        }
+    }
 
     #[test]
     fn accumulator_keeps_draw_costs_disjoint_and_host_samples_independent() {

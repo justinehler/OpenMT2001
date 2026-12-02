@@ -1460,7 +1460,15 @@ pub fn run(launch: &mut openmt2001::player_config::native::Launch) -> Result<(),
         }),
     };
     app.audio_bus.output_pending();
-    EventLoop::new()?.run_app(&mut app)?;
+    let result = EventLoop::new()?.run_app(&mut app);
+    if let Some(profile) = app
+        .presenter
+        .as_ref()
+        .and_then(|p| p.frame_profile.as_ref())
+    {
+        profile.finish();
+    }
+    result?;
     if let Some(error) = app.failure {
         return Err(error.into());
     }

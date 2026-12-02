@@ -194,6 +194,7 @@ impl FrameTarget {
         if self.multisampled_color.is_none() {
             return;
         }
+        let encode_started = renderer.profile_encode_started();
         let mut encoder = renderer.device.create_command_encoder(&Default::default());
         {
             let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -210,10 +211,7 @@ impl FrameTarget {
                 ..Default::default()
             });
         }
-        {
-            let _stage = openmt2001::stall_stage!("queue submit");
-            renderer.queue.submit([encoder.finish()])
-        };
+        renderer.submit_encoder(encoder, encode_started);
     }
 
     /// Native follows window size; Aspect also follows its ratio at fixed/factor scales.
