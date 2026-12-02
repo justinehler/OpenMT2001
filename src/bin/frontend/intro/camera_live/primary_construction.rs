@@ -22,6 +22,8 @@ pub enum Phase {
     AwaitingChat,
     ConstructingChat,
     AwaitingBuildManager,
+    ConstructingBuildManager,
+    AwaitingLocator,
     Failed,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -109,6 +111,7 @@ pub struct Primary {
     comparison: Option<comparison_construction::Comparison>,
     event_list: Option<event_list_construction::EventList>,
     chat: Option<chat_construction::Chat>,
+    build_manager: Option<build_construction::BuildManager>,
     city_notice: Option<city_notice_construction::CityNotice>,
     auction_notice: Option<auction_notice_construction::AuctionNotice>,
     console: Option<console_construction::Console>,
@@ -160,6 +163,7 @@ impl Primary {
             comparison: None,
             event_list: None,
             chat: None,
+            build_manager: None,
             city_notice: None,
             auction_notice: None,
             console: None,

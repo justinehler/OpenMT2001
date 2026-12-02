@@ -25,6 +25,7 @@ pub enum ConstructionPhase {
     Bound,
     Stages,
     Controls,
+    Complete,
     Failed,
 }
 pub struct Region {
@@ -43,6 +44,8 @@ pub struct BuildManager {
     pub stages: Vec<Box<Stage>>,
     pub controls: Vec<Box<Control>>,
     pub phase: ConstructionPhase,
+    pub window: RetainedText,
+    pub quality_flags: [u8; 3],
     pub category: Option<u32>,
     pub picked: Option<u32>,
 }
@@ -54,6 +57,8 @@ impl BuildManager {
             stages: Vec::new(),
             controls: Vec::new(),
             phase: ConstructionPhase::Bound,
+            window: RetainedText::new([0.; 4]),
+            quality_flags: [0; 3],
             category: None,
             picked: None,
         })
@@ -141,6 +146,7 @@ pub struct ControlResources {
     pub cancel_images: [usize; 5],
     pub confirm_images: [usize; 5],
     pub quality_image: usize,
+    pub quality_active_image: usize,
     pub back_images: [usize; 5],
     pub heading_background: u32,
 }
@@ -600,6 +606,7 @@ impl BuildManager {
         r: &ControlResources,
         fonts: &mut Fonts,
     ) -> Result<(), String> {
+        self.window.text.extent440900(self.regions[0].bounds)?;
         let mut title = self.regions[3].bounds;
         title[0] += values::BUILD_TITLE_INSET;
         title[2] += values::BUILD_TITLE_INSET;
@@ -970,6 +977,105 @@ impl BuildManager {
     }
 }
 
+impl BuildManager {
+    fn select_quality(
+        &mut self,
+        index: usize,
+        bank: &Resources,
+        r: &ControlResources,
+    ) -> Result<(), String> {
+        if index >= self.quality_flags.len() {
+            return Err("Build quality index outside retained controls".into());
+        }
+        self.quality_flags.fill(0);
+        for i in 0..self.quality_flags.len() {
+            let Body::Visual(v) = &mut self.control_mut(Role::Quality(i))?.body else {
+                unreachable!()
+            };
+            v.images.insert(
+                0x300,
+                *bank
+                    .images
+                    .get(&r.quality_image)
+                    .ok_or("Build inactive quality image absent")?,
+            );
+            v.images.insert(0x348, v.images[&0x300]);
+            for o in [0x304, 0x308, 0x30c, 0x310] {
+                v.images.insert(o, ImageRef::Invalid);
+            }
+        }
+        self.quality_flags[index] = 1;
+        let Body::Visual(v) = &mut self.control_mut(Role::Quality(index))?.body else {
+            unreachable!()
+        };
+        v.images.insert(
+            0x300,
+            *bank
+                .images
+                .get(&r.quality_active_image)
+                .ok_or("Build active quality image absent")?,
+        );
+        v.images.insert(0x348, v.images[&0x300]);
+        Ok(())
+    }
+    pub fn finish(
+        &mut self,
+        builder: &mut Builder,
+        bank: &Resources,
+        r: &ControlResources,
+    ) -> Result<(), String> {
+        if self.phase != ConstructionPhase::Controls {
+            return Err("Build finish requires completed controls".into());
+        }
+        self.phase = ConstructionPhase::Failed;
+        self.select_quality(0, bank, r)?;
+        self.owner.finish_layout(builder)?;
+        self.phase = ConstructionPhase::Complete;
+        Ok(())
+    }
+}
+impl Primary {
+    pub fn build_manager(&self) -> Option<&BuildManager> {
+        self.build_manager.as_ref()
+    }
+    pub fn construct_build_manager(
+        &mut self,
+        bank: &Resources,
+        resources: &ControlResources,
+        fonts: &mut Fonts,
+    ) -> Result<(), String> {
+        if self.build_manager.is_some() || self.phase == Phase::Failed {
+            return Err("Build manager construction cannot replay".into());
+        }
+        let next = self
+            .group
+            .as_ref()
+            .map(|g| g.links.len())
+            .ok_or("Build manager requires the earlier Primary owners")?;
+        if registration::PRIMARY.get(next).map(|e| e.id) != Some(PanelId::G) {
+            return Err("Build manager requires Primary registration slot 4".into());
+        }
+        self.phase = Phase::ConstructingBuildManager;
+        let result = (|| {
+            self.build_manager = Some(BuildManager::begin(&mut self.builder)?);
+            let g = self.build_manager.as_mut().unwrap();
+            g.construct_stages(&mut self.builder, bank)?;
+            g.construct_controls(bank, resources, fonts)?;
+            g.finish(&mut self.builder, bank, resources)?;
+            let mut g = self.build_manager.take().unwrap();
+            let result = self.register_panel(&mut g.owner);
+            self.build_manager = Some(g);
+            result
+        })();
+        self.phase = if result.is_ok() {
+            Phase::AwaitingLocator
+        } else {
+            Phase::Failed
+        };
+        result
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1071,6 +1177,7 @@ mod tests {
             cancel_images: [0, 1, 2, 3, 4],
             confirm_images: [1, 2, 3, 4, 0],
             quality_image: 5,
+            quality_active_image: 6,
             back_images: [2, 3, 4, 5, 6],
             heading_background: 0xffabcdea,
         }
@@ -1194,5 +1301,65 @@ mod tests {
                 .is_err()
         );
         assert!(!g.owner.layout_complete());
+    }
+    fn frontier(p: &mut Primary, count: usize) {
+        let ids = registration::PRIMARY[..count]
+            .iter()
+            .map(|e| e.id)
+            .collect::<Vec<_>>();
+        p.group = Some(PointerGroup {
+            enabled: 0,
+            blocks_input: 0,
+            links: Links::synthetic_draw_order(&ids),
+            dwell: None,
+            selected: None,
+            hovered: None,
+            key_target: None,
+        });
+    }
+    #[test]
+    fn only_final_layout_can_register_in_fifth_primary_position() {
+        let (mut p, mut g, _, bank, r) = controls();
+        frontier(&mut p, 4);
+        assert!(p.register_panel(&mut g.owner).is_err());
+        g.finish(&mut p.builder, &bank, &r).unwrap();
+        assert_eq!(g.quality_flags, [1, 0, 0]);
+        assert!(g.owner.layout_complete());
+        assert_eq!(g.window.text.bounds, g.regions[0].bounds);
+        frontier(&mut p, 3);
+        assert!(p.register_panel(&mut g.owner).is_err());
+        frontier(&mut p, 4);
+        p.register_panel(&mut g.owner).unwrap();
+        assert_eq!(p.group().unwrap().links.head, Some(PanelId::G));
+        assert_eq!(p.group().unwrap().links.len(), 5);
+        assert!(p.require_complete().is_err());
+        assert!(g.finish(&mut p.builder, &bank, &r).is_err());
+    }
+    #[test]
+    fn containing_constructor_retains_real_owner_and_refuses_skips_replay_and_failed_finish() {
+        let mut p = primary();
+        let mut f = fonts();
+        let mut bank = resources();
+        bank.images = (0..200).map(|i| (i, ImageRef::Invalid)).collect();
+        let r = control_resources();
+        assert!(p.construct_build_manager(&bank, &r, &mut f).is_err());
+        assert!(p.build_manager().is_none());
+        frontier(&mut p, 4);
+        p.construct_build_manager(&bank, &r, &mut f).unwrap();
+        assert_eq!(p.phase(), Phase::AwaitingLocator);
+        assert!(
+            p.build_manager()
+                .unwrap()
+                .owner
+                .require_registered()
+                .is_ok()
+        );
+        assert!(p.construct_build_manager(&bank, &r, &mut f).is_err());
+        let (mut p, mut g, _, mut bank, r) = controls();
+        bank.images.remove(&r.quality_active_image);
+        assert!(g.finish(&mut p.builder, &bank, &r).is_err());
+        assert_eq!(g.phase, ConstructionPhase::Failed);
+        assert!(!g.owner.layout_complete());
+        assert!(g.finish(&mut p.builder, &bank, &r).is_err());
     }
 }

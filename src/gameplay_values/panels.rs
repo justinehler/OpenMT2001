@@ -393,3 +393,5 @@ pub const BUILD_INDICATOR_ARROW_IMAGES: [[[usize; 4]; 2]; 2] = [
     [[97, 99, 100, 98], [101, 103, 104, 102]],
     [[105, 107, 108, 106], [93, 95, 96, 94]],
 ];
+pub const BUILD_LOCKED_CATALOG_RESET: i32 = 999;
+pub const BUILD_KIND_TEXT_IDS: [u32; 3] = [860, 859, 861];
