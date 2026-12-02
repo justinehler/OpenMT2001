@@ -94,7 +94,7 @@ pub struct Assets {
     toolbar_disabled: Surface,
     offer_buttons: [[Surface; 3]; 3],
     display: [u32; 2],
-    offer_arrows: [[Surface; 3]; 2],
+    offer_arrows: [[Surface; 4]; 2],
     period_arrows: [[[Surface; 3]; 2]; 3],
     pub period_bounds: [[f32; 4]; 2],
     amount_bounds: [f32; 4],
@@ -728,8 +728,13 @@ impl Assets {
                 .map_err(|_| "offer button bank count")?,
             display: [640, 480],
             offer_arrows: [118usize, 122].map(|first| {
-                [first, first + 2, first + 1]
-                    .map(|i| Surface::from_cached_texture(&generic.textures[i]))
+                [
+                    first,
+                    first + 2,
+                    first + 1,
+                    openmt2001::gameplay_values::panels::PROPERTY_AMOUNT_DISABLED_IMAGE,
+                ]
+                .map(|i| Surface::from_cached_texture(&generic.textures[i]))
             }),
             period_arrows: period_arrows
                 .try_into()
@@ -1119,7 +1124,8 @@ impl Assets {
                     .amount_arrow_bounds
                     .iter()
                     .position(|&b| hit(b))
-                    .map(|i| 100 + i as u32);
+                    .map(|i| 100 + i as u32)
+                    .filter(|&control| state.property_control_enabled(control));
             }
         } else if matches!(state.property_tab, 2 | 3)
             && report.businesses.as_ref().is_some_and(|b| {
@@ -1742,16 +1748,18 @@ impl Assets {
             surfaces.push(icon);
         }
     }
-    fn control_surface(
+    fn control_surface<const N: usize>(
         &self,
         surfaces: &mut Vec<Surface>,
-        source: &[Surface; 3],
+        source: &[Surface; N],
         state: &crate::utility_report::View,
         control: u32,
         bounds: [f32; 4],
         selected: bool,
     ) {
-        let index = if selected || state.property_control_selected(control) {
+        let index = if !state.property_control_enabled(control) {
+            3
+        } else if selected || state.property_control_selected(control) {
             1
         } else if state.property_control_hover == Some(control) {
             2
@@ -4647,6 +4655,7 @@ impl Locator {
         if let Action::Select(kind) = action {
             self.dirty |= self.selected != Some(kind);
             self.selected = Some(kind);
+            self.retain_strategic_action(action);
             self.tutorial_activated = tutorial_control(action);
             return;
         }
@@ -4787,6 +4796,10 @@ impl Locator {
                 self.open = !self.open || !self.player_info;
                 self.player_info = true;
                 self.city_info = false;
+                if let Err(e) = self.player.refresh() {
+                    eprintln!("Player report: {e}");
+                    self.player.rows.clear();
+                }
             }
             Action::PlayerSelect { player, .. } => {
                 if let Some(position) = self.player.players.iter().position(|&p| p == player) {
@@ -4827,6 +4840,7 @@ impl Locator {
             Action::Select(_) | Action::Scroll(_) | Action::ScrollTrack => unreachable!(),
             Action::None => (),
         }
+        self.retain_strategic_action(action);
         self.dirty = true;
         None
     }
@@ -8239,6 +8253,50 @@ impl Assets {
             period_arrows: std::array::from_fn(|_| {
                 std::array::from_fn(|_| std::array::from_fn(|_| crate::ui::Surface::solid()))
             }),
+        }
+    }
+}
+
+#[cfg(test)]
+mod property_amount_tests {
+    use super::*;
+    #[test]
+    fn disabled_property_decrement_draws_its_disabled_image_until_increment() {
+        let mut assets = people_entry_tests::synthetic_assets();
+        for (i, image) in assets.offer_arrows[0].iter_mut().enumerate() {
+            image.pixels = vec![i as u8, 13, 27, 255];
+        }
+        let mut state = crate::utility_report::View::default();
+        state.open_property_offer(0);
+        state.apply_property_inspection(
+            0,
+            Ok(openmt2001::session::property::Inspection {
+                category: 0,
+                owned: false,
+                submitted: false,
+                panel: openmt2001::property_offer::Panel {
+                    visible: 1,
+                    amount_visible: 1,
+                    action_visible: 1,
+                    amount: 1100.,
+                    ..Default::default()
+                },
+            }),
+        );
+        for (control, expected) in [(100, 3), (101, 0)] {
+            state.property_control_pointer(Some(control));
+            state.mouse(true);
+            state.mouse(false);
+            let mut surfaces = Vec::new();
+            assets.control_surface(
+                &mut surfaces,
+                &assets.offer_arrows[0],
+                &state,
+                100,
+                [4., 8., 12., 16.],
+                false,
+            );
+            assert_eq!(surfaces[0].pixels[0], expected);
         }
     }
 }

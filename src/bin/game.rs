@@ -237,3 +237,7 @@ mod fresh_city_scenarios_host_tests {
 #[cfg(test)]
 #[path = "frontend/business_trade_completion_tests.rs"]
 mod business_trade_completion_tests;
+
+#[cfg(test)]
+#[path = "frontend/property_offer_submission_tests.rs"]
+mod property_offer_submission_tests;

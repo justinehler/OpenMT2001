@@ -170,6 +170,8 @@ impl View {
         self.prepared = None;
     }
     pub fn apply_live(&mut self, snapshot: &Snapshot) {
+        self.dirty |= self.presentation.cash_warnings != snapshot.presentation.cash_warnings;
+        self.presentation.cash_warnings = snapshot.presentation.cash_warnings;
         // A poll sent before a mode click can arrive after it. Wait for the
         // worker's selected-mode acknowledgement before accepting its rows.
         if snapshot.mode == self.state.mode {
@@ -841,13 +843,19 @@ impl Assets {
                 if state.open {
                     let mut text_bounds = bounds[13 + slot * 7];
                     let [l, t, _, b] = text_bounds;
-                    let mut cash = self.generic[10].clone();
-                    cash.quad(
-                        [[l, t], [l, b], [l + 12., b], [l + 12., t]],
-                        [[0., 0.], [0., 1.], [1., 1.], [1., 0.]],
-                        [0xffffffff; 4],
+                    // 426d30 draws the warning above the ordinary cash icon.
+                    let warning = presentation.cash_warnings[player].then_some(
+                        openmt2001::gameplay_values::panels::COMPARISON_CASH_WARNING_IMAGE,
                     );
-                    row_icons.push(cash);
+                    for texture in std::iter::once(10).chain(warning) {
+                        let mut cash = self.generic[texture].clone();
+                        cash.quad(
+                            [[l, t], [l, b], [l + 12., b], [l + 12., t]],
+                            [[0., 0.], [0., 1.], [1., 1.], [1., 0.]],
+                            [0xffffffff; 4],
+                        );
+                        row_icons.push(cash);
+                    }
                     text_bounds[0] += 13.;
                     let name = &p[0x154..];
                     let name = self.chat_glyphs(name)?;
@@ -886,13 +894,21 @@ impl Assets {
                         [0xffffffff; 4],
                     );
                     row_icons.push(arrow);
+                    let target = rows[row].1;
+                    let amount_color = if matches!(state.mode, 0 | 3 | 4 | 5)
+                        && (target.is_nan() || target < 0.)
+                    {
+                        openmt2001::gameplay_values::panels::TEXT_PALETTE.colors[6]
+                    } else {
+                        0xffffffff
+                    };
                     ui::text_fit(
                         &mut fonts,
                         &self.tab,
                         &amount,
                         text_bounds,
                         true,
-                        0xffffffff,
+                        amount_color,
                     )?;
                     let mut bar = bounds[17 + slot * 7];
                     let fraction = presentation.bars[slot];
