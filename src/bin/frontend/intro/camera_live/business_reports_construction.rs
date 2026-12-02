@@ -13,6 +13,7 @@ pub enum ConstructionPhase {
     Bound,
     Headers,
     Controls,
+    Complete,
     Failed,
 }
 pub struct BusinessReports {
@@ -23,6 +24,9 @@ pub struct BusinessReports {
     pub cleared: Vec<usize>,
     pub rows: Vec<Box<Row>>,
     pub dropdown: Option<Box<Dropdown>>,
+    pub product: Option<u32>,
+    pub columns: Option<[u32; 3]>,
+    pub cached_building: Option<u32>,
 }
 impl BusinessReports {
     pub fn begin(builder: &mut Builder) -> Result<Self, String> {
@@ -34,6 +38,9 @@ impl BusinessReports {
             cleared: Vec::new(),
             rows: Vec::new(),
             dropdown: None,
+            product: None,
+            columns: None,
+            cached_building: None,
         })
     }
     pub fn construct_headers(
@@ -279,6 +286,61 @@ impl BusinessReports {
     }
 }
 
+impl BusinessReports {
+    pub fn finish(&mut self, builder: &mut Builder) -> Result<(), String> {
+        if self.phase != ConstructionPhase::Controls {
+            return Err("Reports finish requires completed controls".into());
+        }
+        self.phase = ConstructionPhase::Failed;
+        self.product = Some(0);
+        self.columns = Some([0; 3]);
+        self.owner.finish_layout(builder)?;
+        self.phase = ConstructionPhase::Complete;
+        Ok(())
+    }
+}
+impl Primary {
+    pub fn business_reports(&self) -> Option<&BusinessReports> {
+        self.business_reports.as_ref()
+    }
+    pub fn construct_business_reports(
+        &mut self,
+        r: &Resources,
+        c: &ControlResources,
+        fonts: &mut Fonts,
+    ) -> Result<(), String> {
+        if self.business_reports.is_some() || self.phase == Phase::Failed {
+            return Err("Business reports construction cannot replay".into());
+        }
+        let next = self
+            .group
+            .as_ref()
+            .map(|g| g.links.len())
+            .ok_or("Reports require earlier Primary owners")?;
+        if registration::PRIMARY.get(next).map(|e| e.id) != Some(PanelId::B) {
+            return Err("Reports require Primary registration slot 6".into());
+        }
+        self.phase = Phase::ConstructingBusinessReports;
+        let result = (|| {
+            self.business_reports = Some(BusinessReports::begin(&mut self.builder)?);
+            let b = self.business_reports.as_mut().unwrap();
+            b.construct_headers(&mut self.builder, r, fonts)?;
+            b.construct_controls(r, c, fonts)?;
+            b.finish(&mut self.builder)?;
+            let mut b = self.business_reports.take().unwrap();
+            let result = self.register_panel(&mut b.owner);
+            self.business_reports = Some(b);
+            result
+        })();
+        self.phase = if result.is_ok() {
+            Phase::AwaitingCards
+        } else {
+            Phase::Failed
+        };
+        result
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -453,5 +515,68 @@ mod tests {
                 .is_err()
         );
         assert!(!b.owner.layout_complete());
+    }
+    fn frontier(p: &mut Primary, count: usize) {
+        let ids = registration::PRIMARY[..count]
+            .iter()
+            .map(|e| e.id)
+            .collect::<Vec<_>>();
+        p.group = Some(PointerGroup {
+            enabled: 0,
+            blocks_input: 0,
+            links: Links::synthetic_draw_order(&ids),
+            dwell: None,
+            selected: None,
+            hovered: None,
+            key_target: None,
+        });
+    }
+    #[test]
+    fn seventh_primary_registration_requires_every_prior_layout_and_final_return() {
+        let (mut p, mut b, _, _, _) = controls();
+        frontier(&mut p, 6);
+        assert!(p.register_panel(&mut b.owner).is_err());
+        b.finish(&mut p.builder).unwrap();
+        assert_eq!(b.product, Some(0));
+        assert_eq!(b.columns, Some([0; 3]));
+        frontier(&mut p, 5);
+        assert!(p.register_panel(&mut b.owner).is_err());
+        frontier(&mut p, 6);
+        p.register_panel(&mut b.owner).unwrap();
+        assert_eq!(p.group().unwrap().links.head, Some(PanelId::B));
+        assert_eq!(p.group().unwrap().links.len(), 7);
+        assert!(p.require_complete().is_err());
+        assert!(b.finish(&mut p.builder).is_err());
+    }
+    #[test]
+    fn containing_reports_constructor_retains_success_and_failed_partial_owner() {
+        let mut p = primary();
+        let mut f = fonts();
+        let r = resources();
+        let c = control_resources();
+        assert!(p.construct_business_reports(&r, &c, &mut f).is_err());
+        assert!(p.business_reports().is_none());
+        frontier(&mut p, 6);
+        p.construct_business_reports(&r, &c, &mut f).unwrap();
+        assert_eq!(p.phase(), Phase::AwaitingCards);
+        assert!(
+            p.business_reports()
+                .unwrap()
+                .owner
+                .require_registered()
+                .is_ok()
+        );
+        assert!(p.construct_business_reports(&r, &c, &mut f).is_err());
+        let mut p = primary();
+        frontier(&mut p, 6);
+        let mut c = control_resources();
+        c.images.clear();
+        assert!(p.construct_business_reports(&r, &c, &mut f).is_err());
+        assert_eq!(p.phase(), Phase::Failed);
+        assert_eq!(p.business_reports().unwrap().rows.len(), 1);
+        assert!(
+            p.construct_business_reports(&r, &control_resources(), &mut f)
+                .is_err()
+        );
     }
 }

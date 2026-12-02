@@ -1,5 +1,5 @@
 //! Move-only containing Primary construction. The completed prefix ends after
-//! Chat registration; it cannot activate the incomplete process graph. Currency
+//! Build manager registration; it cannot activate the incomplete process graph. Currency
 //! preparation and the remaining containing layouts still belong to the caller.
 use super::super::{
     case_zero_text::Fonts,
@@ -24,6 +24,8 @@ pub enum Phase {
     AwaitingBuildManager,
     ConstructingBuildManager,
     AwaitingLocator,
+    ConstructingBusinessReports,
+    AwaitingCards,
     Failed,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -112,6 +114,7 @@ pub struct Primary {
     event_list: Option<event_list_construction::EventList>,
     chat: Option<chat_construction::Chat>,
     build_manager: Option<build_construction::BuildManager>,
+    business_reports: Option<business_reports_construction::BusinessReports>,
     city_notice: Option<city_notice_construction::CityNotice>,
     auction_notice: Option<auction_notice_construction::AuctionNotice>,
     console: Option<console_construction::Console>,
@@ -164,6 +167,7 @@ impl Primary {
             event_list: None,
             chat: None,
             build_manager: None,
+            business_reports: None,
             city_notice: None,
             auction_notice: None,
             console: None,
