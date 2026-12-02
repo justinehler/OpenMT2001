@@ -56,6 +56,7 @@ fn crowd_gain(weight: f32) -> Option<f32> {
 pub struct Assets {
     /// Startup NO3D inverse (4355de/4aae90); --no-3d selects fallback.
     pub spatial_enabled: bool,
+    preload_names: Vec<String>,
     train_motion: Vec<f32>,
     train_toot: Vec<f32>,
     road_ambient: Vec<f32>,
@@ -169,9 +170,21 @@ impl Assets {
         ] {
             names.require(name)?;
         }
+        let preload_names = image
+            .game_data()?
+            .get(openmt2001::game_data::front_end::PRELOAD_EFFECT_NAMES)
+            .map_err(|error| error.to_string())?
+            .0
+            .iter()
+            // Original activation ignores failed loads; failed resources must
+            // not occupy groups. Decode from the supplied files without voices.
+            .filter(|name| pcm16(&directory.content_join(name.replace('\\', "/"))).is_ok())
+            .cloned()
+            .collect();
         let blocks = directory.content_join("Block_Sounds");
         Ok(Self {
             spatial_enabled: true,
+            preload_names,
             train_motion: pcm16(
                 &directory.content_join(names.require("ambi_any_traff_trainmotion30.wav")?),
             )?,
@@ -272,6 +285,13 @@ impl Player {
             city: None,
             listener: Listener::default(),
         }
+    }
+
+    /// 0x4ad5c0/0x4ad380: acquire sample resources without starting voices.
+    /// A warm presentation refresh does not reactivate the city owner.
+    pub fn activate_city(&mut self) {
+        self.audio
+            .preload_effects(self.assets.preload_names.iter().map(String::as_str));
     }
 
     pub fn set_listener(&mut self, eye: [f32; 3], target: [f32; 3]) {
@@ -1176,6 +1196,7 @@ pub fn test_owner() -> (
     let samples = vec![0.5; 65536];
     let assets = Assets {
         spatial_enabled: false,
+        preload_names: Vec::new(),
         train_motion: samples.clone(),
         train_toot: samples.clone(),
         road_ambient: samples.clone(),
@@ -1325,6 +1346,7 @@ mod tests {
         let samples = vec![0.5; 64];
         let assets = Assets {
             spatial_enabled: false,
+            preload_names: Vec::new(),
             train_motion: samples.clone(),
             train_toot: samples.clone(),
             road_ambient: samples.clone(),
@@ -1445,6 +1467,7 @@ mod tests {
         let samples = vec![0.5; 64];
         let mut player = Player::new(Assets {
             spatial_enabled: false,
+            preload_names: Vec::new(),
             train_motion: samples.clone(),
             train_toot: samples.clone(),
             road_ambient: samples.clone(),
@@ -1679,6 +1702,7 @@ impl Assets {
     pub fn routing_test_fixture() -> Self {
         Self {
             spatial_enabled: Default::default(),
+            preload_names: Vec::new(),
             train_motion: Default::default(),
             train_toot: Default::default(),
             road_ambient: Default::default(),
@@ -1705,3 +1729,7 @@ impl Assets {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "transport_audio_preload_tests.rs"]
+mod preload_tests;

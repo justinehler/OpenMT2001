@@ -467,6 +467,10 @@ impl ProcessFrontend {
             self.admit(d.sample);
         }
     }
+    pub(crate) fn effects_enabled(&self) -> bool {
+        let guards = self.activation.guards();
+        guards.active && guards.sound_enabled
+    }
     pub(crate) fn take_samples(&mut self) -> Vec<PhysicalSample> {
         self.ready.drain(..).collect()
     }
