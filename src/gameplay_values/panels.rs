@@ -362,3 +362,11 @@ pub const COMPARISON_AMOUNT_STYLE: u32 = 5;
 pub const COMPARISON_CAPTION_STYLE: u32 = 4;
 pub const COMPARISON_NAME_WIDTH_IMAGE: usize = 110;
 pub const COMPARISON_TUTORIALS: [u32; 3] = [77, 78, 76];
+
+// Secondary descriptor graph and Escape menu construction.
+pub const FRONTEND_PANEL_COUNT: usize = 23;
+pub const RESUME_SPAN: u32 = 0x3a0;
+pub const RESUME_ACTION_SLOTS: [usize; 4] = [0, 2, 1, 4];
+pub const RESUME_FONT: u32 = 4;
+pub const RESUME_MENU_MODE: i32 = 4;
+pub const RESUME_CLICK_EVENT: u32 = 12;
