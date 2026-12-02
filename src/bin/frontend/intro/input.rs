@@ -1666,18 +1666,14 @@ impl Intro {
                     return;
                 }
             }
-            if button == winit::event::MouseButton::Left
-                && let Some(policy) = self
-                    .menu
-                    .as_ref()
-                    .and_then(|menu| view.toolbar_policy(menu, &self.assets.selection.blocks, true))
-            {
-                let (consumed, action) = view.toolbar_input.mouse(
-                    policy,
-                    view.toolbar_bounds,
-                    view.pointer.map(|p| p.map(|v| v as f32 * 0.5)),
+            if let Some(menu) = &self.menu
+                && let Some((policy, consumed, action)) = view.ordinary_toolbar_mouse(
+                    menu,
+                    &self.assets.selection.blocks,
+                    button,
                     pressed,
-                );
+                )
+            {
                 if view.toolbar_input.take_click_cue()
                     && let Err(error) = view
                         .gameplay_sound_player
@@ -2640,3 +2636,6 @@ mod property_focus_tests {
             .unwrap();
     }
 }
+
+#[path = "panel_admission.rs"]
+mod panel_admission;

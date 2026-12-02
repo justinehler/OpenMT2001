@@ -1097,7 +1097,8 @@ impl Inspection {
                 shown = false;
             }
         }
-        let build = self._fresh_session.is_some()
+        let build = self.block_information.as_ref()?.build_available[category]
+            && self._fresh_session.is_some()
             && !self
                 .live_status
                 .as_ref()
