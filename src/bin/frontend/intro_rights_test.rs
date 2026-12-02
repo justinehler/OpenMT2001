@@ -729,6 +729,7 @@ fn original_tutorial_five_starts_with_disabled_building_rights() {
         let parameter = openmt2001::fixtures::path("PARAMETERS");
         let language = executable_path.parent().unwrap().parent().unwrap().join("US/language/usa");
         let image = openmt2001::pe::PeImage::parse(&executable).unwrap();
+        let profile_scratch = openmt2001::fixtures::ScratchDirectory::new("FRONTEND");
         let inputs = SceneInputs {
         game_data: test_game_data(&executable),
         capabilities: openmt2001::executable::notice::Report::current(),
@@ -736,7 +737,7 @@ fn original_tutorial_five_starts_with_disabled_building_rights() {
             compatibility: crate::compatibility::Mode::StrictV14,
             style: test_board_style(&executable),
             time_runtime: Default::default(),
-            profile_root: openmt2001::fixtures::scratch("FRONTEND").join("tutorial-disabled-rights-profile"),
+            profile_root: profile_scratch.0.clone(),
             character_names: crate::fresh_city::character_names(&image, &language).unwrap(),
             installer: parameter.parent().unwrap().parent().unwrap().to_path_buf(),
             language,

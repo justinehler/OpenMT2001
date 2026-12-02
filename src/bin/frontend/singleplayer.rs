@@ -3498,7 +3498,8 @@ mod preferred_flow_tests {
     #[ignore = "requires original v1.4 Custom scripts, language, fonts and mesh"]
     fn original_custom_entry_and_empire_description_wrap() {
         let (mut panel, catalog) = supplied();
-        let root = openmt2001::fixtures::scratch("CUSTOM_PICKER");
+        let scratch = openmt2001::fixtures::ScratchDirectory::new("CUSTOM_PICKER");
+        let root = scratch.0.clone();
         let scripts = openmt2001::fixtures::path("MAP")
             .parent()
             .unwrap()

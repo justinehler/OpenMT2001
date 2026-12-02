@@ -420,8 +420,8 @@ fn open_options_keeps_both_connected_cities_ticking_and_never_saves() {
         .stack_size(64 * 1024 * 1024)
         .spawn(|| {
             with_connected_pair(|host, client, assets, image| {
-                let saves = openmt2001::fixtures::scratch("TEST_SCRATCH").join("connected-37");
-                let _ = std::fs::remove_dir_all(&saves);
+                let scratch = openmt2001::fixtures::ScratchDirectory::new("TEST_SCRATCH");
+                let saves = scratch.0.clone();
                 std::fs::create_dir_all(saves.join("saves")).unwrap();
                 let mut host_frame = crate::live_host::Host::new([100., 120., 100.]);
                 let mut client_frame = crate::live_host::Host::new([120., 140., 120.]);
@@ -1818,19 +1818,12 @@ fn consecutive_network_games_after_results() {
     restart_test(|| restart_connected_pair(false, false, true));
 }
 
-struct RestartScratch(std::path::PathBuf);
-impl Drop for RestartScratch {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 #[test]
 #[ignore = "requires original assets; offline-network-offline cities retain the same process controllers"]
 fn consecutive_offline_network_offline_games() {
     restart_test(|| {
         let mut inputs = [inputs(), inputs()];
-        let scratch = RestartScratch(openmt2001::fixtures::unique_scratch("TEST_SCRATCH"));
+        let scratch = openmt2001::fixtures::ScratchDirectory::new("TEST_SCRATCH");
         for (peer, input) in inputs.iter_mut().enumerate() {
             Arc::get_mut(input).unwrap().profile_root = scratch.0.join(peer.to_string());
         }

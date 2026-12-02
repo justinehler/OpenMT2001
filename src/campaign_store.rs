@@ -308,9 +308,14 @@ pub fn save_progress(catalog: &Catalog, path: &Path) -> Result<(), String> {
 /// level before `level_id` in the original catalog's campaign order has been
 /// won once on Easy, through the same `Catalog::finish` path a real Win takes.
 /// Each call writes its own file, so tests never depend on another test's
-/// output or share progress. Test support: panics on any failure.
+/// output or share progress. Keep the returned directory owner alive while using
+/// the profile. Test support: panics on any failure.
 #[cfg(any(test, feature = "test-support"))]
-pub fn checkpoint_profile(image: &PeImage<'_>, scripts: &Path, level_id: u32) -> PathBuf {
+pub fn checkpoint_profile(
+    image: &PeImage<'_>,
+    scripts: &Path,
+    level_id: u32,
+) -> (crate::fixtures::ScratchDirectory, PathBuf) {
     let mut catalog = load_catalog(image, scripts).unwrap();
     catalog.reset_progress();
     catalog.unlock_first();
@@ -339,16 +344,10 @@ pub fn checkpoint_profile(image: &PeImage<'_>, scripts: &Path, level_id: u32) ->
         "the campaign never unlocks {level_id}"
     );
     catalog.select(u32::MAX, false);
-    let nonce = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let path = crate::fixtures::scratch("CAMPAIGN_CHECKPOINTS").join(format!(
-        "before-{level_id}-{}-{nonce}.lua",
-        std::process::id()
-    ));
+    let scratch = crate::fixtures::ScratchDirectory::new("CAMPAIGN_CHECKPOINTS");
+    let path = scratch.0.join(format!("before-{level_id}.lua"));
     save_progress(&catalog, &path).unwrap();
-    path
+    (scratch, path)
 }
 /// Apply original 4ba2a4 only once, even if writing the V2 profile fails and
 /// the caller retries after fixing host storage. `applied` belongs to one

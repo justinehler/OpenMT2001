@@ -2392,8 +2392,7 @@ fn sandbox_and_bonus_launch_use_retained_hubs() {
                     character_index: 4,
                     profile_name: b"Launch test".to_vec(),
                     catalog: catalog.clone(),
-                    profile_path: openmt2001::fixtures::scratch("FRONTEND")
-                        .join("launch-test-profile.lua"),
+                    profile_path: inputs.profile_root.join("launch-test-profile.lua"),
                 };
                 let mut cache = SnapshotCache::default();
                 let (loaded, session) = inputs.fresh_preview(setup, camera, &mut cache).unwrap();
@@ -2978,7 +2977,7 @@ fn capture_static_details_against_fresh_city() {
                 preview: crate::singleplayer::Preview::Scenario(200001),
                 difficulty: crate::singleplayer::Difficulty::Easy,
                 character_index: 4, profile_name: b"Static detail capture".to_vec(), catalog,
-                profile_path: openmt2001::fixtures::scratch("FRONTEND").join("static-capture-profile.lua"),
+                profile_path: inputs.profile_root.join("static-capture-profile.lua"),
             };
             let camera = CameraSample { eye: [0., 180., 220.], target: [0.; 3],
                 up: [0., 1., 0.], vertical_fov: 45. };
@@ -5095,6 +5094,7 @@ fn capture_landlord_medallions_at_saved_camera() {
                 .parent()
                 .unwrap()
                 .join("US/language/usa");
+            let profile_scratch = openmt2001::fixtures::ScratchDirectory::new("LANDLORD_PROFILES");
             let inputs = SceneInputs {
                 game_data: test_game_data(&executable),
                 capabilities: openmt2001::executable::notice::Report::current(),
@@ -5102,7 +5102,7 @@ fn capture_landlord_medallions_at_saved_camera() {
                 compatibility: crate::compatibility::Mode::Modern,
                 style: test_board_style(&executable),
                 time_runtime: Default::default(),
-                profile_root: openmt2001::fixtures::scratch("LANDLORD_PROFILES"),
+                profile_root: profile_scratch.0.clone(),
                 character_names: crate::fresh_city::character_names(
                     &openmt2001::pe::PeImage::parse(&executable).unwrap(),
                     &language,
