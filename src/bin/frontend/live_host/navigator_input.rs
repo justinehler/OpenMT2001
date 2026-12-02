@@ -21,23 +21,28 @@ pub struct Worker {
     pointer: Arc<Mutex<Pointer>>,
     requests: mpsc::Sender<Request>,
     previous_down: bool,
+    controller: mpsc::Sender<super::controller::Request>,
 }
 pub struct Ui {
     pointer: Arc<Mutex<Pointer>>,
     requests: mpsc::Receiver<Request>,
+    controller: mpsc::Receiver<super::controller::Request>,
 }
 pub fn channel() -> (Worker, Ui) {
     let pointer = Arc::new(Mutex::new(Pointer::default()));
     let (requests, receiver) = mpsc::channel();
+    let (controller, controller_receiver) = mpsc::channel();
     (
         Worker {
             pointer: pointer.clone(),
             requests,
             previous_down: false,
+            controller,
         },
         Ui {
             pointer,
             requests: receiver,
+            controller: controller_receiver,
         },
     )
 }
@@ -52,6 +57,15 @@ impl Ui {
     pub fn clear(&self) -> Result<(), String> {
         self.publish(Pointer::default())
     }
+    #[cfg(test)]
+    pub(super) fn controller_request(&self) -> super::controller::Request {
+        self.controller
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("registered controller did not reach its live UI consumer")
+    }
+    pub fn try_controller(&self) -> Result<super::controller::Request, mpsc::TryRecvError> {
+        self.controller.try_recv()
+    }
     pub fn try_recv(&self) -> Result<Request, mpsc::TryRecvError> {
         self.requests.try_recv()
     }
@@ -63,6 +77,31 @@ impl Drop for Ui {
     }
 }
 impl Worker {
+    pub(super) fn controller(
+        &self,
+        scene: u32,
+        mode: u32,
+        colour: openmt2001::hover_colour::Handle,
+    ) -> Result<bool, String> {
+        let (reply, answer) = mpsc::channel();
+        let request = super::controller::Request {
+            scene,
+            mode,
+            colour,
+            reply,
+        };
+        if self
+            .controller
+            .stall_send(request, openmt2001::stall_site!("controller send"))
+            .is_err()
+        {
+            return Ok(false);
+        }
+        match answer.stall_recv(openmt2001::stall_site!("controller reply")) {
+            Ok(result) => result.map(|()| true),
+            Err(_) => Ok(false),
+        }
+    }
     fn pointer(&self) -> Result<Pointer, String> {
         self.pointer
             .lock()

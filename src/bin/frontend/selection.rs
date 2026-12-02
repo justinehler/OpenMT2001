@@ -595,6 +595,26 @@ impl Assets {
         )
     }
 
+    /// Live controller queries must distinguish a miss from invalid geometry.
+    pub fn try_pick_with_policy(
+        &self,
+        camera: openmt2001::flyby::CameraSample,
+        scene: &openmt2001::render_scene::Scene,
+        point: [i32; 2],
+        previous: Option<Hit>,
+        policy: PickPolicy,
+        strategic: bool,
+    ) -> Result<Option<Hit>, String> {
+        self.try_pick_mode(
+            camera,
+            scene,
+            point,
+            previous,
+            policy.hover_mode(),
+            strategic,
+        )
+    }
+
     fn pick_mode(
         &self,
         camera: openmt2001::flyby::CameraSample,
@@ -604,16 +624,29 @@ impl Assets {
         mode: openmt2001::picking::HoverMode,
         strategic: bool,
     ) -> Option<Hit> {
+        self.try_pick_mode(camera, scene, point, previous, mode, strategic)
+            .ok()
+            .flatten()
+    }
+
+    fn try_pick_mode(
+        &self,
+        camera: openmt2001::flyby::CameraSample,
+        scene: &openmt2001::render_scene::Scene,
+        point: [i32; 2],
+        previous: Option<Hit>,
+        mode: openmt2001::picking::HoverMode,
+        strategic: bool,
+    ) -> Result<Option<Hit>, String> {
         use openmt2001::{camera as cpu, picking};
         if mode == picking::HoverMode::Disabled {
-            return None;
+            return Ok(None);
         }
         let frustum = CategoryFrustum::with_distance_scale(
             camera,
             scene.draw_distance_scale(),
             scene.world_size,
-        )
-        .ok()?;
+        )?;
         let view = frustum.view;
         let projection = &frustum.projection;
         let mut categories = Vec::new();
@@ -625,13 +658,11 @@ impl Assets {
             .enumerate()
             .filter(|(_, b)| b.flags & 1 == 0)
         {
-            let (bounds, visible) = frustum
-                .category(
-                    block.id,
-                    block.center,
-                    scene.category_model_heights.get(&block.id).copied(),
-                )
-                .ok()?;
+            let (bounds, visible) = frustum.category(
+                block.id,
+                block.center,
+                scene.category_model_heights.get(&block.id).copied(),
+            )?;
             let mut indices = Vec::new();
             let mut buildings = Vec::new();
             for (i, b) in scene
@@ -679,12 +710,12 @@ impl Assets {
             point,
             mode,
             strategic,
-        )
-        .ok()??;
-        Some(Hit {
+        )?;
+        let Some(hit) = hit else { return Ok(None) };
+        Ok(Some(Hit {
             category: category_indices[hit.category],
             building: hit.building.map(|i| building_indices[hit.category][i]),
-        })
+        }))
     }
 }
 
@@ -979,6 +1010,75 @@ mod tests {
             animated: false,
         })
         .unwrap()
+    }
+
+    #[test]
+    fn live_hover_query_reports_invalid_projection_and_keeps_a_real_miss_empty() {
+        let scene = synthetic_scene();
+        let assets = Assets::descriptor_test_assets(vec![], [0; 116]);
+        let mut camera = openmt2001::flyby::CameraSample {
+            eye: [0., 7., -90.],
+            target: [0., 7., 0.],
+            up: [0., 1., 0.],
+            vertical_fov: 47.,
+        };
+        let pick = |camera, policy| {
+            assets.try_pick_with_policy(camera, &scene, [317, 229], None, policy, false)
+        };
+        assert_eq!(pick(camera, PickPolicy::default()), Ok(None));
+        camera.vertical_fov = f32::NAN;
+        assert_eq!(
+            pick(camera, PickPolicy::default()),
+            Err("unsupported picking projection".into())
+        );
+        // Disabled picking never reaches the malformed query.
+        assert_eq!(
+            pick(
+                camera,
+                PickPolicy {
+                    disabled: true,
+                    ..Default::default()
+                }
+            ),
+            Ok(None)
+        );
+    }
+
+    #[test]
+    fn live_hover_query_propagates_invalid_category_geometry() {
+        let mut scene = synthetic_scene();
+        let assets = Assets::descriptor_test_assets(
+            vec![Block {
+                id: 0,
+                name: "Quarry Test Lot".into(),
+                text_id: 731,
+                kind: 0,
+                center: [0.; 2],
+                size: [76.; 2],
+                pavement_color: 0,
+                flags: 0,
+                street_sides: 0,
+            }],
+            [0; 116],
+        );
+        let camera = openmt2001::flyby::CameraSample {
+            eye: [0., 7., -90.],
+            target: [0., 7., 0.],
+            up: [0., 1., 0.],
+            vertical_fov: 47.,
+        };
+        scene.category_model_heights.insert(0, f32::NAN);
+        assert_eq!(
+            assets.try_pick_with_policy(
+                camera,
+                &scene,
+                [317, 229],
+                None,
+                PickPolicy::default(),
+                false
+            ),
+            Err("unsupported category model height".into())
+        );
     }
 
     #[test]

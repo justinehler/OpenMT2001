@@ -88,6 +88,7 @@ fn report_activity_live_host_refreshes_and_closes_on_registered_tick() {
                         task[12..16].fill(0);
                     }
                     let mut host = Host::new([0.; 3]); // local pause must still admit activity
+                    host.game_active = true;
                     let (subscription, stream) =
                         openmt2001::business_report::activity::subscribe(building, class);
                     host.report_activity = Some(subscription);

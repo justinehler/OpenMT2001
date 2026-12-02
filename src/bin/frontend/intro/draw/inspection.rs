@@ -152,11 +152,14 @@ impl Intro {
             let mode = picking.hover_mode();
             let picking_disabled = mode == openmt2001::picking::HoverMode::Disabled;
             let person_pool = mode.person_pool(view.strategic, self.camera_physical.left_shift());
-            let hovered = mode.update_hover(view.hovered, || {
+            let scheduled_controller = view.navigator_input.is_some();
+            let hovered = if scheduled_controller || picking_disabled {
+                view.hovered
+            } else {
                 view.scene_pointer()
                     .filter(|_| !person_pool)
-                    .and_then(|point| {
-                        self.assets.selection.pick_with_policy(
+                    .map(|point| {
+                        self.assets.selection.try_pick_with_policy(
                             view.camera,
                             &view.scene,
                             point,
@@ -165,7 +168,9 @@ impl Intro {
                             view.strategic,
                         )
                     })
-            });
+                    .transpose()?
+                    .flatten()
+            };
             let world_occupied =
                 view.world_caption_panel_occupied(&self.assets.time_panel, self.menu.as_ref());
             let world_visible = view.strategic
@@ -543,7 +548,8 @@ impl Intro {
             let caption_pointer =
                 view.world_caption_pointer(&self.assets.time_panel, self.menu.as_ref());
             let mut caption_hit = None;
-            if !picking_disabled
+            if !scheduled_controller
+                && !picking_disabled
                 && !(view.strategic
                     && matches!(mode, openmt2001::picking::HoverMode::Blocks(_))
                     && hovered.is_some())
@@ -630,13 +636,15 @@ impl Intro {
                 .camera_navigation
                 .as_ref()
                 .map_or(if view.strategic { 3 } else { 0 }, |n| n.mode());
-            let _ = view.hover_colour.clock.publish(
-                colour_target,
-                view.selected
-                    .map(|hit| crate::selection::hover_colour::property(hit.category)),
-                mode,
-                ui_occupied,
-            );
+            if !scheduled_controller {
+                let _ = view.hover_colour.clock.publish(
+                    colour_target,
+                    view.selected
+                        .map(|hit| crate::selection::hover_colour::property(hit.category)),
+                    mode,
+                    ui_occupied,
+                );
+            }
             if view.ui_graph.is_none() {
                 camera_live::focus::update_player_hint(view, &self.assets, self.menu.as_ref())?;
             }
