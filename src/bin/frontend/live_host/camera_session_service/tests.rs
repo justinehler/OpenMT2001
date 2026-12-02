@@ -209,6 +209,7 @@ fn actual_host_session_and_ui_assets_service_fresh_reads_before_late_fault() {
         let profile_scratch = openmt2001::fixtures::ScratchDirectory::new("TEXT_PROFILE");
         let save_scratch = openmt2001::fixtures::ScratchDirectory::new("TEXT_SAVES");
         let mut assets = crate::intro::Assets::load(crate::intro::Paths {
+            offline_seed: Some(0),
             compatibility: crate::compatibility::Mode::StrictV14,
             installer: path("OPENMT2001_INSTALLER"),
             ffmpeg: path("OPENMT2001_FFMPEG"),

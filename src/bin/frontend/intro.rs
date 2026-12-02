@@ -160,6 +160,8 @@ fn city_snapshot_interval(construction_active: bool) -> std::time::Duration {
 }
 
 pub struct Paths {
+    /// Offline fresh starts sample the clock unless a replay seed is explicit.
+    pub offline_seed: Option<u32>,
     pub compatibility: crate::compatibility::Mode,
     pub installer: PathBuf,
     pub ffmpeg: PathBuf,
@@ -493,6 +495,7 @@ impl Assets {
             backdrop.track
         );
         let inputs = Arc::new(SceneInputs {
+            offline_seed: paths.offline_seed,
             game_data,
             capabilities,
             compatibility: paths.compatibility,
@@ -574,6 +577,7 @@ fn test_game_data(executable: &[u8]) -> Arc<openmt2001::game_data::GameDataStore
 
 #[derive(Clone)]
 pub(crate) struct SceneInputs {
+    offline_seed: Option<u32>,
     /// Shared by Assets and every session/presentation worker for this source.
     game_data: Arc<openmt2001::game_data::GameDataStore>,
     capabilities: openmt2001::executable::notice::Report,
