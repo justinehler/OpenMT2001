@@ -1128,6 +1128,7 @@ impl Intro {
                 // 0x41a920 leaves comparison portraits enabled while chat owns
                 // the other primary controls; do not dispatch its mode buttons.
                 if button == winit::event::MouseButton::Left
+                    && !view.toolbar_right_held
                     && view.statistics_visible()
                     && let (Some(menu), Some(comparison), Some(chat)) = (
                         &self.menu,

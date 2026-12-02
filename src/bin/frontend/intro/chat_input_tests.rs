@@ -365,3 +365,30 @@ fn synthetic_focus_keys_cannot_edit_or_submit_the_retained_chat_draft() {
         assert!(panel.input.is_empty());
     });
 }
+
+#[test]
+#[ignore = "requires supplied host assets and an offscreen GPU; no window or session"]
+fn right_override_blocks_chat_portraits_and_retains_interrupted_release() {
+    with_intro(|intro| {
+        let first = portrait(intro, 1);
+        let second = portrait(intro, 2);
+        click(intro, first);
+        intro.inspection_text("Test draft");
+        let recipients = intro.inspection.as_ref().unwrap().chat_panel.recipients;
+        intro.inspection_mouse(MouseButton::Right, true);
+        click(intro, second);
+        assert_eq!(
+            intro.inspection.as_ref().unwrap().chat_panel.recipients,
+            recipients
+        );
+        intro.inspection_mouse(MouseButton::Right, false);
+        // The suppression gate must not clear a child's existing release latch.
+        mouse(intro, second, true);
+        intro.inspection_mouse(MouseButton::Right, true);
+        intro.inspection_mouse(MouseButton::Right, false);
+        mouse(intro, second, false);
+        let panel = &intro.inspection.as_ref().unwrap().chat_panel;
+        assert!(panel.recipients.0[1] && panel.recipients.0[2]);
+        assert_eq!(panel.input, b"Test draft");
+    });
+}
