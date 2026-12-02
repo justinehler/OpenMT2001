@@ -47,7 +47,11 @@ impl Layout {
     /// text origin, including the list's vertical inset and scroll offset.
     pub fn paint_subtotal_rule(&self, surface: &mut Surface, row: usize) {
         let [l, t, r, _] = self.line(row, false);
-        surface.line([l, t + 2.], [r, t + 2.], 0xffe55f49);
+        surface.line(
+            [l, t + 2.],
+            [r, t + 2.],
+            openmt2001::gameplay_values::panels::REPORT_SUBTOTAL_RULE_COLOR,
+        );
     }
     pub fn visible_rows(&self) -> usize {
         ((self.bounds[3] - self.bounds[1] - 5.) / ROW_PITCH).max(0.) as usize
@@ -69,6 +73,46 @@ pub struct PeoplePage {
     pub caption: [f32; 4],
     pub selector: [f32; 4],
     pub backing: [f32; 4],
+}
+
+/// Shared Poll children built at 40d080 from the main frame and image height.
+pub struct PollPage {
+    pub caption: [f32; 4],
+    pub summary: Layout,
+    pub body: Layout,
+}
+impl PollPage {
+    pub fn heading_band(&self) -> [f32; 4] {
+        let [l, _, r, _] = self.body.bounds;
+        let bottom = self.body.line(1, false)[1];
+        [
+            l,
+            bottom - openmt2001::gameplay_values::panels::POLL_HEADING_HEIGHT,
+            r,
+            bottom,
+        ]
+    }
+
+    pub fn new(main: [f32; 4], divider_height: u32) -> Self {
+        use openmt2001::gameplay_values::panels::{
+            POLL_BODY_TOP, POLL_CAPTION_BOTTOM, POLL_CAPTION_TOP, POLL_SUMMARY_BOTTOM_INSET,
+        };
+        let [l, t, r, b] = main;
+        Self {
+            caption: [l, t + POLL_CAPTION_TOP, r, t + POLL_CAPTION_BOTTOM],
+            summary: Layout {
+                bounds: [
+                    l,
+                    t + divider_height as f32 + POLL_CAPTION_TOP,
+                    r,
+                    t + POLL_BODY_TOP - POLL_SUMMARY_BOTTOM_INSET,
+                ],
+            },
+            body: Layout {
+                bounds: [l, t + POLL_BODY_TOP, r, b],
+            },
+        }
+    }
 }
 
 pub const PEOPLE_BACKING_COLOR: u32 = 0xcc183088;

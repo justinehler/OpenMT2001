@@ -201,3 +201,24 @@ pub const AUCTION_FRAMES: AuctionFrames = AuctionFrames {
         [[1, 20], [21, 70], [71, 239]],
     ],
 };
+
+/// Salmon separator shared by report lists.
+pub const REPORT_SUBTOTAL_RULE_COLOR: u32 = 0xffe55f49;
+
+/// Shared side-button backing images: normal, selected, hover and disabled.
+pub const SIDE_BUTTON_IMAGES: [usize; 4] = [191, 192, 193, 194];
+
+/// Name and cash offsets from the participant plate edges (0x414f90).
+pub const AUCTION_PARTICIPANT_TEXT_INSET: f32 = 2.;
+
+/// Shared Commission Poll caption and list offsets from the main frame.
+pub const POLL_CAPTION_TOP: f32 = 5.;
+pub const POLL_CAPTION_BOTTOM: f32 = 40.;
+pub const POLL_BODY_TOP: f32 = 50.;
+pub const POLL_SUMMARY_BOTTOM_INSET: f32 = 10.;
+/// Height of the Poll results heading band.
+pub const POLL_HEADING_HEIGHT: f32 = 10.;
+
+/// Font manager spacing and baseline used by strategic label widgets.
+pub const STRATEGIC_LABEL_GAP: i32 = -1;
+pub const STRATEGIC_LABEL_BASELINE: i32 = 0;

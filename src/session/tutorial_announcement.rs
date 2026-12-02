@@ -23,6 +23,9 @@ impl GeometryBinding for Geometry<'_> {
     fn model_height(&mut self, handle: u32) -> Result<f32, String> {
         self.0.model_height(handle)
     }
+    fn demolition_height(&mut self, handle: u32) -> Result<f32, String> {
+        self.0.demolition_height(handle)
+    }
 }
 
 impl Bridge<'_, '_, '_, '_> {

@@ -343,6 +343,13 @@ impl View {
             self.shown = None;
         }
     }
+    pub fn enabled_cursor_hover(&self, assets: &Assets, pointer: Option<[f32; 2]>) -> bool {
+        self.open
+            && self.quit_prompt.request().is_none()
+            && pointer
+                .and_then(|p| assets.button(p))
+                .is_some_and(|button| !self.save_disabled || button != Button::Save)
+    }
     pub fn mouse(
         &mut self,
         assets: &Assets,
@@ -441,6 +448,29 @@ mod tests {
         }
         assert_eq!(assets.logo().len(), 1);
         assert_eq!(assets.logo()[0].alpha, [255; 6]);
+    }
+
+    #[test]
+    fn options_cursor_tracks_hover_hold_disabled_save_and_quit_modal() {
+        let assets = Assets::test_menu();
+        let mut view = View::default();
+        assert!(!view.enabled_cursor_hover(&assets, Some([5., 5.])));
+        view.open(true);
+        for x in [5., 25., 45., 65.] {
+            let point = Some([x, 5.]);
+            assert!(view.enabled_cursor_hover(&assets, point));
+            view.mouse(&assets, point, true);
+            assert!(view.enabled_cursor_hover(&assets, point));
+            view.mouse(&assets, None, false);
+        }
+        view.set_save_disabled(true);
+        assert!(!view.enabled_cursor_hover(&assets, Some([25., 5.])));
+        assert!(view.enabled_cursor_hover(&assets, Some([5., 5.])));
+        assert!(!view.enabled_cursor_hover(&assets, None));
+        assert!(!view.enabled_cursor_hover(&assets, Some([90., 90.])));
+        view.mouse(&assets, Some([65., 5.]), true);
+        view.mouse(&assets, Some([65., 5.]), false);
+        assert!(!view.enabled_cursor_hover(&assets, Some([5., 5.])));
     }
 
     #[test]

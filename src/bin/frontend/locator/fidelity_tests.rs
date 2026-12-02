@@ -610,3 +610,148 @@ fn portrait_names_use_source_assignment_order_for_actual_button_actions() {
         None
     );
 }
+
+#[test]
+fn poll_caption_and_resident_summary_follow_shared_frame_and_active_image() {
+    let mut assets = people_entry_tests::synthetic_assets();
+    assets.bounds = [43.25, 29.75, 218.25, 351.75];
+    assets.tab = font();
+    assets.text_palette = [0xffaabbcc; 18];
+    assets.text_palette[report_text::VALUE_PALETTE] = 0xffddeeff;
+    assets.strings = vec![Vec::new(); 1466];
+    assets.strings[1465] = encoded("Choose a parcel.");
+    assets.strings[25] = encoded("Residents");
+    assets.strings[1138] = encoded("There are no residents to interview in this parcel.");
+    assets.block_labels[0] = encoded("QUARTZ HILL");
+    assets.offer_buttons = [[91, 19], [117, 28], [151, 37]].map(|size| {
+        std::array::from_fn(|_| {
+            let mut surface = Surface::solid();
+            [surface.width, surface.height] = size;
+            surface
+        })
+    });
+    for display in [
+        [640, 480],
+        [800, 600],
+        [1024, 768],
+        [1280, 960],
+        [1600, 1200],
+    ] {
+        assets.update_city_header(display);
+        let (bank, divisor) = ui::resolution_bank(display);
+        let height = assets.offer_buttons[bank][0].height * 480 / divisor[1];
+        let page = report_text::PollPage::new(assets.bounds, height);
+        for selected in [false, true] {
+            let mut state = refresh_ui_tests::fresh();
+            if selected {
+                state.poll_category = Some(0);
+                state.polls = Some(std::array::from_fn(|_| Default::default()));
+            }
+            let mut actual = vec![Surface::solid()];
+            assets
+                .poll_report(&state, None, &mut actual, &mut Surface::solid())
+                .unwrap();
+            let mut expected = vec![Surface::solid()];
+            report_text::paint_title(
+                &mut expected,
+                &assets.tab,
+                page.caption,
+                if selected {
+                    &assets.block_labels[0]
+                } else {
+                    &assets.strings[1465]
+                },
+                report_text::Align::Middle,
+                assets.text_palette[0],
+            )
+            .unwrap();
+            if selected {
+                report_text::paint_information_pair(
+                    &mut expected,
+                    &assets.tab,
+                    &page.summary,
+                    0,
+                    [&assets.strings[25], &encoded("0")],
+                    &assets.text_palette,
+                )
+                .unwrap();
+                report_text::paint_message(
+                    &mut expected,
+                    &assets.tab,
+                    &page.body,
+                    &assets.strings[1138],
+                    assets.text_palette[0],
+                )
+                .unwrap();
+            }
+            assert_eq!(
+                actual[0].vertices, expected[0].vertices,
+                "{display:?} selected={selected}"
+            );
+        }
+    }
+}
+
+#[test]
+fn poll_ranked_rows_use_body_geometry_and_keep_full_size_counts() {
+    let mut assets = people_entry_tests::synthetic_assets();
+    assets.bounds = [41., 37., 251., 317.];
+    assets.tab = font();
+    assets.text_palette = [0xffffffff; 18];
+    assets.text_palette[16] = 0xff123456;
+    assets.text_palette[17] = 0xff654321;
+    assets.strings = vec![Vec::new(); 1466];
+    assets.strings[25] = encoded("Population");
+    assets.strings[26] = encoded("Requests");
+    assets.strings[1] = encoded("Quartz");
+    assets.strings[2] = encoded("Linen");
+    assets.block_labels[0] = encoded("NORTH PIER");
+    let mut commodities = [[0; 0x1c]; 32];
+    for (id, label) in [1u32, 2].into_iter().enumerate() {
+        commodities[id][8..12].copy_from_slice(&label.to_le_bytes());
+    }
+    let mut state = refresh_ui_tests::fresh();
+    state.poll_category = Some(0);
+    state.polls = Some(std::array::from_fn(|_| Default::default()));
+    let poll = &mut state.polls.as_mut().unwrap()[0];
+    poll.residents = 87;
+    poll.counts[..2].copy_from_slice(&[21, 53]);
+    let page = assets.poll_layout();
+    let mut actual = vec![Surface::solid()];
+    let mut solid = Surface::solid();
+    assets
+        .poll_report(&state, Some(&commodities), &mut actual, &mut solid)
+        .unwrap();
+    // The final glyphs are the two ranked label/value pairs, after caption,
+    // summary and heading. Compare against the shared full-size list painter.
+    let mut expected = vec![Surface::solid()];
+    for (row, label, count) in [(1, 2, "53"), (2, 1, "21")] {
+        report_text::paint_information_pair(
+            &mut expected,
+            &assets.tab,
+            &page.body,
+            row,
+            [&assets.strings[label], &encoded(count)],
+            &assets.text_palette,
+        )
+        .unwrap();
+    }
+    let tail = actual[0].vertices.len() - expected[0].vertices.len();
+    assert_eq!(actual[0].vertices[tail..], expected[0].vertices);
+    assert!(
+        !solid.vertices.is_empty(),
+        "the result heading retains its band"
+    );
+    let before = actual[0].vertices.len();
+    state.polls.as_mut().unwrap()[0].counts.fill(0);
+    let mut empty = vec![Surface::solid()];
+    let mut solid = Surface::solid();
+    assets
+        .poll_report(&state, Some(&commodities), &mut empty, &mut solid)
+        .unwrap();
+    assert!(solid.vertices.is_empty());
+    assert_eq!(
+        before - empty[0].vertices.len(),
+        expected[0].vertices.len() + assets.strings[26].len() * 6
+    );
+}

@@ -2084,6 +2084,19 @@ impl Assets {
         let rows = businesses.rows(category, state.property_tab, previous);
         let period = matches!(state.property_tab, 2 | 3) && !matches!(rows, [Row::Empty]);
         if period {
+            // 401130 paints the selector backing inside the arrow endpoints.
+            let [left, top, _, bottom] = self.period_bounds[0];
+            let mut band = Surface::solid();
+            band.rect(
+                [
+                    left + 2.,
+                    top + 2.,
+                    self.period_bounds[1][0] + 5.,
+                    bottom - 2.,
+                ],
+                [report_text::PEOPLE_BACKING_COLOR; 4],
+            );
+            surfaces.push(band);
             for i in 0..2 {
                 self.control_surface(
                     surfaces,
@@ -2802,20 +2815,12 @@ impl Assets {
                         continue;
                     }
                     let point = world_overlay_point(clip, canvas);
-                    let label = crate::strategic_labels::label_point(
+                    let mut fonts = self.ownership_fonts.clone();
+                    for q in crate::strategic_labels::label_glyphs(
+                        &self.ownership_tab,
+                        &self.short_labels[id],
                         point,
                         self.ownership_label_widths[id],
-                    );
-                    let mut fonts = self.ownership_fonts.clone();
-                    for q in openmt2001::font::Font::parse(&self.ownership_tab)?.layout(
-                        &self.short_labels[id],
-                        openmt2001::font::Layout {
-                            origin: [label[0].trunc() + 2., label[1].trunc()],
-                            depth: 0.5,
-                            scale: 1.,
-                            gap: 0,
-                            baseline: -1,
-                        },
                     )? {
                         fonts[q.page].quad(
                             q.positions.map(|p| [p[0], p[1]]),
@@ -2967,7 +2972,12 @@ impl Assets {
             }
             if state.body_open() && state.poll_info {
                 surfaces.extend(self.navigator_title(&self.strings[11])?);
-                self.poll_report(state, scene, &mut fonts)?;
+                self.poll_report(
+                    state,
+                    scene.saved_commodity_rows.as_ref(),
+                    &mut fonts,
+                    &mut solid,
+                )?;
             } else if state.body_open() && state.city_info {
                 solid.rect(self.city_header, [self.text_palette[17]; 4]);
                 if state.rights_mode {
@@ -3112,15 +3122,11 @@ impl Assets {
             self.text_palette[0],
         )
     }
-    // 40d080/40df1f configure the poll name with centred style1; 40f550
-    // replaces its initial text with the selected block or prompt1465.
-    fn poll_caption(
-        &self,
-        fonts: &mut [Surface],
-        text: &[u8],
-        bounds: [f32; 4],
-    ) -> Result<(), String> {
-        paint_poll_caption(fonts, &self.tab, text, bounds, self.text_palette[0])
+    fn poll_layout(&self) -> report_text::PollPage {
+        // 40d080 queries the same primary image used by the offer button.
+        let (bank, divisor) = ui::resolution_bank(self.display);
+        let divider_height = self.offer_buttons[bank][0].height * 480 / divisor[1];
+        report_text::PollPage::new(self.bounds, divider_height)
     }
 
     fn locate_list(&self, state: &Locator) -> Result<Vec<Surface>, String> {
@@ -3208,83 +3214,84 @@ impl Assets {
     fn poll_report(
         &self,
         state: &Locator,
-        scene: &Scene,
+        commodities: Option<&[[u8; 0x1c]; 32]>,
         fonts: &mut [Surface],
+        solid: &mut Surface,
     ) -> Result<(), String> {
-        let Some(poll) = state
+        let page = self.poll_layout();
+        let poll = state
             .poll_category
-            .and_then(|i| state.polls.as_ref().and_then(|p| p.get(i)))
-        else {
-            return self.poll_caption(fonts, &self.strings[1465], [32., 32., 187., 48.]);
+            .and_then(|i| state.polls.as_ref().and_then(|p| p.get(i)));
+        let caption = if poll.is_some() {
+            state
+                .poll_category
+                .and_then(|i| self.block_labels.get(i))
+                .unwrap_or(&self.strings[1465])
+        } else {
+            &self.strings[1465]
         };
-        if let Some(label) = state.poll_category.and_then(|i| self.block_labels.get(i)) {
-            self.poll_caption(fonts, label, [32., 23., 187., 35.])?;
-        }
-        ui::text_fit(
+        // 411c90 puts both the empty prompt and selected name in +ab4.
+        paint_poll_caption(
             fonts,
             &self.tab,
-            &self.strings[25],
-            [32., 40., 147., 54.],
-            false,
-            0xffffffff,
+            caption,
+            page.caption,
+            self.text_palette[0],
         )?;
+        let Some(poll) = poll else {
+            return Ok(());
+        };
         let count: Vec<_> = poll.residents.to_string().bytes().map(|b| b - 32).collect();
-        ui::text_fit(
+        report_text::paint_information_pair(
             fonts,
             &self.tab,
-            &count,
-            [148., 40., 187., 54.],
-            true,
-            0xffffffff,
+            &page.summary,
+            0,
+            [&self.strings[25], &count],
+            &self.text_palette,
         )?;
         if poll.residents == 0 {
-            let (offsets, copy) =
-                openmt2001::prompt_queue::wrap_with_gap(&self.tab, &self.strings[1138], 155, -1)?;
-            for (i, pair) in offsets.windows(2).enumerate() {
-                let end = (pair[1] - 1).min(copy.len());
-                let start = pair[0].min(end);
+            report_text::paint_message(
+                fonts,
+                &self.tab,
+                &page.body,
+                &self.strings[1138],
+                self.text_palette[0],
+            )?;
+        } else if let Some(commodities) = commodities {
+            let ranked = poll.ranked();
+            // 4122f0 only appends the heading when there is a nonzero result.
+            if !ranked.is_empty() {
+                let mut heading = page.body.line(0, false);
+                heading[3] += report_text::ROW_PITCH;
                 ui::text(
                     fonts,
                     &self.tab,
-                    &copy[start..end],
-                    [32., 58. + i as f32 * 13., 187., 100.],
+                    &self.strings[26],
+                    heading,
                     false,
-                    0xffffffff,
+                    self.text_palette[16],
                 )?;
+                solid.rect(page.heading_band(), [self.text_palette[17]; 4]);
             }
-        } else if let Some(commodities) = &scene.saved_commodity_rows {
-            ui::text_fit(
-                fonts,
-                &self.tab,
-                &self.strings[26],
-                [32., 58., 187., 72.],
-                false,
-                0xffffd080,
-            )?;
-            for (i, (id, count)) in poll.ranked().iter().enumerate() {
-                let label =
-                    u32::from_le_bytes(commodities[*id][8..12].try_into().unwrap()) as usize;
+            let mut row = 1;
+            for (id, count) in ranked {
+                if row >= page.body.visible_rows() {
+                    break;
+                }
+                let label = u32::from_le_bytes(commodities[id][8..12].try_into().unwrap()) as usize;
                 let label = self
                     .strings
                     .get(label)
                     .ok_or("poll commodity label outside language")?;
-                let y = 76. + i as f32 * 12.;
-                ui::text_fit(
-                    fonts,
-                    &self.tab,
-                    label,
-                    [32., y, 157., y + 12.],
-                    false,
-                    0xffffffff,
-                )?;
                 let count: Vec<_> = count.to_string().bytes().map(|b| b - 32).collect();
-                ui::text_fit(
+                row += report_text::paint_information_pair(
                     fonts,
                     &self.tab,
-                    &count,
-                    [158., y, 187., y + 12.],
-                    true,
-                    0xffffffff,
+                    &page.body,
+                    row,
+                    [label, &count],
+                    &self.text_palette,
                 )?;
             }
         }
@@ -4853,7 +4860,7 @@ fn paint_poll_caption(
     bounds: [f32; 4],
     color: u32,
 ) -> Result<(), String> {
-    report_text::paint_title(pages, tab, bounds, text, report_text::Align::Centre, color)?;
+    report_text::paint_title(pages, tab, bounds, text, report_text::Align::Middle, color)?;
     Ok(())
 }
 
@@ -8072,3 +8079,7 @@ fn peer_names_all_bytes_lengths_and_tokens_draw_in_finance_titles() {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "locator/report_decoration_tests.rs"]
+mod report_decoration_tests;

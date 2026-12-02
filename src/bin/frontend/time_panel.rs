@@ -16,6 +16,7 @@ mod timestamp_tests;
 pub use openmt2001::time_panel::{DisplayState, Runtime, Widget, instance_passes};
 
 const PANEL: &str = "gamedata2/brand_new_panels/top_right_panel_v2.tm";
+const AUCTION_PANEL: &str = "gamedata2/brand_new_panels/top_right_panel.tm";
 const VIEW: [f32; 16] = [
     2. / 640.,
     0.,
@@ -40,6 +41,7 @@ fn inside(rect: [f32; 4], point: [f32; 2]) -> bool {
 }
 
 /// Original425120 and4254f0 use supplied textured overlays at full bounds.
+#[cfg(test)]
 fn bottom_controls(manager: [f32; 4], speed: [f32; 4], fast: bool) -> [(usize, [f32; 4]); 4] {
     bottom_controls_with_state(manager, speed, fast, false, None, None)
 }
@@ -286,6 +288,8 @@ fn player(status: &crate::live_host::Status) -> (String, Option<usize>) {
 
 pub struct Assets {
     regions: [[f32; 4]; 14],
+    auction_regions: [[f32; 4]; 14],
+    auction_frame: Vec<Surface>,
     manager_bounds: [f32; 4],
     speed_bounds: [f32; 4],
     options_button: Surface,
@@ -371,18 +375,42 @@ impl Assets {
             "TIME_CASH_AREA",
             "TIME_CHANCE_ICON",
         ];
-        let regions = names
-            .map(|name| {
-                regions
-                    .iter()
-                    .find(|region| region.name == name)
-                    .map(|region| region.bounds)
-                    .ok_or_else(|| format!("Original top-right region {name} missing"))
-            })
-            .into_iter()
-            .collect::<Result<Vec<_>, _>>()?
-            .try_into()
-            .map_err(|_| "Original top-right region count")?;
+        let region_bounds = |regions: &[openmt2001::ui_mesh::Region], auction: bool| {
+            names
+                .map(|name| {
+                    regions
+                        .iter()
+                        .find(|region| region.name == name)
+                        .map(|region| region.bounds)
+                        // The auction mesh has no separate card-column backing.
+                        .or_else(|| {
+                            (auction && name == "TIME_PLAYER_BACKING_GREY").then_some([0.; 4])
+                        })
+                        .ok_or_else(|| format!("Original top-right region {name} missing"))
+                })
+                .into_iter()
+                .collect::<Result<Vec<_>, _>>()?
+                .try_into()
+                .map_err(|_| "Original top-right region count".to_owned())
+        };
+        let regions = region_bounds(&regions, false)?;
+        // The auction group registers a distinct header model.
+        let entry = index
+            .find(AUCTION_PANEL)
+            .ok_or("Auction top-right panel missing")?;
+        let mesh = openmt2001::mesh::CachedMesh::parse(
+            archive
+                .get(entry.offset as usize..(entry.offset + entry.length) as usize)
+                .ok_or("Auction top-right panel outside archive")?,
+        )?;
+        let auction = openmt2001::ui_mesh::regions(&mesh, 0)?;
+        let auction_regions = region_bounds(&auction, true)?;
+        let borders = auction
+            .iter()
+            .filter(|region| region.name.starts_with("TIME_BORDER"))
+            .map(|region| region.part)
+            .collect::<Vec<_>>();
+        let auction_frame = ui::panel_base(index, archive, AUCTION_PANEL, &borders)?.0;
         let nav_entry = index
             .find("gamedata2/brand_new_panels/new_nav_bottom.tm")
             .ok_or("Original bottom navigation panel missing")?;
@@ -497,6 +525,8 @@ impl Assets {
             .map(|row| row.color);
         Ok(Self {
             regions,
+            auction_regions,
+            auction_frame,
             manager_bounds,
             speed_bounds,
             options_button,
@@ -518,12 +548,19 @@ impl Assets {
             backing_color: panel_colors.body(),
         })
     }
+    fn regions_in_mode(&self, auction: bool) -> &[[f32; 4]; 14] {
+        if auction {
+            &self.auction_regions
+        } else {
+            &self.regions
+        }
+    }
     pub fn button(&self, pointer: [f32; 2]) -> Option<Button> {
         self.button_in_mode(pointer, false)
     }
     pub fn button_in_mode(&self, pointer: [f32; 2], auction: bool) -> Option<Button> {
         button_at(
-            &self.regions,
+            self.regions_in_mode(auction),
             self.manager_bounds,
             self.speed_bounds,
             pointer,
@@ -535,7 +572,7 @@ impl Assets {
         self.contains_in_mode(pointer, false)
     }
     pub fn contains_in_mode(&self, pointer: [f32; 2], auction: bool) -> bool {
-        inside(self.regions[0], pointer)
+        inside(self.regions_in_mode(auction)[0], pointer)
             || !auction
                 && (inside(self.manager_bounds, pointer) || inside(self.speed_bounds, pointer))
     }
@@ -587,7 +624,7 @@ impl Assets {
         pressed: Option<Button>,
     ) -> Result<(Vec<Surface>, Vec<Surface>), String> {
         let speed = display.speed;
-        let clock = self.surfaces_with_controls(display, false, speed_disabled, hover, pressed)?;
+        let clock = self.header_surfaces(display, normal, hover, pressed)?;
         let mut bottom = Vec::new();
         if normal {
             for (texture, bounds) in bottom_controls_with_state(
@@ -622,29 +659,39 @@ impl Assets {
         hover: Option<Button>,
         pressed: Option<Button>,
     ) -> Result<Vec<Surface>, String> {
+        let (mut header, bottom) =
+            self.split_surfaces(display, normal, speed_disabled, hover, pressed)?;
+        header.splice(2..2, bottom);
+        Ok(header)
+    }
+    fn header_surfaces(
+        &self,
+        display: Display<'_>,
+        normal: bool,
+        hover: Option<Button>,
+        pressed: Option<Button>,
+    ) -> Result<Vec<Surface>, String> {
+        let regions = self.regions_in_mode(!normal);
         let Display {
             year,
             hour,
             fraction,
-            speed,
+            speed: _,
             name,
             cash,
             character,
             cash_icon_phase,
         } = display;
         let mut backdrop = Surface::solid();
-        backdrop.rect(self.regions[0], [self.backing_color; 4]);
-        backdrop.rect(
-            self.regions[1],
-            [0xff909090, 0xff909090, 0x7f909090, 0x7f909090],
-        );
+        backdrop.rect(regions[0], [self.backing_color; 4]);
+        backdrop.rect(regions[1], [0xff909090, 0xff909090, 0x7f909090, 0x7f909090]);
         if let Some(character) = character {
             let color = *self
                 .character_colors
                 .get(character)
                 .ok_or("Time player character outside palette")?;
             backdrop.rect(
-                self.regions[2],
+                regions[2],
                 [
                     color.wrapping_sub(0x01000000),
                     color.wrapping_sub(0x01000000),
@@ -653,14 +700,10 @@ impl Assets {
                 ],
             );
         }
-        backdrop.rect(
-            self.regions[3],
-            [0x4c909090, 0x4c909090, 0x7f909090, 0x7f909090],
-        );
-        // Original43c3a0 submits all14 model parts after4286b0's backing.
-        // Their transformed depth is0.600..1.000, behind the backing at0.5
-        // under native state1's depth-write/LESS_EQUAL. The named border
-        // parts therefore contribute no visible pixels (native mesh gate).
+        if normal {
+            backdrop.rect(regions[3], [0x4c909090, 0x4c909090, 0x7f909090, 0x7f909090]);
+        }
+        // Auction border geometry is retained separately from the runtime fills.
         let icon = |source: &Surface, bounds: [f32; 4]| {
             let mut surface = source.clone();
             let [l, t, r, b] = bounds;
@@ -671,7 +714,7 @@ impl Assets {
             );
             surface
         };
-        let options = self.regions[9];
+        let options = regions[9];
         let mut font = self.font.clone();
         let mut label = |encoded: &[u8], bounds, center, palette: usize| -> Result<(), String> {
             for quad in text_quads(&self.tab, encoded, bounds, center)? {
@@ -687,12 +730,12 @@ impl Assets {
         };
         label(
             &clock_text(hour, fraction, year, &self.am_pm[0], &self.am_pm[1]),
-            self.regions[8],
+            regions[8],
             true,
             0,
         )?;
         let name = name.bytes().map(|b| b.wrapping_sub(32)).collect::<Vec<_>>();
-        label(&name, self.regions[11], false, 0)?;
+        label(&name, regions[11], false, 0)?;
         if let Some(cash) = cash {
             let mut text = ui::decimal2(cash.abs())?
                 .bytes()
@@ -706,12 +749,7 @@ impl Assets {
             if cash < 0. {
                 text.insert(0, b'-' - 32);
             }
-            label(
-                &text,
-                self.regions[12],
-                false,
-                if cash < 0. { 6 } else { 0 },
-            )?;
+            label(&text, regions[12], false, if cash < 0. { 6 } else { 0 })?;
         }
         let mut buttons = self.button_font.clone();
         for quad in text_quads_with_offset(&self.button_tab, &self.options, options, true, 0)? {
@@ -732,38 +770,21 @@ impl Assets {
             &self.generic[options_texture]
         };
         let mut surfaces = vec![backdrop, icon(options_source, options)];
-        let bottom = if !speed_disabled && hover.is_none() && pressed.is_none() {
-            bottom_controls(self.manager_bounds, self.speed_bounds, speed == 4)
-        } else {
-            bottom_controls_with_state(
-                self.manager_bounds,
-                self.speed_bounds,
-                speed == 4,
-                speed_disabled,
-                hover,
-                pressed,
-            )
-        };
-        for (texture, bounds) in bottom.into_iter().filter(|_| normal) {
-            surfaces.push(icon(
-                self.generic
-                    .get(texture)
-                    .ok_or("Original bottom control texture missing")?,
-                bounds,
-            ));
+        if !normal {
+            surfaces.extend(self.auction_frame.iter().cloned());
         }
         if let Some(character) = character {
             let texture = *[147, 144, 150, 153, 156, 159, 162, 165, 168, 171]
                 .get(character)
                 .ok_or("Time player character outside icons")?;
-            surfaces.push(icon(&self.generic[texture], self.regions[6]));
+            surfaces.push(icon(&self.generic[texture], regions[6]));
         }
-        surfaces.push(icon(&self.generic[11], self.regions[7]));
+        surfaces.push(icon(&self.generic[11], regions[7]));
         surfaces.push(icon(
             &self.generic[if cash_icon_phase & 31 > 16 { 180 } else { 10 }],
-            self.regions[10],
+            regions[10],
         ));
-        for points in clock_hands(self.regions[7], hour, fraction) {
+        for points in clock_hands(regions[7], hour, fraction) {
             let mut hand = self.generic[127].clone();
             hand.quad(
                 points,
@@ -1254,6 +1275,8 @@ mod tests {
         }
         super::Assets {
             regions: [[0., 0., 100., 30.]; 14],
+            auction_regions: [[120., 40., 240., 75.]; 14],
+            auction_frame: vec![],
             manager_bounds: [570., 450., 590., 470.],
             speed_bounds: [600., 450., 620., 470.],
             options_button: Surface::solid(),
@@ -1275,6 +1298,58 @@ mod tests {
             palettes: [0xffffffff; 18],
             character_colors: [0xffffffff; 10],
             backing_color: 0xffffffff,
+        }
+    }
+
+    #[test]
+    fn auction_header_uses_its_own_full_width_backing_and_authored_frames() {
+        let mut assets = synthetic_assets();
+        assets.regions[2] = [5., 35., 75., 70.];
+        assets.regions[3] = [76., 35., 95., 70.];
+        assets.auction_regions[2] = [5., 35., 95., 70.];
+        let mut border = crate::ui::Surface::solid();
+        border.pixels = vec![17, 23, 41, 255];
+        border.rect([4., 34., 96., 35.], [u32::MAX; 4]);
+        assets.auction_frame.push(border.clone());
+        let display = || super::Display {
+            year: 2041,
+            hour: 7,
+            fraction: 13,
+            speed: 1,
+            name: "Alpha",
+            cash: Some(123.),
+            character: Some(0),
+            cash_icon_phase: 0,
+        };
+        for normal in [true, false] {
+            let surfaces = assets
+                .surfaces_with_controls(display(), normal, false, None, None)
+                .unwrap();
+            let (header, bottom) = assets
+                .split_surfaces(display(), normal, false, None, None)
+                .unwrap();
+            assert_eq!(header[0].vertices, surfaces[0].vertices);
+            assert_eq!(bottom.is_empty(), !normal);
+            // Background, clock band, player band; only the city adds a card column.
+            assert_eq!(header[0].vertices.len(), if normal { 4 } else { 3 } * 6);
+            let bounds = if normal {
+                assets.regions[2]
+            } else {
+                assets.auction_regions[2]
+            };
+            let band = &header[0].vertices[12..18];
+            assert_eq!(
+                band.iter().map(|v| v[0]).fold(f32::NEG_INFINITY, f32::max),
+                bounds[2]
+            );
+            for drawn in [&header, &surfaces] {
+                assert_eq!(
+                    drawn
+                        .iter()
+                        .any(|s| s.pixels == border.pixels && s.vertices == border.vertices),
+                    !normal
+                );
+            }
         }
     }
 
