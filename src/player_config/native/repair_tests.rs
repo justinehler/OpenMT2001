@@ -87,3 +87,61 @@ fn path_override_can_repair_one_corrupt_saved_file_without_losing_other_paths() 
     assert_eq!(repaired.language, original.language);
     assert_eq!(std::fs::read(file).unwrap(), bytes);
 }
+
+#[test]
+fn published_patch_sync_failure_keeps_the_prepared_game_files() {
+    struct PatchUi {
+        folder: Option<PathBuf>,
+        patch: Option<PathBuf>,
+        errors: Vec<String>,
+    }
+    impl Dialogs for PatchUi {
+        fn pick_folder(&mut self) -> Option<PathBuf> {
+            self.folder.take()
+        }
+        fn pick_patch(&mut self, _: &str) -> PatchChoice {
+            self.patch
+                .take()
+                .map(PatchChoice::File)
+                .unwrap_or(PatchChoice::Skip)
+        }
+        fn retry(&mut self, message: &str) -> bool {
+            self.errors.push(message.into());
+            false
+        }
+        fn continue_version(&mut self, _: &str) -> bool {
+            true
+        }
+    }
+    let root = tempfile::tempdir().unwrap();
+    let paths = crate::player_config::discovery::tests::tree(&root.path().join("source"));
+    std::fs::write(paths.assets.join("parameters/example.prm"), b"qz8-elm72").unwrap();
+    let patch = root.path().join("patch.exe");
+    crate::patch::tests::synthetic_patch(&patch);
+    let file = root.path().join("settings/config.json");
+    Config::default().save(&file).unwrap();
+    let mut ui = PatchUi {
+        folder: Some(paths.assets),
+        patch: Some(patch),
+        errors: vec![],
+    };
+    crate::durable_write::fail_next_post_publication_sync();
+    assert!(
+        resolve_setup_with_data(true, &file, GamePaths::default(), &mut ui, || Ok(root
+            .path()
+            .join("data")))
+        .unwrap()
+        .is_none()
+    );
+    assert!(
+        ui.errors
+            .iter()
+            .any(|message| message.contains("saved new settings")
+                && message.contains("game files are kept")),
+        "{:?}",
+        ui.errors
+    );
+    let selected = Config::load(&file).unwrap().game.unwrap();
+    assert!(selected.assets.is_dir());
+    selected.validate().unwrap();
+}

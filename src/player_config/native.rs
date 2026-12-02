@@ -418,7 +418,7 @@ fn optional_patch(
                 )
                 .map_err(|e| e.to_string())?;
                 if !dialogs.confirm_disc(&format!("Patch staging and overlay need {} bytes under '{}'; {available} bytes available. Your source and patch stay unchanged. Continue?", plan.total_bytes, data.display())) { return Ok(None); }
-                let staged = match dialogs.extract_patch(&plan, &data) {
+                let mut staged = match dialogs.extract_patch(&plan, &data) {
                     Ok(staged) => staged,
                     Err(error)
                         if error.ends_with("Extraction cancelled; configuration unchanged") =>
@@ -432,6 +432,7 @@ fn optional_patch(
                         return Ok(None);
                     }
                 };
+                staged.watch_publication(file);
                 let mut updated = config.clone();
                 staged.record(&mut updated);
                 let mut report = SetupReport::inspect(source, &staged.paths)?;
@@ -658,6 +659,7 @@ fn resolve_workflow(
                         return Ok(None);
                     }
                     let mut staged = dialogs.extract_disc(&plan, &data)?;
+                    staged.watch_publication(path);
                     let mut source = SourceSpec::inspect(&folder, &staged.paths, false)?;
                     for (flag, value) in overrides {
                         staged.paths.set_path(flag, value.clone());

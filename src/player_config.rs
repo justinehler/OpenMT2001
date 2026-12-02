@@ -16,6 +16,7 @@ pub mod disc;
 mod discovery;
 pub mod patch_overlay;
 pub mod setup_report;
+mod staging;
 pub(crate) mod validation;
 pub use discovery::{VersionNotice, discover, languages, loading_image, version_notice};
 pub use validation::validate_profile_textures;
@@ -288,7 +289,13 @@ impl Config {
             }
             Ok(())
         };
-        write().map_err(|e| format!("OpenMT2001 could not save settings at '{}': {e}. Free some disk space and check that your user settings folder is writable, then try setup again.", path.display()))
+        write().map_err(|error| {
+            if error.downcast_ref::<std::io::Error>().is_some_and(crate::durable_write::publication_occurred) {
+                format!("OpenMT2001 saved new settings at '{}', but could not confirm that the disk finished saving them: {error}. Your game files are kept. Close and reopen OpenMT2001 to try this setup; check free disk space and write permissions.", path.display())
+            } else {
+                format!("OpenMT2001 could not save settings at '{}': {error}. Free some disk space and check that your user settings folder is writable, then try setup again.", path.display())
+            }
+        })
     }
 }
 

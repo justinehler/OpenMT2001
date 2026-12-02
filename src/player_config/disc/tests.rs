@@ -521,3 +521,27 @@ fn original_disc_folder_and_iso_match_every_preserved_engine_file() {
         );
     }
 }
+
+#[test]
+fn published_config_sync_failure_keeps_the_import_it_names() {
+    let scratch = crate::fixtures::ScratchDirectory::new("DISC_PUBLICATION_SYNC_FAULT");
+    let source = scratch.0.join("source");
+    synthetic(&source);
+    let Detected::Disc(plan) = detect(&source).unwrap() else {
+        panic!("disc fixture")
+    };
+    let staged = plan
+        .extract(&scratch.0.join("data"), |_| Ok(u64::MAX), |_| true)
+        .unwrap();
+    let paths = staged.paths.clone();
+    let file = scratch.0.join("settings/config.json");
+    crate::durable_write::fail_next_post_publication_sync();
+    let error = staged.save(&mut Config::default(), &file).unwrap_err();
+    assert!(error.contains("published"), "{error}");
+    assert_eq!(Config::load(&file).unwrap().game, Some(paths.clone()));
+    assert!(
+        paths.assets.is_dir(),
+        "a published configuration must not point at deleted imported files"
+    );
+    paths.validate().unwrap();
+}

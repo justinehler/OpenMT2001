@@ -328,7 +328,10 @@ impl DiscPlan {
             }) {
                 return Err(cancelled());
             }
-            Ok(StagedGame { directory, paths })
+            Ok(StagedGame {
+                directory: directory.into(),
+                paths,
+            })
         };
         run().map_err(|e| format!("Disc extraction did not finish: {e}"))
     }
@@ -345,18 +348,23 @@ impl DiscPlan {
 }
 
 /// Owns unpublished files. Cancel, verification failure or config-save failure
-/// removes them. Existing config and previously completed data remain intact.
+/// removes them unless published settings already reference them. Previously
+/// completed imports and original game files remain intact.
 pub struct StagedGame {
-    directory: tempfile::TempDir,
+    directory: super::staging::Directory,
     pub paths: GamePaths,
 }
 impl StagedGame {
+    #[cfg(feature = "native")]
+    pub(super) fn watch_publication(&mut self, file: &Path) {
+        self.directory.watch_config(file);
+    }
     #[cfg(feature = "native")]
     pub(super) fn retain(self) {
         let _ = fs::remove_file(self.directory.path().join(".incomplete"));
         let _ = self.directory.keep();
     }
-    pub fn save(self, config: &mut Config, file: &Path) -> Result<GamePaths, String> {
+    pub fn save(mut self, config: &mut Config, file: &Path) -> Result<GamePaths, String> {
         let mut updated = config.clone();
         updated.game = Some(self.paths.clone());
         updated.extensions.insert(
@@ -364,6 +372,7 @@ impl StagedGame {
             serde_json::json!({"assets": self.paths.assets}),
         );
         fs::remove_file(self.directory.path().join(".incomplete")).map_err(|e| e.to_string())?;
+        self.directory.watch_config(file);
         updated.save(file)?;
         let paths = self.paths;
         let _ = self.directory.keep();
