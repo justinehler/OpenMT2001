@@ -17,6 +17,7 @@ pub struct Tertiary {
     pub map: Option<auction_map_construction::MapPanel>,
     pub bid: Option<auction_bid_construction::BidPanel>,
     pub timer: Option<auction_timer_construction::TimerPanel>,
+    pub sale: Option<auction_sale_construction::SalePanel>,
     failed: bool,
     pub descriptors: Vec<PanelId>,
 }
@@ -63,6 +64,7 @@ impl Tertiary {
             map: None,
             bid: None,
             timer: None,
+            sale: None,
             failed: false,
             descriptors,
         })
@@ -116,3 +118,6 @@ pub(crate) mod auction_bid_construction;
 
 #[path = "auction_timer_construction.rs"]
 pub(crate) mod auction_timer_construction;
+
+#[path = "auction_sale_construction.rs"]
+pub(crate) mod auction_sale_construction;

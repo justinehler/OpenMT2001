@@ -407,3 +407,8 @@ pub const AUCTION_PARTICIPANT_INSET: i32 = 2;
 /// Auction timer title and seconds font in supplied resources.
 pub const AUCTION_TIMER_TITLE: u32 = 0x619;
 pub const AUCTION_TIMER_FONT: u32 = 3;
+
+/// Auction sale caption fonts, initial labels and formatted refresh templates.
+pub const AUCTION_SALE_FONTS: [u32; 2] = [1, 3];
+pub const AUCTION_SALE_INITIAL_IDS: [u32; 2] = [0x61d, 0x61e];
+pub const AUCTION_SALE_FORMAT_IDS: [u32; 2] = [0x61b, 0x61c];
