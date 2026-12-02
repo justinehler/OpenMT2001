@@ -76,6 +76,7 @@ class LinuxPackagesTests(unittest.TestCase):
             with patch.dict(os.environ, SOURCE_DATE_EPOCH=""), patch.object(builder.subprocess, "check_output", return_value="123\n"):
                 self.assertEqual(builder.build_identity(root, "1")[2], 123)
 
+    @unittest.skipUnless(os.name == "posix", "symlink mtimes need a POSIX file system")
     def test_payload_preserves_licenses_and_uses_direct_launcher(self):
         with tempfile.TemporaryDirectory() as temporary, contextlib.redirect_stdout(io.StringIO()):
             root = Path(temporary)
