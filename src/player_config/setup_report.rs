@@ -4,6 +4,24 @@ use super::{GamePaths, discovery};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
+/// Engine-authored labels for the directory codes understood by discovery.
+pub fn language_name(code: &str) -> &str {
+    match code.to_ascii_lowercase().as_str() {
+        "dan" => "Danish",
+        "f" => "French",
+        "fin" => "Finnish",
+        "gb" => "English (UK)",
+        "ger" => "German",
+        "hol" => "Dutch",
+        "ita" => "Italian",
+        "nor" => "Norwegian",
+        "spa" => "Spanish",
+        "swe" => "Swedish",
+        "usa" => "English (US)",
+        _ => code,
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SourceSpec {
     pub path: PathBuf,
@@ -45,7 +63,7 @@ impl SourceSpec {
             "Found: {}; version: {}; language: {}.\nSource: '{}'\nYour files stay unchanged. No installer will run.",
             self.kind,
             self.version,
-            self.locale,
+            language_name(&self.locale),
             self.path.display()
         )
     }
@@ -126,6 +144,16 @@ fn mounted_disc(_: &Path) -> bool {
 mod tests {
     use super::*;
 
+    #[test]
+    fn known_language_codes_have_readable_engine_names_and_unknown_codes_are_kept() {
+        for code in super::super::languages() {
+            assert_ne!(language_name(code), code);
+        }
+        assert_eq!(language_name("HOL"), "Dutch");
+        assert_eq!(language_name("gb"), "English (UK)");
+        assert_eq!(language_name("usa"), "English (US)");
+        assert_eq!(language_name("invented-region"), "invented-region");
+    }
     #[test]
     fn the_longest_report_still_fits_a_768_line_screen() {
         // A patched disc image with every kind of finding and long paths.

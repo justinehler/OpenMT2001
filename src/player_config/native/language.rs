@@ -3,14 +3,20 @@ use super::{
     GamePaths, MessageButtons, MessageDialogResult,
     backend::{Backend, MessageDialog},
 };
+use crate::content_path::ContentPath as _;
 use std::path::Path;
 
 fn label(folder: &Path) -> String {
-    folder
-        .file_name()
-        .unwrap_or_default()
-        .to_string_lossy()
-        .into()
+    let code = folder.file_name().unwrap_or_default().to_string_lossy();
+    let name = super::super::setup_report::language_name(&code);
+    if ["tycoon.bin", "tycoon.off"]
+        .into_iter()
+        .all(|file| folder.content_join(file).is_file())
+    {
+        name.into()
+    } else {
+        format!("{name} (needs repair)")
+    }
 }
 pub(super) fn select(backend: &mut impl Backend, paths: &mut GamePaths) -> bool {
     let choices = super::language_choices(paths);
@@ -43,6 +49,21 @@ mod tests {
     use super::super::backend::tests::FakeBackend;
     use super::*;
     #[test]
+    fn language_labels_use_names_and_mark_files_that_a_patch_may_repair() {
+        let temp = tempfile::tempdir().unwrap();
+        let french = temp.path().join("language/f");
+        std::fs::create_dir_all(&french).unwrap();
+        assert_eq!(label(&french), "French (needs repair)");
+        for file in ["tycoon.bin", "tycoon.off"] {
+            std::fs::write(french.join(file), b"invented").unwrap();
+        }
+        assert_eq!(label(&french), "French");
+        assert_eq!(
+            label(&temp.path().join("invented-region")),
+            "invented-region (needs repair)"
+        );
+    }
+    #[test]
     fn language_changes_stay_in_the_detected_list_without_a_file_picker() {
         let temp = tempfile::tempdir().unwrap();
         for code in ["f", "usa"] {
@@ -60,6 +81,9 @@ mod tests {
         assert!(select(&mut backend, &mut paths));
         assert_eq!(paths.language, temp.path().join("language/f"));
         assert_eq!(backend.messages.len(), 2);
+        assert!(backend.messages[0].description.contains("English (US)"));
+        assert!(backend.messages[0].description.contains("French"));
+        assert!(!backend.messages[0].description.contains("• usa"));
         assert!(backend.pickers.is_empty());
         assert!(
             !backend.messages[0]
