@@ -109,7 +109,7 @@ jobs:
           path: _ffmpeg
           key: ffmpeg-${{ matrix.os }}-${{ matrix.target }}${{ matrix.container && '-glibc-2.35' || '' }}-${{ hashFiles('packaging/build-ffmpeg.sh') }}
       - name: Install FFmpeg assembler
-        if: runner.os != 'macOS' && steps.ffmpeg-cache.outputs.cache-hit != 'true'
+        if: runner.os == 'Windows' && steps.ffmpeg-cache.outputs.cache-hit != 'true'
         uses: ilammy/setup-nasm@v1
       - name: Install Windows FFmpeg toolchain
         if: runner.os == 'Windows' && steps.ffmpeg-cache.outputs.cache-hit != 'true'
