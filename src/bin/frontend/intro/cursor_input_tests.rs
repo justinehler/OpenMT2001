@@ -245,3 +245,69 @@ fn pause_overrides_controls_drags_and_native_requests() {
         }
     });
 }
+
+#[test]
+#[ignore = "requires supplied host assets and an offscreen GPU; no window or session"]
+fn chat_pointer_move_requests_control_cursor_for_children_and_editor() {
+    with_intro(|intro| {
+        let mut snapshot = crate::ui::peer_text_test::snapshot();
+        snapshot
+            .request(
+                1,
+                openmt2001::network::lobby::Request::Join {
+                    name: b"Test Visitor".to_vec(),
+                    token: 1,
+                },
+            )
+            .unwrap();
+        let chat = openmt2001::network::chat::View {
+            snapshot,
+            local_peer: 0,
+            lines: vec![],
+        };
+        let view = intro.inspection.as_mut().unwrap();
+        view.chat_panel.open = true;
+        view.chat_panel.recipients.all();
+        assert!(!view.chat_panel.recipient_rows(&chat).is_empty());
+        view.live_status.as_mut().unwrap().chat = Some(chat);
+        let layout = intro
+            .menu
+            .as_ref()
+            .unwrap()
+            .comparison_assets()
+            .chat_layout()
+            .clone();
+        for native in [true, false] {
+            if !native {
+                intro.inspection.as_mut().unwrap().camera_ui = None;
+            }
+            for b in [layout.all, layout.close, layout.icons[0], layout.input] {
+                let at = [f64::from(b[0] + b[2]) * 0.5, f64::from(b[1] + b[3]) * 0.5];
+                assert_eq!(point(intro, at, native), 3, "chat target {at:?}");
+                assert_eq!(point(intro, [630., 10.], native), 0, "outside chat targets");
+            }
+            intro
+                .inspection
+                .as_mut()
+                .unwrap()
+                .chat_panel
+                .recipients
+                .clear();
+            let b = layout.icons[0];
+            let at = [f64::from(b[0] + b[2]) * 0.5, f64::from(b[1] + b[3]) * 0.5];
+            assert_eq!(point(intro, at, native), 0, "removed recipient is hidden");
+            intro
+                .inspection
+                .as_mut()
+                .unwrap()
+                .chat_panel
+                .recipients
+                .all();
+            intro.inspection.as_mut().unwrap().toolbar_right_held = true;
+            let b = layout.input;
+            let at = [f64::from(b[0] + b[2]) * 0.5, f64::from(b[1] + b[3]) * 0.5];
+            assert_eq!(point(intro, at, native), 0, "right held");
+            intro.inspection.as_mut().unwrap().toolbar_right_held = false;
+        }
+    });
+}

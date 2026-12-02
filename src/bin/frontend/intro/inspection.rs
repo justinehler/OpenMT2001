@@ -1281,13 +1281,23 @@ impl Inspection {
             || self.planning_pending.is_some()
             || self.adjustment.is_some()
             || self.auction.scene.is_some()
-            || self.chat_panel.open
             || self
                 .live_status
                 .as_ref()
                 .is_some_and(|s| s.market_share.is_some())
         {
             return false;
+        }
+        if self.chat_panel.open {
+            return !self.prompts.blocks_controls()
+                && self
+                    .live_status
+                    .as_ref()
+                    .and_then(|s| s.chat.as_ref())
+                    .is_some_and(|chat| {
+                        self.chat_panel
+                            .enabled_cursor_hover(menu.comparison_assets().chat_layout(), chat)
+                    });
         }
         // 43e81f..43e838 tests each control's own disabled byte, and 43e870
         // applies its hover cursor. The toolbar policy already checks prompt
