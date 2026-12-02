@@ -108,6 +108,7 @@ pub struct Primary {
     chat: Option<chat_construction::Chat>,
     city_notice: Option<city_notice_construction::CityNotice>,
     auction_notice: Option<auction_notice_construction::AuctionNotice>,
+    console: Option<console_construction::Console>,
     current_chat: Option<PanelId>,
     group: Option<PointerGroup>,
     events: Vec<Event>,
@@ -155,6 +156,7 @@ impl Primary {
             chat: None,
             city_notice: None,
             auction_notice: None,
+            console: None,
             current_chat: None,
             group: None,
             events,
@@ -173,7 +175,7 @@ impl Primary {
         self.group.as_ref()
     }
     pub fn require_complete(&self) -> Result<(), String> {
-        Err("Primary prefix is incomplete: Build manager through city notice and containing currency/resource join remain unavailable".into())
+        Err("Primary is incomplete: intervening panel layouts and containing currency/resource join remain unavailable".into())
     }
     /// Failures retain every reached Text/descriptor owner and disallow replay.
     pub fn construct_world(
@@ -426,6 +428,8 @@ mod tests;
 pub(crate) mod auction_notice_construction;
 #[path = "city_notice_construction.rs"]
 pub(crate) mod city_notice_construction;
+#[path = "console_construction.rs"]
+pub(crate) mod console_construction;
 #[path = "typed_panel.rs"]
 pub(crate) mod typed_panel;
 #[path = "voting_construction.rs"]
