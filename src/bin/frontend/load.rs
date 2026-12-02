@@ -1568,7 +1568,7 @@ mod tests {
 mod load_metadata_tests;
 
 // Inert resources for CPU input routing; never rendered or played.
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 impl Load {
     pub fn routing_test_fixture() -> Self {
         Self {
