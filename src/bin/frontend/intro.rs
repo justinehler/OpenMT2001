@@ -1393,6 +1393,7 @@ struct Inspection {
     smoke_draw: Option<usize>,
     smoke_state: Option<openmt2001::chimney_smoke::Smoke>,
     status_pending: Option<mpsc::Receiver<crate::live_host::Status>>,
+    pending_input_admission: Option<bool>,
     environment_pending: Option<mpsc::Receiver<crate::time_panel::ClockSample>>,
     environment_tick: u32,
     environment_time: Option<(u32, u32)>,
@@ -1778,10 +1779,7 @@ impl Intro {
             // group: a prompt left under Options gets no Return or Backspace.
             self.dialog_keys.event1(None);
         } else {
-            let callback = self.dialog_keys.event1(Some(&mut view.prompts.lock()));
-            if let Some(id) = callback {
-                view.dismiss_prompt(id)?;
-            }
+            view.dialog_key_event1(&mut self.dialog_keys)?;
         }
         Ok(())
     }
@@ -1820,6 +1818,17 @@ impl Intro {
             }
             // A single prefix: release its typed suffix before the next prefix.
             self.focus.service_one()?;
+            if let Some(reason3) = self.focus.take_player_pause_reason()
+                && let Some(view) = &mut self.inspection
+            {
+                let suppressed = self
+                    .assets
+                    .process_runtime
+                    .byte(crate::live_host::process_runtime::Byte::Suppressed8b0700)
+                    .map_err(|error| error.to_string())?
+                    != 0;
+                view.apply_player_pause_reason(reason3, suppressed);
+            }
             self.focus.poll()?;
             if let Some(process) = &self.process_frontend {
                 process
