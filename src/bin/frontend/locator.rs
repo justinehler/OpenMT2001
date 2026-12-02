@@ -8221,6 +8221,9 @@ impl Assets {
             scrollbar_textures: std::array::from_fn(|_| {
                 std::array::from_fn(|_| crate::ui::Surface::solid())
             }),
+            period_arrows: std::array::from_fn(|_| {
+                std::array::from_fn(|_| std::array::from_fn(|_| crate::ui::Surface::solid()))
+            }),
         }
     }
 }

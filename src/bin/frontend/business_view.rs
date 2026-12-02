@@ -2624,6 +2624,9 @@ impl Assets {
                 std::array::from_fn(|_| crate::ui::Surface::solid())
             }),
             display: [640, 480],
+            detail_arrows: std::array::from_fn(|_| {
+                std::array::from_fn(|_| crate::ui::Surface::solid())
+            }),
         }
     }
 }

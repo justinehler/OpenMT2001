@@ -1776,7 +1776,7 @@ impl Assets {
             text_colors: Default::default(),
             strings: Default::default(),
             timer_labels: std::array::from_fn(|_| Default::default()),
-            participant_tokens: Vec::new(),
+            participant_tokens: std::array::from_fn(|_| Vec::new()),
         }
     }
 }
