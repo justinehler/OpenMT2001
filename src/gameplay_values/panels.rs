@@ -581,3 +581,29 @@ pub const SCENARIO_LIST_INSET: i32 = 3;
 pub const SCENARIO_LIST_FONT: u32 = 2;
 pub const SCENARIO_LIST_SCROLL_TOP: f32 = 1.;
 pub const SCENARIO_TARGETS: [u8; 2] = [10, 21];
+
+pub const TOKEN_PLAYER_SPAN: u32 = 0x22f4;
+pub const TOKEN_PLAYER_REGIONS: usize = 64;
+pub const TOKEN_PLAYER_TEXTS: usize = 15;
+pub const TOKEN_PLAYER_SLOTS: usize = 6;
+pub const TOKEN_PLAYER_REGION_ORDER: [usize; 59] = [
+    44, 45, 46, 0, 9, 16, 23, 30, 37, 1, 2, 11, 18, 25, 32, 39, 3, 12, 19, 26, 33, 40, 4, 13, 20,
+    27, 34, 41, 5, 14, 21, 28, 35, 42, 6, 7, 8, 15, 22, 29, 36, 43, 50, 51, 52, 53, 54, 55, 56, 57,
+    58, 59, 60, 61, 47, 48, 49, 62, 63,
+];
+pub const TOKEN_PLAYER_NOTICE_REGIONS: [usize; 15] =
+    [45, 46, 50, 62, 52, 53, 57, 58, 63, 3, 12, 19, 26, 33, 40];
+pub const TOKEN_PLAYER_NOTICE_FONTS: [u32; 15] = [4, 1, 1, 1, 1, 1, 1, 1, 2, 1, 1, 1, 1, 1, 1];
+pub const TOKEN_PLAYER_NOTICE_STYLES: [u32; 15] = [9, 9, 9, 9, 9, 9, 9, 9, 0, 9, 9, 9, 9, 9, 9];
+pub const TOKEN_PLAYER_ACTION_REGIONS: [usize; 4] = [6, 7, 48, 49];
+pub const TOKEN_PLAYER_INPUT_REGIONS: [usize; 6] = [2, 11, 18, 25, 32, 39];
+pub const TOKEN_PLAYER_ACTION_RGB: [[u8; 3]; 4] =
+    [[0, 0, 0], [0, 0, 0], [175, 6, 6], [80, 148, 34]];
+pub const TOKEN_PLAYER_INPUT_WIDTH: i32 = 80;
+pub const TOKEN_PLAYER_INPUT_LIMIT: i32 = 31;
+pub const TOKEN_PLAYER_INPUT_FONT: u32 = 3;
+pub const TOKEN_PLAYER_INFORMATION_GAP: i8 = 1;
+pub const TOKEN_PLAYER_BACK_PANELS: [u8; 5] = [18, 21, 2, 9, 22];
+pub const TOKEN_PLAYER_CHARACTER_DOMAIN: i32 = 10;
+pub const TOKEN_PLAYER_LEFT_STEP: i32 = 9;
+pub const TOKEN_PLAYER_NO_PLAYER: i32 = -1;

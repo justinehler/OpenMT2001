@@ -24,6 +24,7 @@ pub struct Secondary {
     gameplay_settings: Option<gameplay_settings_construction::GameplaySettings>,
     graphics_settings: Option<graphics_settings_construction::GraphicsSettings>,
     scenario_selector: Option<scenario_selector_construction::ScenarioSelector>,
+    token_player: Option<token_player_construction::TokenPlayer>,
 }
 impl Secondary {
     pub fn new(
@@ -77,6 +78,7 @@ impl Secondary {
             gameplay_settings: None,
             graphics_settings: None,
             scenario_selector: None,
+            token_player: None,
         })
     }
     pub fn group(&self) -> &PointerGroup {
@@ -193,3 +195,6 @@ pub(crate) mod graphics_settings_construction;
 
 #[path = "scenario_selector_construction.rs"]
 pub(crate) mod scenario_selector_construction;
+
+#[path = "token_player_construction.rs"]
+pub(crate) mod token_player_construction;
