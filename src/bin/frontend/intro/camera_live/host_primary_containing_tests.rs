@@ -112,6 +112,7 @@ pub(crate) fn inspection_products(
         transport_pending: None,
         _fresh_session: None,
         adjustment: None,
+        retiring_adjustments: Vec::new(),
         operations: Default::default(),
         locator: None,
         locator_blocked: false,

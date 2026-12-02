@@ -186,6 +186,9 @@ pub(super) fn mouse(
             }
             return;
         }
+        if changed {
+            view.hide_adjustment();
+        }
         view.selected = selected;
         if view.strategic {
             if changed

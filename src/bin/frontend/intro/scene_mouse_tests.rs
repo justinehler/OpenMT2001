@@ -249,3 +249,103 @@ fn miss_presentation_clears_hover_and_caption_without_committing_null() {
         })
     );
 }
+
+#[test]
+fn adjustment_city_clicks_and_hover_admit_only_uncovered_world() {
+    for apartment in [false, true] {
+        let (mut view, assets) = fixture();
+        view.adjustment = Some(crate::business_adjustment::State::input_test_fixture(
+            apartment, false,
+        ));
+        view.selected = None;
+        view.operations.building = None;
+        view.pointer = Some([100, 100]);
+        view.world_pointer = Some([640, 480]);
+        assert_eq!(view.scene_pointer(), None);
+        click(&mut view, &assets, false);
+        assert_eq!(view.selected, None);
+        assert!(view.adjustment.is_some());
+        view.pointer = Some([640, 480]);
+        // The same admitted pointer supplies draw/inspection's hover query.
+        let point = view.scene_pointer().unwrap();
+        assert!(
+            assets
+                .pick_with_policy(
+                    view.camera,
+                    &view.scene,
+                    point,
+                    view.selected,
+                    view.pick_policy(),
+                    false
+                )
+                .is_some()
+        );
+        click(&mut view, &assets, false);
+        assert_eq!(
+            view.selected,
+            Some(Hit {
+                category: 0,
+                building: Some(0)
+            })
+        );
+        assert!(view.adjustment.is_none());
+    }
+}
+
+#[test]
+fn adjustment_outside_miss_keeps_panel_and_pending_edits_survive_selection() {
+    use crate::business_edit::Action;
+    for apartment in [false, true] {
+        let (mut view, assets) = fixture();
+        let (sender, requests) = mpsc::channel();
+        view._fresh_session = Some(sender);
+        let mut panel = crate::business_adjustment::State::input_test_fixture(apartment, true);
+        let edit = if apartment {
+            Action::Rent { increase: true }
+        } else {
+            Action::Price {
+                slot: 0,
+                increase: true,
+            }
+        };
+        panel.edit_request = Some(edit);
+        view.adjustment = Some(panel);
+        view.pointer = Some([640, 480]);
+        view.world_pointer = Some([0, 0]);
+        click(&mut view, &assets, false);
+        assert!(view.adjustment.is_some());
+        assert!(view.retiring_adjustments.is_empty());
+        view.selected = None;
+        view.world_pointer = Some([640, 480]);
+        click(&mut view, &assets, false);
+        assert!(view.adjustment.is_none());
+        assert_eq!(view.retiring_adjustments.len(), 1);
+        view.poll_retiring_adjustments();
+        let FreshRequest::EditBusiness { action, reply, .. } = requests.try_recv().unwrap() else {
+            panic!("expected pending edit")
+        };
+        assert_eq!(action, edit);
+        view.poll_retiring_adjustments();
+        assert!(
+            requests.try_recv().is_err(),
+            "Apply waits for the queued arrow reply"
+        );
+        let mut record = [0; 544];
+        if apartment {
+            record[..4].copy_from_slice(&1u32.to_le_bytes());
+        }
+        reply.send(Ok(record)).unwrap();
+        view.poll_retiring_adjustments();
+        let FreshRequest::EditBusiness { action, reply, .. } = requests.try_recv().unwrap() else {
+            panic!("expected hide submission")
+        };
+        assert_eq!(action, Action::Apply);
+        reply.send(Ok(record)).unwrap();
+        view.poll_retiring_adjustments();
+        assert!(view.retiring_adjustments.is_empty());
+        assert!(
+            requests.try_recv().is_err(),
+            "hiding does not synthesize an OK event"
+        );
+    }
+}

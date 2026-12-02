@@ -199,6 +199,9 @@ impl Inspection {
                 selection,
                 std::mem::take(&mut pending.posts),
                 |state| {
+                    if state.active.selected != view.selected {
+                        view.hide_adjustment();
+                    }
                     state.put(view);
                     if let Some(adjustment) = pending.adjustment.take() {
                         view.adjustment = Some(adjustment);
@@ -1593,17 +1596,43 @@ impl Inspection {
         });
         self.scene_pointer().is_none() || time_covered || panel_covered
     }
+    /// 0x4c3a20 hides adjustments when a different world target is committed.
+    /// Keep the hidden edit owner alive until its queued edits and Apply reply finish.
+    pub(super) fn hide_adjustment(&mut self) {
+        if let Some(mut state) = self.adjustment.take() {
+            state.cancel_press();
+            state.activity = None;
+            if !state.request_close() {
+                self.retiring_adjustments.push(state);
+            }
+        }
+    }
+    pub(super) fn poll_retiring_adjustments(&mut self) {
+        let sender = self._fresh_session.as_ref();
+        self.retiring_adjustments.retain_mut(|state| {
+            !state.poll_edits(|target, action, reply| {
+                sender
+                    .ok_or("Business session unavailable")?
+                    .send(FreshRequest::EditBusiness {
+                        target,
+                        action,
+                        reply,
+                    })
+                    .map_err(|e| e.to_string())
+            })
+        });
+    }
     pub(super) fn scene_pointer(&self) -> Option<[i32; 2]> {
         if self.pointer.is_none() {
             return self.world_pointer.filter(|_| {
-                self.adjustment.is_none()
-                    && self.planning.is_none()
-                    && self.planning_pending.is_none()
-                    && !self.locator_blocked
+                self.planning.is_none() && self.planning_pending.is_none() && !self.locator_blocked
             });
         }
         let point = self.pointer.filter(|[x, y]| {
-            if self.adjustment.is_some()
+            if self
+                .adjustment
+                .as_ref()
+                .is_some_and(|s| s.contains([*x, *y]) || s.captured())
                 || self.planning.is_some()
                 || self.planning_pending.is_some()
                 || (self.statistics_visible()

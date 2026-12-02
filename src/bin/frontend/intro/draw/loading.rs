@@ -344,6 +344,7 @@ impl Intro {
                         transport_pending: None,
                         _fresh_session: retained_session,
                         adjustment: None,
+                        retiring_adjustments: Vec::new(),
                         operations: crate::business_view::View::default(),
                         locator,
                         locator_blocked: false,
@@ -527,6 +528,8 @@ impl Intro {
                                 view.auction = std::mem::take(&mut previous.auction);
                                 view.auction_panel = std::mem::take(&mut previous.auction_panel);
                                 view.notifications = std::mem::take(&mut previous.notifications);
+                                view.retiring_adjustments =
+                                    std::mem::take(&mut previous.retiring_adjustments);
                                 view.planning = previous.planning.take();
                                 view.planning_pending = previous.planning_pending.take();
                                 view.live_status = previous.live_status.take();

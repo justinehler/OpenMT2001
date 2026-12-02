@@ -1658,7 +1658,9 @@ impl Intro {
             {
                 return;
             }
-            if let Some(adjustment) = &mut view.adjustment {
+            if let Some(adjustment) = &mut view.adjustment
+                && (adjustment.captured() || view.pointer.is_some_and(|p| adjustment.contains(p)))
+            {
                 if button == winit::event::MouseButton::Left
                     && pressed
                     && let Ok(counter) = self.assets.process_runtime.count822d38()

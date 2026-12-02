@@ -9,7 +9,10 @@ impl Intro {
             .process_runtime
             .count822d38()
             .map_err(|e| e.to_string())?;
-        let mut close = false;
+        if let Some(view) = &mut self.inspection {
+            view.poll_retiring_adjustments();
+        }
+        let close;
         let input_blocked = self.inspection.as_ref().is_some_and(|view| {
             view.options_visible()
                 || view.settings_visible()
@@ -72,42 +75,20 @@ impl Intro {
                 view.adjustment = None;
                 return Ok(());
             }
-            if let Some(receiver) = &state.edit_pending {
-                match receiver.try_recv() {
-                    Ok(result) => {
-                        state.edit_pending = None;
-                        close = state.receive_edit(result);
-                    }
-                    Err(mpsc::TryRecvError::Empty) => {}
-                    Err(mpsc::TryRecvError::Disconnected) => {
-                        state.edit_pending = None;
-                        state.receive_edit(Err("Business session disconnected".into()));
-                    }
-                }
-            }
-            if !close
-                && state.edit_pending.is_none()
-                && let Some(action) = state.take_edit_request()
-                && let (Some(target), Some(sender)) = (state.edit_target, &view._fresh_session)
-            {
-                let (reply, answer) = mpsc::channel();
-                match sender.stall_send(
-                    FreshRequest::EditBusiness {
-                        target,
-                        action,
-                        reply,
-                    },
-                    openmt2001::stall_site!("channel send"),
-                ) {
-                    Ok(()) => {
-                        state.edit_pending = Some(answer);
-                        state.edit_inflight = Some(action);
-                    }
-                    Err(error) => {
-                        state.receive_edit(Err(error.to_string()));
-                    }
-                }
-            }
+            close = state.poll_edits(|target, action, reply| {
+                view._fresh_session
+                    .as_ref()
+                    .ok_or("Business session unavailable")?
+                    .stall_send(
+                        FreshRequest::EditBusiness {
+                            target,
+                            action,
+                            reply,
+                        },
+                        openmt2001::stall_site!("channel send"),
+                    )
+                    .map_err(|e| e.to_string())
+            });
             let producer = view
                 .adjustment
                 .as_mut()

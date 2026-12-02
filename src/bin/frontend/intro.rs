@@ -1432,6 +1432,7 @@ struct Inspection {
     transport_pending: Option<mpsc::Receiver<Result<crate::transport_scene::Layer, String>>>,
     _fresh_session: Option<mpsc::Sender<FreshRequest>>,
     adjustment: Option<crate::business_adjustment::State>,
+    retiring_adjustments: Vec<crate::business_adjustment::State>,
     operations: crate::business_view::View,
     locator: Option<crate::locator::Locator>,
     locator_blocked: bool,
