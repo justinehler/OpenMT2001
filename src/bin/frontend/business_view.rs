@@ -36,6 +36,8 @@ pub struct Assets {
     base: Vec<Surface>,
     title_backgrounds: Vec<Surface>,
     textures: Vec<Surface>,
+    action_buttons: [[Surface; 4]; 3],
+    display: [u32; 2],
     fonts: [Vec<Surface>; 3],
     tabs: [Vec<u8>; 3],
     title_fonts: Vec<Surface>,
@@ -151,6 +153,15 @@ impl Assets {
             .iter()
             .map(Surface::from_cached_texture)
             .collect::<Vec<_>>();
+        let mut action_buttons = vec![[76, 77, 78, 143].map(|i| textures[i].clone())];
+        for path in [
+            "gamedata2/GenericTextures800/textures.gtd",
+            "gamedata2/GenericTextures1024/textures.gtd",
+        ] {
+            let bank = TextureSet::parse(payload(path)?).map_err(|e| e.to_string())?;
+            action_buttons
+                .push([76, 77, 78, 143].map(|i| Surface::from_cached_texture(&bank.textures[i])));
+        }
         let font = TextureSet::parse(payload("gamedata2/font640/textures.gtd")?)
             .map_err(|e| e.to_string())?;
         let read = |n: &str| {
@@ -172,6 +183,10 @@ impl Assets {
             base,
             title_backgrounds,
             textures,
+            action_buttons: action_buttons
+                .try_into()
+                .map_err(|_| "business action bank count")?,
+            display: [640, 480],
             fonts: [
                 font.textures[6..8]
                     .iter()
@@ -222,6 +237,21 @@ impl Assets {
             ) + 2,
         })
     }
+    pub fn update_display(&mut self, display: [u32; 2]) {
+        // 408da0 uses 432ff0/433010 dimensions from the active image bank,
+        // with integer division before centering the three action controls.
+        self.display = display;
+        let (bank, divisor) = ui::resolution_bank(display);
+        let image = &self.action_buttons[bank][0];
+        self.layout = Layout::new(
+            self.bounds,
+            [
+                image.width * 640 / divisor[0],
+                image.height * 480 / divisor[1],
+            ],
+        );
+    }
+
     pub fn bounds(&self) -> [f32; 4] {
         self.bounds
     }
@@ -257,7 +287,8 @@ impl Assets {
         ])
     }
     fn conversion_list(&self) -> Result<openmt2001::frontend_list::Layout, String> {
-        openmt2001::frontend_list::Layout::from_font(
+        // 41f510 retains horizontal inset1; style0 adds two more units.
+        openmt2001::frontend_list::Layout::from_font_with_insets(
             [
                 self.bounds[0],
                 self.layout.list_top,
@@ -265,6 +296,7 @@ impl Assets {
                 self.bounds[3],
             ],
             &self.tabs[0],
+            [1., 3.],
         )
     }
     fn conversion_scrollbar(&self) -> [f32; 4] {
@@ -755,16 +787,18 @@ impl Assets {
                         )?;
                     }
                 }
-                let mut action = self.textures[if !enabled || state.action_pending.is_some() {
-                    143
-                } else if state.pressed == Some(6) {
-                    78
-                } else if state.hovered == Some(6) {
-                    77
-                } else {
-                    76
-                }]
-                .clone();
+                let bank = ui::resolution_bank(self.display).0;
+                let mut action =
+                    self.action_buttons[bank][if !enabled || state.action_pending.is_some() {
+                        3
+                    } else if state.pressed == Some(6) {
+                        2
+                    } else if state.hovered == Some(6) {
+                        1
+                    } else {
+                        0
+                    }]
+                    .clone();
                 quad(&mut action, self.layout.action, 0xffffffff);
                 surfaces.push(action);
                 let w = ui::text_width(&self.tabs[1], &self.strings[label], 1.)? as f32;
@@ -809,7 +843,12 @@ impl Assets {
                         text(
                             &mut font,
                             &self.strings[row.label as usize],
-                            [rect[0], rect[1], rect[2] - width - 4., rect[3]],
+                            [
+                                list.text_origin(i - first)[0],
+                                rect[1],
+                                rect[2] - width - 4.,
+                                rect[3],
+                            ],
                             false,
                         )?;
                         ui::text_fit(
@@ -1344,6 +1383,8 @@ mod tests {
             base: vec![],
             title_backgrounds: vec![],
             textures: vec![],
+            action_buttons: std::array::from_fn(|_| std::array::from_fn(|_| Surface::solid())),
+            display: [640, 480],
             fonts: Default::default(),
             tabs: [ui::synthetic_text_font(6, 9), vec![], vec![]],
             title_fonts: vec![],
@@ -1477,6 +1518,8 @@ mod tests {
             base: vec![],
             title_backgrounds: vec![],
             textures: vec![],
+            action_buttons: std::array::from_fn(|_| std::array::from_fn(|_| Surface::solid())),
+            display: [640, 480],
             fonts: Default::default(),
             tabs: [tab, vec![], vec![]],
             title_fonts: vec![],

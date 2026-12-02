@@ -53,6 +53,8 @@ fn assets() -> Assets {
         base: vec![],
         title_backgrounds: vec![tagged(200)],
         textures: (0..300).map(|i| tagged(i as u8)).collect(),
+        action_buttons: std::array::from_fn(|_| [76, 77, 78, 143].map(tagged)),
+        display: [640, 480],
         fonts: [
             vec![tagged(240); 2],
             vec![tagged(241); 2],
@@ -820,4 +822,103 @@ fn trade_completion_cancels_subcontrol_input_and_reloads_inspection() {
     view.mouse(&assets, p, false);
     assert!(view.action.is_none());
     assert_eq!(view.take_tutorial_control(), None);
+}
+
+#[test]
+fn refurbish_names_use_rich_text_origin_at_each_scroll_offset() {
+    let assets = assets();
+    let list = assets.conversion_list().unwrap();
+    for (count, scroll) in [(1, 0), (40, 0), (40, 40 - list.visible_rows() + 1)] {
+        let mut data = inspection();
+        data.conversions = (0..count)
+            .map(|i| crate::business_operations::Conversion {
+                kind: i as u32,
+                label: 129,
+                price: 100. + i as f32,
+            })
+            .collect();
+        let view = View {
+            mode: 3,
+            scroll,
+            inspection: Some(data),
+            ..Default::default()
+        };
+        let surfaces = assets.surfaces(&view, 128).unwrap();
+        let font = bold(&surfaces);
+        // Header first, followed by the first visible name. Compare a full-size
+        // glyph at the rich-text origin, not a resolution-specific capture.
+        let header_glyphs = "ref: Kiosks".len();
+        let mut expected = assets.fonts[0].clone();
+        let mut bounds = list.text_bounds(0);
+        bounds[0] = list.text_origin(0)[0];
+        ui::text(
+            &mut expected,
+            &assets.tabs[0],
+            &assets.strings[129],
+            bounds,
+            false,
+            assets.color,
+        )
+        .unwrap();
+        let actual =
+            &font.vertices[header_glyphs * 6..(header_glyphs + assets.strings[129].len()) * 6];
+        assert_eq!(actual, expected[0].vertices);
+    }
+}
+
+#[test]
+fn refurbish_action_uses_active_bank_for_every_button_state() {
+    let mut assets = assets();
+    // Invented bank dimensions deliberately differ after integer normalization.
+    assets.action_buttons = [[73, 21], [121, 37], [169, 51]].map(|size| {
+        [76, 77, 78, 143].map(|tag| {
+            let mut image = tagged(tag);
+            [image.width, image.height] = size;
+            image
+        })
+    });
+    for display in [
+        [640, 480],
+        [800, 600],
+        [1024, 768],
+        [1280, 960],
+        [1600, 1200],
+        [1024, 768],
+    ] {
+        assets.update_display(display);
+        let (bank, divisor) = ui::resolution_bank(display);
+        let image = &assets.action_buttons[bank][0];
+        let size = [
+            image.width * 640 / divisor[0],
+            image.height * 480 / divisor[1],
+        ];
+        let expected_bounds = Layout::new(assets.bounds, size).action;
+        assert_eq!(assets.layout.action, expected_bounds);
+        for (selected, hovered, pressed, tag) in [
+            (None, None, None, 143),
+            (Some(0), None, None, 76),
+            (Some(0), Some(6), None, 77),
+            (Some(0), Some(6), Some(6), 78),
+        ] {
+            let mut view = View {
+                mode: 3,
+                selected,
+                hovered,
+                pressed,
+                inspection: Some(inspection()),
+                ..Default::default()
+            };
+            let surfaces = assets.surfaces(&view, 128).unwrap();
+            let action = surfaces
+                .iter()
+                .find(|s| s.pixels[0] == tag && !s.vertices.is_empty())
+                .unwrap();
+            assert_eq!([action.width, action.height], [image.width, image.height]);
+            let mut expected = Surface::solid();
+            quad(&mut expected, expected_bounds, 0xffffffff);
+            assert_eq!(action.vertices, expected.vertices);
+            click(&mut view, &assets, expected_bounds);
+            assert_eq!(view.action.is_some(), selected.is_some());
+        }
+    }
 }
