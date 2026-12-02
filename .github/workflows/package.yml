@@ -220,6 +220,13 @@ jobs:
           grep -q 'accepted' <<< "$assessment"
           grep -q 'Notarized Developer ID' <<< "$assessment"
           xcrun stapler validate "$app"
+      # Upload the signed, verified archive BEFORE the dmg steps so a dmg failure cannot lose it.
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: openmt2001-macos-arm64-signed
+          path: dist/openmt2001-macos-arm64.tar.gz
+          if-no-files-found: error
+          retention-days: 14
       - name: Build macOS disk image from the stapled app
         shell: bash
         run: |
@@ -289,12 +296,6 @@ jobs:
         if: always()
         shell: bash
         run: rm -rf "$RUNNER_TEMP/dmg-proof" "$RUNNER_TEMP/dmgmount"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: openmt2001-macos-arm64-signed
-          path: dist/openmt2001-macos-arm64.tar.gz
-          if-no-files-found: error
-          retention-days: 14
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: openmt2001-macos-arm64-dmg-signed
