@@ -183,3 +183,53 @@ jobs:
           path: dist/SHA256SUMS
           if-no-files-found: error
           retention-days: 14
+
+  smoke:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            target: macos-arm64
+          - os: windows-2025
+            target: windows-x86_64
+          - os: ubuntu-24.04
+            target: linux-x86_64
+          - os: ubuntu-24.04
+            target: linux-x86_64
+            image: ubuntu:22.04
+            # TODO(lead): make required once the old-glibc build lands
+            experimental: true
+          - os: ubuntu-24.04
+            target: linux-x86_64
+            image: debian:12
+            # TODO(lead): make required once the old-glibc build lands
+            experimental: true
+    name: Smoke ${{ matrix.target }} ${{ matrix.image || matrix.os }}
+    runs-on: ${{ matrix.os }}
+    continue-on-error: ${{ matrix.experimental || false }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: openmt2001-${{ matrix.target }}
+          path: smoke-artifacts
+      - name: Smoke downloaded archive (Linux/macOS)
+        if: runner.os != 'Windows' && !matrix.image
+        run: python3 packaging/smoke.py '${{ matrix.target }}' 'smoke-artifacts/openmt2001-${{ matrix.target }}.tar.gz'
+      - name: Smoke downloaded archive (Windows)
+        if: runner.os == 'Windows'
+        run: python packaging\smoke.py windows-x86_64 smoke-artifacts\openmt2001-windows-x86_64.zip
+      - name: Smoke downloaded archive in a clean Linux container
+        if: matrix.image
+        env:
+          SMOKE_IMAGE: ${{ matrix.image }}
+        run: |
+          docker run --rm --volume "$GITHUB_WORKSPACE:/smoke:ro" \
+            --env TMPDIR=/var/tmp "$SMOKE_IMAGE" sh -ec '
+              apt-get update
+              apt-get install -y --no-install-recommends python3 libasound2
+              python3 /smoke/packaging/smoke.py linux-x86_64 /smoke/smoke-artifacts/openmt2001-linux-x86_64.tar.gz
+            '
