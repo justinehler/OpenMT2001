@@ -167,30 +167,40 @@ fn finish_start(peers: &Peers, client_scripts: &Scripts, host_scripts: &Scripts)
 }
 
 #[test]
-fn missing_map_downloads_in_pieces_and_both_peers_validate_the_same_bytes() {
-    // Small, exactly one piece (which ends with a zero-byte final piece),
-    // two pieces plus one byte, and the maximum accepted map (513 pieces).
-    for length in [
-        37,
-        CHUNK,
-        2 * CHUNK + 1,
-        crate::skirmish_maps::MAX_SOURCE_LEN as usize,
-    ] {
-        let map = bytes(length);
-        let host_scripts = Scripts::new().with(MAP, &map);
-        let client_scripts = Scripts::new();
-        let peers = started(&host_scripts, &client_scripts, MAP);
-        let (steps, ticket) = client_steps(&peers.join);
-        assert_eq!(steps, [MapStatus::Downloading], "length {length}");
-        assert_eq!(ticket.expected.unwrap().map_checksum, checksum(&map));
-        // Written into the player's own multiplayer folder and installed.
-        assert_eq!(
-            client_scripts.read(&format!("MAPS/Multiplayer/{MAP}")),
-            Some(map.clone())
-        );
-        assert_eq!(client_scripts.read(&format!("MAPS/{MAP}")), Some(map));
-        finish_start(&peers, &client_scripts, &host_scripts);
+fn downloaded_maps_never_change_supplied_source_files() {
+    let scripts = Scripts::new().with(MAP, b"invented supplied map");
+    for relative in [format!("MAPS/{MAP}"), format!("MAPS/Multiplayer/{MAP}")] {
+        let path = scripts.0.join(relative);
+        let mut permissions = fs::metadata(&path).unwrap().permissions();
+        permissions.set_readonly(true);
+        fs::set_permissions(path, permissions).unwrap();
     }
+    let chunk = network::map_transfer::Chunk {
+        name: MAP.as_bytes().to_vec(),
+        data: b"Qx8!peer#u4".to_vec(),
+        last: true,
+    };
+    assert!(receive_map_piece(Some(&scripts.0), &chunk).is_err());
+    for relative in [format!("MAPS/{MAP}"), format!("MAPS/Multiplayer/{MAP}")] {
+        let path = scripts.0.join(relative);
+        assert_eq!(fs::read(&path).unwrap(), b"invented supplied map");
+        assert!(fs::metadata(path).unwrap().permissions().readonly());
+    }
+}
+
+#[test]
+fn missing_map_downloads_are_refused_without_adding_source_files() {
+    let host_scripts = Scripts::new().with(MAP, &bytes(CHUNK + 1));
+    let client_scripts = Scripts::new();
+    let peers = started(&host_scripts, &client_scripts, MAP);
+    wait(&peers.join, |u| {
+        matches!(u, Update::Map(MapStatus::WriteFailed))
+    });
+    assert_eq!(
+        client_scripts.read(&format!("MAPS/Multiplayer/{MAP}")),
+        None
+    );
+    assert_eq!(client_scripts.read(&format!("MAPS/{MAP}")), None);
 }
 
 #[test]
@@ -205,36 +215,22 @@ fn an_equal_local_map_starts_without_a_download() {
 }
 
 #[test]
-fn a_differing_map_asks_before_overwriting() {
-    let map = bytes(3 * CHUNK);
-    let host_scripts = Scripts::new().with(MAP, &map);
-    // Yes: the authority's copy replaces the player's.
-    let client_scripts = Scripts::new().with(MAP, b"-- a different city");
+fn a_differing_map_cannot_overwrite_supplied_files_after_confirmation() {
+    let host_scripts = Scripts::new().with(MAP, &bytes(CHUNK + 1));
+    let client_scripts = Scripts::new().with(MAP, b"invented retained map");
     let peers = started(&host_scripts, &client_scripts, MAP);
     wait(&peers.join, |u| {
         matches!(u, Update::Map(MapStatus::Overwrite))
     });
     peers.join.download_map().unwrap();
-    let (steps, _) = client_steps(&peers.join);
-    assert_eq!(steps, [MapStatus::Downloading]);
-    assert_eq!(
-        client_scripts.read(&format!("MAPS/{MAP}")),
-        Some(map.clone())
-    );
-    finish_start(&peers, &client_scripts, &host_scripts);
-    // No: leaving keeps the local map; the authority starts and removes this player.
-    let client_scripts = Scripts::new().with(MAP, b"-- keep me");
-    let peers = started(&host_scripts, &client_scripts, MAP);
     wait(&peers.join, |u| {
-        matches!(u, Update::Map(MapStatus::Overwrite))
+        matches!(u, Update::Map(MapStatus::WriteFailed))
     });
-    let peer = peers.join.chat_view().unwrap().local_peer;
-    drop(peers.join);
-    wait(&peers.host, |u| matches!(u, Update::Validated));
-    let binding = peers.host.bind_world(1).unwrap();
-    wait_startup_loss(&peers.host, binding, peer);
     for copy in [format!("MAPS/{MAP}"), format!("MAPS/Multiplayer/{MAP}")] {
-        assert_eq!(client_scripts.read(&copy), Some(b"-- keep me".to_vec()));
+        assert_eq!(
+            client_scripts.read(&copy),
+            Some(b"invented retained map".to_vec())
+        );
     }
 }
 
@@ -257,19 +253,21 @@ fn a_map_missing_on_the_authority_sends_empty_lua_under_the_requested_name() {
     wait(&peers.0, |u| {
         matches!(u, Update::Map(MapStatus::AuthorityMissing))
     });
-    client_steps(&peers.1);
-    assert_eq!(
-        client_scripts.read(&format!("MAPS/{MAP}")),
-        Some(b"-- empty".to_vec())
-    );
+    wait(&peers.1, |u| {
+        matches!(u, Update::Map(MapStatus::WriteFailed))
+    });
+    assert_eq!(client_scripts.read(&format!("MAPS/{MAP}")), None);
 }
 
 #[test]
-fn a_cancelled_download_leaves_the_catalog_usable() {
+fn a_refused_download_leaves_the_catalog_usable() {
     let scripts = Scripts::new().with("empty.lua", b"");
-    let mut download = crate::skirmish_maps::Download::create(&scripts.0, MAP).unwrap();
-    download.write(&bytes(CHUNK)).unwrap();
-    drop(download);
+    let chunk = network::map_transfer::Chunk {
+        name: MAP.as_bytes().to_vec(),
+        data: bytes(CHUNK),
+        last: false,
+    };
+    assert!(receive_map_piece(Some(&scripts.0), &chunk).is_err());
     assert_eq!(scripts.read(&format!("MAPS/Multiplayer/{MAP}")), None);
     let catalog = crate::skirmish_maps::Catalog::discover(&scripts.0).unwrap();
     assert_eq!(catalog.names(), ["empty.lua"]);
@@ -279,7 +277,17 @@ fn a_cancelled_download_leaves_the_catalog_usable() {
 fn path_traversal_map_names_are_refused() {
     for name in ["../evil.lua", "..\\evil.lua", "a/evil.lua", "C:evil.lua"] {
         let scripts = Scripts::new();
-        assert!(crate::skirmish_maps::Download::create(&scripts.0, name).is_err());
+        assert!(
+            receive_map_piece(
+                Some(&scripts.0),
+                &network::map_transfer::Chunk {
+                    name: name.as_bytes().to_vec(),
+                    data: vec![],
+                    last: true
+                }
+            )
+            .is_err()
+        );
         assert!(crate::skirmish_maps::transfer_source(&scripts.0, name).is_err());
         assert!(crate::skirmish_maps::local_checksum(&scripts.0, name).is_err());
     }
@@ -340,25 +348,17 @@ fn path_traversal_map_names_are_refused() {
 }
 
 #[test]
-fn wire_robustness_download_limit_cannot_replace_launch_map_with_partial_data() {
-    let scripts = Scripts::new().with(MAP, b"-- retained launch map");
-    let mut download = crate::skirmish_maps::Download::create(&scripts.0, MAP).unwrap();
-    let chunk = vec![255; CHUNK];
-    for _ in 0..crate::skirmish_maps::MAX_SOURCE_LEN as usize / CHUNK {
-        download.write(&chunk).unwrap();
+fn wire_robustness_oversized_download_cannot_change_supplied_files() {
+    let scripts = Scripts::new().with(MAP, b"invented retained map");
+    let chunk = network::map_transfer::Chunk {
+        name: MAP.as_bytes().to_vec(),
+        data: vec![255; crate::skirmish_maps::MAX_SOURCE_LEN as usize + 1],
+        last: true,
+    };
+    assert!(receive_map_piece(Some(&scripts.0), &chunk).is_err());
+    for copy in [format!("MAPS/{MAP}"), format!("MAPS/Multiplayer/{MAP}")] {
+        assert_eq!(scripts.read(&copy), Some(b"invented retained map".to_vec()));
     }
-    assert!(download.write(&[1]).is_err());
-    assert_eq!(
-        fs::metadata(scripts.0.join("MAPS/Multiplayer").join(MAP))
-            .unwrap()
-            .len(),
-        u64::from(crate::skirmish_maps::MAX_SOURCE_LEN)
-    );
-    drop(download);
-    assert_eq!(
-        scripts.read(&format!("MAPS/{MAP}")).unwrap(),
-        b"-- retained launch map"
-    );
 }
 
 #[test]
@@ -380,7 +380,15 @@ fn wire_robustness_peer_paths_are_rejected_before_any_map_file_is_opened() {
         "test.lua.",
     ] {
         assert!(
-            crate::skirmish_maps::Download::create(&scripts.0, name).is_err(),
+            receive_map_piece(
+                Some(&scripts.0),
+                &network::map_transfer::Chunk {
+                    name: name.as_bytes().to_vec(),
+                    data: vec![],
+                    last: true
+                }
+            )
+            .is_err(),
             "{name:?}"
         );
         assert!(
