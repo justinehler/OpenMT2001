@@ -422,10 +422,28 @@ pub fn rank(
         limit.mul(Sum::from_i32(n as i32));
         let limit = limit.ftol_low_word().min(n as i32);
         let divisor = limit.wrapping_add(1);
+        // The native draw precedes IDIV; preserve it even when recovering
+        // from the original's zero-divisor trap (issue #1388).
+        let draw = next(player);
         if divisor == 0 {
-            return Err("AI ranking native division by zero".into());
+            static HITS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let hits = HITS
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                .saturating_add(1);
+            // Count every occurrence, with logarithmically spaced diagnostics.
+            if hits.is_power_of_two() {
+                eprintln!(
+                    "[original defect] AI ranking division by zero: skipping business choice; occurrences={hits} character={} difficulty={} candidates={n} preference={preference}",
+                    word(&player.bytes, 0x150),
+                    word(&player.bytes, 0x13f4),
+                );
+            }
+            // The remainder chooses a kind, not a score. Do not force the
+            // first candidate, probe fallbacks or invent failure flags. Keep
+            // all earlier planner writes; callers already handle no choice.
+            return Ok(-1);
         }
-        let index = next(player) % divisor;
+        let index = draw % divisor;
         return Ok(primary
             .get(index as usize)
             .ok_or("AI ranking selection leaves stack list")?[1]);
@@ -452,6 +470,10 @@ pub fn rank(
     }
     Ok(-1)
 }
+
+#[cfg(test)]
+#[path = "ai_business_ranking_tests.rs"]
+mod tests;
 
 #[test]
 #[ignore = "requires original business-ranking observations"]
