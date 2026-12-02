@@ -213,6 +213,7 @@ pub struct Assets {
     block_names: Vec<u32>,
     // 0x417830 initializes this once for the report, not on each opening.
     remembered_row: std::cell::Cell<usize>,
+    remembered_apartment_modes: std::sync::Arc<std::sync::atomic::AtomicU8>,
 }
 // 417830 resolves these rectangles from bap_v2.tm in 640x480 units.
 // The supplied mesh's BAP_BACKING starts at x=34.56726; the cost, selling,
@@ -944,7 +945,8 @@ impl State {
                     _ => self.dirty_terms || pending_terms(&record),
                 };
                 let refreshed = if let Some(apartment) = &self.apartment {
-                    Apartment::from_record(&record, apartment.modes[0], apartment.modes[1])
+                    apartment
+                        .refresh(&record)
                         .map(|value| self.apartment = Some(value))
                 } else {
                     refresh_retail_rows(&mut self.rows, &record)
@@ -984,11 +986,7 @@ impl State {
         let record = &sample.record;
         let kind = u32::from_le_bytes(record[4..8].try_into().unwrap()) as usize;
         if let Some(apartment) = &self.apartment {
-            self.apartment = Some(Apartment::from_record(
-                record,
-                apartment.modes[0],
-                apartment.modes[1],
-            )?);
+            self.apartment = Some(apartment.refresh(record)?);
         } else {
             self.rows = rows(
                 record,
@@ -1204,7 +1202,7 @@ impl Assets {
             || old_record[10] != new_record[10]
             || state.edit_target.is_some() != fresh.edit_target.is_some();
         if let (Some(old), Some(new)) = (&state.apartment, &mut fresh.apartment) {
-            *new = Apartment::from_record(new_record, old.modes[0], old.modes[1])?;
+            *new = old.refresh(new_record)?;
         }
         Ok(Some(PreparedRefresh {
             fresh: Some(fresh),
@@ -1438,6 +1436,7 @@ impl Assets {
             numeric_arrows,
             block_names,
             remembered_row: Default::default(),
+            remembered_apartment_modes: Default::default(),
         })
     }
     pub fn open(&self, scene: &Scene, building: usize) -> Result<Option<State>, String> {
@@ -1494,7 +1493,15 @@ impl Assets {
                 stock_capacity: 0,
                 row_hover: None,
                 active_row: 0,
-                apartment: Some(Apartment::from_record(record, false, false)?),
+                apartment: Some({
+                    let modes = self
+                        .remembered_apartment_modes
+                        .load(std::sync::atomic::Ordering::Relaxed);
+                    let mut apartment =
+                        Apartment::from_record(record, modes & 1 != 0, modes & 2 != 0)?;
+                    apartment.remembered_modes = Some(self.remembered_apartment_modes.clone());
+                    apartment
+                }),
                 name: b
                     .business()
                     .map(|b| b.name_text_id)
@@ -1590,11 +1597,8 @@ impl Assets {
             next.edit_request = None;
         }
         if let (Some(previous), Some(apartment)) = (&state.apartment, &mut next.apartment) {
-            for column in 0..2 {
-                if previous.modes[column] {
-                    apartment.toggle(column);
-                }
-            }
+            let record = inspection_record(&scene.buildings[building]).unwrap().1;
+            *apartment = previous.refresh(record)?;
         }
         Ok(next)
     }
@@ -1759,14 +1763,26 @@ pub struct Apartment {
     pub total_rent: f32,
     pub potential_rent: i32,
     modes: [bool; 2],
+    remembered_modes: Option<std::sync::Arc<std::sync::atomic::AtomicU8>>,
     tenant_history: [u16; 2],
     rent_history: [f32; 2],
 }
 impl Apartment {
     fn toggle(&mut self, column: usize) {
         self.modes[column] = !self.modes[column];
+        if let Some(remembered) = &self.remembered_modes {
+            remembered.store(
+                u8::from(self.modes[0]) | (u8::from(self.modes[1]) << 1),
+                std::sync::atomic::Ordering::Relaxed,
+            );
+        }
         self.tenants = self.tenant_history[usize::from(self.modes[0])];
         self.total_rent = self.rent_history[usize::from(self.modes[1])];
+    }
+    fn refresh(&self, record: &[u8; 544]) -> Result<Self, String> {
+        let mut apartment = Self::from_record(record, self.modes[0], self.modes[1])?;
+        apartment.remembered_modes = self.remembered_modes.clone();
+        Ok(apartment)
     }
     pub fn from_record(
         record: &[u8; 544],
@@ -1798,6 +1814,7 @@ impl Apartment {
             total_rent,
             potential_rent: potential,
             modes: [previous_tenants, previous_income],
+            remembered_modes: None,
             tenant_history: [u(0x10), u(0x12)],
             rent_history: [f(0x50), f(0x14)],
         })
@@ -2175,12 +2192,95 @@ pub fn refresh_assets_fixture() -> Assets {
         numeric_arrows: vec![],
         block_names: vec![0; 52],
         remembered_row: Default::default(),
+        remembered_apartment_modes: Default::default(),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn apartment_history_mouse_choices_survive_close_reopen_and_navigation() {
+        use openmt2001::render_scene::{InspectionBuilding, SavedBusinessInspection};
+        let mut assets = refresh_assets_fixture();
+        assets.apartment_regions = vec![[-10.; 4]; 27];
+        assets.apartment_regions[21] = [10., 10., 20., 20.];
+        assets.apartment_regions[24] = [30., 10., 40., 20.];
+        let mut record = [0; 544];
+        record[0] = 1;
+        record[10] = 1;
+        record[0x21c] = 1;
+        record[0x10..0x12].copy_from_slice(&3u16.to_le_bytes());
+        record[0x12..0x14].copy_from_slice(&8u16.to_le_bytes());
+        record[0x50..0x54].copy_from_slice(&17f32.to_le_bytes());
+        record[0x14..0x18].copy_from_slice(&29f32.to_le_bytes());
+        let buildings: Vec<_> = (0..2)
+            .map(|slot| InspectionBuilding {
+                category: 0,
+                category_position: slot,
+                saved_slot: None,
+                runtime_slot: Some(slot),
+                lot: [0; 4],
+                height: 1,
+                kind: 0,
+                quality: 0,
+                saved_business: None,
+                initialized_business: Some(SavedBusinessInspection {
+                    slot,
+                    record,
+                    owner_character: Some(0),
+                    business_type: 0,
+                    name_text_id: 0,
+                    account: openmt2001::economy::BusinessAccount {
+                        cost_balance: 0.,
+                        balance: 0.,
+                    },
+                }),
+                initialized_apartment: None,
+                saved_owner_character: None,
+                camera_entrance: None,
+                bounds: [[0.; 3]; 8],
+                center: [0.; 3],
+                radius: 1.,
+                translation: [0.; 3],
+            })
+            .collect();
+        let scene = RefreshScene {
+            buildings: &buildings,
+            catalog: None,
+            commodities: None,
+        };
+        let mut state = assets
+            .open_for_owner_view(scene, 0, Some(1))
+            .unwrap()
+            .unwrap();
+        for (point, modes) in [
+            ([30, 30], [true, false]),
+            ([70, 30], [true, true]),
+            ([30, 30], [false, true]),
+        ] {
+            state.pointer(&assets, Some(point));
+            assert!(!state.mouse(true));
+            assert!(!state.mouse(false));
+            assert_eq!(state.apartment.as_ref().unwrap().modes, modes);
+            // A worker refresh must retain the shared selector owner too.
+            state.receive_edit(Ok(record));
+            state = assets.navigate_view(scene, &state, 1).unwrap();
+            assert_eq!(state.apartment.as_ref().unwrap().modes, modes);
+            state.request_close();
+            for building in [1, 0] {
+                state = assets
+                    .open_for_owner_view(scene, building, Some(1))
+                    .unwrap()
+                    .unwrap();
+                let apartment = state.apartment.as_ref().unwrap();
+                assert_eq!(apartment.modes, modes);
+                assert_eq!(apartment.tenants, if modes[0] { 8 } else { 3 });
+                assert_eq!(apartment.total_rent, if modes[1] { 29. } else { 17. });
+            }
+        }
+    }
 
     #[test]
     fn apartment_row_centers_values_and_draws_housing_icon_in_both_history_modes() {
@@ -4278,6 +4378,7 @@ impl Assets {
             numeric_arrows: Default::default(),
             block_names: Default::default(),
             remembered_row: Default::default(),
+            remembered_apartment_modes: Default::default(),
         }
     }
 }

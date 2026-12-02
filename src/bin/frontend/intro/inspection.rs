@@ -203,6 +203,7 @@ impl Inspection {
                 std::mem::take(&mut pending.posts),
                 |state| {
                     if state.strategic && !view.strategic {
+                        view.citizen.enter_strategic();
                         view.hide_adjustment();
                         view.planning = None;
                         view.planning_pending = None;
@@ -234,6 +235,7 @@ impl Inspection {
                         } => (true, false),
                         camera_producer::Event::Actor { .. } => (false, false),
                         camera_producer::Event::ChooseView { .. } => (true, true),
+                        camera_producer::Event::Compass { .. } => (false, false),
                         _ => (true, false),
                     };
                     if reset_keys {
@@ -642,7 +644,9 @@ impl Inspection {
         open_adjustment: bool,
         picks: Vec<crate::tutorial_two_interaction::Pick>,
     ) -> Result<&mut camera_producer::Pending, String> {
-        self.close_citizen()?;
+        if !matches!(event, camera_producer::Event::Compass { .. }) {
+            self.close_citizen()?;
+        }
         let turn = camera_producer::Turn {
             epoch: self
                 .camera_epoch
@@ -725,7 +729,9 @@ impl Inspection {
         }
         let current = camera_producer::Controls::read(self);
         if let Some(normal) = self.return_camera.take() {
+            let selected = self.selected;
             normal.put(self);
+            self.selected = selected;
             self.strategic = false;
         } else {
             self.return_camera = Some(current);
@@ -741,7 +747,6 @@ impl Inspection {
         self.hovered = None;
         self.title_state = None;
         self.reframe_pending = true;
-        self.keys = [false; 4];
         self.taps = [false; 4];
         self.drag = [0; 2];
     }

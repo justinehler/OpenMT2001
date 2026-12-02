@@ -1114,7 +1114,9 @@ impl Core {
                 if bank.primary_kind() == 4 {
                     // Unsupported return preflight is recoverable: current P/S
                     // and its savable snapshot remain committed and unchanged.
-                    let active = self.preflight_return(view.normal_return)?;
+                    let mut active = self.preflight_return(view.normal_return)?;
+                    // 0x4baf10 restores the camera independently of selection.
+                    active.selected = view.active.selected;
                     raw = RawCommit::ReturnSecondary;
                     bank.restore_primary(*bank.secondary());
                     view = View {
