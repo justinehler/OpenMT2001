@@ -370,6 +370,32 @@ pub const LOCATOR_METRIC_LABELS: [usize; 4] = [11, 12, 13, 14];
 pub const LOCATOR_METRIC_REGIONS: [usize; 4] = [16, 17, 18, 19];
 pub const LOCATOR_RATIO_LABELS: [usize; 2] = [15, 16];
 pub const LOCATOR_RATIO_REGIONS: [usize; 2] = [24, 27];
+// Card construction and action parameters.
+pub const CARD_FONTS: [u32; 2] = [3, 0];
+pub const CARD_TITLE_TEXT: u32 = 0x46e;
+pub const CARD_BODY_GAP: i8 = 2;
+pub const CARD_ACTION_KEYS: [u32; 4] = [1, 2, 0, 3];
+pub const CARD_SKIN_ORDER: [usize; 4] = [0, 1, 0, 2];
+pub const CARD_ACTION_TEXT: [u32; 4] = [1487, 1485, 1127, 1486];
+pub const CARD_BUTTON_FONT: u32 = 3;
+pub const CARD_BUTTON_MODE: u32 = 3;
+pub const CARD_HIT_MODE: u32 = 1;
+pub const CARD_LAST_POSITIVE_OPERATION: i32 = 6;
+
+// Primary modal setup and queue parameters.
+pub const PROMPT_BODY_WEIGHT: f32 = 3.;
+pub const PROMPT_BODY_SCALE: f32 = 0.25;
+pub const PROMPT_BODY_INSET: f32 = 2.;
+pub const PROMPT_TEXT_OFFSET: i32 = 4;
+pub const PROMPT_FONTS: [u32; 2] = [3, 0];
+pub const PROMPT_BODY_GAP: i8 = 2;
+pub const PROMPT_BUTTON_KEYS: [u32; 4] = [3, 2, 1, 0];
+pub const PROMPT_BUTTON_MODE: u32 = 3;
+pub const PROMPT_BUTTON_FONT: u32 = 3;
+pub const PROMPT_ENABLED_CONTROLS: [u32; 3] = [0, 1, 2];
+pub const PROMPT_TIMEOUT: i32 = 1000;
+pub const PROMPT_HIDE_ACTION_LIMIT: u32 = 3;
+pub const PROMPT_ANIMATION_STEP: f32 = 0.05;
 /// Comparison layout regions in constructor order, indexed in the supplied model.
 pub const COMPARISON_REGIONS: [u32; 51] = [
     18, 13, 14, 15, 16, 17, 25, 20, 21, 22, 23, 24, 32, 27, 28, 29, 30, 31, 39, 34, 35, 36, 37, 38,

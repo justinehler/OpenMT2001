@@ -1,6 +1,5 @@
-//! Move-only containing Primary construction. The completed prefix ends after
-//! Build manager registration; it cannot activate the incomplete process graph. Currency
-//! preparation and the remaining containing layouts still belong to the caller.
+//! Move-only containing Primary construction with typed layouts admitted only
+//! at their original registration slots. Process graph/resource adoption is separate.
 use super::super::{
     case_zero_text::Fonts,
     group_dispatch::{Link, Links},
@@ -121,6 +120,11 @@ pub struct Primary {
     locator: Option<locator_construction::Locator>,
     city: Option<city_construction::City>,
     current_chat: Option<PanelId>,
+    cards: Option<cards_construction::Cards>,
+    prompt: Option<prompt_construction::Prompt>,
+    retained: Option<Primitives>,
+    navigator: Option<navigator_transfer::Navigator>,
+    main: Option<main_transfer::Main>,
     group: Option<PointerGroup>,
     events: Vec<Event>,
 }
@@ -176,6 +180,11 @@ impl Primary {
             locator: None,
             city: None,
             current_chat: None,
+            cards: None,
+            prompt: None,
+            retained: None,
+            navigator: None,
+            main: None,
             group: None,
             events,
         })
@@ -193,7 +202,7 @@ impl Primary {
         self.group.as_ref()
     }
     pub fn require_complete(&self) -> Result<(), String> {
-        Err("Primary is incomplete: intervening panel layouts and containing currency/resource join remain unavailable".into())
+        Err("Primary graph is incomplete: missing containing layouts and currency/resource join remain unavailable".into())
     }
     /// Failures retain every reached Text/descriptor owner and disallow replay.
     pub fn construct_world(
@@ -694,3 +703,15 @@ pub(crate) mod locator_construction;
 
 #[path = "city_construction.rs"]
 pub(crate) mod city_construction;
+
+#[path = "cards_construction.rs"]
+pub(crate) mod cards_construction;
+
+#[path = "prompt_construction.rs"]
+pub(crate) mod prompt_construction;
+
+#[path = "navigator_transfer.rs"]
+pub(crate) mod navigator_transfer;
+
+#[path = "main_transfer.rs"]
+pub(crate) mod main_transfer;
