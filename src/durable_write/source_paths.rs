@@ -21,6 +21,9 @@ fn resolved(path: &Path) -> io::Result<PathBuf> {
                 result.pop();
             }
             Component::CurDir => {}
+            // A bare drive prefix names the volume device, not a directory:
+            // canonicalizing it fails on Windows ("Incorrect function").
+            Component::Prefix(_) => result.push(component.as_os_str()),
             _ => {
                 result.push(component.as_os_str());
                 match fs::canonicalize(&result) {
