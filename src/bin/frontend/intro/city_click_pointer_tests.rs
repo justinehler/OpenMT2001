@@ -111,6 +111,7 @@ fn city_pointer_capture_sounds_once_until_release_and_admits_first_held_entry() 
             let scratch = openmt2001::fixtures::ScratchDirectory::new("CITY_CLICK_POINTER");
             let path = openmt2001::fixtures::path;
             let assets = Assets::load(Paths {
+                offline_seed: Some(0),
                 compatibility: crate::compatibility::Mode::Modern,
                 installer: path("INSTALLER"),
                 ffmpeg: openmt2001::fixtures::ffmpeg(),

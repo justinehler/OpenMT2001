@@ -93,6 +93,7 @@ fn original_tutorial_ten_navigator_held_pointer_passes() {
             );
             let presenter = pollster::block_on(Presenter::new(window)).unwrap();
             let assets = Assets::load(Paths {
+                offline_seed: Some(0),
                 compatibility: crate::compatibility::Mode::Modern,
                 installer: source.installer.clone(),
                 ffmpeg: PathBuf::from("ffmpeg"),

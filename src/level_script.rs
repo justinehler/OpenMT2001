@@ -380,9 +380,6 @@ impl Bindings {
         vm.register_coerced("TutorialAddArrow", 723, "nn")?;
         vm.register_coerced("CreatePrompt", 5, "ppnn")?;
         vm.register_coerced("TutorialCreateMessage", 724, "ppnn")?;
-        vm.register_coerced("TutorialEnableControl", 726, "n")?;
-        vm.register_coerced("TutorialDisableControl", 727, "n")?;
-        vm.register_coerced("TutorialEnableControlAndChildren", 735, "n")?;
         vm.register_coerced("TutorialSetBuildType", 736, "N")?;
         vm.register_coerced("TutorialSetBuildUse", 741, "N")?;
         vm.register("TutorialCreateEventList", 737)?;
@@ -625,10 +622,11 @@ impl Bindings {
                 )?;
                 Ok(None)
             }
-            735 => {
+            735 if matches!(arguments, [Value::Number(_)]) => {
                 hooks.command(Command::TutorialEnableControlAndChildren, arguments)?;
                 Ok(None)
             }
+            726 | 727 | 735 if !matches!(arguments, [Value::Number(_)]) => Ok(None),
             736 => {
                 if let Some(value) = tutorial_build_integer(arguments) {
                     hooks.command(

@@ -43,6 +43,7 @@ fn comparison_token_opens_chat_and_snapshot_keeps_editor() {
             );
             let presenter = pollster::block_on(Presenter::new(window)).unwrap();
             let assets = Assets::load(Paths {
+                offline_seed: Some(0),
                 compatibility: crate::compatibility::Mode::Modern,
                 installer: path("INSTALLER"),
                 ffmpeg: openmt2001::fixtures::ffmpeg(),

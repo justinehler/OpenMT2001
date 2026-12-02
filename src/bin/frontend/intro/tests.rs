@@ -12,6 +12,7 @@ fn retired_camera_host_keeps_world_clock_and_committed_timers() {
             let executable = read("OPENMT2001_EXE");
             let exe_path = openmt2001::fixtures::path("EXE");
             let inputs = SceneInputs {
+                offline_seed: Some(0),
                 game_data: test_game_data(&executable),
                 capabilities: openmt2001::executable::notice::Report::current(),
                 process_runtime: None,
@@ -2305,6 +2306,7 @@ fn sandbox_and_bonus_launch_use_retained_hubs() {
             let profile_scratch =
                 openmt2001::fixtures::ScratchDirectory::new("omt-v2-capture-profiles");
             let inputs = SceneInputs {
+                offline_seed: Some(0),
                 game_data: test_game_data(&executable),
                 capabilities: openmt2001::executable::notice::Report::current(),
                 process_runtime: None,
@@ -2465,6 +2467,7 @@ fn building_tree_saved_snapshot_retention() {
             let exe_path = openmt2001::fixtures::path("EXE");
             let profile_scratch = openmt2001::fixtures::ScratchDirectory::new("tree-snapshot-profiles");
             let inputs = SceneInputs {
+                offline_seed: Some(0),
         game_data: test_game_data(&executable),
         capabilities: openmt2001::executable::notice::Report::current(),
                 process_runtime:None,
@@ -2600,6 +2603,7 @@ fn load_menu_uses_retained_original_session() {
         let exe_path = openmt2001::fixtures::path("EXE");
         let profile_scratch = openmt2001::fixtures::ScratchDirectory::new("omt-v2-capture-profiles");
         let inputs = SceneInputs {
+            offline_seed: Some(0),
         game_data: test_game_data(&executable),
         capabilities: openmt2001::executable::notice::Report::current(),
                 process_runtime:None,
@@ -2873,6 +2877,7 @@ fn capture_saved_appearance_against_plain_city() {
             let profile_scratch =
                 openmt2001::fixtures::ScratchDirectory::new("omt-v2-capture-profiles");
             let inputs = SceneInputs {
+                offline_seed: Some(0),
                 game_data: test_game_data(&executable),
                 capabilities: openmt2001::executable::notice::Report::current(),
                 process_runtime: None,
@@ -2954,6 +2959,7 @@ fn capture_static_details_against_fresh_city() {
             let image = openmt2001::pe::PeImage::parse(&executable).unwrap();
             let profile_scratch = openmt2001::fixtures::ScratchDirectory::new("omt-v2-capture-profiles");
             let inputs = SceneInputs {
+                offline_seed: Some(0),
         game_data: test_game_data(&executable),
         capabilities: openmt2001::executable::notice::Report::current(),
                 process_runtime:None,
@@ -3044,6 +3050,7 @@ fn custom_fresh_save_and_cold_selected_profile_ownership() {
                 .unwrap()
                 .join("US/language/usa");
             let inputs = SceneInputs {
+                offline_seed: Some(0),
                 game_data: test_game_data(&executable),
                 capabilities: openmt2001::executable::notice::Report::current(),
                 process_runtime: None,
@@ -3176,6 +3183,7 @@ fn fresh_preview_worker_retains_session_until_inspection_closes_body() {
     let exe_path = openmt2001::fixtures::path("EXE");
     let profile_scratch = openmt2001::fixtures::ScratchDirectory::new("omt-v2-capture-profiles");
     let inputs = SceneInputs {
+        offline_seed: Some(0),
         game_data: test_game_data(&executable),
         capabilities: openmt2001::executable::notice::Report::current(),
         process_runtime: None,
@@ -4555,6 +4563,7 @@ fn starting_out_early_controls_and_options_remain_live() {
     let exe_path = openmt2001::fixtures::path("EXE");
     let profile_scratch = openmt2001::fixtures::ScratchDirectory::new("omt-v2-capture-profiles");
     let inputs = SceneInputs {
+        offline_seed: Some(0),
         game_data: test_game_data(&executable),
         capabilities: openmt2001::executable::notice::Report::current(),
         process_runtime: None,
@@ -4966,6 +4975,7 @@ fn normal_city_draws_landlord_corner_medallions() {
             let profile_scratch =
                 openmt2001::fixtures::ScratchDirectory::new("landlord-medallion-profiles");
             let inputs = SceneInputs {
+                offline_seed: Some(0),
                 game_data: test_game_data(&executable),
                 capabilities: openmt2001::executable::notice::Report::current(),
                 process_runtime: None,
@@ -5096,6 +5106,7 @@ fn capture_landlord_medallions_at_saved_camera() {
                 .join("US/language/usa");
             let profile_scratch = openmt2001::fixtures::ScratchDirectory::new("LANDLORD_PROFILES");
             let inputs = SceneInputs {
+                offline_seed: Some(0),
                 game_data: test_game_data(&executable),
                 capabilities: openmt2001::executable::notice::Report::current(),
                 process_runtime: None,

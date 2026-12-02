@@ -14,6 +14,7 @@ fn menu_profile_identity_reaches_live_hud_with_and_without_locator() {
             .join("US/language/usa");
         let profile_scratch = openmt2001::fixtures::ScratchDirectory::new("omt-v2-gui-regression");
         let inputs = SceneInputs {
+            offline_seed: Some(0),
         game_data: test_game_data(&executable),
         capabilities: openmt2001::executable::notice::Report::current(),
             process_runtime: None, //legacy fixture, not a process-owner assertion
@@ -116,6 +117,7 @@ fn proven_tutorial_menu_rows_launch_retained_city_worker() {
                 .join("US/language/usa");
             let profile_scratch = openmt2001::fixtures::ScratchDirectory::new("FRONTEND");
             let inputs = Arc::new(SceneInputs {
+                offline_seed: Some(0),
         game_data: test_game_data(&executable),
         capabilities: openmt2001::executable::notice::Report::current(),
             process_runtime: None, //legacy fixture, not a process-owner assertion

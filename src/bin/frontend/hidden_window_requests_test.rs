@@ -31,6 +31,7 @@ fn auction_requests_are_answered_without_a_redraw() {
             );
             let presenter = pollster::block_on(Presenter::new(window)).unwrap();
             let assets = Assets::load(Paths {
+                offline_seed: Some(0),
                 compatibility: crate::compatibility::Mode::Modern,
                 installer: params.parent().unwrap().parent().unwrap().to_path_buf(),
                 ffmpeg: PathBuf::from(
