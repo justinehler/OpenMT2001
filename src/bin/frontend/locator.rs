@@ -8437,6 +8437,7 @@ mod property_amount_tests {
             title_colors: [0; 52],
             businesses: None,
             lease_available: [true; 52],
+            build_available: [true; 52],
         };
         let mut state = crate::utility_report::View::default();
         state.open_property_offer(0);
