@@ -56,6 +56,10 @@ impl Intro {
         if let Some(down) = down {
             view.city_click.held = down;
         }
+        if !view.interface_input_enabled() {
+            let _ = view.city_click.sample(None);
+            return;
+        }
         let target =
             view.city_click_target(menu, &self.assets.selection.blocks, &self.assets.time_panel);
         if let Some(operation) = view.city_click.sample(target)

@@ -368,7 +368,7 @@ impl Assets {
         Ok(Some(surface))
     }
 
-    /// Retained allocation has room for selected and hovered boxes.
+    /// Submit the selected target, hover property and related hover building.
     pub fn marker_surface(
         &self,
         selected: Option<Hit>,
@@ -379,9 +379,20 @@ impl Assets {
         let mut surface = self.marker.clone();
         surface.vertices.clear();
         surface.alpha.clear();
+        // 0x4b47e0 compares descriptor and related-building identities separately.
+        let hover_property = hovered
+            .filter(|hit| selected.is_none_or(|current| current.category != hit.category))
+            .map(|hit| Hit {
+                building: None,
+                ..hit
+            });
+        let hover_building = hovered.filter(|hit| {
+            hit.building.is_some() && hit.building != selected.and_then(|current| current.building)
+        });
         for (index, selected) in [
             (selected, true),
-            (hovered.filter(|i| Some(*i) != selected), false),
+            (hover_property, false),
+            (hover_building, false),
         ] {
             let Some(index) = index else { continue };
             let block = &self.blocks[index.category];
@@ -1356,6 +1367,129 @@ mod tests {
         let hover_only = refresh(15, [None, hovered], false).unwrap();
         assert_eq!(hover_only.vertices, second.vertices[split..]);
         assert!(refresh(16, [None, hovered], false).is_none());
+    }
+
+    #[test]
+    fn hover_property_and_related_building_markers_compare_separate_identities() {
+        use openmt2001::render_scene::InspectionBuilding;
+        let mut scene = synthetic_scene();
+        let blocks = [0., 200.]
+            .into_iter()
+            .enumerate()
+            .map(|(id, x)| Block {
+                id,
+                name: format!("Alpha {id}"),
+                text_id: 0,
+                kind: 0,
+                center: [x, 0.],
+                size: [80.; 2],
+                pavement_color: 0,
+                flags: 0,
+                street_sides: 0,
+            })
+            .collect();
+        let bounds = std::array::from_fn(|i| {
+            [
+                if i & 1 == 0 { -6. } else { 6. },
+                if i & 2 == 0 { 0. } else { 12. },
+                if i & 4 == 0 { -6. } else { 6. },
+            ]
+        });
+        scene.inspection_buildings = [(0, 0.), (0, 20.), (1, 200.)]
+            .into_iter()
+            .map(|(category, x)| InspectionBuilding {
+                category,
+                category_position: 0,
+                runtime_slot: None,
+                saved_slot: None,
+                lot: [0; 4],
+                height: 8,
+                kind: 0,
+                quality: 0,
+                saved_business: None,
+                initialized_business: None,
+                initialized_apartment: None,
+                saved_owner_character: None,
+                camera_entrance: None,
+                bounds,
+                center: [0., 6., 0.],
+                radius: 12.,
+                translation: [x, 0., 0.],
+            })
+            .collect();
+        let mut assets = Assets::descriptor_test_assets(blocks, [0; 116]);
+        // Each zero-position triangle vertex exposes its corner marker anchor.
+        assets.marker.vertices = vec![[0.; 8]; 3];
+        assets.marker.alpha = vec![255; 3];
+        let property = |category| Hit {
+            category,
+            building: None,
+        };
+        let building = |index: usize| Hit {
+            category: scene.inspection_buildings[index].category,
+            building: Some(index),
+        };
+        let cases = [
+            (None, building(0), vec![property(0), building(0)]),
+            (Some(property(0)), building(0), vec![building(0)]),
+            (Some(building(0)), building(0), vec![]),
+            (Some(building(0)), property(0), vec![]),
+            (Some(building(0)), building(1), vec![building(1)]),
+            (
+                Some(building(0)),
+                building(2),
+                vec![property(1), building(2)],
+            ),
+            (
+                Some(property(1)),
+                building(0),
+                vec![property(0), building(0)],
+            ),
+            (Some(building(0)), property(1), vec![property(1)]),
+        ];
+        for (selected, hovered, expected_hover) in cases {
+            let surface = assets
+                .marker_surface(selected, Some(hovered), &scene, 7)
+                .unwrap();
+            let expected: Vec<_> = selected
+                .into_iter()
+                .map(|hit| (hit, true))
+                .chain(expected_hover.into_iter().map(|hit| (hit, false)))
+                .flat_map(|(hit, committed)| {
+                    let (bounds, translation) = hit.building.map_or_else(
+                        || {
+                            (
+                                openmt2001::picking::category_bounds(None).unwrap(),
+                                [assets.blocks[hit.category].center[0], 0., 0.],
+                            )
+                        },
+                        |index| {
+                            let building = &scene.inspection_buildings[index];
+                            (building.bounds, building.translation)
+                        },
+                    );
+                    openmt2001::picking::block_markers(
+                        &bounds,
+                        translation,
+                        if committed { 0xff00fe00 } else { 0x9f5f5ffe },
+                        committed,
+                        7,
+                    )
+                    .unwrap()
+                })
+                .collect();
+            assert_eq!(
+                surface.vertices.len(),
+                expected.len() * 3,
+                "{selected:?}, {hovered:?}"
+            );
+            for (vertices, marker) in surface.vertices.as_chunks::<3>().0.iter().zip(expected) {
+                assert_eq!(vertices[0][..3], marker.position);
+                let color = [16, 8, 0].map(|shift| ((marker.color >> shift) & 255) as f32 / 255.);
+                assert_eq!(vertices[0][3..6], color);
+            }
+            assert_eq!(surface.alpha.len(), surface.vertices.len());
+        }
     }
 
     #[test]
