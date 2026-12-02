@@ -804,6 +804,20 @@ fn tutorial_locked_comparison_and_compass_keep_ordinary_pointer_feedback() {
             );
         }
     }
+    view.live_status.as_mut().unwrap().tutorial_enabled_controls = vec![78];
+    view.comparison.as_mut().unwrap().state.open = false;
+    view.strategic = true;
+    view.pointer = Some([106, 630]);
+    view.comparison_feedback(&assets);
+    assert!(view.comparison.as_ref().unwrap().state.open);
+    assert_eq!(
+        view.comparison
+            .as_ref()
+            .unwrap()
+            .input_feedback_test_value()
+            .0,
+        Some(2)
+    );
 }
 
 #[test]

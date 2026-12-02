@@ -176,11 +176,13 @@ impl Inspection {
     }
     /// Draw and live pointer admission use the same child IDs.
     pub(in crate::intro) fn comparison_feedback(&mut self, assets: &crate::comparison::Assets) {
+        let city_view = self.city_view();
         let enabled = self.live_status.as_ref().and_then(|s| {
             (s.tutorial_session || s.tutorial_controls.all_disabled)
                 .then_some(s.tutorial_enabled_controls.as_slice())
         });
         if let Some(comparison) = &mut self.comparison {
+            comparison.set_city_view(city_view);
             comparison.pointer_enabled(
                 assets,
                 self.pointer
