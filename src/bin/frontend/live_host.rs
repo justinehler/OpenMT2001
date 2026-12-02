@@ -1,5 +1,7 @@
 //! Host controls for the retained session. A failed simulation boundary latches
 //! a stop: resuming must never replay a partially completed original tick.
+#[path = "live_host/activity.rs"]
+mod activity;
 #[path = "live_host/auction_camera.rs"]
 mod auction_camera;
 #[path = "live_host/auction_map_activity.rs"]
@@ -4057,11 +4059,7 @@ impl Host {
                     // 4baa10 delivers event11 every two seconds, independent
                     // of logic speed, rendering, and asynchronous status polls.
                     0x4baa10 => self
-                        .refresh_reports(session, assets)
-                        .and_then(|()| self.refresh_comparison(session, assets))
-                        .and_then(|()| self.refresh_planner(session, assets))
-                        .and_then(|()| self.refresh_auction_map(session))
-                        .and_then(|()| self.refresh_strategic(session, assets))
+                        .refresh_activity(session, assets)
                         .map_err(camera_bridge::RequestError::Failed),
                     // All successful UI early returns converge here. One tail
                     // per actual central callback, never scheduler.iterations.
