@@ -19,6 +19,7 @@ pub struct Secondary {
     host_setup: Option<host_setup_construction::HostSetup>,
     lobby: Option<lobby_construction::Lobby>,
     front_hub: Option<front_hub_construction::FrontHub>,
+    settings_hub: Option<settings_hub_construction::SettingsHub>,
 }
 impl Secondary {
     pub fn new(
@@ -67,6 +68,7 @@ impl Secondary {
             host_setup: None,
             lobby: None,
             front_hub: None,
+            settings_hub: None,
         })
     }
     pub fn group(&self) -> &PointerGroup {
@@ -168,3 +170,6 @@ pub(crate) mod lobby_construction;
 
 #[path = "front_hub_construction.rs"]
 pub(crate) mod front_hub_construction;
+
+#[path = "settings_hub_construction.rs"]
+pub(crate) mod settings_hub_construction;

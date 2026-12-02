@@ -519,3 +519,11 @@ pub const FRONT_HUB_IDLE_LIMIT: i32 = 6000;
 pub const FRONT_HUB_ORBIT: [f32; 6] = [-53., 5., 44., 30., 30., 0.0005];
 pub const FRONT_HUB_ORBIT_HIGH: f32 = 15.;
 pub const FRONT_HUB_CAMERA_KIND: i32 = 15;
+
+pub const SETTINGS_HUB_SPAN: u32 = 0x3bc;
+pub const SETTINGS_HUB_FONTS: [u32; 7] = [4, 4, 4, 4, 4, 1, 1];
+pub const SETTINGS_HUB_RESTRICTED: [usize; 3] = [3, 4, 6];
+pub const SETTINGS_HUB_TARGETS: [u8; 4] = [6, 8, 7, 19];
+pub const SETTINGS_HUB_BACK: [u8; 2] = [4, 0];
+pub const SETTINGS_HUB_TITLE_KEY: u32 = 4;
+pub const SETTINGS_HUB_TITLE_FONT: u32 = 4;
