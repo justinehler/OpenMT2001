@@ -464,7 +464,6 @@ impl Assets {
             pressed: None,
             button_down: false,
             list_selected: false,
-            unserviced_press: None,
             scroll_repeat: Default::default(),
             click_latch: None,
             slider_capture: None,
@@ -1151,7 +1150,6 @@ pub struct State {
     button_down: bool,
     list_selected: bool,
     /// Press no frame has serviced yet; still held here after a quick release.
-    unserviced_press: Option<[f32; 2]>,
     scroll_repeat: ui::ButtonRepeat,
     click_latch: Option<u8>,
     // Original432360 event5 retains the slider until event6, including
@@ -1893,11 +1891,8 @@ impl State {
     /// One phase5 input service, including a stationary hold. The list handlers
     /// 0x42eae0/0x431c90 notify 0x424600 before release; consume this press so
     /// the newly displayed step cannot select a second row from the same hold.
-    /// A click that ended before any frame gets this one service too. The
-    /// original drops it; touchpad taps can deliver both edges together.
     pub fn service_held(&mut self) -> bool {
-        let tap = self.unserviced_press.take().filter(|_| !self.button_down);
-        if (!self.button_down && tap.is_none())
+        if !self.button_down
             || self.list_selected
             || self.close
             || self.message.is_some()
@@ -1907,7 +1902,7 @@ impl State {
         {
             return false;
         }
-        let Some(p) = tap.or(self.pointer) else {
+        let Some(p) = self.pointer else {
             return false;
         };
         match self.step {
@@ -1981,7 +1976,6 @@ impl State {
         self.button_down = false;
         self.pressed = None;
         self.list_selected = true;
-        self.unserviced_press = None;
         self.click_latch = None;
         self.slider_capture = None;
         self.drag = None;
@@ -1994,11 +1988,8 @@ impl State {
         }
         let press = down && !self.button_down;
         self.button_down = down;
-        // Release actions below return early, which drops the unserviced press.
-        let unserviced = self.unserviced_press.take();
         if down {
             self.list_selected = false;
-            self.unserviced_press = if press { self.pointer } else { unserviced };
         }
         if !down {
             self.scroll_repeat.cancel();
@@ -2110,7 +2101,7 @@ impl State {
             return true;
         }
         match self.step {
-            0 | 1 => self.unserviced_press = unserviced,
+            0 | 1 => (),
             2 => {
                 if let (Some(first), Some(grid)) = (self.drag.take(), &self.grid)
                     && !self.parent_hit(p)
@@ -4023,7 +4014,6 @@ mod plate_readout_tests {
             pressed: None,
             button_down: false,
             list_selected: false,
-            unserviced_press: None,
             scroll_repeat: Default::default(),
             click_latch: None,
             slider_capture: None,
@@ -5198,27 +5188,26 @@ mod type_list_tests {
     }
 
     #[test]
-    fn click_ending_before_a_frame_selects_its_row_once() {
+    fn click_ending_before_a_frame_never_selects_a_row() {
         let mut state = planner(1);
         state.pointer(Some([200, 100]));
         state.mouse(true);
         assert!(!state.mouse(false));
-        assert_eq!(state.step, 0, "release itself selects nothing");
         state.pointer(Some([700, 700]));
-        assert!(state.service_held(), "the next frame sees the click");
-        assert_eq!((state.kind, state.step), (0, 1));
-        assert_eq!(state.take_tutorial_control(), Some(86));
-        assert!(!state.service_held());
-
+        assert!(
+            !state.service_held(),
+            "the held phase never sampled this press"
+        );
+        assert_eq!(state.step, 0);
+        assert_eq!(state.take_tutorial_control(), None);
+        state.step = 1;
         state.display_rows = vec![BusinessRow::Business(0)];
-        let row = business_row_points().next().unwrap();
-        state.pointer(Some(row));
+        state.pointer(Some(business_row_points().next().unwrap()));
         state.mouse(true);
         state.mouse(false);
-        assert!(state.service_held());
-        assert_eq!((state.step, state.business), (2, Some(0)));
-        assert_eq!(state.take_tutorial_control(), Some(87));
         assert!(!state.service_held());
+        assert_eq!((state.step, state.business), (1, None));
+        assert_eq!(state.take_tutorial_control(), None);
     }
 
     #[test]
