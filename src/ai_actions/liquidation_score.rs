@@ -108,11 +108,25 @@ pub fn score(player: &mut Player, id: u32, kind: u32, w: &World<'_>) -> Result<i
     deficit.add_f32(-f32::from_bits(word(&player.bytes, 4)))?;
     let deficit = deficit.ftol_low_word();
     let (value, income) = if kind == 1 {
-        let c = w
-            .developed
-            .categories
-            .get(id as usize)
-            .ok_or("liquidation category missing")?;
+        let Some(c) = w.developed.categories.get(id as usize) else {
+            // Original 474f40 retains the preceding candidate kind for business
+            // classifications other than 0/1. With kind 1, 4750b0 uses that
+            // business ID as a category index and reads beyond the 52 rows.
+            // Deliberate recovery for issue #1397: no candidate (score zero),
+            // without changing the retained descriptor, player or RNG state.
+            static HITS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let hits = HITS
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                .saturating_add(1);
+            if hits.is_power_of_two() {
+                eprintln!(
+                    "[original defect] AI liquidation category outside array: skipping candidate; occurrences={hits} player={} business={id} category={}",
+                    player.bytes[0x1bc],
+                    word(&player.bytes, 0xb68),
+                );
+            }
+            return Ok(0);
+        };
         let mut value = crate::ai_messages::offers::execution::category_value(c, image)?;
         value.mul_f32(
             image
@@ -384,11 +398,8 @@ mod tests {
         assert!(r.0.is_empty());
     }
 
-    #[test]
-    fn liquidation_score_uses_gameplay_value_weights() {
-        use crate::gameplay_values::ai_weights::LIQUIDATION as W;
+    fn synthetic_image_inputs() -> ([u8; 128], crate::game_data::GameDataStore) {
         use crate::player_manager::put;
-
         let mut pe = [0u8; 128];
         pe[..2].copy_from_slice(b"MZ");
         put(&mut pe, 0x3c, 64);
@@ -422,7 +433,59 @@ mod tests {
                 false,
             )
             .unwrap();
-        let data = builder.finish().unwrap();
+        builder
+            .declare(
+                crate::game_data::ai::OFFER_VALUATION,
+                crate::game_data::SourceId(0),
+                0,
+                vec![],
+                vec![],
+            )
+            .unwrap();
+        builder
+            .insert(
+                crate::game_data::ai::OFFER_VALUATION,
+                crate::game_data::ai::OfferValuation {
+                    prestige_scale: 1.0,
+                    prestige_offset: 100.0,
+                    property_scale: 1.0,
+                    value_scale: 1.0,
+                    rounding_offset: 0.0,
+                    integer_scale: 1.0,
+                },
+                false,
+            )
+            .unwrap();
+        builder
+            .declare(
+                crate::game_data::ai_behaviour::FINANCE_PARAMETERS,
+                crate::game_data::SourceId(0),
+                0,
+                vec![],
+                vec![],
+            )
+            .unwrap();
+        builder
+            .insert(
+                crate::game_data::ai_behaviour::FINANCE_PARAMETERS,
+                crate::game_data::ai_behaviour::FinanceParameters {
+                    liquidation_income_scale: 1.0,
+                    recovery_income_scale: 1.0,
+                    liquidation_trim: 0.5,
+                    performance_margin: 1.0,
+                },
+                false,
+            )
+            .unwrap();
+        (pe, builder.finish().unwrap())
+    }
+
+    #[test]
+    fn liquidation_score_uses_gameplay_value_weights() {
+        use crate::gameplay_values::ai_weights::LIQUIDATION as W;
+        use crate::player_manager::put;
+
+        let (pe, data) = synthetic_image_inputs();
         let image = crate::pe::PeImage::with_game_data(&pe, &data).unwrap();
         let catalog = crate::business_pool::BusinessCatalog::from_rows([[0; 116]; 45]);
         let residents = crate::economy::ResidentAccounts {
@@ -489,5 +552,84 @@ mod tests {
         let got_house = score(&mut player, 0, 3, &w_low).unwrap();
         let expected_house = (W.shortfall_base - W.shortfall_penalty_cap) - 100;
         assert_eq!(got_house, expected_house);
+    }
+
+    #[test]
+    fn liquidation_producer_skips_out_of_range_inherited_property_kind() {
+        use crate::player_manager::put;
+        let (pe, data) = synthetic_image_inputs();
+        let image = crate::pe::PeImage::with_game_data(&pe, &data).unwrap();
+        let catalog = crate::business_pool::BusinessCatalog::from_rows([[0; 116]; 45]);
+        let residents = crate::economy::ResidentAccounts {
+            active_count: 0,
+            nodes: vec![],
+            accounts: vec![],
+        };
+        let ownership = crate::ai_ownership::Storage::default();
+        let mut categories = [[0u8; 380]; 52];
+        let mut buildings = [[0u8; 916]; 1];
+        let mut businesses = vec![[0u8; 544]; 53];
+        put(&mut categories[0], 0x15c, 0x591318);
+        put(&mut buildings[0], 0x1c, 52);
+        put(&mut businesses[52], 0, 2);
+        businesses[52][10] = 1;
+        let w = World {
+            mode: 1,
+            cash_statuses: &[0; 6],
+            auction_active: false,
+            developed: ai_developed_targets::World {
+                image: &image,
+                profiles: &[],
+                hour: 10,
+                categories: &categories,
+                buildings: &buildings,
+                businesses: &businesses,
+                catalog: &catalog,
+                ownership: &ownership,
+                removed_business: Default::default(),
+                residents: &residents,
+                commodity_active: &[false; 32],
+            },
+        };
+        let mut player = Player {
+            reference: 1,
+            bytes: vec![0; 0x1e50],
+            auxiliaries: vec![],
+        };
+        put(&mut player.bytes, 0xb68, 17);
+        put(&mut player.bytes, 4, 500.0f32.to_bits());
+        player.bytes[0x178] = 1;
+        let mut expected = player.bytes.clone();
+        let base = 0x2000_0000;
+        put(&mut expected, 0x13e8, base);
+        put(&mut expected, 0x13ec, 1);
+        put(&mut expected, 0x13f0, 1);
+        let mut records = std::collections::BTreeMap::new();
+        super::super::liquidation_producer::produce(
+            &mut player,
+            &mut records,
+            [0; 12],
+            &w,
+            |call, _, _| {
+                assert_eq!(call, super::super::liquidation_pool::Call::Allocate(12));
+                Ok(base)
+            },
+        )
+        .unwrap();
+        assert_eq!(player.bytes, expected);
+        assert_eq!(records.len(), 1);
+        assert_eq!(word(&records[&base], 4), 1);
+        assert_eq!(word(&records[&base], 8), 0);
+
+        // A valid category index keeps the original inherited-kind behaviour.
+        assert_eq!(score(&mut player, 51, 1, &w).unwrap(), 600);
+        let before = player.bytes.clone();
+        assert_eq!(score(&mut player, 52, 1, &w).unwrap(), 0);
+        assert_eq!(player.bytes, before);
+        // The guard must not swallow a missing business in the other kinds.
+        assert_eq!(
+            score(&mut player, 53, 2, &w).unwrap_err(),
+            "liquidation business missing"
+        );
     }
 }

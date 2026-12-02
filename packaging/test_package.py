@@ -86,6 +86,29 @@ class PackagingTests(unittest.TestCase):
                 resources = staged / "Contents/Resources" if target.startswith("macos-") else staged
                 self.assertEqual((resources / "COMMIT").read_text(), "a" * 40 + "\n")
 
+    @unittest.skipUnless(os.name == "posix", "POSIX executable modes")
+    def test_macos_archive_preserves_modes_and_has_no_appledouble_entries(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.fixture(root)
+            with patch.dict(os.environ, OPENMT_COMMIT="a" * 40):
+                app = package.stage(root, "macos-arm64")
+            (app / "Contents/Info.plist").write_text("synthetic metadata\n")
+            (app / "Contents/Resources/OpenMT2001.icns").write_text("synthetic icon\n")
+            signature = app / "Contents/_CodeSignature/CodeResources"
+            signature.parent.mkdir()
+            signature.write_bytes(b"synthetic resource seal\n")
+            for name in ("openmt2001", "ffmpeg"):
+                (app / "Contents/MacOS" / name).chmod(0o755)
+            with tarfile.open(package.archive(root, "macos-arm64")) as bundle:
+                self.assertFalse(any(part.startswith("._") for name in bundle.getnames()
+                                     for part in Path(name).parts))
+                for name in ("openmt2001", "ffmpeg"):
+                    member = bundle.getmember(f"OpenMT2001.app/Contents/MacOS/{name}")
+                    self.assertEqual(member.mode, 0o755)
+                self.assertEqual(bundle.extractfile("OpenMT2001.app/Contents/_CodeSignature/CodeResources").read(),
+                                 signature.read_bytes())
+
     def test_staging_rejects_unexpected_decoder_files(self):
         for name in ("licenses/invented-player-data.bin", "licenses/nested/invented.txt",
                      "licenses/ffmpeg-invented.tar.xz", "invented-local-data.bin"):
@@ -286,16 +309,52 @@ class PackagingTests(unittest.TestCase):
                 package.identity(root)
 
     @unittest.skipUnless(os.name == "posix", "macOS signing uses a POSIX shell")
-    def test_signing_without_secrets_does_not_invoke_apple_tools(self):
-        script = Path(__file__).with_name("sign-macos.sh")
-        result = subprocess.run(
-            ["bash", script.as_posix(), "/does/not/exist.app"],
-            env={key: value for key, value in os.environ.items() if not key.startswith("MACOS_")},
-            capture_output=True,
-            text=True,
-        )
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("shipping unsigned", result.stdout)
+    def test_macos_signing_shell_syntax(self):
+        for name in ("adhoc-sign-macos.sh", "sign-macos.sh"):
+            with self.subTest(script=name):
+                subprocess.run(["bash", "-n", str(Path(__file__).with_name(name))], check=True)
+
+    @unittest.skipUnless(os.name == "posix", "POSIX command stubs")
+    def test_adhoc_signing_order_fallback_and_verification_failure(self):
+        credentials = ("MACOS_CERTIFICATE_P12_BASE64", "MACOS_CERTIFICATE_PASSWORD",
+                       "MACOS_SIGNING_IDENTITY", "MACOS_NOTARY_APPLE_ID",
+                       "MACOS_NOTARY_PASSWORD", "MACOS_NOTARY_TEAM_ID")
+        cases = [("adhoc-sign-macos.sh", None, 0), ("adhoc-sign-macos.sh", None, 7),
+                 ("sign-macos.sh", None, 0), ("sign-macos.sh", None, 7)]
+        cases += [("sign-macos.sh", missing, 0) for missing in credentials]
+        for script, missing, verify_status in cases:
+            with self.subTest(script=script, missing=missing, verify_status=verify_status), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                app = root / "App with spaces.app"
+                (app / "Contents/MacOS").mkdir(parents=True)
+                (app / "Contents/Info.plist").write_text("synthetic metadata")
+                commands = root / "bin"
+                commands.mkdir()
+                stub = commands / "codesign"
+                stub.write_text('#!/usr/bin/env bash\nset -euo pipefail\n'
+                                'printf "%s\\n" "$*" >> "$SIGN_TRACE"\n'
+                                'if [[ "$1" == --verify ]]; then exit "$VERIFY_STATUS"; fi\n')
+                stub.chmod(0o755)
+                trace = root / "trace"
+                environment = {key: value for key, value in os.environ.items()
+                               if not key.startswith("MACOS_")}
+                environment.update(PATH=f"{commands}:{os.environ['PATH']}",
+                                   SIGN_TRACE=str(trace), VERIFY_STATUS=str(verify_status))
+                if missing:
+                    environment.update({name: "synthetic-test-value" for name in credentials if name != missing})
+                result = subprocess.run(["bash", str(Path(__file__).with_name(script)), str(app)],
+                                        env=environment, capture_output=True, text=True)
+                self.assertEqual(result.returncode, verify_status, result.stderr)
+                expected = [f"--force --sign - {app}/Contents/MacOS/ffmpeg",
+                            f"--force --sign - {app}/Contents/MacOS/openmt2001",
+                            f"--force --sign - {app}",
+                            f"--verify --deep --strict --verbose=2 {app}"]
+                if not verify_status:
+                    expected.append(f"-dv --verbose=2 {app}")
+                self.assertEqual(trace.read_text().splitlines(), expected)
+                if script == "sign-macos.sh":
+                    self.assertIn("credentials incomplete", result.stdout)
+                self.assertNotIn("synthetic-test-value", result.stdout + result.stderr)
 
     @unittest.skipUnless(os.name == "posix", "POSIX command stubs")
     def test_signing_includes_ffmpeg_notarizes_and_cleans_up_on_failure(self):
