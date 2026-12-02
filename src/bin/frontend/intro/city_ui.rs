@@ -212,3 +212,87 @@ mod queued_prompt_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod card_input_tests {
+    use crate::card_panel::{Assets, Entry, Input, Panel};
+    use openmt2001::session::cards::Action;
+
+    #[test]
+    fn shown_card_icon_admits_a_new_open_after_target_selection_changes() {
+        let mut assets = Assets::routing_test_fixture();
+        assets.entry = [570., 10., 590., 30.];
+        assets.buttons =
+            std::array::from_fn(|i| [20. + 40. * i as f32, 400., 50. + 40. * i as f32, 420.]);
+        // The panel is still the presentation from before a target was selected.
+        let panel = Panel {
+            card: 0,
+            body: 0,
+            amount: None,
+            buttons: [false, false, true, true],
+        };
+        let entry = Entry {
+            enabled: true,
+            mode: 2,
+            target: true,
+        };
+        let point = Some([580., 20.]);
+        let mut input = Input::default();
+        assert_eq!(
+            Input::click_target(&assets, Some(panel), entry, point),
+            Some(4)
+        );
+        assert!(
+            input
+                .mouse(&assets, Some(panel), entry, point, true)
+                .is_none()
+        );
+        assert!(input.captured());
+        assert!(matches!(
+            input.mouse(&assets, Some(panel), entry, point, false),
+            Some(Action::Open)
+        ));
+        assert!(!input.captured());
+        // An Open request reaches the existing host's Present callback again;
+        // disabled modes and release outside the icon must not issue one.
+        for entry in [
+            Entry {
+                enabled: false,
+                ..entry
+            },
+            Entry { mode: 0, ..entry },
+        ] {
+            assert!(
+                input
+                    .mouse(&assets, Some(panel), entry, point, true)
+                    .is_none()
+            );
+            assert!(
+                input
+                    .mouse(&assets, Some(panel), entry, point, false)
+                    .is_none()
+            );
+        }
+        assert!(
+            input
+                .mouse(&assets, Some(panel), entry, point, true)
+                .is_none()
+        );
+        assert!(
+            input
+                .mouse(&assets, Some(panel), entry, Some([500., 20.]), false)
+                .is_none()
+        );
+        // Moving a captured card-action press onto the icon cannot turn it into Open.
+        assert!(
+            input
+                .mouse(&assets, Some(panel), entry, Some([115., 410.]), true)
+                .is_none()
+        );
+        assert!(
+            input
+                .mouse(&assets, Some(panel), entry, point, false)
+                .is_none()
+        );
+    }
+}
