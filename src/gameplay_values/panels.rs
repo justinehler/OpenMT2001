@@ -238,3 +238,6 @@ pub const COMPARISON_CASH_FLASH_MASK: u32 = 31;
 pub const COMPARISON_CASH_FLASH_THRESHOLD: u32 = 16;
 /// Generic warning overlay used above the normal per-player cash icon.
 pub const COMPARISON_CASH_WARNING_IMAGE: usize = 180;
+
+/// Disabled lower child of the property amount spinner.
+pub const PROPERTY_AMOUNT_DISABLED_IMAGE: usize = 121;

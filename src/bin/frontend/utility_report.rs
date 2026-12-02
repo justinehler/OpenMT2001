@@ -251,6 +251,7 @@ pub struct View {
     pub property_control_hover: Option<u32>,
     property_control_pressed: Option<u32>,
     property_amount_repeat: ui::ButtonRepeat,
+    property_decrement_disabled: bool,
     property_initialize_amount: bool,
 }
 impl View {
@@ -667,7 +668,11 @@ impl View {
     pub fn property_error(&self) -> Option<&str> {
         self.property_error.as_deref()
     }
+    pub fn property_control_enabled(&self, control: u32) -> bool {
+        control != 100 || !self.property_decrement_disabled
+    }
     pub fn property_control_pointer(&mut self, control: Option<u32>) {
+        let control = control.filter(|&id| self.property_control_enabled(id));
         self.dirty |= self.property_control_hover != control;
         self.property_control_hover = control;
         if control.is_some() || self.property_offer_open {
@@ -682,12 +687,23 @@ impl View {
         if !self.property_offer_open
             || self.property_panel.visible == 0
             || self.property_panel.amount_visible == 0
+            || !self.property_control_enabled(if increase { 101 } else { 100 })
         {
             return;
         }
         let panel = &mut self.property_panel;
         let delta = if increase { panel.step } else { -panel.step };
         panel.amount = (panel.amount + delta).max(panel.minimum).min(panel.maximum);
+        if increase {
+            self.property_decrement_disabled = false;
+        } else if panel.amount <= panel.minimum {
+            self.property_decrement_disabled = true;
+            self.property_amount_repeat.cancel();
+            self.property_control_pressed = None;
+            if self.property_control_hover == Some(100) {
+                self.property_control_hover = None;
+            }
+        }
         if let Some(inspection) = &mut self.property_inspection {
             inspection.panel = *panel;
         }
@@ -809,6 +825,39 @@ mod tests {
         );
         view
     }
+    #[test]
+    fn property_decrement_disables_at_minimum_until_increment() {
+        let mut view = offer_view();
+        view.property_panel.amount = 1100.;
+        view.property_control_pointer(Some(100));
+        assert!(view.mouse(true));
+        assert_eq!(view.property_panel.amount, 1000.);
+        view.take_property_request().unwrap();
+        for _ in 0..30 {
+            view.held_update();
+        }
+        assert!(
+            view.take_property_request().is_none(),
+            "a disabled captured child stops repeating"
+        );
+        view.mouse(false);
+        view.property_control_pointer(Some(100));
+        assert_eq!(
+            view.property_control_hover, None,
+            "disabled child is not hoverable"
+        );
+        assert!(!view.mouse(true));
+        view.mouse(false);
+        view.property_control_pointer(Some(101));
+        assert!(view.mouse(true));
+        assert_eq!(view.property_panel.amount, 1100.);
+        view.mouse(false);
+        view.property_control_pointer(Some(100));
+        assert_eq!(view.property_control_hover, Some(100));
+        assert!(view.mouse(true));
+        assert_eq!(view.property_panel.amount, 1000.);
+    }
+
     #[test]
     fn property_amount_arrows_press_repeat_and_release() {
         for (control, delta) in [(100, -100.), (101, 100.)] {
