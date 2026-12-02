@@ -68,6 +68,7 @@ pub(crate) struct Input {
     pub(crate) down: bool,
     pub(crate) point: Option<[f32; 2]>,
     track: Option<Action>,
+    button: Option<Action>,
     picker: crate::menu::PickerInput,
 }
 impl Input {
@@ -94,19 +95,19 @@ impl Input {
             return Ok(());
         }
         let target = point.map(|p| panel.hit(state, p)).transpose()?.flatten();
-        if press {
+        if service && !self.picker.captured() && self.track.is_none() {
             self.track = target.filter(|a| {
                 matches!(
                     a,
                     Action::Scroll { part: 2, .. } | Action::MapScroll { part: 2 }
                 )
             });
-            if target == Some(Action::Name) {
-                state.name_focused = true;
-            } // 443aa0 phase 4
         }
+        if press && target == Some(Action::Name) {
+            state.name_focused = true;
+        } // 443aa0 phase 4
         if let Some(track) = self.track {
-            if let Some(p) = point {
+            if service && let Some(p) = point {
                 panel.activate(state, track, p, initialize)?;
             }
             return Ok(());
@@ -116,13 +117,25 @@ impl Input {
             let kind = match action {
                 Action::Row(_) | Action::MapRow(_) => PickerControl::Row,
                 Action::Difficulty(_) => PickerControl::Radio,
+                Action::Scroll {
+                    description,
+                    part: 0..=1,
+                } => PickerControl::ScrollArrow(usize::from(description)),
+                Action::MapScroll { part: 0..=1 } => PickerControl::ScrollArrow(2),
                 a if !a.release_button() && a.cue_id().is_some() => PickerControl::Repeat,
                 _ => return None,
             };
             Some(((0, action.cue_id().unwrap_or(20)), kind))
         });
-        if self.picker.sample(held, service) {
-            panel.activate(state, target.unwrap(), point.unwrap(), initialize)?;
+        if self.picker.sample_target(held, service).is_some() {
+            let action = self.button.or(target).unwrap();
+            if held.is_some_and(|(_, kind)| {
+                matches!(kind, PickerControl::Repeat | PickerControl::ScrollArrow(_))
+            }) && self.button.is_none()
+            {
+                self.button = Some(action);
+            }
+            panel.activate(state, action, point.unwrap_or_default(), initialize)?;
         }
         Ok(())
     }
@@ -303,6 +316,10 @@ impl State {
     }
     fn map_ready(&self) -> bool {
         self.ready_map().is_some()
+    }
+    #[cfg(test)]
+    pub(crate) fn held_scroll_test_positions(&self) -> [usize; 3] {
+        [self.first, self.description_first, self.map_first]
     }
     pub fn confirm(&mut self) -> Outcome {
         if !self.visible {
@@ -687,6 +704,18 @@ impl SetupPanel {
             state.map_first = moved(self.map_first(state)?, delta, self.map_limit(state)?);
         }
         Ok(())
+    }
+    #[cfg(test)]
+    pub(crate) fn held_track_test_points(&self) -> [[f32; 2]; 3] {
+        [
+            self.slider(false).unwrap(),
+            self.slider(true).unwrap(),
+            self.map_slider().unwrap(),
+        ]
+        .map(|b| {
+            let t = ui::slider_track(b, true);
+            [(t[0] + t[2]) / 2., (t[1] + t[3]) / 2.]
+        })
     }
     fn slider(&self, description: bool) -> Result<[f32; 4], String> {
         let b = self.viewport(description)?;

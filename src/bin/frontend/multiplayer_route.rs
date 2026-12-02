@@ -162,6 +162,7 @@ struct BrowserInput {
     down: bool,
     point: Option<[f32; 2]>,
     list_held: bool,
+    track: Option<browser_panel::ScrollAction>,
     picker: crate::menu::PickerInput,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -845,18 +846,18 @@ impl Route {
         self.target(p).map(|_| 0)
     }
     /// Mode-3 browser, lobby and map-popup buttons (4a4c90/49f5a0/49f1e0).
+    pub(crate) fn click_captures(&self, p: [f32; 2]) -> bool {
+        !matches!(
+            self.target(p),
+            Some(Target::Setup(setup::Action::Difficulty(_)))
+        )
+    }
     pub(crate) fn click_target(&self, p: [f32; 2]) -> Option<usize> {
         if !self.visible || self.busy || self.setup_input.captured_track() || self.notice.is_some()
         {
             return None;
         }
-        if matches!(
-            self.press,
-            Some(Target::BrowserScroll(browser_panel::ScrollAction {
-                part: 2,
-                ..
-            }))
-        ) {
+        if self.browser_input.track.is_some() || self.browser_input.list_held {
             return None;
         }
         match self.target(p)? {
@@ -899,35 +900,51 @@ impl Route {
             || self.notice.is_some()
         {
             self.browser_input.list_held = false;
+            self.browser_input.track = None;
             self.browser_input.picker.cancel();
             return;
         }
-        if matches!(
-            self.press,
-            Some(Target::BrowserScroll(browser_panel::ScrollAction {
-                part: 2,
-                ..
-            }))
-        ) {
+        if let Some(track) = self.browser_input.track {
+            if service {
+                self.activate(Some(Target::BrowserScroll(track)), p);
+            }
             return;
         }
+        if self.browser_input.list_held {
+            return; // 0x42e410 retains the whole list until release.
+        }
         let target = p.and_then(|p| self.target(p));
-        let in_list = p.is_some_and(|p| self.browser_panel.list_contains(p));
-        let first = service && in_list && !self.browser_input.list_held;
-        if service || !in_list {
-            self.browser_input.list_held = in_list;
+        if !self.browser_input.picker.captured() && service {
+            if let Some(Target::BrowserScroll(a)) = target
+                && a.part == 2
+            {
+                self.browser_input.track = Some(a);
+                self.activate(target, p);
+                return;
+            }
+            if p.is_some_and(|p| self.browser_panel.list_contains(p)) {
+                self.browser_input.list_held = true;
+                if matches!(target, Some(Target::BrowserRow(_))) {
+                    self.activate(target, p);
+                }
+                return;
+            }
         }
         let arrow = match target {
             Some(Target::BrowserScroll(a)) if a.part < 2 => Some((
                 (0, usize::from(a.description) * 2 + a.part),
-                crate::menu::PickerControl::Repeat,
+                crate::menu::PickerControl::ScrollArrow(usize::from(a.description)),
             )),
             _ => None,
         };
-        if self.browser_input.picker.sample(arrow, service)
-            || first && matches!(target, Some(Target::BrowserRow(_)))
-        {
-            self.activate(target, p);
+        if let Some((_, id)) = self.browser_input.picker.sample_target(arrow, service) {
+            self.activate(
+                Some(Target::BrowserScroll(browser_panel::ScrollAction {
+                    description: id / 2 != 0,
+                    part: id % 2,
+                })),
+                p,
+            );
         }
     }
     fn sample_setup(&mut self, p: Option<[f32; 2]>, down: bool, service: bool) {
@@ -953,12 +970,6 @@ impl Route {
         if self.join_modal.active() {
             self.join_modal.cursor(p);
             return;
-        }
-        if let Some(Target::BrowserScroll(action @ browser_panel::ScrollAction { part: 2, .. })) =
-            self.press
-        {
-            self.activate(Some(Target::BrowserScroll(action)), Some(p));
-            self.press = Some(Target::BrowserScroll(action));
         }
         self.sample_setup(Some(p), self.setup_input.down, false);
         self.sample_browser(Some(p), self.browser_input.down, false);
@@ -2059,6 +2070,69 @@ mod tests {
     }
 
     #[test]
+    fn browser_held_capture_keeps_arrow_direction_and_delays_track_ownership() {
+        let mut r = test_route();
+        r.browser_panel = BrowserPanel::input_fixture();
+        r.catalog = setup::held_fixture().1.catalog;
+        r.browser.results = (0..40).map(|i| probe_selection(b"map", 2300 + i)).collect();
+        r.browser.selected = Some(0);
+        let center = |b: [f32; 4]| [(b[0] + b[2]) / 2., (b[1] + b[3]) / 2.];
+        let pause = openmt2001::gameplay_values::panels::BUTTON_REPEAT_PAUSE_TICKS;
+        for description in [false, true] {
+            let bar = r.browser_panel.slider(description).unwrap();
+            let arrows = crate::ui::slider_arrows(bar, true);
+            let first = |r: &Route| {
+                if description {
+                    r.browser.scroll.description_first
+                } else {
+                    r.browser.scroll.first
+                }
+            };
+            let start = first(&r);
+            r.mouse(Some(center(arrows[1])), true);
+            assert_eq!(first(&r), start + 1);
+            r.pointer([-20.; 2]);
+            for _ in 0..pause + 2 {
+                r.service_held();
+            }
+            assert_eq!(first(&r), start + 1);
+            r.pointer(center(arrows[0]));
+            r.service_held();
+            assert_eq!(
+                first(&r),
+                start + 2,
+                "captured direction survives opposite arrow"
+            );
+            r.pointer([30., 70.]);
+            r.service_held();
+            assert_eq!(
+                r.browser.selected,
+                Some(0),
+                "captured arrow cannot select a row"
+            );
+            r.mouse(None, false);
+            let track = center(crate::ui::slider_track(bar, true));
+            let start = first(&r);
+            r.mouse(Some(track), true);
+            assert_eq!(first(&r), start, "press leaves track uncaptured");
+            r.pointer([-20.; 2]);
+            r.service_held();
+            assert_eq!(first(&r), start, "first held sample can leave track");
+            r.mouse(None, false);
+            r.mouse(Some(track), true);
+            r.service_held();
+            r.pointer([700., 700.]);
+            r.service_held();
+            let bottom = first(&r);
+            assert!(bottom > start);
+            r.pointer([700., -100.]);
+            r.mouse(Some([700., -100.]), false);
+            r.service_held();
+            assert_eq!(first(&r), bottom, "release does not sample track");
+        }
+    }
+
+    #[test]
     fn browser_held_rows_latch_blank_space_and_arrows_repeat_without_release_edits() {
         let mut r = test_route();
         r.browser_panel = BrowserPanel::input_fixture();
@@ -2093,7 +2167,11 @@ mod tests {
         r.pointer([30., 70.]);
         assert_eq!(r.browser.selected, Some(0));
         r.service_held();
-        assert_eq!(r.browser.selected, Some(1));
+        assert_eq!(
+            r.browser.selected,
+            Some(0),
+            "physical leave cannot rearm captured list"
+        );
         r.mouse(None, false);
         r.browser.results = (0..32).map(|i| probe_selection(b"map", 2300 + i)).collect();
         for description in [false, true] {
