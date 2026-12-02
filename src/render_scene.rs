@@ -2640,6 +2640,15 @@ struct Animation {
 }
 
 impl Scene {
+    /// Remove generated draws that follow every retained city draw, together
+    /// with the daylight spans that refer to them (capture comparisons).
+    #[doc(hidden)]
+    pub fn remove_trailing_draws(&mut self, range: std::ops::Range<usize>) {
+        self.draws.drain(range.clone());
+        if let Some(state) = &mut self.animation {
+            state.lighting.retain(|span| !range.contains(&span.draw));
+        }
+    }
     /// Shade newly appended generated details at the current scene time and
     /// retain their model normals for every subsequent daylight sample.
     pub fn retain_detail_lighting(&mut self, details: Vec<DetailLighting>) -> Result<(), String> {

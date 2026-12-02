@@ -3003,7 +3003,7 @@ fn capture_static_details_against_fresh_city() {
             for range in cache.static_detail_ranges.iter().rev() {
                 removed_vertices += before.draws[range.clone()].iter()
                     .map(|draw| draw.vertices.len()).sum::<usize>();
-                before.draws.drain(range.clone());
+                before.remove_trailing_draws(range.clone());
             }
             assert!(removed_vertices > 0, "original Scenario1 must submit static meshes");
             before.vertex_count -= removed_vertices;

@@ -2591,7 +2591,12 @@ mod tests {
         assert_eq!(end, End::Autosaves { count: 1 }, "{straight_report}");
         let mut announcements = 0;
         for entry in std::fs::read_dir(root.join("checkpoints")).unwrap() {
-            let bytes = std::fs::read(entry.unwrap().path()).unwrap();
+            let path = entry.unwrap().path();
+            // The durable writer keeps its lock file beside the saves.
+            if path.extension().is_none_or(|extension| extension != "sav") {
+                continue;
+            }
+            let bytes = std::fs::read(path).unwrap();
             let save = openmt2001::save::SaveFile::parse(&bytes).unwrap();
             if let Some(record) = save.auction().unwrap() {
                 assert_eq!(save.clock().unwrap().timing[5], 1);
