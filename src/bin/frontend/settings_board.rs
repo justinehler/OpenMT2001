@@ -15,6 +15,15 @@ impl Assets {
         Some([bounds[0] + 2., bounds[1]])
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_board_list_for_test(&mut self, boards: Vec<crate::board_selection::Entry>) {
+        self.boards = boards;
+    }
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn board_scroll_bounds_for_test(&self) -> [f32; 4] {
+        self.board_scroll_bounds()
+    }
+
     // 0x42e430 paints full-pitch bands two units below the list origin.
     // Share those rectangles with hover/click input, including the row edges.
     fn board_row_bounds(&self, visible_row: usize) -> [f32; 4] {
@@ -174,6 +183,39 @@ impl View {
         }
         Ok(())
     }
+    /// The captured vertical arrow uses the same mode-4 pause/rate as Save
+    /// and Load. Both arrow regions admit its pulse; release is silent.
+    pub(super) fn service_board_arrow_repeat(
+        &mut self,
+        assets: &Assets,
+        pointer: Option<[f32; 2]>,
+    ) {
+        let ticks = self.ui_tick.wrapping_sub(self.board_arrow_tick);
+        self.board_arrow_tick = self.ui_tick;
+        if self.page != Some(Page::Board) || !self.button_down || !self.board_arrow_repeat.active()
+        {
+            return;
+        }
+        let over_arrow = pointer.is_some_and(|point| {
+            matches!(
+                self.board_hit(assets, point),
+                Some(Button::BoardUp | Button::BoardDown)
+            )
+        });
+        for _ in 0..ticks {
+            if self.board_arrow_repeat.held() && over_arrow {
+                self.scroll_boards(
+                    assets,
+                    if self.pressed == Some(Button::BoardUp) {
+                        1
+                    } else {
+                        -1
+                    },
+                );
+            }
+        }
+    }
+
     pub fn scroll_boards(&mut self, assets: &Assets, delta: i32) {
         if self.page == Some(Page::Board) {
             self.board_scroll = (self.board_scroll as i64 - i64::from(delta)).clamp(
@@ -261,6 +303,73 @@ mod tests {
             [270., 370., 360., 400.],
         ];
         assets
+    }
+
+    #[test]
+    fn board_arrows_repeat_from_elapsed_input_ticks_and_release_silently() {
+        let mut assets = list_assets();
+        assets.boards = (0..80)
+            .map(|index| board_selection::Entry {
+                name: Name::parse(format!("q{index:02}").as_bytes()).unwrap(),
+                label: vec![33],
+            })
+            .collect();
+        let bounds = assets.board_scroll_bounds();
+        let arrows = crate::ui::slider_arrows(bounds, true);
+        let pause = u32::from(openmt2001::gameplay_values::panels::BUTTON_REPEAT_PAUSE_TICKS);
+        for part in 0..2 {
+            let mut view = View {
+                page: Some(Page::Board),
+                ..View::default()
+            };
+            let mut audio = Levels::default();
+            view.scroll_boards(&assets, -20);
+            let step = |v| if part == 0 { v - 1 } else { v + 1 };
+            let point = Some(center(arrows[part]));
+            view.mouse(&assets, point, true, &mut audio);
+            let mut expected = step(20);
+            assert_eq!(view.board_scroll, expected, "press steps immediately");
+            for tick in 1..=pause {
+                view.observe_ui_tick(tick);
+                view.drag(&assets, point, &mut audio);
+                assert_eq!(view.board_scroll, expected, "initial repeat pause");
+            }
+            view.observe_ui_tick(pause + 1);
+            view.drag(&assets, point, &mut audio);
+            expected = step(expected);
+            assert_eq!(view.board_scroll, expected, "held repeat starts");
+            view.drag(&assets, point, &mut audio);
+            assert_eq!(view.board_scroll, expected, "same tick cannot repeat twice");
+            view.observe_ui_tick(pause + 4);
+            view.drag(&assets, point, &mut audio);
+            for _ in 0..3 {
+                expected = step(expected);
+            }
+            assert_eq!(view.board_scroll, expected, "elapsed ticks catch up");
+            view.observe_ui_tick(pause + 5);
+            view.drag(&assets, None, &mut audio);
+            assert_eq!(view.board_scroll, expected, "off-arrow hold is silent");
+            view.observe_ui_tick(pause + 6);
+            view.drag(&assets, Some(center(arrows[1 - part])), &mut audio);
+            expected = step(expected);
+            assert_eq!(
+                view.board_scroll, expected,
+                "opposite hover retains pressed direction"
+            );
+            view.mouse(&assets, point, false, &mut audio);
+            view.observe_ui_tick(pause + 7);
+            view.drag(&assets, point, &mut audio);
+            assert_eq!(view.board_scroll, expected, "release does not step");
+            view.mouse(&assets, point, true, &mut audio);
+            expected = step(expected);
+            view.cancel_input();
+            view.observe_ui_tick(pause * 3);
+            view.drag(&assets, point, &mut audio);
+            assert_eq!(
+                view.board_scroll, expected,
+                "focus cancellation ends repeat"
+            );
+        }
     }
 
     fn rgb(color: u32) -> [f32; 3] {

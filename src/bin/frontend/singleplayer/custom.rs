@@ -159,6 +159,18 @@ impl SinglePlayer {
             roster: None,
         });
     }
+    pub(super) fn reset_custom_picker(&mut self) {
+        let Some(custom) = self.custom.as_mut() else {
+            return;
+        };
+        custom.rows = self.catalog.as_ref().map(rows).unwrap_or_default();
+        custom.selected = self
+            .catalog
+            .as_ref()
+            .and_then(|catalog| initial_selection(catalog, &custom.rows));
+        custom.first = 0;
+        custom.roster = None;
+    }
     pub(super) fn custom_roster(&mut self) -> Result<(), String> {
         let custom = self.custom.as_mut().ok_or("Custom picker missing")?;
         custom.roster = None;

@@ -845,6 +845,79 @@ impl Locator {
     pub fn has_strategic(&self) -> bool {
         self.strategic_state.is_some()
     }
+    // 410bc0 / 410ee0 / 411860 retain the child's choice in the Window owner.
+    // Keep that authority current before the next event1/11 read projection.
+    pub(super) fn retain_strategic_action(&mut self, action: super::Action) {
+        use super::Action;
+        let Some(s) = self.strategic_state.as_mut() else {
+            return;
+        };
+        match action {
+            Action::City | Action::Player | Action::Toggle | Action::Poll => {
+                s.tab = match action {
+                    Action::City => 0,
+                    Action::Player => 1,
+                    Action::Toggle => 2,
+                    _ => 3,
+                };
+                s.people_mode = self.people_mode as u32;
+                if s.tab == 1 {
+                    s.player_page = self.player.selected as u32;
+                    s.selected_player = s.roster_pages[self.player.selected];
+                    s.finance_rows = self.player.rows.clone();
+                    if let Some(&reference) = s.input.roster_table.get(s.selected_player as usize) {
+                        s.report_player = if reference == 0 {
+                            s.input.current_reference
+                        } else {
+                            reference
+                        };
+                    }
+                }
+            }
+            Action::CityMode(page) => {
+                s.city_page = u32::from(page);
+                s.people_mode = self.people_mode as u32;
+            }
+            Action::PeopleStep(_) => s.people_mode = self.people_mode as u32,
+            Action::PlayerSelect { .. } => {
+                s.player_page = self.player.selected as u32;
+                s.selected_player = s.roster_pages[self.player.selected];
+                s.finance_rows = self.player.rows.clone();
+                if let Some(&reference) = s.input.roster_table.get(s.selected_player as usize) {
+                    s.report_player = if reference == 0 {
+                        s.input.current_reference
+                    } else {
+                        reference
+                    };
+                }
+            }
+            Action::PeriodStep(_) => {
+                s.finance_page = u32::from(self.player.today);
+                s.finance_rows = self.player.rows.clone();
+            }
+            Action::Mode(page) => s.business_page = page as u32,
+            Action::Select(kind) => {
+                let (rows, index, selected) = if self.commodity {
+                    (
+                        &s.commodities,
+                        &mut s.commodity_index,
+                        &mut s.selected_commodity_row,
+                    )
+                } else {
+                    (
+                        &s.businesses,
+                        &mut s.business_index,
+                        &mut s.selected_business_row,
+                    )
+                };
+                if let Some(row) = rows.iter().position(|r| r.style == 0 && r.payload == kind) {
+                    *index = row as u32;
+                    *selected = Some(row as u32);
+                }
+            }
+            _ => {}
+        }
+    }
     /// Validate the destination shell's actual report attachments and every
     /// fallible projection input BEFORE consuming the retained owner.
     fn check_strategic_projection(&self, s: &State) -> Result<(), String> {
@@ -1168,10 +1241,17 @@ impl Locator {
     pub fn project_strategic_owned(
         &mut self,
         scene: &openmt2001::render_scene::Scene,
+        rebuild: bool,
     ) -> Result<(), String> {
         let rows = Self::strategic_owned_rows(self.strategic()?, &scene.inspection_buildings)?;
+        // Event1 is a read projection; only 4138b0's explicit rebuild clears
+        // the list's viewport. A callback publication is not a rebuild.
+        self.owned_scroll = if rebuild {
+            0
+        } else {
+            self.owned_scroll.min(rows.len().saturating_sub(1))
+        };
         self.owned_rows = rows;
-        self.owned_scroll = 0;
         Ok(())
     }
     fn strategic_owned_rows(
@@ -1706,5 +1786,216 @@ mod refresh_owner_tests {
         });
         next.move_strategic_from(&mut old).unwrap();
         assert!(!old.has_strategic() && next.has_strategic());
+    }
+}
+
+#[cfg(test)]
+mod retained_input_tests {
+    use super::*;
+    use crate::locator::{Action, Assets};
+
+    fn fixture() -> (Locator, Assets) {
+        let mut s = selector_boundary_tests::state_fixture(
+            crate::compatibility::Mode::Modern,
+            EnabledBufferProvenance::Unrepresented,
+        );
+        let input = Arc::make_mut(&mut s.input);
+        let mut second = input.financial.records[0];
+        second[0x154..0x15a].copy_from_slice(b"Rival\0");
+        input.financial.records.push(second);
+        input.roster_slots.push(1);
+        input.roster_references.push(0x5678);
+        input.roster_table = [0x1234, 0x5678, 0, 0, 0, 0];
+        s.roster_pages = [0, 1, NONE, NONE, NONE, NONE];
+        s.businesses = vec![label(0, 101, 7), label(0, 102, 9)];
+        s.commodities = vec![label(0, 103, 3), label(0, 104, 5)];
+        s.selected_business_row = Some(0);
+        s.selected_commodity_row = Some(0);
+        let mut locator = crate::locator::refresh_ui_tests::fresh();
+        locator.city_people = Some(crate::city_people::Report {
+            initialized: true,
+            markers: vec![],
+            rows: vec![],
+        });
+        locator.install_strategic(s).unwrap();
+        let mut assets = crate::locator::people_entry_tests::synthetic_assets();
+        assets.list = [35., 90., 170., 180.];
+        (locator, assets)
+    }
+    fn center(b: [f32; 4]) -> [i32; 2] {
+        [(b[0] + b[2]) as i32, (b[1] + b[3]) as i32]
+    }
+    fn click(l: &mut Locator, a: &Assets, point: [i32; 2], action: Action) {
+        assert_eq!(a.hit(l, point), action);
+        l.mouse_input(a, Some(point), true);
+        l.mouse_input(a, Some(point), false);
+    }
+    fn publish(l: &mut Locator) {
+        for event in [1, 11] {
+            let mut colors = l.strategic().unwrap().input.before_colors;
+            l.strategic_mut()
+                .unwrap()
+                .message(event, false, false, 0, &mut colors)
+                .unwrap();
+            l.publish_strategic().unwrap();
+        }
+    }
+    #[test]
+    fn city_people_and_top_level_clicks_survive_callback_publication() {
+        let (mut l, a) = fixture();
+        let right = center(a.people_arrow_bounds(true));
+        click(&mut l, &a, right, Action::PeopleStep(true));
+        publish(&mut l);
+        assert_eq!(l.people_mode, 1);
+        for page in [1, 2, 3, 0] {
+            click(
+                &mut l,
+                &a,
+                center(a.city_modes.buttons[page]),
+                Action::CityMode(page as u8),
+            );
+            publish(&mut l);
+            assert_eq!(l.strategic().unwrap().city_page, page as u32);
+            assert_eq!(
+                (l.prestige_mode, l.rights_mode, l.ownership_mode),
+                (page == 1, page == 2, page == 3)
+            );
+        }
+        assert_eq!(l.people_mode, 0);
+        for (point, action, tab) in [
+            ([32, 226], Action::Toggle, 2),
+            ([32, 178], Action::Player, 1),
+            ([32, 274], Action::Poll, 3),
+            ([32, 130], Action::City, 0),
+        ] {
+            click(&mut l, &a, point, action);
+            publish(&mut l);
+            assert_eq!(l.strategic().unwrap().tab, tab);
+            assert_eq!(
+                (l.city_info, l.player_info, l.poll_info),
+                (tab == 0, tab == 1, tab == 3)
+            );
+        }
+    }
+    #[test]
+    fn player_and_period_clicks_survive_callback_publication() {
+        let (mut l, a) = fixture();
+        click(&mut l, &a, [32, 178], Action::Player);
+        click(
+            &mut l,
+            &a,
+            center(a.city_modes.buttons[1]),
+            Action::PlayerSelect {
+                player: 1,
+                position: 1,
+            },
+        );
+        publish(&mut l);
+        assert_eq!(l.player.selected, 1);
+        assert_eq!(l.strategic().unwrap().selected_player, 1);
+        assert_eq!(l.strategic().unwrap().report_player, 0x5678);
+        for right in [true, false] {
+            let before = l.player.today;
+            click(
+                &mut l,
+                &a,
+                center(a.player_period_rects()[usize::from(right)]),
+                Action::PeriodStep(right),
+            );
+            publish(&mut l);
+            assert_eq!(l.player.today, !before);
+        }
+    }
+    #[test]
+    fn business_and_commodity_held_rows_survive_callback_publication() {
+        for page in [1, 2] {
+            let (mut l, a) = fixture();
+            click(&mut l, &a, [32, 226], Action::Toggle);
+            click(
+                &mut l,
+                &a,
+                center(a.city_modes.buttons[page]),
+                Action::Mode(page),
+            );
+            l.publish_strategic().unwrap();
+            assert_eq!(l.strategic().unwrap().business_page, page as u32);
+            let point = [100, 210];
+            let kind = if page == 1 { 9 } else { 5 };
+            assert_eq!(a.hit(&l, point), Action::Select(kind));
+            l.mouse_input(&a, Some(point), true);
+            l.service_held(&a, Some(point));
+            l.mouse_input(&a, Some(point), false);
+            publish(&mut l);
+            assert_eq!(l.selected, Some(kind));
+            let s = l.strategic().unwrap();
+            assert_eq!(
+                if page == 1 {
+                    s.business_index
+                } else {
+                    s.commodity_index
+                },
+                1
+            );
+        }
+    }
+    #[test]
+    fn owned_wheel_offset_survives_event_one_projection_but_refresh_resets_it() {
+        let mut state = selector_boundary_tests::state_fixture(
+            crate::compatibility::Mode::Modern,
+            EnabledBufferProvenance::Unrepresented,
+        );
+        state.tab = 2;
+        state.business_page = 0;
+        let input = Arc::make_mut(&mut state.input);
+        input.owned = (0..40)
+            .map(|slot| openmt2001::strategic_inputs::Owned {
+                category: 3,
+                label: 1000 + slot as u32,
+                building_slot: slot,
+                building_reference: 0x2000 + slot as u32,
+            })
+            .collect();
+        state.rebuild_owned();
+        let mut scene = openmt2001::render_scene::Scene::routing_test_fixture();
+        scene.inspection_buildings = (0..40)
+            .map(|slot| openmt2001::render_scene::InspectionBuilding {
+                category: 3,
+                category_position: slot,
+                saved_slot: None,
+                runtime_slot: Some(slot),
+                lot: [0; 4],
+                height: 1,
+                kind: 0,
+                quality: 0,
+                saved_business: None,
+                initialized_business: None,
+                initialized_apartment: None,
+                saved_owner_character: None,
+                camera_entrance: None,
+                bounds: [[0.; 3]; 8],
+                center: [0.; 3],
+                radius: 0.,
+                translation: [0.; 3],
+            })
+            .collect();
+        let mut locator = crate::locator::refresh_ui_tests::fresh();
+        locator.install_strategic(state).unwrap();
+        locator.project_strategic_owned(&scene, true).unwrap();
+        let assets = crate::locator::people_entry_tests::synthetic_assets();
+        locator.scroll(&assets, 7);
+        assert_eq!(locator.owned_scroll, 7);
+        for (event, expected) in [(1, 7), (1, 7), (11, 0)] {
+            let mut colors = [0; 600];
+            locator
+                .strategic_mut()
+                .unwrap()
+                .message(event, false, false, 0, &mut colors)
+                .unwrap();
+            locator.publish_strategic().unwrap();
+            locator
+                .project_strategic_owned(&scene, event == 11)
+                .unwrap();
+            assert_eq!(locator.owned_scroll, expected, "event {event}");
+        }
     }
 }

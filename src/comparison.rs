@@ -184,8 +184,17 @@ pub struct Presentation {
     pub amounts: [Amount; 6],
     /// 427210/426d30 retain fractions by ranked screen slot, not player.
     pub bars: [f32; 6],
+    /// Warning visibility indexed by manager identity, independently of rank.
+    pub cash_warnings: [bool; 6],
 }
 impl Presentation {
+    pub fn observe_cash_status(&mut self, statuses: &[u8; 6], clock: u32) {
+        use crate::gameplay_values::panels::{
+            COMPARISON_CASH_FLASH_MASK, COMPARISON_CASH_FLASH_THRESHOLD,
+        };
+        let flash = clock & COMPARISON_CASH_FLASH_MASK > COMPARISON_CASH_FLASH_THRESHOLD;
+        self.cash_warnings = statuses.map(|status| status != 0 && flash);
+    }
     pub fn new(rows: &[(usize, f32)]) -> Self {
         let mut result = Self::default();
         result.select(rows);

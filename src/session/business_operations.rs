@@ -193,17 +193,64 @@ impl Session<'_> {
             inputs,
         })
     }
+    /// Property income/efficiency pages publish only their selected period.
+    /// Snapshot construction remains read-only; the displayed page requests this.
+    pub fn publish_property_report_completion(
+        &mut self,
+        category: usize,
+        today: bool,
+    ) -> Result<(), String> {
+        let city = &mut self.world.city;
+        let memberships =
+            crate::building_pool::category_chains(&city.categories, &city.buildings, 0x591318)?;
+        let members = memberships
+            .get(category)
+            .ok_or("property report category outside pool")?;
+        for &building in members {
+            let id = word(&city.buildings[building], 0x1c);
+            if id == u32::MAX {
+                continue;
+            }
+            let business = city
+                .ledgers
+                .businesses
+                .get_mut(id as usize)
+                .ok_or("property report business outside pool")?;
+            let kind = word(business, 4) as usize;
+            let info = city
+                .catalog
+                .info
+                .row(kind)
+                .ok_or("property report catalog missing")?;
+            let products = city
+                .catalog
+                .products
+                .get(kind)
+                .ok_or("property report products missing")?;
+            crate::business_report::update_completion(
+                business,
+                usize::from(info[0x4c]),
+                products,
+                self.world.clock.hour() as i32,
+                today,
+            )?;
+        }
+        Ok(())
+    }
+
     pub fn inspect_business_operations(
-        &self,
+        &mut self,
         building: usize,
         bounds: [f32; 4],
         image: &crate::pe::PeImage<'_>,
     ) -> Result<Inspection, String> {
         let target = self.business_operation_target(building)?;
         let permissions = business_permissions::evaluate(&target.inputs);
-        let city = &self.world.city;
+        let city = &mut self.world.city;
         let row = &city.buildings[building];
-        let business = &city.ledgers.businesses[word(row, 0x1c) as usize];
+        let business_id = word(row, 0x1c) as usize;
+        let business_snapshot = city.ledgers.businesses[business_id];
+        let business = &business_snapshot;
         let owned = target.inputs.business_owner == target.current;
         // Original 407970 disables the trade and values tabs for class2.
         // Keep the existing values-tab quote for other classes even when a
@@ -294,8 +341,8 @@ impl Session<'_> {
                 image,
             )?,
             report: crate::business_report::inspect(
-                &crate::business_report::Inputs {
-                    business,
+                &mut crate::business_report::Inputs {
+                    business: &mut city.ledgers.businesses[business_id],
                     building: row,
                     category: &city.categories[target.category],
                     info: city

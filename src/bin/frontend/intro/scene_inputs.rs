@@ -1044,6 +1044,13 @@ impl SceneInputs {
                                     host.fail(error);
                                 }
                             }
+                            FreshRequest::PropertyReportCompletion { category, today } => {
+                                if let Err(error) =
+                                    session.publish_property_report_completion(category, today)
+                                {
+                                    host.fail(error);
+                                }
+                            }
                             FreshRequest::ComparisonMode(mode) => {
                                 if let Err(error) = host.select_comparison(&session, &assets, mode)
                                 {

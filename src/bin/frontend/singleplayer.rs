@@ -118,6 +118,7 @@ mod campaign_picker_tests {
             difficulty: 2,
             scenario_id: Some(200003),
             scenario_rows: vec![],
+            scenario_first: 0,
             tutorial_index: None,
             character: 0,
             inspected_slot: 0,
@@ -136,6 +137,97 @@ mod campaign_picker_tests {
         }
     }
 
+    #[test]
+    fn participant_back_reopens_campaign_picker() {
+        let scratch = Scratch::new();
+        let catalog = catalog(&[200021, 200022]);
+        let mut panel = panel();
+        panel.scripts_root = scratch.scripts(&catalog, HUMAN_ONLY);
+        panel.open(false, "Player", catalog, scratch.profile());
+        panel.activate(6); // choose the second registered scenario
+        panel.activate(4); // Hard
+        panel.activate(0); // participant setup
+        assert!(panel.character_screen);
+        assert_eq!(panel.scenario_id, Some(200022));
+        assert_eq!(panel.difficulty, 2);
+        panel.activate(1); // same Back action used by the window
+        assert!(panel.visible && !panel.character_screen);
+        assert_eq!(panel.difficulty, 0);
+        assert_eq!(panel.scenario_id, Some(200021));
+        assert!(panel.roster.is_none());
+        panel.activate(0);
+        panel.activate(0);
+        let request = panel.request.take().unwrap();
+        assert!(matches!(request.preview, Preview::Scenario(200021)));
+        assert!(matches!(request.difficulty, Difficulty::Easy));
+    }
+
+    #[test]
+    fn participant_back_reopens_custom_picker() {
+        let scratch = Scratch::new();
+        let mut panel = custom_panel(&scratch);
+        panel.activate(12); // first level below the group header
+        panel.activate(4); // Hard
+        panel.activate(0);
+        assert!(panel.character_screen);
+        panel.activate(1);
+        assert!(panel.visible && !panel.character_screen);
+        assert_eq!(panel.difficulty, 0);
+        let custom = panel.custom.as_ref().unwrap();
+        assert_eq!(custom.selected, None); // fresh picker attempts the header
+        assert!(custom.roster.is_none());
+        assert_eq!(custom.first, 0);
+        assert!(!panel.keyboard_enabled(0));
+    }
+
+    #[test]
+    fn campaign_overflow_scrollbar_reaches_and_launches_last_registration() {
+        let scratch = Scratch::new();
+        let ids: Vec<_> = (200020..200060).collect();
+        let catalog = catalog(&ids);
+        let mut panel = custom_panel(&scratch);
+        panel.scripts_root = scratch.scripts(&catalog, HUMAN_ONLY);
+        panel.open(false, "Player", catalog.clone(), scratch.profile());
+        panel.scenario.bounds[24] = [334., 202., 400., 214.];
+        assert!(panel.scenario_description_limit() > 0);
+        let rows = panel.scenario_list_layout().unwrap().visible_rows();
+        assert!(rows < ids.len());
+        let base = 5 + ids.len();
+        let down = [310., 438.];
+        assert_eq!(panel.hit(down), Some(base + 4));
+        let mut input = crate::menu::PickerInput::default();
+        assert!(held_sample(&mut panel, &mut input, down, false));
+        assert_eq!(panel.hit([80., 105.]), Some(6));
+        for _ in 0..10 {
+            assert!(!held_sample(&mut panel, &mut input, down, true));
+        }
+        assert!(held_sample(&mut panel, &mut input, down, true));
+        assert_eq!(panel.hit([80., 105.]), Some(7));
+        for _ in 0..3 {
+            assert!(!held_sample(&mut panel, &mut input, [596., 388.], true));
+        }
+        assert_eq!(panel.hit([80., 105.]), Some(7));
+        input.cancel();
+        assert!(panel.is_scroll_track(Some(base + 5)));
+        assert!(panel.drag_track(Some(base + 5), [310., 429.]));
+        let last_point = [80., 105. + (rows - 1) as f32 * 12.];
+        assert!(held_sample(&mut panel, &mut input, last_point, true));
+        assert_eq!(panel.scenario_id, Some(200059));
+        input.cancel();
+        panel.pointer([80., 105.]);
+        panel.scroll(-1);
+        assert_eq!(panel.hit([80., 105.]), Some(5 + ids.len() - rows - 1));
+        panel.activate(0);
+        assert!(panel.character_screen);
+        panel.activate(0);
+        assert!(matches!(
+            panel.request.take().unwrap().preview,
+            Preview::Scenario(200059)
+        ));
+        panel.open(false, "Player", catalog, scratch.profile());
+        assert_eq!(panel.hit([80., 105.]), Some(5));
+    }
+
     fn held_sample(
         panel: &mut SinglePlayer,
         input: &mut crate::menu::PickerInput,
@@ -146,11 +238,11 @@ mod campaign_picker_tests {
         let target = panel
             .hit(p)
             .and_then(|i| panel.held_control(i).map(|kind| ((7, i), kind)));
-        let pulse = input.sample(target, service);
-        if pulse {
-            panel.activate(target.unwrap().0.1);
+        let pulse = input.sample_target(target, service);
+        if let Some((_, i)) = pulse {
+            panel.activate(i);
         }
-        pulse
+        pulse.is_some()
     }
 
     #[test]
@@ -216,14 +308,16 @@ mod campaign_picker_tests {
         }
         assert_eq!(menu.hit(top_row), Some(6));
         menu.pointer(down);
-        assert!(menu.light_click_on_held_entry());
+        assert!(!menu.light_click_on_held_entry());
         tick(&mut menu);
         assert_eq!(menu.hit(top_row), Some(7));
         menu.mouse_button(false);
         assert_eq!(menu.hit(top_row), Some(7));
         menu.pointer([448., 240.]);
-        menu.mouse_button(true); // retain track even when dragging onto an arrow
+        menu.mouse_button(true);
+        tick(&mut menu); // first held sample captures the track
         menu.pointer(down);
+        tick(&mut menu); // retained track samples the moved pointer
         assert!(!menu.light_click_on_held_entry()); // track still owns this drag
         assert_eq!(menu.hit(top_row), Some(9));
         menu.mouse_button(false);
@@ -414,8 +508,25 @@ mod campaign_picker_tests {
         assert_eq!(panel.tutorial_index, Some(1));
     }
 
+    impl SinglePlayer {
+        pub(crate) fn held_overflow_test_fixture() -> Self {
+            let scratch = Scratch::new();
+            let mut panel = custom_panel(&scratch);
+            panel
+                .custom
+                .as_mut()
+                .unwrap()
+                .rows
+                .extend((0..40).map(|_| custom::Row::Space));
+            panel
+        }
+        pub(crate) fn held_overflow_test_position(&self) -> usize {
+            self.custom.as_ref().unwrap().first
+        }
+    }
+
     #[test]
-    fn held_custom_overflow_arrows_pause_repeat_and_keep_independent_counts() {
+    fn held_custom_overflow_arrows_keep_the_captured_direction_and_counter() {
         let scratch = Scratch::new();
         let mut panel = custom_panel(&scratch);
         let custom = panel.custom.as_mut().unwrap();
@@ -432,11 +543,13 @@ mod campaign_picker_tests {
         }
         assert_eq!(panel.custom.as_ref().unwrap().first, 1);
         assert!(!held_sample(&mut panel, &mut input, [-1.; 2], true));
-        assert!(held_sample(&mut panel, &mut input, up, false));
-        assert_eq!(panel.custom.as_ref().unwrap().first, 0);
-        assert!(!held_sample(&mut panel, &mut input, down, false)); // retained count
-        assert!(held_sample(&mut panel, &mut input, down, true));
+        assert!(!held_sample(&mut panel, &mut input, up, false));
         assert_eq!(panel.custom.as_ref().unwrap().first, 1);
+        assert!(held_sample(&mut panel, &mut input, up, true));
+        assert_eq!(panel.custom.as_ref().unwrap().first, 2);
+        assert!(!held_sample(&mut panel, &mut input, down, false));
+        assert!(held_sample(&mut panel, &mut input, down, true));
+        assert_eq!(panel.custom.as_ref().unwrap().first, 3);
         for _ in 0..100 {
             held_sample(&mut panel, &mut input, down, true);
         }
@@ -1787,6 +1900,7 @@ pub struct SinglePlayer {
     difficulty: usize,
     scenario_id: Option<u32>,
     scenario_rows: Vec<u32>,
+    scenario_first: usize,
     tutorial_index: Option<usize>,
     character: usize,
     inspected_slot: usize,
@@ -1812,19 +1926,23 @@ fn native_generic_click(visible: bool, busy: bool, character_screen: bool, i: us
     visible && (!busy || i == 1) && if character_screen { i < 4 } else { i < 2 }
 }
 fn scenario_scroll_hit(maximum: usize, rows: usize, point: [f32; 2]) -> Option<usize> {
+    picker_scroll_hit(SCENARIO_INFO_SCROLL, maximum, 5 + rows, point)
+}
+fn picker_scroll_hit(
+    bounds: [f32; 4],
+    maximum: usize,
+    base: usize,
+    point: [f32; 2],
+) -> Option<usize> {
     if maximum == 0 {
         return None;
     }
     let inside =
         |[l, t, r, b]: [f32; 4]| point[0] >= l && point[0] <= r && point[1] >= t && point[1] <= b;
-    let base = 5 + rows;
-    if let Some(side) = ui::slider_arrows(SCENARIO_INFO_SCROLL, true)
-        .into_iter()
-        .position(inside)
-    {
+    if let Some(side) = ui::slider_arrows(bounds, true).into_iter().position(inside) {
         return Some(base + side);
     }
-    inside(ui::slider_track(SCENARIO_INFO_SCROLL, true)).then_some(base + 2)
+    inside(ui::slider_track(bounds, true)).then_some(base + 2)
 }
 fn scenario_levels(
     catalog: &openmt2001::level_catalog::Catalog,
@@ -2178,6 +2296,7 @@ impl SinglePlayer {
             difficulty: 0,
             scenario_id: None,
             scenario_rows: vec![],
+            scenario_first: 0,
             tutorial_index: None,
             character: 0,
             inspected_slot: 0,
@@ -2216,6 +2335,7 @@ impl SinglePlayer {
         self.roster = None;
         self.scenario_id = None;
         self.scenario_rows.clear();
+        self.scenario_first = 0;
         self.name = crate::ui::text_field::code_page(name);
         self.profile_path = Some(profile_path.clone());
         let root = profile_path.parent().and_then(|p| p.parent());
@@ -2338,6 +2458,9 @@ impl SinglePlayer {
                 self.scenario_id = scenario_preselection(catalog);
             }
         }
+        if self.custom.is_none() && !self.tutorial_screen {
+            self.scenario_first = self.scenario_first.min(self.scenario_list_limit());
+        }
         self.message = None;
         Ok(())
     }
@@ -2351,7 +2474,9 @@ impl SinglePlayer {
             4
         } else {
             5 + self.scenario_rows.len()
-                + if self.scenario_description_limit() > 0 {
+                + if self.scenario_list_limit() > 0 {
+                    6
+                } else if self.scenario_description_limit() > 0 {
                     3
                 } else {
                     0
@@ -2361,7 +2486,7 @@ impl SinglePlayer {
     // 431c90 selects rows on every event5; 42f2b0 radios latch held entry.
     // 431f50 creates mode4 scrollbar arrows, serviced by 443360.
     pub(crate) fn held_control(&self, i: usize) -> Option<crate::menu::PickerControl> {
-        use crate::menu::PickerControl::{Radio, Repeat, Row};
+        use crate::menu::PickerControl::{Radio, Row, ScrollArrow};
         if !self.visible || self.busy || self.character_screen || !self.keyboard_enabled(i) {
             return None;
         }
@@ -2373,8 +2498,8 @@ impl SinglePlayer {
         }
         if let Some(custom) = &self.custom {
             return match i {
-                5 | 6 if self.scenario_description_limit() > 0 => Some(Repeat),
-                8 | 9 if self.custom_list_limit() > 0 => Some(Repeat),
+                5 | 6 if self.scenario_description_limit() > 0 => Some(ScrollArrow(0)),
+                8 | 9 if self.custom_list_limit() > 0 => Some(ScrollArrow(1)),
                 11.. if matches!(custom.rows.get(i - 11), Some(custom::Row::Level(_))) => Some(Row),
                 _ => None,
             };
@@ -2384,7 +2509,11 @@ impl SinglePlayer {
         } else if self.scenario_description_limit() > 0
             && (5 + self.scenario_rows.len()..7 + self.scenario_rows.len()).contains(&i)
         {
-            Some(Repeat)
+            Some(ScrollArrow(0))
+        } else if self.scenario_list_limit() > 0
+            && (8 + self.scenario_rows.len()..10 + self.scenario_rows.len()).contains(&i)
+        {
+            Some(ScrollArrow(1))
         } else {
             None
         }
@@ -2473,8 +2602,10 @@ impl SinglePlayer {
         self.visible
             && !self.tutorial_screen
             && !self.character_screen
-            && self.scenario_description_limit() > 0
-            && origin == Some(7 + self.scenario_rows.len())
+            && ((self.scenario_description_limit() > 0
+                && origin == Some(7 + self.scenario_rows.len()))
+                || (self.scenario_list_limit() > 0
+                    && origin == Some(10 + self.scenario_rows.len())))
     }
     pub fn drag_track(&mut self, origin: Option<usize>, p: [f32; 2]) -> bool {
         if self.custom.is_some() && self.is_scroll_track(origin) {
@@ -2485,15 +2616,41 @@ impl SinglePlayer {
         if !self.is_scroll_track(origin) {
             return false;
         }
-        let next = ui::slider_selection(
-            ui::slider_track(SCENARIO_INFO_SCROLL, true),
-            p[1],
-            self.scenario_description_limit() as i32,
-            true,
-        ) as usize;
-        let changed = next != self.description_first;
-        self.description_first = next;
+        self.pointer_position = Some(p);
+        let list = origin == Some(10 + self.scenario_rows.len());
+        let (bounds, maximum) = if list {
+            (SCENARIO_LIST_SCROLL, self.scenario_list_limit())
+        } else {
+            (SCENARIO_INFO_SCROLL, self.scenario_description_limit())
+        };
+        let next = ui::slider_selection(ui::slider_track(bounds, true), p[1], maximum as i32, true)
+            as usize;
+        let first = if list {
+            &mut self.scenario_first
+        } else {
+            &mut self.description_first
+        };
+        let changed = next != *first;
+        *first = next;
         changed
+    }
+    fn scenario_list_limit(&self) -> usize {
+        self.scenario_list_layout()
+            .map(|layout| {
+                self.scenario_rows
+                    .len()
+                    .saturating_sub(layout.visible_rows())
+            })
+            .unwrap_or(0)
+    }
+    fn scroll_campaign_list(&mut self, delta: i32) {
+        self.scenario_first = (self.scenario_first as i32 + delta)
+            .clamp(0, self.scenario_list_limit() as i32) as usize;
+    }
+    fn scroll_campaign_description(&mut self, delta: i32) {
+        if let Ok(layout) = self.campaign_description() {
+            self.description_first = layout.wheel(self.description_first, delta);
+        }
     }
     fn campaign_description(&self) -> Result<CampaignDescription, String> {
         CampaignDescription::new(
@@ -2570,7 +2727,18 @@ impl SinglePlayer {
             self.tutorial_screen = false;
             self.visible = false;
         } else if self.character_screen && !self.sandbox {
+            // 4a8e50 presents the parent picker through its open handler
+            // (49b250/499f90), rebuilding selection and restoring Easy.
             self.character_screen = false;
+            self.roster = None;
+            self.difficulty = 0;
+            self.scenario_first = 0;
+            if let Some(catalog) = self.catalog.as_mut() {
+                catalog.difficulty = 0;
+                self.scenario_rows = scenario_rows_for(catalog);
+                self.scenario_id = scenario_preselection(catalog);
+            }
+            self.reset_custom_picker();
         } else {
             self.visible = false;
         }
@@ -2731,9 +2899,16 @@ impl SinglePlayer {
                 }
                 1 => self.back(),
                 2..=4 => self.difficulty = i - 2,
-                i if i == 5 + self.scenario_rows.len() => self.scroll(-1),
-                i if i == 6 + self.scenario_rows.len() => self.scroll(1),
+                i if i == 5 + self.scenario_rows.len() => self.scroll_campaign_description(-1),
+                i if i == 6 + self.scenario_rows.len() => self.scroll_campaign_description(1),
                 i if i == 7 + self.scenario_rows.len() => {
+                    if let Some(point) = self.pointer_position {
+                        self.drag_track(Some(i), point);
+                    }
+                }
+                i if i == 8 + self.scenario_rows.len() => self.scroll_campaign_list(-1),
+                i if i == 9 + self.scenario_rows.len() => self.scroll_campaign_list(1),
+                i if i == 10 + self.scenario_rows.len() => {
                     if let Some(point) = self.pointer_position {
                         self.drag_track(Some(i), point);
                     }
@@ -2749,9 +2924,13 @@ impl SinglePlayer {
     }
     pub fn scroll(&mut self, delta: i32) {
         if self.custom.is_none() && !self.tutorial_screen && !self.character_screen {
-            if let Ok(layout) = self.campaign_description() {
-                self.description_first = layout.wheel(self.description_first, delta);
+            if self.pointer_position.is_some_and(|p| {
+                openmt2001::ui_mesh::parent_hit(self.scenario.bounds[8], p, [0.; 2])
+            }) {
+                self.scroll_campaign_list(delta);
+                return;
             }
+            self.scroll_campaign_description(delta);
             return;
         }
         if self.custom.is_some()
@@ -2825,10 +3004,8 @@ impl SinglePlayer {
     }
     fn scenario_list_layout(&self) -> Result<openmt2001::frontend_list::Layout, String> {
         let mut bounds = self.scenario.bounds[8];
-        if self.custom.is_some() {
-            // 49986a..49989f reserves the scrollbar before creating Custom's list.
-            bounds[2] -= SCENARIO_LIST_SCROLL[2] - SCENARIO_LIST_SCROLL[0];
-        }
+        // 49a730 reserves the scrollbar strip for the ordinary list too.
+        bounds[2] -= SCENARIO_LIST_SCROLL[2] - SCENARIO_LIST_SCROLL[0];
         openmt2001::frontend_list::Layout::from_font_with_insets(
             bounds,
             &self.scenario_list_tab,
@@ -2858,6 +3035,14 @@ impl SinglePlayer {
                 }
             }
         } else {
+            if let Some(slider) = picker_scroll_hit(
+                SCENARIO_LIST_SCROLL,
+                self.scenario_list_limit(),
+                8 + self.scenario_rows.len(),
+                p,
+            ) {
+                return Some(slider);
+            }
             if let Some(slider) = scenario_scroll_hit(
                 self.scenario_description_limit(),
                 self.scenario_rows.len(),
@@ -2870,11 +3055,11 @@ impl SinglePlayer {
                     return Some(i);
                 }
             }
-            if let Some(row) = self
-                .scenario_list_layout()
-                .ok()?
-                .hit(p, 0, self.scenario_rows.len())
-            {
+            if let Some(row) = self.scenario_list_layout().ok()?.hit(
+                p,
+                self.scenario_first,
+                self.scenario_rows.len(),
+            ) {
                 return Some(5 + row);
             }
         }
@@ -3287,13 +3472,14 @@ impl SinglePlayer {
                 .scenario_rows
                 .iter()
                 .enumerate()
+                .skip(self.scenario_first)
                 .take(list_layout.visible_rows())
                 .filter(|_| self.custom.is_none())
             {
                 ui::list_highlight(
                     &mut shapes,
                     list_layout,
-                    row,
+                    row - self.scenario_first,
                     self.scenario_id == Some(id),
                     selected == Some(5 + row),
                     self.ui_tick,
@@ -3303,7 +3489,7 @@ impl SinglePlayer {
                     &self.scenario_list_tab,
                     &self.scenario_record_text_at(id, true),
                     list_layout,
-                    row,
+                    row - self.scenario_first,
                 )?;
                 let completed = self
                     .catalog
@@ -3322,7 +3508,7 @@ impl SinglePlayer {
                         } else {
                             SCENARIO_CUP_EMPTY
                         },
-                        scenario_cup_rect(row, cup),
+                        scenario_cup_rect(row - self.scenario_first, cup),
                     )?;
                 }
             }
@@ -3344,9 +3530,8 @@ impl SinglePlayer {
                 &self.scenario_list_tab,
                 self.description_first,
             )?;
-            // 499817/49994e attach original 43f510 children beside the
-            // description and list. The 17 scenario rows fit the native
-            // list viewport, so its arrows remain visibly disabled.
+            // Each native list owns an independent live scrollbar, including
+            // ordinary campaign catalogs larger than the stock viewport.
             for (bounds, value, maximum, target) in [
                 (
                     SCENARIO_INFO_SCROLL,
@@ -3360,9 +3545,17 @@ impl SinglePlayer {
                 ),
                 (
                     SCENARIO_LIST_SCROLL,
-                    self.custom.as_ref().map_or(0, |c| c.first),
-                    self.custom.as_ref().map_or(0, |_| self.custom_list_limit()),
-                    if self.custom.is_some() { 8 } else { usize::MAX },
+                    self.custom
+                        .as_ref()
+                        .map_or(self.scenario_first, |c| c.first),
+                    self.custom
+                        .as_ref()
+                        .map_or_else(|| self.scenario_list_limit(), |_| self.custom_list_limit()),
+                    if self.custom.is_some() {
+                        8
+                    } else {
+                        8 + self.scenario_rows.len()
+                    },
                 ),
             ] {
                 ui::Slider {
@@ -3371,9 +3564,7 @@ impl SinglePlayer {
                     value: value as f32,
                     range: [0., maximum as f32],
                     pointer: self.pointer_position,
-                    pressed: if pressed
-                        && target != usize::MAX
-                        && selected.is_some_and(|i| i >= target && i <= target + 2)
+                    pressed: if pressed && selected.is_some_and(|i| i >= target && i <= target + 2)
                     {
                         self.pointer_position
                     } else {
@@ -3792,6 +3983,11 @@ mod participant_biography_contract_tests {
             })
             .expect("fixture needs distinct active opponent");
         let other = menu.single.participant_character(slot).unwrap();
+        // Keep the supplied font and geometry, but exercise first-line state
+        // with invented biography text rather than a particular asset's prose.
+        let description = menu.single.characters[other].description;
+        menu.single.strings[description] =
+            ascii(&"Robin builds tiny gardens beside the river. ".repeat(12));
         let roster_before = menu
             .single
             .custom
@@ -3998,8 +4194,23 @@ mod participant_biography_contract_tests {
         assert_eq!(menu.single.request.as_ref().unwrap().profile_path, profile);
         menu.select(Some(1), false);
         menu.activate(); // actual Menu Back to Custom
+        assert!(menu.single.visible && !menu.single.character_screen);
+        assert_eq!(menu.single.custom.as_ref().unwrap().selected, None);
+        assert!(!menu.single.keyboard_enabled(0));
+        menu.select(Some(0), false);
+        menu.activate(); // rebuilt picker has no level selected; Start is disabled
+        assert!(!menu.single.character_screen);
+        assert!(menu.single.request.is_none());
+        assert!(matches!(
+            menu.single.custom.as_ref().unwrap().rows.get(row),
+            Some(custom::Row::Level(i)) if *i == chosen
+        ));
+        menu.select(Some(11 + row), false);
+        menu.activate(); // reselect the authored level in the rebuilt picker
+        assert!(menu.single.keyboard_enabled(0));
         menu.select(Some(0), false);
         menu.activate(); // reopen ordinary Character
+        assert!(menu.single.character_screen && !menu.single.busy);
         assert_eq!(menu.single.inspected_slot, 0);
         assert_eq!(menu.single.character, human);
         menu.single.inspected_slot = slot;
@@ -4498,6 +4709,7 @@ impl SinglePlayer {
             difficulty: Default::default(),
             scenario_id: Default::default(),
             scenario_rows: Default::default(),
+            scenario_first: 0,
             tutorial_index: Default::default(),
             character: Default::default(),
             inspected_slot: Default::default(),

@@ -245,7 +245,7 @@ pub(crate) struct Display<'a> {
     pub hour: u32,
     pub fraction: u32,
     pub speed: u32,
-    pub name: &'a str,
+    pub name: &'a [u8],
     pub cash: Option<f32>,
     pub character: Option<usize>,
     pub cash_icon_phase: i32,
@@ -271,17 +271,17 @@ fn button_at(
     }
 }
 
-fn player(status: &crate::live_host::Status) -> (String, Option<usize>) {
+fn player(status: &crate::live_host::Status) -> (Vec<u8>, Option<usize>) {
     let Some(record) = status
         .financial
         .as_ref()
         .and_then(|snapshot| snapshot.current.and_then(|i| snapshot.records.get(i)))
     else {
-        return (String::new(), None);
+        return (Vec::new(), None);
     };
     let bytes = &record[0x154..];
     let end = bytes.iter().position(|b| *b == 0).unwrap_or(0);
-    let name = String::from_utf8_lossy(&bytes[..end]).into_owned();
+    let name = bytes[..end].to_vec();
     let character = u32::from_le_bytes(record[0x14c..0x150].try_into().unwrap()) as usize;
     (name, Some(character))
 }
@@ -299,6 +299,7 @@ pub struct Assets {
     button_font: Vec<Surface>,
     button_tab: Vec<u8>,
     am_pm: [Vec<u8>; 2],
+    name_map: Vec<u8>,
     options: Vec<u8>,
     currency: Vec<u8>,
     currency_left: bool,
@@ -540,6 +541,7 @@ impl Assets {
             button_font: button_pages,
             button_tab,
             am_pm: [row(1374)?, row(1375)?],
+            name_map: row(0)?,
             options: row(1115)?,
             currency: row(2243)?,
             currency_left: localized.get(2244).and_then(|r| r.first()) == Some(&0x4c),
@@ -734,7 +736,7 @@ impl Assets {
             true,
             0,
         )?;
-        let name = name.bytes().map(|b| b.wrapping_sub(32)).collect::<Vec<_>>();
+        let name = openmt2001::prompt_format::map_text_lossy(name, &self.name_map);
         label(&name, regions[11], false, 0)?;
         if let Some(cash) = cash {
             let mut text = ui::decimal2(cash.abs())?
@@ -799,7 +801,7 @@ impl Assets {
     }
 }
 
-type ViewKey = (u32, u32, u32, u32, String, Option<u32>, Option<usize>, i32);
+type ViewKey = (u32, u32, u32, u32, Vec<u8>, Option<u32>, Option<usize>, i32);
 /// Authoritative worker clock only; no host-time prediction. The interface
 /// stamp continues advancing while logic is paused and orders Status replies.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -889,7 +891,9 @@ impl View {
     }
     #[cfg(test)]
     pub fn displayed_name(&self) -> Option<&str> {
-        self.key.as_ref().map(|key| key.4.as_str())
+        self.key
+            .as_ref()
+            .and_then(|key| std::str::from_utf8(&key.4).ok())
     }
     ///Actual generic child phase3: clear hover and one-shot, retain down334.
     pub(crate) fn leave_child(&mut self, button: Button) {
@@ -1292,6 +1296,7 @@ mod tests {
             button_font: vec![Surface::solid(); 2],
             button_tab: tab,
             am_pm: [vec![], vec![]],
+            name_map: (0..224).collect(),
             options: vec![],
             currency: vec![],
             currency_left: true,
@@ -1299,6 +1304,54 @@ mod tests {
             character_colors: [0xffffffff; 10],
             backing_color: 0xffffffff,
         }
+    }
+
+    #[test]
+    fn raw_player_name_bytes_reach_both_time_headers_through_the_language_map() {
+        use super::*;
+        let mut status = crate::live_host::Status::routing_test_fixture();
+        let mut record = [0u8; 440];
+        record[0x154..0x15a].copy_from_slice(b"R\xe9n\0xx");
+        status.financial = Some(openmt2001::player_info::Snapshot {
+            records: vec![record],
+            current: Some(0),
+            current_roster_slot: Some(0),
+        });
+        let (name, character) = player(&status);
+        assert_eq!(
+            name, b"R\xe9n",
+            "the retained name is a byte string, without UTF-8 replacement"
+        );
+        let mut assets = synthetic_assets();
+        assets.name_map[0xe9 - 32] = b'm' - 32;
+        assets.regions[11] = [10., 20., 200., 40.];
+        assets.auction_regions[11] = assets.regions[11];
+        // Distinguish an unmapped high-byte glyph from the mapped glyph.
+        let width = 4 + (0xe9 - 32) * 44 + 32;
+        assets.tab[width..width + 4].copy_from_slice(&9i32.to_le_bytes());
+        for normal in [true, false] {
+            let display = |name| Display {
+                year: 2050,
+                hour: 8,
+                fraction: 0,
+                speed: 1,
+                name,
+                cash: None,
+                character,
+                cash_icon_phase: 0,
+            };
+            let actual = assets
+                .surfaces_with_controls(display(&name), normal, false, None, None)
+                .unwrap();
+            let expected = assets
+                .surfaces_with_controls(display(b"Rmn"), normal, false, None, None)
+                .unwrap();
+            for (actual, expected) in actual.iter().zip(&expected) {
+                assert_eq!(actual.vertices, expected.vertices, "normal {normal}");
+            }
+            assert_eq!(actual.len(), expected.len());
+        }
+        assert_eq!(status.financial.as_ref().unwrap().records[0], record);
     }
 
     #[test]
@@ -1316,7 +1369,7 @@ mod tests {
             hour: 7,
             fraction: 13,
             speed: 1,
-            name: "Alpha",
+            name: b"Alpha",
             cash: Some(123.),
             character: Some(0),
             cash_icon_phase: 0,
@@ -1374,7 +1427,7 @@ mod tests {
                             hour: 9,
                             fraction: 0,
                             speed,
-                            name: "",
+                            name: b"",
                             cash: None,
                             character: None,
                             cash_icon_phase: 0,
@@ -1436,7 +1489,7 @@ mod tests {
     #[test]
     fn network_speed_change_invalidates_cached_hud_and_graph_disable_is_retained() {
         let mut view = super::View {
-            key: Some((1930, 9, 0, 1, String::new(), None, None, 0)),
+            key: Some((1930, 9, 0, 1, Vec::new(), None, None, 0)),
             ..Default::default()
         };
         view.observe_network(false);
@@ -1637,9 +1690,9 @@ mod tests {
                 fraction: case * 103,
                 speed: if case == 3 { 4 } else { 1 },
                 name: if case == 3 {
-                    "JUSTIN TEST LONG NAME"
+                    b"JUSTIN TEST LONG NAME"
                 } else {
-                    "JUSTIN"
+                    b"JUSTIN"
                 },
                 cash: if case == 4 {
                     None
@@ -1683,7 +1736,7 @@ mod tests {
                 9,
                 0,
                 1,
-                "JUSTIN".into(),
+                b"JUSTIN".to_vec(),
                 Some(15000f32.to_bits()),
                 Some(4),
                 0,
@@ -1704,7 +1757,7 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!(view.key.as_ref().unwrap().4, "JUSTIN");
+        assert_eq!(view.key.as_ref().unwrap().4, b"JUSTIN".as_slice());
         assert_eq!(view.key.as_ref().unwrap().5, Some(15000f32.to_bits()));
         let fresh = assets
             .prepare_with_controls(
@@ -1714,7 +1767,7 @@ mod tests {
                     hour: 9,
                     fraction: 125,
                     speed: 4,
-                    name: "JUSTIN",
+                    name: b"JUSTIN",
                     cash: Some(15000.),
                     character: Some(4),
                     cash_icon_phase: 0,
@@ -2453,7 +2506,7 @@ mod tests {
                     year: 1930,
                     hour: 12,
                     speed: 1,
-                    name: "Player",
+                    name: b"Player",
                     cash: Some(8000.),
                     fraction: 312,
                     character: Some(4),
