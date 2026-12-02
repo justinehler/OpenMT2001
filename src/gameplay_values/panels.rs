@@ -201,3 +201,11 @@ pub const AUCTION_FRAMES: AuctionFrames = AuctionFrames {
         [[1, 20], [21, 70], [71, 239]],
     ],
 };
+
+/// Shared Commission Poll caption and list offsets from the main frame.
+pub const POLL_CAPTION_TOP: f32 = 5.;
+pub const POLL_CAPTION_BOTTOM: f32 = 40.;
+pub const POLL_BODY_TOP: f32 = 50.;
+pub const POLL_SUMMARY_BOTTOM_INSET: f32 = 10.;
+/// Height of the Poll results heading band.
+pub const POLL_HEADING_HEIGHT: f32 = 10.;
