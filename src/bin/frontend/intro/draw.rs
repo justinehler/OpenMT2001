@@ -11,6 +11,8 @@ mod camera_requests;
 mod camera_worker;
 #[path = "draw/city_overlays.rs"]
 mod city_overlays;
+#[path = "draw/city_panel_order.rs"]
+mod city_panel_order;
 #[path = "draw/inspection.rs"]
 mod inspection;
 #[path = "draw/loading.rs"]
@@ -24,7 +26,7 @@ pub(super) mod session_replies;
 #[path = "draw/start_routes.rs"]
 mod start_routes;
 #[path = "draw/world_sessions.rs"]
-mod world_sessions;
+pub(super) mod world_sessions;
 
 impl Intro {
     pub(super) fn draw_result(&mut self, presenter: &Presenter) -> Result<bool, String> {

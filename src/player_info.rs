@@ -360,14 +360,19 @@ impl State {
         self.scroll = if !retained {
             0
         } else {
-            self.scroll
-                .min(self.line_count().saturating_sub(self.visible_rows))
+            self.scroll.min(crate::frontend_list::rich_scroll_maximum(
+                self.line_count(),
+                self.visible_rows,
+            ))
         };
         Ok(true)
     }
     pub fn set_visible_rows(&mut self, count: usize) {
         self.visible_rows = count;
-        self.scroll = self.scroll.min(self.line_count().saturating_sub(count));
+        self.scroll = self.scroll.min(crate::frontend_list::rich_scroll_maximum(
+            self.line_count(),
+            count,
+        ));
     }
     /// Number of list lines the report occupies (the scroll range's basis).
     pub fn line_count(&self) -> usize {
@@ -384,9 +389,10 @@ impl State {
             vec![]
         };
         // 0x412810 rebuilds the shared list without selecting its first row.
-        self.scroll = self
-            .scroll
-            .min(self.line_count().saturating_sub(self.visible_rows));
+        self.scroll = self.scroll.min(crate::frontend_list::rich_scroll_maximum(
+            self.line_count(),
+            self.visible_rows,
+        ));
         Ok(())
     }
     pub fn name(&self, alphabet: &[u8]) -> Result<Vec<u8>, String> {
@@ -597,7 +603,7 @@ mod tests {
         assert_eq!(state.line_count(), 6);
         state.scroll = 9;
         state.set_visible_rows(4);
-        assert_eq!(state.scroll, 2);
+        assert_eq!(state.scroll, 3);
     }
     #[test]
     fn period_backing_spans_the_caption_between_the_arrows() {

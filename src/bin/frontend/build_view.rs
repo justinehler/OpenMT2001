@@ -490,6 +490,7 @@ impl Assets {
             needs_quote: false,
             submit: false,
             close,
+            restore_property_mode: false,
             message,
             dirty: true,
             prepared: None,
@@ -1178,6 +1179,8 @@ pub struct State {
     pub needs_quote: bool,
     pub submit: bool,
     pub close: bool,
+    /// Matched 0x424600 explicit Confirm/Cancel exit, not activity invalidation.
+    pub restore_property_mode: bool,
     message: Option<u32>,
     pub dirty: bool,
     pub prepared: Option<PreparedScene>,
@@ -1364,7 +1367,7 @@ impl State {
         if self.message.is_some() {
             return None;
         }
-        if hit(ACCEPT, p) && self.can_submit() {
+        if hit(ACCEPT, p) && self.can_confirm() {
             return Some(97);
         }
         if self.step > 2 && hit(STEP_BACK[2], p) {
@@ -1724,7 +1727,7 @@ impl State {
         if self.message.is_some() {
             return None;
         }
-        if hit(ACCEPT, p) && self.can_submit() {
+        if hit(ACCEPT, p) && self.can_confirm() {
             return Some(1);
         }
         if let Some(i) = STEPS.iter().take(self.step).position(|r| hit(*r, p)) {
@@ -1908,6 +1911,36 @@ impl State {
         };
         form.request(false, true, true)?
             .map_err(|e| format!("Planning form: {e:?}"))
+    }
+    /// Accept the player's action while its current form is being quoted.
+    /// 0x424600 has no quote-transport input lock; submission still uses the
+    /// matching quote, never a price belonging to a previous form.
+    pub fn can_confirm(&self) -> bool {
+        !self.close
+            && self.step == 3
+            && self.request().is_ok()
+            && (self.needs_quote || self.pending.is_some() || self.can_submit())
+    }
+    pub fn take_build_request(&mut self) -> Result<Option<(Request, bool)>, String> {
+        if self.step != 3 {
+            self.submit = false;
+            return Ok(None);
+        }
+        if self.close || self.pending.is_some() || (!self.needs_quote && !self.submit) {
+            return Ok(None);
+        }
+        let submit = self.submit && self.can_submit();
+        if self.submit && !self.needs_quote && self.quote_matches_request() && !submit {
+            self.submit = false;
+            return Ok(None);
+        }
+        let form = self.request()?;
+        self.quote_request = Some(form.clone());
+        self.needs_quote = false;
+        if submit {
+            self.submit = false;
+        }
+        Ok(Some((form, submit)))
     }
     pub fn can_submit(&self) -> bool {
         self.step == 3
@@ -2107,13 +2140,14 @@ impl State {
             return false;
         };
         if hit(CANCEL, p) && hit(CANCEL, origin) {
+            self.restore_property_mode = true;
             self.close = true;
             return true;
         }
         if self.message.is_some() {
             return false;
         }
-        if hit(ACCEPT, p) && hit(ACCEPT, origin) && self.can_submit() {
+        if hit(ACCEPT, p) && hit(ACCEPT, origin) && self.can_confirm() {
             self.submit = true;
             self.tutorial_activated = Some(97);
             return true;
@@ -4094,6 +4128,7 @@ mod plate_readout_tests {
             needs_quote: false,
             submit: false,
             close: false,
+            restore_property_mode: false,
             message: None,
             dirty: true,
             prepared: None,
@@ -4163,6 +4198,23 @@ mod plate_readout_tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn explicit_planner_cancel_requests_ordinary_property_mode_only_on_activation() {
+        let [l, t, r, b] = CANCEL;
+        for release_inside in [false, true] {
+            let mut state = planner();
+            state.pointer(Some([(l + r) as i32, (t + b) as i32]));
+            state.mouse(true);
+            state.service_held();
+            if !release_inside {
+                state.pointer(Some([700, 700]));
+            }
+            state.mouse(false);
+            assert_eq!(state.close, release_inside);
+            assert_eq!(state.restore_property_mode, release_inside);
         }
     }
 
@@ -5674,5 +5726,94 @@ impl State {
         state.quote_request = Some(state.request().unwrap());
         assert!(state.can_submit());
         state
+    }
+}
+
+#[cfg(test)]
+mod confirmation_handoff_tests {
+    use super::*;
+
+    #[test]
+    fn live_confirm_click_waits_for_matching_quote_and_submits_once() {
+        for already_pending in [false, true] {
+            let mut state = State::mouse_admission_test_fixture();
+            let mut quote = state.quote.take().unwrap();
+            state.height += 1;
+            state.changed();
+            let current = state.request().unwrap();
+            let (_reply, receiver) = mpsc::channel();
+            if already_pending {
+                state.pending = Some(receiver);
+                state.quote_request = Some(current.clone());
+                state.needs_quote = false;
+            }
+            let point = [140, 552];
+            state.pointer(Some(point));
+            assert_eq!(state.tutorial_control_at(), Some(97));
+            state.mouse(true);
+            assert!(state.pointer_click_cue());
+            assert!(state.mouse(false));
+            assert!(state.submit);
+            assert_eq!(state.take_tutorial_control(), Some(97));
+            if already_pending {
+                assert!(state.take_build_request().unwrap().is_none());
+                state.pending = None;
+            } else {
+                let (request, submit) = state.take_build_request().unwrap().unwrap();
+                assert_eq!(request, current);
+                assert!(!submit, "obtain the current price before submission");
+                assert!(state.submit, "retain the accepted click while quoting");
+            }
+            quote.total = 739.;
+            state.quote = Some(quote);
+            assert!(state.can_submit());
+            let (request, submit) = state.take_build_request().unwrap().unwrap();
+            assert!(submit);
+            assert_eq!(request.height, current.height);
+            assert_eq!(request.displayed_quote, 739.);
+            assert!(!state.submit);
+            assert!(state.take_build_request().unwrap().is_none());
+        }
+    }
+
+    #[test]
+    fn queued_confirm_requotes_after_another_design_change() {
+        let mut state = State::mouse_admission_test_fixture();
+        let mut quote = state.quote.take().unwrap();
+        state.changed();
+        state.pointer(Some([140, 552]));
+        state.mouse(true);
+        state.mouse(false);
+        let (_, submit) = state.take_build_request().unwrap().unwrap();
+        assert!(!submit);
+        state.height += 2;
+        state.changed();
+        // A previous request's response is not accepted by the draw consumer.
+        assert!(!state.quote_matches_request());
+        let (latest, submit) = state.take_build_request().unwrap().unwrap();
+        assert!(!submit);
+        quote.total = 581.;
+        state.quote = Some(quote);
+        let (request, submit) = state.take_build_request().unwrap().unwrap();
+        assert!(submit);
+        assert_eq!(request.height, latest.height);
+        assert_eq!(request.displayed_quote, 581.);
+    }
+}
+
+#[cfg(test)]
+mod confirmation_cancel_tests {
+    use super::*;
+    #[test]
+    fn leaving_design_stage_cancels_a_queued_confirmation() {
+        let mut state = State::mouse_admission_test_fixture();
+        state.changed();
+        state.pointer(Some([140, 552]));
+        state.mouse(true);
+        state.mouse(false);
+        assert!(state.submit);
+        state.step = 2;
+        assert!(state.take_build_request().unwrap().is_none());
+        assert!(!state.submit);
     }
 }

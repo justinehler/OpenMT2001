@@ -107,6 +107,7 @@ fn inspection() -> Inspection {
         demolition_price: Some(252.),
         permissions: openmt2001::business_permissions::Permissions {
             modes: [true; 6],
+            reset_management_mode: false,
             trade: Some(openmt2001::business_permissions::Trade::Sell),
             convert: true,
             demolish: true,
@@ -354,9 +355,18 @@ fn selling_while_panel_is_open_refreshes_tabs_and_cancels_a_hidden_tab_click() {
     view.pending = Some(rx);
     tx.send(Ok(sold)).unwrap();
     view.poll();
-    assert_eq!(view.mode, 0);
+    // 0x407f60 refreshes the retained trade report after an ownership change;
+    // losing tab/action admission does not select the summary report.
+    // This inspection reply is separate from the explicit 0x407660 trade-
+    // completion callback, whose selector reset is tested independently.
+    assert_eq!(view.mode, 2);
+    let [l, t, r, b] = assets.layout.action;
+    assert_eq!(
+        view.click_target(&assets, Some([(l + r) / 2., (t + b) / 2.])),
+        None
+    );
     view.mouse(&assets, point, false);
-    assert_eq!(view.mode, 0);
+    assert_eq!(view.mode, 2);
     assert_eq!(view.action, None);
     assert_eq!(view.take_tutorial_control(), None);
     assert_action_tabs(&assets, &mut view, &[0, 1]);

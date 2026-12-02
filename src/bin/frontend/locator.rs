@@ -77,6 +77,7 @@ pub struct Assets {
     property_title_text_bounds: [f32; 4],
     navigator_title_bounds: [f32; 4],
     property_title_icon: Surface,
+    citizen_title_icon: Surface,
     property_title_fonts: Vec<Surface>,
     property_title_tab: Vec<u8>,
     icon: Surface,
@@ -91,6 +92,7 @@ pub struct Assets {
     property_side_icons: [Surface; 3],
     pub property_side_bounds: [[f32; 4]; 3],
     toolbar_closed_base: Vec<Surface>,
+    toolbar_transition_frames: Vec<Vec<Surface>>,
     toolbar_disabled: Surface,
     offer_buttons: [[Surface; 3]; 3],
     display: [u32; 2],
@@ -377,6 +379,27 @@ impl Assets {
         let mut strip_backing = Surface::solid();
         strip_backing.rect(strip, [0xff777777, 0x66777777, 0x66777777, 0xff777777]);
         toolbar_closed_base.push(strip_backing);
+        let toolbar_transition_frames = (1..=9)
+            .map(|frame| {
+                let (mut surfaces, _) = ui::panel_frame_base(
+                    index,
+                    archive,
+                    "gamedata2/brand_new_panels/main_panel_v2.tm",
+                    &(0..12).collect::<Vec<_>>(),
+                    frame,
+                )?;
+                let regions = openmt2001::ui_mesh::regions(&panel_mesh, frame)?;
+                let strip = regions
+                    .iter()
+                    .find(|r| r.name == "P_MAIN_VERTCAL_BAR_BACKING")
+                    .ok_or("toolbar transition strip missing")?
+                    .bounds;
+                let mut backing = Surface::solid();
+                backing.rect(strip, [0xff777777, 0x66777777, 0x66777777, 0xff777777]);
+                surfaces.push(backing);
+                Ok(surfaces)
+            })
+            .collect::<Result<Vec<_>, String>>()?;
         let property_title_bounds = openmt2001::ui_mesh::regions(&panel_mesh, 9)?
             .into_iter()
             .find(|r| r.name == "P_MAIN_TITLE_AREA_BACKING")
@@ -426,6 +449,22 @@ impl Assets {
                 [title_icon_bounds[0], title_icon_bounds[3]],
                 [title_icon_bounds[2], title_icon_bounds[3]],
                 [title_icon_bounds[2], title_icon_bounds[1]],
+            ],
+            [[0., 0.], [0., 1.], [1., 1.], [1., 0.]],
+            [0xffffffff; 4],
+        );
+        // 0x41ee70 selects the mode-5 image from the player's texture set.
+        let mut citizen_title_icon = Surface::from_cached_texture(&generic.textures[68]);
+        let [width, height] = [
+            citizen_title_icon.width as f32,
+            citizen_title_icon.height as f32,
+        ];
+        citizen_title_icon.quad(
+            [
+                [35., 5.],
+                [35., 5. + height],
+                [35. + width, 5. + height],
+                [35. + width, 5.],
             ],
             [[0., 0.], [0., 1.], [1., 1.], [1., 0.]],
             [0xffffffff; 4],
@@ -702,6 +741,7 @@ impl Assets {
             property_title_text_bounds,
             navigator_title_bounds,
             property_title_icon,
+            citizen_title_icon,
             property_title_fonts,
             property_title_tab,
             icon,
@@ -721,6 +761,7 @@ impl Assets {
                 .map(|i| Surface::from_cached_texture(&generic.textures[i])),
             property_side_bounds: [regions[14], regions[15], regions[16]],
             toolbar_closed_base,
+            toolbar_transition_frames,
             // Original mode images[2]=68ae6c => generic17 for blocked(+333).
             toolbar_disabled: Surface::from_cached_texture(&generic.textures[17]),
             offer_buttons: offer_buttons
@@ -1005,12 +1046,25 @@ impl Assets {
         }
         // Special-property tab2 has its own classification-dependent caption.
         // Do not substitute an ordinary Land Rent caption for that control.
-        let count = if report.categories[category].is_some() {
-            self.property_tab_count(report, category)
+        let count = self.property_tab_count(report, category);
+        let (index, ordinary) =
+            crate::tooltip::block_tab_at(&self.city_layout.buttons, count, point)?;
+        let identifier = if index == 1 && report.categories[category].is_none() {
+            if let Some(utility) = report
+                .utility_categories
+                .iter()
+                .position(|&id| id == category)
+            {
+                1806 + utility as u32
+            } else if report.railroad_categories.contains(&category) {
+                1813
+            } else {
+                return None;
+            }
         } else {
-            1
+            ordinary
         };
-        crate::tooltip::block_tab_at(&self.city_layout.buttons, count, point)
+        Some((index, identifier))
     }
     fn property_report_layout(
         &self,
@@ -1072,15 +1126,21 @@ impl Assets {
             scrollbar: layout.scrollbar,
         };
         // Reuse the native arrow textures and slider primitives. The generic
-        // list painter takes its extent as rows-visible, hence the extra row.
-        surfaces.extend(self.navigator_list().paint_scrollbar(
-            Surface::solid(),
-            &layout,
-            layout.list.visible_rows() + extent,
-            state.scroll,
-            action(state.report_scroll.hover),
-            action(state.report_scroll.pressed),
-        ));
+        // list painter includes the rich-list terminal slot in its extent.
+        surfaces.extend(
+            self.navigator_list().paint_scrollbar(
+                Surface::solid(),
+                &layout,
+                layout
+                    .list
+                    .visible_rows()
+                    .saturating_add(extent)
+                    .saturating_sub(1),
+                state.scroll,
+                action(state.report_scroll.hover),
+                action(state.report_scroll.pressed),
+            ),
+        );
     }
     fn property_control_at(
         &self,
@@ -1879,7 +1939,45 @@ impl Assets {
         state: &crate::utility_report::View,
         body_open: bool,
     ) -> Result<PreparedScene, String> {
-        let surfaces = self.toolbar_surfaces(policy, input, state, body_open);
+        self.ordinary_toolbar_frame_scene(renderer, policy, input, state, (!body_open).then_some(0))
+    }
+    pub fn ordinary_toolbar_frame_scene(
+        &self,
+        renderer: &Renderer,
+        policy: toolbar_collapse::Policy,
+        input: &toolbar_collapse::Input,
+        state: &crate::utility_report::View,
+        transition_frame: Option<usize>,
+    ) -> Result<PreparedScene, String> {
+        let mut surfaces = self.toolbar_surfaces(policy, input, state, transition_frame.is_none());
+        if let Some(frame) = transition_frame
+            && policy.shown
+        {
+            surfaces.splice(
+                ..self.toolbar_closed_base.len(),
+                self.main_frame_surfaces(frame).iter().cloned(),
+            );
+        }
+        self.prepare_toolbar_surfaces(renderer, &surfaces)
+    }
+    fn main_frame_surfaces(&self, frame: usize) -> &[Surface] {
+        frame
+            .checked_sub(1)
+            .and_then(|i| self.toolbar_transition_frames.get(i))
+            .unwrap_or(&self.toolbar_closed_base)
+    }
+    pub fn ordinary_transition_scene(
+        &self,
+        renderer: &Renderer,
+        frame: usize,
+    ) -> Result<PreparedScene, String> {
+        self.prepare_toolbar_surfaces(renderer, self.main_frame_surfaces(frame))
+    }
+    fn prepare_toolbar_surfaces(
+        &self,
+        renderer: &Renderer,
+        surfaces: &[Surface],
+    ) -> Result<PreparedScene, String> {
         renderer.prepare(
             &surfaces.iter().map(Surface::draw).collect::<Vec<_>>(),
             [
@@ -2565,6 +2663,7 @@ impl Assets {
             city_info: false,
             city_people: None,
             people_mode: 0,
+            people_white: false,
             polls: None,
             poll_category: None,
             world_hover_category: None,
@@ -2652,11 +2751,7 @@ impl Assets {
         // 0x42a752 submits residents on every City View page. Other pages
         // retain the marker mode selected by City Information (global5336bc).
         if d_body && layers.citizen_dots {
-            let white_people = state
-                .strategic_state
-                .as_ref()
-                .filter(|_| !state.city_info)
-                .map_or(matches!(report_mode, 2..=4), |s| s.marker_mode == 0);
+            let white_people = state.white_people(report_mode);
             let mut dots = self.people_dot.clone();
             if let Some(report) = &state.city_people {
                 let matrix = glam::Mat4::from_cols_array(&scene.camera);
@@ -3855,13 +3950,16 @@ impl ListInput {
         self.down = down;
         self.capture = None;
         self.repeat.cancel();
-        // 0x443350/0x443360 capture a mode-4 child on press. Rows and
-        // tracks remain free to repick until the first held sample.
+        // 0x443350/0x443360 capture buttons on press. Rows and tracks
+        // remain free to repick until the first held sample.
         if down && matches!(action, Action::Scroll(_)) {
             self.capture = Some(action);
             self.repeat.press();
             Some(action)
         } else {
+            if down && action != Action::None && !action.held_list() {
+                self.capture = Some(action);
+            }
             None
         }
     }
@@ -3877,7 +3975,8 @@ impl ListInput {
                 return (pulse && matches!(action, Action::Scroll(_))).then_some(origin);
             }
             Some(Action::ScrollTrack) => return Some(Action::ScrollTrack),
-            _ => (),
+            Some(_) => return None,
+            None => (),
         }
         match action {
             Action::Scroll(_) => {
@@ -3933,6 +4032,7 @@ pub struct Locator {
     pub city_info: bool,
     city_people: Option<crate::city_people::Report>,
     people_mode: usize,
+    people_white: bool,
     polls: Option<[openmt2001::consumer_poll::Poll; 52]>,
     poll_category: Option<usize>,
     world_hover_category: Option<usize>,
@@ -3991,7 +4091,10 @@ fn remap_scroll<T, K: PartialEq>(
             matches.next().is_none().then_some(first)
         })
         .unwrap_or(0)
-        .min(new.len().saturating_sub(visible))
+        .min(openmt2001::frontend_list::rich_scroll_maximum(
+            new.len(),
+            visible,
+        ))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -4052,6 +4155,16 @@ impl Locator {
             self.dirty = true;
         }
         self.flash_tick = tick;
+    }
+    fn white_people(&self, report_mode: u32) -> bool {
+        if let Some(state) = &self.strategic_state {
+            return if self.city_info {
+                matches!(report_mode, 2..=4)
+            } else {
+                state.marker_mode == 0
+            };
+        }
+        self.people_white
     }
     pub(crate) fn navigation_report_mode(&self) -> u32 {
         if let Some(state) = &self.strategic_state {
@@ -4116,7 +4229,10 @@ impl Locator {
                     .position(|r| owned_key(r, scene) == Some(key))
             })
             .unwrap_or(0)
-            .min(self.owned_rows.len().saturating_sub(extents[1]));
+            .min(openmt2001::frontend_list::rich_scroll_maximum(
+                self.owned_rows.len(),
+                extents[1],
+            ));
         self.retain_ui_choices(old, extents[0], extents[1])?;
         self.owned_scroll = scroll;
         // Only a runtime building identity can carry a row press into a new scene.
@@ -4157,11 +4273,12 @@ impl Locator {
         self.player.selected = selected;
         self.player.today = old.player.today;
         self.player.scroll = if retained {
-            old.player.scroll.min(
-                self.player
-                    .line_count()
-                    .saturating_sub(self.player.visible_rows),
-            )
+            old.player
+                .scroll
+                .min(openmt2001::frontend_list::rich_scroll_maximum(
+                    self.player.line_count(),
+                    self.player.visible_rows,
+                ))
         } else {
             0
         };
@@ -4171,6 +4288,7 @@ impl Locator {
         self.poll_info = old.poll_info && self.polls.is_some();
         self.player_info = old.player_info && !self.player.players.is_empty();
         self.people_mode = old.people_mode.min(3);
+        self.people_white = old.people_white;
         self.ownership_mode = old.ownership_mode && self.ownership.is_some();
         self.rights_mode = old.rights_mode && self.rights.is_some();
         self.prestige_mode = old.prestige_mode && self.prestige.is_some();
@@ -4206,43 +4324,15 @@ impl Locator {
                     .position(|r| r.label == old.owned_rows[i].label && r.building.is_none())
             })
             .unwrap_or(0)
-            .min(self.owned_rows.len().saturating_sub(owned_visible));
-        // Each native City list has its own retained origin, including while hidden.
-        self.prestige_scroll = match (&old.prestige, &self.prestige) {
-            (Some(a), Some(b)) => remap_scroll(
-                &a.rows,
-                old.prestige_scroll,
-                &b.rows,
-                self.city_visible_rows,
-                Clone::clone,
-            ),
-            _ => 0,
-        };
-        // Group header identity is roster slot; category identity is block ID.
-        let keys = |report: &crate::city_ownership::Ownership| {
-            report
-                .groups
-                .iter()
-                .enumerate()
-                .flat_map(|(slot, group)| {
-                    std::iter::once((0, slot)).chain(if group.is_empty() {
-                        vec![(1, slot)]
-                    } else {
-                        group.iter().map(|&id| (2, id)).collect()
-                    })
-                })
-                .collect::<Vec<_>>()
-        };
-        self.ownership_scroll = match (&old.ownership, &self.ownership) {
-            (Some(a), Some(b)) => remap_scroll(
-                &keys(a),
-                old.ownership_scroll,
-                &keys(b),
-                self.city_visible_rows,
-                |r| *r,
-            ),
-            _ => 0,
-        };
+            .min(openmt2001::frontend_list::rich_scroll_maximum(
+                self.owned_rows.len(),
+                owned_visible,
+            ));
+        // 0x4308d0 / 0x432600 retain numeric origins while the lists rebuild.
+        // Selection identities are independent of each list's scroll offset.
+        self.prestige_scroll = old.prestige_scroll;
+        self.ownership_scroll = old.ownership_scroll;
+        self.clamp_city_scroll();
         self.city_selection = old.city_selection;
         self.animation_tick = old.animation_tick;
         self.hover_tick = old.hover_tick;
@@ -4326,13 +4416,13 @@ impl Locator {
             }
             Action::Scroll(_) | Action::ScrollTrack => {
                 if city && (self.prestige_mode || self.ownership_mode) {
-                    navigator_report::city_rows(self).len() > self.city_visible_rows
+                    navigator_report::city_rows(self).len() >= self.city_visible_rows
                 } else if finance {
-                    self.player.line_count() > self.player.visible_rows
+                    self.player.line_count() >= self.player.visible_rows
                 } else if locator && self.my_business {
-                    self.owned_rows.len() > owned_visible
+                    self.owned_rows.len() >= owned_visible
                 } else {
-                    locator && self.rows.len() > visible
+                    locator && self.rows.len() >= visible
                 }
             }
         };
@@ -4558,24 +4648,24 @@ impl Locator {
         }
     }
     fn clamp_city_scroll(&mut self) {
-        self.prestige_scroll = self.prestige_scroll.min(
-            self.prestige
-                .as_ref()
-                .map_or(0, |report| report.rows.len())
-                .saturating_sub(self.city_visible_rows),
-        );
-        self.ownership_scroll = self.ownership_scroll.min(
-            self.ownership
-                .as_ref()
-                .map_or(0, |report| {
-                    report
-                        .groups
-                        .iter()
-                        .map(|group| 1 + group.len().max(1))
-                        .sum::<usize>()
-                })
-                .saturating_sub(self.city_visible_rows),
-        );
+        self.prestige_scroll =
+            self.prestige_scroll
+                .min(openmt2001::frontend_list::rich_scroll_maximum(
+                    self.prestige.as_ref().map_or(0, |report| report.rows.len()),
+                    self.city_visible_rows,
+                ));
+        self.ownership_scroll =
+            self.ownership_scroll
+                .min(openmt2001::frontend_list::rich_scroll_maximum(
+                    self.ownership.as_ref().map_or(0, |report| {
+                        report
+                            .groups
+                            .iter()
+                            .map(|group| 1 + group.len().max(1))
+                            .sum::<usize>()
+                    }),
+                    self.city_visible_rows,
+                ));
     }
     pub fn attach_prestige(&mut self, report: Option<crate::city_prestige::Prestige>) {
         self.prestige = report;
@@ -4593,6 +4683,22 @@ impl Locator {
     pub fn attach_polls(&mut self, polls: Option<[openmt2001::consumer_poll::Poll; 52]>) {
         self.polls = polls;
         self.dirty = true;
+    }
+    pub fn poll_active(&self) -> bool {
+        self.poll_info
+    }
+    pub fn poll_entry_clears_selection(&self) -> bool {
+        !self.poll_info
+            && self
+                .strategic_state
+                .as_ref()
+                .is_none_or(|s| s.poll_phase == 0)
+    }
+    /// The native strategic owner publishes its own selected property.
+    pub fn sync_poll_selection(&mut self, category: Option<usize>) {
+        if self.poll_info && self.strategic_state.is_none() {
+            self.select_poll_category(category);
+        }
     }
     pub fn select_poll_category(&mut self, category: Option<usize>) {
         if self.poll_category != category {
@@ -4634,6 +4740,24 @@ impl Locator {
         self.player_info = false;
         self.open = true;
         self.dirty = true;
+    }
+    pub fn apply_people_markers(&mut self, markers: Vec<crate::people_markers::Marker>) {
+        let report = self
+            .city_people
+            .get_or_insert_with(|| crate::city_people::Report {
+                initialized: false,
+                rows: vec![],
+                markers: vec![],
+            });
+        if report.markers != markers {
+            report.markers = markers;
+            self.dirty = true;
+        }
+    }
+    pub fn resident_markers(&self) -> &[crate::people_markers::Marker] {
+        self.city_people
+            .as_ref()
+            .map_or(&[], |report| report.markers.as_slice())
     }
     pub fn apply_people_rows(&mut self, rows: Vec<crate::city_people::Row>) {
         if let Some(report) = &mut self.city_people
@@ -4677,6 +4801,7 @@ impl Locator {
     /// 0x43c8e0 delivers wheel phases to the current list or its indicator.
     pub fn scroll_at(&mut self, assets: &Assets, point: Option<[i32; 2]>, delta: i32) {
         if self.body_open()
+            && !self.list_input.down
             && let Some(point) = point
             && let Some((layout, count)) = assets.active_list(self)
         {
@@ -4812,8 +4937,10 @@ impl Locator {
             }
             Action::PeopleStep(right) => {
                 self.people_mode = crate::people_markers::step(self.people_mode, right);
+                self.people_white = false;
             }
             Action::CityMode(ownership) => {
+                self.people_white = ownership != 0;
                 // 0x410bc0 -> 0x4105c7: even the active People tab resets.
                 if ownership == 0 {
                     self.people_mode = 0;
@@ -4824,6 +4951,13 @@ impl Locator {
                 self.clamp_city_scroll();
             }
             Action::Poll => {
+                // 0x410ee0 waits for a new property request at phase zero.
+                if self.poll_entry_clears_selection() {
+                    self.poll_category = None;
+                    if let Some(owner) = &mut self.strategic_state {
+                        owner.field460 = u32::MAX;
+                    }
+                }
                 self.open = true;
                 self.poll_info = true;
                 self.city_info = false;
@@ -4838,6 +4972,10 @@ impl Locator {
             Action::City => {
                 // 0x410ee0 re-applies the retained City page on a tab change.
                 // Showing the existing panel (0x40f550) does not do this.
+                if !self.city_info {
+                    self.people_white =
+                        self.prestige_mode || self.rights_mode || self.ownership_mode;
+                }
                 if !self.city_info
                     && !self.prestige_mode
                     && !self.rights_mode
@@ -4905,7 +5043,7 @@ impl Locator {
     }
     fn mouse_action(&mut self, action: Action, pressed: bool) -> Option<Action> {
         self.dirty |= pressed || self.pressed.is_some();
-        let retained_list = self.list_input.capture.is_some();
+        let retained_list = self.list_input.capture.is_some_and(Action::held_list);
         let list_action = self.list_input.mouse(action, pressed);
         if pressed {
             self.pressed = Some(action);
@@ -6656,7 +6794,16 @@ mod tests {
                 assert!(nonempty >= 2);
             }
             state.scroll(&assets, 1000);
-            assert_eq!(state.scroll, state.rows.len() - assets.visible());
+            // 0x4326d0 permits the terminal viewport's blank bottom slot;
+            // 0x431ba0 / 0x440950 use the full list height for its row metric.
+            assert_eq!(
+                state.scroll,
+                state
+                    .rows
+                    .len()
+                    .saturating_add(1)
+                    .saturating_sub(assets.visible())
+            );
             assets.prepare(&renderer, &state, &scene).unwrap();
             state.mouse(&assets, &scene, Some([32, 224]), true);
             state.cancel_press();
@@ -6821,11 +6968,10 @@ mod tests {
             state.scroll(&assets, 1000);
             assert_eq!(
                 state.player.scroll,
-                state
-                    .player
-                    .rows
-                    .len()
-                    .saturating_sub(state.player.visible_rows)
+                openmt2001::frontend_list::rich_scroll_maximum(
+                    state.player.line_count(),
+                    state.player.visible_rows
+                )
             );
             assets.prepare(&renderer, &state, &scene).unwrap();
             state.mouse(&assets, &scene, Some([32, 224]), true);
@@ -6839,6 +6985,26 @@ mod tests {
             if name == "OPENMT2001_SAVE_ONE" {
                 let mut retail = 0;
                 let mut apartments = 0;
+                // 0x40c890 toggles the retained history choices; 0x40c480 /
+                // 0x40c500 preserve them across navigation and close/reopen.
+                let mut previous_apartment = false;
+                let apartment_values = |building: usize, previous| {
+                    let record = &scene.inspection_buildings[building]
+                        .business()
+                        .unwrap()
+                        .record;
+                    // 0x40b1d0 reads the selected periods from this building's
+                    // supplied record, rather than assuming a fixed occupancy.
+                    let row = crate::business_adjustment::Apartment::from_record(
+                        record, previous, previous,
+                    )
+                    .unwrap();
+                    (row.tenants, row.total_rent)
+                };
+                let shown_apartment = |panel: &crate::business_adjustment::State| {
+                    let row = panel.apartment.as_ref().unwrap();
+                    (row.tenants, row.total_rent)
+                };
                 for building in 0..scene.inspection_buildings.len() {
                     if let Some(mut panel) = adjustment.open(&scene, building).unwrap() {
                         panel.prepare(&adjustment, &renderer).unwrap();
@@ -6860,13 +7026,21 @@ mod tests {
                             );
                         }
                         if apartment {
+                            assert_eq!(
+                                shown_apartment(&panel),
+                                apartment_values(building, previous_apartment)
+                            );
                             for point in [[619, 475], [1042, 475]] {
                                 panel.pointer(&adjustment, Some(point));
                                 assert!(!panel.mouse(true));
                                 assert!(!panel.mouse(false));
                             }
+                            previous_apartment = !previous_apartment;
                             panel.prepare(&adjustment, &renderer).unwrap();
-                            assert_eq!(panel.apartment.as_ref().unwrap().tenants, 0);
+                            assert_eq!(
+                                shown_apartment(&panel),
+                                apartment_values(building, previous_apartment)
+                            );
                             #[cfg(feature = "capture")]
                             if let Ok(prefix) = std::env::var("OPENMT2001_LOCATOR_CAPTURE")
                                 && apartments == 0
@@ -6883,7 +7057,10 @@ mod tests {
                             assert!(!panel.mouse(true));
                             panel.pointer(&adjustment, None);
                             assert!(!panel.mouse(false));
-                            assert_eq!(panel.apartment.as_ref().unwrap().tenants, 0);
+                            assert_eq!(
+                                shown_apartment(&panel),
+                                apartment_values(building, previous_apartment)
+                            );
                         }
                         if apartment && apartments == 0 {
                             panel.pointer(&adjustment, Some([86, 418]));
@@ -6893,7 +7070,10 @@ mod tests {
                             assert_ne!(target, building);
                             panel = adjustment.navigate(&scene, &panel, target).unwrap();
                             assert_eq!(panel.building, target);
-                            assert_eq!(panel.apartment.as_ref().unwrap().tenants, 0);
+                            assert_eq!(
+                                shown_apartment(&panel),
+                                apartment_values(target, previous_apartment)
+                            );
                             panel.prepare(&adjustment, &renderer).unwrap();
                             #[cfg(feature = "capture")]
                             if let Ok(prefix) = std::env::var("OPENMT2001_LOCATOR_CAPTURE") {
@@ -7222,6 +7402,7 @@ pub mod refresh_ui_tests {
             city_info: false,
             city_people: None,
             people_mode: 0,
+            people_white: false,
             polls: None,
             poll_category: None,
             world_hover_category: None,
@@ -7264,6 +7445,58 @@ pub mod refresh_ui_tests {
             dirty: true,
             prepared: None,
         }
+    }
+    /// Invented finite report geometry shared by live selection regressions.
+    pub fn property_link_fixture(prestige: bool) -> (Assets, Locator, [i32; 2]) {
+        let mut assets = Assets::routing_test_fixture();
+        assets.bounds = [40., 20., 240., 280.];
+        assets.display = [640, 480];
+        assets.city_slider_widths = [12; 3];
+        let mut state = fresh();
+        state.attach_people(report(7));
+        state.prestige_mode = prestige;
+        state.ownership_mode = !prestige;
+        state.prestige = Some(crate::city_prestige::Prestige {
+            rows: vec![crate::city_prestige::Row::Block(7)],
+            values: [0.; 52],
+            overlay_categories: vec![7],
+        });
+        state.ownership = Some(crate::city_ownership::Ownership {
+            badges: [crate::ownership_badges::Badge {
+                character: None,
+                remaining: 0,
+            }; 52],
+            groups: vec![vec![7]],
+        });
+        let row = usize::from(!prestige);
+        let line = assets.city_report_layout().list.line(row, false);
+        let point = [
+            (line[0] + 20.) as i32 * 2,
+            ((line[1] + line[3]) * 0.5) as i32 * 2,
+        ];
+        (assets, state, point)
+    }
+    pub fn city_scroll_input_fixture() -> (Assets, Locator) {
+        let (mut assets, mut state, _) = property_link_fixture(true);
+        assets.city_modes.buttons = std::array::from_fn(|i| {
+            let left = 50. + i as f32 * 30.;
+            [left, 30., left + 20., 45.]
+        });
+        state.city_visible_rows = assets.city_report_layout().list.visible_rows();
+        (assets, state)
+    }
+    pub fn city_scroll_input_points(assets: &Assets) -> [[f64; 2]; 5] {
+        std::array::from_fn(|i| {
+            let b = if i < 4 {
+                assets.city_modes.buttons[i]
+            } else {
+                assets.city_report_layout().list.bounds
+            };
+            [f64::from(b[0] + b[2]), f64::from(b[1] + b[3])]
+        })
+    }
+    pub fn city_scroll_origins(state: &Locator) -> [usize; 2] {
+        [state.prestige_scroll, state.ownership_scroll]
     }
     fn report(value: i32) -> crate::city_people::Report {
         crate::city_people::Report {
@@ -7534,7 +7767,7 @@ pub mod refresh_ui_tests {
             old.latch_action(action, true);
             let mut removed = fresh();
             removed.rows = rows(&[9]);
-            removed.retain_ui_choices(&old, 1, 1).unwrap();
+            removed.retain_ui_choices(&old, 2, 2).unwrap();
             if !matches!(action, Action::Mode(_)) {
                 assert_eq!(removed.latch_action(action, false), None);
             }
@@ -7595,10 +7828,10 @@ pub mod refresh_ui_tests {
         assert!(new.player.rows.iter().any(|r| r.amount == 42f32.to_bits()));
         assert_eq!(
             new.player.scroll,
-            new.player
-                .rows
-                .len()
-                .saturating_sub(new.player.visible_rows)
+            openmt2001::frontend_list::rich_scroll_maximum(
+                new.player.line_count(),
+                new.player.visible_rows
+            )
         );
         let mut missing = fresh();
         missing.player = crate::player_info::State::new(&[record, record]).unwrap();
@@ -7651,7 +7884,10 @@ pub mod refresh_ui_tests {
         new.city_people = Some(report(2));
         new.prestige = Some(prestige((5..25).map(P::Block).collect()));
         new.retain_ui_choices(&old, 19, 19).unwrap();
-        assert_eq!(new.prestige_scroll, 0);
+        // 0x4308d0 retains the numeric origin rather than anchoring a category;
+        // 0x432600 / 0x4326d0 clamp it to the shortened list's terminal offset.
+        assert_eq!(new.prestige_scroll, 4);
+        assert!(new.city_info && new.prestige_mode);
         let mut gone = fresh();
         gone.retain_ui_choices(&new, 19, 19).unwrap();
         assert!(!gone.city_info && !gone.prestige_mode);
@@ -8204,6 +8440,34 @@ mod report_decoration_tests;
 // Inert resources for CPU input routing; never rendered or played.
 #[cfg(any(test, feature = "test-support"))]
 impl Assets {
+    pub fn wheel_test_fixture(finance: bool) -> (Self, Locator, [i32; 2], [i32; 2]) {
+        let (mut assets, mut state, _) = refresh_ui_tests::property_link_fixture(true);
+        assets.scrollbar = [220., 80., 240., 275.];
+        state.open = true;
+        state.city_info = !finance;
+        state.player_info = finance;
+        state.prestige.as_mut().unwrap().rows =
+            (0..40).map(crate::city_prestige::Row::Block).collect();
+        state.player.rows = vec![
+            crate::player_info::Row {
+                style: 0,
+                label: 0,
+                amount: 17f32.to_bits(),
+            };
+            40
+        ];
+        let layout = if finance {
+            assets.finance_layout()
+        } else {
+            assets.city_report_layout()
+        };
+        state.city_visible_rows = layout.list.visible_rows();
+        state.player.set_visible_rows(layout.list.visible_rows());
+        let center = |[l, t, r, b]: [f32; 4]| [(l + r) as i32, (t + b) as i32];
+        let list = center(layout.list.bounds);
+        let track = center(ui::slider_track(layout.scrollbar, true));
+        (assets, state, list, track)
+    }
     pub fn toolbar_admission_test_fixture() -> Self {
         let mut assets = Self::routing_test_fixture();
         assets.property_lease_available.fill(true);
@@ -8219,6 +8483,7 @@ impl Assets {
             property_title_text_bounds: std::array::from_fn(|_| Default::default()),
             navigator_title_bounds: std::array::from_fn(|_| Default::default()),
             property_title_icon: crate::ui::Surface::solid(),
+            citizen_title_icon: crate::ui::Surface::solid(),
             property_title_fonts: Default::default(),
             property_title_tab: Default::default(),
             icon: crate::ui::Surface::solid(),
@@ -8235,6 +8500,7 @@ impl Assets {
                 std::array::from_fn(|_| Default::default())
             }),
             toolbar_closed_base: Default::default(),
+            toolbar_transition_frames: Default::default(),
             toolbar_disabled: crate::ui::Surface::solid(),
             offer_buttons: std::array::from_fn(|_| {
                 std::array::from_fn(|_| crate::ui::Surface::solid())
@@ -8325,9 +8591,150 @@ impl Assets {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
+impl Locator {
+    pub fn caption_input_fixture() -> Self {
+        let mut state = refresh_ui_tests::fresh();
+        state.saved_panels = true;
+        state.attach_people(crate::city_people::Report {
+            initialized: true,
+            markers: vec![],
+            rows: vec![],
+        });
+        state.attach_polls(Some(std::array::from_fn(|_| Default::default())));
+        let mut record = [0u8; 440];
+        record[0xc] = 1;
+        record[0x154..0x15f].copy_from_slice(b"Test Player");
+        state.attach_players(crate::player_info::State::new(&[record]).unwrap());
+        state.open = true;
+        // attach_people selects the city page; this fixture shows finance instead.
+        state.city_info = false;
+        state.player_info = true;
+        state
+    }
+    pub fn wheel_test_scroll(&self) -> usize {
+        if self.player_info {
+            self.player.scroll
+        } else {
+            self.city_scroll()
+        }
+    }
+}
+
 #[cfg(test)]
 mod property_amount_tests {
     use super::*;
+    #[test]
+    fn property_pointer_keeps_disabled_decrement_capture_through_a_lower_minimum() {
+        let mut assets = people_entry_tests::synthetic_assets();
+        assets.amount_arrow_bounds = [[40., 80., 56., 96.], [64., 80., 80., 96.]];
+        for (i, image) in assets.offer_arrows[0].iter_mut().enumerate() {
+            image.pixels = vec![i as u8, 13, 27, 255];
+        }
+        let report = crate::block_information::Report {
+            initialized: true,
+            land_rent: vec![vec![]],
+            utilities: crate::utility_report::Report {
+                groups: Default::default(),
+                total: [0.; 4],
+                projections: [[0.; 4]; 4],
+            },
+            utility_categories: [0; 4],
+            railroad_categories: [0; 4],
+            railroads: None,
+            owners: [0; 52],
+            leases: [0; 52],
+            categories: vec![Some(vec![])],
+            names: vec![],
+            title_colors: [0; 52],
+            businesses: None,
+            lease_available: [true; 52],
+            build_available: [true; 52],
+        };
+        let mut state = crate::utility_report::View::default();
+        state.open_property_offer(0);
+        state.take_property_request();
+        state.apply_property_inspection(
+            0,
+            Ok(openmt2001::session::property::Inspection {
+                category: 0,
+                owned: false,
+                submitted: false,
+                panel: openmt2001::property_offer::Panel {
+                    visible: 1,
+                    amount_visible: 1,
+                    action_visible: 1,
+                    amount: 47.,
+                    minimum: 40.,
+                    maximum: 200.,
+                    step: 7.,
+                    ..Default::default()
+                },
+            }),
+        );
+        let lower = Some([96, 176]);
+        assets.property_pointer(&mut state, lower, &report, 0);
+        assert_eq!(state.property_control_hover, Some(100));
+        assert!(state.mouse(true));
+        assert_eq!(state.take_property_request().unwrap().panel.amount, 40.);
+        assert!(!state.property_control_enabled(100));
+        assert!(state.property_control_selected(100));
+        // The disabled image wins over the retained pressed image.
+        let mut surfaces = Vec::new();
+        assets.control_surface(
+            &mut surfaces,
+            &assets.offer_arrows[0],
+            &state,
+            100,
+            assets.amount_arrow_bounds[0],
+            false,
+        );
+        assert_eq!(surfaces[0].pixels[0], 3);
+        assets.property_pointer(&mut state, None, &report, 0);
+        for _ in 0..openmt2001::gameplay_values::panels::BUTTON_REPEAT_PAUSE_TICKS + 2 {
+            state.held_update();
+        }
+        assert_eq!(state.take_property_request().unwrap().panel.amount, 40.);
+        // A refreshed range arrives during the same captured hold.
+        let mut refreshed = *state.property_panel_state().unwrap();
+        refreshed.panel.minimum = 19.;
+        state.apply_property_inspection(0, Ok(refreshed));
+        assets.property_pointer(&mut state, lower, &report, 0);
+        assert_eq!(state.property_control_hover, None, "disabled hit admission");
+        for expected in [33., 26., 19.] {
+            state.held_update();
+            assert_eq!(
+                state.take_property_request().unwrap().panel.amount,
+                expected
+            );
+        }
+        assert!(state.property_control_selected(100));
+        assert!(!state.property_control_enabled(100));
+        assert!(state.mouse(false));
+        for _ in 0..20 {
+            state.held_update();
+        }
+        assert!(state.take_property_request().is_none());
+        assets.property_pointer(&mut state, lower, &report, 0);
+        assert!(
+            !state.mouse(true),
+            "disabled arrow cannot start another hold"
+        );
+        state.held_update();
+        assert!(state.take_property_request().is_none());
+        state.mouse(false);
+        assets.property_pointer(&mut state, Some([144, 176]), &report, 0);
+        assert!(state.mouse(true));
+        assert_eq!(state.take_property_request().unwrap().panel.amount, 26.);
+        assert!(state.property_control_enabled(100));
+        state.mouse(false);
+        assets.property_pointer(&mut state, lower, &report, 0);
+        assert_eq!(state.property_control_hover, Some(100));
+        assert!(state.mouse(true));
+        assert_eq!(state.take_property_request().unwrap().panel.amount, 19.);
+        state.mouse(false);
+    }
+
     #[test]
     fn disabled_property_decrement_draws_its_disabled_image_until_increment() {
         let mut assets = people_entry_tests::synthetic_assets();
@@ -8372,3 +8779,10 @@ mod property_amount_tests {
 #[cfg(test)]
 #[path = "locator/finance_city_input_tests.rs"]
 mod finance_city_input_tests;
+
+#[cfg(any(test, feature = "test-support"))]
+impl Locator {
+    pub fn poll_selection_test_value(&self) -> Option<usize> {
+        self.poll_category
+    }
+}

@@ -363,15 +363,18 @@ impl Assets {
             ),
         ])
     }
+    fn conversion_list_bounds(&self) -> [f32; 4] {
+        [
+            self.bounds[0],
+            self.layout.list_top,
+            self.bounds[2] - 16.,
+            self.bounds[3],
+        ]
+    }
     fn conversion_list(&self) -> Result<openmt2001::frontend_list::Layout, String> {
         // 41f510 retains horizontal inset1; style0 adds two more units.
         openmt2001::frontend_list::Layout::from_font_with_insets(
-            [
-                self.bounds[0],
-                self.layout.list_top,
-                self.bounds[2] - 16.,
-                self.bounds[3],
-            ],
+            self.conversion_list_bounds(),
             &self.tabs[0],
             [1., 3.],
         )
@@ -1078,6 +1081,7 @@ pub struct View {
     pub navigation: Option<usize>,
     pub error: Option<String>,
     pressed: Option<usize>,
+    conversion_held: bool,
     candidate_serviced: bool,
     hovered: Option<usize>,
     pointer: Option<[f32; 2]>,
@@ -1086,12 +1090,72 @@ pub struct View {
     tutorial_control: Option<u32>,
     tutorial_producer: Option<(u32, u32)>,
     pub refresh: bool,
+    activity: Option<(
+        openmt2001::primary_report_activity::OperationsQuery,
+        openmt2001::primary_report_activity::Stream<
+            openmt2001::primary_report_activity::OperationsQuery,
+            Inspection,
+        >,
+    )>,
 }
 impl View {
+    pub fn activity_frame(
+        &mut self,
+        admitted: bool,
+        bounds: [f32; 4],
+    ) -> Result<Option<openmt2001::primary_report_activity::OperationsWatch>, String> {
+        use openmt2001::primary_report_activity::{OperationsQuery, Stream};
+        let Some(building) = self.building else {
+            self.activity = None;
+            return Ok(None);
+        };
+        let query = OperationsQuery { building, bounds };
+        let watch = if self.activity.as_ref().is_none_or(|(key, _)| *key != query) {
+            let stream = Stream::new(query);
+            let watch = stream.watch();
+            self.activity = Some((query, stream));
+            Some(watch)
+        } else {
+            None
+        };
+        let update = self.activity.as_ref().unwrap().1.frame(
+            admitted && !self.refresh && self.pending.is_none() && self.action_pending.is_none(),
+        )?;
+        if let Some(update) = update {
+            self.apply_inspection(update);
+        }
+        Ok(watch)
+    }
+
+    fn apply_inspection(&mut self, result: Result<Inspection, String>) {
+        match result {
+            Ok(inspection) if Some(inspection.building) == self.building => {
+                if inspection.permissions.reset_management_mode && matches!(self.mode, 2..=4) {
+                    self.mode = 0;
+                }
+                self.inspection = Some(inspection);
+                self.error = None;
+            }
+            Ok(_) => (),
+            Err(error) => {
+                self.inspection = None;
+                self.error = Some(error);
+            }
+        }
+    }
+
     pub fn select(&mut self, building: Option<usize>) {
         if self.building != building {
             *self = Self {
                 building,
+                // 407970 restores the selector/information/detail choices;
+                // poll applies the new target's independent action/visibility gates.
+                mode: self.mode,
+                info: self.info,
+                detail: self.detail,
+                scroll: self.scroll,
+                logic_tick: self.logic_tick,
+                ui_tick: self.ui_tick,
                 refresh: building.is_some(),
                 ..Self::default()
             };
@@ -1121,19 +1185,7 @@ impl View {
             match rx.try_recv() {
                 Ok(result) => {
                     self.pending = None;
-                    match result {
-                        Ok(i) => {
-                            if !i.permissions.modes[self.mode] {
-                                self.mode = 0;
-                            }
-                            self.inspection = Some(i);
-                            self.error = None;
-                        }
-                        Err(e) => {
-                            self.inspection = None;
-                            self.error = Some(e);
-                        }
-                    }
+                    self.apply_inspection(result);
                 }
                 Err(mpsc::TryRecvError::Empty) => {}
                 Err(mpsc::TryRecvError::Disconnected) => {
@@ -1186,10 +1238,11 @@ impl View {
         }
     }
     pub fn captured(&self) -> bool {
-        self.pressed.is_some()
+        self.pressed.is_some() || self.conversion_held
     }
     pub fn cancel_press(&mut self) {
         self.pressed = None;
+        self.conversion_held = false;
         self.candidate_serviced = false;
         self.scroll_capture = None;
         self.scroll_repeat.cancel();
@@ -1221,10 +1274,7 @@ impl View {
             if let Some(point) = self.pointer {
                 self.scroll_to_pointer(assets, point);
             }
-        } else if self
-            .pressed
-            .is_some_and(|id| id >= 9 && !matches!(id, 100..=101 | 200..=202))
-        {
+        } else if self.conversion_held {
             self.candidate_serviced = true;
             if let Some(row) = self.pointer.and_then(|p| {
                 let data = self.inspection.as_ref()?;
@@ -1256,9 +1306,22 @@ impl View {
         }
         producer
     }
+    // 0x4308b0 admits the list rectangle, including blank/continuation rows.
+    fn conversion_list_hit(&self, assets: &Assets, point: Option<[f32; 2]>) -> bool {
+        self.mode == 3
+            && self.action_pending.is_none()
+            && self
+                .inspection
+                .as_ref()
+                .is_some_and(|data| data.owned && data.permissions.convert)
+            && point.is_some_and(|p| hit(assets.conversion_list_bounds(), p))
+    }
     /// Registered control IDs are distinct from the callbacks of list children.
     pub fn tutorial_control_at(&mut self, assets: &Assets, point: Option<[f32; 2]>) -> Option<u32> {
         self.pointer(assets, point);
+        if self.conversion_list_hit(assets, point) {
+            return Some(40);
+        }
         match self.hovered? {
             mode @ 0..=5 => Some(9 + mode as u32),
             6 => match self.mode {
@@ -1281,6 +1344,18 @@ impl View {
             self.scroll = self.scroll.min(assets.conversion_extent(data).unwrap_or(0));
         }
         self.hovered = self.cursor_target(assets, point);
+    }
+    /// 407970 installs captions on the primary modes and two information choices.
+    pub fn caption_at(&self, assets: &Assets, point: Option<[f32; 2]>) -> Option<(usize, u32)> {
+        let target = self.cursor_target(assets, point)?;
+        let identifier = match target {
+            0..=5 => openmt2001::gameplay_values::panels::BUSINESS_MODE_CAPTION_IDS[target],
+            100..=101 => {
+                openmt2001::gameplay_values::panels::BUSINESS_INFORMATION_CAPTION_IDS[target - 100]
+            }
+            _ => return None,
+        };
+        Some((target, identifier))
     }
     /// Read the same enabled controls as pointer routing without changing input.
     pub fn enabled_cursor_hover(&self, assets: &Assets, point: Option<[f32; 2]>) -> bool {
@@ -1346,6 +1421,7 @@ impl View {
     }
     pub fn mouse(&mut self, assets: &Assets, point: Option<[f32; 2]>, down: bool) {
         self.pointer(assets, point);
+        self.conversion_held = down && self.conversion_list_hit(assets, point);
         if down {
             self.candidate_serviced = false;
         }
@@ -1387,6 +1463,9 @@ impl View {
                 // Original41ff49 emits9+the admitted mode index.
                 self.tutorial_control = Some(9 + mode as u32);
                 if matches!(mode, 1 | 5) {
+                    // 408880/408810 leave the retained selector at summary
+                    // when opening adjustment or returning to the property.
+                    self.mode = 0;
                     self.navigation = Some(mode);
                 } else {
                     self.mode = mode;
@@ -1621,6 +1700,7 @@ mod tests {
             rent_age: 0,
             permissions: openmt2001::business_permissions::Permissions {
                 modes: [true; 6],
+                reset_management_mode: false,
                 trade: Some(openmt2001::business_permissions::Trade::Sell),
                 convert: true,
                 demolish: true,
@@ -1694,6 +1774,49 @@ mod tests {
     }
     fn center([l, t, r, b]: [f32; 4]) -> Option<[f32; 2]> {
         Some([(l + r) * 0.5, (t + b) * 0.5])
+    }
+    #[test]
+    fn navigation_modes_reset_only_the_retained_selector() {
+        for mode in [1, 5] {
+            // 0x408880 / 0x408810 reset the selector through an admitted mode
+            // button. The candidate-only fixture has no mode hit rectangles.
+            let (assets, mut view) = caption_input_fixture();
+            view.mode = 3;
+            view.info = 1;
+            view.detail = 2;
+            let point = center(assets.modes[mode]);
+            assert_eq!(view.click_target(&assets, point), Some(mode));
+            view.mouse(&assets, point, true);
+            view.mouse(&assets, point, false);
+            assert_eq!(view.navigation, Some(mode));
+            assert_eq!(view.mode, 0);
+            assert_eq!(view.info, 1);
+            assert_eq!(view.detail, 2);
+        }
+    }
+    #[test]
+    fn new_selection_keeps_retained_mode_despite_disabled_tab() {
+        for permitted in [false, true] {
+            let (_, mut view) = input_fixture();
+            let mut next = view.inspection.as_ref().unwrap().clone();
+            next.building = 9;
+            next.permissions.modes[3] = permitted;
+            view.mode = 3;
+            view.info = 1;
+            view.detail = 2;
+            view.scroll = 8;
+            view.select(Some(9));
+            assert!(view.inspection.is_none());
+            let (reply, answer) = mpsc::channel();
+            view.pending = Some(answer);
+            reply.send(Ok(next)).unwrap();
+            view.poll();
+            assert_eq!(view.mode, 3);
+            assert_eq!(view.info, 1);
+            assert_eq!(view.detail, 2);
+            assert_eq!(view.scroll, 8);
+            assert_eq!(view.inspection.as_ref().unwrap().building, 9);
+        }
     }
     #[test]
     fn detail_right_acts_on_press_and_left_on_release() {
@@ -2153,6 +2276,7 @@ mod tests {
                 owner_character: Some(0),
                 permissions: openmt2001::business_permissions::Permissions {
                     modes: [true; 6],
+                    reset_management_mode: false,
                     trade: Some(openmt2001::business_permissions::Trade::Sell),
                     convert: true,
                     demolish: true,
@@ -2707,6 +2831,7 @@ pub fn candidate_input_fixture() -> (Assets, View) {
             rent_age: 0,
             permissions: openmt2001::business_permissions::Permissions {
                 modes: [true; 6],
+                reset_management_mode: false,
                 trade: None,
                 convert: true,
                 demolish: true,
@@ -2741,5 +2866,15 @@ pub fn wrapped_candidate_input_fixture() -> (Assets, View) {
     for conversion in &mut data.conversions {
         conversion.label = 0;
     }
+    (assets, view)
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn caption_input_fixture() -> (Assets, View) {
+    let (mut assets, mut view) = candidate_input_fixture();
+    assets.modes = std::array::from_fn(|i| [10., 30. + i as f32 * 25., 30., 50. + i as f32 * 25.]);
+    assets.information.buttons[0] = [80., 200., 100., 220.];
+    assets.information.buttons[1] = [110., 200., 130., 220.];
+    view.mode = 0;
     (assets, view)
 }

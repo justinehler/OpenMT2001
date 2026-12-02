@@ -395,12 +395,19 @@ impl Navigator {
     }
     /// Inspection picking uses1280x960; original UI geometry uses640x480.
     pub fn pick_inspection(&self, blocks: &[Block], point: [i32; 2]) -> Option<(usize, [i32; 2])> {
-        let point = point.map(|v| v / 2);
-        self.pick(blocks, point).map(|category| (category, point))
+        pick_inspection(self.bounds, blocks, point, Default::default())
     }
-    fn pick(&self, blocks: &[Block], point: [i32; 2]) -> Option<usize> {
-        pick_block(self.bounds, blocks, point, Default::default())
-    }
+}
+/// Shared live activation/caption geometry; picking is the current tutorial
+/// category gate, independent of general 3D-picking admission.
+pub fn pick_inspection(
+    bounds: [f32; 4],
+    blocks: &[Block],
+    point: [i32; 2],
+    picking: openmt2001::tutorial_two_interaction::State,
+) -> Option<(usize, [i32; 2])> {
+    let point = point.map(|v| v / 2);
+    pick_block(bounds, blocks, point, picking).map(|category| (category, point))
 }
 fn overlay_matrix() -> [f32; 16] {
     [

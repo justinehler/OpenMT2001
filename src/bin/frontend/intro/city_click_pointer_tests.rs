@@ -177,6 +177,184 @@ fn city_pointer_capture_sounds_once_until_release_and_admits_first_held_entry() 
             assert!(heard(&mut mixer), "a new physical press can sound again");
             intro.inspection_cursor(off, [1280, 960]);
             intro.inspection_mouse(MouseButton::Left, false);
+            // 43c8e0: both pending and visible secondary captions retire on
+            // right press, including a press/release between presentation ticks.
+            for ticks in [12, 26] {
+                intro.inspection_cursor(point, [1280, 960]);
+                let view = intro.inspection.as_mut().unwrap();
+                let child = view
+                    .panel_tooltip(intro.menu.as_ref().unwrap(), &[])
+                    .unwrap();
+                view.camera_focus
+                    .show_child(child.0, child.1, false)
+                    .unwrap();
+                for _ in 0..ticks {
+                    view.camera_focus.advance();
+                }
+                intro.inspection_mouse(MouseButton::Right, true);
+                intro.inspection_cursor(point, [1280, 960]);
+                let view = intro.inspection.as_ref().unwrap();
+                assert!(
+                    view.panel_tooltip(intro.menu.as_ref().unwrap(), &[])
+                        .is_none()
+                );
+                assert!(view.camera_focus.caption().is_none());
+                assert!(view.tooltip_state.is_none());
+                intro.inspection_mouse(MouseButton::Right, false);
+                let view = intro.inspection.as_mut().unwrap();
+                camera_live::focus::present(
+                    view,
+                    &intro.assets,
+                    intro.menu.as_ref(),
+                    &intro.renderer,
+                )
+                .unwrap();
+                for _ in 0..25 {
+                    view.camera_focus.advance();
+                }
+                camera_live::focus::present(
+                    view,
+                    &intro.assets,
+                    intro.menu.as_ref(),
+                    &intro.renderer,
+                )
+                .unwrap();
+                assert!(view.tooltip_state.is_none());
+                view.camera_focus.advance();
+                camera_live::focus::present(
+                    view,
+                    &intro.assets,
+                    intro.menu.as_ref(),
+                    &intro.renderer,
+                )
+                .unwrap();
+                assert_eq!(view.tooltip_state.unwrap().0, child.1);
+                view.camera_focus.clear_child();
+            }
+            intro
+                .menu
+                .as_mut()
+                .unwrap()
+                .locator_caption_test_assets()
+                .property_lease_available[0] = true;
+            let view = intro.inspection.as_mut().unwrap();
+            view.detail_bounds = [400., 400., 420., 420.];
+            view.details_visible = true;
+            view.selected = Some(crate::selection::Hit {
+                category: 0,
+                building: None,
+            });
+            view.block_information = Some(panel_tooltip_tests::caption_report());
+            view.toolbar_bounds = [
+                [10., 100., 30., 120.],
+                [10., 130., 30., 150.],
+                [10., 160., 30., 180.],
+            ];
+            intro.assets.selection.blocks = panel_tooltip_tests::caption_blocks();
+            intro.inspection_cursor([40., 280.], [1280, 960]);
+            for down in [true, false] {
+                intro.inspection_mouse(MouseButton::Left, down);
+            }
+            let view = intro.inspection.as_mut().unwrap();
+            assert!(!view.utility_report.property_offer_open());
+            camera_live::focus::present(view, &intro.assets, intro.menu.as_ref(), &intro.renderer)
+                .unwrap();
+            for _ in 0..26 {
+                view.camera_focus.advance();
+            }
+            camera_live::focus::present(view, &intro.assets, intro.menu.as_ref(), &intro.renderer)
+                .unwrap();
+            assert_eq!(
+                view.tooltip_state.unwrap().0,
+                crate::locator::toolbar_collapse::Action::Lease.tooltip()
+            );
+            let locator = intro.menu.as_mut().unwrap().locator_caption_test_assets();
+            locator.city_layout.buttons[0] = [100., 100., 120., 120.];
+            locator.city_layout.buttons[1] = [130., 100., 150., 120.];
+            locator.property_lease_available.fill(true);
+            for (category, id) in [(1, 1806), (4, 1809), (5, 1813)] {
+                intro.assets.selection.blocks[0].id = category;
+                let view = intro.inspection.as_mut().unwrap();
+                let report = view.block_information.as_mut().unwrap();
+                report.categories[category] = None;
+                report.railroads = Some(crate::utility_report::Railroads {
+                    totals: [0.; 4],
+                    freight: 0.,
+                });
+                view.camera_focus.clear_child();
+                intro.inspection_cursor([280., 220.], [1280, 960]);
+                for down in [true, false] {
+                    intro.inspection_mouse(MouseButton::Left, down);
+                }
+                let view = intro.inspection.as_mut().unwrap();
+                assert_eq!(
+                    view.panel_tooltip(
+                        intro.menu.as_ref().unwrap(),
+                        &intro.assets.selection.blocks
+                    )
+                    .unwrap()
+                    .1,
+                    id
+                );
+                camera_live::focus::present(
+                    view,
+                    &intro.assets,
+                    intro.menu.as_ref(),
+                    &intro.renderer,
+                )
+                .unwrap();
+                for _ in 0..26 {
+                    view.camera_focus.advance();
+                }
+                camera_live::focus::present(
+                    view,
+                    &intro.assets,
+                    intro.menu.as_ref(),
+                    &intro.renderer,
+                )
+                .unwrap();
+                assert_eq!(view.tooltip_state.unwrap().0, id);
+            }
+            let (business, operations) = crate::business_view::caption_input_fixture();
+            *intro.menu.as_mut().unwrap().business_caption_test_assets() = business;
+            intro.inspection.as_mut().unwrap().operations = operations;
+            for (point, id) in [
+                ([40., 80.], 31),
+                ([40., 130.], 60),
+                ([40., 180.], 90),
+                ([40., 230.], 86),
+                ([40., 280.], 89),
+                ([40., 330.], 61),
+                ([180., 420.], 1162),
+                ([240., 420.], 1164),
+            ] {
+                let view = intro.inspection.as_mut().unwrap();
+                view.operations.mode = 0;
+                view.camera_focus.clear_child();
+                intro.inspection_cursor(point, [1280, 960]);
+                let view = intro.inspection.as_mut().unwrap();
+                camera_live::focus::present(
+                    view,
+                    &intro.assets,
+                    intro.menu.as_ref(),
+                    &intro.renderer,
+                )
+                .unwrap();
+                for _ in 0..26 {
+                    view.camera_focus.advance();
+                }
+                camera_live::focus::present(
+                    view,
+                    &intro.assets,
+                    intro.menu.as_ref(),
+                    &intro.renderer,
+                )
+                .unwrap();
+                assert_eq!(view.tooltip_state.unwrap().0, id);
+                for down in [true, false] {
+                    intro.inspection_mouse(MouseButton::Left, down);
+                }
+            }
         })
         .unwrap()
         .join()

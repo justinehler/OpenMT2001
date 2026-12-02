@@ -51,6 +51,9 @@ mod refresh;
 mod result_cut_scene;
 #[path = "intro/screenshot.rs"]
 mod screenshot;
+#[cfg(test)]
+#[path = "intro/wheel_live_tests.rs"]
+mod wheel_live_tests;
 use openmt2001::{
     flyby::{CameraSample, Flyby, Playback},
     render::{PreparedScene, Renderer},
@@ -151,8 +154,8 @@ fn sync_graphics_options(
 
 fn city_snapshot_interval(construction_active: bool) -> std::time::Duration {
     if construction_active {
-        // Pending-world grows the model every 25 Hz logic tick. Four visible
-        // samples per second preserve that motion without rebuilding idle cities.
+        // Structural refresh only. Per-frame construction presentation reads
+        // the independent logic-tick publication (0x4b0cb0).
         std::time::Duration::from_millis(250)
     } else {
         std::time::Duration::from_secs(1)
@@ -1007,6 +1010,7 @@ struct LoadedInspection {
     save_profile_root: Option<PathBuf>,
     logic_tick: Option<u32>,
     construction_active: bool,
+    construction: Option<construction_scaffold::Layer>,
     music_era: Option<u32>,
     environment_time: Option<(u32, u32)>,
     // Import provenance only. A later live owner must move across refresh;
@@ -1071,7 +1075,8 @@ struct SnapshotCache {
     people: Option<crate::people_scene::Resources>,
     vehicles: Option<crate::vehicle_scene::Resources>,
     transport: Option<crate::transport_scene::Resources>,
-    scaffolds: Option<construction_scaffold::Resources>,
+    scaffolds: Option<Arc<construction_scaffold::Resources>>,
+    construction_source: construction_scaffold::Source,
     scaffolds_active: bool,
     landlord_medallions: Option<crate::landlord_medallions::Assets>,
 }
@@ -1193,6 +1198,7 @@ struct DispatchProbe {
     epoch: Instant,
 }
 enum FreshRequest {
+    TutorialLink,
     Chat(Vec<u8>, openmt2001::network::chat::Recipients),
     #[cfg(test)]
     DispatchProbe(mpsc::Sender<DispatchProbe>),
@@ -1263,12 +1269,19 @@ enum FreshRequest {
         crate::human_dialog::Reply,
         mpsc::Sender<Vec<crate::prompt::Request>>,
     ),
+    ResidentMarkers {
+        reply: mpsc::Sender<Result<Vec<openmt2001::people_markers::Marker>, String>>,
+    },
     Residents {
         reply: mpsc::Sender<Result<crate::people_scene::Layer, String>>,
     },
     Citizen {
         query: citizen::Query,
         reply: mpsc::Sender<Result<Option<citizen::Snapshot>, String>>,
+    },
+    ResidentReport {
+        query: openmt2001::primary_report_activity::ResidentQuery,
+        reply: mpsc::Sender<Result<openmt2001::citizen::Report, String>>,
     },
     CitizenShortcutGate {
         reply: mpsc::Sender<u8>,
@@ -1289,6 +1302,8 @@ enum FreshRequest {
         reply: mpsc::Sender<Result<[u8; 544], String>>,
     },
     ReportActivity(openmt2001::business_report::activity::Subscription),
+    WatchOperations(openmt2001::primary_report_activity::OperationsWatch),
+    WatchResidentReport(openmt2001::primary_report_activity::ResidentWatch),
     WatchAuctionMap(
         std::sync::Weak<std::sync::Mutex<openmt2001::auction_panel::map_hover::Activity>>,
     ),
@@ -1404,6 +1419,7 @@ struct Inspection {
     last_status_query: Instant,
     last_snapshot: Instant,
     construction_active: bool,
+    construction: Option<construction_scaffold::Layer>,
     snapshot_tick: u32,
     card_input: crate::card_panel::Input,
     card_selection: Option<(i32, i32)>,
@@ -1425,12 +1441,14 @@ struct Inspection {
     people: Option<crate::people_scene::Layer>,
     people_pending: Option<mpsc::Receiver<Result<crate::people_scene::Layer, String>>>,
     last_people_query: Instant,
+    marker_updates: draw::world_sessions::MarkerUpdates,
     vehicles: Option<crate::vehicle_scene::Layer>,
     vehicles_pending: Option<mpsc::Receiver<Result<crate::vehicle_scene::Layer, String>>>,
     transport: Option<crate::transport_scene::Layer>,
     transport_pending: Option<mpsc::Receiver<Result<crate::transport_scene::Layer, String>>>,
     _fresh_session: Option<mpsc::Sender<FreshRequest>>,
     adjustment: Option<crate::business_adjustment::State>,
+    retiring_adjustments: Vec<crate::business_adjustment::State>,
     operations: crate::business_view::View,
     locator: Option<crate::locator::Locator>,
     locator_blocked: bool,
@@ -1463,6 +1481,7 @@ struct Inspection {
     reframe_pending: bool,
     information: Option<(PreparedScene, [f32; 4])>,
     details_visible: bool,
+    details_transition: crate::ui::PanelTransition,
     details_pressed: bool,
     toolbar_input: crate::locator::toolbar_collapse::Input,
     city_click: city_click::Input,
@@ -1471,7 +1490,7 @@ struct Inspection {
     toolbar_right_held: bool,
     toolbar_bounds: [[f32; 4]; 3],
     toolbar_regions: [Option<[f32; 4]>; 3],
-    detail_icons: [PreparedScene; 2],
+    detail_icons: [PreparedScene; 6],
     detail_bounds: [f32; 4],
     camera: CameraSample,
     controls: openmt2001::camera::BlockCamera,
@@ -1759,6 +1778,7 @@ impl Intro {
     }
     pub(crate) fn dialog_ui_event1(&mut self) -> Result<(), String> {
         self.navigator_pointer_pass()?;
+        self.advance_panel_transitions();
         let active = !self.focus_pending() && self.loading.is_none();
         let Some(view) = self.inspection.as_mut().filter(|view| {
             active
@@ -2627,7 +2647,10 @@ impl Intro {
             view.citizen.shortcut_input.clear();
         }
         if let PhysicalSample::Key {
-            key: winit::keyboard::PhysicalKey::Code(winit::keyboard::KeyCode::KeyG),
+            key:
+                winit::keyboard::PhysicalKey::Code(
+                    winit::keyboard::KeyCode::KeyG | winit::keyboard::KeyCode::Tab,
+                ),
             down,
             repeat,
         } = sample
@@ -2673,6 +2696,25 @@ impl Intro {
         sample: process_frontend::PhysicalSample,
         resident_busy: Option<u8>,
     ) -> Result<(), process_frontend::PhysicalInputError> {
+        if camera_keys::is_tab(sample) {
+            let active = !self.focus_pending() && self.loading.is_none();
+            let suppressed =
+                pause_keys::suppressed(&self.assets.process_runtime).map_err(|cause| {
+                    process_frontend::PhysicalInputError::GateRead {
+                        gate: "strategic shortcut",
+                        cause,
+                    }
+                })?;
+            self.camera_keys.dispatch_tab(
+                sample,
+                self.inspection.as_mut(),
+                active,
+                resident_busy.unwrap_or(0),
+                suppressed,
+                self.assets.navigation.camera,
+            );
+            return Ok(());
+        }
         let mut gates = camera_keys::Gates::default();
         if matches!(
             sample,
@@ -2848,7 +2890,7 @@ impl Intro {
             }
             let callback_time = view.started.elapsed().as_secs_f64() * 50.;
             let tick = callback_time.floor() as usize;
-            if view.citizen.active.is_some() {
+            if !view.strategic && view.citizen.following().is_some() {
                 while view.tick <= tick {
                     view.update_citizen_camera(&self.assets.selection, 0.)?;
                     view.tick += 1;
@@ -3276,5 +3318,25 @@ mod chat_open_tests;
 mod cursor_input_tests;
 
 #[cfg(test)]
+#[path = "intro/chat_input_tests.rs"]
+mod chat_input_tests;
+
+#[cfg(test)]
 #[path = "intro/planner_widget_live_tests.rs"]
 mod planner_widget_live_tests;
+
+#[cfg(test)]
+#[path = "intro/input_followup_tests.rs"]
+mod input_followup_tests;
+
+#[cfg(test)]
+#[path = "intro/panel_feedback_tests.rs"]
+mod panel_feedback_tests;
+
+#[cfg(test)]
+#[path = "intro/rereview_live_tests.rs"]
+mod rereview_live_tests;
+
+#[cfg(test)]
+#[path = "intro/rereview_city_scroll_live_tests.rs"]
+mod rereview_city_scroll_live_tests;

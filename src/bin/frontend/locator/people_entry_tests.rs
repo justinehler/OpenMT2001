@@ -10,6 +10,7 @@ pub(super) fn synthetic_assets() -> Assets {
         property_title_text_bounds: std::array::from_fn(|_| 0.),
         navigator_title_bounds: std::array::from_fn(|_| 0.),
         property_title_icon: Surface::solid(),
+        citizen_title_icon: Surface::solid(),
         property_title_fonts: Vec::new(),
         property_title_tab: Vec::new(),
         icon: Surface::solid(),
@@ -23,6 +24,7 @@ pub(super) fn synthetic_assets() -> Assets {
         property_tabs: std::array::from_fn(|_| Surface::solid()),
         property_side_icons: std::array::from_fn(|_| Surface::solid()),
         property_side_bounds: std::array::from_fn(|_| std::array::from_fn(|_| 0.)),
+        toolbar_transition_frames: Default::default(),
         toolbar_closed_base: Vec::new(),
         toolbar_disabled: Surface::solid(),
         offer_buttons: std::array::from_fn(|_| std::array::from_fn(|_| Surface::solid())),
@@ -390,4 +392,58 @@ fn welcome_body_keeps_native_origin_pitch_and_wrapping() {
     assert_eq!(tops, [37.5, 48.5, 59.5, 70.5, 81.5]);
     assert_eq!(body.vertices.len(), (4 + 3 + 1 + 10 + 9) * 6);
     assert_eq!(body.vertices[0][0], 11.5, "keep horizontal inset");
+}
+
+#[test]
+fn resident_color_mode_survives_city_overlay_switches_and_scene_refresh() {
+    let assets = synthetic_assets();
+    let scene = Scene::routing_test_fixture();
+    let (_, mut state, _) = refresh_ui_tests::property_link_fixture(true);
+    state.prestige_mode = false;
+    state.player.players = vec![0];
+    state.saved_panels = true;
+    state.polls = Some(std::array::from_fn(|_| openmt2001::consumer_poll::Poll {
+        counts: [0; 32],
+        residents: 0,
+    }));
+    state.rights = Some(crate::city_rights::Rights {
+        categories: [crate::city_rights::Category {
+            mode: 0,
+            owner: 0,
+            remaining: 0,
+        }; 52],
+        owner_number: 1,
+    });
+    let next = center(assets.people_arrow_bounds(true));
+    click(&mut state, &assets, Some(&scene), next);
+    assert_eq!(state.people_mode, 1);
+    assert!(!state.white_people(state.navigation_report_mode()));
+    for mode in 1..=3 {
+        click(
+            &mut state,
+            &assets,
+            Some(&scene),
+            center(assets.city_modes.buttons[mode]),
+        );
+        assert!(state.white_people(state.navigation_report_mode()));
+        for tab in [[32, 178], [32, 226], [32, 274]] {
+            click(&mut state, &assets, Some(&scene), tab);
+            assert!(!state.city_info);
+            assert!(state.white_people(state.navigation_report_mode()));
+            let mut replacement = refresh_ui_tests::fresh();
+            replacement
+                .retain_refresh_ui_from(&state, [17; 2], &[], &[])
+                .unwrap();
+            assert!(replacement.white_people(replacement.navigation_report_mode()));
+            click(&mut state, &assets, Some(&scene), [32, 130]);
+            assert!(state.city_info);
+        }
+        click(
+            &mut state,
+            &assets,
+            Some(&scene),
+            center(assets.city_modes.buttons[0]),
+        );
+        assert!(!state.white_people(state.navigation_report_mode()));
+    }
 }

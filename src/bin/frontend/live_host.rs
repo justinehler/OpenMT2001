@@ -14,6 +14,8 @@ mod direct_end;
 mod hover_colour_timer;
 #[path = "live_host/planner_activity.rs"]
 mod planner_activity;
+#[path = "live_host/primary_report_activity.rs"]
+mod primary_report_activity;
 #[path = "live_host/strategic_activity.rs"]
 mod strategic_activity;
 use auction_camera::AuctionCamera;
@@ -387,6 +389,8 @@ pub struct Host {
     auction_map_activity:
         Option<std::sync::Weak<std::sync::Mutex<openmt2001::auction_panel::map_hover::Activity>>>,
     pub report_activity: Option<openmt2001::business_report::activity::Subscription>,
+    operations_activity: Option<openmt2001::primary_report_activity::OperationsWatch>,
+    resident_activity: Option<openmt2001::primary_report_activity::ResidentWatch>,
     market_share: openmt2001::market_share_panel::State,
     pub cash_arrow: openmt2001::cash_arrow::State,
     player_panels: [bool; 2],
@@ -665,6 +669,8 @@ impl Host {
             planner_activity: None,
             auction_map_activity: None,
             report_activity: None,
+            operations_activity: None,
+            resident_activity: None,
             market_share: Default::default(),
             cash_arrow: openmt2001::cash_arrow::State::default(),
             player_panels: [true; 2],
@@ -1877,6 +1883,18 @@ impl Host {
     }
     /// Deliver an enabled tutorial control action through the original Lua
     /// CATCHEVENT, then close the queued message when the script requests it.
+    /// An admitted list hyperlink owns callback 6 without a registered button.
+    pub fn tutorial_link_event(
+        &mut self,
+        session: &mut Session<'_>,
+        assets: &CommandAssets<'_, '_>,
+    ) -> Result<(), String> {
+        self.player_panels[0] = true;
+        if !self.tutorial_started {
+            return Ok(());
+        }
+        self.dispatch_tutorial_callback(session, assets, 6)
+    }
     pub fn tutorial_event(
         &mut self,
         session: &mut Session<'_>,
@@ -2526,6 +2544,8 @@ impl Host {
         let auction_actor_events = std::cell::RefCell::new(self.auction_actor_events.take());
         let bid_gate = std::cell::Cell::new(self.policy.ai_event_gate);
         let auction = &mut self.auction;
+        let options_resume = &mut self.options_resume;
+        let network_options = self.policy.scheduler.network_enabled;
         let time_runtime = &self.time_runtime;
         let outcome_callback_seen = &mut self.outcome_callback_seen;
         let outcome_context = &mut self.outcome_context;
@@ -2757,6 +2777,7 @@ impl Host {
                         auction_requests::Operation::Prepare { characters,
                             actor_events: actor_receiver },
                     )?;
+                    dismiss_network_auction_options(network_options, options_resume);
                     *auction_actor_events.borrow_mut() = Some(actor_sender);
                     bid_gate.set(false);
                     *auction = Some(Auction::default());
@@ -4082,6 +4103,7 @@ impl Host {
                     // of logic speed, rendering, and asynchronous status polls.
                     0x4baa10 => self
                         .refresh_reports(session, assets)
+                        .and_then(|()| self.refresh_primary_reports(session, assets))
                         .and_then(|()| self.refresh_comparison(session, assets))
                         .and_then(|()| self.refresh_planner(session, assets))
                         .and_then(|()| self.refresh_auction_map(session))
@@ -5604,5 +5626,13 @@ impl Status {
             auction_notice: Default::default(),
             auction_locked_categories: Default::default(),
         }
+    }
+}
+
+/// 0x465490 retires the connected menu hold when the room takes UI ownership.
+/// No local pause reason is owned by a connected Options screen (0x49e860).
+fn dismiss_network_auction_options(network: bool, options_resume: &mut Option<bool>) {
+    if network {
+        *options_resume = None;
     }
 }

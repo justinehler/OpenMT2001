@@ -54,7 +54,7 @@ impl Layout {
         );
     }
     pub fn visible_rows(&self) -> usize {
-        ((self.bounds[3] - self.bounds[1] - 5.) / ROW_PITCH).max(0.) as usize
+        ((self.bounds[3] - self.bounds[1]) / ROW_PITCH).max(1.) as usize
     }
 }
 
@@ -747,7 +747,7 @@ mod tests {
             }
             assert!(pages[1].vertices.is_empty());
         }
-        assert_eq!(layout.visible_rows(), 19);
+        assert_eq!(layout.visible_rows(), 20);
     }
 
     #[test]

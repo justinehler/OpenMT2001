@@ -126,7 +126,10 @@ impl Inspection {
                     continue;
                 }
             };
-            if matches!(payload.input, camera_producer::Resolved::Suppressed) {
+            if matches!(
+                payload.input,
+                camera_producer::Resolved::Suppressed | camera_producer::Resolved::UnlinkedBlock(_)
+            ) {
                 payload.receipt.complete(Ok(Vec::new()));
                 continue;
             }
@@ -183,6 +186,19 @@ impl Inspection {
                 view.save_dialog.message = Some(error);
                 continue;
             }
+            if matches!(
+                pending.event,
+                camera_producer::Event::Actor {
+                    origin: camera_producer::ActorOrigin::Scene
+                        | camera_producer::ActorOrigin::Action,
+                    ..
+                }
+            ) && let Err(error) = view.close_citizen()
+            {
+                payload.receipt.complete(Err(error.clone()));
+                view.save_dialog.message = Some(error);
+                continue;
+            }
             let Some(mut producer) = view.camera_producer.take() else {
                 payload
                     .receipt
@@ -199,6 +215,15 @@ impl Inspection {
                 selection,
                 std::mem::take(&mut pending.posts),
                 |state| {
+                    if state.strategic && !view.strategic {
+                        view.citizen.enter_strategic();
+                        view.hide_adjustment();
+                        view.planning = None;
+                        view.planning_pending = None;
+                    }
+                    if state.active.selected != view.selected {
+                        view.hide_adjustment();
+                    }
                     state.put(view);
                     if let Some(adjustment) = pending.adjustment.take() {
                         view.adjustment = Some(adjustment);
@@ -223,6 +248,7 @@ impl Inspection {
                         } => (true, false),
                         camera_producer::Event::Actor { .. } => (false, false),
                         camera_producer::Event::ChooseView { .. } => (true, true),
+                        camera_producer::Event::Compass { .. } => (false, false),
                         _ => (true, false),
                     };
                     if reset_keys {
@@ -238,6 +264,15 @@ impl Inspection {
                             locator.cancel_press();
                         }
                         locator.dirty = true;
+                    }
+                    if matches!(
+                        pending.event,
+                        camera_producer::Event::Block {
+                            origin: camera_producer::BlockOrigin::Locator,
+                            ..
+                        }
+                    ) {
+                        view.finish_locator_property_selection();
                     }
                     if matches!(
                         pending.event,
@@ -331,14 +366,34 @@ impl Inspection {
         blocks: &[openmt2001::board::Block],
     ) -> Option<(camera_live::focus::ChildKey, u32)> {
         use camera_live::{focus::ChildKey, ui_graph::PanelId};
-        if !self.city_layers().hud_visible()
+        let enabled_business_child = !self.strategic
+            && self.details_visible
+            && self.operations.building.is_some()
+            && self
+                .operations
+                .caption_at(
+                    menu.business_assets(),
+                    self.pointer.map(|p| p.map(|v| v as f32 * 0.5)),
+                )
+                .is_some_and(|(target, _)| {
+                    let control = if target < 6 {
+                        9 + target as u32
+                    } else {
+                        15 + (target - 100) as u32
+                    };
+                    self.live_status
+                        .as_ref()
+                        .is_some_and(|s| s.tutorial_enabled_controls.contains(&control))
+                });
+        if self.toolbar_right_held
+            || !self.city_layers().hud_visible()
             || self.settings_visible()
             || self.save_visible()
             || self.planning.is_some()
             || self.adjustment.is_some()
             || self.auction.scene.is_some()
             || self.chat_panel.open
-            || self.prompts.blocks_controls()
+            || self.prompts.blocks_controls() && !enabled_business_child
             || self
                 .live_status
                 .as_ref()
@@ -347,6 +402,17 @@ impl Inspection {
             return None;
         }
         let point = self.pointer?;
+        if self.prompts.request().is_some()
+            && (self.prompts.input_captured()
+                || menu.prompt_assets().input_occupied(
+                    point.map(|v| v as f32 * 0.5),
+                    self.live_status
+                        .as_ref()
+                        .map_or([0.; 2], |s| s.tutorial_interaction.prompt_offset()),
+                ))
+        {
+            return None;
+        }
         // 48dd40 re-enables a single control after 48dca0 disables the tree.
         // 43e800 tests that child's byte, including the packed toggle (4276b2).
         if !self.city_view() && self.comparison_cursor_hover(menu) {
@@ -360,6 +426,7 @@ impl Inspection {
             .live_status
             .as_ref()
             .is_some_and(|s| s.tutorial_controls.all_disabled)
+            && !enabled_business_child
         {
             return None;
         }
@@ -370,7 +437,25 @@ impl Inspection {
                     if self.details_visible { 2 } else { 1 },
                 ));
             }
-            if !self.strategic && self.details_visible && self.operations.building.is_none() {
+            if !self.strategic
+                && self.main_body_active()
+                && self.operations.building.is_some()
+                && let Some((target, id)) = self
+                    .operations
+                    .caption_at(menu.business_assets(), Some(point.map(|v| v as f32 * 0.5)))
+            {
+                let control = if target < 6 {
+                    9 + target as u32
+                } else {
+                    15 + (target - 100) as u32
+                };
+                if self.live_status.as_ref().is_none_or(|s| {
+                    !s.tutorial_session || s.tutorial_enabled_controls.contains(&control)
+                }) {
+                    return Some((ChildKey::BusinessControl(target), id));
+                }
+            }
+            if !self.strategic && self.main_body_active() && self.operations.building.is_none() {
                 let tab = self.utility_category(blocks).and_then(|category| {
                     menu.locator_assets().property_tab_tooltip_at(
                         &self.utility_report,
@@ -400,7 +485,8 @@ impl Inspection {
         menu: Option<&crate::menu::Menu>,
     ) -> Option<(camera_live::focus::ChildKey, u32)> {
         use camera_live::{focus::ChildKey, ui_graph::PanelId};
-        if !self.city_layers().hud_visible()
+        if self.toolbar_right_held
+            || !self.city_layers().hud_visible()
             || self.settings_visible()
             || self.save_visible()
             || self.prompts.request().is_some()
@@ -438,7 +524,8 @@ impl Inspection {
         &self,
         assets: &crate::time_panel::Assets,
     ) -> Option<(crate::time_panel::Button, u32)> {
-        if self.options_visible()
+        if self.toolbar_right_held
+            || self.options_visible()
             || self.settings_visible()
             || self.save_visible()
             || self.stats_requested
@@ -601,7 +688,19 @@ impl Inspection {
         open_adjustment: bool,
         picks: Vec<crate::tutorial_two_interaction::Pick>,
     ) -> Result<&mut camera_producer::Pending, String> {
-        self.close_citizen()?;
+        // Compass retains resident follow; scene actors retire it only after
+        // the worker admits their related building.
+        if !matches!(
+            event,
+            camera_producer::Event::Compass { .. }
+                | camera_producer::Event::Actor {
+                    origin: camera_producer::ActorOrigin::Scene
+                        | camera_producer::ActorOrigin::Action,
+                    ..
+                }
+        ) {
+            self.close_citizen()?;
+        }
         let turn = camera_producer::Turn {
             epoch: self
                 .camera_epoch
@@ -663,12 +762,13 @@ impl Inspection {
         }
     }
     pub(super) fn toggle_navigation(&mut self, navigation: &crate::navigation::Navigation) {
+        self.toggle_navigation_camera(navigation.camera);
+    }
+    pub(super) fn toggle_navigation_camera(&mut self, strategic: CameraSample) {
         if self.camera_producer.is_some() {
             let post = self.camera_control_post(73);
             match self.queue_camera_event(
-                camera_producer::Event::Compass {
-                    strategic: navigation.camera,
-                },
+                camera_producer::Event::Compass { strategic },
                 None,
                 None,
                 false,
@@ -683,11 +783,16 @@ impl Inspection {
         }
         let current = camera_producer::Controls::read(self);
         if let Some(normal) = self.return_camera.take() {
+            let selected = self.selected;
             normal.put(self);
+            self.selected = selected;
             self.strategic = false;
         } else {
             self.return_camera = Some(current);
-            self.camera = navigation.camera;
+            self.hide_adjustment();
+            self.planning = None;
+            self.planning_pending = None;
+            self.camera = strategic;
             self.selected = None;
             self.strategic = true;
         }
@@ -696,7 +801,6 @@ impl Inspection {
         self.hovered = None;
         self.title_state = None;
         self.reframe_pending = true;
-        self.keys = [false; 4];
         self.taps = [false; 4];
         self.drag = [0; 2];
     }
@@ -947,6 +1051,55 @@ impl Inspection {
             self.send_tutorial_control(14);
         }
     }
+    /// 0x42de00 commits the linked property after leaving City View, then
+    /// sends its tutorial callback after the camera/UI transaction completes.
+    pub(super) fn service_locator_property_selection(
+        &mut self,
+        selection: &crate::selection::Assets,
+    ) -> Result<(), String> {
+        let Some(category) = self
+            .locator
+            .as_mut()
+            .and_then(|l| l.take_category_selection())
+        else {
+            return Ok(());
+        };
+        let Some(hit) = inspection_hit(&selection.blocks, category, None) else {
+            return Ok(());
+        };
+        if self.camera_producer.is_some() {
+            self.queue_camera_event(
+                camera_producer::Event::Block {
+                    category: category as u32,
+                    selected: hit,
+                    origin: camera_producer::BlockOrigin::Locator,
+                },
+                None,
+                None,
+                false,
+            )?
+            .posts
+            .push(camera_producer::Post::TutorialLink);
+        } else {
+            self.focus_category(hit.category, selection);
+            self.finish_locator_property_selection();
+            if let Some(sender) = &self._fresh_session {
+                sender
+                    .send(FreshRequest::TutorialLink)
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+        Ok(())
+    }
+    fn finish_locator_property_selection(&mut self) {
+        self.operations = Default::default();
+        if let Some(status) = &mut self.live_status {
+            status.player_panels[0] = true;
+        }
+        if let Some(locator) = &mut self.locator {
+            locator.cancel_press();
+        }
+    }
     pub(super) fn focus_category(&mut self, category: usize, selection: &crate::selection::Assets) {
         self.focus_category_inner(category, selection, false);
     }
@@ -1054,7 +1207,12 @@ impl Inspection {
         input: bool,
     ) -> Option<crate::locator::toolbar_collapse::Policy> {
         use crate::locator::toolbar_collapse::Action;
-        let category = self.ordinary_toolbar_category(blocks)?;
+        let resident = self.citizen.active.as_ref().filter(|_| !self.strategic);
+        let category = if let Some(active) = resident {
+            blocks.len() + active.snapshot.query.id
+        } else {
+            self.ordinary_toolbar_category(blocks)?
+        };
         let mut shown = self.main_panel_visible()
             && !self.game_options.open
             && self.planning.is_none()
@@ -1093,11 +1251,13 @@ impl Inspection {
                         )
                     });
                 shown &= !occupied;
-                for a in Action::ALL {
-                    allowed[a.index()] &= self
-                        .live_status
-                        .as_ref()
-                        .is_some_and(|s| s.tutorial_enabled_controls.contains(&a.tutorial()));
+                if self.prompts.blocks_controls() {
+                    for a in Action::ALL {
+                        allowed[a.index()] &= self
+                            .live_status
+                            .as_ref()
+                            .is_some_and(|s| s.tutorial_enabled_controls.contains(&a.tutorial()));
+                    }
                 }
             }
             if self
@@ -1110,6 +1270,16 @@ impl Inspection {
             {
                 shown = false;
             }
+        }
+        if resident.is_some() {
+            return Some(crate::locator::toolbar_collapse::Policy {
+                category,
+                shown,
+                nonzero_kind: false,
+                lease_available: false,
+                build_allowed: false,
+                tutorial_allowed: allowed,
+            });
         }
         let build = self.block_information.as_ref()?.build_available[category]
             && self._fresh_session.is_some()
@@ -1132,6 +1302,14 @@ impl Inspection {
     ) -> Option<crate::locator::toolbar_collapse::Action> {
         let policy = self.toolbar_policy(menu, blocks, true)?;
         policy.target(self.toolbar_bounds, self.pointer?.map(|v| v as f32 * 0.5))
+    }
+    pub(super) fn toolbar_tooltip(
+        &self,
+        menu: &crate::menu::Menu,
+        blocks: &[openmt2001::board::Block],
+    ) -> Option<crate::locator::toolbar_collapse::Action> {
+        let policy = self.toolbar_policy(menu, blocks, true)?;
+        policy.caption_target(self.toolbar_bounds, self.pointer?.map(|v| v as f32 * 0.5))
     }
     /// 43e800 admits individually enabled children even after DisableAllControls.
     fn comparison_cursor_hover(&self, menu: &crate::menu::Menu) -> bool {
@@ -1210,7 +1388,6 @@ impl Inspection {
             || self.save_visible()
             || self.toolbar_right_held
             || self.chat_panel.open
-            || self.prompts.blocks_controls()
             || self.stats_requested
             || self
                 .live_status
@@ -1219,13 +1396,29 @@ impl Inspection {
         {
             return false;
         }
+        let prompt_occupied = self.prompts.request().is_some()
+            && (self.prompts.input_captured()
+                || menu.is_some_and(|menu| {
+                    self.pointer.is_some_and(|point| {
+                        menu.prompt_assets().input_occupied(
+                            point.map(|v| v as f32 * 0.5),
+                            self.live_status
+                                .as_ref()
+                                .map_or([0.; 2], |s| s.tutorial_interaction.prompt_offset()),
+                        )
+                    })
+                }));
+        if prompt_occupied {
+            return false;
+        }
+        let prompt_blocks = self.prompts.blocks_controls();
         let disabled = self
             .live_status
             .as_ref()
             .is_some_and(|s| s.tutorial_session || s.tutorial_controls.all_disabled);
         if self.over_navigation()
             && self.auction.scene.is_none()
-            && (!disabled
+            && (!(disabled || prompt_blocks)
                 || self
                     .live_status
                     .as_ref()
@@ -1237,11 +1430,10 @@ impl Inspection {
         {
             return true;
         }
-        if disabled
-            || !self
-                .live_status
-                .as_ref()
-                .is_some_and(|s| s.time_display.visible)
+        if !self
+            .live_status
+            .as_ref()
+            .is_some_and(|s| s.time_display.visible)
         {
             return false;
         }
@@ -1252,8 +1444,20 @@ impl Inspection {
         let pointer = self.pointer.map(|p| p.map(|v| v as f32 * 0.5));
         pointer
             .and_then(|point| self.time_target(time, point, auction))
-            .is_some()
+            .is_some_and(|button| {
+                button == crate::time_panel::Button::Options
+                    || !prompt_blocks
+                        && self
+                            .live_status
+                            .as_ref()
+                            .is_none_or(|s| !s.tutorial_controls.all_disabled)
+            })
             || (!auction
+                && !prompt_blocks
+                && self
+                    .live_status
+                    .as_ref()
+                    .is_none_or(|s| !s.tutorial_controls.all_disabled)
                 && (self.ui_graph.is_none()
                     || self.graph_input(camera_live::ui_graph::PanelId::Clock))
                 && self
@@ -1327,7 +1531,7 @@ impl Inspection {
             ) {
                 return true;
             }
-            if !self.strategic && self.details_visible {
+            if !self.strategic && self.main_body_active() {
                 if self.operations.building.is_some() {
                     if self.operations.enabled_cursor_hover(
                         menu.business_assets(),
@@ -1425,6 +1629,21 @@ impl Inspection {
                 let y = y as f32 * 0.5;
                 x >= l && x <= r && y >= t && y <= b
             })
+    }
+    pub(super) fn main_body_active(&self) -> bool {
+        self.details_transition.body_active(self.details_visible)
+    }
+    pub(super) fn detail_scene_index(&self) -> usize {
+        let target =
+            self.over_details() && !self.toolbar_right_held && self.interface_input_enabled();
+        usize::from(self.details_visible) * 3
+            + if target && self.details_pressed {
+                1
+            } else if target {
+                2
+            } else {
+                0
+            }
     }
     pub(super) fn over_details(&self) -> bool {
         self.main_panel_visible()
@@ -1534,17 +1753,43 @@ impl Inspection {
         });
         self.scene_pointer().is_none() || time_covered || panel_covered
     }
+    /// 0x4c3a20 hides adjustments when a different world target is committed.
+    /// Keep the hidden edit owner alive until its queued edits and Apply reply finish.
+    pub(super) fn hide_adjustment(&mut self) {
+        if let Some(mut state) = self.adjustment.take() {
+            state.cancel_press();
+            state.activity = None;
+            if !state.request_close() {
+                self.retiring_adjustments.push(state);
+            }
+        }
+    }
+    pub(super) fn poll_retiring_adjustments(&mut self) {
+        let sender = self._fresh_session.as_ref();
+        self.retiring_adjustments.retain_mut(|state| {
+            !state.poll_edits(|target, action, reply| {
+                sender
+                    .ok_or("Business session unavailable")?
+                    .send(FreshRequest::EditBusiness {
+                        target,
+                        action,
+                        reply,
+                    })
+                    .map_err(|e| e.to_string())
+            })
+        });
+    }
     pub(super) fn scene_pointer(&self) -> Option<[i32; 2]> {
         if self.pointer.is_none() {
             return self.world_pointer.filter(|_| {
-                self.adjustment.is_none()
-                    && self.planning.is_none()
-                    && self.planning_pending.is_none()
-                    && !self.locator_blocked
+                self.planning.is_none() && self.planning_pending.is_none() && !self.locator_blocked
             });
         }
         let point = self.pointer.filter(|[x, y]| {
-            if self.adjustment.is_some()
+            if self
+                .adjustment
+                .as_ref()
+                .is_some_and(|s| s.contains([*x, *y]) || s.captured())
                 || self.planning.is_some()
                 || self.planning_pending.is_some()
                 || (self.statistics_visible()
@@ -1554,14 +1799,14 @@ impl Inspection {
                         .is_some_and(|c| c.contains([*x, *y])))
                 || (self.operations.building.is_some()
                     && self.main_panel_visible()
-                    && self.details_visible
+                    && self.main_body_active()
                     && !self.strategic
                     && *x >= 0
                     && *x <= 392
                     && *y >= 0
                     && *y <= 640)
                 || (self.citizen.active.is_some()
-                    && self.details_visible
+                    && self.main_body_active()
                     && *x >= 0
                     && *x <= 392
                     && *y >= 0
@@ -1584,7 +1829,7 @@ impl Inspection {
             }
             self.information
                 .iter()
-                .filter(|_| self.main_panel_visible() && self.details_visible && !self.strategic)
+                .filter(|_| self.main_panel_visible() && self.main_body_active() && !self.strategic)
                 .all(|(_, [l, t, r, b])| {
                     let x = *x as f32 * 0.5;
                     let y = *y as f32 * 0.5;
@@ -1753,5 +1998,170 @@ mod held_routing_tests {
             ));
             assert!(view.stats_requested);
         }
+    }
+}
+
+#[cfg(test)]
+mod locator_property_link_tests {
+    use super::*;
+
+    #[test]
+    fn strategic_property_link_release_focuses_property_and_routes_main_panel() {
+        std::thread::Builder::new()
+            .stack_size(8 * 1024 * 1024)
+            .spawn(|| {
+                for (prestige, live) in [(true, false), (false, false), (true, true), (false, true)]
+                {
+                    let scene = openmt2001::render_scene::Scene::routing_test_fixture();
+                    let (assets, locator, point) =
+                        crate::locator::refresh_ui_tests::property_link_fixture(prestige);
+                    let selection = crate::selection::Assets::descriptor_test_assets(
+                        vec![openmt2001::board::Block {
+                            id: 7,
+                            name: "Alpha Street".into(),
+                            text_id: 0,
+                            kind: 0,
+                            center: [230., -170.],
+                            size: [90.; 2],
+                            pavement_color: 0,
+                            flags: 0,
+                            street_sides: 0,
+                        }],
+                        [0; 116],
+                    );
+                    let mut view = camera_live::host_primary_containing_tests::inspection_products(
+                        scene,
+                        [0.; 4],
+                        [0.; 4],
+                        [0.; 4],
+                        crate::auction_audio::Assets::routing_test_fixture(),
+                        crate::transport_audio::Assets::routing_test_fixture(),
+                        crate::era_audio::Assets::routing_test_fixture(),
+                        crate::gameplay_sound::Assets::default(),
+                    );
+                    view.locator = Some(locator);
+                    view.strategic = true;
+                    view.details_visible = true;
+                    view.live_status = Some(crate::live_host::Status::routing_test_fixture());
+                    let (sender, requests) = mpsc::channel();
+                    view._fresh_session = Some(sender);
+                    if live {
+                        let epoch = citizen::tests::epoch();
+                        let (publisher, _reader) = crate::save_menu::camera_source::channel(epoch);
+                        let initial = camera_producer::Initial::prepare(
+                            None,
+                            None,
+                            camera_producer::Controls::read(&view),
+                        )
+                        .unwrap();
+                        let mut parked = Some(camera_producer::new_process_owner().unwrap());
+                        view.camera_producer = Some(
+                            camera_producer::Producer::attach(&mut parked, publisher, &initial)
+                                .unwrap(),
+                        );
+                        view.camera_epoch = Some(epoch);
+                    }
+                    assert_eq!(
+                        view.locator
+                            .as_ref()
+                            .unwrap()
+                            .click_target(&assets, Some(point)),
+                        Some(crate::locator::Action::OwnershipBlock(7))
+                    );
+                    view.locator
+                        .as_mut()
+                        .unwrap()
+                        .mouse(&assets, &view.scene, Some(point), true);
+                    view.service_locator_property_selection(&selection).unwrap();
+                    assert!(view.strategic, "press must not activate a link");
+                    assert!(requests.try_recv().is_err());
+                    view.locator
+                        .as_mut()
+                        .unwrap()
+                        .mouse(&assets, &view.scene, Some(point), false);
+                    view.service_locator_property_selection(&selection).unwrap();
+                    if live {
+                        let FreshRequest::CameraTurn { turn, reply } = requests.try_recv().unwrap()
+                        else {
+                            panic!("expected linked property turn");
+                        };
+                        let (payload, completed) = camera_producer::tests::selection_payload(
+                            turn,
+                            camera_producer::Resolved::Local,
+                        );
+                        reply.send(Ok(payload)).unwrap();
+                        view.service_camera_turns(&selection, None);
+                        assert_eq!(
+                            completed.try_recv().unwrap(),
+                            Ok(vec![camera_producer::Post::TutorialLink])
+                        );
+                    }
+                    assert!(!view.strategic);
+                    assert_eq!(
+                        view.selected,
+                        Some(crate::selection::Hit {
+                            category: 0,
+                            building: None
+                        })
+                    );
+                    assert_eq!(view.controls.center, [230., 0., -170.]);
+                    assert!(!view.building_camera && view.details_visible);
+                    assert!(view.live_status.as_ref().unwrap().player_panels[0]);
+                    if !live {
+                        assert!(matches!(
+                            requests.try_recv(),
+                            Ok(FreshRequest::TutorialLink)
+                        ));
+                    }
+                    view.service_locator_property_selection(&selection).unwrap();
+                    assert!(requests.try_recv().is_err(), "one callback per release");
+                }
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+}
+
+impl Intro {
+    pub(super) fn advance_panel_transitions(&mut self) {
+        let active = !self.focus_pending() && self.loading.is_none();
+        if let Some(view) = &mut self.inspection
+            && active
+            && view.city_layers().hud_visible()
+            && view.interface_input_enabled()
+        {
+            if view.main_panel_visible() {
+                view.details_transition.advance(view.details_visible);
+            }
+            let city_view = view.city_view();
+            if view.statistics_visible()
+                && let Some(comparison) = &mut view.comparison
+            {
+                comparison.set_city_view(city_view);
+                comparison.advance_animation();
+            }
+        }
+    }
+}
+
+impl Inspection {
+    pub(super) fn market_share_pointer_feedback(&mut self, menu: &crate::menu::Menu) {
+        let point = self.pointer.filter(|_| {
+            self.live_status
+                .as_ref()
+                .is_some_and(|s| s.market_share.is_some())
+                && !self.prompts.blocks_controls()
+                && !self.toolbar_right_held
+                && self.interface_input_enabled()
+        });
+        self.market_share_panel.move_pointer(
+            menu.market_share_assets(),
+            point.map(|p| p.map(|v| v as f32 * 0.5)),
+        );
+    }
+    pub(super) fn panel_pointer_feedback(&mut self, menu: &crate::menu::Menu) {
+        self.market_share_pointer_feedback(menu);
+        self.comparison_feedback(menu.comparison_assets());
     }
 }

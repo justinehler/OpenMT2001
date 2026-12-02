@@ -61,6 +61,8 @@ impl Assets {
                 .ok_or_else(|| format!("citizen language row {id} missing"))
         };
         let mut surfaces = self.property_background(self.text_palette[17]);
+        // The background's final surface is the mode-specific title image.
+        *surfaces.last_mut().unwrap() = self.citizen_title_icon.clone();
         let mut title = Vec::new();
         for (line, id) in report.name.into_iter().enumerate() {
             let mut fonts = self.rights_fonts.clone();
@@ -86,11 +88,12 @@ impl Assets {
                 label(heading)?,
                 value.map(label).transpose()?.unwrap_or_default(),
                 None,
+                false,
             ));
         }
         for (heading, link) in [(0x464, &report.home), (0x466, &report.workplace)] {
             if let Some(link) = link {
-                let mut value = match link.business_kind {
+                let value = match link.business_kind {
                     Some(kind) => label(
                         *self
                             .citizen_business_labels
@@ -99,24 +102,26 @@ impl Assets {
                     )?,
                     None => label(0x35e)?,
                 };
-                value.push(0);
-                value.extend(
-                    self.block_labels
-                        .get(link.category_kind as usize)
-                        .ok_or("citizen block name missing")?,
-                );
-                rows.push((label(heading)?, value, Some(link.clone())));
+                let property = self
+                    .block_labels
+                    .get(link.category_kind as usize)
+                    .ok_or("citizen block name missing")?
+                    .clone();
+                // 0x409f60 emits these as distinct rich-list additions.
+                rows.push((label(heading)?, Vec::new(), None, true));
+                rows.push((value, Vec::new(), None, true));
+                rows.push((property, Vec::new(), Some(link.clone()), true));
             }
         }
         if let Some(amount) = report.home_amount {
-            rows.push((label(0x4a3)?, self.money(amount)?, None));
+            rows.push((label(0x4a3)?, self.money(amount)?, None, false));
         }
         if let Some(cash) = report.cash {
-            rows.push((label(0x4a4)?, self.money(cash)?, None));
+            rows.push((label(0x4a4)?, self.money(cash)?, None, false));
         }
-        rows.push((label(0x49c)?, Vec::new(), None));
+        rows.push((label(0x49c)?, Vec::new(), None, false));
         for desire in &report.desires {
-            rows.push((label(*desire)?, Vec::new(), None));
+            rows.push((label(*desire)?, Vec::new(), None, false));
         }
         let layout = report_text::Layout {
             bounds: [
@@ -129,22 +134,52 @@ impl Assets {
         let mut fonts = self.fonts.clone();
         let mut line = 0;
         let mut targets = Vec::new();
-        for (heading, value, link) in rows.iter().skip(scroll) {
+        for (heading, value, link, separate) in rows.iter().skip(scroll) {
             if line + 2 > layout.visible_rows() {
                 break;
             }
-            let height = report_text::paint_information_pair(
-                &mut fonts,
-                &self.tab,
-                &layout,
-                line,
-                [heading, value],
-                &self.text_palette,
-            )?;
+            let height = if *separate {
+                let (offsets, wrapped) = openmt2001::prompt_queue::wrap_with_gap(
+                    &self.tab,
+                    heading,
+                    (layout.bounds[2] - layout.bounds[0]).trunc() as i32,
+                    -1,
+                )?;
+                let height = offsets.len().saturating_sub(1).max(1);
+                if line + height > layout.visible_rows() {
+                    break;
+                }
+                for (offset, range) in offsets.windows(2).enumerate() {
+                    let text = &wrapped[range[0]..(range[1] - 1).min(wrapped.len())];
+                    report_text::paint_information_pair(
+                        &mut fonts,
+                        &self.tab,
+                        &layout,
+                        line + offset,
+                        [text, &[]],
+                        &self.text_palette,
+                    )?;
+                }
+                height
+            } else {
+                report_text::paint_information_pair(
+                    &mut fonts,
+                    &self.tab,
+                    &layout,
+                    line,
+                    [heading, value],
+                    &self.text_palette,
+                )?
+            };
             if let Some(link) = link {
-                let [l, t, r, _] = layout.line(line, false);
+                // 0x42f490 attaches navigation to the final physical row.
+                let row = line + height - 1;
+                let mut bounds = layout.line(row, false);
+                bounds[0] = layout.bounds[0];
+                bounds[2] = layout.bounds[2];
+                bounds[3] = layout.heading(row)[3];
                 targets.push(CitizenTarget {
-                    bounds: [l, t, r, t + height as f32 * report_text::ROW_PITCH],
+                    bounds,
                     link: link.clone(),
                 });
             }
@@ -156,6 +191,27 @@ impl Assets {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
+impl Assets {
+    /// Paint invented report data through the same CPU layout as citizen_panel.
+    pub fn citizen_link_input_targets(
+        report: &openmt2001::citizen::Report,
+        wrapped: bool,
+    ) -> Result<Vec<CitizenTarget>, String> {
+        let mut assets = Self::routing_test_fixture();
+        assets.bounds = [30., 40., if wrapped { 95. } else { 230. }, 300.];
+        assets.property_title_text_bounds = [40., 6., 180., 24.];
+        assets.tab = ui::synthetic_text_font(4, 6);
+        assets.fonts = vec![Surface::solid()];
+        assets.rights_tab = ui::synthetic_text_font(3, 5);
+        assets.rights_fonts = vec![Surface::solid()];
+        let encoded = |text: &[u8]| text.iter().map(|b| b - 32).collect::<Vec<_>>();
+        assets.strings = vec![encoded(b"Example"); 0x700];
+        assets.block_labels[0] = encoded(b"Alpha Road");
+        Ok(assets.citizen_surfaces(report, 0)?.2)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -163,6 +219,8 @@ mod tests {
     fn resident_names_render_as_separate_font_zero_widgets() {
         let mut assets = crate::locator::people_entry_tests::synthetic_assets();
         assets.bounds = [30., 40., 190., 300.];
+        assets.property_title_icon.pixels = vec![11, 22, 33, 255];
+        assets.citizen_title_icon.pixels = vec![44, 55, 66, 255];
         assets.property_title_text_bounds = [40., 6., 180., 24.];
         assets.property_title_tab = ui::synthetic_text_font(6, 9);
         assets.property_title_fonts = vec![Surface::solid()];
@@ -187,6 +245,8 @@ mod tests {
             desires: vec![],
         };
         let (surfaces, _, _) = assets.citizen_surfaces(&report, 0).unwrap();
+        assert!(surfaces.iter().any(|s| s.pixels == [44, 55, 66, 255]));
+        assert!(surfaces.iter().all(|s| s.pixels != [11, 22, 33, 255]));
         let names: Vec<_> = surfaces
             .iter()
             .filter(|s| s.pixels == [71, 81, 91, 255] && !s.vertices.is_empty())
@@ -212,9 +272,9 @@ mod tests {
     }
 
     #[test]
-    fn citizen_link_bounds_cover_wrapped_value_and_exclude_adjacent_rows() {
+    fn citizen_link_bounds_exclude_adjacent_rows() {
         let target = CitizenTarget {
-            bounds: [2., 56., 190., 78.],
+            bounds: [2., 56., 190., 67.],
             link: openmt2001::citizen::Link {
                 category: 2,
                 building: 17,
@@ -223,8 +283,8 @@ mod tests {
             },
         };
         assert!(target.contains([3., 57.]));
-        assert!(target.contains([189., 77.]));
-        for point in [[1., 56.], [2., 55.], [190., 67.], [20., 78.]] {
+        assert!(target.contains([189., 66.]));
+        for point in [[1., 56.], [2., 55.], [190., 60.], [20., 67.]] {
             assert!(!target.contains(point));
         }
     }

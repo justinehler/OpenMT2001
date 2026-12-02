@@ -88,10 +88,20 @@ impl Worker {
             Err(_) => Ok(false),
         }
     }
-    fn held(&self, pointer: Pointer, admitted: bool) -> Option<u32> {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn routing_test_pointer(&self) -> Pointer {
+        self.pointer().unwrap()
+    }
+    fn held(
+        &self,
+        pointer: Pointer,
+        admitted: bool,
+        interaction: crate::tutorial_two_interaction::State,
+    ) -> Option<u32> {
         (self.previous_down && pointer.armed && !pointer.modal_secondary && admitted)
             .then_some(pointer.category)
             .flatten()
+            .filter(|&category| interaction.permits_navigator_hover(category))
     }
 }
 impl Host {
@@ -123,14 +133,10 @@ impl Host {
                 let pointer = input.pointer()?;
                 let admitted = self.failure.is_none()
                     && (!self.tutorial_controls.all_disabled
-                        || self.tutorial_enabled_controls.contains(&103))
-                    // 43dd90 refreshes the hovered property against the LIVE
-                    // block restriction before every 43d130 held callback.
-                    // A callback can change that restriction on this pass.
-                    && pointer.category.is_some_and(|category| {
-                        self.tutorial_interaction.permits_navigator_hover(category)
-                    });
-                if let Some(category) = input.held(pointer, admitted) {
+                        || self.tutorial_enabled_controls.contains(&103));
+                // Re-read the authoritative category gate before EVERY held
+                // pass, including passes after a callback changes its target.
+                if let Some(category) = input.held(pointer, admitted, self.tutorial_interaction) {
                     // 43d1aa/48dc40 runs before 43d1b4's selection stores and
                     // 43d20c's camera call, synchronously on this same Session.
                     tutorial_event(self)?;
@@ -281,14 +287,23 @@ mod tests {
             modal_secondary: false,
         };
         ui.publish(pointer).unwrap();
-        assert_eq!(worker.held(worker.pointer().unwrap(), true), Some(7));
+        assert_eq!(
+            worker.held(worker.pointer().unwrap(), true, Default::default()),
+            Some(7)
+        );
         // Focus loss and opening a secondary modal share this writer.
         ui.clear().unwrap();
-        assert_eq!(worker.held(worker.pointer().unwrap(), true), None);
+        assert_eq!(
+            worker.held(worker.pointer().unwrap(), true, Default::default()),
+            None
+        );
         ui.publish(pointer).unwrap();
         drop(ui); // city teardown
         assert_eq!(worker.pointer().unwrap(), Pointer::default());
-        assert_eq!(worker.held(worker.pointer().unwrap(), true), None);
+        assert_eq!(
+            worker.held(worker.pointer().unwrap(), true, Default::default()),
+            None
+        );
     }
     #[test]
     fn held_pointer_pass_uses_current_group_and_modal_gate() {
@@ -300,7 +315,7 @@ mod tests {
         };
         ui.publish(pointer).unwrap();
         assert_eq!(
-            worker.held(worker.pointer().unwrap(), true),
+            worker.held(worker.pointer().unwrap(), true, Default::default()),
             None,
             "press only arms"
         );
@@ -308,21 +323,42 @@ mod tests {
         for category in [7, 7, 9] {
             pointer.category = Some(category);
             ui.publish(pointer).unwrap();
-            assert_eq!(worker.held(worker.pointer().unwrap(), true), Some(category));
+            assert_eq!(
+                worker.held(worker.pointer().unwrap(), true, Default::default()),
+                Some(category)
+            );
         }
         pointer.modal_secondary = true;
-        assert_eq!(worker.held(pointer, true), None);
+        assert_eq!(worker.held(pointer, true, Default::default()), None);
         pointer.modal_secondary = false;
         assert_eq!(
-            worker.held(pointer, false),
+            worker.held(pointer, false, Default::default()),
             None,
             "resampled tutorial admission"
         );
         pointer.armed = false;
         assert_eq!(
-            worker.held(pointer, true),
+            worker.held(pointer, true, Default::default()),
             None,
             "release dispatches nothing"
         );
+    }
+    #[test]
+    fn held_pointer_resamples_the_authoritative_tutorial_category_before_callback() {
+        let (mut worker, ui) = channel();
+        worker.previous_down = true;
+        let mut gate = crate::tutorial_two_interaction::State::default();
+        gate.enable_block_picking(Some(7));
+        for (category, expected) in [(9, None), (7, Some(7))] {
+            ui.publish(Pointer {
+                armed: true,
+                category: Some(category),
+                modal_secondary: false,
+            })
+            .unwrap();
+            assert_eq!(worker.held(worker.pointer().unwrap(), true, gate), expected);
+        }
+        gate.enable_block_picking(None);
+        assert_eq!(worker.held(worker.pointer().unwrap(), true, gate), None);
     }
 }

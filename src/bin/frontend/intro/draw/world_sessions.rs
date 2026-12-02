@@ -6,6 +6,11 @@ impl Intro {
     pub(super) fn poll_world_sessions(&mut self) -> Result<(), String> {
         if let Some(view) = &mut self.inspection {
             view.poll_citizen()?;
+            view.marker_updates.frame(
+                view.strategic && self.loading.is_none(),
+                view.locator.as_mut(),
+                view._fresh_session.as_ref(),
+            )?;
             let draw_distance = u32::from(view.settings_menu.graphics.distance);
             if let Some(receiver) = &view.people_pending {
                 match receiver.try_recv() {
@@ -158,5 +163,92 @@ impl Intro {
             }
         }
         Ok(())
+    }
+}
+
+/// Query current descriptors once per rendered strategic frame, independently
+/// of C's report timer, the selected page, or the 3D resident mesh refresh.
+#[derive(Default)]
+pub(in crate::intro) struct MarkerUpdates {
+    pending: Option<mpsc::Receiver<Result<Vec<openmt2001::people_markers::Marker>, String>>>,
+}
+impl MarkerUpdates {
+    fn frame(
+        &mut self,
+        admitted: bool,
+        locator: Option<&mut crate::locator::Locator>,
+        sender: Option<&mpsc::Sender<FreshRequest>>,
+    ) -> Result<(), String> {
+        if let Some(receiver) = &self.pending {
+            match receiver.try_recv() {
+                Ok(markers) => {
+                    self.pending = None;
+                    if let Some(locator) = locator {
+                        locator.apply_people_markers(markers?);
+                    }
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.pending = None;
+                    return Err("Resident marker session disconnected".into());
+                }
+            }
+        }
+        if admitted
+            && self.pending.is_none()
+            && let Some(sender) = sender
+        {
+            let (reply, answer) = mpsc::channel();
+            sender
+                .send(FreshRequest::ResidentMarkers { reply })
+                .map_err(|e| e.to_string())?;
+            self.pending = Some(answer);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod marker_update_tests {
+    use super::*;
+
+    #[test]
+    fn strategic_frames_update_markers_on_every_page_without_scene_replacement() {
+        let mut updates = MarkerUpdates::default();
+        let (sender, requests) = mpsc::channel();
+        let mut locator = crate::locator::refresh_ui_tests::fresh();
+
+        // A closed report and the non-People pages still paint residents.
+        for frame in 0..4 {
+            updates
+                .frame(true, Some(&mut locator), Some(&sender))
+                .unwrap();
+            let FreshRequest::ResidentMarkers { reply } = requests.try_recv().unwrap() else {
+                panic!("expected marker query");
+            };
+            updates
+                .frame(true, Some(&mut locator), Some(&sender))
+                .unwrap();
+            assert!(
+                requests.try_recv().is_err(),
+                "only one query may be in flight"
+            );
+            let marker = openmt2001::people_markers::Marker {
+                position: [frame as f32, 2., 7.],
+                visible: frame != 2,
+                colors: [0xffabcdef; 4],
+            };
+            reply.send(Ok(vec![marker.clone()])).unwrap();
+            locator.dirty = false;
+            updates
+                .frame(false, Some(&mut locator), Some(&sender))
+                .unwrap();
+            assert_eq!(locator.resident_markers(), vec![marker]);
+            assert!(locator.dirty);
+        }
+        updates
+            .frame(false, Some(&mut locator), Some(&sender))
+            .unwrap();
+        assert!(requests.try_recv().is_err());
     }
 }

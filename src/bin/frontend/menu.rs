@@ -847,6 +847,10 @@ impl Menu {
     pub fn auction_notice_assets(&self) -> &crate::auction_notice::Assets {
         &self.assets.auction_notice
     }
+    #[cfg(test)]
+    pub fn auction_input_test_assets(&mut self) -> &mut crate::auction_panel::Assets {
+        &mut self.assets.auction_panel
+    }
     pub fn auction_panel_assets(&self) -> &crate::auction_panel::Assets {
         &self.assets.auction_panel
     }
@@ -855,6 +859,10 @@ impl Menu {
     }
     pub fn comparison_assets(&self) -> &crate::comparison::Assets {
         &self.assets.comparison
+    }
+    #[cfg(test)]
+    pub fn business_caption_test_assets(&mut self) -> &mut crate::business_view::Assets {
+        &mut self.assets.business
     }
     pub fn business_assets(&self) -> &crate::business_view::Assets {
         &self.assets.business
@@ -866,6 +874,10 @@ impl Menu {
         // The business panel is prepared every frame and shares this display update.
         self.assets.business.update_display(display);
         self.assets.locator.update_city_header(display)
+    }
+    #[cfg(test)]
+    pub fn locator_caption_test_assets(&mut self) -> &mut crate::locator::Assets {
+        &mut self.assets.locator
     }
     pub fn locator_assets(&self) -> &crate::locator::Assets {
         &self.assets.locator
