@@ -1748,13 +1748,24 @@ impl State {
                     return Some(14 + i as u8);
                 }
                 for (slider, bounds) in [FLOOR_SLIDER, STYLE_SLIDER].into_iter().enumerate() {
-                    if let Some(side) = slider_arrows(bounds).iter().position(|r| hit(*r, p)) {
+                    if self.design_slider_enabled(slider)
+                        && let Some(side) = slider_arrows(bounds).iter().position(|r| hit(*r, p))
+                    {
                         return Some(17 + slider as u8 * 2 + side as u8);
                     }
                 }
                 None
             }
             _ => None,
+        }
+    }
+    fn design_slider_enabled(&self, slider: usize) -> bool {
+        if slider == 0 {
+            self.business
+                .and_then(|id| self.context.catalog.row(id as usize))
+                .is_some_and(|row| word(row, 0x44) > word(row, 0x48))
+        } else {
+            self.design_count() > 1
         }
     }
     fn sample_captured_slider(&mut self) {
@@ -1772,7 +1783,7 @@ impl State {
             }
             return;
         }
-        if self.step != 3 || self.kind == 2 {
+        if self.step != 3 || self.kind == 2 || !self.design_slider_enabled(slider) {
             return;
         }
         if slider == 0 {
@@ -2033,9 +2044,13 @@ impl State {
                     self.changed();
                     return true;
                 }
-                self.slider_capture = [FLOOR_SLIDER, STYLE_SLIDER]
-                    .iter()
-                    .position(|bounds| hit(slider_track(*bounds), p));
+                self.slider_capture =
+                    [FLOOR_SLIDER, STYLE_SLIDER]
+                        .iter()
+                        .enumerate()
+                        .position(|(slider, bounds)| {
+                            self.design_slider_enabled(slider) && hit(slider_track(*bounds), p)
+                        });
                 self.sample_captured_slider();
             }
             if self.step == 2
@@ -2149,7 +2164,9 @@ impl State {
                 if self.kind == 2 {
                     return false;
                 }
-                if let Some(delta) = slider_arrow_step(FLOOR_SLIDER, p, origin) {
+                if self.design_slider_enabled(0)
+                    && let Some(delta) = slider_arrow_step(FLOOR_SLIDER, p, origin)
+                {
                     let row = self
                         .context
                         .catalog
@@ -2166,7 +2183,8 @@ impl State {
                     return true;
                 }
                 let floor_track = slider_track(FLOOR_SLIDER);
-                if hit(floor_track, p) && hit(floor_track, origin) {
+                if self.design_slider_enabled(0) && hit(floor_track, p) && hit(floor_track, origin)
+                {
                     let row = self
                         .context
                         .catalog
@@ -2182,7 +2200,9 @@ impl State {
                     self.changed();
                     return true;
                 }
-                if let Some(delta) = slider_arrow_step(STYLE_SLIDER, p, origin) {
+                if self.design_slider_enabled(1)
+                    && let Some(delta) = slider_arrow_step(STYLE_SLIDER, p, origin)
+                {
                     let count = self.design_count();
                     if count == 0 {
                         return false;
@@ -2197,7 +2217,8 @@ impl State {
                     return true;
                 }
                 let style_track = slider_track(STYLE_SLIDER);
-                if hit(style_track, p) && hit(style_track, origin) {
+                if self.design_slider_enabled(1) && hit(style_track, p) && hit(style_track, origin)
+                {
                     let count = self.design_count();
                     if count == 0 {
                         return false;

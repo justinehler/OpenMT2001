@@ -175,4 +175,74 @@ mod planner_widget_tests {
             }
         }
     }
+
+    fn design_planner(floor_range: bool, styles: usize) -> State {
+        let mut state = planner();
+        state.step = 3;
+        state.business = Some(0);
+        state.height = 2;
+        state.model_variants = 1;
+        state.styles.qualities = std::array::from_fn(|_| vec![17; styles]);
+        if !floor_range {
+            state.context.catalog.row_mut(0).unwrap()[0x44..0x48]
+                .copy_from_slice(&2u32.to_le_bytes());
+        }
+        state
+    }
+
+    #[test]
+    fn zero_range_design_controls_reject_live_press_capture_cue_and_release() {
+        for styles in [0, 1] {
+            for bounds in [FLOOR_SLIDER, STYLE_SLIDER] {
+                for target in slider_arrows(bounds)
+                    .into_iter()
+                    .chain([slider_track(bounds)])
+                {
+                    let mut state = design_planner(false, styles);
+                    let before = (state.height, state.choices);
+                    state.pointer(point(target));
+                    assert!(!state.enabled_cursor_hover());
+                    assert!(!state.input_mouse(point(target), true));
+                    assert_eq!(state.slider_capture, None);
+                    assert!(!state.pointer_click_cue());
+                    assert!(!state.enabled_cursor_hover());
+                    state.pointer(Some([900, 700]));
+                    assert!(!state.input_mouse(point(target), false));
+                    assert_eq!((state.height, state.choices), before);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn nonzero_design_ranges_and_quality_controls_keep_live_input() {
+        for (slider, bounds) in [FLOOR_SLIDER, STYLE_SLIDER].into_iter().enumerate() {
+            let mut state = design_planner(true, 3);
+            let arrow = point(slider_arrows(bounds)[1]);
+            state.pointer(arrow);
+            assert!(state.enabled_cursor_hover());
+            state.input_mouse(arrow, true);
+            assert!(state.pointer_click_cue());
+            assert!(state.input_mouse(arrow, false));
+            assert_eq!(
+                if slider == 0 {
+                    state.height
+                } else {
+                    state.choices[0]
+                },
+                if slider == 0 { 3 } else { 1 }
+            );
+            let track = point(slider_track(bounds));
+            state.input_mouse(track, true);
+            assert_eq!(state.slider_capture, Some(slider));
+            assert!(!state.pointer_click_cue());
+            assert!(!state.input_mouse(None, false));
+            assert_eq!(state.slider_capture, None);
+        }
+        let mut state = design_planner(false, 1);
+        assert!(state.input_mouse(point(QUALITY[1]), true));
+        assert!(state.pointer_click_cue());
+        state.input_mouse(None, false);
+        assert_eq!(state.quality, 1);
+    }
 }
