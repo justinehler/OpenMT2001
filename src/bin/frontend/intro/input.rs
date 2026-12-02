@@ -2,6 +2,9 @@
 use super::*;
 use openmt2001::stall::SenderExt;
 
+#[path = "management_input.rs"]
+pub(super) mod management;
+
 impl Intro {
     /// Engine controls consume events before either original Settings route.
     /// Physical process input is still sampled by App before this modal route.
@@ -1771,36 +1774,9 @@ impl Intro {
                     return;
                 }
             }
-            if view.main_panel_visible()
-                && view.details_visible
-                && !view.strategic
-                && view.adjustment.is_none()
-                && view.operations.building.is_some()
-                && let Some(menu) = &self.menu
-                && (view.operations.captured()
-                    || view.pointer.is_some_and(|p| {
-                        menu.business_assets().contains(p.map(|v| v as f32 * 0.5))
-                    }))
+            if let Some(menu) = &self.menu
+                && management::mouse(view, menu.business_assets(), button, pressed)
             {
-                if button == winit::event::MouseButton::Left {
-                    view.operations.mouse(
-                        menu.business_assets(),
-                        view.pointer.map(|p| p.map(|v| v as f32 * 0.5)),
-                        pressed,
-                    );
-                    if let Some((control, event)) = view.operations.take_tutorial_producer() {
-                        view.send_tutorial_producer(control, event);
-                    }
-                    if let Some(id) = view.operations.take_tutorial_control()
-                        && view
-                            .live_status
-                            .as_ref()
-                            .is_some_and(|s| s.tutorial_enabled_controls.contains(&id))
-                    {
-                        view.send_tutorial_control(id);
-                    }
-                }
-                view.mouse_buttons = [false; 2];
                 return;
             }
             if let Some(adjustment) = &mut view.adjustment {

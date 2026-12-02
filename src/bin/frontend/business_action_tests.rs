@@ -143,6 +143,7 @@ fn text(surface: &Surface) -> String {
 fn click(view: &mut View, assets: &Assets, rect: [f32; 4]) {
     let p = Some([(rect[0] + rect[2]) / 2., (rect[1] + rect[3]) / 2.]);
     view.mouse(assets, p, true);
+    view.held_update(assets);
     view.mouse(assets, p, false);
 }
 
@@ -1012,7 +1013,9 @@ fn refurbish_wrapping_adds_rows_without_scaling_names_or_quotes() {
             None,
             "continuation row is not enabled"
         );
-        click(&mut view, &assets, [40., 145., 44., 149.]);
+        view.mouse(&assets, Some([42., 147.]), true);
+        view.held_update(&assets);
+        view.mouse(&assets, Some([42., 147.]), false);
         assert_eq!(view.selected, Some(1));
         view.scroll = 999;
         view.pointer(&assets, None);
@@ -1025,7 +1028,9 @@ fn refurbish_wrapping_adds_rows_without_scaling_names_or_quotes() {
             None,
             "quote-only row is not enabled"
         );
-        click(&mut view, &assets, [40., 135., 44., 139.]);
+        view.mouse(&assets, Some([42., 137.]), true);
+        view.held_update(&assets);
+        view.mouse(&assets, Some([42., 137.]), false);
         assert_eq!(view.selected, Some(2));
     }
 }
