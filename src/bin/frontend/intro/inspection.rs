@@ -1034,7 +1034,6 @@ impl Inspection {
     }
     fn finish_locator_property_selection(&mut self) {
         self.operations = Default::default();
-        self.details_visible = false;
         if let Some(status) = &mut self.live_status {
             status.player_panels[0] = true;
         }
@@ -1909,7 +1908,8 @@ mod locator_property_link_tests {
         std::thread::Builder::new()
             .stack_size(8 * 1024 * 1024)
             .spawn(|| {
-                for prestige in [true, false] {
+                for (prestige, live) in [(true, false), (false, false), (true, true), (false, true)]
+                {
                     let scene = openmt2001::render_scene::Scene::routing_test_fixture();
                     let (assets, locator, point) =
                         crate::locator::refresh_ui_tests::property_link_fixture(prestige);
@@ -1943,6 +1943,22 @@ mod locator_property_link_tests {
                     view.live_status = Some(crate::live_host::Status::routing_test_fixture());
                     let (sender, requests) = mpsc::channel();
                     view._fresh_session = Some(sender);
+                    if live {
+                        let epoch = citizen::tests::epoch();
+                        let (publisher, _reader) = crate::save_menu::camera_source::channel(epoch);
+                        let initial = camera_producer::Initial::prepare(
+                            None,
+                            None,
+                            camera_producer::Controls::read(&view),
+                        )
+                        .unwrap();
+                        let mut parked = Some(camera_producer::new_process_owner().unwrap());
+                        view.camera_producer = Some(
+                            camera_producer::Producer::attach(&mut parked, publisher, &initial)
+                                .unwrap(),
+                        );
+                        view.camera_epoch = Some(epoch);
+                    }
                     assert_eq!(
                         view.locator
                             .as_ref()
@@ -1962,6 +1978,22 @@ mod locator_property_link_tests {
                         .unwrap()
                         .mouse(&assets, &view.scene, Some(point), false);
                     view.service_locator_property_selection(&selection).unwrap();
+                    if live {
+                        let FreshRequest::CameraTurn { turn, reply } = requests.try_recv().unwrap()
+                        else {
+                            panic!("expected linked property turn");
+                        };
+                        let (payload, completed) = camera_producer::tests::selection_payload(
+                            turn,
+                            camera_producer::Resolved::Local,
+                        );
+                        reply.send(Ok(payload)).unwrap();
+                        view.service_camera_turns(&selection, None);
+                        assert_eq!(
+                            completed.try_recv().unwrap(),
+                            Ok(vec![camera_producer::Post::TutorialLink])
+                        );
+                    }
                     assert!(!view.strategic);
                     assert_eq!(
                         view.selected,
@@ -1971,12 +2003,14 @@ mod locator_property_link_tests {
                         })
                     );
                     assert_eq!(view.controls.center, [230., 0., -170.]);
-                    assert!(!view.building_camera && !view.details_visible);
+                    assert!(!view.building_camera && view.details_visible);
                     assert!(view.live_status.as_ref().unwrap().player_panels[0]);
-                    assert!(matches!(
-                        requests.try_recv(),
-                        Ok(FreshRequest::TutorialLink)
-                    ));
+                    if !live {
+                        assert!(matches!(
+                            requests.try_recv(),
+                            Ok(FreshRequest::TutorialLink)
+                        ));
+                    }
                     view.service_locator_property_selection(&selection).unwrap();
                     assert!(requests.try_recv().is_err(), "one callback per release");
                 }
