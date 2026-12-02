@@ -282,3 +282,15 @@ pub const CHAT_ENABLED_CONTROLS: [u32; 6] = [0x4f, 0x50, 0x51, 0x52, 0x53, 0x54]
 pub const CHAT_ENABLED_TREE: u32 = 0x55;
 
 pub const VOTING_HIT_MODE: u32 = 1;
+
+// Card construction and action parameters.
+pub const CARD_FONTS: [u32; 2] = [3, 0];
+pub const CARD_TITLE_TEXT: u32 = 0x46e;
+pub const CARD_BODY_GAP: i8 = 2;
+pub const CARD_ACTION_KEYS: [u32; 4] = [1, 2, 0, 3];
+pub const CARD_SKIN_ORDER: [usize; 4] = [0, 1, 0, 2];
+pub const CARD_ACTION_TEXT: [u32; 4] = [1487, 1485, 1127, 1486];
+pub const CARD_BUTTON_FONT: u32 = 3;
+pub const CARD_BUTTON_MODE: u32 = 3;
+pub const CARD_HIT_MODE: u32 = 1;
+pub const CARD_LAST_POSITIVE_OPERATION: i32 = 6;

@@ -42,12 +42,26 @@ fn catalog() -> (Arc<ConstructionData>, Vec<CpuModel>) {
                 })
                 .unwrap();
             }
+            if entry.id == PanelId::OtherPrimary(7) {
+                for name in [
+                    "CARD_TITLE_AREA",
+                    "CARD_MAIN_INFO",
+                    "CARD_KEEP_BUTTON",
+                    "CARD_OK_BUTTON",
+                    "CARD_DISCARD_BUTTON",
+                ] {
+                    let mut record = [0; 35];
+                    record[..name.len()].copy_from_slice(name.as_bytes());
+                    record[33] = 1;
+                    model.records35.push(record);
+                }
+            }
             models.push(model);
         }
     }
     (Arc::new(data), models)
 }
-fn input() -> ReportInputs {
+pub(super) fn input() -> ReportInputs {
     let mut input = ReportInputs {
         buildings: std::array::from_fn(|_| ui_graph::Building {
             active: 0,
@@ -80,7 +94,7 @@ fn input() -> ReportInputs {
     };
     input
 }
-fn primary() -> Primary {
+pub(super) fn primary() -> Primary {
     let (data, models) = catalog();
     Primary::new(data, models).unwrap()
 }
@@ -279,7 +293,7 @@ fn failed_refresh_keeps_reached_effects_and_refuses_callback_replay() {
     assert!(p.show_world(&input, &mut fonts, 0).is_err());
 }
 
-fn panel_fonts() -> Fonts {
+pub(super) fn panel_fonts() -> Fonts {
     let mut fonts = test_support::fonts();
     for id in 1..4 {
         fonts.fonts.insert(id, fonts.fonts[&0].clone());
