@@ -630,13 +630,7 @@ impl Intro {
                 .camera_navigation
                 .as_ref()
                 .map_or(if view.strategic { 3 } else { 0 }, |n| n.mode());
-            let _ = view.hover_colour.clock.publish(
-                colour_target,
-                view.selected
-                    .map(|hit| crate::selection::hover_colour::property(hit.category)),
-                mode,
-                ui_occupied,
-            );
+            let _ = view.publish_inspection_hover_colour(colour_target, mode, ui_occupied);
             if view.ui_graph.is_none() {
                 camera_live::focus::update_player_hint(view, &self.assets, self.menu.as_ref())?;
             }
@@ -684,12 +678,11 @@ impl Intro {
             }
             // Host status carries world.clock.timing[0] (00822d40), the
             // simulation tick read by the original marker renderer at 4b4f40.
-            if let Some(surface) = self.assets.selection.refresh_marker_surface(
-                &mut view.marker_state,
-                [view.selected, hovered],
-                &view.scene,
+            if let Some(surface) = view.refresh_inspection_markers(
+                &self.assets.selection,
+                hovered,
+                caption_hit,
                 view.live_status.as_ref().map_or(0, |status| status.ticks),
-                view.title_state != Some((view.selected, hovered)),
             )? {
                 let mut draw = surface.draw();
                 draw.mode = openmt2001::render::SurfaceMode::StaticLit;

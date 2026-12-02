@@ -3,6 +3,67 @@ use super::*;
 use openmt2001::stall::SenderExt;
 
 impl Inspection {
+    pub(super) fn committed_resident(&self) -> Option<openmt2001::render_scene::DescriptorId> {
+        self.citizen.active.as_ref().map(|active| {
+            let query = &active.snapshot.query;
+            openmt2001::render_scene::DescriptorId {
+                kind: query.kind,
+                id: query.id,
+            }
+        })
+    }
+
+    /// 0x4c2ba0 excludes the committed descriptor in every target family.
+    pub(super) fn publish_inspection_hover_colour(
+        &self,
+        target: Option<openmt2001::render_scene::DescriptorId>,
+        mode: i32,
+        ui_occupied: bool,
+    ) -> Result<(), String> {
+        let committed = self.committed_resident().or_else(|| {
+            self.selected
+                .map(|hit| crate::selection::hover_colour::property(hit.category))
+        });
+        self.hover_colour
+            .clock
+            .publish(target, committed, mode, ui_occupied)
+    }
+
+    /// CPU marker submission used by the window immediately before GPU upload.
+    pub(super) fn refresh_inspection_markers(
+        &mut self,
+        assets: &crate::selection::Assets,
+        hovered: Option<crate::selection::Hit>,
+        resident_hover: Option<crate::tooltip::world::Target>,
+        tick: u32,
+    ) -> Result<Option<crate::ui::Surface>, String> {
+        let selected = self.committed_resident();
+        let hovered_resident = match resident_hover {
+            Some(crate::tooltip::world::Target::Descriptor {
+                kind: kind @ (1 | 2),
+                id,
+            }) => Some(openmt2001::render_scene::DescriptorId { kind, id }),
+            _ => None,
+        };
+        assets.refresh_world_marker_surface(
+            &mut self.marker_state,
+            [self.selected, hovered],
+            &self.scene,
+            crate::selection::ResidentMarkers {
+                people: self.people.as_ref(),
+                hits: [selected, hovered_resident],
+                view: crate::people_scene::MarkerView {
+                    camera: self.camera,
+                    detail: u32::from(self.settings_menu.graphics.distance),
+                    distance_scale: self.scene.draw_distance_scale(),
+                    world_size: self.scene.world_size,
+                },
+                tick,
+            },
+            self.title_state != Some((self.selected, hovered)),
+        )
+    }
+
     /// Shared by the live draw and scene replacement paths. Hit categories
     /// index geometry; report requests carry the native property identity.
     pub(super) fn sync_property_report_selection(&mut self, blocks: &[openmt2001::board::Block]) {
@@ -189,6 +250,232 @@ mod tests {
             build_available: [true; 52],
         });
         (view, assets)
+    }
+
+    fn resident_marker_fixture() -> (Inspection, crate::selection::Assets) {
+        let (mut view, mut assets) = fixture();
+        assets.marker_test_mesh();
+        view.selected = None;
+        view.people = Some(crate::people_scene::marker_test_layer([0.; 3]));
+        view.camera = openmt2001::flyby::CameraSample {
+            eye: [0., 2., -20.],
+            target: [0., 2., 0.],
+            up: [0., 1., 0.],
+            vertical_fov: 45.,
+        };
+        view.scene.world_size = [1024., 768.];
+        view.settings_menu.graphics.distance = 50;
+        (view, assets)
+    }
+
+    fn select_resident(view: &mut Inspection) {
+        let (_, snapshot) = citizen::snapshot_fixture();
+        view.citizen.active = Some(citizen::Active {
+            snapshot,
+            first_person: false,
+            prior: citizen::Return {
+                controls: camera_producer::Controls::read(view),
+                raw: openmt2001::camera::bank::Capture::from_records(
+                    [[0; openmt2001::camera::bank::RECORD_BYTES]; 2],
+                ),
+                selection: None,
+                details: false,
+            },
+        });
+        // The live citizen selection reply clears the city hit.
+        view.selected = None;
+    }
+
+    #[test]
+    fn live_resident_marker_pick_submits_hover_and_committed_corners_without_duplicates() {
+        use crate::tooltip::world::Target;
+        let (mut view, assets) = resident_marker_fixture();
+        let hover = crate::selection::person_pick(
+            view.people.as_ref(),
+            view.camera,
+            &view.scene,
+            50,
+            [640, 480],
+            true,
+        )
+        .unwrap();
+        assert_eq!(hover, Some(Target::Descriptor { kind: 1, id: 29 }));
+        let surface = view
+            .refresh_inspection_markers(&assets, None, hover, 15)
+            .unwrap()
+            .unwrap();
+        assert_eq!(surface.vertices.len(), 8 * 3);
+        assert!(surface.alpha.iter().all(|&alpha| alpha == 159));
+        let anchors: Vec<_> = surface
+            .vertices
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .map(|vertices| [vertices[0][0], vertices[0][1], vertices[0][2]])
+            .collect();
+        assert_eq!(anchors.iter().filter(|p| p[1] == 0.).count(), 4);
+        assert_eq!(anchors.iter().filter(|p| p[1] == 4.).count(), 4);
+        assert!(anchors.iter().all(|p| p[0].abs() == 1. && p[2].abs() == 1.));
+        select_resident(&mut view);
+        // The snapshot fixture commits kind 2; this layer has kind 1 at the
+        // same numeric id. Match both parts of descriptor identity.
+        view.citizen.active.as_mut().unwrap().snapshot.query.kind = 1;
+        let selected = view
+            .refresh_inspection_markers(&assets, None, hover, 15)
+            .unwrap()
+            .unwrap();
+        assert_eq!(selected.vertices.len(), 8 * 3);
+        assert!(selected.alpha.iter().all(|&alpha| alpha == 255));
+        assert!(
+            selected
+                .vertices
+                .iter()
+                .all(|v| v[3..6] == [0., 127. / 255., 0.])
+        );
+        let other = Some(Target::Descriptor { kind: 2, id: 71 });
+        let both = view
+            .refresh_inspection_markers(&assets, None, other, 0)
+            .unwrap()
+            .unwrap();
+        assert_eq!(both.vertices.len(), 16 * 3);
+        assert_eq!(&both.alpha[..24], &[255; 24]);
+        assert_eq!(&both.alpha[24..], &[159; 24]);
+        let no_shift = crate::selection::person_pick(
+            view.people.as_ref(),
+            view.camera,
+            &view.scene,
+            50,
+            [640, 480],
+            false,
+        )
+        .unwrap();
+        assert_eq!(no_shift, None);
+        let committed_only = view
+            .refresh_inspection_markers(&assets, None, no_shift, 15)
+            .unwrap()
+            .unwrap();
+        assert_eq!(committed_only.vertices, selected.vertices);
+    }
+
+    #[test]
+    fn live_resident_markers_follow_pose_visibility_and_selection_retirement() {
+        let (mut view, assets) = resident_marker_fixture();
+        select_resident(&mut view);
+        view.citizen.active.as_mut().unwrap().snapshot.query.kind = 1;
+        let first = view
+            .refresh_inspection_markers(&assets, None, None, 15)
+            .unwrap()
+            .unwrap();
+        view.people = Some(crate::people_scene::marker_test_layer([3., 0., 0.]));
+        let moved = view
+            .refresh_inspection_markers(&assets, None, None, 15)
+            .unwrap()
+            .unwrap();
+        for (a, b) in first.vertices.iter().zip(&moved.vertices) {
+            assert!((b[0] - a[0] - 3.).abs() < 0.00001);
+            assert_eq!(&a[1..], &b[1..]);
+        }
+        view.people = Some(crate::people_scene::marker_test_layer([0., 0., -50.]));
+        let hidden = view
+            .refresh_inspection_markers(&assets, None, None, 15)
+            .unwrap()
+            .unwrap();
+        assert!(hidden.vertices.is_empty());
+        view.people = Some(crate::people_scene::marker_test_layer([0.; 3]));
+        let expanded = view
+            .refresh_inspection_markers(&assets, None, None, 0)
+            .unwrap()
+            .unwrap();
+        assert_ne!(expanded.vertices, first.vertices);
+        assert_eq!(
+            view.refresh_inspection_markers(&assets, None, None, 0)
+                .unwrap()
+                .unwrap()
+                .vertices,
+            expanded.vertices
+        );
+        view.citizen.active = None;
+        view.title_state = Some((None, None));
+        let cleared = view
+            .refresh_inspection_markers(&assets, None, None, 0)
+            .unwrap()
+            .unwrap();
+        assert!(cleared.vertices.is_empty());
+        assert!(
+            view.refresh_inspection_markers(&assets, None, None, 1)
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn live_resident_hover_colour_excludes_the_committed_descriptor_and_allows_another() {
+        let (mut view, _) = resident_marker_fixture();
+        select_resident(&mut view);
+        view.citizen.active.as_mut().unwrap().snapshot.query.kind = 1;
+        let picked = crate::selection::person_pick(
+            view.people.as_ref(),
+            view.camera,
+            &view.scene,
+            50,
+            [640, 480],
+            true,
+        )
+        .unwrap();
+        let Some(crate::tooltip::world::Target::Descriptor { kind, id }) = picked else {
+            panic!("expected authored resident hit");
+        };
+        let current = openmt2001::render_scene::DescriptorId { kind, id };
+        assert_eq!(view.committed_resident(), Some(current));
+        for first_person in [false, true] {
+            view.citizen.active.as_mut().unwrap().first_person = first_person;
+            view.publish_inspection_hover_colour(Some(current), 5, false)
+                .unwrap();
+            view.hover_colour.clock.tick(false, true).unwrap();
+            assert_eq!(view.hover_colour.clock.output().unwrap(), None);
+        }
+        let other = openmt2001::render_scene::DescriptorId { kind: 2, id: 71 };
+        view.publish_inspection_hover_colour(Some(other), 5, false)
+            .unwrap();
+        view.hover_colour.clock.tick(false, true).unwrap();
+        assert_eq!(
+            view.hover_colour.clock.output().unwrap().map(|(id, _)| id),
+            Some(other)
+        );
+        view.publish_inspection_hover_colour(Some(other), 5, true)
+            .unwrap();
+        view.hover_colour.clock.tick(false, true).unwrap();
+        assert_eq!(view.hover_colour.clock.output().unwrap(), None);
+        view.citizen.active = None;
+        view.publish_inspection_hover_colour(Some(current), 0, false)
+            .unwrap();
+        view.hover_colour.clock.tick(false, true).unwrap();
+        assert_eq!(
+            view.hover_colour.clock.output().unwrap().map(|(id, _)| id),
+            Some(current)
+        );
+    }
+
+    #[test]
+    fn live_resident_hover_colour_keeps_property_exclusion_and_descriptor_kind_separate() {
+        let (mut view, _) = resident_marker_fixture();
+        view.selected = Some(Hit {
+            category: 29,
+            building: None,
+        });
+        let property = crate::selection::hover_colour::property(29);
+        view.publish_inspection_hover_colour(Some(property), 0, false)
+            .unwrap();
+        view.hover_colour.clock.tick(false, true).unwrap();
+        assert_eq!(view.hover_colour.clock.output().unwrap(), None);
+        let resident = openmt2001::render_scene::DescriptorId { kind: 1, id: 29 };
+        view.publish_inspection_hover_colour(Some(resident), 0, false)
+            .unwrap();
+        view.hover_colour.clock.tick(false, true).unwrap();
+        assert_eq!(
+            view.hover_colour.clock.output().unwrap().map(|(id, _)| id),
+            Some(resident)
+        );
     }
 
     fn select_property(view: &mut Inspection, assets: &crate::selection::Assets, index: usize) {
