@@ -203,6 +203,7 @@ impl Inspection {
                 std::mem::take(&mut pending.posts),
                 |state| {
                     if state.strategic && !view.strategic {
+                        view.citizen.enter_strategic();
                         view.hide_adjustment();
                         view.planning = None;
                         view.planning_pending = None;
@@ -642,7 +643,9 @@ impl Inspection {
         open_adjustment: bool,
         picks: Vec<crate::tutorial_two_interaction::Pick>,
     ) -> Result<&mut camera_producer::Pending, String> {
-        self.close_citizen()?;
+        if !matches!(event, camera_producer::Event::Compass { .. }) {
+            self.close_citizen()?;
+        }
         let turn = camera_producer::Turn {
             epoch: self
                 .camera_epoch
