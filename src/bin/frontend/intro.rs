@@ -3284,5 +3284,9 @@ mod chat_open_tests;
 mod cursor_input_tests;
 
 #[cfg(test)]
+#[path = "intro/chat_input_tests.rs"]
+mod chat_input_tests;
+
+#[cfg(test)]
 #[path = "intro/planner_widget_live_tests.rs"]
 mod planner_widget_live_tests;

@@ -1115,6 +1115,20 @@ impl Intro {
                 return;
             }
             if view.chat_panel.open {
+                // 0x41a920 leaves comparison portraits enabled while chat owns
+                // the other primary controls; do not dispatch its mode buttons.
+                if button == winit::event::MouseButton::Left
+                    && view.statistics_visible()
+                    && let (Some(menu), Some(comparison), Some(chat)) = (
+                        &self.menu,
+                        &mut view.comparison,
+                        view.live_status.as_ref().and_then(|s| s.chat.as_ref()),
+                    )
+                    && let Some(player) =
+                        comparison.chat_mouse(menu.comparison_assets(), view.pointer, pressed)
+                {
+                    view.chat_panel.select_player(player, chat);
+                }
                 if button == winit::event::MouseButton::Left
                     && let (Some(menu), Some(chat)) = (
                         &self.menu,

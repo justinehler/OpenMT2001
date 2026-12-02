@@ -1,0 +1,127 @@
+//! Chat regressions through the Intro routes used by WindowEvent. Supplied
+//! assets construct the offscreen host; city, roster and draft are invented.
+use super::*;
+use winit::event::MouseButton;
+
+fn with_intro(test: impl FnOnce(&mut Intro) + Send + 'static) {
+    std::thread::Builder::new()
+        .stack_size(32 * 1024 * 1024)
+        .spawn(move || {
+            let scratch = openmt2001::fixtures::ScratchDirectory::new("CHAT_INPUT");
+            let path = openmt2001::fixtures::path;
+            let mut assets = Assets::load(Paths {
+                compatibility: crate::compatibility::Mode::Modern,
+                installer: path("INSTALLER"),
+                ffmpeg: openmt2001::fixtures::ffmpeg(),
+                scene: path("SCENE"),
+                executable: path("EXE"),
+                map: path("INTRO_MAP"),
+                quality: Some("low".into()),
+                language: path("LANGUAGE"),
+                profile_root: scratch.0.join("profiles"),
+                save_root: scratch.0.join("saves"),
+            })
+            .unwrap();
+            let menu = crate::menu::Menu::new(assets.menu.take().unwrap());
+            let mut intro = city_click_pointer_tests::input_host(assets, &scratch.0);
+            intro.menu = Some(menu);
+            let mut view = camera_live::host_primary_containing_tests::inspection_products(
+                Scene::routing_test_fixture(),
+                [0.; 4],
+                [0.; 4],
+                [0.; 4],
+                crate::auction_audio::Assets::routing_test_fixture(),
+                crate::transport_audio::Assets::routing_test_fixture(),
+                crate::era_audio::Assets::routing_test_fixture(),
+                crate::gameplay_sound::Assets::default(),
+            );
+            let mut status = crate::live_host::Status::routing_test_fixture();
+            let mut snapshot = crate::ui::peer_text_test::snapshot();
+            for (i, row) in snapshot.rows.iter_mut().enumerate() {
+                row.player.kind = if i < 3 {
+                    openmt2001::network::RowKind::Human
+                } else {
+                    openmt2001::network::RowKind::Closed
+                };
+                row.player.token = i as i8;
+                row.peer = (i < 3).then_some(i as u8);
+            }
+            status.chat = Some(openmt2001::network::chat::View {
+                snapshot,
+                local_peer: 0,
+                lines: vec![],
+            });
+            status.player_panels = [true; 2];
+            view.live_status = Some(status);
+            view.comparison = Some(crate::comparison::View::new(crate::comparison::Data {
+                objective: 0,
+                rows: (0..3).map(|i| (i, [i as f32; 9])).collect(),
+            }));
+            intro.inspection = Some(view);
+            test(&mut intro);
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+fn portrait(intro: &Intro, player: usize) -> [f64; 2] {
+    let comparison = intro
+        .inspection
+        .as_ref()
+        .unwrap()
+        .comparison
+        .as_ref()
+        .unwrap();
+    let assets = intro.menu.as_ref().unwrap().comparison_assets();
+    (300..480)
+        .flat_map(|y| (4..200).map(move |x| [x, y]))
+        .find(|p| assets.player_at(comparison, p.map(|v| v * 2)) == Some(player))
+        .expect("test player's comparison portrait")
+        .map(f64::from)
+}
+
+fn mouse(intro: &mut Intro, point: [f64; 2], down: bool) {
+    intro.inspection_cursor(point, [640, 480]);
+    intro.inspection_mouse(MouseButton::Left, down);
+}
+
+fn click(intro: &mut Intro, point: [f64; 2]) {
+    mouse(intro, point, true);
+    mouse(intro, point, false);
+}
+
+#[test]
+#[ignore = "requires supplied host assets and an offscreen GPU; no window or session"]
+fn open_chat_comparison_portraits_toggle_recipients_without_resetting_draft() {
+    with_intro(|intro| {
+        for city in [false, true] {
+            let view = intro.inspection.as_mut().unwrap();
+            view.strategic = city;
+            view.chat_panel = Default::default();
+            let first = portrait(intro, 1);
+            let second = portrait(intro, 2);
+            let local = portrait(intro, 0);
+            click(intro, first);
+            assert!(intro.inspection.as_ref().unwrap().chat_panel.open);
+            intro.inspection_text("Test draft");
+            mouse(intro, second, true);
+            assert!(!intro.inspection.as_ref().unwrap().chat_panel.recipients.0[2]);
+            mouse(intro, second, false);
+            let panel = &intro.inspection.as_ref().unwrap().chat_panel;
+            assert!(panel.recipients.0[1] && panel.recipients.0[2]);
+            click(intro, first);
+            let panel = &intro.inspection.as_ref().unwrap().chat_panel;
+            assert!(!panel.recipients.0[1] && panel.recipients.0[2]);
+            // A release over another portrait cannot toggle either player.
+            mouse(intro, first, true);
+            mouse(intro, second, false);
+            assert!(!intro.inspection.as_ref().unwrap().chat_panel.recipients.0[1]);
+            click(intro, local);
+            let panel = &intro.inspection.as_ref().unwrap().chat_panel;
+            assert!(panel.recipients.0.iter().all(|selected| *selected));
+            assert!(panel.open);
+            assert_eq!(panel.input, b"Test draft");
+        }
+    });
+}
