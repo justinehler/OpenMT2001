@@ -5067,3 +5067,18 @@ impl SinglePlayer {
         }
     }
 }
+
+#[cfg(test)]
+impl SinglePlayer {
+    pub(crate) fn catalog_test_fixture() -> Self {
+        let mut picker = Self::routing_test_fixture();
+        picker.scenario.bounds = vec![[0.; 4]; 26];
+        picker.scenario.bounds[8] = [220., 100., 450., 250.];
+        picker.scenario.bounds[24] = [220., 270., 500., 400.];
+        picker.scenario_list_tab = ui::synthetic_text_font(6, 10);
+        picker.scenario_list_fonts = vec![Surface::solid()];
+        picker.strings = vec![vec![]; 2300];
+        picker.strings[0] = (0..95).collect();
+        picker
+    }
+}

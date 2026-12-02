@@ -44,6 +44,53 @@ impl Input {
     }
 }
 
+pub(super) struct FlybyProgress {
+    pub ended: bool,
+    pub hour: Option<u32>,
+}
+
+/// Shared startup/attract camera-service entry. Rendering only samples its pose.
+pub(super) fn advance_flyby(
+    playback: &mut Playback,
+    logos: &mut bool,
+    opening: &mut openmt2001::opening_sequence::Controller,
+    tick: usize,
+    mut catch: impl FnMut() -> Result<openmt2001::flyby_script::Completion, String>,
+    mut load: impl FnMut(&str) -> Result<Vec<u8>, String>,
+) -> Result<FlybyProgress, String> {
+    let mut hour = None;
+    while playback.callbacks() < tick.saturating_add(1) {
+        let service_tick = playback.callbacks();
+        if *logos {
+            opening.advance_to(service_tick);
+        } else {
+            opening.advance_without_logos_to(service_tick);
+        }
+        let step = playback.next_step();
+        let handled = if step.wrapped {
+            // The route frame has already reset. Native catch dispatch uses
+            // function presence, including a handler returning zero or nil.
+            let completion = catch()?;
+            if completion.handled {
+                hour = Some(completion.selection.hour);
+                *logos = completion.selection.logos;
+                if completion.track_changed {
+                    let bytes = load(&completion.selection.track)?;
+                    playback.replace_track_from_handler(&Flyby::parse(&bytes)?)?;
+                }
+            }
+            completion.handled
+        } else {
+            false
+        };
+        playback.finish_step(step, handled)?;
+    }
+    Ok(FlybyProgress {
+        ended: opening.ended(),
+        hour,
+    })
+}
+
 impl Intro {
     pub(super) fn service_attract(&mut self, now: Instant) -> Result<(), String> {
         let elapsed = now.saturating_duration_since(self.menu_updated);
@@ -87,16 +134,14 @@ impl Intro {
             .duration_since(std::time::UNIX_EPOCH)
             .map_err(|e| e.to_string())?
             .as_secs() as u32;
-        let backdrop = openmt2001::flyby_script::select_seeded(
-            &self.assets.flyby_hub,
-            self.assets.flyby_quality.as_deref(),
+        let (backdrop, script) = openmt2001::flyby_script::Retained::start(
+            self.assets.flyby_hub.clone(),
+            self.assets.flyby_quality.clone(),
             seed,
-            || {
-                self.assets
-                    .process_runtime
-                    .performance8b26cc()
-                    .map_err(|e| e.to_string())
-            },
+            self.assets
+                .process_runtime
+                .performance8b26cc()
+                .map_err(|e| e.to_string())?,
         )?;
         let bytes = std::fs::read(
             self.assets
@@ -113,6 +158,7 @@ impl Intro {
         self.assets.backdrop_random_state =
             openmt2001::startup_rng::Snapshot::from_seed(seed).state(0x8af3ec);
         self.assets.opening_logos = backdrop.logos;
+        self.assets.flyby_script = script;
         let camera = self.assets.flyby.current();
         for index in self
             .assets
@@ -192,3 +238,7 @@ mod tests {
         assert!(!input.skip());
     }
 }
+
+#[cfg(test)]
+#[path = "flyby_completion_tests.rs"]
+mod completion_tests;

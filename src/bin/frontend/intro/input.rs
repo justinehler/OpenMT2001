@@ -1036,6 +1036,10 @@ impl Intro {
                 return;
             }
             if view.save_visible() {
+                if view.toolbar_right_held {
+                    view.save_dialog.cancel_pointer();
+                    return;
+                }
                 if button == winit::event::MouseButton::Left {
                     let pointer = view.pointer.map(|p| p.map(|v| v as f32 * 0.5));
                     let action = if view.save_dialog.generic_prompt().is_some() {

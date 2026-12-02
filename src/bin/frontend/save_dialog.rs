@@ -34,7 +34,7 @@ const VIEW: [f32; 16] = [
 const LIST_SCROLL: [f32; 4] = [303., 95., 319., 382.];
 const INFO_SCROLL: [f32; 4] = [588., 287., 604., 378.];
 // Supplied Mac frame270, normalized against the native Save mesh landmarks.
-// The Save As singleton's v1.4 constructor remains unrecovered.
+// Paint colors follow 0x4964e0; these bounds still use the supplied keyframe.
 /// Caption region and language row of Name, Scenario, Time, Cash and
 /// Scenario Information (0x542f40); each value region follows its caption.
 const FIELD_CAPTIONS: [(usize, usize); 5] = [
@@ -521,7 +521,10 @@ impl Assets {
     ) -> Result<(), String> {
         // The supplied named-save keyframe bounds this central modal;
         // its text row uses the shared native input-control painter.
-        shapes.rect(NAME_MODAL, [0xcc000000; 4]);
+        shapes.rect(
+            NAME_MODAL,
+            [openmt2001::gameplay_values::panels::SAVE_NAME_BACKDROP; 4],
+        );
         shapes.rect(
             NAME_HEADER,
             [0xff909090, 0xff909090, 0x80909090, 0x80909090],
@@ -534,7 +537,10 @@ impl Assets {
             0xffffffff,
         )?;
         let body = self.name_font().glyphs(&view.name);
-        shapes.rect(NAME_INPUT, [0xff0724a2; 4]);
+        shapes.rect(
+            NAME_INPUT,
+            [openmt2001::gameplay_values::panels::SAVE_NAME_INPUT_FILL; 4],
+        );
         ui::text_entry(
             font,
             shapes,
@@ -599,6 +605,16 @@ pub struct View {
     pub message: Option<String>,
 }
 impl View {
+    /// The pointer group drops selection while Right is held (0x43c8e0).
+    /// Retire captures too, so releasing Right cannot revive a prior reply.
+    pub fn cancel_pointer(&mut self) {
+        self.pressed = None;
+        self.modal_pressed = None;
+        self.held = false;
+        self.cue_latch = None;
+        self.scroll_capture = None;
+        self.clear_arrow_repeats();
+    }
     pub fn fail(&mut self, error: String) {
         eprintln!("Save Game: {error}");
         self.message = Some(error);
@@ -2207,3 +2223,7 @@ pub fn glyphs_in(pages: &[Surface], bounds: [f32; 4], color: u32) -> usize {
         })
         .count()
 }
+
+#[cfg(test)]
+#[path = "save_name_palette_tests.rs"]
+mod name_palette_tests;
