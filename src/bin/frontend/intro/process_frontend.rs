@@ -639,7 +639,6 @@ pub(crate) fn project_camera_sample(
                 && view.adjustment.is_none()
                 && !view.options_visible()
                 && view.auction.scene.is_none()
-                && view.prompts.request().is_none()
                 && !view.stats_requested
                 && !view.live_status.as_ref().is_some_and(|s| {
                     s.stats.is_some()

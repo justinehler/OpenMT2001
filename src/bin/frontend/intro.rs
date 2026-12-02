@@ -807,20 +807,10 @@ impl CameraCallbackInput {
     }
 }
 
-/// Whether the player's input is removed from this frame's camera callbacks.
-///
-/// The 50 Hz camera callback (0x4e03c9) is scheduled independently of the
-/// prompt queue, so a modal prompt (0x429b50) does not stop the camera: in the
-/// original, Tutorial 1 is already in Pacific Avenue's block view while its
-/// first prompt is still open. The prompt, like tutorial
-/// `Interface.DisableCameraControl` and `DisableAllControls`, only takes the
-/// player's keys and mouse away from the camera.
-fn camera_input_disabled(
-    prompt_blocks_controls: bool,
-    tutorial: Option<crate::live_host::TutorialControls>,
-) -> bool {
-    prompt_blocks_controls
-        || tutorial.is_some_and(|controls| controls.camera_disabled || controls.all_disabled)
+/// The independent script-owned camera gate (0x920889). Prompt activation
+/// disables UI trees, leaving camera callbacks and physical input admitted.
+fn camera_input_disabled(tutorial: Option<crate::live_host::TutorialControls>) -> bool {
+    tutorial.is_some_and(|controls| controls.camera_disabled || controls.all_disabled)
 }
 
 /// The legacy camera state one callback advances.
@@ -2839,7 +2829,6 @@ impl Intro {
             if view.citizen.active.is_some() {
                 while view.tick <= tick {
                     let disabled = camera_input_disabled(
-                        view.prompts.blocks_controls(),
                         view.live_status
                             .as_ref()
                             .map(|status| status.tutorial_controls),
@@ -2876,10 +2865,8 @@ impl Intro {
             // Interface.DisableCameraControl clears the camera-input byte at
             // 0x920889, but the camera callback keeps running: it still eases
             // toward a scripted pose such as Tutorial 1's BlockCam on Pacific
-            // Avenue. Disabled tutorial controls and an open modal prompt only
-            // remove the player's input.
+            // Avenue. Only the independent script gate removes physical input.
             let input_disabled = camera_input_disabled(
-                view.prompts.blocks_controls(),
                 view.live_status
                     .as_ref()
                     .map(|status| status.tutorial_controls),

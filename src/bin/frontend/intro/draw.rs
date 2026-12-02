@@ -809,8 +809,7 @@ impl Intro {
             view.reframe_pending = true;
         }
         self.refresh_inspection_projection()?;
-        // A modal prompt does not stop the camera callback; inspection_update
-        // removes the player's camera input while one is open instead.
+        // Prompts leave the camera callback and its independent input gate live.
         if !self.inspection.as_ref().is_some_and(|v| {
             v.auction.scene.is_some()
                 || v.result.is_some()

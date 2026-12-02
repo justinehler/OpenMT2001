@@ -110,3 +110,85 @@ fn build_vetoes_block_translation_but_retains_rotation_zoom_and_building_pan() {
     assert_ne!(orbit.angle, before.angle);
     assert_ne!(orbit.height, before.height);
 }
+
+pub(super) fn inspection() -> Inspection {
+    camera_live::host_primary_containing_tests::inspection_products(
+        openmt2001::render_scene::Scene::routing_test_fixture(),
+        [0.; 4],
+        [0.; 4],
+        [0.; 4],
+        crate::auction_audio::Assets::routing_test_fixture(),
+        crate::transport_audio::Assets::routing_test_fixture(),
+        crate::era_audio::Assets::routing_test_fixture(),
+        crate::gameplay_sound::Assets::default(),
+    )
+}
+#[test]
+fn prompt_keeps_physical_camera_keys_and_drag_with_independent_tutorial_gate() {
+    for building in [false, true] {
+        for tutorial_disabled in [false, true] {
+            let mut view = inspection();
+            view.camera_ui = None;
+            view.prompts.submit(crate::prompt::Request {
+                script: None,
+                title: 71,
+                body: 72,
+                dismissal_id: 73,
+                card: None,
+                dialog: None,
+            });
+            assert!(view.prompts.blocks_controls());
+            let mut physical = camera_live::PhysicalInput::default();
+            for sample in [
+                PhysicalSample::Key {
+                    key: PhysicalKey::Code(KeyCode::ArrowRight),
+                    down: true,
+                    repeat: false,
+                },
+                PhysicalSample::Button {
+                    button: MouseButton::Right,
+                    down: true,
+                },
+                PhysicalSample::Motion([9., -7.]),
+            ] {
+                project_camera_sample(&mut physical, Some(&mut view), sample).unwrap();
+            }
+            assert_eq!(
+                view.drag,
+                [9, -7],
+                "prompt must not swallow relative camera motion"
+            );
+            let disabled = camera_input_disabled(Some(crate::live_host::TutorialControls {
+                camera_disabled: tutorial_disabled,
+                ..Default::default()
+            }));
+            assert_eq!(disabled, tutorial_disabled);
+            let mut controls = controls();
+            let before = controls;
+            let mut building_angle = controls.angle;
+            let mut inertia = openmt2001::camera::BlockCameraInertia::new([0.; 3], [0.; 3]);
+            legacy_camera_callback(
+                LegacyCamera {
+                    controls: &mut controls,
+                    building_angle: &mut building_angle,
+                    building_camera: building,
+                    build_visible: false,
+                    saved_camera: false,
+                    inertia: &mut inertia,
+                },
+                CameraCallbackInput {
+                    keys: view.keys,
+                    drag: view.drag,
+                    buttons: physical.snapshot().unwrap().1,
+                }
+                .gated(disabled),
+                43,
+                false,
+                false,
+            )
+            .unwrap();
+            assert_eq!(controls.center == before.center, tutorial_disabled);
+            assert_eq!(controls.height == before.height, tutorial_disabled);
+        }
+    }
+}
