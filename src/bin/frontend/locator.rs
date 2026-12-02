@@ -8191,6 +8191,11 @@ mod report_decoration_tests;
 // Inert resources for CPU input routing; never rendered or played.
 #[cfg(any(test, feature = "test-support"))]
 impl Assets {
+    pub fn toolbar_admission_test_fixture() -> Self {
+        let mut assets = Self::routing_test_fixture();
+        assets.property_lease_available.fill(true);
+        assets
+    }
     pub fn routing_test_fixture() -> Self {
         Self {
             base: Default::default(),

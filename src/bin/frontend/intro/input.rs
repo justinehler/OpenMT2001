@@ -2,10 +2,10 @@
 use super::*;
 use openmt2001::stall::SenderExt;
 
-#[path = "scene_mouse.rs"]
-mod scene_mouse;
 #[path = "management_input.rs"]
 pub(super) mod management;
+#[path = "scene_mouse.rs"]
+mod scene_mouse;
 
 impl Intro {
     /// Engine controls consume events before either original Settings route.
@@ -892,10 +892,7 @@ impl Intro {
 
             // Capture both edges BEFORE stats/save/settings/prompt/card/auction
             // returns. Do not move the camera dispatcher's late Right assignment.
-            if button == winit::event::MouseButton::Right && view.toolbar_right_held != pressed {
-                view.toolbar_right_held = pressed;
-                view.toolbar_input.cancel();
-            }
+            view.track_panel_right_button(button, pressed);
             // The result sequence replaces city input; 4b1980 tests both
             // buttons as cut-scene bypass input.
             if view.result.is_some()
@@ -1304,6 +1301,7 @@ impl Intro {
                 return;
             }
             let tutorial_go_to_block_hit = button == winit::event::MouseButton::Left
+                && !view.toolbar_right_held
                 && view.main_panel_visible()
                 && view.details_visible
                 && !view.strategic
@@ -1451,8 +1449,13 @@ impl Intro {
             }
             if let Some(planning) = &mut view.planning {
                 planning.pointer(view.pointer.filter(|_| !event_list_occupied));
-                if button == winit::event::MouseButton::Left {
-                    planning.input_mouse(view.pointer.filter(|_| !event_list_occupied), pressed);
+                if panel_admission::planning_mouse(
+                    planning,
+                    view.pointer.filter(|_| !event_list_occupied),
+                    view.toolbar_right_held,
+                    button,
+                    pressed,
+                ) {
                     let control = planning.take_tutorial_control();
                     if planning.take_placement_request() {
                         let (reply, receiver) = mpsc::channel();
@@ -1549,18 +1552,14 @@ impl Intro {
                     return;
                 }
             }
-            if button == winit::event::MouseButton::Left
-                && let Some(policy) = self
-                    .menu
-                    .as_ref()
-                    .and_then(|menu| view.toolbar_policy(menu, &self.assets.selection.blocks, true))
-            {
-                let (consumed, action) = view.toolbar_input.mouse(
-                    policy,
-                    view.toolbar_bounds,
-                    view.pointer.map(|p| p.map(|v| v as f32 * 0.5)),
+            if let Some(menu) = &self.menu
+                && let Some((policy, consumed, action)) = view.ordinary_toolbar_mouse(
+                    menu,
+                    &self.assets.selection.blocks,
+                    button,
                     pressed,
-                );
+                )
+            {
                 if view.toolbar_input.take_click_cue()
                     && let Err(error) = view
                         .gameplay_sound_player
@@ -2207,6 +2206,9 @@ mod property_focus_tests {
             .unwrap();
     }
 }
+
+#[path = "panel_admission.rs"]
+mod panel_admission;
 
 impl Inspection {
     pub(super) fn apply_player_pause_reason(&mut self, reason3: i8, suppressed: bool) {

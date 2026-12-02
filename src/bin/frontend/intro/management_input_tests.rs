@@ -242,3 +242,60 @@ fn refused_candidate_action_keeps_quote_and_allows_retry_then_acceptance_clears_
         .join()
         .unwrap();
 }
+
+#[test]
+fn right_override_blocks_candidate_and_track_holds_and_cancels_prior_capture() {
+    std::thread::Builder::new()
+        .stack_size(16 * 1024 * 1024)
+        .spawn(|| {
+            for track in [false, true] {
+                let (assets, mut view) = fixture();
+                let top = assets.layout.list_top as i32;
+                let initial = if track { [188, 200] } else { [20, top + 5] };
+                let next = if track { [188, 280] } else { [20, top + 15] };
+                pointer(&mut view, initial);
+                view.track_panel_right_button(MouseButton::Right, true);
+                assert!(mouse(&mut view, &assets, MouseButton::Right, true));
+                assert_eq!(view.mouse_buttons, [false; 2]);
+                assert!(view.toolbar_right_held);
+                mouse(&mut view, &assets, MouseButton::Left, true);
+                held(&mut view, &assets);
+                mouse(&mut view, &assets, MouseButton::Left, false);
+                assert_eq!(
+                    (view.operations.selected, view.operations.scroll),
+                    (None, 0)
+                );
+                assert!(!view.operations.captured());
+
+                view.track_panel_right_button(MouseButton::Right, false);
+                mouse(&mut view, &assets, MouseButton::Right, false);
+                mouse(&mut view, &assets, MouseButton::Left, true);
+                held(&mut view, &assets);
+                let before = (view.operations.selected, view.operations.scroll);
+                if track {
+                    assert!(before.1 > 0);
+                } else {
+                    assert_eq!(before.0, Some(0));
+                }
+                assert!(view.operations.captured());
+                view.track_panel_right_button(MouseButton::Right, true);
+                mouse(&mut view, &assets, MouseButton::Right, true);
+                pointer(&mut view, next);
+                held(&mut view, &assets);
+                assert_eq!((view.operations.selected, view.operations.scroll), before);
+                assert!(!view.operations.captured());
+                view.track_panel_right_button(MouseButton::Right, false);
+                mouse(&mut view, &assets, MouseButton::Right, false);
+                mouse(&mut view, &assets, MouseButton::Left, false);
+                held(&mut view, &assets);
+                assert_eq!((view.operations.selected, view.operations.scroll), before);
+                mouse(&mut view, &assets, MouseButton::Left, true);
+                held(&mut view, &assets);
+                assert_ne!((view.operations.selected, view.operations.scroll), before);
+                mouse(&mut view, &assets, MouseButton::Left, false);
+            }
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}

@@ -38,6 +38,7 @@ fn block_period_band_follows_arrows_on_both_reports_and_periods() {
         names: vec![],
         title_colors: [0; 52],
         lease_available: [false; 52],
+        build_available: [false; 52],
         businesses: None,
     };
     // With bounds [30,20,195,300], the invented banks normalize to

@@ -32,8 +32,7 @@ pub struct Policy {
     pub shown: bool,
     pub nonzero_kind: bool,
     pub lease_available: bool,
-    /// Retains the existing host planner session/auction admission. The original
-    /// full rights-dependent Build disabled state is not newly reconstructed.
+    /// Rights admission from 0x404850 plus host session/auction admission.
     pub build_allowed: bool,
     pub tutorial_allowed: [bool; 3],
 }

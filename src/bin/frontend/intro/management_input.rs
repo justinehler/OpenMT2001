@@ -36,11 +36,7 @@ pub(super) fn mouse(
         return false;
     }
     if button == MouseButton::Left {
-        view.operations.mouse(
-            assets,
-            view.pointer.map(|p| p.map(|v| v as f32 * 0.5)),
-            pressed,
-        );
+        view.business_panel_mouse(assets, button, pressed);
         tutorial_events(view);
     }
     view.mouse_buttons = [false; 2];
@@ -48,8 +44,12 @@ pub(super) fn mouse(
 }
 
 pub(in crate::intro) fn held(view: &mut Inspection, assets: &Assets) {
-    view.operations
-        .pointer(assets, view.pointer.map(|p| p.map(|v| v as f32 * 0.5)));
+    view.operations.pointer(
+        assets,
+        view.pointer
+            .filter(|_| !view.toolbar_right_held)
+            .map(|p| p.map(|v| v as f32 * 0.5)),
+    );
     if view.main_panel_visible()
         && view.details_visible
         && !view.strategic
@@ -59,6 +59,7 @@ pub(in crate::intro) fn held(view: &mut Inspection, assets: &Assets) {
         && !view.save_visible()
         && !view.prompts.blocks_controls()
         && !view.stats_requested
+        && !view.toolbar_right_held
     {
         view.operations.held_update(assets);
         tutorial_events(view);

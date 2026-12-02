@@ -1,0 +1,344 @@
+use super::*;
+use crate::locator::toolbar_collapse::Backing;
+
+fn view() -> Inspection {
+    camera_live::host_primary_containing_tests::inspection_products(
+        Scene::routing_test_fixture(),
+        [0.; 4],
+        [0.; 4],
+        [0.; 4],
+        crate::auction_audio::Assets::routing_test_fixture(),
+        crate::transport_audio::Assets::routing_test_fixture(),
+        crate::era_audio::Assets::routing_test_fixture(),
+        crate::gameplay_sound::Assets::default(),
+    )
+}
+
+fn block() -> openmt2001::board::Block {
+    openmt2001::board::Block {
+        id: 19,
+        name: "Alpha Street".into(),
+        text_id: 0,
+        kind: 1,
+        center: [0.; 2],
+        size: [10.; 2],
+        pavement_color: 0,
+        flags: 0,
+        street_sides: 0,
+    }
+}
+
+fn report(category: &[u8]) -> crate::block_information::Report {
+    crate::block_information::Report {
+        initialized: true,
+        land_rent: vec![],
+        utilities: crate::utility_report::Report {
+            groups: Default::default(),
+            total: [0.; 4],
+            projections: [[0.; 4]; 4],
+        },
+        utility_categories: [1; 4],
+        railroad_categories: [2; 4],
+        railroads: None,
+        owners: [0; 52],
+        leases: [0; 52],
+        categories: vec![Some(vec![]); 52],
+        names: vec![],
+        title_colors: [0; 52],
+        businesses: None,
+        lease_available: [category[0x74] != 0; 52],
+        build_available: [crate::block_information::construction_available(category, 3); 52],
+    }
+}
+
+#[test]
+fn property_build_mouse_dispatch_obeys_rights_in_expanded_and_collapsed_panels() {
+    let scratch = openmt2001::fixtures::ScratchDirectory::new("PANEL_ADMISSION");
+    let menu = crate::menu::Menu::panel_admission_test_fixture(&scratch.0);
+    let blocks = [block()]; // Geometry index zero deliberately differs from category ID.
+    let mut view = view();
+    let (sender, _requests) = mpsc::channel();
+    view._fresh_session = Some(sender);
+    view.selected = Some(crate::selection::Hit {
+        category: 0,
+        building: None,
+    });
+    view.toolbar_bounds = [
+        [10., 20., 30., 40.],
+        [10., 50., 30., 70.],
+        [10., 80., 30., 100.],
+    ];
+    view.pointer = Some([40, 180]);
+    for expanded in [false, true] {
+        for rights in [0u32, 1, 2, 9] {
+            for owner in [0, 2, 4] {
+                for lease in [false, true] {
+                    let expected = rights == 2 || rights == 1 && lease || rights == 0 && owner == 4;
+                    let mut category = [0; 380];
+                    category[5] = owner;
+                    category[0x74] = u8::from(lease);
+                    category[0x78..0x7c].copy_from_slice(&rights.to_le_bytes());
+                    view.toolbar_input.cancel();
+                    view.block_information = Some(report(&category));
+                    view.details_visible = expanded;
+                    let policy = view.toolbar_policy(&menu, &blocks, false).unwrap();
+                    assert!(policy.visible(Action::Build));
+                    assert_eq!(policy.available(Action::Build), expected);
+                    assert_eq!(
+                        view.toolbar_input.backing(policy, Action::Build, false),
+                        if expected {
+                            Backing::Normal
+                        } else {
+                            Backing::Disabled
+                        }
+                    );
+                    assert_eq!(
+                        view.toolbar_target(&menu, &blocks),
+                        expected.then_some(Action::Build)
+                    );
+                    let (_, consumed, action) = view
+                        .ordinary_toolbar_mouse(&menu, &blocks, MouseButton::Left, true)
+                        .unwrap();
+                    assert!(consumed);
+                    assert_eq!(action, None);
+                    assert_eq!(view.toolbar_input.captured(), expected);
+                    let (_, consumed, action) = view
+                        .ordinary_toolbar_mouse(&menu, &blocks, MouseButton::Left, false)
+                        .unwrap();
+                    assert!(consumed);
+                    assert_eq!(action, expected.then_some(Action::Build));
+                    assert_eq!(view.details_visible, expanded);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn property_build_mouse_dispatch_keeps_session_auction_and_tutorial_gates() {
+    let scratch = openmt2001::fixtures::ScratchDirectory::new("PANEL_ADMISSION");
+    let menu = crate::menu::Menu::panel_admission_test_fixture(&scratch.0);
+    let blocks = [block()];
+    let mut view = view();
+    view.selected = Some(crate::selection::Hit {
+        category: 0,
+        building: None,
+    });
+    view.toolbar_bounds = [[10., 20., 30., 40.]; 3];
+    view.toolbar_bounds[2] = [10., 80., 30., 100.];
+    view.pointer = Some([40, 180]);
+    let mut category = [0; 380];
+    category[0x78..0x7c].copy_from_slice(&2u32.to_le_bytes());
+    view.block_information = Some(report(&category));
+    for gate in 0..3 {
+        let (sender, _requests) = mpsc::channel();
+        view._fresh_session = (gate != 0).then_some(sender);
+        let mut status = crate::live_host::Status::routing_test_fixture();
+        status.player_panels = [true; 2];
+        status.auction_locked_categories = if gate == 1 { vec![19] } else { vec![] };
+        status.tutorial_session = gate == 2;
+        status.tutorial_enabled_controls.clear();
+        view.live_status = Some(status);
+        for pressed in [true, false] {
+            let (_, consumed, action) = view
+                .ordinary_toolbar_mouse(&menu, &blocks, MouseButton::Left, pressed)
+                .unwrap();
+            assert!(consumed);
+            assert_eq!(action, None);
+            assert!(!view.toolbar_input.captured());
+        }
+    }
+}
+
+fn business_view() -> Inspection {
+    let mut view = view();
+    view.operations.building = Some(11);
+    view.operations.inspection = Some(openmt2001::session::business_operations::Inspection {
+        building: 11,
+        business_label: 7,
+        demolition_label: 7,
+        owned: true,
+        owner_name: [0; 96],
+        owner_character: None,
+        report: openmt2001::business_report::Report {
+            summary: vec![],
+            income: vec![],
+            expenses: vec![openmt2001::business_report::Row {
+                label: 0,
+                value: openmt2001::business_report::Value::Empty,
+            }],
+            highlight: [0; 3],
+        },
+        graph: openmt2001::business_report::Graph {
+            points: [[0.; 2]; 4],
+            rect: [0.; 4],
+            plot: [0.; 4],
+            domain: [0.; 4],
+        },
+        base_value: 0.,
+        rent_age: 0,
+        permissions: openmt2001::business_permissions::Permissions {
+            modes: [true; 6],
+            trade: Some(openmt2001::business_permissions::Trade::Sell),
+            convert: true,
+            demolish: true,
+        },
+        trade_price: Some(321.),
+        demolition_price: Some(123.),
+        conversions: vec![
+            openmt2001::session::business_operations::Conversion {
+                kind: 9,
+                label: 7,
+                price: 27.,
+            };
+            30
+        ],
+    });
+    view
+}
+
+fn business_event(
+    view: &mut Inspection,
+    assets: &crate::business_view::Assets,
+    button: MouseButton,
+    pressed: bool,
+) {
+    view.track_panel_right_button(button, pressed);
+    assert!(super::super::management::mouse(
+        view, assets, button, pressed
+    ));
+}
+fn business_click(view: &mut Inspection, assets: &crate::business_view::Assets) {
+    business_event(view, assets, MouseButton::Left, true);
+    business_event(view, assets, MouseButton::Left, false);
+}
+
+#[test]
+fn right_override_blocks_business_modes_information_detail_and_conversion_mouse_events() {
+    let assets = crate::business_view::Assets::mouse_admission_test_fixture();
+    for mode in 0..6 {
+        let mut view = business_view();
+        view.operations.mode = 4;
+        view.pointer = Some([36 + mode as i32 * 56, 34]);
+        business_event(&mut view, &assets, MouseButton::Right, true);
+        business_click(&mut view, &assets);
+        assert_eq!(view.operations.mode, 4);
+        assert_eq!(view.operations.navigation, None);
+        assert!(!view.operations.captured());
+        business_event(&mut view, &assets, MouseButton::Right, false);
+        business_click(&mut view, &assets);
+        if matches!(mode, 1 | 5) {
+            assert_eq!(view.operations.navigation, Some(mode));
+        } else {
+            assert_eq!(view.operations.mode, mode);
+        }
+    }
+    for (point, info, detail) in [
+        ([36, 82], 0, 0),
+        ([92, 82], 1, 0),
+        ([36, 122], 0, 2),
+        ([92, 122], 0, 1),
+    ] {
+        let mut view = business_view();
+        view.pointer = Some(point);
+        business_event(&mut view, &assets, MouseButton::Right, true);
+        business_click(&mut view, &assets);
+        assert_eq!((view.operations.info, view.operations.detail), (0, 0));
+        business_event(&mut view, &assets, MouseButton::Right, false);
+        business_click(&mut view, &assets);
+        assert_eq!(
+            (view.operations.info, view.operations.detail),
+            (info, detail)
+        );
+    }
+    let mut view = business_view();
+    view.operations.mode = 3;
+    view.pointer = Some([30, 206]);
+    business_event(&mut view, &assets, MouseButton::Right, true);
+    business_click(&mut view, &assets);
+    assert_eq!(view.operations.selected, None);
+    business_event(&mut view, &assets, MouseButton::Right, false);
+    business_event(&mut view, &assets, MouseButton::Left, true);
+    super::super::management::held(&mut view, &assets);
+    business_event(&mut view, &assets, MouseButton::Left, false);
+    assert_eq!(view.operations.selected, Some(0));
+}
+
+#[test]
+fn right_override_blocks_business_actions_and_retires_interrupted_captures() {
+    use openmt2001::business_controls::Action as BusinessAction;
+    let assets = crate::business_view::Assets::mouse_admission_test_fixture();
+    for (mode, expected) in [
+        (2, BusinessAction::Trade),
+        (3, BusinessAction::Convert { selected_label: 7 }),
+        (4, BusinessAction::Demolish),
+    ] {
+        for interrupt in [false, true] {
+            let mut view = business_view();
+            view.operations.mode = mode;
+            view.operations.selected = Some(0);
+            view.pointer = Some([270, 164]);
+            if interrupt {
+                business_event(&mut view, &assets, MouseButton::Left, true);
+                assert!(view.operations.captured());
+            }
+            business_event(&mut view, &assets, MouseButton::Right, true);
+            assert!(!view.operations.captured());
+            business_click(&mut view, &assets);
+            assert_eq!(view.operations.action, None);
+            business_event(&mut view, &assets, MouseButton::Right, false);
+            business_event(&mut view, &assets, MouseButton::Left, false);
+            assert_eq!(
+                view.operations.action, None,
+                "a canceled press cannot survive Right release"
+            );
+            business_click(&mut view, &assets);
+            assert_eq!(view.operations.action, Some(expected));
+        }
+    }
+}
+
+fn planner_event(view: &mut Inspection, button: MouseButton, pressed: bool) {
+    view.track_panel_right_button(button, pressed);
+    let planning = view.planning.as_mut().unwrap();
+    planning.pointer(view.pointer);
+    planning_mouse(
+        planning,
+        view.pointer,
+        view.toolbar_right_held,
+        button,
+        pressed,
+    );
+}
+
+#[test]
+fn right_override_blocks_planner_confirm_cancel_and_retires_interrupted_captures() {
+    for cancel in [false, true] {
+        for interrupt in [false, true] {
+            let mut view = view();
+            view.planning = Some(crate::build_view::State::mouse_admission_test_fixture());
+            view.pointer = Some(if cancel { [290, 550] } else { [140, 550] });
+            if interrupt {
+                planner_event(&mut view, MouseButton::Left, true);
+                assert!(view.planning.as_ref().unwrap().tutorial_control_pressed());
+            }
+            planner_event(&mut view, MouseButton::Right, true);
+            assert!(!view.planning.as_ref().unwrap().tutorial_control_pressed());
+            for pressed in [true, false] {
+                planner_event(&mut view, MouseButton::Left, pressed);
+            }
+            let planning = view.planning.as_ref().unwrap();
+            assert!(!planning.submit && !planning.close);
+            planner_event(&mut view, MouseButton::Right, false);
+            planner_event(&mut view, MouseButton::Left, false);
+            let planning = view.planning.as_ref().unwrap();
+            assert!(!planning.submit && !planning.close);
+            for pressed in [true, false] {
+                planner_event(&mut view, MouseButton::Left, pressed);
+            }
+            let planning = view.planning.as_ref().unwrap();
+            assert_eq!(planning.close, cancel);
+            assert_eq!(planning.submit, !cancel);
+        }
+    }
+}
