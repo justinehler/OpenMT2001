@@ -2127,8 +2127,7 @@ mod profile_startup_tests {
         // The container parser accepts this authored empty collection.
         openmt2001::texture::TextureSet::parse(&bytes).unwrap();
         let error = crate::profile::validate_profile_textures(&bytes)
-            .err()
-            .expect("profile textures are required");
+            .expect_err("profile textures are required");
         assert!(error.contains("textures.gtd"));
         assert!(error.contains("Re-copy"));
         assert!(error.contains("setup"));
