@@ -1484,15 +1484,18 @@ struct Inspection {
 fn update_city_pulse(
     assets: &Option<crate::city_pulse_scene::Assets>,
     renderer: &Renderer,
-    index: Option<usize>,
-    state: Option<&openmt2001::pulse_lights::PulseLights>,
+    submission: (
+        Option<usize>,
+        Option<&openmt2001::pulse_lights::PulseLights>,
+        u8,
+    ),
     camera: CameraSample,
     scene: &mut Scene,
     prepared: &mut PreparedScene,
 ) -> Result<(), String> {
-    if let (Some(assets), Some(index), Some(state)) = (assets, index, state) {
+    if let (Some(assets), (Some(index), Some(state), detail)) = (assets, submission) {
         let draw = &mut scene.draws[index];
-        assets.fill(draw, state, camera)?;
+        assets.fill(draw, state, detail, camera)?;
         renderer.update_surface(prepared, index, &draw.borrowed(), scene.camera, None)?;
     }
     Ok(())
@@ -1744,11 +1747,6 @@ impl Intro {
     pub(crate) fn dialog_ui_event1(&mut self) -> Result<(), String> {
         self.navigator_pointer_pass()?;
         let active = !self.focus_pending() && self.loading.is_none();
-        if active && let Some(view) = self.inspection.as_mut().filter(|view| view.save_visible()) {
-            let pointer = view.pointer.map(|p| p.map(|v| v as f32 * 0.5));
-            view.save_dialog
-                .service_held(&self.assets.save_dialog, pointer);
-        }
         let Some(view) = self.inspection.as_mut().filter(|view| {
             active
                 && view._fresh_session.is_some()

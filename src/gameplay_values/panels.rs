@@ -7,6 +7,9 @@ use crate::{
     },
 };
 
+/// Held UI services skipped after a mode-4 button's initial press (443360).
+pub const BUTTON_REPEAT_PAUSE_TICKS: u8 = 10;
+
 /// Rounding bias added before truncating report percentages to whole numbers.
 pub const REPORT_ROUNDING: ReportRounding = ReportRounding { bias: 0.005 };
 

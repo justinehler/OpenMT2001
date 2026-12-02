@@ -1,7 +1,7 @@
 //! Original4655f0/465c40 auction scene records and4b4580 presentation.
 use openmt2001::{
-    archive::ArchiveIndex, mesh::CachedMesh, pe::PeImage, render::SurfaceMode,
-    render_scene::OwnedDraw, scene_assets,
+    archive::ArchiveIndex, gameplay_values::scene as scene_values, mesh::CachedMesh, pe::PeImage,
+    render::SurfaceMode, render_scene::OwnedDraw, scene_assets,
 };
 
 #[derive(Clone, Debug)]
@@ -28,7 +28,6 @@ pub fn initial_layout(characters: &[u32]) -> Result<Vec<Pose>, String> {
         flags,
         visible: true,
     };
-    use openmt2001::gameplay_values::scene as scene_values;
     let mut result = vec![
         row(0, scene_values::AUCTION_ROOM_ORIGIN, 9),
         row(1, scene_values::AUCTION_PODIUM_POSITION, 9),
@@ -48,7 +47,7 @@ pub fn initial_layout(characters: &[u32]) -> Result<Vec<Pose>, String> {
                 scene_values::AUCTION_SEAT_Y,
                 scene_values::AUCTION_SEAT_Z,
             ],
-            yaw: 180.,
+            yaw: scene_values::AUCTION_SEATED_YAW,
             frame: 1,
             flags: 0,
             visible: true,
@@ -65,7 +64,7 @@ pub fn initial_layout(characters: &[u32]) -> Result<Vec<Pose>, String> {
                 scene_values::AUCTION_SEAT_Y,
                 scene_values::AUCTION_SEAT_Z,
             ],
-            yaw: 180.,
+            yaw: scene_values::AUCTION_SEATED_YAW,
             frame: 0,
             flags: 9,
             visible: true,
@@ -99,7 +98,6 @@ pub fn result_layout(characters: (u32, u32)) -> Result<Vec<Pose>, String> {
     if characters.0 > 10 || characters.1 > 10 {
         return Err("Result actor character outside original roster".into());
     }
-    use openmt2001::gameplay_values::scene as scene_values;
     let mut poses = vec![Pose {
         model: if characters.0 == 10 {
             20
@@ -640,7 +638,7 @@ impl MarkerTexture {
                 [x + extent, z + extent],
                 [x - extent, z + extent],
             ];
-            let uv: [[f32; 2]; 4] = [[0.98, 0.98], [0.02, 0.98], [0.02, 0.02], [0.98, 0.02]];
+            let uv = scene_values::AUCTION_MARKER_UV;
             for i in [0, 1, 2, 0, 2, 3] {
                 let [x, z] = corners[i];
                 let rgb = f32::from(shade) / 255.;
@@ -649,15 +647,25 @@ impl MarkerTexture {
                         + f64::from(self.uv[axis + 2])) as f32
                 });
                 draw.vertices.push([x, 0., z, rgb, rgb, rgb, u, v]);
-                alpha.push(63);
+                alpha.push(scene_values::AUCTION_MARKER_ALPHA);
             }
         };
         if let Some(x) = podium_x {
-            quad(f32::from_bits(x), 20., 1.6, 127);
+            quad(
+                f32::from_bits(x),
+                scene_values::AUCTION_PODIUM_MARKER_Z,
+                scene_values::AUCTION_PODIUM_MARKER_EXTENT,
+                scene_values::AUCTION_PODIUM_MARKER_SHADE,
+            );
         }
         let count = (poses.len() - 7) / 2;
         for seat in &poses[7..7 + count] {
-            quad(seat.position[0], seat.position[2], 1., 0);
+            quad(
+                seat.position[0],
+                seat.position[2],
+                scene_values::AUCTION_SEAT_MARKER_EXTENT,
+                scene_values::AUCTION_SEAT_MARKER_SHADE,
+            );
         }
         draw.diffuse_alpha = Some(alpha);
         draw
@@ -701,7 +709,7 @@ pub fn spotlight_draw(
             .ok_or("Auction spotlight seat missing")?;
         let x = light.turn_x.map_or(seat.position[0], f32::from_bits);
         let ring = |segment: usize| {
-            let angle = (segment + 1) as f64 * f64::from(0.19634955_f32);
+            let angle = (segment + 1) as f64 * f64::from(street::AUCTION_SPOTLIGHT_ANGLE_STEP);
             [
                 x + (angle.cos() * f64::from(radius)) as f32,
                 0.,
@@ -871,15 +879,29 @@ mod tests {
             assert!(draw.specular.is_none());
             let alpha = draw.diffuse_alpha.as_ref().unwrap();
             assert_eq!(alpha.len(), draw.vertices.len());
-            assert!(alpha.iter().all(|&value| value == 63));
+            assert!(
+                alpha
+                    .iter()
+                    .all(|&value| value == scene_values::AUCTION_MARKER_ALPHA)
+            );
             let expected = podium
                 .into_iter()
-                .map(|_| (-1.25, 20., 1.6, 127u8))
-                .chain(
-                    poses[7..13]
-                        .iter()
-                        .map(|p| (p.position[0], p.position[2], 1., 0u8)),
-                )
+                .map(|_| {
+                    (
+                        -1.25,
+                        scene_values::AUCTION_PODIUM_MARKER_Z,
+                        scene_values::AUCTION_PODIUM_MARKER_EXTENT,
+                        scene_values::AUCTION_PODIUM_MARKER_SHADE,
+                    )
+                })
+                .chain(poses[7..13].iter().map(|p| {
+                    (
+                        p.position[0],
+                        p.position[2],
+                        scene_values::AUCTION_SEAT_MARKER_EXTENT,
+                        scene_values::AUCTION_SEAT_MARKER_SHADE,
+                    )
+                }))
                 .collect::<Vec<_>>();
             assert_eq!(expected.len(), if podium.is_some() { 7 } else { 6 });
             assert_eq!(draw.vertices.len(), expected.len() * 6);

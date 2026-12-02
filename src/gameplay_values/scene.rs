@@ -50,3 +50,22 @@ pub const CHIMNEY_SMOKE_FIXED_POSITION: [f32; 3] = [
 
 /// Vertical lift added to every chimney smoke emitter origin on initialization.
 pub const CHIMNEY_SMOKE_LOCATOR_LIFT_Y: f64 = 2.0;
+
+/// Facing angle in degrees of auction bidders and their chairs.
+pub const AUCTION_SEATED_YAW: f32 = 180.;
+
+/// Texture crop used by each auction floor marker.
+pub const AUCTION_MARKER_UV: [[f32; 2]; 4] =
+    [[0.98, 0.98], [0.02, 0.98], [0.02, 0.02], [0.98, 0.02]];
+
+/// Alpha of the floor marker quads.
+pub const AUCTION_MARKER_ALPHA: u8 = 63;
+
+/// Podium floor-marker Z coordinate, half-extent, and shade.
+pub const AUCTION_PODIUM_MARKER_Z: f32 = 20.;
+pub const AUCTION_PODIUM_MARKER_EXTENT: f32 = 1.6;
+pub const AUCTION_PODIUM_MARKER_SHADE: u8 = 127;
+
+/// Half-extent and shade of bidder floor markers.
+pub const AUCTION_SEAT_MARKER_EXTENT: f32 = 1.;
+pub const AUCTION_SEAT_MARKER_SHADE: u8 = 0;

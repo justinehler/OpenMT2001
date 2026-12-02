@@ -586,6 +586,8 @@ pub struct View {
     scroll_capture: Option<(usize, [f32; 2])>,
     /// Mode 4 (443360) repeat state for `[list, info]` scrollbar `[up, down]` arrows.
     arrow_repeats: [[ui::ButtonRepeat; 2]; 2],
+    /// Last 50 Hz process tick consumed, independent of redraw/input passes.
+    arrow_service_tick: u32,
     pressed: Option<Button>,
     held: bool,
     /// Where the current press began, until a held service sees it.
@@ -815,6 +817,7 @@ impl View {
         Some(action)
     }
     fn clear_arrow_repeats(&mut self) {
+        self.arrow_service_tick = self.ui_tick;
         for pair in &mut self.arrow_repeats {
             for repeat in pair {
                 repeat.cancel();
@@ -882,6 +885,7 @@ impl View {
             service && repeat.held()
         } else {
             repeat.press();
+            self.arrow_service_tick = self.ui_tick;
             true
         };
         pulse && self.step_scroll_arrow(assets, index, part)
@@ -892,10 +896,19 @@ impl View {
     pub fn drag(&mut self, assets: &Assets, pointer: Option<[f32; 2]>) -> bool {
         self.drag_inner(assets, pointer, false)
     }
-    /// 50 Hz UI service tick (0x443360): advances held scroll-arrow repeat
-    /// counters alongside held track/row input.
+    /// Consume elapsed 50 Hz process ticks (0x443360), not redraws. Multiple
+    /// input services at one tick are silent; a slow redraw catches up ticks.
     pub fn service_held(&mut self, assets: &Assets, pointer: Option<[f32; 2]>) -> bool {
-        self.drag_inner(assets, pointer, true)
+        let mut changed = self.drag_inner(assets, pointer, false);
+        let ticks = self.ui_tick.wrapping_sub(self.arrow_service_tick);
+        self.arrow_service_tick = self.ui_tick;
+        if !self.visible || !self.held || self.busy || self.modal.is_some() {
+            return changed;
+        }
+        for _ in 0..ticks {
+            changed |= self.drag_inner(assets, pointer, true);
+        }
+        changed
     }
     fn drag_inner(&mut self, assets: &Assets, pointer: Option<[f32; 2]>, service: bool) -> bool {
         self.unserviced_press = None;
@@ -1124,6 +1137,11 @@ impl View {
 #[cfg(test)]
 #[path = "save_list_order_tests.rs"]
 mod save_list_order_tests;
+
+#[cfg(any(test, feature = "test-support"))]
+#[path = "save_scroll_test_support.rs"]
+#[doc(hidden)]
+pub mod scroll_test_support;
 
 #[cfg(test)]
 #[path = "save_scroll_tests.rs"]

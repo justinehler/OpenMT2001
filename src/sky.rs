@@ -1,4 +1,5 @@
 //! Original sky dome geometry and daylight colors, 004c3de0/004c4840.
+use crate::gameplay_values::render::sky as sky_values;
 
 pub struct Sky {
     pub positions: Vec<[f32; 3]>,
@@ -29,12 +30,14 @@ pub fn celestial_quads(
     sun: [f32; 3],
     sun_color: u32,
 ) -> [CelestialQuad; 2] {
-    let sun_center =
-        std::array::from_fn(|i| (f64::from(sun[i]) * 100. + f64::from(origin[i])) as f32);
-    let moon_angle = f64::from(angle) + 3.;
+    let sun_center = std::array::from_fn(|i| {
+        (f64::from(sun[i]) * sky_values::CELESTIAL_DISTANCE + f64::from(origin[i])) as f32
+    });
+    let moon_angle = f64::from(angle) + sky_values::MOON_ANGLE_OFFSET;
     let moon_center = [
-        (moon_angle.cos() * 100. + f64::from(origin[0])) as f32,
-        (f64::from(moon_angle as f32).sin() * 100. + f64::from(origin[1])) as f32,
+        (moon_angle.cos() * sky_values::CELESTIAL_DISTANCE + f64::from(origin[0])) as f32,
+        (f64::from(moon_angle as f32).sin() * sky_values::CELESTIAL_DISTANCE + f64::from(origin[1]))
+            as f32,
         origin[2],
     ];
     std::array::from_fn(|texture| {
@@ -43,10 +46,26 @@ pub fn celestial_quads(
         let [x, y, z] = center;
         CelestialQuad {
             positions: [
-                [x + 6., y - 6., z],
-                [x + 6., y + 6., z],
-                [x - 6., y + 6., z],
-                [x - 6., y - 6., z],
+                [
+                    x + sky_values::CELESTIAL_EXTENT,
+                    y - sky_values::CELESTIAL_EXTENT,
+                    z,
+                ],
+                [
+                    x + sky_values::CELESTIAL_EXTENT,
+                    y + sky_values::CELESTIAL_EXTENT,
+                    z,
+                ],
+                [
+                    x - sky_values::CELESTIAL_EXTENT,
+                    y + sky_values::CELESTIAL_EXTENT,
+                    z,
+                ],
+                [
+                    x - sky_values::CELESTIAL_EXTENT,
+                    y - sky_values::CELESTIAL_EXTENT,
+                    z,
+                ],
             ],
             uv: [[0., 1.], [1., 1.], [1., 0.], [0., 0.]],
             texture,
@@ -65,8 +84,9 @@ pub fn stars(image: &crate::pe::PeImage<'_>) -> Result<Vec<Star>, String> {
     let mut stars = Vec::new();
     for values in &catalogue.records {
         if values[1] > 0. {
-            let converted = (f64::from(values[3]) * -32.).trunc() as i32;
-            let alpha = 128i32.wrapping_sub(converted).min(255);
+            let converted =
+                (f64::from(values[3]) * sky_values::STAR_MAGNITUDE_SCALE).trunc() as i32;
+            let alpha = sky_values::STAR_BASE_ALPHA.wrapping_sub(converted).min(255);
             stars.push(Star {
                 position: [values[0], values[1], values[2]],
                 color: (alpha as u32).wrapping_shl(24).wrapping_add(0xffffff),
@@ -91,14 +111,15 @@ impl CloudMotion {
         }
         let elapsed = f64::from(tick.wrapping_sub(self.previous_tick) as f32);
         self.previous_tick = tick;
-        let mut first = elapsed * f64::from(0.001f32);
+        let mut first = elapsed * f64::from(sky_values::CLOUD_MOTION[0]);
         let mut vertical = 0f64;
-        let mut second = elapsed * f64::from(0.0037f32);
+        let mut second = elapsed * f64::from(sky_values::CLOUD_MOTION[1]);
         self.offsets[0] = (f64::from(self.offsets[0]) + first) as f32;
         let mut secondary = f64::from(self.offsets[2]) + second;
         self.offsets[2] = secondary as f32;
         self.offsets[3] = (f64::from(self.offsets[3])
-            + f64::from((elapsed * f64::from(0.0007f32)) as f32)) as f32;
+            + f64::from((elapsed * f64::from(sky_values::CLOUD_MOTION[2])) as f32))
+            as f32;
         let mut primary = f64::from(self.offsets[0]);
         while primary > 1. {
             primary -= 1.;
@@ -161,10 +182,13 @@ pub fn visible_strips(upper_angle: f32) -> Result<usize, String> {
     if !upper_angle.is_finite() {
         return Err("non-finite sky angle".into());
     }
-    Ok(if upper_angle < -20. {
+    Ok(if upper_angle < sky_values::MINIMUM_VISIBLE_ANGLE {
         0
     } else {
-        ((f64::from(upper_angle) / 6. + 2.).trunc() as i32).clamp(1, 16) as usize
+        ((f64::from(upper_angle) / sky_values::VISIBILITY_STRIP_ANGLE
+            + sky_values::VISIBILITY_STRIP_OFFSET)
+            .trunc() as i32)
+            .clamp(1, sky_values::STRIPS as i32) as usize
     })
 }
 
@@ -172,8 +196,8 @@ impl Sky {
     /// 004c4840 updates upper cloud colors only; bottom ring remains zero.
     pub fn cloud_colors(&self, sun: [f32; 3]) -> Vec<u32> {
         let mut colors = self.colors(sun);
-        colors[..64].fill(0);
-        for color in &mut colors[64..] {
+        colors[..sky_values::SECTORS].fill(0);
+        for color in &mut colors[sky_values::SECTORS..] {
             *color = (*color >> 1) & 0x7f7f7f7f;
         }
         colors
@@ -183,71 +207,80 @@ impl Sky {
     pub fn cloud_coordinates(&self) -> Vec<[f32; 4]> {
         let mut uv = vec![[0.; 4]; self.positions.len()];
         let mut phi = 0f64;
-        for ring in 0..16 {
+        for ring in 0..sky_values::STRIPS {
             let tangent = ((f64::from(f32::from_bits(0x3fc90fdb))
-                - (phi * f64::from(0.8f32) + f64::from(0.2f32)))
-                * f64::from(0.85f32))
+                - (phi * f64::from(sky_values::CLOUD_RING_SCALE)
+                    + f64::from(sky_values::CLOUD_RING_OFFSET)))
+                * f64::from(sky_values::CLOUD_TANGENT_SCALE))
             .tan();
             let mut theta = 0f64;
-            for sector in 0..64 {
+            for sector in 0..sky_values::SECTORS {
                 let u = tangent * theta.cos();
                 let v = tangent * f64::from(theta.sin() as f32);
-                uv[(ring + 1) * 64 + sector] = [
-                    (u * f64::from(0.3f32)) as f32,
-                    (v * f64::from(0.3f32)) as f32,
-                    (u * f64::from(1.3f32)) as f32,
-                    (f64::from(v as f32) * f64::from(1.3f32)) as f32,
+                uv[(ring + 1) * sky_values::SECTORS + sector] = [
+                    (u * f64::from(sky_values::CLOUD_TEXTURE_SCALES[0])) as f32,
+                    (v * f64::from(sky_values::CLOUD_TEXTURE_SCALES[0])) as f32,
+                    (u * f64::from(sky_values::CLOUD_TEXTURE_SCALES[1])) as f32,
+                    (f64::from(v as f32) * f64::from(sky_values::CLOUD_TEXTURE_SCALES[1])) as f32,
                 ];
-                theta += f64::from(f32::from_bits(0x3dc90fdb));
+                theta += f64::from(sky_values::SECTOR_ANGLE_STEP);
             }
-            phi += f64::from(f32::from_bits(0x3dd67750));
+            phi += f64::from(sky_values::RING_ANGLE_STEP);
         }
         // The initializer replaces provisional bottom-ring UVs by extrapolation.
-        for sector in 0..64 {
+        for sector in 0..sky_values::SECTORS {
             uv[sector] = std::array::from_fn(|i| {
-                let first = f64::from(uv[64 + sector][i]);
-                (first - (f64::from(uv[128 + sector][i]) - first)) as f32
+                let first = f64::from(uv[sky_values::SECTORS + sector][i]);
+                (first - (f64::from(uv[2 * sky_values::SECTORS + sector][i]) - first)) as f32
             });
         }
         uv
     }
 
     pub fn original() -> Self {
-        let mut positions = Vec::with_capacity(1088);
-        let step = f64::from(f32::from_bits(0x3dc90fdb));
+        let mut positions = Vec::with_capacity((sky_values::STRIPS + 1) * sky_values::SECTORS);
+        let step = f64::from(sky_values::SECTOR_ANGLE_STEP);
         let mut theta = 0f64;
-        for _ in 0..64 {
+        for _ in 0..sky_values::SECTORS {
             positions.push([
-                (theta.cos() * 3. * 200.) as f32,
-                -90.,
-                -(theta.sin() * 3. * 200.) as f32,
+                (theta.cos() * sky_values::BOTTOM_RADIUS_SCALE * sky_values::WORLD_SCALE) as f32,
+                sky_values::BOTTOM_Y,
+                -(theta.sin() * sky_values::BOTTOM_RADIUS_SCALE * sky_values::WORLD_SCALE) as f32,
             ]);
             theta += step;
         }
         let mut phi = 0f64;
-        for _ in 0..16 {
+        for _ in 0..sky_values::STRIPS {
             let cosine = phi.cos();
             let radius = (cosine + cosine + 1.) as f32;
             let cosine = f64::from(cosine as f32);
             let radius = f64::from(radius);
-            let y = (phi.sin() * radius * 200.) as f32;
+            let y = (phi.sin() * radius * sky_values::WORLD_SCALE) as f32;
             theta = 0.;
-            for _ in 0..64 {
+            for _ in 0..sky_values::SECTORS {
                 positions.push([
-                    (theta.cos() * cosine * radius * 200.) as f32,
+                    (theta.cos() * cosine * radius * sky_values::WORLD_SCALE) as f32,
                     y,
-                    -(theta.sin() * cosine * radius * 200.) as f32,
+                    -(theta.sin() * cosine * radius * sky_values::WORLD_SCALE) as f32,
                 ]);
                 theta += step;
             }
-            phi += f64::from(f32::from_bits(0x3dd67750));
+            phi += f64::from(sky_values::RING_ANGLE_STEP);
         }
-        let mut indices = Vec::with_capacity(6144);
-        for ring in 0..16u16 {
-            for sector in 0..64u16 {
-                let a = ring * 64 + sector;
-                let b = ring * 64 + (sector + 1) % 64;
-                indices.extend_from_slice(&[a, b, a + 64, b, b + 64, a + 64]);
+        let mut indices = Vec::with_capacity(sky_values::STRIPS * sky_values::SECTORS * 6);
+        for ring in 0..sky_values::STRIPS as u16 {
+            for sector in 0..sky_values::SECTORS as u16 {
+                let a = ring * sky_values::SECTORS as u16 + sector;
+                let b =
+                    ring * sky_values::SECTORS as u16 + (sector + 1) % sky_values::SECTORS as u16;
+                indices.extend_from_slice(&[
+                    a,
+                    b,
+                    a + sky_values::SECTORS as u16,
+                    b,
+                    b + sky_values::SECTORS as u16,
+                    a + sky_values::SECTORS as u16,
+                ]);
             }
         }
         Self { positions, indices }
@@ -255,7 +288,10 @@ impl Sky {
 
     pub fn colors(&self, sun: [f32; 3]) -> Vec<u32> {
         let mut colors = vec![0; self.positions.len()];
-        for (position, color) in self.positions[64..].iter().zip(&mut colors[64..]) {
+        for (position, color) in self.positions[sky_values::SECTORS..]
+            .iter()
+            .zip(&mut colors[sky_values::SECTORS..])
+        {
             let direction = position.map(|v| {
                 (f64::from(v)
                     * f64::from(crate::gameplay_values::behaviour::SKY_DOME_DIRECTION_SCALE))
@@ -264,7 +300,7 @@ impl Sky {
             let [r, g, b] = crate::water::sky_color(direction, sun);
             *color = 0xff000000 | ((r as u32) << 16) | ((g as u32) << 8) | b as u32;
         }
-        colors.copy_within(64..128, 0);
+        colors.copy_within(sky_values::SECTORS..2 * sky_values::SECTORS, 0);
         colors
     }
 }

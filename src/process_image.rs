@@ -2,6 +2,8 @@
 //! Data comes from the supplied PE; no original payload is embedded here.
 use std::collections::BTreeMap;
 
+use crate::executable::loader::loader_bytes;
+
 struct Allocation {
     bytes: Vec<u8>,
     initialized: Vec<bool>,
@@ -203,33 +205,4 @@ impl Cells {
         }
         Err("supplied UI NTBS exceeds bounded actual consumer".into())
     }
-}
-
-/// Windows' initialized copy followed by virtual-tail zero fill. A read can
-/// straddle that boundary, but it cannot leave its actual mapped section.
-fn loader_bytes(
-    raw: &crate::executable::raw_pe::RawPe<'_>,
-    address: crate::executable::schema::UserVa,
-    len: usize,
-) -> Result<Vec<u8>, String> {
-    let rva = address
-        .0
-        .checked_sub(raw.base().0)
-        .ok_or("loader address precedes image")?;
-    for section in raw.sections() {
-        if let Some(offset) = rva.checked_sub(section.rva)
-            && u64::from(offset) + len as u64 <= section.mapped_len()
-        {
-            let mut bytes = vec![0; len];
-            let initialized = section.raw.len.saturating_sub(offset as usize).min(len);
-            if initialized != 0 {
-                bytes[..initialized].copy_from_slice(raw.at(address, initialized)?);
-            }
-            return Ok(bytes);
-        }
-    }
-    Err(format!(
-        "loader field {:08x}/{len} leaves mapped storage",
-        address.0
-    ))
 }

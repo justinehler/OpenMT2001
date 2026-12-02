@@ -277,7 +277,7 @@ fn advance(state: &mut WaterPhase, tick: u32) -> Result<Sum, &'static str> {
         state.previous_tick
     };
     let mut phase = Sum::from_f64(f64::from(tick.wrapping_sub(previous)))?;
-    phase.mul_f32(f32::from_bits(0x3983126f))?;
+    phase.mul_f32(crate::gameplay_values::render::WATER_PHASE_TICK_STEP)?;
     phase.add_f32(state.phase)?;
     let one = Sum::from_f32(1.)?;
     while phase.compare(one) == Ordering::Greater {

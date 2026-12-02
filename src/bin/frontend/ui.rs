@@ -33,7 +33,7 @@ impl ButtonRepeat {
         if self.count == 0 {
             return false;
         }
-        let pulse = self.count > 10;
+        let pulse = self.count > openmt2001::gameplay_values::panels::BUTTON_REPEAT_PAUSE_TICKS;
         self.count = self.count.saturating_add(1);
         pulse
     }

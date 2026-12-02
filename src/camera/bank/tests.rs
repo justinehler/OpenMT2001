@@ -71,8 +71,14 @@ fn target_setter_moves_coordinate_bits_but_preserves_current_sample_and_caches()
     assert_eq!(word(owner.primary(), 0x3c), 0x7f800000);
     assert_eq!(&owner.primary()[0x40..0x4c], &[0; 12]);
     assert_eq!(&owner.primary()[0x70..0x73], &[1, 1, 0]);
-    assert_eq!(word(owner.primary(), 0x74), 10);
-    assert_eq!(word(owner.primary(), 0x7c), 0x3fc90fdb);
+    assert_eq!(
+        word(owner.primary(), 0x74),
+        camera_values::SETTER_SMOOTHING_TICKS
+    );
+    assert_eq!(
+        word(owner.primary(), 0x7c),
+        camera_values::TARGET_ROTATION_WORDS[0]
+    );
     assert_eq!(&owner.primary()[0x80..0x88], &[0; 8]);
     preserved_outside(
         &p,
@@ -97,7 +103,10 @@ fn immediate_setter_bias_flags_and_mutation_mask_are_exact() {
         assert_eq!(word(owner.primary(), 0x34 + i * 4), value);
     }
     assert_eq!(&owner.primary()[0x70..0x73], &[0; 3]);
-    assert_eq!(word(owner.primary(), 0x74), 10);
+    assert_eq!(
+        word(owner.primary(), 0x74),
+        camera_values::SETTER_SMOOTHING_TICKS
+    );
     preserved_outside(
         &p,
         owner.primary(),
@@ -200,8 +209,8 @@ fn process_initialization_is_partial_and_cold_zero_is_only_a_starting_allocation
         (0x38, load_eye[1]),
         (0x3c, load_eye[2]),
         (0x68, 0x3f800000),
-        (0x74, 10),
-        (0x7c, 0x3fc90fdb),
+        (0x74, camera_values::SETTER_SMOOTHING_TICKS),
+        (0x7c, camera_values::TARGET_ROTATION_WORDS[0]),
         (0x9c, 50),
         (
             0xa0,
@@ -255,7 +264,10 @@ fn warm_world_reset_preserves_flags_current_sample_opaque_and_secondary() {
     let s = patterned(47, 13);
     let mut owner = bank(p, s);
     owner.reset_yaw();
-    assert_eq!(word(owner.primary(), 0x7c), 0xbfc90fdb);
+    assert_eq!(
+        word(owner.primary(), 0x7c),
+        camera_values::WORLD_RESET_YAW_WORD
+    );
     preserved_outside(&p, owner.primary(), &[(0x7c, 0x80)]);
     // An intervening producer can write yaw; final stores must not replay it.
     owner
@@ -305,7 +317,7 @@ fn warm_world_reset_preserves_flags_current_sample_opaque_and_secondary() {
 fn producer_seam_commits_one_authority_and_discards_failed_numeric_mutations() {
     let mut p = [0; RECORD_BYTES];
     put(&mut p, 0, 6);
-    put(&mut p, 0x74, 10);
+    put(&mut p, 0x74, camera_values::SETTER_SMOOTHING_TICKS);
     put(&mut p, 0x34, 0x41200000);
     let s = patterned(43, 13);
     let mut owner = bank(p, s);

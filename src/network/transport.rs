@@ -825,6 +825,14 @@ pub(crate) mod tests;
 
 #[cfg(test)]
 impl Owner {
+    /// Observe arrival without draining a promotion-gated worker's input.
+    pub(crate) fn has_unread_message(&self, slot: u8, message: &Message) -> bool {
+        self.lock().unwrap().transport.as_ref().unwrap().links[usize::from(slot)]
+            .as_ref()
+            .unwrap()
+            .stream
+            .has_unread_message(message)
+    }
     /// Shorten the silence limit so a live test need not wait a minute.
     pub(crate) fn silence_limit(&self, limit: Duration) {
         self.lock()

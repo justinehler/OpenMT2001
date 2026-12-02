@@ -1505,6 +1505,10 @@ mod tests {
         profile.input("Alice");
         profile.activate(0);
         assert!(profile.error.is_some());
+        // The temporary write succeeded; publishing over the blocking
+        // directory failed, rather than an unrelated registration operation.
+        assert!(scratch.0.join("profiles.tmp").is_file());
+        assert!(scratch.0.join("profiles.txt").is_dir());
         assert!(profile.visible && profile.first_registration);
         assert_eq!(profile.name.as_deref(), Some("Alice"));
         assert!(profile.store.names.is_empty());
