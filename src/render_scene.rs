@@ -2056,7 +2056,7 @@ fn assemble_with_style_internal(
         SurfaceMode::WaterQuality => 6,
         SurfaceMode::Diagnostic | SurfaceMode::StaticOpaque => 7,
         SurfaceMode::StaticLit | SurfaceMode::StaticCutout | SurfaceMode::LandlordMedallion => 8,
-        SurfaceMode::FacadeBlend => 9,
+        SurfaceMode::FacadeBlend | SurfaceMode::FacadeOpaque => 9,
         SurfaceMode::TreeFoliage => 10,
         SurfaceMode::ResultParticles
         | SurfaceMode::ResultFireworks
@@ -2469,6 +2469,7 @@ fn relight_city<'a>(
                 | SurfaceMode::StaticCutout
                 | SurfaceMode::StaticOpaque
                 | SurfaceMode::FacadeBlend
+                | SurfaceMode::FacadeOpaque
         ) {
             return Err("retained lighting leaves ordinary city material".into());
         }
@@ -2566,8 +2567,8 @@ fn relight_facades(
     if state.facades.is_empty() {
         return Ok(Vec::new());
     }
-    // Preserve b53's explicit enabled day/night route. Device capability
-    // selection is a separate input contract, not inferred from modern support.
+    // Keep the secondary candidate current while mode 2 is selected. The
+    // opaque pipeline ignores that image until the shared switch is enabled.
     let material = FacadeMaterial::select(diffuse, true, true)
         .ok_or("retained facade selector has no enabled material")?;
     let variant = match (material.texture, material.camera_coordinates) {
@@ -2585,8 +2586,10 @@ fn relight_facades(
             .secondary
             .as_ref()
             .ok_or("retained facade secondary missing")?;
-        if draw.mode != SurfaceMode::FacadeBlend
-            || inputs.len() != draw.vertices.len()
+        if !matches!(
+            draw.mode,
+            SurfaceMode::FacadeBlend | SurfaceMode::FacadeOpaque
+        ) || inputs.len() != draw.vertices.len()
             || secondary.uv.len() != inputs.len()
         {
             return Err("retained facade topology changed".into());
@@ -2594,6 +2597,11 @@ fn relight_facades(
     }
     let mut changed = Vec::new();
     for (index, inputs) in &state.facades {
+        draws[*index].mode = if state.effects_enabled {
+            SurfaceMode::FacadeBlend
+        } else {
+            SurfaceMode::FacadeOpaque
+        };
         let secondary = draws[*index].secondary.as_mut().unwrap();
         secondary.width = image.width;
         secondary.height = image.height;
@@ -2946,6 +2954,18 @@ impl Scene {
                 SurfaceMode::WaterFirst => route != Route::Fallback,
                 SurfaceMode::WaterQuality => route == Route::FirstAndQuality,
                 SurfaceMode::Clouds => enabled,
+                SurfaceMode::FacadeBlend | SurfaceMode::FacadeOpaque => {
+                    let mode = if enabled {
+                        SurfaceMode::FacadeBlend
+                    } else {
+                        SurfaceMode::FacadeOpaque
+                    };
+                    if draw.mode != mode {
+                        draw.mode = mode;
+                        changed.push(index);
+                    }
+                    continue;
+                }
                 _ => continue,
             };
             let count = if visible {
@@ -3400,6 +3420,18 @@ impl Scene {
                 .filter(|draw| draw.mode == SurfaceMode::Clouds)
             {
                 draw.active_vertices = Some(0);
+            }
+        }
+        for draw in &mut self.draws {
+            if matches!(
+                draw.mode,
+                SurfaceMode::FacadeBlend | SurfaceMode::FacadeOpaque
+            ) {
+                draw.mode = if state.effects_enabled {
+                    SurfaceMode::FacadeBlend
+                } else {
+                    SurfaceMode::FacadeOpaque
+                };
             }
         }
         Ok(())
@@ -5382,6 +5414,10 @@ mod draw_distance_tests;
 #[cfg(test)]
 #[path = "render_scene/effects_tests.rs"]
 mod effects_tests;
+
+#[cfg(test)]
+#[path = "render_scene/facade_effects_tests.rs"]
+mod facade_effects_tests;
 
 #[cfg(any(test, feature = "test-support"))]
 impl Scene {

@@ -119,6 +119,8 @@ pub enum SurfaceMode {
     StaticCutout,
     /// Opaque state-1 page pass, also the original state-2 facade fallback.
     StaticOpaque,
+    /// Original mode-2 facade fallback, retaining dormant secondary data.
+    FacadeOpaque,
     /// Original state 6/7: stage 1 blends texture with current RGB using
     /// stage-0 alpha (texture alpha multiplied by prepared diffuse alpha).
     FacadeBlend,
@@ -199,6 +201,15 @@ fn city_draw_order<'a, T>(
         .chain(lights.points.iter().filter_map(|&index| city.get(index)))
         .chain(particles)
         .chain(lights.pools.iter().filter_map(|&index| city.get(index)))
+}
+
+fn retained_material_compatible(before: SurfaceMode, after: SurfaceMode) -> bool {
+    before == after
+        || matches!(
+            (before, after),
+            (SurfaceMode::FacadeBlend, SurfaceMode::FacadeOpaque)
+                | (SurfaceMode::FacadeOpaque, SurfaceMode::FacadeBlend)
+        )
 }
 
 fn diffuse_fragment_constants(mode: SurfaceMode) -> &'static [(&'static str, f64)] {
@@ -526,6 +537,7 @@ impl Renderer {
                     | SurfaceMode::StaticLit
                     | SurfaceMode::StaticCutout
                     | SurfaceMode::StaticOpaque
+                    | SurfaceMode::FacadeOpaque
                     | SurfaceMode::FacadeBlend
                     | SurfaceMode::LandlordMedallion
             );
@@ -549,6 +561,7 @@ impl Renderer {
                 mode,
                 SurfaceMode::Diagnostic
                     | SurfaceMode::StaticOpaque
+                    | SurfaceMode::FacadeOpaque
                     | SurfaceMode::StaticCutout
                     | SurfaceMode::FacadeBlend
             ) {
@@ -721,6 +734,7 @@ impl Renderer {
                         | SurfaceMode::Celestial
                         | SurfaceMode::StaticLit
                         | SurfaceMode::StaticOpaque
+                        | SurfaceMode::FacadeOpaque
                         | SurfaceMode::LandlordMedallion => "static_fragment",
                         SurfaceMode::StaticCutout => "cutout_fragment",
                         SurfaceMode::TreeFoliage => "tree_fragment",
@@ -1112,8 +1126,8 @@ impl Renderer {
         self.aspect_ui = aspect_ui;
     }
 
-    /// Update a retained surface. Primary image, pipeline and maximum vertex
-    /// count stay fixed. FacadeBlend may select its retained day/night secondary.
+    /// Update a retained surface while keeping its primary image and capacity.
+    /// The facade pair may switch between opaque and secondary-texture pipelines.
     pub fn update_surface(
         &self,
         scene: &mut PreparedScene,
@@ -1126,7 +1140,9 @@ impl Renderer {
             .draws
             .get_mut(index)
             .ok_or("missing retained surface")?;
-        if surface.mode != draw.mode || draw.vertices.len() as u64 * 56 > surface.vertices.size() {
+        if !retained_material_compatible(surface.mode, draw.mode)
+            || draw.vertices.len() as u64 * 56 > surface.vertices.size()
+        {
             return Err("retained surface layout changed".into());
         }
         let expanded = expand_vertices(draw)?;
@@ -1134,6 +1150,7 @@ impl Renderer {
         if let Some(secondary) = self.retained_facade_image(draw)? {
             self.bind_retained_facade(surface, secondary);
         }
+        surface.mode = draw.mode;
         self.queue.write_buffer(
             &surface.camera,
             surface.camera_offset,
@@ -1162,7 +1179,7 @@ impl Renderer {
             .draws
             .get_mut(index)
             .ok_or("missing retained surface")?;
-        if surface.mode != draw.mode {
+        if !retained_material_compatible(surface.mode, draw.mode) {
             return Err("dynamic surface material changed".into());
         }
         let bytes = draw.vertices.len() as u64 * 56;
@@ -1177,8 +1194,8 @@ impl Renderer {
         self.update_surface(scene, index, draw, camera, fog)
     }
 
-    /// Update dynamic vertices before one batch camera upload. Primary image,
-    /// pipeline and camera slots stay fixed. FacadeBlend can rebind its secondary.
+    /// Update dynamic vertices before one batch camera upload. Primary images
+    /// and camera slots stay fixed; the facade pair can switch its pipeline.
     pub fn update_dynamic_vertices(
         &self,
         scene: &mut PreparedScene,
@@ -1189,13 +1206,14 @@ impl Renderer {
             .draws
             .get_mut(index)
             .ok_or("missing retained surface")?;
-        if surface.mode != draw.mode {
+        if !retained_material_compatible(surface.mode, draw.mode) {
             return Err("dynamic surface material changed".into());
         }
         let expanded = expand_vertices(draw)?;
         if let Some(secondary) = self.retained_facade_image(draw)? {
             self.bind_retained_facade(surface, secondary);
         }
+        surface.mode = draw.mode;
         let bytes = draw.vertices.len() as u64 * 56;
         if bytes > surface.vertices.size() {
             surface.vertices = self.device.create_buffer(&wgpu::BufferDescriptor {
@@ -1242,7 +1260,7 @@ impl Renderer {
         let mut facades = Vec::new();
         for (index, draw) in updates {
             let surface = scene.draws.get(*index).ok_or("missing retained surface")?;
-            if surface.mode != draw.mode {
+            if !retained_material_compatible(surface.mode, draw.mode) {
                 return Err("dynamic surface material changed".into());
             }
             let offset = expanded.len() as u64 * 56;
@@ -1267,6 +1285,9 @@ impl Renderer {
                 self.update_dynamic_vertices(scene, *index, draw)?;
             }
             return Ok(());
+        }
+        for (index, draw) in updates {
+            scene.draws[*index].mode = draw.mode;
         }
         for (index, secondary) in facades {
             self.bind_retained_facade(&mut scene.draws[index], secondary);
@@ -1814,7 +1835,7 @@ impl Renderer {
             SurfaceMode::Clouds => &self.cloud_pipeline,
             SurfaceMode::StaticLit => &self.static_pipeline,
             SurfaceMode::StaticCutout => &self.static_cutout_pipeline,
-            SurfaceMode::StaticOpaque => &self.static_opaque_pipeline,
+            SurfaceMode::StaticOpaque | SurfaceMode::FacadeOpaque => &self.static_opaque_pipeline,
             SurfaceMode::FacadeBlend => &self.facade_pipeline,
             SurfaceMode::LandlordMedallion => &self.landlord_medallion_pipeline,
             SurfaceMode::WaterBase => &self.water_pipeline,
@@ -1984,6 +2005,10 @@ impl Renderer {
 mod pavement_tests;
 
 #[cfg(test)]
+#[path = "render/facade_option_tests.rs"]
+mod facade_option_tests;
+
+#[cfg(test)]
 mod anisotropy_tests;
 
 /// No viewport/scissor override outside the opt-in UI pass; its shift retains
@@ -2124,6 +2149,7 @@ fn expand_vertices(draw: &TexturedDraw<'_>) -> Result<Vec<[f32; 14]>, String> {
     if matches!(
         draw.mode,
         SurfaceMode::FacadeBlend
+            | SurfaceMode::FacadeOpaque
             | SurfaceMode::Clouds
             | SurfaceMode::WaterFirst
             | SurfaceMode::WaterQuality
@@ -2159,7 +2185,9 @@ fn expand_vertices(draw: &TexturedDraw<'_>) -> Result<Vec<[f32; 14]>, String> {
             }
             if let Some(secondary) = &draw.secondary {
                 out[11..13].copy_from_slice(&secondary.uv[i]);
-                out[13] = f32::from(secondary.diffuse_alpha) / 255.;
+                if draw.mode != SurfaceMode::FacadeOpaque {
+                    out[13] = f32::from(secondary.diffuse_alpha) / 255.;
+                }
             }
             if let Some(alpha) = draw.diffuse_alpha {
                 out[13] = f32::from(alpha[i]) / 255.;
