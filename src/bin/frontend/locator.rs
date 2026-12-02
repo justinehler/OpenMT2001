@@ -6985,6 +6985,26 @@ mod tests {
             if name == "OPENMT2001_SAVE_ONE" {
                 let mut retail = 0;
                 let mut apartments = 0;
+                // 0x40c890 toggles the retained history choices; 0x40c480 /
+                // 0x40c500 preserve them across navigation and close/reopen.
+                let mut previous_apartment = false;
+                let apartment_values = |building: usize, previous| {
+                    let record = &scene.inspection_buildings[building]
+                        .business()
+                        .unwrap()
+                        .record;
+                    // 0x40b1d0 reads the selected periods from this building's
+                    // supplied record, rather than assuming a fixed occupancy.
+                    let row = crate::business_adjustment::Apartment::from_record(
+                        record, previous, previous,
+                    )
+                    .unwrap();
+                    (row.tenants, row.total_rent)
+                };
+                let shown_apartment = |panel: &crate::business_adjustment::State| {
+                    let row = panel.apartment.as_ref().unwrap();
+                    (row.tenants, row.total_rent)
+                };
                 for building in 0..scene.inspection_buildings.len() {
                     if let Some(mut panel) = adjustment.open(&scene, building).unwrap() {
                         panel.prepare(&adjustment, &renderer).unwrap();
@@ -7006,13 +7026,21 @@ mod tests {
                             );
                         }
                         if apartment {
+                            assert_eq!(
+                                shown_apartment(&panel),
+                                apartment_values(building, previous_apartment)
+                            );
                             for point in [[619, 475], [1042, 475]] {
                                 panel.pointer(&adjustment, Some(point));
                                 assert!(!panel.mouse(true));
                                 assert!(!panel.mouse(false));
                             }
+                            previous_apartment = !previous_apartment;
                             panel.prepare(&adjustment, &renderer).unwrap();
-                            assert_eq!(panel.apartment.as_ref().unwrap().tenants, 0);
+                            assert_eq!(
+                                shown_apartment(&panel),
+                                apartment_values(building, previous_apartment)
+                            );
                             #[cfg(feature = "capture")]
                             if let Ok(prefix) = std::env::var("OPENMT2001_LOCATOR_CAPTURE")
                                 && apartments == 0
@@ -7029,7 +7057,10 @@ mod tests {
                             assert!(!panel.mouse(true));
                             panel.pointer(&adjustment, None);
                             assert!(!panel.mouse(false));
-                            assert_eq!(panel.apartment.as_ref().unwrap().tenants, 0);
+                            assert_eq!(
+                                shown_apartment(&panel),
+                                apartment_values(building, previous_apartment)
+                            );
                         }
                         if apartment && apartments == 0 {
                             panel.pointer(&adjustment, Some([86, 418]));
@@ -7039,7 +7070,10 @@ mod tests {
                             assert_ne!(target, building);
                             panel = adjustment.navigate(&scene, &panel, target).unwrap();
                             assert_eq!(panel.building, target);
-                            assert_eq!(panel.apartment.as_ref().unwrap().tenants, 0);
+                            assert_eq!(
+                                shown_apartment(&panel),
+                                apartment_values(target, previous_apartment)
+                            );
                             panel.prepare(&adjustment, &renderer).unwrap();
                             #[cfg(feature = "capture")]
                             if let Ok(prefix) = std::env::var("OPENMT2001_LOCATOR_CAPTURE") {
