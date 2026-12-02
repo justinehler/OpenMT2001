@@ -1151,7 +1151,7 @@ impl Adapter {
         let mut lighting_normals = Vec::new();
         for (page, range) in parts {
             let mut draw = OwnedDraw::texture_page(
-                SurfaceMode::StaticLit,
+                SurfaceMode::StaticCutout,
                 page.width,
                 page.height,
                 page.rgba.clone(),
@@ -1544,6 +1544,11 @@ mod tests {
         }
         let (open, _, spans) = draw(Some(0));
         assert_eq!(spans.len(), 2);
+        assert!(
+            open.iter()
+                .all(|draw| draw.mode == SurfaceMode::StaticCutout),
+            "generated storefront rows must use alpha-tested replacement draws"
+        );
         let (_, _, _, lighting) = restored_draws_with_lighting(
             &buildings,
             &[],

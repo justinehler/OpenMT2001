@@ -911,6 +911,14 @@ impl Intro {
                             .ok_or("dust draw lost prepared resources")?,
                     );
                 }
+                self.renderer.draw_city_with_pavement_labels(
+                    &self.frame_target.world_color_view,
+                    &self.frame_target.world_depth_view,
+                    &view.prepared,
+                    &self.sidewalk_labels,
+                    view.dust.prepared.as_ref().filter(|_| view.dust.active),
+                    &view.scene.city_light_passes(),
+                );
                 for index in 0..self.mr_monopoly_draws {
                     self.renderer.update_camera(
                         &self.mr_monopoly,

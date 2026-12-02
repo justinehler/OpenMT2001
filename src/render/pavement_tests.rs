@@ -47,3 +47,27 @@ fn pavement_names_precede_glow_when_volume_pass_is_absent() {
     assert!(std::ptr::eq(ordered[1], &names[0]));
     assert!(std::ptr::eq(ordered[2], &city[1]));
 }
+
+#[test]
+fn late_city_lights_follow_appended_actors_details_and_dust() {
+    // Invented owner indices: sky, wall, road point, pool volume/glow,
+    // lamp point, tree, actor, scaffold, smoke and pulse.
+    let city: Vec<_> = (0..11).collect();
+    let lettering = [20];
+    let dust = [21];
+    let lights = CityLightPasses {
+        points: vec![2],
+        pools: vec![3, 4, 5],
+    };
+    let ordered = city_draw_order(&city, &lettering, &dust, &lights)
+        .copied()
+        .collect::<Vec<_>>();
+    assert_eq!(ordered, vec![0, 1, 20, 6, 7, 8, 9, 10, 2, 21, 3, 4, 5]);
+    let mut all = ordered.clone();
+    all.sort();
+    let mut expected = city;
+    expected.extend(lettering);
+    expected.extend(dust);
+    expected.sort();
+    assert_eq!(all, expected, "every draw must be emitted exactly once");
+}

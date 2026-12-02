@@ -115,8 +115,12 @@ pub enum SurfaceMode {
     Clouds,
     /// Original state 1 with prepared diffuse and specular vertex colors.
     StaticLit,
+    /// Original mode 3: culled, alpha-tested replacement with depth writes.
+    StaticCutout,
     /// Opaque state-1 page pass, also the original state-2 facade fallback.
     StaticOpaque,
+    /// Original mode-2 facade fallback, retaining dormant secondary data.
+    FacadeOpaque,
     /// Original state 6/7: stage 1 blends texture with current RGB using
     /// stage-0 alpha (texture alpha multiplied by prepared diffuse alpha).
     FacadeBlend,
@@ -155,11 +159,68 @@ fn pavement_draw_order<'a, T>(
     city[..at].iter().chain(lettering).chain(&city[at..])
 }
 
+/// Draw ownership of the original late city-light passes. Indices stay stable
+/// while dynamic owners append other city geometry to the retained scene.
+#[derive(Default)]
+pub struct CityLightPasses {
+    pub points: Vec<usize>,
+    pub pools: Vec<usize>,
+}
+
+fn city_draw_order<'a, T>(
+    city: &'a [T],
+    lettering: &'a [T],
+    particles: &'a [T],
+    lights: &'a CityLightPasses,
+) -> impl Iterator<Item = &'a T> + Clone {
+    let at = lights
+        .pools
+        .iter()
+        .copied()
+        .filter(|&index| index < city.len())
+        .min()
+        .unwrap_or(city.len());
+    let ordinary = move |(index, _): &(usize, &T)| {
+        !lights.points.contains(index) && !lights.pools.contains(index)
+    };
+    // Preserve the pavement pass's place among city owners while extracting
+    // only explicitly owned light draws. Vehicle halos stay with their owner.
+    city.iter()
+        .enumerate()
+        .take(at)
+        .filter(ordinary)
+        .map(|(_, draw)| draw)
+        .chain(lettering)
+        .chain(
+            city.iter()
+                .enumerate()
+                .skip(at)
+                .filter(ordinary)
+                .map(|(_, draw)| draw),
+        )
+        .chain(lights.points.iter().filter_map(|&index| city.get(index)))
+        .chain(particles)
+        .chain(lights.pools.iter().filter_map(|&index| city.get(index)))
+}
+
+fn retained_material_compatible(before: SurfaceMode, after: SurfaceMode) -> bool {
+    before == after
+        || matches!(
+            (before, after),
+            (SurfaceMode::FacadeBlend, SurfaceMode::FacadeOpaque)
+                | (SurfaceMode::FacadeOpaque, SurfaceMode::FacadeBlend)
+        )
+}
+
 fn diffuse_fragment_constants(mode: SurfaceMode) -> &'static [(&'static str, f64)] {
     // State1 UI uses -0.5, while state12 fireworks use zero (00458fb0).
     // These draws share their color/alpha shader, not their mip bias.
     match mode {
         SurfaceMode::Overlay | SurfaceMode::UiDepth => &[("diffuse_mip_bias", -0.5)],
+        SurfaceMode::StaticCutout => &[(
+            "cutout_alpha_ref",
+            crate::gameplay_values::render::DETAIL_ALPHA_REF,
+        )],
         _ => &[],
     }
 }
@@ -297,6 +358,7 @@ pub struct Renderer {
     ui_depth_pipeline: wgpu::RenderPipeline,
     single_sample_ui: Option<[wgpu::RenderPipeline; 2]>,
     static_pipeline: wgpu::RenderPipeline,
+    static_cutout_pipeline: wgpu::RenderPipeline,
     sky_pipeline: wgpu::RenderPipeline,
     star_pipeline: wgpu::RenderPipeline,
     star_size: Option<wgpu::Buffer>,
@@ -311,6 +373,7 @@ pub struct Renderer {
     cloud_pipeline: wgpu::RenderPipeline,
     static_opaque_pipeline: wgpu::RenderPipeline,
     facade_pipeline: wgpu::RenderPipeline,
+    facade_opaque_pipeline: wgpu::RenderPipeline,
     landlord_medallion_pipeline: wgpu::RenderPipeline,
     water_pipeline: wgpu::RenderPipeline,
     water_fallback_pipeline: wgpu::RenderPipeline,
@@ -453,6 +516,55 @@ impl Renderer {
                 immediate_size: 0,
             })
         });
+        // Retained facades can switch their fragment operation without
+        // rebuilding bindings. Automatic layouts are pipeline-exclusive, so
+        // both routes use this exact layout, including the dormant image.
+        let facade_bindings = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("shared facade bindings"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: std::num::NonZeroU64::new(96),
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+            ],
+        });
+        let facade_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("shared facade pipeline layout"),
+            bind_group_layouts: &[Some(&facade_bindings)],
+            immediate_size: 0,
+        });
         let make_pipeline = |mode: SurfaceMode, sample_count| {
             let scaled_stars = mode == SurfaceMode::Stars && logical_size.is_some();
             let water = matches!(
@@ -473,7 +585,9 @@ impl Renderer {
                 SurfaceMode::Sky
                     | SurfaceMode::Celestial
                     | SurfaceMode::StaticLit
+                    | SurfaceMode::StaticCutout
                     | SurfaceMode::StaticOpaque
+                    | SurfaceMode::FacadeOpaque
                     | SurfaceMode::FacadeBlend
                     | SurfaceMode::LandlordMedallion
             );
@@ -495,7 +609,11 @@ impl Renderer {
                 })
             } else if matches!(
                 mode,
-                SurfaceMode::Diagnostic | SurfaceMode::StaticOpaque | SurfaceMode::FacadeBlend
+                SurfaceMode::Diagnostic
+                    | SurfaceMode::StaticOpaque
+                    | SurfaceMode::FacadeOpaque
+                    | SurfaceMode::StaticCutout
+                    | SurfaceMode::FacadeBlend
             ) {
                 None
             } else {
@@ -535,7 +653,9 @@ impl Renderer {
             };
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("scene surfaces"),
-                layout: if matches!(mode, SurfaceMode::Overlay | SurfaceMode::UiDepth) {
+                layout: if matches!(mode, SurfaceMode::FacadeBlend | SurfaceMode::FacadeOpaque) {
+                    Some(&facade_layout)
+                } else if matches!(mode, SurfaceMode::Overlay | SurfaceMode::UiDepth) {
                     ui_layout.as_ref()
                 } else {
                     None
@@ -666,7 +786,9 @@ impl Renderer {
                         | SurfaceMode::Celestial
                         | SurfaceMode::StaticLit
                         | SurfaceMode::StaticOpaque
+                        | SurfaceMode::FacadeOpaque
                         | SurfaceMode::LandlordMedallion => "static_fragment",
+                        SurfaceMode::StaticCutout => "cutout_fragment",
                         SurfaceMode::TreeFoliage => "tree_fragment",
                         SurfaceMode::ChimneySmoke => "smoke_fragment",
                         SurfaceMode::FacadeBlend => "facade_fragment",
@@ -709,6 +831,7 @@ impl Renderer {
         let water_first_pipeline = make_pipeline(SurfaceMode::WaterFirst, sample_count);
         let water_quality_pipeline = make_pipeline(SurfaceMode::WaterQuality, sample_count);
         let static_pipeline = make_pipeline(SurfaceMode::StaticLit, sample_count);
+        let static_cutout_pipeline = make_pipeline(SurfaceMode::StaticCutout, sample_count);
         let sky_pipeline = make_pipeline(SurfaceMode::Sky, sample_count);
         let star_pipeline = make_pipeline(SurfaceMode::Stars, sample_count);
         let result_particle_pipeline = make_pipeline(SurfaceMode::ResultParticles, sample_count);
@@ -722,6 +845,7 @@ impl Renderer {
         let cloud_pipeline = make_pipeline(SurfaceMode::Clouds, sample_count);
         let static_opaque_pipeline = make_pipeline(SurfaceMode::StaticOpaque, sample_count);
         let facade_pipeline = make_pipeline(SurfaceMode::FacadeBlend, sample_count);
+        let facade_opaque_pipeline = make_pipeline(SurfaceMode::FacadeOpaque, sample_count);
         let landlord_medallion_pipeline =
             make_pipeline(SurfaceMode::LandlordMedallion, sample_count);
         let surface_sampler = device.create_sampler(&surface_sampler_descriptor(1));
@@ -760,8 +884,10 @@ impl Renderer {
             celestial_pipeline,
             cloud_pipeline,
             static_pipeline,
+            static_cutout_pipeline,
             static_opaque_pipeline,
             facade_pipeline,
+            facade_opaque_pipeline,
             landlord_medallion_pipeline,
             water_fallback_pipeline,
             water_first_pipeline,
@@ -943,6 +1069,30 @@ impl Renderer {
         );
     }
 
+    /// Submit late city points, dust and lamps after all retained city owners.
+    pub fn draw_city_with_pavement_labels(
+        &self,
+        target: &wgpu::TextureView,
+        depth: &wgpu::TextureView,
+        city: &PreparedScene,
+        lettering: &PreparedScene,
+        particles: Option<&PreparedScene>,
+        lights: &CityLightPasses,
+    ) {
+        self.submit(
+            target,
+            depth,
+            city_draw_order(
+                &city.draws,
+                &lettering.draws,
+                particles.map_or(&[][..], |scene| scene.draws.as_slice()),
+                lights,
+            ),
+            false,
+            false,
+        );
+    }
+
     /// Refresh a GUI scene, retaining camera/vertex buffers and bindings for
     /// unchanged materials. Different textures or modes replace only that draw;
     /// a different draw count prepares the complete new layout.
@@ -1030,8 +1180,8 @@ impl Renderer {
         self.aspect_ui = aspect_ui;
     }
 
-    /// Update a retained surface. Primary image, pipeline and maximum vertex
-    /// count stay fixed. FacadeBlend may select its retained day/night secondary.
+    /// Update a retained surface while keeping its primary image and capacity.
+    /// The facade pair may switch between opaque and secondary-texture pipelines.
     pub fn update_surface(
         &self,
         scene: &mut PreparedScene,
@@ -1044,7 +1194,9 @@ impl Renderer {
             .draws
             .get_mut(index)
             .ok_or("missing retained surface")?;
-        if surface.mode != draw.mode || draw.vertices.len() as u64 * 56 > surface.vertices.size() {
+        if !retained_material_compatible(surface.mode, draw.mode)
+            || draw.vertices.len() as u64 * 56 > surface.vertices.size()
+        {
             return Err("retained surface layout changed".into());
         }
         let expanded = expand_vertices(draw)?;
@@ -1052,6 +1204,7 @@ impl Renderer {
         if let Some(secondary) = self.retained_facade_image(draw)? {
             self.bind_retained_facade(surface, secondary);
         }
+        surface.mode = draw.mode;
         self.queue.write_buffer(
             &surface.camera,
             surface.camera_offset,
@@ -1080,7 +1233,7 @@ impl Renderer {
             .draws
             .get_mut(index)
             .ok_or("missing retained surface")?;
-        if surface.mode != draw.mode {
+        if !retained_material_compatible(surface.mode, draw.mode) {
             return Err("dynamic surface material changed".into());
         }
         let bytes = draw.vertices.len() as u64 * 56;
@@ -1095,8 +1248,8 @@ impl Renderer {
         self.update_surface(scene, index, draw, camera, fog)
     }
 
-    /// Update dynamic vertices before one batch camera upload. Primary image,
-    /// pipeline and camera slots stay fixed. FacadeBlend can rebind its secondary.
+    /// Update dynamic vertices before one batch camera upload. Primary images
+    /// and camera slots stay fixed; the facade pair can switch its pipeline.
     pub fn update_dynamic_vertices(
         &self,
         scene: &mut PreparedScene,
@@ -1107,13 +1260,14 @@ impl Renderer {
             .draws
             .get_mut(index)
             .ok_or("missing retained surface")?;
-        if surface.mode != draw.mode {
+        if !retained_material_compatible(surface.mode, draw.mode) {
             return Err("dynamic surface material changed".into());
         }
         let expanded = expand_vertices(draw)?;
         if let Some(secondary) = self.retained_facade_image(draw)? {
             self.bind_retained_facade(surface, secondary);
         }
+        surface.mode = draw.mode;
         let bytes = draw.vertices.len() as u64 * 56;
         if bytes > surface.vertices.size() {
             surface.vertices = self.device.create_buffer(&wgpu::BufferDescriptor {
@@ -1160,7 +1314,7 @@ impl Renderer {
         let mut facades = Vec::new();
         for (index, draw) in updates {
             let surface = scene.draws.get(*index).ok_or("missing retained surface")?;
-            if surface.mode != draw.mode {
+            if !retained_material_compatible(surface.mode, draw.mode) {
                 return Err("dynamic surface material changed".into());
             }
             let offset = expanded.len() as u64 * 56;
@@ -1185,6 +1339,9 @@ impl Renderer {
                 self.update_dynamic_vertices(scene, *index, draw)?;
             }
             return Ok(());
+        }
+        for (index, draw) in updates {
+            scene.draws[*index].mode = draw.mode;
         }
         for (index, secondary) in facades {
             self.bind_retained_facade(&mut scene.draws[index], secondary);
@@ -1731,7 +1888,9 @@ impl Renderer {
             SurfaceMode::Celestial => &self.celestial_pipeline,
             SurfaceMode::Clouds => &self.cloud_pipeline,
             SurfaceMode::StaticLit => &self.static_pipeline,
+            SurfaceMode::StaticCutout => &self.static_cutout_pipeline,
             SurfaceMode::StaticOpaque => &self.static_opaque_pipeline,
+            SurfaceMode::FacadeOpaque => &self.facade_opaque_pipeline,
             SurfaceMode::FacadeBlend => &self.facade_pipeline,
             SurfaceMode::LandlordMedallion => &self.landlord_medallion_pipeline,
             SurfaceMode::WaterBase => &self.water_pipeline,
@@ -1901,6 +2060,10 @@ impl Renderer {
 mod pavement_tests;
 
 #[cfg(test)]
+#[path = "render/facade_option_tests.rs"]
+mod facade_option_tests;
+
+#[cfg(test)]
 mod anisotropy_tests;
 
 /// No viewport/scissor override outside the opt-in UI pass; its shift retains
@@ -2041,6 +2204,7 @@ fn expand_vertices(draw: &TexturedDraw<'_>) -> Result<Vec<[f32; 14]>, String> {
     if matches!(
         draw.mode,
         SurfaceMode::FacadeBlend
+            | SurfaceMode::FacadeOpaque
             | SurfaceMode::Clouds
             | SurfaceMode::WaterFirst
             | SurfaceMode::WaterQuality
@@ -2076,7 +2240,9 @@ fn expand_vertices(draw: &TexturedDraw<'_>) -> Result<Vec<[f32; 14]>, String> {
             }
             if let Some(secondary) = &draw.secondary {
                 out[11..13].copy_from_slice(&secondary.uv[i]);
-                out[13] = f32::from(secondary.diffuse_alpha) / 255.;
+                if draw.mode != SurfaceMode::FacadeOpaque {
+                    out[13] = f32::from(secondary.diffuse_alpha) / 255.;
+                }
             }
             if let Some(alpha) = draw.diffuse_alpha {
                 out[13] = f32::from(alpha[i]) / 255.;

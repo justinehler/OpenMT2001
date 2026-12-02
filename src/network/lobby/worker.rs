@@ -69,7 +69,7 @@ pub enum MapStatus {
 enum MapState {
     Idle,
     Prompt,
-    Downloading(Option<crate::skirmish_maps::Download>),
+    Downloading,
     Failed,
 }
 /// Frozen admitted lobby and the authority seed. Only the worker mints this.
@@ -996,7 +996,7 @@ fn run(
                             }
                             Ok(Some(None)) => {
                                 request_map(owner, &peers, authority, &ticket)?;
-                                map = MapState::Downloading(None);
+                                map = MapState::Downloading;
                                 pending = Some(Update::Map(MapStatus::Downloading));
                             }
                             Ok(Some(Some(checksum))) if checksum != start.content.map_checksum => {
@@ -1009,27 +1009,15 @@ fn run(
                     }
                     // The write-failure notice already shows; later pieces have nowhere to go.
                     Message::MapChunk(_) if !host && matches!(map, MapState::Failed) => {}
-                    Message::MapChunk(chunk)
-                        if !host && matches!(map, MapState::Downloading(_)) =>
-                    {
+                    Message::MapChunk(chunk) if !host && matches!(map, MapState::Downloading) => {
                         let ticket = starting.as_ref().ok_or("Map transfer without Start")?;
                         if chunk.name != ticket.view.snapshot.settings.map {
                             return Err("Unexpected map transfer.".into());
                         }
-                        let MapState::Downloading(download) = &mut map else {
-                            continue;
-                        };
-                        match receive_map_piece(scripts, download, &chunk) {
-                            Ok(false) => (),
-                            Ok(true) => {
-                                map = MapState::Idle;
-                                pending = Some(Update::Prepare(ticket.clone()));
-                            }
-                            Err(error) => {
-                                eprintln!("Cannot write the downloaded map: {error}");
-                                map = MapState::Failed;
-                                pending = Some(Update::Map(MapStatus::WriteFailed));
-                            }
+                        if let Err(error) = receive_map_piece(scripts, &chunk) {
+                            eprintln!("Cannot accept the downloaded map: {error}");
+                            map = MapState::Failed;
+                            pending = Some(Update::Map(MapStatus::WriteFailed));
                         }
                     }
                     Message::MapRequest(name) if host && prepared && !committed => {
@@ -1466,7 +1454,7 @@ fn run(
                             authority,
                             starting.as_ref().ok_or("Map download without Start")?,
                         )?;
-                        map = MapState::Downloading(None);
+                        map = MapState::Downloading;
                         pending = Some(Update::Map(MapStatus::Downloading));
                     }
                     continue;
@@ -1795,31 +1783,20 @@ fn request_map(
         )
         .map_err(|e| e.to_string())
 }
-/// Write one received piece, opening the file on the first (0x450a30 kind 14).
-/// Returns true once the final piece has been written and the map installed.
+/// Supplied scripts are read-only, including maps that differ from a peer's.
+/// Until downloads have an engine-owned overlay, refuse before opening a file.
 fn receive_map_piece(
     scripts: Option<&Path>,
-    download: &mut Option<crate::skirmish_maps::Download>,
     chunk: &network::map_transfer::Chunk,
-) -> Result<bool, String> {
-    let file = match download {
-        Some(file) => file,
-        None => {
-            let scripts = scripts.ok_or("Map transfer without a map folder")?;
-            let name = std::str::from_utf8(&chunk.name)
-                .map_err(|_| "unsafe or excluded Skirmish map basename")?;
-            download.insert(crate::skirmish_maps::Download::create(scripts, name)?)
-        }
-    };
-    file.write(&chunk.data)?;
-    if !chunk.last {
-        return Ok(false);
-    }
-    download
-        .take()
-        .ok_or("Map transfer file missing")?
-        .finish()?;
-    Ok(true)
+) -> Result<(), String> {
+    scripts.ok_or("Map transfer without a map folder")?;
+    let name =
+        std::str::from_utf8(&chunk.name).map_err(|_| "unsafe or excluded Skirmish map basename")?;
+    crate::skirmish_maps::check_name(name)?;
+    Err(
+        "Map download refused: supplied game data is read-only; a matching local map is required"
+            .into(),
+    )
 }
 
 /// Host relay: sends `packet` to the connected peer of every row it reaches, except the

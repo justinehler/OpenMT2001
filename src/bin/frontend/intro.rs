@@ -3251,11 +3251,13 @@ impl Intro {
         for layer in frontend_draw::layers(review) {
             match layer {
                 frontend_draw::Layer::Background => {
-                    self.renderer.draw_prepared_with_pavement_labels(
+                    self.renderer.draw_city_with_pavement_labels(
                         &self.frame_target.world_color_view,
                         &self.frame_target.world_depth_view,
                         &self.prepared,
                         &self.sidewalk_labels,
+                        None,
+                        &self.assets.scene.city_light_passes(),
                     );
                     self.renderer.draw_world_overlay(
                         &self.frame_target.world_color_view,

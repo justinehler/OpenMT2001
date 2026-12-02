@@ -221,7 +221,11 @@ impl SceneBuilding {
         &self,
         precision: crate::x87::Precision,
     ) -> Result<Vec<[f32; 3]>, String> {
-        let prepared = crate::geometry::prepare_with_precision(&self.layers, precision);
+        let prepared = crate::geometry::prepare_building_with_precision(
+            &self.layers,
+            self.spec.kind,
+            precision,
+        );
         let points = crate::geometry::entrance_positions_with_precision(&prepared, precision)?;
         let [mut width, mut depth] = self.canonical_size.map(f32::from);
         if self.selected.transposed {

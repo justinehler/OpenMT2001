@@ -120,6 +120,18 @@ fn static_fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     return apply_fog(vec4(clamp(in.color * texel.rgb + in.specular, vec3(0.0), vec3(1.0)), texel.a * in.diffuse_alpha), in.eye_depth);
 }
 
+override cutout_alpha_ref: f32 = 0.0;
+
+@fragment
+fn cutout_fragment(in: VertexOutput) -> @location(0) vec4<f32> {
+    let texel = textureSampleBias(surface_texture, surface_sampler, in.uv, -0.5);
+    let alpha = texel.a * in.diffuse_alpha;
+    if alpha <= cutout_alpha_ref {
+        discard;
+    }
+    return apply_fog(vec4(clamp(in.color * texel.rgb + in.specular, vec3(0.0), vec3(1.0)), alpha), in.eye_depth);
+}
+
 @fragment
 fn facade_fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let texel = textureSampleBias(surface_texture, surface_sampler, in.uv, -0.5);
