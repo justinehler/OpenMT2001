@@ -182,7 +182,7 @@ fn move_only_cut_loading_and_join_return_reconcile_only_newest_observation() {
     );
 }
 #[test]
-fn menu_pcm_uses_current_suspended_state_and_old_generation_never_appends() {
+fn new_menu_pcm_runs_at_current_level_and_old_generation_never_appends() {
     let owner = owner();
     let mut p = owner.borrow_mut();
     p.observe(true).unwrap();
@@ -194,12 +194,12 @@ fn menu_pcm_uses_current_suspended_state_and_old_generation_never_appends() {
     });
     let (mixer, mut source) = rodio::mixer::mixer(2, 44100);
     p.attach_menu(&mixer, token.clone(), vec![1.; 64]).unwrap();
-    assert!(p.menu_music.as_ref().unwrap().is_paused());
+    assert!(!p.menu_music.as_ref().unwrap().is_paused());
     assert_eq!(
         p.menu_music.as_ref().unwrap().volume(),
         crate::music_gain::amplitude(25)
     );
-    assert_eq!(source.next(), Some(0.));
+    assert!(source.by_ref().take(4096).any(|sample| sample > 0.));
     p.stop_menu().unwrap();
     assert!(!token.is_current());
     assert!(p.attach_menu(&mixer, token, vec![1.; 64]).is_err());
