@@ -67,7 +67,15 @@ impl Assets {
             colors: characters.rows.map(|row| row.color).to_vec(),
         })
     }
-    fn text(&self, notice: &Notice) -> Result<Vec<u8>, String> {
+    /// Supplied character palette shared by visible and retained notices.
+    pub fn color(&self, notice: &Notice) -> Result<u32, String> {
+        self.colors
+            .get(notice.character as usize)
+            .copied()
+            .ok_or_else(|| "Notification character colour".into())
+    }
+    /// Format glyphs from the same supplied language resources as drawing.
+    pub fn text(&self, notice: &Notice) -> Result<Vec<u8>, String> {
         let end = notice
             .actor
             .iter()

@@ -13,6 +13,38 @@ use std::{fs, path::Path};
 
 pub use openmt2001::auction_notice::Notice;
 
+/// Named geometry shared by the visible assets and retained constructor.
+pub struct Geometry {
+    pub backing: [f32; 4],
+    pub title: [f32; 4],
+    pub timer_area: [f32; 4],
+    pub button: [f32; 4],
+    pub timer: [f32; 4],
+    pub portrait: [f32; 4],
+    pub label: [f32; 4],
+    pub bid: [f32; 4],
+}
+impl Geometry {
+    pub fn resolve(
+        mut region: impl FnMut(&str) -> Result<[f32; 4], String>,
+    ) -> Result<Self, String> {
+        Ok(Self {
+            backing: region("AUCTION_TIMER_BACKING")?,
+            title: region("AUCTION_TIMER_TITLE_LABEL")?,
+            timer_area: region("AUCTION_TIMER_TIMER_AREA")?,
+            button: region("AUCTION_TIMER_OPEN_BUTTON")?,
+            timer: region("AUCTION_TIMER_MINI_TIMER")?,
+            portrait: region("AUCTION_TIMER_MINI_BIDDER")?,
+            label: region("AUCTION_TIMER_MINI_TIMER_LABEL")?,
+            bid: region("AUCTION_TIMER_MINI_BID_LABEL")?,
+        })
+    }
+}
+pub struct TextInputs {
+    pub category_title: u32,
+    pub bid: Vec<u8>,
+}
+
 /// Retained announcement panel state. Native41d700 always opens frame1
 /// (compact); message12 toggles its mode, while message4 selects the category.
 #[derive(Default)]
@@ -168,9 +200,10 @@ impl Assets {
                     .map(|r| r.bounds)
                     .ok_or_else(|| format!("Missing auction region {name}"))
             };
-            let backing = region("AUCTION_TIMER_BACKING")?;
-            let title = region("AUCTION_TIMER_TITLE_LABEL")?;
-            let button = region("AUCTION_TIMER_OPEN_BUTTON")?;
+            let geometry = Geometry::resolve(region)?;
+            let backing = geometry.backing;
+            let title = geometry.title;
+            let button = geometry.button;
             let mut fill = Surface::solid();
             fill.rect(backing, [color; 4]);
             if frame == 1 {
@@ -184,10 +217,10 @@ impl Assets {
                 backing,
                 title,
                 button,
-                timer: region("AUCTION_TIMER_MINI_TIMER")?,
-                portrait: region("AUCTION_TIMER_MINI_BIDDER")?,
-                label: region("AUCTION_TIMER_MINI_TIMER_LABEL")?,
-                bid: region("AUCTION_TIMER_MINI_BID_LABEL")?,
+                timer: geometry.timer,
+                portrait: geometry.portrait,
+                label: geometry.label,
+                bid: geometry.bid,
             });
         }
         let generic = TextureSet::parse(payload("gamedata2/GenericTextures640/textures.gtd")?)
@@ -236,6 +269,17 @@ impl Assets {
     }
     pub fn bounds(&self, expanded: bool) -> [f32; 4] {
         self.layouts[usize::from(expanded)].backing
+    }
+    /// Use the existing supplied category and bid-language resources for the
+    /// source-owned Texts as well as the visible announcement.
+    pub fn text_inputs(&self, notice: &Notice) -> Result<TextInputs, String> {
+        Ok(TextInputs {
+            category_title: *self
+                .category_titles
+                .get(notice.category as usize)
+                .ok_or("Auction category outside registry")?,
+            bid: self.bid_text(notice)?,
+        })
     }
     pub fn button_bounds(&self, expanded: bool) -> [f32; 4] {
         self.layouts[usize::from(expanded)].button

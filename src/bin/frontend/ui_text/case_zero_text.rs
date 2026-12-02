@@ -722,6 +722,31 @@ impl Text {
             .scale = 1.;
         result
     }
+    /// Supplied-language formatted glyphs with the same unaligned X ownership
+    /// as retained identifier/literal construction consumers.
+    pub fn append_glyphs_unaligned(
+        &mut self,
+        font: &mut Fonts,
+        glyphs: &[u8],
+        x: &mut Vec<Option<i16>>,
+    ) -> Result<(), String> {
+        font.select455420_retained(self.font)?;
+        font.fonts
+            .get_mut(&font.current)
+            .ok_or("text active font absent")?
+            .scale = self.scale;
+        let saved = font.line_mode;
+        font.line_mode = self.line_mode;
+        font.emit(glyphs, self.width()?)?;
+        self.group.append(&font.formatted)?;
+        self.dirty = 0;
+        font.line_mode = saved;
+        font.fonts
+            .get_mut(&font.current)
+            .ok_or("text active font disappeared")?
+            .scale = 1.;
+        self.resize_unaligned(x)
+    }
     ///4413b0 alternate list formatter ignores+154 padding.
     pub fn append_packed(&mut self, font: &mut Fonts, id: u32) -> Result<(), String> {
         let glyphs = font.packed(id)?;

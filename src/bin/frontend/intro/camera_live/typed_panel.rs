@@ -33,20 +33,24 @@ impl PanelOwner {
             .iter()
             .find(|e| e.id == id)
             .ok_or("Unknown Primary panel")?;
-        if !matches!(entry.descriptor, registration::Descriptor::Model(_)) {
-            return Err("Embedded descriptor requires its specialized bind producer".into());
-        }
+        let identity = match entry.descriptor {
+            registration::Descriptor::Model(_) => DescriptorIdentity::Archive(id),
+            registration::Descriptor::Special(_) if id == PanelId::OtherPrimary(17) => {
+                DescriptorIdentity::EmbeddedCityNotice
+            }
+            _ => return Err("Embedded descriptor requires its specialized bind producer".into()),
+        };
         let p = entry.object;
         builder.admit_span(p, span)?;
         builder.panel(p)?;
         builder.spans.insert(p, span);
-        builder.bind_prefix(p, Some(id), names, Group::Primary)?;
+        builder.bind_descriptor_prefix(p, identity, names, Group::Primary)?;
         let c = &builder.cells;
         let panel = Self::bound_fields(c, &builder.resources, id, p)?;
         Ok(Self {
             id,
             panel,
-            descriptor: DescriptorIdentity::Archive(id),
+            descriptor: identity,
             caption: super::super::super::case_zero_factories::text_owner(c, p + 0x188)?,
             hit_mode: c.word(p + 0x350)?,
             events: vec![ConstructionEvent::Bound],
@@ -60,8 +64,12 @@ impl PanelOwner {
         id: PanelId,
         p: u32,
     ) -> Result<ui_graph::Panel, String> {
-        let descriptor = resources.descriptor(id)?;
-        let (frame, position, alpha) = (descriptor.frame, descriptor.position, descriptor.alpha);
+        let (frame, position, alpha) = if id == PanelId::OtherPrimary(17) {
+            (0, [0.; 3], u8::MAX)
+        } else {
+            let descriptor = resources.descriptor(id)?;
+            (descriptor.frame, descriptor.position, descriptor.alpha)
+        };
         Ok(ui_graph::Panel {
             group: Group::Primary,
             requested: c.byte(p + 0x345)?,

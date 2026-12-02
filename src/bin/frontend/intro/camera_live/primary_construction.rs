@@ -106,6 +106,9 @@ pub struct Primary {
     voting: Option<voting_construction::Voting>,
     event_list: Option<event_list_construction::EventList>,
     chat: Option<chat_construction::Chat>,
+    city_notice: Option<city_notice_construction::CityNotice>,
+    auction_notice: Option<auction_notice_construction::AuctionNotice>,
+    console: Option<console_construction::Console>,
     current_chat: Option<PanelId>,
     cards: Option<cards_construction::Cards>,
     prompt: Option<prompt_construction::Prompt>,
@@ -156,6 +159,9 @@ impl Primary {
             voting: None,
             event_list: None,
             chat: None,
+            city_notice: None,
+            auction_notice: None,
+            console: None,
             current_chat: None,
             cards: None,
             prompt: None,
@@ -428,6 +434,12 @@ impl Primary {
 #[path = "primary_construction_tests.rs"]
 mod tests;
 
+#[path = "auction_notice_construction.rs"]
+pub(crate) mod auction_notice_construction;
+#[path = "city_notice_construction.rs"]
+pub(crate) mod city_notice_construction;
+#[path = "console_construction.rs"]
+pub(crate) mod console_construction;
 #[path = "typed_panel.rs"]
 pub(crate) mod typed_panel;
 #[path = "voting_construction.rs"]

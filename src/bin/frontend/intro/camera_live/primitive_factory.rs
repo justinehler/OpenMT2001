@@ -53,6 +53,7 @@ pub enum Phase {
 pub enum DescriptorIdentity {
     Archive(PanelId),
     EmbeddedD,
+    EmbeddedCityNotice,
     NativeNull,
 }
 pub struct Panel {
@@ -282,6 +283,19 @@ impl Builder {
                     return Err(
                         "D bind requires SAME real non-null embedded descriptor with null model"
                             .into(),
+                    );
+                }
+                None
+            }
+            DescriptorIdentity::EmbeddedCityNotice => {
+                let entry = registration::PRIMARY
+                    .iter()
+                    .find(|e| e.id == PanelId::OtherPrimary(17))
+                    .ok_or("City notice registration absent")?;
+                if p != entry.object || group != Group::Primary || self.cells.word(p + 0xc10)? != 0
+                {
+                    return Err(
+                        "City notice requires its real embedded descriptor with null model".into(),
                     );
                 }
                 None
