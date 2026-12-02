@@ -6794,7 +6794,16 @@ mod tests {
                 assert!(nonempty >= 2);
             }
             state.scroll(&assets, 1000);
-            assert_eq!(state.scroll, state.rows.len() - assets.visible());
+            // 0x4326d0 permits the terminal viewport's blank bottom slot;
+            // 0x431ba0 / 0x440950 use the full list height for its row metric.
+            assert_eq!(
+                state.scroll,
+                state
+                    .rows
+                    .len()
+                    .saturating_add(1)
+                    .saturating_sub(assets.visible())
+            );
             assets.prepare(&renderer, &state, &scene).unwrap();
             state.mouse(&assets, &scene, Some([32, 224]), true);
             state.cancel_press();
@@ -7841,7 +7850,10 @@ pub mod refresh_ui_tests {
         new.city_people = Some(report(2));
         new.prestige = Some(prestige((5..25).map(P::Block).collect()));
         new.retain_ui_choices(&old, 19, 19).unwrap();
-        assert_eq!(new.prestige_scroll, 0);
+        // 0x4308d0 retains the numeric origin rather than anchoring a category;
+        // 0x432600 / 0x4326d0 clamp it to the shortened list's terminal offset.
+        assert_eq!(new.prestige_scroll, 4);
+        assert!(new.city_info && new.prestige_mode);
         let mut gone = fresh();
         gone.retain_ui_choices(&new, 19, 19).unwrap();
         assert!(!gone.city_info && !gone.prestige_mode);
