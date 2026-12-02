@@ -375,3 +375,16 @@ pub const RESUME_CLICK_EVENT: u32 = 12;
 pub const FRONTEND_DESCRIPTOR_ANGLE: f32 = 180.;
 pub const FRONTEND_DESCRIPTOR_KIND: u16 = 11;
 pub const FRONTEND_CONFIRMATION_SPAN: u32 = 0x388;
+
+// Shared frontend row and scroll controls.
+pub const FRONTEND_ROW_CAPACITY_LIMIT: usize = 256;
+pub const FRONTEND_ROW_FONT: u32 = 3;
+pub const FRONTEND_ROW_GAP: i8 = 2;
+pub const FRONTEND_ROW_INSET: i32 = -1;
+pub const FRONTEND_ROW_BOUNDS_INSET: [f32; 2] = [2., 1.];
+pub const FRONTEND_SCROLL_EXTENT: f32 = 10.;
+pub const FRONTEND_SCROLL_TRACK_PADDING: i32 = 2;
+pub const FRONTEND_SCROLL_MINIMUM_HEIGHT: f32 = 15.;
+pub const FRONTEND_SCROLL_CENTER: f32 = 0.5;
+pub const FRONTEND_ARROW_MODE: [u32; 2] = [3, 4];
+pub const FRONTEND_SCROLL_EVENT: u32 = 25;

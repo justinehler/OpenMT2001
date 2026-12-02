@@ -334,6 +334,7 @@ impl<K: Clone> List<K> {
 ///binds its outer node before consuming this through the real layout/reset.
 pub(super) struct ListBirth<K> {
     key: K,
+    started: bool,
     primary: Text,
     secondary: Text,
     scratch: Text,
@@ -342,6 +343,7 @@ impl<K: Clone> ListBirth<K> {
     pub(super) fn new(key: K) -> Self {
         Self {
             key,
+            started: false,
             primary: Text::normal_fields(),
             secondary: Text::normal_fields(),
             scratch: Text::normal_fields(),
@@ -353,6 +355,20 @@ impl<K: Clone> ListBirth<K> {
         font: &mut Fonts,
         field18: &mut u32,
     ) -> Result<List<K>, String> {
+        self.layout_retained(bounds, font, field18)
+    }
+    /// Borrow the birth owner so a containing constructor can retain reached
+    /// Text effects when a layout operation refuses. Move only after success.
+    pub(super) fn layout_retained(
+        &mut self,
+        bounds: [f32; 4],
+        font: &mut Fonts,
+        field18: &mut u32,
+    ) -> Result<List<K>, String> {
+        if self.started {
+            return Err("Retained List birth layout cannot replay".into());
+        }
+        self.started = true;
         self.primary.extent440900(bounds)?;
         self.secondary.extent440900(bounds)?;
         self.scratch.extent440900(bounds)?;
@@ -380,14 +396,14 @@ impl<K: Clone> ListBirth<K> {
             None,
         )?;
         Ok(List {
-            key: self.key,
+            key: self.key.clone(),
             bounds,
             shown: 1,
             disabled: 0,
             flag67c: 0,
-            primary: self.primary,
-            secondary: self.secondary,
-            scratch: self.scratch,
+            primary: std::mem::replace(&mut self.primary, Text::normal_fields()),
+            secondary: std::mem::replace(&mut self.secondary, Text::normal_fields()),
+            scratch: std::mem::replace(&mut self.scratch, Text::normal_fields()),
             flags,
             slots,
             markers,
