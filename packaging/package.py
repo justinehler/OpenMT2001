@@ -285,6 +285,28 @@ def inspect(path):
     return names
 
 
+def inspect_dmg(path):
+    """Check the UDIF envelope; hdiutil verifies its compressed contents on macOS."""
+    size = path.stat().st_size
+    if size <= 512:
+        raise ValueError("DMG is too small for a UDIF payload and trailer")
+    with path.open("rb") as image:
+        image.seek(-512, os.SEEK_END)
+        trailer = image.read(512)
+    if trailer[:4] != b"koly":
+        raise ValueError("Missing UDIF trailer magic at EOF-512")
+    if int.from_bytes(trailer[8:12], "big") != 512:
+        raise ValueError("Invalid UDIF trailer size")
+    # Both the compressed data fork and XML block map must fit before the
+    # trailer. A signed image can also have a signature in that region.
+    for name, offset in (("data fork", 24), ("XML block map", 216)):
+        start = int.from_bytes(trailer[offset:offset + 8], "big")
+        length = int.from_bytes(trailer[offset + 8:offset + 16], "big")
+        if not length or start + length > size - 512:
+            raise ValueError(f"Invalid UDIF {name} size")
+    print(f"{path.name}: UDIF trailer valid ({size} bytes)")
+
+
 def checksums(directory):
     archives = sorted(directory.glob("openmt2001-*"))
     if {path.name for path in archives} != {archive_name(target) for target in TARGETS}:
@@ -305,6 +327,7 @@ def main():
         command = commands.add_parser(name)
         command.add_argument("--target", choices=TARGETS, required=True)
     commands.add_parser("inspect").add_argument("archives", nargs="+", type=Path)
+    commands.add_parser("inspect-dmg").add_argument("images", nargs="+", type=Path)
     commands.add_parser("checksums").add_argument("directory", type=Path)
     args = parser.parse_args()
     root = Path.cwd()
@@ -319,6 +342,9 @@ def main():
             inspect(path)
     elif args.command == "checksums":
         checksums(args.directory)
+    elif args.command == "inspect-dmg":
+        for path in args.images:
+            inspect_dmg(path)
 
 
 if __name__ == "__main__":
