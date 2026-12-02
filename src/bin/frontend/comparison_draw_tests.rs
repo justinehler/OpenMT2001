@@ -1394,6 +1394,7 @@ fn transition_frames_keep_portraits_and_withhold_report_body() {
                 None,
                 true,
                 frame,
+                None,
             )
             .unwrap();
         // Model, toggle backing/glyph, retained portrait, row placeholder
@@ -1411,7 +1412,49 @@ fn transition_frames_keep_portraits_and_withhold_report_body() {
             None,
             true,
             9,
+            None,
         )
         .unwrap();
     assert!(open.len() > assets.model_surfaces(9).len() + 6);
+}
+
+#[test]
+fn comparison_draw_selects_normal_held_and_hover_portrait_images() {
+    let mut assets = synthetic_assets();
+    assets.icons[0] = 191;
+    assets.chat_portraits[0] = [191, 192, 193];
+    for (index, surface) in assets.generic.iter_mut().enumerate() {
+        surface.pixels = vec![index as u8, 0, 0, 255];
+    }
+    let mut player = [0u8; 440];
+    player[0x154] = b'Q';
+    let rows = [(0, 43.)];
+    let state = State::new(0);
+    let presentation = Presentation::new(&rows);
+    for (feedback, expected) in [
+        (None, 191),
+        (Some((0, 1)), 192),
+        (Some((0, 2)), 193),
+        (Some((1, 2)), 191),
+    ] {
+        let surfaces = assets
+            .surfaces_at_frame(
+                &state,
+                &[player],
+                &rows,
+                &[true; 6],
+                &presentation,
+                None,
+                None,
+                true,
+                9,
+                feedback,
+            )
+            .unwrap();
+        let portraits: Vec<_> = surfaces
+            .iter()
+            .filter_map(|s| (191..=193).contains(&s.pixels[0]).then_some(s.pixels[0]))
+            .collect();
+        assert_eq!(portraits, vec![expected]);
+    }
 }

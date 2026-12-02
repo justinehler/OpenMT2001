@@ -2022,3 +2022,20 @@ impl Intro {
         }
     }
 }
+
+impl Inspection {
+    pub(super) fn panel_pointer_feedback(&mut self, menu: &crate::menu::Menu) {
+        let point = self.pointer.filter(|_| {
+            self.statistics_visible()
+                && self.interface_input_enabled()
+                && self.adjustment.is_none()
+                && !self.prompts.blocks_controls()
+                && !self.toolbar_right_held
+        });
+        let networked = self.live_status.as_ref().is_some_and(|s| s.network_enabled);
+        if let Some(comparison) = &mut self.comparison {
+            comparison.set_networked(networked);
+            comparison.pointer(menu.comparison_assets(), point);
+        }
+    }
+}

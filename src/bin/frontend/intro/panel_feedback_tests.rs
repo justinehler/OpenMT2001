@@ -167,3 +167,53 @@ fn comparison_collapse_preserves_frames_across_live_pointer_release() {
         }
     });
 }
+
+#[test]
+#[ignore = "requires supplied host assets and an offscreen GPU; invented rows through Intro input"]
+fn comparison_portrait_feedback_follows_network_move_press_and_release() {
+    with_intro(|intro| {
+        let comparison = crate::comparison::View::new(crate::comparison::Data {
+            objective: 0,
+            rows: vec![(0, [37.; 9])],
+        });
+        let at = (600..960)
+            .flat_map(|y| (0..400).map(move |x| [x, y]))
+            .find(|&p| {
+                intro
+                    .menu
+                    .as_ref()
+                    .unwrap()
+                    .comparison_assets()
+                    .player_at(&comparison, p)
+                    == Some(0)
+            })
+            .unwrap();
+        intro.inspection.as_mut().unwrap().comparison = Some(comparison);
+        let feedback = |intro: &Intro| {
+            intro
+                .inspection
+                .as_ref()
+                .unwrap()
+                .comparison
+                .as_ref()
+                .unwrap()
+                .portrait_feedback()
+        };
+        for networked in [false, true] {
+            let mut status = crate::live_host::Status::routing_test_fixture();
+            status.network_enabled = networked;
+            status.player_panels = [true; 2];
+            intro.inspection.as_mut().unwrap().live_status = Some(status);
+            intro.inspection_cursor(at.map(f64::from), [1280, 960]);
+            assert_eq!(feedback(intro), networked.then_some((0, 2)));
+            intro.inspection_mouse(MouseButton::Left, true);
+            assert_eq!(feedback(intro), networked.then_some((0, 1)));
+            intro.inspection_cursor([900., 500.], [1280, 960]);
+            assert_eq!(feedback(intro), None);
+            intro.inspection_cursor(at.map(f64::from), [1280, 960]);
+            assert_eq!(feedback(intro), networked.then_some((0, 1)));
+            intro.inspection_mouse(MouseButton::Left, false);
+            assert_eq!(feedback(intro), networked.then_some((0, 2)));
+        }
+    });
+}

@@ -289,6 +289,7 @@ impl Intro {
             }
             let city_view = view.city_view();
             // 4b2b60's renderer mode 3 disables CPU lighting for City View.
+            let comparison_networked = view.live_status.as_ref().is_some_and(|s| s.network_enabled);
             let comparison_lit = view
                 .ui_graph
                 .as_ref()
@@ -297,6 +298,7 @@ impl Intro {
                 && let (Some(comparison), Some(menu)) = (&mut view.comparison, &self.menu)
             {
                 comparison.set_city_view(city_view);
+                comparison.set_networked(comparison_networked);
                 comparison.set_environment(
                     menu.comparison_assets(),
                     view.environment_time,

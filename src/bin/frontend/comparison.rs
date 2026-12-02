@@ -65,6 +65,8 @@ pub struct View {
     presentation: Presentation,
     presentation_mode: usize,
     chat_pressed: Option<usize>,
+    chat_hover: Option<usize>,
+    networked: bool,
     /// Original 427210 under interface mode 3 (City View): the panel is held
     /// open and its open/close toggle (row 8) is hidden.
     city_view: bool,
@@ -88,6 +90,8 @@ impl View {
             up: [[true; 6]; 9],
             live: false,
             chat_pressed: None,
+            chat_hover: None,
+            networked: false,
             city_view: false,
             opened_for_city_view: false,
             selector_time: None,
@@ -180,6 +184,8 @@ impl View {
         // Replacing the scene does not release a held portrait. chat_mouse
         // still requires the release to resolve to the same player.
         self.chat_pressed = old.chat_pressed;
+        self.chat_hover = old.chat_hover;
+        self.networked = old.networked;
         self.prepared = None;
     }
     pub fn apply_live(&mut self, snapshot: &Snapshot) {
@@ -211,9 +217,35 @@ impl View {
         }
     }
     pub fn pressed(&self) -> bool {
-        self.pressed.is_some()
+        self.pressed.is_some() || (self.networked && self.chat_pressed.is_some())
+    }
+    pub fn set_networked(&mut self, networked: bool) {
+        if self.networked != networked {
+            self.networked = networked;
+            self.chat_hover = None;
+            self.chat_pressed = None;
+            self.dirty = true;
+        }
+    }
+    /// Normal/held/hover image slots installed by 0x425c70.
+    pub fn portrait_feedback(&self) -> Option<(usize, usize)> {
+        self.chat_hover.filter(|_| self.networked).map(|player| {
+            (
+                player,
+                if self.chat_pressed == Some(player) {
+                    1
+                } else {
+                    2
+                },
+            )
+        })
     }
     pub fn pointer(&mut self, assets: &Assets, point: Option<[i32; 2]>) {
+        let portrait = point
+            .filter(|_| self.networked)
+            .and_then(|p| assets.player_at(self, p));
+        self.dirty |= portrait != self.chat_hover;
+        self.chat_hover = portrait;
         let hover = point
             .and_then(|p| assets.button_at_frame(self.transition.frame(), p))
             .filter(|&button| button != 0 || self.toggle_visible());
@@ -260,6 +292,8 @@ impl View {
         down: bool,
     ) -> Option<usize> {
         let player = point.and_then(|p| assets.player_at(self, p));
+        self.chat_hover = player.filter(|_| self.networked);
+        self.dirty = true;
         if down {
             self.chat_pressed = player;
             None
@@ -287,6 +321,7 @@ impl View {
     }
     pub fn cancel_press(&mut self) {
         self.chat_pressed = None;
+        self.chat_hover = None;
         self.pressed = None;
         self.hover = None;
         self.dirty = true;
@@ -315,6 +350,7 @@ impl View {
                 self.toggle_visible(),
                 self.selector_colour,
                 self.transition.frame(),
+                self.portrait_feedback(),
             )?);
             self.dirty = false;
         }
@@ -744,6 +780,7 @@ impl Assets {
         toggle: bool,
         selector_colour: u32,
         frame: usize,
+        portrait_feedback: Option<(usize, usize)>,
     ) -> Result<openmt2001::render::PreparedScene, String> {
         let mut surfaces = self.surfaces_at_frame(
             state,
@@ -755,6 +792,7 @@ impl Assets {
             pressed,
             toggle,
             frame,
+            portrait_feedback,
         )?;
         self.shade_selector(&mut surfaces, frame == 9, selector_colour);
         let draws: Vec<_> = surfaces.iter().map(crate::ui::Surface::draw).collect();
@@ -818,6 +856,7 @@ impl Assets {
             pressed,
             toggle,
             if state.open { 9 } else { 0 },
+            None,
         )
     }
     #[allow(clippy::too_many_arguments)]
@@ -832,6 +871,7 @@ impl Assets {
         pressed: Option<usize>,
         toggle: bool,
         frame: usize,
+        portrait_feedback: Option<(usize, usize)>,
     ) -> Result<Vec<crate::ui::Surface>, String> {
         use crate::ui::{self, Surface};
         let bounds = self.model_regions(frame);
@@ -913,7 +953,12 @@ impl Assets {
                     .colors
                     .get(character)
                     .ok_or("comparison character index")?;
-                icon(self.icons[character], 59 + slot)?;
+                let image = portrait_feedback
+                    .filter(|&(target, _)| target == player)
+                    .map_or(self.icons[character], |(_, phase)| {
+                        self.chat_portraits[character][phase]
+                    });
+                icon(image, 59 + slot)?;
                 if frame == 9 {
                     let mut text_bounds = bounds[13 + slot * 7];
                     let [l, t, _, b] = text_bounds;

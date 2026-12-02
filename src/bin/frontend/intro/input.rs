@@ -565,6 +565,9 @@ impl Intro {
             view.cursor = Some(position);
             view.pointer = internal_pointer(position, size, self.frame_layout);
             view.chat_panel.pointer(view.pointer);
+            if let Some(menu) = &self.menu {
+                view.panel_pointer_feedback(menu);
+            }
             view.world_pointer = if self.frame_layout == crate::render_settings::FrameLayout::Aspect
             {
                 world_pointer(position, size, self.frame_layout)
