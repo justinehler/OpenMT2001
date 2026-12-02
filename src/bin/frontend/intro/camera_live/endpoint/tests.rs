@@ -708,7 +708,7 @@ fn camera_sample_and_ready_result_keep_pcm_behind_unavailable_newer_focus_prefix
     }
     let _cleanup = Cleanup(scratch.clone());
     let (mut view, owner) =
-        crate::intro::process_review_tests::audio_view(scratch.join("profiles"));
+        crate::intro::process_review_tests::boxed_audio_view(scratch.join("profiles"));
     let custody = owner.borrow_mut().take_custody(false).unwrap();
     let mut pause = custody.pause;
     let mut tasks = custody.tasks;
@@ -794,7 +794,7 @@ fn camera_sample_and_ready_result_keep_pcm_behind_unavailable_newer_focus_prefix
         .unwrap();
     });
     let mut ui = Ui::default();
-    ui.pending_sound_view = Some(Box::new(view));
+    ui.pending_sound_view = Some(view);
     let deadline = Instant::now() + Duration::from_secs(10);
     // Existing enqueue notification proves the actual Sample is pending.
     loop {

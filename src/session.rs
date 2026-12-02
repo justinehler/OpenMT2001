@@ -150,7 +150,9 @@ pub struct Session<'data> {
     /// Original68b478=-1; offline startup does not register450410.
     pub network_command_timer: Option<usize>,
     pub setup: Option<crate::singleplayer_setup::Setup>,
-    pub world: level_startup::World,
+    // Keep the city records off the stack when Session moves through startup
+    // and preview Results on small event/test thread stacks.
+    pub world: Box<level_startup::World>,
     pub scripts: level_startup::Scripts,
     pub models: crate::building_models::Models,
     pub people: crate::people::PeopleModels<'data>,
@@ -1867,13 +1869,13 @@ impl<'data> Session<'data> {
             .as_mut()
             .map(|seed| std::mem::take(&mut seed.objective))
             .unwrap_or_default();
-        let mut world = level_startup::World::fresh_with_objective(
+        let mut world = Box::new(level_startup::World::fresh_with_objective(
             input.image,
             input.board,
             configuration,
             creation,
             objective,
-        )?;
+        )?);
         world.city.building_parameters =
             crate::building_parameters::BuildingKinds::from_parameters(
                 input.parameters,
