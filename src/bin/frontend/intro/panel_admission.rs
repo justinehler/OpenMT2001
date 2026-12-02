@@ -161,3 +161,34 @@ impl Inspection {
         }
     }
 }
+
+impl Inspection {
+    pub(super) fn tutorial_control_allowed(&self, id: u32) -> bool {
+        self.live_status.as_ref().is_none_or(|s| {
+            !(s.tutorial_session || s.tutorial_controls.all_disabled)
+                || s.tutorial_enabled_controls.contains(&id)
+        })
+    }
+    /// Draw and live pointer admission use the same child IDs.
+    pub(super) fn comparison_feedback(&mut self, assets: &crate::comparison::Assets) {
+        let enabled = self.live_status.as_ref().and_then(|s| {
+            (s.tutorial_session || s.tutorial_controls.all_disabled)
+                .then_some(s.tutorial_enabled_controls.as_slice())
+        });
+        if let Some(comparison) = &mut self.comparison {
+            comparison.pointer_enabled(
+                assets,
+                self.pointer
+                    .filter(|_| self.adjustment.is_none() && !self.toolbar_right_held),
+                enabled,
+            );
+        }
+    }
+    pub(super) fn navigation_feedback(&self) -> usize {
+        if self.tutorial_control_allowed(73) && !self.toolbar_right_held && self.over_navigation() {
+            if self.navigation_pressed { 2 } else { 1 }
+        } else {
+            0
+        }
+    }
+}

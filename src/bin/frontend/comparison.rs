@@ -201,13 +201,31 @@ impl View {
         self.pressed.is_some()
     }
     pub fn pointer(&mut self, assets: &Assets, point: Option<[i32; 2]>) {
+        self.pointer_enabled(assets, point, None);
+    }
+    pub fn pointer_enabled(
+        &mut self,
+        assets: &Assets,
+        point: Option<[i32; 2]>,
+        enabled_controls: Option<&[u32]>,
+    ) {
+        let enabled =
+            |button: usize| enabled_controls.is_none_or(|ids| ids.contains(&(76 + button as u32)));
         let hover = point
             .and_then(|p| assets.button_at(&self.state, p))
-            .filter(|&button| button != 0 || self.toggle_visible());
+            .filter(|&button| (button != 0 || self.toggle_visible()) && enabled(button));
         if hover != self.hover {
             self.hover = hover;
             self.dirty = true;
         }
+        if self.pressed.is_some_and(|button| !enabled(button)) {
+            self.pressed = None;
+            self.dirty = true;
+        }
+    }
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn input_feedback_test_value(&self) -> (Option<usize>, Option<usize>) {
+        (self.hover, self.pressed)
     }
     pub fn enabled_cursor_hover(
         &self,

@@ -293,6 +293,9 @@ impl Intro {
                 .ui_graph
                 .as_ref()
                 .map_or(!view.strategic, |graph| graph.world.mode != 3);
+            if let Some(menu) = &self.menu {
+                view.comparison_feedback(menu.comparison_assets());
+            }
             if view.statistics_visible()
                 && let (Some(comparison), Some(menu)) = (&mut view.comparison, &self.menu)
             {
@@ -302,14 +305,6 @@ impl Intro {
                     view.environment_time,
                     comparison_lit,
                 )?;
-                comparison.pointer(
-                    menu.comparison_assets(),
-                    if view.adjustment.is_none() && !view.toolbar_right_held {
-                        view.pointer
-                    } else {
-                        None
-                    },
-                );
                 comparison.prepare(
                     menu.comparison_assets(),
                     &self.renderer,
@@ -1134,13 +1129,7 @@ impl Intro {
                         &panel,
                     );
                 }
-                let icon = if view.navigation_pressed && view.over_navigation() {
-                    2
-                } else if view.over_navigation() {
-                    1
-                } else {
-                    0
-                };
+                let icon = view.navigation_feedback();
                 if view.ui_graph.is_none() || view.graph_body(camera_live::ui_graph::PanelId::E) {
                     self.renderer.draw_overlay(
                         &self.frame_target.color_view,

@@ -755,3 +755,52 @@ fn poll_entry_mouse_preserves_native_nonzero_phase_and_authoritative_requests() 
         );
     }
 }
+
+#[test]
+fn tutorial_locked_comparison_and_compass_keep_ordinary_pointer_feedback() {
+    let assets = crate::comparison::Assets::mouse_admission_test_fixture();
+    let mut view = view();
+    let mut comparison = comparison_view();
+    comparison.state.open = true;
+    view.comparison = Some(comparison);
+    view.navigation_bounds = [230., 310., 240., 320.];
+    let mut status = crate::live_host::Status::routing_test_fixture();
+    status.player_panels = [true; 2];
+    status.tutorial_session = true;
+    status.tutorial_controls.all_disabled = true;
+    view.live_status = Some(status);
+    for enabled in [
+        vec![],
+        vec![77],
+        vec![78],
+        vec![76],
+        vec![73],
+        vec![73, 76, 77, 78],
+    ] {
+        view.live_status.as_mut().unwrap().tutorial_enabled_controls = enabled.clone();
+        for button in 0..3 {
+            view.pointer = Some([30 + button as i32 * 38, 630]);
+            view.comparison_feedback(&assets);
+            assert_eq!(
+                view.comparison
+                    .as_ref()
+                    .unwrap()
+                    .input_feedback_test_value()
+                    .0,
+                enabled.contains(&(76 + button as u32)).then_some(button)
+            );
+        }
+        view.pointer = Some([470, 630]);
+        for pressed in [false, true] {
+            view.navigation_pressed = pressed;
+            assert_eq!(
+                view.navigation_feedback(),
+                if enabled.contains(&73) {
+                    if pressed { 2 } else { 1 }
+                } else {
+                    0
+                }
+            );
+        }
+    }
+}
