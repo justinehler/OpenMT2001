@@ -326,6 +326,8 @@ pub struct State {
     carried_backspace: bool,
     promotion_pending: bool,
     head_generation: u64,
+    /// Activation disables the city tree; dismissal enables it even with a successor.
+    controls_blocked: bool,
 }
 impl State {
     /// Session teardown discards the queue without reusing an input identity.
@@ -366,11 +368,14 @@ impl State {
     pub fn visible(&self) -> bool {
         self.head.is_some() && !self.timeout_pending
     }
-    /// Tutorial messages leave controls and picking to the independent script gates.
+    /// 0x429d50 enables the city tree after unlinking, even with a queued head.
+    /// Tutorial messages also leave controls to the independent script gates.
     pub fn blocks_controls(&self) -> bool {
-        self.request().is_some_and(|r| {
-            !(r.script.is_some_and(|s| !s.timeout) && r.dialog.is_some_and(|d| d.button_count == 0))
-        })
+        self.controls_blocked
+            && self.request().is_some_and(|r| {
+                !(r.script.is_some_and(|s| !s.timeout)
+                    && r.dialog.is_some_and(|d| d.button_count == 0))
+            })
     }
     /// Apply script closes at their position among newly created requests.
     pub fn apply_requests(&mut self, requests: Vec<Request>, closes: &[usize]) {
@@ -392,6 +397,7 @@ impl State {
     /// last-created request; return that replaced payload for host diagnostics.
     pub fn submit(&mut self, mut request: Request) -> Option<Request> {
         self.promotion_pending = true;
+        self.controls_blocked = true;
         let free = self.slots.iter().position(|s| !s.active);
         let at = free.or(self.last).expect("full prompt queue has last slot");
         let replaced = if free.is_none() {
@@ -689,6 +695,7 @@ impl State {
         }
         self.pressed = false;
         self.timeout_pending = false;
+        self.controls_blocked = false;
         (id != 0).then_some(id)
     }
     /// Host shortcut when dismissal dispatch cannot reenter the presenter.

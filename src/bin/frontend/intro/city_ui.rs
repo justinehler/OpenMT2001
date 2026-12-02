@@ -2,6 +2,11 @@
 //! secondary group in mode4 (49dcb0/4b5370). Keep the retained city view intact.
 use crate::stats_panel;
 
+/// A surviving prompt keeps its own hit area after dismissal enables the city tree.
+pub(crate) fn prompt_captures(prompts: &crate::prompt::SharedState, occupied: bool) -> bool {
+    prompts.blocks_controls() || occupied
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct Layers {
     options: bool,
@@ -135,5 +140,75 @@ mod tests {
             layers.mouse(&mut panel, &assets, None, Some([580., 460.]), true, true),
             MouseRoute::City
         ));
+    }
+}
+
+#[cfg(test)]
+mod queued_prompt_tests {
+    use super::*;
+    use crate::intro::{dialog_keys, process_frontend::PhysicalSample};
+    use winit::keyboard::{KeyCode, PhysicalKey};
+
+    fn request(context: u32) -> crate::prompt::Request {
+        crate::prompt::Request {
+            script: None,
+            dialog: Some(crate::human_dialog::Dialog {
+                button_count: 1,
+                context,
+                timeout: false,
+                ..Default::default()
+            }),
+            title: 0,
+            body: 0,
+            dismissal_id: 0,
+            card: None,
+        }
+    }
+
+    #[test]
+    fn queued_dismissal_reopens_exposed_city_mouse_route_and_retains_prompt_hit_area() {
+        let mut prompts = crate::prompt::SharedState::default();
+        prompts.submit(request(17));
+        prompts.submit(request(29));
+        let mut keys = dialog_keys::Input::default();
+        keys.event1(Some(&mut prompts.lock()));
+        let assets = crate::prompt::Assets::synthetic_frontend(vec![]);
+        let exposed = [600., 450.];
+        let occupied = [320., 290.];
+        assert!(!assets.input_occupied(exposed, [0.; 2]));
+        assert!(prompt_captures(&prompts, false));
+        keys.physical(PhysicalSample::Key {
+            key: PhysicalKey::Code(KeyCode::Enter),
+            down: true,
+            repeat: false,
+        });
+        keys.event1(Some(&mut prompts.lock()));
+        assert_eq!(prompts.take_dialog_replies()[0].context, 17);
+        prompts.finish_dismiss(vec![]);
+        assert!(prompts.visible());
+        // Both real mouse phases now fall through the live Intro admission test.
+        for _down in [true, false] {
+            assert!(!prompt_captures(
+                &prompts,
+                assets.input_occupied(exposed, [0.; 2]),
+            ));
+        }
+        assert!(!prompts.snapshot(exposed).unwrap().state().blocks_controls());
+        // The promoted prompt still owns clicks inside its area and dispatches its reply.
+        for down in [true, false] {
+            assert!(prompt_captures(
+                &prompts,
+                assets.input_occupied(occupied, [0.; 2]),
+            ));
+            let snapshot = prompts.snapshot(occupied).unwrap();
+            prompts.dialog_mouse(snapshot.generation(), down, &assets.dialog_buttons(1));
+        }
+        assert_eq!(prompts.take_dialog_replies()[0].context, 29);
+        prompts.finish_dismiss(vec![]);
+        prompts.submit(request(41));
+        assert!(
+            prompt_captures(&prompts, false),
+            "a new activation disables again"
+        );
     }
 }

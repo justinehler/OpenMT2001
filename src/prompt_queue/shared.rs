@@ -80,6 +80,7 @@ impl SharedState {
                 last: Some(0),
                 cursor: state.cursor,
                 pressed: state.pressed,
+                controls_blocked: state.controls_blocked,
                 ..Default::default()
             },
         })
