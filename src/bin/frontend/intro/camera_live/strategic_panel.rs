@@ -29,6 +29,16 @@ fn effects(owner: &mut Owner, e: crate::locator::strategic::Effects) -> Result<(
     }
     Ok(())
 }
+fn input_effects(view: &mut Inspection, owner: &mut Owner) -> Result<(), String> {
+    owner.ui_selection()?;
+    let pending = view
+        .locator
+        .as_mut()
+        .ok_or("C input actual Locator absent")?
+        .strategic_mut()?
+        .take_selection_effects();
+    effects(owner, pending)
+}
 pub fn install(families: &mut Families) {
     families.c_show = Some(Family {
         check: check_show,
@@ -88,6 +98,7 @@ pub(super) fn check_show_owner(
 }
 pub fn show(view: &mut Inspection, owner: &mut Owner) -> Result<(), String> {
     check_show(view, owner, owner.ui_selection()?.current)?;
+    input_effects(view, owner)?;
     graph(view)?;
     //40f557 invalidation belongs to actual C State;40f55d is graph retention.
     view.locator.as_mut().unwrap().strategic_mut()?.cache = u32::MAX;
@@ -137,6 +148,7 @@ pub fn message(
     event: u32,
 ) -> Result<(), String> {
     check_message(view, id, owner, event)?;
+    input_effects(view, owner)?;
     let outcome = {
         let g = view.ui_graph.as_mut().ok_or("C graph absent")?;
         let p = g.panel(id)?.clone();
@@ -323,4 +335,139 @@ pub(crate) fn replace_supplier_owner(
     locator.replace_strategic_suppliers(value.clone())?;
     *colors = value.before_colors;
     Ok(())
+}
+
+#[cfg(test)]
+mod input_tests {
+    use super::*;
+    use crate::intro::locator_input;
+    use crate::locator::strategic::retained_input_tests;
+    use openmt2001::{camera::bank::Bank, render_scene::Scene};
+
+    #[test]
+    fn business_and_commodity_rows_publish_world_filter_through_live_callback() {
+        std::thread::Builder::new()
+            .stack_size(16 * 1024 * 1024)
+            .spawn(|| {
+                for page in [1, 2] {
+                    let (mut locator, assets) = retained_input_tests::fixture();
+                    let s = locator.strategic_mut().unwrap();
+                    s.tab = 2;
+                    s.business_page = page;
+                    locator.publish_strategic().unwrap();
+                    let mut view = super::super::host_primary_containing_tests::inspection_products(
+                        Scene::routing_test_fixture(),
+                        [0.; 4],
+                        [0.; 4],
+                        [0.; 4],
+                        crate::auction_audio::Assets::routing_test_fixture(),
+                        crate::transport_audio::Assets::routing_test_fixture(),
+                        crate::era_audio::Assets::routing_test_fixture(),
+                        crate::gameplay_sound::Assets::default(),
+                    );
+                    view.locator = Some(locator);
+                    view.ui_graph = Some(super::super::ui_graph::refresh_fixture([0; 600]));
+                    let mut owner = Owner::new(Bank::loader_zero_storage(), 0);
+                    owner
+                        .install_ui_selection(
+                            super::super::ui_selection::SelectionState::installed(
+                                None, None, None, None, None, None, 7, 3,
+                            ),
+                        )
+                        .unwrap();
+                    message(&mut view, PanelId::C, &mut owner, 1).unwrap();
+                    let point = [100, 210];
+                    let kind = if page == 1 { 9 } else { 5 };
+                    let locator = view.locator.as_mut().unwrap();
+                    let s = locator.strategic().unwrap();
+                    assert_eq!((s.world_business, s.world_commodity), (7, 3));
+                    // Use the button dispatcher called by Intro, then the same
+                    // phase5 service called by draw_inspection while held.
+                    for pressed in [true, false] {
+                        assert!(
+                            locator_input::Route {
+                                locator,
+                                assets: &assets,
+                                point: Some(point),
+                                enabled: true,
+                                right_held: false,
+                            }
+                            .button(&view.scene, pressed)
+                            .is_some()
+                        );
+                        if pressed {
+                            locator.service_held(&assets, Some(point));
+                        }
+                    }
+                    for event in [1, 11, 1] {
+                        message(&mut view, PanelId::C, &mut owner, event).unwrap();
+                        let selection = owner.ui_selection().unwrap();
+                        let expected = if page == 1 { (kind, 3) } else { (7, kind) };
+                        assert_eq!(
+                            (selection.list_business, selection.list_commodity),
+                            expected
+                        );
+                        let s = view.locator.as_ref().unwrap().strategic().unwrap();
+                        // These are the globals consumed by the world footprint
+                        // filter, independent of the retained row highlight.
+                        assert_eq!((s.world_business, s.world_commodity), expected);
+                        assert_eq!(
+                            if page == 1 {
+                                s.business_index
+                            } else {
+                                s.commodity_index
+                            },
+                            1
+                        );
+                    }
+                    // A drained click cannot overwrite a later owner update.
+                    let selection = owner.ui_selection_mut().unwrap();
+                    selection.list_business = 11;
+                    selection.list_commodity = 6;
+                    message(&mut view, PanelId::C, &mut owner, 1).unwrap();
+                    let s = view.locator.as_ref().unwrap().strategic().unwrap();
+                    assert_eq!((s.world_business, s.world_commodity), (11, 6));
+                    // Hide can run before the next callback consumes a held
+                    // row. Its explicit global clear must win in that case.
+                    let locator = view.locator.as_mut().unwrap();
+                    for pressed in [true, false] {
+                        let _ = locator_input::Route {
+                            locator,
+                            assets: &assets,
+                            point: Some(point),
+                            enabled: true,
+                            right_held: false,
+                        }
+                        .button(&view.scene, pressed);
+                        if pressed {
+                            locator.service_held(&assets, Some(point));
+                        }
+                    }
+                    view.ui_graph
+                        .as_mut()
+                        .unwrap()
+                        .panel_mut(PanelId::C)
+                        .unwrap()
+                        .requested = 1;
+                    super::super::ui_graph::set_visibility(
+                        &mut view,
+                        PanelId::C,
+                        false,
+                        &mut owner,
+                    )
+                    .unwrap();
+                    message(&mut view, PanelId::C, &mut owner, 1).unwrap();
+                    let selection = owner.ui_selection().unwrap();
+                    assert_eq!(
+                        (selection.list_business, selection.list_commodity),
+                        (-1, -1)
+                    );
+                    let s = view.locator.as_ref().unwrap().strategic().unwrap();
+                    assert_eq!((s.world_business, s.world_commodity), (-1, -1));
+                }
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
 }

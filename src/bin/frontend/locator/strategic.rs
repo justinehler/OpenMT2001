@@ -139,6 +139,7 @@ pub struct State {
     pub selected_commodity_row: Option<u32>,
     pub world_business: i32,
     pub world_commodity: i32,
+    pending_selection: Effects,
     pub compatibility: crate::compatibility::Mode,
     pub commodity_enabled_provenance: EnabledBufferProvenance,
     pub cache: u32,
@@ -230,6 +231,7 @@ impl State {
             selected_commodity_row: prior.selected_commodity_row,
             world_business: prior.world_business,
             world_commodity: prior.world_commodity,
+            pending_selection: Effects::default(),
             compatibility: prior.compatibility,
             commodity_enabled_provenance: prior.commodity_enabled_provenance,
             cache: prior.cache,
@@ -261,6 +263,11 @@ impl State {
         };
         //40ce40 does not rebuild5607d4;40f550 does so later.
         Ok(s)
+    }
+    /// 0x411860 event28 also writes the global choice. The live callback
+    /// commits these input effects to its selection owner before projection.
+    pub fn take_selection_effects(&mut self) -> Effects {
+        std::mem::take(&mut self.pending_selection)
     }
     pub fn check_suppliers(&self, input: &Inputs, colors: &[u32; 600]) -> Result<(), String> {
         if self.dirty_writeback || *colors != self.input.before_colors {
@@ -913,6 +920,11 @@ impl Locator {
                 if let Some(row) = rows.iter().position(|r| r.style == 0 && r.payload == kind) {
                     *index = row as u32;
                     *selected = Some(row as u32);
+                    if self.commodity {
+                        s.pending_selection.commodity = Some(kind as i32);
+                    } else {
+                        s.pending_selection.business = Some(kind as i32);
+                    }
                 }
             }
             _ => {}
@@ -1790,12 +1802,14 @@ mod refresh_owner_tests {
     }
 }
 
-#[cfg(test)]
-mod retained_input_tests {
+#[cfg(any(test, feature = "test-support"))]
+pub mod retained_input_tests {
     use super::*;
-    use crate::locator::{Action, Assets};
+    #[cfg(test)]
+    use crate::locator::Action;
+    use crate::locator::Assets;
 
-    fn fixture() -> (Locator, Assets) {
+    pub fn fixture() -> (Locator, Assets) {
         let mut s = selector_boundary_tests::state_fixture(
             crate::compatibility::Mode::Modern,
             EnabledBufferProvenance::Unrepresented,
@@ -1819,18 +1833,34 @@ mod retained_input_tests {
             rows: vec![],
         });
         locator.install_strategic(s).unwrap();
-        let mut assets = crate::locator::people_entry_tests::synthetic_assets();
+        let mut assets = Assets::routing_test_fixture();
+        assets.bounds = [30., 20., 195., 300.];
+        assets.city_modes.buttons =
+            std::array::from_fn(|i| [40. + i as f32 * 30., 30., 65. + i as f32 * 30., 45.]);
+        assets.people_selector = [35., 60., 190., 75.];
+        assets.people_arrows = std::array::from_fn(|_| {
+            std::array::from_fn(|_| {
+                let mut surface = crate::ui::Surface::solid();
+                surface.width = 8;
+                surface.height = 8;
+                surface
+            })
+        });
+        assets.city_layout.buttons = assets.city_modes.buttons;
         assets.list = [35., 90., 170., 180.];
         (locator, assets)
     }
+    #[cfg(test)]
     fn center(b: [f32; 4]) -> [i32; 2] {
         [(b[0] + b[2]) as i32, (b[1] + b[3]) as i32]
     }
+    #[cfg(test)]
     fn click(l: &mut Locator, a: &Assets, point: [i32; 2], action: Action) {
         assert_eq!(a.hit(l, point), action);
         l.mouse_input(a, Some(point), true);
         l.mouse_input(a, Some(point), false);
     }
+    #[cfg(test)]
     fn publish(l: &mut Locator) {
         for event in [1, 11] {
             let mut colors = l.strategic().unwrap().input.before_colors;
