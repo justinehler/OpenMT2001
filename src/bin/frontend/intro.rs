@@ -1484,15 +1484,18 @@ struct Inspection {
 fn update_city_pulse(
     assets: &Option<crate::city_pulse_scene::Assets>,
     renderer: &Renderer,
-    index: Option<usize>,
-    state: Option<&openmt2001::pulse_lights::PulseLights>,
+    submission: (
+        Option<usize>,
+        Option<&openmt2001::pulse_lights::PulseLights>,
+        u8,
+    ),
     camera: CameraSample,
     scene: &mut Scene,
     prepared: &mut PreparedScene,
 ) -> Result<(), String> {
-    if let (Some(assets), Some(index), Some(state)) = (assets, index, state) {
+    if let (Some(assets), (Some(index), Some(state), detail)) = (assets, submission) {
         let draw = &mut scene.draws[index];
-        assets.fill(draw, state, camera)?;
+        assets.fill(draw, state, detail, camera)?;
         renderer.update_surface(prepared, index, &draw.borrowed(), scene.camera, None)?;
     }
     Ok(())

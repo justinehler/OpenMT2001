@@ -8,7 +8,7 @@ use openmt2001::{
     gameplay_values::appearance as appearance_values,
     pe::PeImage,
     render::SurfaceMode,
-    render_scene::OwnedDraw,
+    render_scene::{DetailLighting, OwnedDraw},
     save::appearance::{ModelIdentity, RendererRegistry, RendererTemplate},
     scene::SceneBuilding,
     texture::TextureSet,
@@ -829,6 +829,7 @@ fn saved_detail_basis(degrees: f32) -> Mat4 {
 pub struct Adapter {
     next: u32,
     draws: BTreeMap<u32, Vec<OwnedDraw>>,
+    normals: BTreeMap<u32, Vec<Vec<[f32; 3]>>>,
 }
 
 type PreparedDetail<'a> = (
@@ -1147,6 +1148,7 @@ impl Adapter {
             }
         };
         let mut draws = Vec::with_capacity(parts.len());
+        let mut lighting_normals = Vec::new();
         for (page, range) in parts {
             let mut draw = OwnedDraw::texture_page(
                 SurfaceMode::StaticLit,
@@ -1158,11 +1160,35 @@ impl Adapter {
                 && page.height.is_power_of_two()
                 && u64::from(page.width) * u64::from(page.height) * 4 == page.rgba.len() as u64;
             draw.specular = None;
+            let normals = if template.descriptor == 0x0200_0001 {
+                // Renderer registration compacts each material part, then
+                // 004e8850 generates normals for its lit city submission.
+                let triangles = indices[range.clone()]
+                    .as_chunks::<3>()
+                    .0
+                    .iter()
+                    .map(|triangle| triangle.map(u32::from))
+                    .collect::<Vec<_>>();
+                let registered = openmt2001::mesh::RegisteredPart::new(&positions, &triangles)?;
+                let mut normals = vec![[0.; 3]; positions.len()];
+                for (&source, &normal) in registered.source_vertices.iter().zip(&registered.normals)
+                {
+                    normals[source] = normal;
+                }
+                draw.specular = Some(vec![[0.; 3]; range.len()]);
+                Some(normals)
+            } else {
+                None
+            };
+            let mut emitted_normals = Vec::new();
             for &index in &indices[range] {
                 let i = index as usize;
                 let p = world_from_detail.transform_point3(Vec3::from_array(positions[i]));
                 let tex = uv[i];
                 let color = colors[i];
+                if let Some(normals) = &normals {
+                    emitted_normals.push(normals[i]);
+                }
                 draw.vertices.push([
                     p.x,
                     p.y,
@@ -1174,6 +1200,9 @@ impl Adapter {
                     tex[1],
                 ]);
             }
+            if normals.is_some() {
+                lighting_normals.push(emitted_normals);
+            }
             draws.push(draw);
         }
         let handle = self
@@ -1182,10 +1211,14 @@ impl Adapter {
             .ok_or("appearance draw handles exhausted")?;
         self.next = handle;
         self.draws.insert(handle, draws);
+        if !lighting_normals.is_empty() {
+            self.normals.insert(handle, lighting_normals);
+        }
         Ok(handle)
     }
 
     pub fn release(&mut self, handle: u32) -> Result<(), String> {
+        self.normals.remove(&handle);
         self.draws
             .remove(&handle)
             .ok_or_else(|| format!("appearance draw handle {handle} is not owned"))?;
@@ -1240,7 +1273,7 @@ pub fn restored_draws_with_spans(
 }
 
 /// 004b819f..004b8262 reads the linked business's operating state for detail
-/// rows whose +9 byte enables tinting. Awning rows retain their own colours.
+/// rows whose +9 byte enables tinting. Awning rows use ordinary scene lighting.
 pub fn restored_draws_with_business_states(
     buildings: &BTreeMap<usize, (SceneBuilding, ModelIdentity, u32)>,
     callbacks: &[usize],
@@ -1249,6 +1282,27 @@ pub fn restored_draws_with_business_states(
     labels: &BTreeMap<usize, RefreshLabels>,
     business_states: &BTreeMap<usize, u32>,
 ) -> Result<RestoredDrawsWithSpans, String> {
+    let (draws, replacements, spans, _) =
+        restored_draws_with_lighting(buildings, callbacks, image, assets, labels, business_states)?;
+    Ok((draws, replacements, spans))
+}
+
+pub type RestoredDrawsWithLighting = (
+    Vec<OwnedDraw>,
+    usize,
+    Vec<(usize, std::ops::Range<usize>, f32)>,
+    Vec<DetailLighting>,
+);
+
+/// Keep generated awning normals beside their draws for the retained city palette.
+pub fn restored_draws_with_lighting(
+    buildings: &BTreeMap<usize, (SceneBuilding, ModelIdentity, u32)>,
+    callbacks: &[usize],
+    image: &PeImage<'_>,
+    assets: &Assets,
+    labels: &BTreeMap<usize, RefreshLabels>,
+    business_states: &BTreeMap<usize, u32>,
+) -> Result<RestoredDrawsWithLighting, String> {
     let adapter = std::cell::RefCell::new(Adapter::default());
     let mut registries = BTreeMap::new();
     for (&slot, (building, identity, _)) in buildings {
@@ -1287,6 +1341,7 @@ pub fn restored_draws_with_business_states(
     let adapter = adapter.into_inner();
     let mut draws = Vec::new();
     let mut spans = Vec::new();
+    let mut lighting = Vec::new();
     for (&slot, registry) in &registries {
         let building = &buildings
             .get(&slot)
@@ -1303,10 +1358,25 @@ pub fn restored_draws_with_business_states(
             let start = draws.len();
             draws.extend_from_slice(owned);
             if draws.len() > start {
+                let tint = detail_tint(row.row[9] != 0, business_states.get(&slot).copied());
+                if tint == [1.; 3]
+                    && let Some(normals) = adapter.normals.get(&handle)
+                {
+                    let pose = openmt2001::street_furniture::Pose {
+                        position: saved_detail_origin(building, row)?,
+                        yaw: saved_detail_rotation_degrees(building, row)?,
+                    };
+                    for (local, normals) in normals.iter().enumerate() {
+                        lighting.push(DetailLighting {
+                            draw: start + local,
+                            normals: normals.clone(),
+                            pose,
+                        });
+                    }
+                }
                 // 4b8228 adds the scene-Y correction after the 485200
                 // constructor generated these descriptor-local draw handles.
                 for draw in &mut draws[start..] {
-                    let tint = detail_tint(row.row[9] != 0, business_states.get(&slot).copied());
                     for vertex in &mut draw.vertices {
                         vertex[1] += crate::category_distance::PASS3_Y_OFFSET;
                         for (channel, factor) in vertex[3..6].iter_mut().zip(tint) {
@@ -1320,7 +1390,7 @@ pub fn restored_draws_with_business_states(
             }
         }
     }
-    Ok((draws, replacements, spans))
+    Ok((draws, replacements, spans, lighting))
 }
 
 fn detail_tint(enabled: bool, state: Option<u32>) -> [f32; 3] {
@@ -1474,6 +1544,39 @@ mod tests {
         }
         let (open, _, spans) = draw(Some(0));
         assert_eq!(spans.len(), 2);
+        let (_, _, _, lighting) = restored_draws_with_lighting(
+            &buildings,
+            &[],
+            &image,
+            &assets,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+        )
+        .unwrap();
+        assert_eq!(lighting.len(), spans[1].1.len());
+        for inputs in &lighting {
+            assert!(spans[1].1.contains(&inputs.draw));
+            assert_eq!(inputs.normals.len(), open[inputs.draw].vertices.len());
+            assert!(
+                inputs
+                    .normals
+                    .iter()
+                    .all(|normal| normal.iter().all(|v| v.is_finite()))
+            );
+            assert!(
+                inputs
+                    .normals
+                    .iter()
+                    .any(|normal| normal.iter().any(|v| *v != 0.))
+            );
+        }
+        for index in spans[1].1.clone() {
+            assert!(
+                open[index].specular.is_some(),
+                "generated awning must carry scene-light channels"
+            );
+        }
+
         for state in [None, Some(1), Some(2)] {
             let (closed, _, closed_spans) = draw(state);
             assert_eq!(spans, closed_spans);

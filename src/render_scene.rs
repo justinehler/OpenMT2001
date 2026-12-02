@@ -2274,6 +2274,27 @@ enum CityLightingInputs {
         count: usize,
     },
 }
+/// Normals of a generated appearance surface, in its descriptor's model space.
+pub struct DetailLighting {
+    pub draw: usize,
+    pub normals: Vec<[f32; 3]>,
+    pub pose: crate::street_furniture::Pose,
+}
+impl DetailLighting {
+    fn into_span(self) -> CityLightingSpan {
+        CityLightingSpan {
+            key: (0, 0),
+            draw: self.draw,
+            start: 0,
+            inputs: CityLightingInputs::OrientedNormals {
+                normals: self.normals,
+                pose: self.pose,
+            },
+            runtime: None,
+        }
+    }
+}
+
 #[derive(Clone)]
 struct CityLightingSpan {
     key: (usize, usize),
@@ -2437,6 +2458,40 @@ struct Animation {
 }
 
 impl Scene {
+    /// Shade newly appended generated details at the current scene time and
+    /// retain their model normals for every subsequent daylight sample.
+    pub fn retain_detail_lighting(&mut self, details: Vec<DetailLighting>) -> Result<(), String> {
+        if details.is_empty() {
+            return Ok(());
+        }
+        let state = self
+            .animation
+            .as_mut()
+            .ok_or("detail lighting requires animated scene")?;
+        let (phase, counter) = state
+            .daylight_time
+            .ok_or("detail lighting requires scene time")?;
+        let light = state
+            .suncolors
+            .as_ref()
+            .ok_or("detail lighting requires sun colors")?
+            .sample(phase, counter)?;
+        let palette = crate::lighting::Palette::new(
+            light.diffuse,
+            light.ambient,
+            light.diffuse,
+            0,
+            light.scale,
+        );
+        let spans = details
+            .into_iter()
+            .map(DetailLighting::into_span)
+            .collect::<Vec<_>>();
+        relight_city(&mut self.draws, &spans, &palette, light.direction)?;
+        state.lighting.extend(spans);
+        Ok(())
+    }
+
     /// The user's Halos preference gates both static night-light collectors.
     pub fn set_halos_enabled(&mut self, enabled: bool) -> Result<Vec<usize>, String> {
         let detail = self.halos.as_ref().map_or(2, |layer| layer.detail);
@@ -4377,6 +4432,134 @@ mod tests {
 #[cfg(test)]
 mod temporal_city_lighting_regressions {
     use super::*;
+
+    #[test]
+    fn generated_detail_lighting_follows_day_night_and_descriptor_rotation() {
+        // Invented TGA pixels, geometry, marker positions and descriptor yaw.
+        // Row offsets and marker byte ranges follow the sun-colour file parser.
+        let (width, height) = (400usize, 200usize);
+        let mut pixels = vec![0; 18 + width * height * 4];
+        pixels[2] = 2;
+        pixels[12..14].copy_from_slice(&(width as u16).to_le_bytes());
+        pixels[14..16].copy_from_slice(&(height as u16).to_le_bytes());
+        pixels[16] = 32;
+        pixels[17] = 8;
+        for (row, daytime, nighttime) in [(33, 0x908070u32, 0x302040u32), (65, 0x403020, 0x101018)]
+        {
+            for sample in 0..width {
+                let at = 18 + ((height - row) * width + sample) * 4;
+                let colour = if sample < 200 { daytime } else { nighttime };
+                pixels[at..at + 4].copy_from_slice(&colour.to_le_bytes());
+            }
+        }
+        let markers = 18 + (height - 97) * width * 4;
+        pixels[markers + 17 * 4] = 64;
+        pixels[markers + 263 * 4] = 192;
+        let colors = Arc::new(crate::lighting::SunColors::parse(&pixels).unwrap());
+        let normal = [0., 0., 1.];
+        let pose = crate::street_furniture::Pose {
+            position: [4., 2., 9.],
+            yaw: 73.,
+        };
+        let page = || {
+            let mut draw =
+                OwnedDraw::texture_page(SurfaceMode::StaticLit, 1, 1, Arc::from([83; 4]));
+            draw.vertices = vec![[1., 2., 3., 1., 1., 1., 0., 0.]; 3];
+            draw.specular = Some(vec![[0.; 3]; 3]);
+            draw
+        };
+        let mut scene = Scene {
+            draws: vec![page(), page()],
+            descriptor_spans: Vec::new(),
+            camera: [0.; 16],
+            world_size: [320., 240.],
+            fog: None,
+            building_count: 0,
+            city_structures: Vec::new(),
+            category_model_heights: BTreeMap::new(),
+            inspection_buildings: Vec::new(),
+            saved_category_owners: None,
+            saved_business_catalog: None,
+            saved_commodity_rows: None,
+            saved_players: Vec::new(),
+            vertex_count: 6,
+            diagnostics: Vec::new(),
+            animation: Some(Animation {
+                draw_distance_scale: 1.,
+                original_fog: None,
+                fog_enabled: false,
+                width: 320,
+                height: 240,
+                facades: Vec::new(),
+                facade_material: None,
+                facade_images: None,
+                lighting: Vec::new(),
+                water_meshes: Vec::new(),
+                water: crate::water::WaterPhase {
+                    previous_tick: 0,
+                    phase: 0.,
+                },
+                multitexture: Phases::fresh(),
+                camera: [0.; 3],
+                environment_tick: 0,
+                sky: None,
+                suncolors: Some(colors.clone()),
+                daylight_time: Some((8, 0)),
+                clouds: None,
+            }),
+            runtime_patches: None,
+            ground_colors: [0; 2],
+            street_furniture: Vec::new(),
+            street_furniture_era: 0,
+            street_furniture_detail: 0,
+            halos: None,
+            station_details: Vec::new(),
+            road_pages: Vec::new(),
+            road_era: None,
+        };
+        let untouched = scene.draws[0].vertices.clone();
+        scene
+            .retain_detail_lighting(vec![DetailLighting {
+                draw: 1,
+                normals: vec![normal; 3],
+                pose,
+            }])
+            .unwrap();
+        let first_day = scene.draws[1].vertices.clone();
+        for time in [(8, 0), (21, 0), (21, 37), (8, 0)] {
+            let changed = scene.advance_daylight(time.0, time.1, camera()).unwrap();
+            if time != (8, 0) {
+                assert!(changed.contains(&1));
+            }
+            let light = colors.sample(time.0, time.1).unwrap();
+            let palette = crate::lighting::Palette::new(
+                light.diffuse,
+                light.ambient,
+                light.diffuse,
+                0,
+                light.scale,
+            );
+            let expected = palette
+                .shade_static(normal, pose.sunlight(light.direction))
+                .unwrap();
+            for (vertex, specular) in scene.draws[1]
+                .vertices
+                .iter()
+                .zip(scene.draws[1].specular.as_ref().unwrap())
+            {
+                assert_eq!(vertex[3..6], rgb(expected[0]));
+                assert_eq!(*specular, rgb(expected[1]));
+                assert_eq!(vertex[..3], untouched[0][..3]);
+                assert_ne!(vertex[3..6], [1.; 3]);
+            }
+            if time == (8, 0) {
+                assert_eq!(scene.draws[1].vertices, first_day);
+            } else {
+                assert_ne!(scene.draws[1].vertices, first_day);
+            }
+            assert_eq!(scene.draws[0].vertices, untouched);
+        }
+    }
 
     fn read(key: &str) -> Vec<u8> {
         std::fs::read(crate::fixtures::path(key)).unwrap()

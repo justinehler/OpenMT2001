@@ -71,9 +71,23 @@ impl Assets {
         &self,
         draw: &mut OwnedDraw,
         state: &PulseLights,
+        detail: u8,
         camera: CameraSample,
     ) -> Result<(), String> {
-        particles_gpu::fill(draw, &self.points(state), camera)
+        let points = self.points(state);
+        let points = if detail == openmt2001::gameplay_values::render::CITY_PULSE_DISABLED_DETAIL {
+            &[][..]
+        } else {
+            &points[..]
+        };
+        // The city collector stores its scale as the radius, unlike the
+        // result collector's separate half-size setup.
+        particles_gpu::fill_with_scale(
+            draw,
+            points,
+            camera,
+            openmt2001::gameplay_values::render::CITY_PULSE_RADIUS_SCALE,
+        )
     }
 }
 
@@ -133,7 +147,7 @@ mod tests {
             up: [0., 1., 0.],
             vertical_fov: 1.,
         };
-        assets.fill(&mut draw, &state, camera).unwrap();
+        assets.fill(&mut draw, &state, 2, camera).unwrap();
         // Four camera-facing quads, each sampling the whole flare page.
         assert_eq!(draw.vertices.len(), 24);
         for quad in draw.vertices.chunks(6) {
@@ -142,12 +156,56 @@ mod tests {
                 assert!(uv.contains(&corner));
             }
         }
+        // An axis-aligned camera exposes each billboard's full diameter.
+        for (quad, point) in draw
+            .vertices
+            .as_chunks::<6>()
+            .0
+            .iter()
+            .zip(assets.points(&state))
+        {
+            let left = quad.iter().map(|v| v[0]).fold(f32::INFINITY, f32::min);
+            let right = quad.iter().map(|v| v[0]).fold(f32::NEG_INFINITY, f32::max);
+            assert_eq!(right - left, point.size + point.size);
+        }
         let third = &draw.vertices[12..18];
         assert!(third.iter().all(|v| v[3..6] == [1., 1., 0.]));
         assert!(
             draw.rgba.chunks(4).any(|t| t[0] != t[1]),
             "flare texels kept"
         );
+    }
+
+    #[test]
+    fn low_detail_clears_live_pulse_draw_and_higher_detail_restores_it() {
+        let assets = Assets::from_positions(
+            [[1., 2., 3.], [4., 5., 6.]],
+            &FlashingLights {
+                size: 3.,
+                y_offset: 2.,
+                placed: [[7.; 3], [8.; 3]],
+            },
+        );
+        let state = PulseLights::from_bytes(&[0; 96]).unwrap();
+        let flare = FireworkTexture::synthetic(1, 1, std::sync::Arc::from([127; 4]));
+        let mut draw = assets.empty_draw(&flare);
+        let camera = CameraSample {
+            eye: [0.; 3],
+            target: [0., 0., -1.],
+            up: [0., 1., 0.],
+            vertical_fov: 1.,
+        };
+        for detail in [2, 0, 1, 0, 2] {
+            assets.fill(&mut draw, &state, detail, camera).unwrap();
+            let expected = if detail == 0 {
+                0
+            } else {
+                assets.points(&state).len() * 6
+            };
+            assert_eq!(draw.borrowed().vertices.len(), expected);
+            assert_eq!(draw.specular.as_ref().unwrap().len(), expected);
+            assert_eq!(draw.diffuse_alpha.as_ref().unwrap().len(), expected);
+        }
     }
 
     #[test]
@@ -218,7 +276,7 @@ mod tests {
                 vertical_fov: 45.,
             };
             let mut draw = assets.empty_draw(&flare);
-            assets.fill(&mut draw, &state, camera).unwrap();
+            assets.fill(&mut draw, &state, 2, camera).unwrap();
             let [near, far] = camera::city_clip(eye[1]).unwrap();
             let projection = camera::projection(
                 45.,
