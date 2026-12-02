@@ -1330,7 +1330,10 @@ impl Intro {
                         }
                         OtherPrimary(7) => {
                             if let (Some(menu), Some(status)) = (&self.menu, &view.live_status) {
-                                let pointer = view.pointer.map(|p| p.map(|v| v as f32 * 0.5));
+                                let pointer = view
+                                    .pointer
+                                    .filter(|_| !view.toolbar_right_held)
+                                    .map(|p| p.map(|v| v as f32 * 0.5));
                                 let entry = menu.card_assets().entry_scene(
                                     &self.renderer,
                                     status.card_entry,

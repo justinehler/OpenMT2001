@@ -51,7 +51,6 @@ impl Inspection {
             if let Some(comparison) = &mut self.comparison {
                 comparison.leave_pointer();
             }
-
             self.auction_panel.cancel_press();
             self.tutorial_go_to_block_pressed = false;
         }
