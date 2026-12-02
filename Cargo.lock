@@ -1680,9 +1680,11 @@ name = "openmt-game"
 version = "0.1.0"
 dependencies = [
  "bytemuck",
+ "cc",
  "chrono",
  "glam",
  "image",
+ "libc",
  "openmt-frontend",
  "openmt-headless",
  "openmt2001",
