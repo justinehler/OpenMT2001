@@ -1544,6 +1544,18 @@ impl Inspection {
                 x >= l && x <= r && y >= t && y <= b
             })
     }
+    pub(super) fn detail_scene_index(&self) -> usize {
+        let target =
+            self.over_details() && !self.toolbar_right_held && self.interface_input_enabled();
+        usize::from(self.details_visible) * 3
+            + if target && self.details_pressed {
+                1
+            } else if target {
+                2
+            } else {
+                0
+            }
+    }
     pub(super) fn over_details(&self) -> bool {
         self.main_panel_visible()
             && self.pointer.is_some_and(|[x, y]| {

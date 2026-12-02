@@ -1481,7 +1481,7 @@ struct Inspection {
     toolbar_right_held: bool,
     toolbar_bounds: [[f32; 4]; 3],
     toolbar_regions: [Option<[f32; 4]>; 3],
-    detail_icons: [PreparedScene; 2],
+    detail_icons: [PreparedScene; 6],
     detail_bounds: [f32; 4],
     camera: CameraSample,
     controls: openmt2001::camera::BlockCamera,
@@ -3298,3 +3298,7 @@ mod chat_input_tests;
 #[cfg(test)]
 #[path = "intro/planner_widget_live_tests.rs"]
 mod planner_widget_live_tests;
+
+#[cfg(test)]
+#[path = "intro/panel_feedback_tests.rs"]
+mod panel_feedback_tests;

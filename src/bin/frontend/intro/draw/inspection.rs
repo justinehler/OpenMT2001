@@ -1079,7 +1079,7 @@ impl Intro {
                     self.renderer.draw_overlay(
                         &self.frame_target.color_view,
                         &self.frame_target.depth_view,
-                        &view.detail_icons[usize::from(view.details_visible)],
+                        &view.detail_icons[view.detail_scene_index()],
                     );
                 }
                 // Mode3 entry4b5370 hides the miniature navigator. Keeping
