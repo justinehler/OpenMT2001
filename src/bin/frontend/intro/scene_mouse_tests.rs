@@ -249,3 +249,97 @@ fn miss_presentation_clears_hover_and_caption_without_committing_null() {
         })
     );
 }
+
+fn resident_input_view() -> (Box<Inspection>, mpsc::Receiver<FreshRequest>) {
+    use camera_producer::{Controls, Initial, Producer, new_process_owner};
+    let mut view = Box::new(fixture().0);
+    let epoch = citizen::tests::epoch();
+    let fresh = Controls::read(&view);
+    let initial = Initial::prepare(None, None, fresh).unwrap();
+    let (publisher, _reader) = crate::save_menu::camera_source::channel(epoch);
+    let mut parked = Some(new_process_owner().unwrap());
+    view.camera_producer = Some(Producer::attach(&mut parked, publisher, &initial).unwrap());
+    view.camera_epoch = Some(epoch);
+    view.scene.world_size = [1280., 960.];
+    view.camera = CameraSample {
+        eye: [0., 2., -20.],
+        target: [0., 2., 0.],
+        up: [0., 1., 0.],
+        vertical_fov: 45.,
+    };
+    view.people = Some(crate::people_scene::Layer::descriptor_input_fixture(29, 2));
+    let (sender, requests) = mpsc::channel();
+    view._fresh_session = Some(sender);
+    (view, requests)
+}
+
+fn resident_click(view: &mut Inspection, ctrl: bool) {
+    let mut physical = camera_live::PhysicalInput::default();
+    physical.key(
+        winit::keyboard::PhysicalKey::Code(winit::keyboard::KeyCode::ShiftLeft),
+        true,
+    );
+    physical.key(
+        winit::keyboard::PhysicalKey::Code(winit::keyboard::KeyCode::ControlLeft),
+        ctrl,
+    );
+    view.pointer = None;
+    view.world_pointer = Some([640, 480]);
+    for down in [true, false] {
+        mouse(
+            view,
+            &crate::selection::Assets::descriptor_test_assets(vec![], [0; 116]),
+            &physical,
+            None,
+            MouseButton::Left,
+            down,
+        );
+    }
+    assert!(
+        view.save_dialog.message.is_none(),
+        "{:?}",
+        view.save_dialog.message
+    );
+}
+
+fn reply_resident(
+    view: &mut Inspection,
+    requests: &mpsc::Receiver<FreshRequest>,
+    snapshot: citizen::Snapshot,
+) {
+    let FreshRequest::Citizen { query, reply } =
+        requests.try_recv().expect("selection click reaches worker")
+    else {
+        panic!("expected resident query");
+    };
+    assert_eq!(query.id, snapshot.query.id);
+    assert_eq!(query.kind, snapshot.query.kind);
+    reply
+        .send(Ok(Some(snapshot)))
+        .unwrap_or_else(|_| panic!("reply closed"));
+    view.poll_citizen().unwrap();
+}
+
+#[test]
+fn resident_selection_click_retains_collapsed_and_expanded_main_panel() {
+    std::thread::Builder::new()
+        .stack_size(16 * 1024 * 1024)
+        .spawn(|| {
+            for expanded in [false, true] {
+                let (mut view, requests) = resident_input_view();
+                view.details_visible = expanded;
+                let before = view.camera_producer.as_ref().unwrap().capture();
+                let (_pool, snapshot) = citizen::snapshot_fixture();
+                resident_click(&mut view, false);
+                reply_resident(&mut view, &requests, snapshot);
+                assert!(view.citizen.active.is_some());
+                assert!(view.selected.is_none());
+                assert_eq!(view.details_visible, expanded);
+                assert_ne!(view.camera_producer.as_ref().unwrap().capture(), before);
+            }
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+

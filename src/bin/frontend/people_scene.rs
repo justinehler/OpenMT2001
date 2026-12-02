@@ -487,6 +487,45 @@ impl Layer {
     }
 
     #[cfg(any(test, feature = "test-support"))]
+    pub fn descriptor_input_fixture(id: u32, kind: u16) -> Self {
+        let mut auxiliary = [0; 284];
+        for at in [0x1c, 0x20, 0x24] {
+            auxiliary[at..at + 4].copy_from_slice(&1f32.to_le_bytes());
+        }
+        auxiliary[0x30..0x32].copy_from_slice(&kind.to_le_bytes());
+        auxiliary[0x38..0x3c].copy_from_slice(&id.to_le_bytes());
+        auxiliary[0xb8] = 1;
+        let vertices: Vec<_> = [[-1f32, 0., -1.], [1., 4., 1.]]
+            .into_iter()
+            .flatten()
+            .flat_map(f32::to_le_bytes)
+            .collect();
+        let mut tga = vec![0; 18 + 384 * 177 * 4];
+        tga[2] = 2;
+        tga[12..14].copy_from_slice(&384u16.to_le_bytes());
+        tga[14..16].copy_from_slice(&177u16.to_le_bytes());
+        tga[16..18].copy_from_slice(&[32, 8]);
+        let markers = 18 + (177 - 97) * 384 * 4;
+        tga[markers] = 64;
+        tga[markers + 4] = 192;
+        Self {
+            residents: vec![Resident {
+                auxiliary,
+                definition: openmt2001::mesh::model_definition(&vertices).unwrap(),
+                name: [1, 2],
+                row: 0,
+                bag: None,
+            }],
+            models: Default::default(),
+            suncolors: openmt2001::lighting::SunColors::parse(&tga).unwrap(),
+            initial_time: (0, 0),
+            surfaces: vec![],
+            range: 0..0,
+            box_faces: PickingBoxFaces::authored(),
+        }
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
     pub fn differs_from(&self, previous: &Self) -> bool {
         self.residents.len() != previous.residents.len()
             || self

@@ -352,7 +352,6 @@ impl Inspection {
                             },
                         );
                         self.selected = None;
-                        self.details_visible = true;
                         self.hovered = None;
                         self.information = None;
                         self.title_state = None;
