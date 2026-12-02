@@ -412,3 +412,11 @@ pub const SESSION_DETAIL_FONT: u32 = 3;
 pub const SESSION_CAPTION_COLOR: u8 = 16;
 pub const SESSION_DETAIL_STYLES: [u32; 2] = [0, 2];
 pub const SESSION_DETAIL_OFFSETS: [i32; 2] = [3, 3];
+
+// Selectable Rect3 rows and image trigger event identities.
+pub const FRONTEND_LIST_ENTRY_HEIGHT: f32 = 10.;
+pub const FRONTEND_ACTION_MODE: u32 = 3;
+pub const FRONTEND_TRIGGER_IDLE: u32 = 11;
+pub const FRONTEND_TRIGGER_LEAVE: u32 = 34;
+pub const FRONTEND_TRIGGER_ENTER: u32 = 35;
+pub const FRONTEND_TRIGGER_CHANGED: u32 = 36;
