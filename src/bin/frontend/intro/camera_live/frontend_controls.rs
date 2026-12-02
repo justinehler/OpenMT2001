@@ -118,6 +118,15 @@ impl RowGroup {
         Ok(())
     }
     pub fn append(&mut self, fonts: &mut Fonts, row: usize, literal: &[u8]) -> Result<(), String> {
+        self.append_with_scroll(fonts, row, literal, None)
+    }
+    pub fn append_with_scroll(
+        &mut self,
+        fonts: &mut Fonts,
+        row: usize,
+        literal: &[u8],
+        scroll: Option<&mut Scroll>,
+    ) -> Result<(), String> {
         self.require_ready()?;
         if row >= self.capacity {
             return Ok(());
@@ -130,6 +139,15 @@ impl RowGroup {
                 .ok_or("Row count first writer absent")?
                 .wrapping_add(1),
         );
+        let count = self.count.unwrap();
+        if count > self.text.text.visible as i32 {
+            if let Some(id) = self.indicator {
+                let scroll = scroll
+                    .filter(|s| s.id == id)
+                    .ok_or("Appended row requires its live scroll owner")?;
+                scroll.extent = count.wrapping_sub(self.text.text.visible as i32) as f32;
+            }
+        }
         Ok(())
     }
     pub fn identify(
@@ -227,10 +245,24 @@ impl OrdinaryList {
         Ok(())
     }
     pub fn clear(&mut self, fonts: &mut Fonts) -> Result<(), String> {
-        self.product
-            .as_mut()
-            .ok_or("Ordinary list incomplete")?
-            .reset(fonts, None)
+        self.clear_with_scroll(fonts, None)
+    }
+    /// The live indicator is required at the exact reached range store. A
+    /// missing owner refuses after retaining the preceding list reset effects.
+    pub fn clear_with_scroll(
+        &mut self,
+        fonts: &mut Fonts,
+        scroll: Option<&mut Scroll>,
+    ) -> Result<(), String> {
+        let list = self.product.as_mut().ok_or("Ordinary list incomplete")?;
+        list.reset(fonts, None)?;
+        if let Some(id) = self.indicator {
+            let scroll = scroll
+                .filter(|s| s.id == id)
+                .ok_or("Attached ordinary list requires its live scroll owner")?;
+            scroll.extent = list.primary.group.count.max(list.secondary.group.count) as f32;
+        }
+        Ok(())
     }
 }
 

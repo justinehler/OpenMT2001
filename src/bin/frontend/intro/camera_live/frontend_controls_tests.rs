@@ -135,3 +135,33 @@ fn scroll_owns_two_arrows_and_reuses_them_across_synchronous_updates() {
     assert_eq!(scroll.attached, None);
     assert!(scroll.initialize(0, 0, 100, &resources()).is_err());
 }
+
+#[test]
+fn attached_list_and_row_mutations_reach_the_same_scroll_owner() {
+    let mut fonts = fixture::fonts();
+    let mut scroll = Scroll::new(id(23), 97, true);
+    scroll.initialize(12, 23, 137, &resources()).unwrap();
+    let mut list = OrdinaryList::new(id(29), 101, [4., 9., 244., 159.]);
+    list.initialize(&mut fonts).unwrap();
+    list.indicator = Some(scroll.id);
+    let text = &list.product.as_ref().unwrap().primary as *const Text;
+    scroll.extent = 37.;
+    list.clear_with_scroll(&mut fonts, Some(&mut scroll))
+        .unwrap();
+    assert_eq!(scroll.extent, 0.);
+    assert_eq!(text, &list.product.as_ref().unwrap().primary as *const Text);
+    assert!(list.clear(&mut fonts).is_err());
+    assert_eq!(list.product.as_ref().unwrap().primary.group.count, 0);
+    let mut rows = RowGroup::new(id(31), 103, [4., 9., 244., 10.]);
+    rows.initialize(&mut fonts).unwrap();
+    rows.set_capacity(&mut fonts, 3).unwrap();
+    rows.attach(&mut scroll).unwrap();
+    rows.append(&mut fonts, 0, b"Aster").unwrap();
+    assert_eq!(scroll.extent, 0.);
+    rows.append_with_scroll(&mut fonts, 1, b"Cedar", Some(&mut scroll))
+        .unwrap();
+    assert_eq!(scroll.extent, 1.);
+    assert!(rows.append(&mut fonts, 2, b"Birch").is_err());
+    assert_eq!(rows.count, Some(3));
+    assert_eq!(scroll.extent, 1.);
+}

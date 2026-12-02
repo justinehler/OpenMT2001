@@ -15,6 +15,7 @@ pub struct Secondary {
     group: PointerGroup,
     failed: bool,
     resume: Option<resume_construction::Resume>,
+    session_browser: Option<session_browser_construction::SessionBrowser>,
 }
 impl Secondary {
     pub fn new(
@@ -59,6 +60,7 @@ impl Secondary {
             },
             failed: false,
             resume: None,
+            session_browser: None,
         })
     }
     pub fn group(&self) -> &PointerGroup {
@@ -148,3 +150,6 @@ pub(crate) mod resume_construction;
 #[cfg(test)]
 #[path = "secondary_construction_tests.rs"]
 mod tests;
+
+#[path = "session_browser_construction.rs"]
+pub(crate) mod session_browser_construction;

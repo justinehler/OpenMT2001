@@ -25,7 +25,7 @@ pub(super) fn fonts() -> Fonts {
 }
 pub(super) fn actions<const N: usize>() -> [ActionResource<'static>; N] {
     std::array::from_fn(|_| ActionResource {
-        region: "main",
+        region: "MAIN",
         identifier: 7,
         rgb: [31, 57, 91],
     })
