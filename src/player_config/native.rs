@@ -1,12 +1,14 @@
 //! Native launcher UI. Called on the main thread, before winit/media startup.
 use super::setup_report::{SetupReport, SourceSpec};
 use super::{Config, GamePaths, config_path, version_notice};
-use rfd::{FileDialog, MessageButtons, MessageDialog, MessageDialogResult, MessageLevel};
+use backend::{Backend, FileDialog, MessageDialog, SystemBackend};
+use rfd::{MessageButtons, MessageDialogResult, MessageLevel};
+mod backend;
 use std::path::{Path, PathBuf};
 mod command;
 pub use command::{Options, SetupFailure, resolve_with_options};
 
-fn retry(message: &str) -> bool {
+fn retry(backend: &mut impl Backend, message: &str) -> bool {
     MessageDialog::new()
         .set_title("OpenMT2001 setup")
         .set_level(MessageLevel::Error)
@@ -14,7 +16,7 @@ fn retry(message: &str) -> bool {
             "{message}\n\nChoose OK to select a game source again, or Cancel to quit."
         ))
         .set_buttons(MessageButtons::OkCancel)
-        .show()
+        .show(backend)
         == MessageDialogResult::Ok
 }
 pub fn show_error(message: &str) {
@@ -23,7 +25,7 @@ pub fn show_error(message: &str) {
         .set_level(MessageLevel::Error)
         .set_description(message)
         .set_buttons(MessageButtons::Ok)
-        .show();
+        .show(&mut SystemBackend);
 }
 /// Modal errors belong only to a double-click launch or a setup flow that
 /// actually opened a picker. Console/automation launches keep stderr + exit code.
@@ -136,10 +138,11 @@ trait Dialogs {
         true
     }
 }
-struct NativeDialogs<'a> {
+struct NativeDialogs<'a, B = SystemBackend> {
     launch: &'a mut Launch,
+    backend: B,
 }
-impl Dialogs for NativeDialogs<'_> {
+impl<B: Backend> Dialogs for NativeDialogs<'_, B> {
     fn configuration_warning(&mut self, message: &str) {
         eprintln!("{message}");
         MessageDialog::new()
@@ -147,7 +150,7 @@ impl Dialogs for NativeDialogs<'_> {
             .set_level(MessageLevel::Warning)
             .set_description(message)
             .set_buttons(MessageButtons::Ok)
-            .show();
+            .show(&mut self.backend);
     }
     fn pick_folder(&mut self) -> Option<PathBuf> {
         self.launch.opened_picker();
@@ -157,10 +160,10 @@ impl Dialogs for NativeDialogs<'_> {
             .set_title("OpenMT2001 setup")
             .set_description("Choose your own installed game folder, a mounted/physical disc or copied disc folder, or an ISO disc image. No installer will be run.")
             .set_buttons(MessageButtons::YesNoCancelCustom("Folder or disc".into(), "ISO file".into(), "Cancel".into()))
-            .show()
+            .show(&mut self.backend)
         {
-            MessageDialogResult::Custom(choice) if choice == "Folder or disc" => FileDialog::new().set_title("Select your game folder or disc root").pick_folder(),
-            MessageDialogResult::Custom(choice) if choice == "ISO file" => FileDialog::new().set_title("Select your game disc ISO").add_filter("ISO disc image", &["iso"]).pick_file(),
+            MessageDialogResult::Custom(choice) if choice == "Folder or disc" => FileDialog::new().set_title("Select your game folder or disc root").pick_folder(&mut self.backend),
+            MessageDialogResult::Custom(choice) if choice == "ISO file" => FileDialog::new().set_title("Select your game disc ISO").add_filter("ISO disc image", &["iso"]).pick_file(&mut self.backend),
             _ => None,
         }
     }
@@ -190,14 +193,14 @@ impl Dialogs for NativeDialogs<'_> {
                 "Choose language".into(),
                 "Cancel setup".into(),
             ))
-            .show()
+            .show(&mut self.backend)
         {
             MessageDialogResult::Custom(choice) if choice == format!("Use {current}") => Ok(true),
             MessageDialogResult::Custom(choice) if choice == "Choose language" => {
                 let Some(folder) = FileDialog::new()
                     .set_title("Select a language folder")
                     .set_directory(paths.language.parent().unwrap_or(&paths.assets))
-                    .pick_folder()
+                    .pick_folder(&mut self.backend)
                 else {
                     return Ok(false);
                 };
@@ -219,11 +222,11 @@ impl Dialogs for NativeDialogs<'_> {
             .set_title("OpenMT2001 optional patch")
             .set_description(format!("{_source}\n\nUse a patch file you already have? Setup reads its payload into a separate private copy. Your source and patch stay unchanged. You can skip this step."))
             .set_buttons(MessageButtons::YesNoCancelCustom("Choose patch".into(), "Skip patch".into(), "Cancel setup".into()))
-            .show()
+            .show(&mut self.backend)
         {
             MessageDialogResult::Custom(choice) if choice == "Choose patch" => FileDialog::new()
                 .set_title("Select your own patch file (read only, never run)")
-                .add_filter("Patch archive", &["exe"]).pick_file()
+                .add_filter("Patch archive", &["exe"]).pick_file(&mut self.backend)
                 .map(PatchChoice::File).unwrap_or(PatchChoice::Cancel),
             MessageDialogResult::Custom(choice) if choice == "Skip patch" => PatchChoice::Skip,
             _ => PatchChoice::Cancel,
@@ -243,7 +246,7 @@ impl Dialogs for NativeDialogs<'_> {
             .set_level(MessageLevel::Info)
             .set_description(message)
             .set_buttons(MessageButtons::OkCancel)
-            .show()
+            .show(&mut self.backend)
             == MessageDialogResult::Ok
     }
     fn extract_disc(
@@ -260,10 +263,10 @@ impl Dialogs for NativeDialogs<'_> {
         MessageDialog::new().set_title("OpenMT2001 patch")
             .set_level(MessageLevel::Error)
             .set_description(format!("{message}\n\nChoose OK to choose another patch or skip it, or Cancel to quit setup."))
-            .set_buttons(MessageButtons::OkCancel).show() == MessageDialogResult::Ok
+            .set_buttons(MessageButtons::OkCancel).show(&mut self.backend) == MessageDialogResult::Ok
     }
     fn retry(&mut self, message: &str) -> bool {
-        retry(message)
+        retry(&mut self.backend, message)
     }
     fn continue_version(&mut self, message: &str) -> bool {
         self.final_report(message, true)
@@ -278,7 +281,7 @@ impl Dialogs for NativeDialogs<'_> {
             })
             .set_description(message)
             .set_buttons(MessageButtons::OkCancel)
-            .show()
+            .show(&mut self.backend)
             == MessageDialogResult::Ok
     }
 }
@@ -475,7 +478,10 @@ pub fn resolve(
         setup,
         &config_path()?,
         GamePaths::default(),
-        &mut NativeDialogs { launch },
+        &mut NativeDialogs {
+            launch,
+            backend: SystemBackend,
+        },
     )
 }
 
