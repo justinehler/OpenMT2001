@@ -120,11 +120,25 @@ impl Route {
         save_root: PathBuf,
     ) -> Result<(), String> {
         let maps = crate::skirmish_maps::Catalog::discover(&self.scripts)?;
+        // 4a3c10 fills from the profile session buffer, which 4a4630
+        // updates on input commit/confirmation and 4c2250 persists.
+        let session_name = if save_root.as_os_str().is_empty() {
+            name.to_vec()
+        } else {
+            crate::profile_settings::load_session_name(
+                &crate::profile_settings::session_name_path(&save_root),
+                name,
+            )?
+        };
         let exe = &self.executable;
         let scripts = &self.scripts;
-        let mut setup = setup::State::open(catalog, name, None, self.setup_panel.options(), |l| {
-            objective(exe, scripts, l)
-        })?;
+        let mut setup = setup::State::open(
+            catalog,
+            &session_name,
+            None,
+            self.setup_panel.options(),
+            |l| objective(exe, scripts, l),
+        )?;
         setup.offer_maps(&maps)?;
         self.setup_input.cancel();
         self.setup = Some(setup);
@@ -266,9 +280,11 @@ impl Route {
                 let outcome = r.activate(id)?;
                 match outcome {
                     roster::Outcome::Back(_) => {
-                        //4a212a presents the same setup panel selected at4991a0.
-                        self.setup.as_mut().ok_or("setup missing")?.visible = true;
-                        self.keyboard = None;
+                        // 4a1b40 presents setup through 4a3c10, rebuilding
+                        // its rows, default map and Easy difficulty.
+                        let catalog = self.setup.as_ref().ok_or("setup missing")?.catalog.clone();
+                        let profile = self.profile.clone();
+                        self.open(catalog, &profile, self.token, self.save_root.clone())?;
                     }
                     roster::Outcome::Start {
                         setup,
@@ -313,6 +329,12 @@ impl Route {
                         .keyboard_activate(s, action, &mut |l| objective(exe, scripts, l))?,
                 };
                 if let setup::Outcome::Roster(h) = outcome {
+                    if !self.save_root.as_os_str().is_empty() {
+                        crate::profile_settings::save_session_name(
+                            &crate::profile_settings::session_name_path(&self.save_root),
+                            &h.session_name,
+                        )?;
+                    }
                     let level = s.catalog.selected_level().ok_or("selected level missing")?;
                     self.metadata[0] = match level.labels() {
                         Labels::Localized { title, .. } => self
@@ -360,6 +382,16 @@ impl Route {
         if let Some(r) = self.roster.as_mut().filter(|r| r.visible) {
             r.name_focused = false;
         } else if let Some(s) = self.setup.as_mut() {
+            if s.visible
+                && s.name_focused
+                && !self.save_root.as_os_str().is_empty()
+                && let Err(error) = crate::profile_settings::save_session_name(
+                    &crate::profile_settings::session_name_path(&self.save_root),
+                    s.session_name(),
+                )
+            {
+                fail(error);
+            }
             s.name_focused = false;
         }
     }
@@ -537,7 +569,7 @@ mod route_contract_tests {
         route.activate_target(route.keyboard, None).unwrap();
         assert!(route.visible());
         assert!(route.setup.as_ref().unwrap().visible);
-        assert!(!route.roster.as_ref().unwrap().visible);
+        assert!(route.roster.is_none());
         assert_eq!(route.keyboard, None);
         assert!(route.request.is_none());
         route
@@ -1110,5 +1142,171 @@ mod held_routing_tests {
             menu.skirmish.roster.as_ref().unwrap().roster.slots()[0].token,
             before[0].token
         );
+    }
+}
+
+#[cfg(test)]
+mod reopen_tests {
+    use super::*;
+
+    fn fixture(root: &Path) -> (Route, Catalog) {
+        // A minimal, invented PE container; all game parameters come from
+        // engine defaults. No executable instructions or original assets.
+        let mut exe = vec![0; 0x200 + 168];
+        exe[..2].copy_from_slice(b"MZ");
+        exe[0x3c..0x40].copy_from_slice(&0x40u32.to_le_bytes());
+        exe[0x40..0x44].copy_from_slice(b"PE\0\0");
+        exe[0x44..0x46].copy_from_slice(&0x14cu16.to_le_bytes());
+        exe[0x46..0x48].copy_from_slice(&1u16.to_le_bytes());
+        exe[0x54..0x56].copy_from_slice(&32u16.to_le_bytes());
+        exe[0x58..0x5a].copy_from_slice(&0x10bu16.to_le_bytes());
+        exe[0x74..0x78].copy_from_slice(&0x0040_0000u32.to_le_bytes());
+        exe[0x88..0x8c].copy_from_slice(&168u32.to_le_bytes());
+        exe[0x8c..0x90].copy_from_slice(&0x200u32.to_le_bytes());
+        let scripts = root.join("scripts");
+        let mut catalog = Catalog::default();
+        for (id, directory) in [(300021, "grove1"), (300022, "grove2")] {
+            catalog
+                .register(
+                    openmt2001::level_catalog::Registration {
+                        id,
+                        directory: directory.as_bytes().to_vec(),
+                        labels: Labels::Literal {
+                            title: b"Invented grove".to_vec(),
+                            description: b"Invented setup test".to_vec(),
+                        },
+                        checksum: 0,
+                    },
+                    false,
+                    true,
+                )
+                .unwrap();
+            fs::create_dir_all(scripts.join(directory)).unwrap();
+            fs::write(scripts.join(directory).join("hub.lua"), b"").unwrap();
+        }
+        fs::create_dir_all(scripts.join("Maps/Multiplayer")).unwrap();
+        for map in ["empty.lua", "grove.lua"] {
+            fs::write(
+                scripts.join("Maps/Multiplayer").join(map),
+                b"-- invented map",
+            )
+            .unwrap();
+            fs::write(scripts.join("Maps").join(map), b"-- invented map").unwrap();
+        }
+        let (setup_panel, _) = setup::held_fixture();
+        let mut strings = vec![vec![]; 2300];
+        strings[0] = (0..95).collect();
+        for id in [1654, 1655, 1658] {
+            strings[id] = crate::load::ascii("Count %d");
+        }
+        strings[2243] = crate::load::ascii("$");
+        let mut roster_panel = roster::RosterPanel::inert(strings.clone());
+        roster_panel.test_lobby_controls();
+        (
+            Route {
+                press: None,
+                keyboard: None,
+                setup_panel,
+                roster_panel,
+                setup: None,
+                setup_input: setup::Input::default(),
+                roster: None,
+                executable: exe,
+                scripts,
+                strings,
+                map: (0..95).collect(),
+                profile: vec![],
+                token: 0,
+                save_root: PathBuf::new(),
+                metadata: [vec![], vec![]],
+                request: None,
+                busy: false,
+            },
+            catalog,
+        )
+    }
+
+    fn click(route: &mut Route, p: [f32; 2]) {
+        route.mouse(Some(p), true);
+        route.mouse(Some(p), false);
+    }
+
+    fn handoff(route: &mut Route) -> setup::Handoff {
+        let setup::Outcome::Roster(handoff) = route.setup.as_mut().unwrap().confirm() else {
+            panic!("expected valid setup");
+        };
+        handoff
+    }
+
+    fn rename(route: &mut Route, name: &str) {
+        click(route, [320., 70.]);
+        for _ in 0..32 {
+            route.erase();
+        }
+        route.text(name);
+    }
+
+    #[test]
+    fn session_name_survives_commit_reopen_and_new_route_per_profile() {
+        let scratch = openmt2001::fixtures::ScratchDirectory::new("SESSION_REOPEN");
+        let (mut route, catalog) = fixture(&scratch.0);
+        let saved = scratch.0.join("profiles/cedar");
+        route
+            .open(catalog.clone(), b"Cedar", 2, saved.clone())
+            .unwrap();
+        rename(&mut route, "Table night");
+        route.commit_text();
+        assert!(!route.is_editing());
+        route
+            .open(catalog.clone(), b"Cedar", 2, saved.clone())
+            .unwrap();
+        assert_eq!(handoff(&mut route).session_name, b"Table night");
+        rename(&mut route, "Sunday table");
+        click(&mut route, [525., 415.]); // confirm without Enter
+        assert!(route.roster.as_ref().is_some_and(|s| s.visible));
+        let (mut relaunched, _) = fixture(&scratch.0);
+        relaunched
+            .open(catalog.clone(), b"Cedar", 2, saved)
+            .unwrap();
+        assert_eq!(handoff(&mut relaunched).session_name, b"Sunday table");
+        relaunched
+            .open(catalog, b"Birch", 0, scratch.0.join("profiles/birch"))
+            .unwrap();
+        assert_eq!(handoff(&mut relaunched).session_name, b"Birch");
+    }
+
+    #[test]
+    fn lobby_back_reopens_setup_with_default_scenario_map_and_difficulty() {
+        let scratch = openmt2001::fixtures::ScratchDirectory::new("LOBBY_REOPEN");
+        let (mut route, catalog) = fixture(&scratch.0);
+        route
+            .open(catalog, b"Cedar", 2, scratch.0.join("profiles/cedar"))
+            .unwrap();
+        rename(&mut route, "Table night");
+        for point in [[80., 95.], [80., 333.]] {
+            route.mouse(Some(point), true);
+            route.service_held();
+            route.mouse(Some(point), false);
+        }
+        click(&mut route, [388., 108.]);
+        let selected = handoff(&mut route);
+        assert_eq!(selected.level_id, 300022);
+        assert_eq!(selected.map, b"grove.lua");
+        assert_eq!(selected.difficulty, 2);
+        click(&mut route, [525., 415.]);
+        assert!(route.roster.as_ref().is_some_and(|s| s.visible));
+        click(&mut route, [240., 415.]); // lobby Back through its real hit region
+        assert!(route.visible());
+        let reopened = handoff(&mut route);
+        assert_eq!(reopened.difficulty, 0);
+        assert_eq!(reopened.level_id, 300021);
+        assert_eq!(
+            reopened.map,
+            openmt2001::skirmish_maps::NO_OVERLAY.as_bytes()
+        );
+        assert_eq!(reopened.session_name, b"Table night");
+        assert_eq!(route.token, 2);
+        assert_eq!(route.profile, b"Cedar");
+        assert!(route.request.is_none());
     }
 }
