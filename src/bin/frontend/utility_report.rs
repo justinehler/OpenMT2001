@@ -684,7 +684,8 @@ impl View {
         if !self.property_offer_open
             || self.property_panel.visible == 0
             || self.property_panel.amount_visible == 0
-            || !self.property_control_enabled(if increase { 101 } else { 100 })
+            || (!self.property_control_enabled(if increase { 101 } else { 100 })
+                && self.property_control_pressed != Some(100))
         {
             return;
         }
@@ -698,9 +699,9 @@ impl View {
         if increase {
             self.property_decrement_disabled = false;
         } else if panel.amount <= panel.minimum {
+            // 0x42efe0 disables new hits and changes the image; 0x443350
+            // retains an already captured child until its release.
             self.property_decrement_disabled = true;
-            self.property_amount_repeat.cancel();
-            self.property_control_pressed = None;
             if self.property_control_hover == Some(100) {
                 self.property_control_hover = None;
             }
@@ -863,7 +864,7 @@ mod tests {
     }
 
     #[test]
-    fn property_decrement_disables_at_minimum_until_increment() {
+    fn property_decrement_disables_new_hits_but_keeps_its_captured_repeat() {
         let mut view = offer_view();
         view.property_panel.amount = 1100.;
         view.property_control_pointer(Some(100));
@@ -873,11 +874,14 @@ mod tests {
         for _ in 0..30 {
             view.held_update();
         }
+        assert_eq!(view.take_property_request().unwrap().panel.amount, 1000.);
+        assert!(view.property_control_selected(100));
+        view.mouse(false);
+        view.held_update();
         assert!(
             view.take_property_request().is_none(),
-            "a disabled captured child stops repeating"
+            "release ends repeat"
         );
-        view.mouse(false);
         view.property_control_pointer(Some(100));
         assert_eq!(
             view.property_control_hover, None,

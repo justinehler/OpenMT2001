@@ -8331,6 +8331,116 @@ impl Assets {
 mod property_amount_tests {
     use super::*;
     #[test]
+    fn property_pointer_keeps_disabled_decrement_capture_through_a_lower_minimum() {
+        let mut assets = people_entry_tests::synthetic_assets();
+        assets.amount_arrow_bounds = [[40., 80., 56., 96.], [64., 80., 80., 96.]];
+        for (i, image) in assets.offer_arrows[0].iter_mut().enumerate() {
+            image.pixels = vec![i as u8, 13, 27, 255];
+        }
+        let report = crate::block_information::Report {
+            initialized: true,
+            land_rent: vec![vec![]],
+            utilities: crate::utility_report::Report {
+                groups: Default::default(),
+                total: [0.; 4],
+                projections: [[0.; 4]; 4],
+            },
+            utility_categories: [0; 4],
+            railroad_categories: [0; 4],
+            railroads: None,
+            owners: [0; 52],
+            leases: [0; 52],
+            categories: vec![Some(vec![])],
+            names: vec![],
+            title_colors: [0; 52],
+            businesses: None,
+            lease_available: [true; 52],
+        };
+        let mut state = crate::utility_report::View::default();
+        state.open_property_offer(0);
+        state.take_property_request();
+        state.apply_property_inspection(
+            0,
+            Ok(openmt2001::session::property::Inspection {
+                category: 0,
+                owned: false,
+                submitted: false,
+                panel: openmt2001::property_offer::Panel {
+                    visible: 1,
+                    amount_visible: 1,
+                    action_visible: 1,
+                    amount: 47.,
+                    minimum: 40.,
+                    maximum: 200.,
+                    step: 7.,
+                    ..Default::default()
+                },
+            }),
+        );
+        let lower = Some([96, 176]);
+        assets.property_pointer(&mut state, lower, &report, 0);
+        assert_eq!(state.property_control_hover, Some(100));
+        assert!(state.mouse(true));
+        assert_eq!(state.take_property_request().unwrap().panel.amount, 40.);
+        assert!(!state.property_control_enabled(100));
+        assert!(state.property_control_selected(100));
+        // The disabled image wins over the retained pressed image.
+        let mut surfaces = Vec::new();
+        assets.control_surface(
+            &mut surfaces,
+            &assets.offer_arrows[0],
+            &state,
+            100,
+            assets.amount_arrow_bounds[0],
+            false,
+        );
+        assert_eq!(surfaces[0].pixels[0], 3);
+        assets.property_pointer(&mut state, None, &report, 0);
+        for _ in 0..openmt2001::gameplay_values::panels::BUTTON_REPEAT_PAUSE_TICKS + 2 {
+            state.held_update();
+        }
+        assert_eq!(state.take_property_request().unwrap().panel.amount, 40.);
+        // A refreshed range arrives during the same captured hold.
+        let mut refreshed = *state.property_panel_state().unwrap();
+        refreshed.panel.minimum = 19.;
+        state.apply_property_inspection(0, Ok(refreshed));
+        assets.property_pointer(&mut state, lower, &report, 0);
+        assert_eq!(state.property_control_hover, None, "disabled hit admission");
+        for expected in [33., 26., 19.] {
+            state.held_update();
+            assert_eq!(
+                state.take_property_request().unwrap().panel.amount,
+                expected
+            );
+        }
+        assert!(state.property_control_selected(100));
+        assert!(!state.property_control_enabled(100));
+        assert!(state.mouse(false));
+        for _ in 0..20 {
+            state.held_update();
+        }
+        assert!(state.take_property_request().is_none());
+        assets.property_pointer(&mut state, lower, &report, 0);
+        assert!(
+            !state.mouse(true),
+            "disabled arrow cannot start another hold"
+        );
+        state.held_update();
+        assert!(state.take_property_request().is_none());
+        state.mouse(false);
+        assets.property_pointer(&mut state, Some([144, 176]), &report, 0);
+        assert!(state.mouse(true));
+        assert_eq!(state.take_property_request().unwrap().panel.amount, 26.);
+        assert!(state.property_control_enabled(100));
+        state.mouse(false);
+        assets.property_pointer(&mut state, lower, &report, 0);
+        assert_eq!(state.property_control_hover, Some(100));
+        assert!(state.mouse(true));
+        assert_eq!(state.take_property_request().unwrap().panel.amount, 19.);
+        state.mouse(false);
+    }
+
+    #[test]
     fn disabled_property_decrement_draws_its_disabled_image_until_increment() {
         let mut assets = people_entry_tests::synthetic_assets();
         for (i, image) in assets.offer_arrows[0].iter_mut().enumerate() {
