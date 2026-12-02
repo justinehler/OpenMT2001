@@ -1,5 +1,5 @@
 //! Original407010 building report and406d00/406e50 detail pages.
-//! Read-only snapshots preserve the original arithmetic and language identifiers.
+//! Reports preserve original arithmetic, language identifiers and completion stores.
 use crate::{player_manager::word, x87::Sum};
 pub mod activity;
 mod axes;
@@ -32,7 +32,7 @@ pub struct Report {
     pub highlight: [u32; 3],
 }
 pub struct Inputs<'a> {
-    pub business: &'a [u8; 544],
+    pub business: &'a mut [u8; 544],
     pub building: &'a [u8; 916],
     pub category: &'a [u8; 380],
     pub info: &'a [u8; 116],
@@ -337,13 +337,12 @@ fn row(label: u32, value: Value) -> Row {
     Row { label, value }
 }
 
-///462740(true) computes the report accent. The original writes business+21d;
-/// this snapshot computes the same byte without modifying simulation state.
+///462740(true) computes the completion byte published by a business report.
 fn accent(w: &Inputs<'_>, count: usize) -> Result<bool, String> {
     if w.hour < 6 {
         return Ok(false);
     }
-    let b = w.business;
+    let b = &*w.business;
     match word(b, 0) {
         0 => Ok((0..count).map(|i| short(b, 0x80 + i * 0x34)).sum::<u32>() == 0),
         1 => {
@@ -365,13 +364,17 @@ fn accent(w: &Inputs<'_>, count: usize) -> Result<bool, String> {
     }
 }
 
-pub fn inspect(w: &Inputs<'_>, image: &crate::pe::PeImage<'_>) -> Result<Report, String> {
-    let b = w.business;
-    let class = word(b, 0);
+pub fn inspect(w: &mut Inputs<'_>, image: &crate::pe::PeImage<'_>) -> Result<Report, String> {
     let count = usize::from(w.info[0x4c]);
     if count > 6 {
         return Err("business report product count exceeds six".into());
     }
+    // 407010 publishes 462740's result into the live record before building rows.
+    w.business[0x21d] = 0;
+    let accented = accent(w, count)?;
+    w.business[0x21d] = u8::from(accented);
+    let b = &*w.business;
+    let class = word(b, 0);
     let mut income = Sum::from_f32(0.)?;
     let mut income_rows = Vec::new();
     if class == 1 {
@@ -407,7 +410,6 @@ pub fn inspect(w: &Inputs<'_>, image: &crate::pe::PeImage<'_>) -> Result<Report,
     let mut profit = Sum::from_f32(expense)?;
     profit.add_f32(income)?;
     let profit = profit.to_f32();
-    let accented = accent(w, count)?;
     let highlight = [
         if profit < 0. { 10 } else { 9 },
         if accented {
@@ -492,6 +494,41 @@ pub fn inspect(w: &Inputs<'_>, image: &crate::pe::PeImage<'_>) -> Result<Report,
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn report_publishes_and_clears_saved_completion() {
+        let mut bytes = vec![0; 0x200];
+        bytes[..2].copy_from_slice(b"MZ");
+        bytes[0x3c..0x40].copy_from_slice(&0x80u32.to_le_bytes());
+        bytes[0x80..0x84].copy_from_slice(b"PE\0\0");
+        bytes[0x84..0x86].copy_from_slice(&0x14cu16.to_le_bytes());
+        bytes[0x94..0x96].copy_from_slice(&32u16.to_le_bytes());
+        bytes[0x98..0x9a].copy_from_slice(&0x10bu16.to_le_bytes());
+        let image = crate::pe::PeImage::parse(&bytes).unwrap();
+        for (hour, stock, prior, expected) in [(9, 0, 0, 1), (9, 7, 1, 0), (3, 0, 1, 0)] {
+            let mut business = [0; 544];
+            business[0x21d] = prior;
+            business[0x80..0x82].copy_from_slice(&u16::to_le_bytes(stock));
+            let mut info = [0; 116];
+            info[0x4c] = 1;
+            let mut inputs = Inputs {
+                business: &mut business,
+                building: &[0; 916],
+                category: &[0; 380],
+                info: &info,
+                products: &[[u32::MAX; 2]; 6],
+                commodities: &[[0; 28]; 32],
+                owns_business_and_land: false,
+                hour,
+            };
+            let report = inspect(&mut inputs, &image).unwrap();
+            assert_eq!(report.highlight[2], u32::from(expected));
+            assert_eq!(
+                inputs.business[0x21d], expected,
+                "hour {hour}, stock {stock}"
+            );
+        }
+    }
+
     #[test]
     #[ignore = "requires private native building graph fixture"]
     fn matches_native_graph() {
@@ -612,7 +649,7 @@ mod tests {
         assert_eq!(&take::<8>(&bytes, &mut at), b"MTBRPT01");
         assert_eq!(u32le(&bytes, &mut at), 0x37f);
         for case in 0..u32le(&bytes, &mut at) {
-            let business = take(&bytes, &mut at);
+            let mut business = take(&bytes, &mut at);
             let building = take(&bytes, &mut at);
             let category = take(&bytes, &mut at);
             let info = take(&bytes, &mut at);
@@ -627,8 +664,8 @@ mod tests {
                 highlight: std::array::from_fn(|_| u32le(&bytes, &mut at)),
             };
             let actual = inspect(
-                &Inputs {
-                    business: &business,
+                &mut Inputs {
+                    business: &mut business,
                     building: &building,
                     category: &category,
                     info: &info,

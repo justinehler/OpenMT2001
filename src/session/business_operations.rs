@@ -194,16 +194,18 @@ impl Session<'_> {
         })
     }
     pub fn inspect_business_operations(
-        &self,
+        &mut self,
         building: usize,
         bounds: [f32; 4],
         image: &crate::pe::PeImage<'_>,
     ) -> Result<Inspection, String> {
         let target = self.business_operation_target(building)?;
         let permissions = business_permissions::evaluate(&target.inputs);
-        let city = &self.world.city;
+        let city = &mut self.world.city;
         let row = &city.buildings[building];
-        let business = &city.ledgers.businesses[word(row, 0x1c) as usize];
+        let business_id = word(row, 0x1c) as usize;
+        let business_snapshot = city.ledgers.businesses[business_id];
+        let business = &business_snapshot;
         let owned = target.inputs.business_owner == target.current;
         // Original 407970 disables the trade and values tabs for class2.
         // Keep the existing values-tab quote for other classes even when a
@@ -294,8 +296,8 @@ impl Session<'_> {
                 image,
             )?,
             report: crate::business_report::inspect(
-                &crate::business_report::Inputs {
-                    business,
+                &mut crate::business_report::Inputs {
+                    business: &mut city.ledgers.businesses[business_id],
                     building: row,
                     category: &city.categories[target.category],
                     info: city
