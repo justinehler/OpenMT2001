@@ -21,32 +21,11 @@ impl Intro {
         let Some(view) = &mut self.inspection else {
             return Ok(());
         };
-        if !active || !view.over_navigator() {
-            view.navigator_pressed = false; //43c8e0 leave message3
-        }
-        let category = view
-            .pointer
-            .and_then(|point| {
-                self.assets
-                    .navigator
-                    .pick_inspection(&self.assets.selection.blocks, point)
-            })
-            .map(|(category, _)| self.assets.selection.blocks[category].id as u32);
-        if let Some(input) = &view.navigator_input {
-            input.publish(crate::live_host::navigator_input::Pointer {
-                armed: view.navigator_pressed
-                    && !view.toolbar_right_held
-                    && view.ui_graph.is_none(),
-                category,
-                modal_secondary: view.options_visible()
-                    || view.settings_visible()
-                    || view.save_visible()
-                    || view.auction.scene.is_some()
-                    || view.result.is_some()
-                    || view.result_pending.is_some(),
-            })?;
-        }
-        Ok(())
+        view.publish_navigator_pointer(
+            self.assets.navigator.bounds,
+            &self.assets.selection.blocks,
+            active,
+        )
     }
     pub(super) fn navigator_pointer_pass(&mut self) -> Result<(), String> {
         self.publish_navigator_pointer()?;
@@ -55,6 +34,45 @@ impl Intro {
     }
 }
 impl Inspection {
+    fn publish_navigator_pointer(
+        &mut self,
+        bounds: [f32; 4],
+        blocks: &[openmt2001::board::Block],
+        active: bool,
+    ) -> Result<(), String> {
+        if !active || !self.over_navigator() {
+            self.navigator_pressed = false; //43c8e0 leave message3
+        }
+        let category = self
+            .pointer
+            .and_then(|point| {
+                crate::navigator::pick_inspection(
+                    bounds,
+                    blocks,
+                    point,
+                    self.live_status
+                        .as_ref()
+                        .map_or(Default::default(), |s| s.tutorial_interaction),
+                )
+            })
+            .map(|(category, _)| blocks[category].id as u32);
+        if let Some(input) = &self.navigator_input {
+            input.publish(crate::live_host::navigator_input::Pointer {
+                armed: self.navigator_pressed
+                    && !self.toolbar_right_held
+                    && self.ui_graph.is_none(),
+                category,
+                modal_secondary: self.options_visible()
+                    || self.settings_visible()
+                    || self.save_visible()
+                    || self.auction.scene.is_some()
+                    || self.result.is_some()
+                    || self.result_pending.is_some(),
+            })?;
+        }
+        Ok(())
+    }
+
     pub(super) fn cancel_navigator_input(&mut self) -> Result<(), String> {
         self.navigator_pressed = false;
         if let Some(input) = &self.navigator_input {
@@ -108,6 +126,8 @@ impl Inspection {
             status.tutorial_controls = controls;
             status.tutorial_enabled_controls = enabled;
         }
+        // The worker admitted this hover before event 103. That callback may
+        // change the gate; the original still activates the admitted category.
         let category = selection
             .blocks
             .iter()
@@ -148,7 +168,80 @@ impl Inspection {
 }
 #[cfg(test)]
 mod tests {
-    use super::button;
+    use super::*;
+    #[test]
+    fn live_navigator_publication_uses_the_same_property_gate_as_caption_hover() {
+        std::thread::Builder::new()
+            .stack_size(8 * 1024 * 1024)
+            .spawn(|| {
+                let bounds = [0., 0., 120., 100.];
+                let blocks = [(-100., 7), (100., 9)].map(|(x, id)| openmt2001::board::Block {
+                    id,
+                    name: format!("Trial Property {id}"),
+                    text_id: 0,
+                    kind: 0,
+                    center: [x, 0.],
+                    size: [80.; 2],
+                    pavement_color: 0,
+                    flags: 0,
+                    street_sides: 0,
+                });
+                let mut view = Box::new(
+                    camera_live::host_primary_containing_tests::inspection_products(
+                        openmt2001::render_scene::Scene::routing_test_fixture(),
+                        bounds,
+                        [0.; 4],
+                        [0.; 4],
+                        crate::auction_audio::Assets::routing_test_fixture(),
+                        crate::transport_audio::Assets::routing_test_fixture(),
+                        crate::era_audio::Assets::routing_test_fixture(),
+                        crate::gameplay_sound::Assets::default(),
+                    ),
+                );
+                let (worker, input) = crate::live_host::navigator_input::channel();
+                view.navigator_input = Some(input);
+                let mut status = crate::live_host::Status::routing_test_fixture();
+                status.tutorial_session = true;
+                status.tutorial_enabled_controls = vec![103];
+                view.live_status = Some(status);
+                for allowed in [Some(7), Some(9), None] {
+                    view.live_status
+                        .as_mut()
+                        .unwrap()
+                        .tutorial_interaction
+                        .enable_block_picking(allowed);
+                    for (point, id) in [([100, 100], 7), ([140, 100], 9)] {
+                        view.pointer = Some(point);
+                        view.navigator_pressed = true;
+                        view.publish_navigator_pointer(bounds, &blocks, true)
+                            .unwrap();
+                        let pointer = worker.routing_test_pointer();
+                        assert!(pointer.armed);
+                        assert_eq!(pointer.category, (allowed == Some(id)).then_some(id));
+                        let mut hover = crate::navigator::CaptionHover::default();
+                        let caption = hover.update(
+                            bounds,
+                            &blocks,
+                            Some(point),
+                            crate::navigator::CaptionAdmission::from_status(
+                                view.live_status.as_ref(),
+                                false,
+                            ),
+                        );
+                        assert_eq!(
+                            caption.map(|(index, _)| blocks[index].id as u32),
+                            pointer.category
+                        );
+                    }
+                }
+                view.publish_navigator_pointer(bounds, &blocks, false)
+                    .unwrap();
+                assert!(!worker.routing_test_pointer().armed);
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
     #[test]
     fn navigator_release_and_leave_do_not_activate() {
         let mut armed = false;
