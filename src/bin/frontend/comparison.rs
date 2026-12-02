@@ -1491,6 +1491,15 @@ mod draw_tests;
 // Inert resources for CPU input routing; never rendered or played.
 #[cfg(any(test, feature = "test-support"))]
 impl Assets {
+    pub fn mouse_admission_test_fixture() -> Self {
+        let mut assets = Self::routing_test_fixture();
+        let mut regions = vec![[0.; 4]; 67];
+        for (i, index) in [57, 65, 66, 59, 60, 61, 62, 63, 64].into_iter().enumerate() {
+            regions[index] = [10. + i as f32 * 19., 310., 20. + i as f32 * 19., 320.];
+        }
+        assets.regions = [regions.clone(), regions];
+        assets
+    }
     pub fn routing_test_fixture() -> Self {
         Self {
             base: std::array::from_fn(|_| Default::default()),

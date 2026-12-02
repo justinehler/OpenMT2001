@@ -304,7 +304,7 @@ impl Intro {
                 )?;
                 comparison.pointer(
                     menu.comparison_assets(),
-                    if view.adjustment.is_none() {
+                    if view.adjustment.is_none() && !view.toolbar_right_held {
                         view.pointer
                     } else {
                         None

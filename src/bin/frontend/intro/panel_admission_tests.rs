@@ -567,3 +567,74 @@ fn card_right_override_blocks_entry_and_actions_and_retires_interrupted_presses(
         }
     }
 }
+
+fn comparison_view() -> crate::comparison::View {
+    crate::comparison::View::new(openmt2001::comparison::Data {
+        objective: 0,
+        rows: (0..6).map(|i| (i, [i as f32; 9])).collect(),
+    })
+}
+fn comparison_event(
+    view: &mut Inspection,
+    assets: &crate::comparison::Assets,
+    button: MouseButton,
+    down: bool,
+    chat_only: bool,
+) -> (Option<usize>, Option<usize>) {
+    view.track_panel_right_button(button, down);
+    if button != MouseButton::Left {
+        return (None, None);
+    }
+    comparison_mouse(
+        view.comparison.as_mut().unwrap(),
+        assets,
+        view.pointer,
+        view.toolbar_right_held,
+        down,
+        chat_only,
+    )
+}
+#[test]
+fn comparison_right_override_blocks_controls_and_portraits_and_retires_presses() {
+    let assets = crate::comparison::Assets::mouse_admission_test_fixture();
+    for chat_only in [false, true] {
+        for index in 0..9 {
+            if chat_only && index < 3 {
+                continue;
+            }
+            for interrupt in [false, true] {
+                let mut view = view();
+                let mut comparison = comparison_view();
+                comparison.state.open = true;
+                let mode = comparison.state.mode;
+                view.comparison = Some(comparison);
+                view.pointer = Some([30 + index * 38, 630]);
+                if interrupt {
+                    comparison_event(&mut view, &assets, MouseButton::Left, true, chat_only);
+                }
+                comparison_event(&mut view, &assets, MouseButton::Right, true, chat_only);
+                for down in [true, false] {
+                    assert_eq!(
+                        comparison_event(&mut view, &assets, MouseButton::Left, down, chat_only),
+                        (None, None)
+                    );
+                }
+                assert!(view.comparison.as_ref().unwrap().state.open);
+                assert_eq!(view.comparison.as_ref().unwrap().state.mode, mode);
+                comparison_event(&mut view, &assets, MouseButton::Right, false, chat_only);
+                assert_eq!(
+                    comparison_event(&mut view, &assets, MouseButton::Left, false, chat_only),
+                    (None, None)
+                );
+                comparison_event(&mut view, &assets, MouseButton::Left, true, chat_only);
+                let (activated, player) =
+                    comparison_event(&mut view, &assets, MouseButton::Left, false, chat_only);
+                if index < 3 {
+                    assert_eq!(activated, Some(index as usize));
+                } else {
+                    assert!(player.is_some());
+                }
+            }
+        }
+    }
+}

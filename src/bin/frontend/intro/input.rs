@@ -1134,8 +1134,15 @@ impl Intro {
                         &mut view.comparison,
                         view.live_status.as_ref().and_then(|s| s.chat.as_ref()),
                     )
-                    && let Some(player) =
-                        comparison.chat_mouse(menu.comparison_assets(), view.pointer, pressed)
+                    && let Some(player) = panel_admission::comparison_mouse(
+                        comparison,
+                        menu.comparison_assets(),
+                        view.pointer,
+                        view.toolbar_right_held,
+                        pressed,
+                        true,
+                    )
+                    .1
                 {
                     view.chat_panel.select_player(player, chat);
                 }
@@ -1774,12 +1781,21 @@ impl Intro {
                 && let (Some(comparison), Some(menu)) = (&mut view.comparison, &self.menu)
             {
                 comparison.set_city_view(city_view);
-                comparison.pointer(menu.comparison_assets(), view.pointer);
+                comparison.pointer(
+                    menu.comparison_assets(),
+                    view.pointer.filter(|_| !view.toolbar_right_held),
+                );
                 if view.pointer.is_some_and(|p| comparison.contains(p)) || comparison.pressed() {
                     if button == winit::event::MouseButton::Left {
-                        let activated = comparison.mouse(pressed);
-                        if let Some(player) =
-                            comparison.chat_mouse(menu.comparison_assets(), view.pointer, pressed)
+                        let (activated, player) = panel_admission::comparison_mouse(
+                            comparison,
+                            menu.comparison_assets(),
+                            view.pointer,
+                            view.toolbar_right_held,
+                            pressed,
+                            false,
+                        );
+                        if let Some(player) = player
                             && let Some(chat) =
                                 view.live_status.as_ref().and_then(|s| s.chat.as_ref())
                         {

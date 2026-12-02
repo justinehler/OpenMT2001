@@ -48,6 +48,9 @@ impl Inspection {
             // 0x43c8e0 drops the selected child during the override. Retire
             // captures immediately, including when a modal swallows this edge.
             self.card_input.cancel_press();
+            if let Some(comparison) = &mut self.comparison {
+                comparison.cancel_press();
+            }
             self.operations.cancel_press();
             self.auction_panel.cancel_press();
             self.tutorial_go_to_block_pressed = false;
@@ -109,6 +112,29 @@ pub(super) fn planning_mouse(
         true
     } else {
         false
+    }
+}
+
+/// Comparison children share the primary group's right-button override.
+pub(super) fn comparison_mouse(
+    comparison: &mut crate::comparison::View,
+    assets: &crate::comparison::Assets,
+    point: Option<[i32; 2]>,
+    right_held: bool,
+    down: bool,
+    chat_only: bool,
+) -> (Option<usize>, Option<usize>) {
+    if right_held {
+        comparison.cancel_press();
+        (None, None)
+    } else {
+        comparison.pointer(assets, point);
+        let activated = if chat_only {
+            None
+        } else {
+            comparison.mouse(down)
+        };
+        (activated, comparison.chat_mouse(assets, point, down))
     }
 }
 
