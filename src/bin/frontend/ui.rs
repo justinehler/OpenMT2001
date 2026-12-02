@@ -25,6 +25,10 @@ impl ButtonRepeat {
     pub fn cancel(&mut self) {
         self.count = 0;
     }
+    /// The pressed control retains pointer capture, including the repeat delay.
+    pub fn is_active(&self) -> bool {
+        self.count != 0
+    }
     pub fn held(&mut self) -> bool {
         if self.count == 0 {
             return false;

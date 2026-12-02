@@ -795,6 +795,8 @@ impl Menu {
         &self.assets.adjustment
     }
     pub fn update_city_header(&mut self, display: [u32; 2]) -> bool {
+        // The business panel is prepared every frame and shares this display update.
+        self.assets.business.update_display(display);
         self.assets.locator.update_city_header(display)
     }
     pub fn locator_assets(&self) -> &crate::locator::Assets {

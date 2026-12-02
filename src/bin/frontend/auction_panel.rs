@@ -18,6 +18,75 @@ mod maps;
 pub mod projection;
 use projection::Projection;
 
+#[cfg(test)]
+#[path = "auction_panel/participant_tests.rs"]
+mod participant_tests;
+
+/// Participant plates use the bare token column; the title keeps its button portrait.
+fn participant_images(
+    generic: &TextureSet<'_>,
+    art: &openmt2001::game_data::presentation::CharacterArt,
+) -> Result<Vec<Surface>, String> {
+    art.portraits
+        .iter()
+        .map(|&texture| {
+            generic
+                .textures
+                .get(texture as usize)
+                .map(Surface::from_cached_texture)
+                .ok_or_else(|| "Auction participant token index".to_owned())
+        })
+        .collect()
+}
+
+/// 0x414f90 selects top-right name and bottom-right cash in the same rectangle.
+/// 0x4406a0 uses the font's line metric; 0x4419f0 emits full glyphs without clipping.
+fn participant_text(
+    pages: &mut [Surface],
+    tab: &[u8],
+    text: &[u8],
+    bounds: [f32; 4],
+    bottom: bool,
+    color: u32,
+) -> Result<(), String> {
+    use openmt2001::{
+        font::{Font, Layout},
+        gameplay_values::panels::AUCTION_PARTICIPANT_TEXT_INSET,
+    };
+    let font = Font::parse(tab)?;
+    let at = 4 + usize::from(b'W' - b' ') * 44 + 36;
+    let height = i32::from_le_bytes(
+        tab.get(at..at + 4)
+            .ok_or("Auction font line metric")?
+            .try_into()
+            .unwrap(),
+    );
+    let inset = AUCTION_PARTICIPANT_TEXT_INSET;
+    let width = ui::text_width(tab, text, 1.)? as f32;
+    let x = bounds[0].trunc() + (bounds[2] - bounds[0] - width - inset + 0.5).trunc();
+    let y = if bottom {
+        (bounds[3] - bounds[1] - height as f32).trunc() + (bounds[1] - inset).trunc()
+    } else {
+        (bounds[1] + inset).trunc()
+    };
+    for quad in font.layout(
+        text,
+        Layout {
+            origin: [x, y],
+            depth: 0.5,
+            scale: 1.,
+            gap: -1,
+            baseline: 0,
+        },
+    )? {
+        pages
+            .get_mut(quad.page)
+            .ok_or("Auction participant font page")?
+            .quad(quad.positions.map(|p| [p[0], p[1]]), quad.uv, [color; 4]);
+    }
+    Ok(())
+}
+
 struct Panel {
     base: Vec<Surface>,
     fill: Surface,
@@ -316,6 +385,7 @@ pub struct Assets {
     category_titles: Vec<u32>,
     character_colors: Vec<u32>,
     portraits: Vec<Surface>,
+    participant_tokens: Vec<Surface>,
     pub buttons: [[f32; 4]; 5],
     //414040 creates a textureless generic child over the last 16px of the
     // bid-amount title. Its event12 index5 toggles the bidder voice gate.
@@ -677,6 +747,13 @@ impl Assets {
                     .ok_or("Auction high bidder portrait index".into())
             })
             .collect::<Result<Vec<_>, String>>()?;
+        let participant_tokens = participant_images(
+            &generic,
+            image
+                .game_data()?
+                .get(openmt2001::game_data::presentation::CHARACTER_ART)
+                .map_err(|e| e.to_string())?,
+        )?;
         let font = TextureSet::parse(payload("gamedata2/font640/textures.gtd")?)
             .map_err(|e| e.to_string())?;
         let tabs = ["tahoma12bldnoantip.tab", "tahoma10bldnoantip.tab"].map(|name| {
@@ -716,6 +793,7 @@ impl Assets {
             toggle_indicators: [275, 276]
                 .map(|i| Surface::from_cached_texture(&generic.textures[i])),
             portraits,
+            participant_tokens,
             fonts: [
                 font.textures[2..4]
                     .iter()
@@ -878,10 +956,10 @@ impl Assets {
                 participant_frame(&mut fill, [l, t, r, b], gradient);
             }
             surfaces.push(fill);
-            let [l, t, r, b] = name_cash;
-            let mut portrait = self.portraits[participant.character as usize].clone();
+            let [l, t, _, b] = name_cash;
+            let mut portrait = self.participant_tokens[participant.character as usize].clone();
             portrait.quad(
-                [[l, t], [l, b], [l + 23., b], [l + 23., t]],
+                [[l, t], [l, b], [l + (b - t), b], [l + (b - t), t]],
                 [[0., 0.], [0., 1.], [1., 1.], [1., 0.]],
                 [u32::MAX; 4],
             );
@@ -903,19 +981,19 @@ impl Assets {
                 )
             };
             let mut pages = self.label_font.clone();
-            ui::text_fit(
+            participant_text(
                 &mut pages,
                 &self.label_tab,
                 &name,
-                [l + 24., t + 2., r - 2., t + 12.],
-                true,
+                name_cash,
+                false,
                 self.text_colors[0],
             )?;
-            ui::text_fit(
+            participant_text(
                 &mut pages,
                 &self.label_tab,
                 &money(participant.label.cash),
-                [l + 24., t + 12., r - 2., b - 2.],
+                name_cash,
                 true,
                 self.text_colors[participant.label.cash_color as usize],
             )?;

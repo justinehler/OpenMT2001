@@ -137,6 +137,11 @@ pub trait GeometryBinding {
     }
     /// Resolve the original model handle stored at building+170.
     fn model_height(&mut self, handle: u32) -> Result<f32, String>;
+    /// Demolition reads the refreshed primary mesh rather than any combined
+    /// facade, roof and paving bounds retained by the host.
+    fn demolition_height(&mut self, handle: u32) -> Result<f32, String> {
+        self.model_height(handle)
+    }
 }
 
 /// Original447a90's category bounds write. The same bounds refresh runs after

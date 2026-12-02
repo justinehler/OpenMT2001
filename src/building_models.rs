@@ -21,8 +21,12 @@ pub struct Models {
         std::collections::BTreeMap<usize, crate::save::appearance::ModelIdentity>,
 }
 pub struct Model {
+    /// Combined facade, roof and paving positions submitted by the host.
     pub positions: Vec<[f32; 3]>,
+    /// Combined bounds retained for rendering, placement and category scans.
     pub definition: [u8; 116],
+    /// Upper-Y of the refreshed primary mesh read by demolition at 0x4b0810.
+    pub demolition_height: f32,
 }
 pub struct Binding {
     pub handle: u32,
@@ -107,12 +111,26 @@ impl Models {
 impl ModelRegistrar for Models {
     fn register(&mut self, building: &SceneBuilding) -> Result<RegisteredModel, String> {
         let prepared = crate::geometry::prepare(&building.layers);
-        let positions: Vec<_> = crate::geometry::facade_positions(&prepared)
+        let mut positions: Vec<_> = crate::geometry::facade_positions(&prepared)
             .into_iter()
-            .chain(crate::roof::mesh(&prepared).positions)
-            .chain(building.ground_mesh().positions)
             .map(|p| building.local_position(p))
             .collect();
+        let bytes: Vec<_> = positions
+            .iter()
+            .flat_map(|p| p.iter().flat_map(|v| v.to_le_bytes()))
+            .collect();
+        let primary_definition = crate::mesh::model_definition(&bytes)?;
+        let demolition_height = f32::from_le_bytes(primary_definition[88..92].try_into().unwrap());
+        // 0x488230 retains combined bounds separately from the primary mesh.
+        // 0x444ff0 refreshes that mesh from its facade vertices; 0x4b0810
+        // reads its upper-Y to end sinking, not the retained combined bounds.
+        positions.extend(
+            crate::roof::mesh(&prepared)
+                .positions
+                .into_iter()
+                .chain(building.ground_mesh().positions)
+                .map(|p| building.local_position(p)),
+        );
         let bytes: Vec<_> = positions
             .iter()
             .flat_map(|p| p.iter().flat_map(|v| v.to_le_bytes()))
@@ -124,8 +142,15 @@ impl ModelRegistrar for Models {
         self.models.push(Model {
             positions,
             definition,
+            demolition_height,
         });
         Ok(registered)
+    }
+    fn demolition_height(&self, registered: RegisteredModel) -> Result<f32, String> {
+        self.models
+            .get(registered.handle.wrapping_sub(1) as usize)
+            .map(|model| model.demolition_height)
+            .ok_or_else(|| "demolition model handle unresolved".into())
     }
     fn finish_binding(
         &mut self,
@@ -180,6 +205,10 @@ impl ModelRegistrar for Models {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "building_models/demolition_tests.rs"]
+mod demolition_tests;
 
 #[cfg(test)]
 mod tests {

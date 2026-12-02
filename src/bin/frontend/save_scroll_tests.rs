@@ -7,6 +7,73 @@ fn service_tick(view: &mut View, assets: &Assets, pointer: Option<[f32; 2]>) -> 
 }
 
 #[test]
+fn save_as_buttons_cue_on_entry_and_reentry_without_activating_on_release_off() {
+    let assets = synthetic_assets();
+    for (index, bounds) in NAME_BUTTONS.into_iter().enumerate() {
+        let point = Some([(bounds[0] + bounds[2]) * 0.5, (bounds[1] + bounds[3]) * 0.5]);
+        let mut view = View {
+            visible: true,
+            modal: Some(Modal::Name),
+            name: "Trial".into(),
+            ..View::default()
+        };
+        assert!(
+            !view.pointer_click_cue(&assets, point),
+            "idle hover is silent"
+        );
+        assert!(view.mouse(&assets, point, true).is_none());
+        assert!(view.pointer_click_cue(&assets, point));
+        assert!(
+            !view.pointer_click_cue(&assets, point),
+            "stationary hold is silent"
+        );
+        assert!(!view.pointer_click_cue(&assets, None));
+        assert!(
+            view.pointer_click_cue(&assets, point),
+            "held re-entry clicks"
+        );
+        assert!(view.mouse(&assets, None, false).is_none());
+        assert!(!view.pointer_click_cue(&assets, None));
+        assert_eq!(
+            view.modal,
+            Some(Modal::Name),
+            "release off cancels either action"
+        );
+        assert!(view.mouse(&assets, point, true).is_none());
+        assert!(view.pointer_click_cue(&assets, point));
+        let action = view.mouse(&assets, point, false);
+        assert_eq!(
+            action,
+            (index == 0).then(|| Action::NewName("Trial".into()))
+        );
+        assert_eq!(view.modal, None);
+        assert!(!view.pointer_click_cue(&assets, point), "release is silent");
+    }
+    let center = |b: [f32; 4]| Some([(b[0] + b[2]) * 0.5, (b[1] + b[3]) * 0.5]);
+    let mut view = View {
+        visible: true,
+        modal: Some(Modal::Name),
+        ..View::default()
+    };
+    let save = center(NAME_BUTTONS[0]);
+    let cancel = center(NAME_BUTTONS[1]);
+    view.mouse(&assets, save, true);
+    assert!(
+        !view.pointer_click_cue(&assets, save),
+        "empty-name Save is silent"
+    );
+    assert!(
+        view.pointer_click_cue(&assets, cancel),
+        "Cancel remains enabled"
+    );
+    view.busy = true;
+    assert!(!view.pointer_click_cue(&assets, cancel));
+    view.busy = false;
+    view.visible = false;
+    assert!(!view.pointer_click_cue(&assets, cancel));
+}
+
+#[test]
 fn save_final_scroll_step_and_pointer_bins_include_the_empty_bottom_slot() {
     let assets = synthetic_assets();
     assert_eq!(assets.list_layout.visible_rows(), 21);
