@@ -63,6 +63,7 @@ jobs:
         shell: python
         env:
           CARGO_PROFILE_RELEASE_STRIP: symbols
+          PACKAGE_TARGET: ${{ matrix.target }}
         run: |
           import os
           from pathlib import Path
