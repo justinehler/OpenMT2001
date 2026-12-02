@@ -475,16 +475,16 @@ impl Intro {
                         view.camera_producer = Some(camera_producer::Producer::attach(&mut self.camera_parked,
                             loaded.camera_publisher.expect("prepared unique publisher"), &initial)?);
                     }
-                    if !refreshing {
-                        if let Err(error) = loaded.interim_load_mode.install(
+                    if !refreshing
+                        && let Err(error) = loaded.interim_load_mode.install(
                             &mut view, &self.assets.selection, self.assets.navigation.camera,
-                        ) {
-                            if let Some(producer) = view.camera_producer.take() {
-                                let (owner, _) = producer.retire();
-                                self.camera_parked = Some(owner);
-                            }
-                            return Err(error.into());
+                        )
+                    {
+                        if let Some(producer) = view.camera_producer.take() {
+                            let (owner, _) = producer.retire();
+                            self.camera_parked = Some(owner);
                         }
+                        return Err(error.into());
                     }
                     Ok((view, plan, camera_inbox, property_install,pending_music_era))
                 });
