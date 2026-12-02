@@ -56,16 +56,17 @@ class WorkflowSigningTests(unittest.TestCase):
                                      event in ("schedule", "workflow_dispatch", "push"))
         steps = workflow_steps()
         credential_steps = [step for step in steps if "secrets." in step]
-        self.assertEqual(len(credential_steps), 1)
-        step = credential_steps[0]
-        self.assertEqual(set(re.findall(r"secrets\.(\w+)", step)), set(SECRETS))
-        for line in step.splitlines():
-            if "secrets." in line:
-                match = re.fullmatch(r"          (\w+): \$\{\{ secrets\.(\w+) \}\}", line)
-                self.assertIsNotNone(match, line)
-                self.assertEqual(match[1], match[2])
-        self.assertIn("        env:\n", step)
+        self.assertEqual(len(credential_steps), 2)
+        for step in credential_steps:
+            self.assertEqual(set(re.findall(r"secrets\.(\w+)", step)), set(SECRETS))
+            for line in step.splitlines():
+                if "secrets." in line:
+                    match = re.fullmatch(r"          (\w+): \$\{\{ secrets\.(\w+) \}\}", line)
+                    self.assertIsNotNone(match, line)
+                    self.assertEqual(match[1], match[2])
+            self.assertIn("        env:\n", step)
         workflow = (ROOT / ".github/workflows/package.yml").read_text()
+        self.assertNotIn("  macos-dmg:", workflow)
         outside_signing = workflow.replace(job, "")
         self.assertNotRegex(outside_signing, r"secrets\.|MACOS_CERT|APPLE_")
         self.assertNotRegex(workflow.split("jobs:")[0], r"(?m)^    secrets:")
@@ -83,8 +84,8 @@ class WorkflowSigningTests(unittest.TestCase):
     def test_no_credential_tracing_and_only_pinned_actions_in_signing(self):
         steps = workflow_steps()
         uses = re.findall(r"(?:^uses:|^        uses:) (.*)", "\n".join(steps), re.M)
-        self.assertEqual(len(uses), 3)
-        for action, reference in zip(("checkout", "download-artifact", "upload-artifact"), uses):
+        self.assertEqual(len(uses), 4)
+        for action, reference in zip(("checkout", "download-artifact", "upload-artifact", "upload-artifact"), uses):
             self.assertRegex(reference, rf"^actions/{action}@[0-9a-f]{{40}} # v4\.\d+\.\d+$")
         checkout = steps[0]
         self.assertIn("persist-credentials: false", checkout)
@@ -97,9 +98,9 @@ class WorkflowSigningTests(unittest.TestCase):
         for step in steps + workflow_steps("build"):
             self.assertNotRegex(step, r"\b(?:set|bash)\s+-\w*x")
             self.assertNotRegex(step, r'echo\s+["\']?\$\{?(?:MACOS|APPLE)')
-            if any(word in step for word in ("sign-macos.sh", "cleanup-macos-signing.sh")):
+            if any(word in step for word in ("sign-macos.sh", "sign-dmg-macos.sh", "cleanup-macos-signing.sh")):
                 self.assertNotIn("uses:", step)
-        for script in ("sign-macos.sh", "cleanup-macos-signing.sh"):
+        for script in ("sign-macos.sh", "sign-dmg-macos.sh", "cleanup-macos-signing.sh"):
             content = (ROOT / "packaging" / script).read_text()
             self.assertNotRegex(content, r"\b(?:set|bash)\s+-\w*x")
             self.assertNotRegex(content, r'echo\s+["\']?\$\{?(?:MACOS|APPLE)')
@@ -135,7 +136,8 @@ class WorkflowSigningTests(unittest.TestCase):
         self.assertIn("package.py inspect dist/openmt2001-macos-arm64.tar.gz", archive)
         signing = workflow_steps()
         self.assertIn("name: openmt2001-macos-arm64-adhoc", signing[1])
-        self.assertIn("name: openmt2001-macos-arm64-signed", signing[-1])
+        self.assertIn("name: openmt2001-macos-arm64-signed", signing[-2])
+        self.assertIn("name: openmt2001-macos-arm64-dmg-signed", signing[-1])
         self.assertIn("runner.os == 'macOS' && '-adhoc'", workflow_steps("build")[-1])
 
 
