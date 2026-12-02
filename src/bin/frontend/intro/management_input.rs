@@ -23,6 +23,9 @@ pub(in crate::intro) fn mouse(
     button: MouseButton,
     pressed: bool,
 ) -> bool {
+    if button == MouseButton::Left {
+        view.city_click.held = pressed;
+    }
     if !view.interface_input_enabled() {
         return true;
     }
@@ -46,24 +49,38 @@ pub(in crate::intro) fn mouse(
     true
 }
 
-pub(in crate::intro) fn held(view: &mut Inspection, assets: &Assets) {
+pub(in crate::intro) fn held(view: &mut Inspection, assets: &Assets, prompt_occupied: bool) {
     if !view.interface_input_enabled() {
         return;
     }
-    view.operations.pointer(
-        assets,
-        view.pointer
-            .filter(|_| !view.toolbar_right_held)
-            .map(|p| p.map(|v| v as f32 * 0.5)),
-    );
-    if view.main_panel_visible()
+    let tutorial_allowed = view
+        .operations
+        .tutorial_control_at(
+            assets,
+            view.pointer
+                .filter(|_| !view.toolbar_right_held)
+                .map(|p| p.map(|v| v as f32 * 0.5)),
+        )
+        .is_some_and(|id| {
+            view.live_status
+                .as_ref()
+                .is_some_and(|s| s.tutorial_enabled_controls.contains(&id))
+        });
+    if view.city_click.held
+        && view.main_panel_visible()
         && view.details_visible
         && !view.strategic
         && view.adjustment.is_none()
         && !view.options_visible()
         && !view.settings_visible()
         && !view.save_visible()
-        && !view.prompts.blocks_controls()
+        && !prompt_occupied
+        && (!view.prompts.blocks_controls() || tutorial_allowed)
+        && (view
+            .live_status
+            .as_ref()
+            .is_none_or(|s| !s.tutorial_controls.all_disabled)
+            || tutorial_allowed)
         && !view.stats_requested
         && !view.toolbar_right_held
     {

@@ -261,3 +261,157 @@ fn tutorial_hud_cursor_uses_enabled_children_and_exposed_options_exception() {
         }
     });
 }
+
+fn install_candidate_gesture(intro: &mut Intro, wrapped: bool) -> f64 {
+    let (assets, mut operations) = if wrapped {
+        crate::business_view::wrapped_candidate_input_fixture()
+    } else {
+        crate::business_view::candidate_input_fixture()
+    };
+    let top = f64::from(assets.layout.list_top);
+    operations.mode = 3;
+    if !wrapped {
+        operations
+            .inspection
+            .as_mut()
+            .unwrap()
+            .conversions
+            .truncate(1);
+    }
+    *intro.menu.as_mut().unwrap().business_caption_test_assets() = assets;
+    let view = intro.inspection.as_mut().unwrap();
+    view.operations = operations;
+    view.live_status.as_mut().unwrap().player_panels = [true; 2];
+    view.selected = Some(crate::selection::Hit {
+        category: 0,
+        building: Some(0),
+    });
+    view.scene.inspection_buildings = vec![openmt2001::render_scene::InspectionBuilding {
+        category: 0,
+        category_position: 0,
+        saved_slot: None,
+        runtime_slot: Some(0),
+        lot: [0; 4],
+        height: 1,
+        kind: 0,
+        quality: 0,
+        saved_business: None,
+        initialized_business: None,
+        initialized_apartment: Some(openmt2001::render_scene::InitializedApartmentInspection {
+            slot: 0,
+            name_text_id: 0,
+            record: [0; 0x220],
+            owner_character: None,
+        }),
+        saved_owner_character: None,
+        camera_entrance: None,
+        bounds: [[0.; 3]; 8],
+        center: [0.; 3],
+        radius: 1.,
+        translation: [0.; 3],
+    }];
+    top
+}
+
+#[test]
+#[ignore = "requires supplied host assets and an offscreen GPU"]
+fn live_candidate_blank_start_drags_follow_rows_and_tutorial_prompt_exceptions() {
+    cursor_input_tests::with_intro(|intro| {
+        for prompt in [false, true] {
+            for wrapped in [false, true] {
+                let top = install_candidate_gesture(intro, wrapped);
+                let view = intro.inspection.as_mut().unwrap();
+                view.prompts = Default::default();
+                let status = view.live_status.as_mut().unwrap();
+                status.tutorial_session = prompt;
+                status.tutorial_controls.all_disabled = prompt;
+                status.tutorial_enabled_controls = if prompt { vec![40] } else { vec![] };
+                if prompt {
+                    view.prompts.submit(crate::prompt::Request {
+                        script: None,
+                        dialog: None,
+                        title: 0,
+                        body: 0,
+                        dismissal_id: 0,
+                        card: None,
+                    });
+                    assert!(view.prompts.blocks_controls());
+                }
+                intro.inspection_cursor(
+                    [40., (top + if wrapped { 15. } else { 25. }) * 2.],
+                    [1280, 960],
+                );
+                intro.inspection_mouse(MouseButton::Left, true);
+                intro.sync_management_selection().unwrap();
+                assert_eq!(intro.inspection.as_ref().unwrap().operations.selected, None);
+                assert!(intro.inspection.as_ref().unwrap().operations.captured());
+                intro.inspection_cursor([40., (top + 5.) * 2.], [1280, 960]);
+                intro.sync_management_selection().unwrap();
+                assert_eq!(
+                    intro.inspection.as_ref().unwrap().operations.selected,
+                    Some(0)
+                );
+                intro.inspection_mouse(MouseButton::Left, false);
+                assert!(!intro.inspection.as_ref().unwrap().operations.captured());
+            }
+        }
+    });
+}
+
+#[test]
+#[ignore = "requires supplied host assets and an offscreen GPU"]
+fn live_candidate_hold_suspends_during_player_pause_until_resume() {
+    cursor_input_tests::with_intro(|intro| {
+        let top = install_candidate_gesture(intro, false);
+        intro.inspection_cursor([40., (top + 5.) * 2.], [1280, 960]);
+        intro.inspection_mouse(MouseButton::Left, true);
+        intro
+            .inspection
+            .as_mut()
+            .unwrap()
+            .live_status
+            .as_mut()
+            .unwrap()
+            .interface_input_enabled = false;
+        intro.sync_management_selection().unwrap();
+        assert_eq!(intro.inspection.as_ref().unwrap().operations.selected, None);
+        intro
+            .inspection
+            .as_mut()
+            .unwrap()
+            .live_status
+            .as_mut()
+            .unwrap()
+            .interface_input_enabled = true;
+        intro.sync_management_selection().unwrap();
+        assert_eq!(
+            intro.inspection.as_ref().unwrap().operations.selected,
+            Some(0)
+        );
+        intro.inspection_mouse(MouseButton::Left, false);
+
+        let top = install_candidate_gesture(intro, false);
+        intro.inspection_cursor([40., (top + 5.) * 2.], [1280, 960]);
+        intro.inspection_mouse(MouseButton::Left, true);
+        intro
+            .inspection
+            .as_mut()
+            .unwrap()
+            .live_status
+            .as_mut()
+            .unwrap()
+            .interface_input_enabled = false;
+        intro.inspection_mouse(MouseButton::Left, false);
+        intro
+            .inspection
+            .as_mut()
+            .unwrap()
+            .live_status
+            .as_mut()
+            .unwrap()
+            .interface_input_enabled = true;
+        intro.sync_management_selection().unwrap();
+        assert_eq!(intro.inspection.as_ref().unwrap().operations.selected, None);
+        assert!(!intro.inspection.as_ref().unwrap().operations.captured());
+    });
+}

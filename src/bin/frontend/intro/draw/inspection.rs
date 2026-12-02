@@ -5,6 +5,7 @@ use openmt2001::stall::SenderExt;
 impl Intro {
     pub(super) fn draw_inspection(&mut self, presenter: &Presenter) -> Result<bool, String> {
         if let Some(view) = &mut self.inspection {
+            let interface_input = view.interface_input_enabled();
             let size = presenter.window.inner_size();
             if let Some(menu) = &mut self.menu
                 && menu.update_city_header([size.width, size.height])
@@ -209,7 +210,8 @@ impl Intro {
                         },
                     )?;
                 }
-                let input = view.strategic
+                let input = interface_input
+                    && view.strategic
                     && view.adjustment.is_none()
                     && !locator_options_visible
                     && view.planning.is_none()
@@ -239,7 +241,7 @@ impl Intro {
                     && (!view.prompts.blocks_controls() || tutorial_allowed)
                 {
                     locator.service_held(menu.locator_assets(), point);
-                } else if locator.pressed() {
+                } else if interface_input && locator.pressed() {
                     locator.cancel_press();
                 }
             }
@@ -327,12 +329,14 @@ impl Intro {
                         .map_or(&[], |status| status.auction_locked_categories.as_slice()),
                 );
                 let side_policy = view.toolbar_policy(menu, &self.assets.selection.blocks, true);
-                view.toolbar_input.update(
-                    side_policy,
-                    view.toolbar_bounds,
-                    view.pointer.map(|p| p.map(|v| v as f32 * 0.5)),
-                );
-                if view.toolbar_input.take_click_cue() {
+                if interface_input {
+                    view.toolbar_input.update(
+                        side_policy,
+                        view.toolbar_bounds,
+                        view.pointer.map(|p| p.map(|v| v as f32 * 0.5)),
+                    );
+                }
+                if interface_input && view.toolbar_input.take_click_cue() {
                     view.gameplay_sound_player
                         .apply(crate::gameplay_sound::Operation::UiLightClick)?;
                 }
@@ -357,7 +361,8 @@ impl Intro {
                 };
                 menu.locator_assets()
                     .utility_pointer(&mut view.utility_report, point);
-                if !view.strategic
+                if interface_input
+                    && !view.strategic
                     && view.main_panel_visible()
                     && view.details_visible
                     && view.adjustment.is_none()
@@ -379,7 +384,7 @@ impl Intro {
                         .report_scroll
                         .service(&mut view.utility_report.scroll);
                     view.utility_report.dirty |= before != view.utility_report.scroll;
-                } else {
+                } else if interface_input {
                     view.utility_report.dirty |= view.utility_report.report_scroll.hover.is_some()
                         || view.utility_report.report_scroll.pressed.is_some();
                     view.utility_report.report_scroll.cancel();
@@ -398,7 +403,8 @@ impl Intro {
                         view.property_pending = None;
                     }
                 }
-                if view.utility_report.property_offer_open()
+                if interface_input
+                    && view.utility_report.property_offer_open()
                     && !view.strategic
                     && view.main_panel_visible()
                     && view.details_visible
@@ -425,7 +431,7 @@ impl Intro {
                         category,
                     );
                     view.utility_report.held_update();
-                } else {
+                } else if interface_input {
                     view.utility_report.cancel_amount_press();
                 }
                 if view.property_pending.is_none()

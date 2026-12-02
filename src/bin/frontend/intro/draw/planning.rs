@@ -82,6 +82,7 @@ impl Intro {
             let interface_input = view.interface_input_enabled();
             let list_input = admitted
                 && interface_input
+                && view.city_click.held
                 && !view.options_visible()
                 && !view.settings_visible()
                 && !view.save_visible()
