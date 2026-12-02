@@ -25,13 +25,13 @@ impl Token {
         }
     }
     pub fn save(self, path: &Path) -> Result<(), String> {
-        fs::create_dir_all(path.parent().ok_or("Token directory missing")?)
-            .map_err(|e| e.to_string())?;
-        let temporary = path.with_extension("tmp");
+        openmt2001::durable_write::create_directories(
+            path.parent().ok_or("Token directory missing")?,
+        )
+        .map_err(|e| e.to_string())?;
         let mut bytes = b"MTTOK001".to_vec();
         bytes.push(self.0);
-        fs::write(&temporary, bytes).map_err(|e| e.to_string())?;
-        fs::rename(temporary, path).map_err(|e| e.to_string())
+        openmt2001::durable_write::write(path, &bytes).map_err(|e| e.to_string())
     }
 }
 pub fn path(root: &Path, name: &[u8]) -> PathBuf {

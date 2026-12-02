@@ -9,7 +9,6 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
     fs,
-    io::Write,
     path::{Path, PathBuf},
 };
 
@@ -119,15 +118,9 @@ impl Config {
             return Err("Refusing to overwrite an unsupported configuration version".into());
         }
         let write = || -> Result<(), Box<dyn std::error::Error>> {
-            let parent = path
-                .parent()
-                .ok_or("Configuration has no parent directory")?;
-            fs::create_dir_all(parent)?;
-            let mut temp = tempfile::NamedTempFile::new_in(parent)?;
-            serde_json::to_writer_pretty(&mut temp, self)?;
-            temp.write_all(b"\n")?;
-            temp.as_file().sync_all()?;
-            temp.persist(path)?;
+            let mut bytes = serde_json::to_vec_pretty(self)?;
+            bytes.push(b'\n');
+            crate::durable_write::write(path, &bytes)?;
             Ok(())
         };
         write().map_err(|e| format!("Could not save configuration at '{}': {e}", path.display()))
@@ -170,7 +163,13 @@ mod tests {
         loaded.game.as_mut().unwrap().assets = temp.path().join("another game");
         loaded.save(&path).unwrap();
         assert_eq!(Config::load(&path).unwrap().game, loaded.game);
-        assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 1);
+        assert_eq!(
+            fs::read_dir(temp.path())
+                .unwrap()
+                .filter(|e| e.as_ref().unwrap().file_name() != ".openmt-write.lock")
+                .count(),
+            1
+        );
     }
     #[test]
     fn missing_file_is_first_run_but_bad_and_future_files_are_not_overwritten() {

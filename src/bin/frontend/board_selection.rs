@@ -86,11 +86,11 @@ impl Name {
     }
     pub fn save(&self, options: &Path) -> Result<(), String> {
         let path = options.with_extension("board");
-        fs::create_dir_all(path.parent().ok_or("board profile directory missing")?)
-            .map_err(|e| e.to_string())?;
-        let temporary = path.with_extension("board.tmp");
-        fs::write(&temporary, self.bytes()).map_err(|e| e.to_string())?;
-        fs::rename(temporary, path).map_err(|e| e.to_string())
+        openmt2001::durable_write::create_directories(
+            path.parent().ok_or("board profile directory missing")?,
+        )
+        .map_err(|e| e.to_string())?;
+        openmt2001::durable_write::write(&path, self.bytes()).map_err(|e| e.to_string())
     }
 }
 

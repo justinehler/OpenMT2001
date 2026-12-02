@@ -7,7 +7,7 @@
 //! `present_filter = linear|nearest|sharp-bilinear`, `ui_filter = original|mmpx2x`,
 //! `draw_distance_scale = 1.0..=2.0`, `texture_overrides = true|false`, `fog = true|false`.
 //! The last preset in a file selects its base; other keys override that base.
-use std::{fmt, fs, io::Write, path::Path};
+use std::{fmt, fs, path::Path};
 
 #[path = "render_settings/storage.rs"]
 pub mod storage;
@@ -157,36 +157,12 @@ impl RenderSettings {
         let text = self.to_ini();
         if text.is_empty() {
             return match fs::remove_file(path) {
+                Ok(()) => openmt2001::durable_write::sync_directory(profile_root),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
                 result => result,
             };
         }
-        fs::create_dir_all(profile_root)?;
-        // create_new keeps concurrent writers from sharing a temporary file.
-        let mut serial = 0u64;
-        let (temporary, mut file) = loop {
-            let temporary =
-                profile_root.join(format!(".engine.ini.{}.{}.tmp", std::process::id(), serial));
-            match fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&temporary)
-            {
-                Ok(file) => break (temporary, file),
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => serial += 1,
-                Err(error) => return Err(error),
-            }
-        };
-        let result = (|| {
-            file.write_all(text.as_bytes())?;
-            file.sync_all()?;
-            drop(file);
-            fs::rename(&temporary, path)
-        })();
-        if result.is_err() {
-            let _ = fs::remove_file(temporary);
-        }
-        result
+        openmt2001::durable_write::write(&path, text.as_bytes())
     }
     pub fn parse(text: &str) -> Self {
         Self::parse_with_warning(text, |message| eprintln!("Render settings: {message}"))
@@ -604,7 +580,10 @@ mod tests {
             b"original options"
         );
         assert_eq!(
-            fs::read_dir(&root).unwrap().count(),
+            fs::read_dir(&root)
+                .unwrap()
+                .filter(|e| e.as_ref().unwrap().file_name() != ".openmt-write.lock")
+                .count(),
             2,
             "temporary file removed"
         );
@@ -669,7 +648,13 @@ mod tests {
                 .is_err()
         );
         assert!(page.visible());
-        assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
+        assert_eq!(
+            fs::read_dir(&root)
+                .unwrap()
+                .filter(|e| e.as_ref().unwrap().file_name() != ".openmt-write.lock")
+                .count(),
+            1
+        );
         fs::remove_dir(root.join("engine.ini")).unwrap();
         page.close_with_store(&storage::Store::Profile(root.clone()))
             .unwrap();

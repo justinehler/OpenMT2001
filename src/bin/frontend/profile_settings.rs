@@ -129,14 +129,13 @@ impl Snapshot {
         let parent = path
             .parent()
             .ok_or("Options file has no parent directory")?;
-        fs::create_dir_all(parent).map_err(|error| format!("{}: {error}", parent.display()))?;
-        let temporary = path.with_extension("tmp");
+        openmt2001::durable_write::create_directories(parent)
+            .map_err(|error| format!("{}: {error}", parent.display()))?;
         let mut bytes = Vec::with_capacity(LENGTH);
         bytes.extend_from_slice(MAGIC);
         bytes.extend_from_slice(&fields);
-        fs::write(&temporary, bytes)
-            .map_err(|error| format!("{}: {error}", temporary.display()))?;
-        fs::rename(&temporary, path).map_err(|error| format!("{}: {error}", path.display()))
+        openmt2001::durable_write::write(path, &bytes)
+            .map_err(|error| format!("{}: {error}", path.display()))
     }
 }
 
@@ -169,10 +168,10 @@ pub fn save_session_name(path: &Path, name: &[u8]) -> Result<(), String> {
     let parent = path
         .parent()
         .ok_or("Session file has no parent directory")?;
-    fs::create_dir_all(parent).map_err(|error| format!("{}: {error}", parent.display()))?;
-    let temporary = path.with_extension("tmp");
-    fs::write(&temporary, name).map_err(|error| format!("{}: {error}", temporary.display()))?;
-    fs::rename(&temporary, path).map_err(|error| format!("{}: {error}", path.display()))
+    openmt2001::durable_write::create_directories(parent)
+        .map_err(|error| format!("{}: {error}", parent.display()))?;
+    openmt2001::durable_write::write(path, name)
+        .map_err(|error| format!("{}: {error}", path.display()))
 }
 
 #[cfg(test)]
@@ -272,12 +271,12 @@ mod tests {
         let published = Snapshot::default();
         published.save(&path).unwrap();
         let published_bytes = fs::read(&path).unwrap();
-        let temporary = path.with_extension("tmp");
+        let temporary = path.parent().unwrap().join(".openmt-write.tmp");
         fs::create_dir(&temporary).unwrap();
         let mut changed = published;
         changed.audio.effects = 12;
         let error = changed.save(&path).unwrap_err();
-        assert!(error.starts_with(&format!("{}: ", temporary.display())));
+        assert!(error.starts_with(&format!("{}: ", path.display())));
         assert!(temporary.is_dir());
         assert_eq!(fs::read(&path).unwrap(), published_bytes);
         assert_eq!(Snapshot::load(&path).unwrap(), published);
