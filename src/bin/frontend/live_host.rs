@@ -1759,7 +1759,14 @@ impl Host {
             demolished_buildings: std::mem::take(&mut self.demolished_buildings),
             traded_buildings: std::mem::take(&mut self.traded_buildings),
             stats,
-            comparison: self.comparison.as_ref().map(|state| state.snapshot.clone()),
+            comparison: self.comparison.as_ref().map(|state| {
+                let mut snapshot = state.snapshot.clone();
+                snapshot.presentation.observe_cash_status(
+                    &session.world.objective.cash_statuses,
+                    session.world.clock.timing[0],
+                );
+                snapshot
+            }),
             chat: session
                 .connected
                 .as_ref()

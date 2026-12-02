@@ -35,7 +35,7 @@ pub fn install(families: &mut Families) {
         apply: show,
     });
 }
-fn project(view: &mut Inspection, owner: &Owner) -> Result<(), String> {
+fn project(view: &mut Inspection, owner: &Owner, rebuild_owned: bool) -> Result<(), String> {
     let selected = owner.ui_selection()?;
     let locator = view
         .locator
@@ -47,7 +47,9 @@ fn project(view: &mut Inspection, owner: &Owner) -> Result<(), String> {
         s.world_commodity = selected.list_commodity;
     }
     locator.publish_strategic()?;
-    locator.project_strategic_owned(&view.scene)
+    let state = locator.strategic()?;
+    let reset = rebuild_owned && state.tab == 2 && state.business_page == 0;
+    locator.project_strategic_owned(&view.scene, reset)
 }
 fn check_show(
     view: &Inspection,
@@ -102,7 +104,7 @@ pub fn show(view: &mut Inspection, owner: &mut Owner) -> Result<(), String> {
         //Actual43bed0, including40f890 selection restoration and common motion.
         return super::ui_graph::set_visibility(view, PanelId::C, false, owner);
     }
-    project(view, owner)
+    project(view, owner, true)
 }
 pub fn check_message(
     view: &Inspection,
@@ -155,7 +157,7 @@ pub fn message(
         e
     };
     effects(owner, outcome)?;
-    project(view, owner)
+    project(view, owner, event == 11)
 }
 pub fn check_phase11(view: &Inspection, id: PanelId, owner: &Owner) -> Result<(), String> {
     check_message(view, id, owner, 11)

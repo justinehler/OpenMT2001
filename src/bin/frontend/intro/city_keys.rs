@@ -90,6 +90,8 @@ pub(super) enum EscapePanel {
     Planning,
     /// The Business Adjustment panel (0x40c890). It changes neither.
     Adjustment,
+    /// An active resident inspection keeps its selection and follow camera.
+    Resident,
     /// The Save Game page (0x889020) or one of its pop-ups: Save As
     /// (0x88bc24), Overwrite or Delete (0x88c0d4).
     SavePage,
