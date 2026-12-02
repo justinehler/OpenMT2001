@@ -93,7 +93,7 @@ impl Snapshot {
                 position: [f(auxiliary, 4), f(auxiliary, 8), f(auxiliary, 12)],
                 heading: f(auxiliary, 0x14),
                 local_xz: [f(node, 0xac), f(node, 0xb4)],
-                category_xz: [f(category, 0x54), f(category, 0x58)],
+                category_xz: category_center(category),
             },
             indoor_category: matches!(activity, 2 | 5)
                 .then(|| u32::from_le_bytes(category[..4].try_into().unwrap())),
@@ -101,6 +101,10 @@ impl Snapshot {
             query,
         })
     }
+}
+// 0x481a90 reads the current category's world center.
+fn category_center(category: &[u8]) -> [f32; 2] {
+    [0xe0, 0xe4].map(|at| f32::from_le_bytes(category[at..at + 4].try_into().unwrap()))
 }
 pub(super) struct Return {
     pub controls: camera_producer::Controls,

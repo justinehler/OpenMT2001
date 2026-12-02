@@ -639,3 +639,42 @@ fn resident_follow_scene_updates_supply_current_minimap_eye_and_yaw() {
         .join()
         .unwrap();
 }
+
+#[test]
+fn resident_follow_snapshot_uses_category_world_center() {
+    use camera_producer::{Controls, Initial, Producer, new_process_owner};
+    let mut category = [0; 0x17c];
+    for (at, value) in [(0x54, -431f32), (0x58, 792.), (0xe0, 317.), (0xe4, -223.)] {
+        category[at..at + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    let (_pool, mut snapshot) = snapshot_fixture();
+    snapshot.follow.category_xz = category_center(&category);
+    assert_eq!(snapshot.follow.category_xz, [317., -223.]);
+    let (camera, controls) = super::super::fresh_city_camera();
+    let initial = Initial::prepare(
+        None,
+        None,
+        Controls {
+            camera,
+            controls,
+            inertia: openmt2001::camera::BlockCameraInertia::new(camera.eye, camera.target),
+            saved: false,
+            building: false,
+            building_angle: 0.,
+            selected: None,
+        },
+    )
+    .unwrap();
+    let (publisher, _reader) = crate::save_menu::camera_source::channel(epoch());
+    let mut parked = Some(new_process_owner().unwrap());
+    let mut producer = Producer::attach(&mut parked, publisher, &initial).unwrap();
+    producer.select_citizen(&snapshot, false).unwrap();
+    let assets = crate::selection::Assets::descriptor_test_assets(vec![], [0; 116]);
+    producer
+        .follow_citizen(&snapshot, false, &assets, 1.)
+        .unwrap();
+    let raw = producer.capture();
+    let primary = openmt2001::camera::primary::Primary::decode(raw.records()[0]).unwrap();
+    assert_eq!(primary.view().desired[1][0], 357.);
+    assert_eq!(primary.view().desired[1][2], -223.);
+}
