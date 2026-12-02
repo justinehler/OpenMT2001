@@ -5,7 +5,8 @@ use crate::intro::camera_live::case_zero;
 
 ///The entire41dcf0 layout returned. Native43ba52 binding suffix and43cf4e
 ///registration still require the actual containing Primary factory/group.
-///No writable facade, Clone, register/install conversion or input is exported.
+///Containing binding moves this token beside the actual A/F primitives.
+///No Clone, full runtime installation or input admission is exported.
 pub struct CompletedMainLayout {
     prefix: AwaitingParentTail,
 }
@@ -20,10 +21,36 @@ impl CompletedMainLayout {
         self.prefix.phase()
     }
     pub fn require_full_main(&self) -> Result<(), String> {
+        if self.phase() == MainPhase::Registered {
+            return Err("Main layout is registered; 41fae0/reset/mode consumers and complete process graph remain unavailable".into());
+        }
         Err("41dcf0 completed/AwaitingBinding:43ba52 A184 store and43cf4e/43c600 require actual43cc60 Primary group after Clock and all12 preceding owned registrations; containing factory,41eb40/Graph/input/timers unavailable".into())
     }
     pub fn require_input_or_render(&self) -> Result<(), String> {
-        Err("Completed Main layout is AwaitingBinding; FullMain/Graph/input/render activation stays closed".into())
+        Err("Completed Main layout does not activate FullMain/Graph/input/render consumers".into())
+    }
+    pub(crate) fn check_containing_binding(&self, p: &Primitives) -> Result<(), String> {
+        let product = &self.prefix.prefix.prefix.prefix.inner;
+        if product.phase != MainPhase::AwaitingBinding {
+            return Err("Completed Main token cannot bind twice".into());
+        }
+        p.check_main_binding(product.owner)
+    }
+    pub(crate) fn finish_containing_binding(&mut self, p: &mut Primitives) -> Result<(), String> {
+        self.check_containing_binding(p)?;
+        let product = &mut self.prefix.prefix.prefix.prefix.inner;
+        p.complete_main_binding(product.owner)?;
+        product.phase = MainPhase::Bound;
+        Ok(())
+    }
+    pub(crate) fn mark_containing_registered(&mut self, p: &mut Primitives) -> Result<(), String> {
+        let product = &mut self.prefix.prefix.prefix.prefix.inner;
+        if product.phase != MainPhase::Bound {
+            return Err("Main layout registration phase".into());
+        }
+        p.main_registered()?;
+        product.phase = MainPhase::Registered;
+        Ok(())
     }
     ///Foreign source/resource/owner/phase rejects before any move or write.
     ///Reached failures retain SAME partial owners in slot, faulted, no replay.
@@ -431,3 +458,7 @@ impl case_zero::ExitView for BirthZeroExit<'_> {
 #[cfg(test)]
 #[path = "main_parent_tail_construction_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "main_transfer_fixture.rs"]
+mod transfer_fixture;

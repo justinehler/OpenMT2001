@@ -1,6 +1,6 @@
 //! Move-only containing Primary construction. The completed prefix ends after
-//! Chat registration; it cannot activate the incomplete process graph. Currency
-//! preparation and the remaining containing layouts still belong to the caller.
+//! Chat registration, with later typed layouts admitted only at their real slots.
+//! The incomplete process graph and currency/resource join remain closed.
 use super::super::{
     case_zero_text::Fonts,
     group_dispatch::{Link, Links},
@@ -111,6 +111,7 @@ pub struct Primary {
     prompt: Option<prompt_construction::Prompt>,
     retained: Option<Primitives>,
     navigator: Option<navigator_transfer::Navigator>,
+    main: Option<main_transfer::Main>,
     group: Option<PointerGroup>,
     events: Vec<Event>,
 }
@@ -160,6 +161,7 @@ impl Primary {
             prompt: None,
             retained: None,
             navigator: None,
+            main: None,
             group: None,
             events,
         })
@@ -177,7 +179,7 @@ impl Primary {
         self.group.as_ref()
     }
     pub fn require_complete(&self) -> Result<(), String> {
-        Err("Primary prefix is incomplete: Build manager through city notice and containing currency/resource join remain unavailable".into())
+        Err("Primary graph is incomplete: missing containing layouts and currency/resource join remain unavailable".into())
     }
     /// Failures retain every reached Text/descriptor owner and disallow replay.
     pub fn construct_world(
@@ -663,3 +665,6 @@ pub(crate) mod prompt_construction;
 
 #[path = "navigator_transfer.rs"]
 pub(crate) mod navigator_transfer;
+
+#[path = "main_transfer.rs"]
+pub(crate) mod main_transfer;

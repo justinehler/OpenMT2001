@@ -497,6 +497,8 @@ pub enum MainPhase {
     AwaitingParentTail,
     ConstructingParentTail,
     AwaitingBinding,
+    Bound,
+    Registered,
     Failed,
 }
 impl Primitives {
@@ -587,6 +589,34 @@ impl Primitives {
         Ok(())
     }
     ///41dcf0 returned;43ba52 and the owning43cc60 group join have not run.
+    pub(super) fn check_main_binding(&self, owner: u64) -> Result<(), String> {
+        if self.main_phase != MainPhase::AwaitingBinding || self.main_node_owner != Some(owner) {
+            return Err("Main binding requires SAME completed layout owner".into());
+        }
+        let panel = self.panels.get(&0x58e3c0).ok_or("Main primitive absent")?;
+        if panel.phase != Phase::AwaitingLayout || self.cells().byte(0x58e3c0 + 0x184)? != 0 {
+            return Err("Main binding suffix cannot replay".into());
+        }
+        Ok(())
+    }
+    pub(super) fn complete_main_binding(&mut self, owner: u64) -> Result<(), String> {
+        self.check_main_binding(owner)?;
+        self.cells
+            .as_mut()
+            .ok_or("Main cells borrowed")?
+            .set_byte(0x58e3c0 + 0x184, 1)?;
+        self.panels.get_mut(&0x58e3c0).unwrap().phase = Phase::Bound;
+        self.steps.push(Step::Bound(0x58e3c0));
+        self.main_phase = MainPhase::Bound;
+        Ok(())
+    }
+    pub(super) fn main_registered(&mut self) -> Result<(), String> {
+        if self.main_phase != MainPhase::Bound {
+            return Err("Main registration phase".into());
+        }
+        self.main_phase = MainPhase::Registered;
+        Ok(())
+    }
     pub(super) fn main_layout_returned(&mut self) {
         self.main_phase = MainPhase::AwaitingBinding;
     }
