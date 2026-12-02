@@ -2151,6 +2151,7 @@ fn assemble_with_style_internal(
                 (index, crate::sky::CloudMotion::default(), coordinates)
             });
         Some(Animation {
+            effects_enabled: true,
             draw_distance_scale: 1.,
             original_fog: fog,
             fog_enabled: true,
@@ -2609,6 +2610,7 @@ fn relight_facades(
 
 #[derive(Clone)]
 struct Animation {
+    effects_enabled: bool,
     draw_distance_scale: f32,
     original_fog: Option<crate::render::EyeFog>,
     fog_enabled: bool,
@@ -2925,22 +2927,44 @@ impl Scene {
         }
         Ok(changed)
     }
-    /// 004c5370: modern devices validate both original water materials.
-    /// Keep the alternate draws resident so option changes need only vertex uploads.
+    /// Shared presentation switch (0045a1e0/0045a210/0045a240), with
+    /// resident water routes and cloud geometry for immediate option changes.
     pub fn apply_water_options(&mut self, enabled: bool, detail: u8) -> Result<Vec<usize>, String> {
         let route = RouteFacts::modern(enabled, i32::from(detail)).route();
+        if let Some(state) = &mut self.animation {
+            state.effects_enabled = enabled;
+        }
+        let cloud_count = self
+            .draws
+            .iter()
+            .find(|draw| draw.mode == SurfaceMode::Sky)
+            .map(|draw| draw.active_vertices.unwrap_or(draw.vertices.len()));
         let mut changed = Vec::new();
         for (index, draw) in self.draws.iter_mut().enumerate() {
             let visible = match draw.mode {
                 SurfaceMode::WaterFallback => route == Route::Fallback,
                 SurfaceMode::WaterFirst => route != Route::Fallback,
                 SurfaceMode::WaterQuality => route == Route::FirstAndQuality,
+                SurfaceMode::Clouds => enabled,
                 _ => continue,
             };
-            let count = if visible { draw.vertices.len() } else { 0 };
+            let count = if visible {
+                if draw.mode == SurfaceMode::Clouds {
+                    cloud_count
+                        .unwrap_or(draw.vertices.len())
+                        .min(draw.vertices.len())
+                } else {
+                    draw.vertices.len()
+                }
+            } else {
+                0
+            };
             if draw.active_vertices.unwrap_or(draw.vertices.len()) != count {
                 draw.active_vertices = Some(count);
-                if visible && let Some(state) = &mut self.animation {
+                if visible
+                    && draw.mode != SurfaceMode::Clouds
+                    && let Some(state) = &mut self.animation
+                {
                     let tick = state.environment_tick;
                     // Rendering resumes this pass at the current environment tick.
                     let camera = state.camera;
@@ -3342,6 +3366,7 @@ impl Scene {
         let (Some(state), Some(prior)) = (&mut self.animation, &previous.animation) else {
             return Ok(());
         };
+        state.effects_enabled = prior.effects_enabled;
         state.water = prior.water;
         state.multitexture = prior.multitexture;
         state.environment_tick = prior.environment_tick;
@@ -3366,6 +3391,15 @@ impl Scene {
             {
                 vertex[6..8].copy_from_slice(&value[..2]);
                 *uv = [value[2], value[3]];
+            }
+        }
+        if !state.effects_enabled {
+            for draw in self
+                .draws
+                .iter_mut()
+                .filter(|draw| draw.mode == SurfaceMode::Clouds)
+            {
+                draw.active_vertices = Some(0);
             }
         }
         Ok(())
@@ -3467,6 +3501,8 @@ impl Scene {
                         } else {
                             draw.vertices.len()
                         }
+                    } else if draw.mode == SurfaceMode::Clouds && !state.effects_enabled {
+                        0
                     } else {
                         strips * 384
                     };
@@ -4848,6 +4884,7 @@ mod temporal_city_lighting_regressions {
             vertex_count: 6,
             diagnostics: Vec::new(),
             animation: Some(Animation {
+                effects_enabled: true,
                 draw_distance_scale: 1.,
                 original_fog: None,
                 fog_enabled: false,
@@ -5341,6 +5378,10 @@ mod road_era_tests;
 #[cfg(test)]
 #[path = "render_scene/draw_distance_tests.rs"]
 mod draw_distance_tests;
+
+#[cfg(test)]
+#[path = "render_scene/effects_tests.rs"]
+mod effects_tests;
 
 #[cfg(any(test, feature = "test-support"))]
 impl Scene {
