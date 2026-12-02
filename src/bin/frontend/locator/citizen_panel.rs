@@ -144,9 +144,12 @@ impl Assets {
                 &self.text_palette,
             )?;
             if let Some(link) = link {
-                let [l, t, r, _] = layout.line(line, false);
+                // 0x42f490 attaches navigation to the final physical row.
+                let row = line + height - 1;
+                let mut bounds = layout.line(row, false);
+                bounds[3] = layout.heading(row)[3];
                 targets.push(CitizenTarget {
-                    bounds: [l, t, r, t + height as f32 * report_text::ROW_PITCH],
+                    bounds,
                     link: link.clone(),
                 });
             }
@@ -155,6 +158,27 @@ impl Assets {
         surfaces.extend(title);
         surfaces.extend(fonts);
         Ok((surfaces, [0., 0., 196., 320.], targets))
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl Assets {
+    /// Paint invented report data through the same CPU layout as citizen_panel.
+    pub fn citizen_link_input_targets(
+        report: &openmt2001::citizen::Report,
+        wrapped: bool,
+    ) -> Result<Vec<CitizenTarget>, String> {
+        let mut assets = Self::routing_test_fixture();
+        assets.bounds = [30., 40., if wrapped { 95. } else { 230. }, 300.];
+        assets.property_title_text_bounds = [40., 6., 180., 24.];
+        assets.tab = ui::synthetic_text_font(4, 6);
+        assets.fonts = vec![Surface::solid()];
+        assets.rights_tab = ui::synthetic_text_font(3, 5);
+        assets.rights_fonts = vec![Surface::solid()];
+        let encoded = |text: &[u8]| text.iter().map(|b| b - 32).collect::<Vec<_>>();
+        assets.strings = vec![encoded(b"Example"); 0x700];
+        assets.block_labels[0] = encoded(b"Alpha Road");
+        Ok(assets.citizen_surfaces(report, 0)?.2)
     }
 }
 
@@ -218,9 +242,9 @@ mod tests {
     }
 
     #[test]
-    fn citizen_link_bounds_cover_wrapped_value_and_exclude_adjacent_rows() {
+    fn citizen_link_bounds_exclude_adjacent_rows() {
         let target = CitizenTarget {
-            bounds: [2., 56., 190., 78.],
+            bounds: [2., 56., 190., 67.],
             link: openmt2001::citizen::Link {
                 category: 2,
                 building: 17,
@@ -229,8 +253,8 @@ mod tests {
             },
         };
         assert!(target.contains([3., 57.]));
-        assert!(target.contains([189., 77.]));
-        for point in [[1., 56.], [2., 55.], [190., 67.], [20., 78.]] {
+        assert!(target.contains([189., 66.]));
+        for point in [[1., 56.], [2., 55.], [190., 60.], [20., 67.]] {
             assert!(!target.contains(point));
         }
     }

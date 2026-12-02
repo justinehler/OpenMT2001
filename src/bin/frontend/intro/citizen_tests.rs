@@ -776,3 +776,56 @@ fn resident_wheel_input_keeps_report_rows_in_city_and_collapsed_panel() {
     assert_eq!(view.citizen.scroll, 0);
 }
 
+#[test]
+fn resident_rendered_home_and_work_links_activate_only_the_final_physical_row() {
+    use winit::event::MouseButton::Left;
+    let (_pool, mut state) = linked_panel();
+    let report = &mut state.active.as_mut().unwrap().snapshot.report;
+    report.home.as_mut().unwrap().category_kind = 0;
+    report.workplace = report.home.clone().map(|mut link| {
+        link.category = 7;
+        link.building = 94;
+        link.business_kind = Some(0);
+        link
+    });
+    report.cash = None;
+    let report = report.clone();
+    for wrapped in [false, true] {
+        let targets = crate::locator::Assets::citizen_link_input_targets(&report, wrapped).unwrap();
+        assert_eq!(targets.len(), 2);
+        for target in &targets {
+            assert_eq!(target.bounds[3] - target.bounds[1], {
+                let row = crate::locator::report_text::Layout {
+                    bounds: [0., 0., 40., 40.],
+                }
+                .heading(0);
+                row[3] - row[1]
+            });
+        }
+        state.panel = Some(Panel {
+            report: report.clone(),
+            scroll: 0,
+            prepared: Default::default(),
+            targets: targets.clone(),
+        });
+        for target in &targets {
+            let [l, t, _, b] = target.bounds;
+            if wrapped {
+                let heading = Some([l + 1., t - crate::locator::report_text::ROW_PITCH + 1.]);
+                assert_eq!(state.link_mouse(Left, heading, true), (false, None));
+                assert_eq!(state.link_mouse(Left, heading, false), (false, None));
+            }
+            let value = Some([l + 1., b - 1.]);
+            assert_eq!(state.link_mouse(Left, value, true), (true, None));
+            assert_eq!(
+                state.link_mouse(Left, value, false),
+                (true, Some(target.link.clone()))
+            );
+            assert_eq!(state.link_mouse(Left, value, true), (true, None));
+            assert_eq!(
+                state.link_mouse(Left, Some([l + 1., b]), false),
+                (true, None)
+            );
+        }
+    }
+}
