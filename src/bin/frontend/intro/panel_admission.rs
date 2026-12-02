@@ -175,7 +175,7 @@ impl Inspection {
         })
     }
     /// Draw and live pointer admission use the same child IDs.
-    pub(super) fn comparison_feedback(&mut self, assets: &crate::comparison::Assets) {
+    pub(in crate::intro) fn comparison_feedback(&mut self, assets: &crate::comparison::Assets) {
         let enabled = self.live_status.as_ref().and_then(|s| {
             (s.tutorial_session || s.tutorial_controls.all_disabled)
                 .then_some(s.tutorial_enabled_controls.as_slice())
@@ -189,7 +189,7 @@ impl Inspection {
             );
         }
     }
-    pub(super) fn navigation_feedback(&self) -> usize {
+    pub(in crate::intro) fn navigation_feedback(&self) -> usize {
         if self.tutorial_control_allowed(73) && !self.toolbar_right_held && self.over_navigation() {
             if self.navigation_pressed { 2 } else { 1 }
         } else {
