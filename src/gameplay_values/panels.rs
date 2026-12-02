@@ -253,3 +253,18 @@ pub const VOTING_DURATION: u32 = 750;
 pub const VOTING_FONTS: [u32; 5] = [2, 0, 1, 3, 1];
 pub const PANEL_CENTER_STYLE: u32 = 4;
 pub const PANEL_KEEP_STYLE_OFFSET: i32 = -999;
+/// Clock construction region, text and image parameters.
+pub const CLOCK_ASSET_REGION_ORDER: [usize; 12] = [3, 0, 2, 6, 7, 8, 10, 11, 12, 1, 9, 13];
+pub const CLOCK_LABEL_LAYOUT: [(usize, u32); 3] = [(7, 3), (8, 3), (5, 4)];
+pub const CLOCK_TEXT_INSET: i32 = 4;
+pub const CLOCK_TEXT_FONT: u32 = 2;
+pub const CLOCK_ICON_FONT: u32 = 3;
+pub const CLOCK_ICON_MODE: u32 = 3;
+pub const CLOCK_ICON_STYLE: u32 = 4;
+pub const CLOCK_CHANCE_IMAGES: [usize; 4] = [285; 4];
+pub const CLOCK_CASH_INVALID: f32 = -1.;
+pub const CLOCK_ICON_LAYOUT: [(usize, [usize; 4], Option<u32>, Option<u32>); 3] = [
+    (10, [82, 84, usize::MAX, 83], Some(1115), None),
+    (3, [usize::MAX; 4], None, Some(1141)),
+    (11, [285; 4], None, Some(1489)),
+];

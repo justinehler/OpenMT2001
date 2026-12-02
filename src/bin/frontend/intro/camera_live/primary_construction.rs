@@ -100,6 +100,7 @@ pub struct Primary {
     phase: Phase,
     world: Option<World>,
     voting: Option<voting_construction::Voting>,
+    clock: Option<clock_construction::Clock>,
     group: Option<PointerGroup>,
     events: Vec<Event>,
 }
@@ -142,6 +143,7 @@ impl Primary {
             phase: Phase::Descriptors,
             world: None,
             voting: None,
+            clock: None,
             group: None,
             events,
         })
@@ -482,3 +484,5 @@ impl Primary {
             .hide(self.group.as_mut().ok_or("Primary group absent")?)
     }
 }
+#[path = "clock_construction.rs"]
+pub(crate) mod clock_construction;
