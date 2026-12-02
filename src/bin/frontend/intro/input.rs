@@ -4,6 +4,8 @@ use openmt2001::stall::SenderExt;
 
 #[path = "scene_mouse.rs"]
 mod scene_mouse;
+#[path = "management_input.rs"]
+pub(super) mod management;
 
 impl Intro {
     /// Engine controls consume events before either original Settings route.
@@ -779,25 +781,9 @@ impl Intro {
             return;
         }
 
-        if let Some(view) = &mut self.inspection
-            && view.main_panel_visible()
-            && view.details_visible
-            && !view.strategic
-            && view.operations.building.is_some()
-            && view.operations.mode == 3
-            && let Some(menu) = &self.menu
-            && view
-                .pointer
-                .is_some_and(|p| menu.business_assets().contains(p.map(|v| v as f32 * 0.5)))
+        if let (Some(view), Some(menu)) = (&mut self.inspection, &self.menu)
+            && management::wheel(view, menu.business_assets(), delta)
         {
-            let rows = view
-                .operations
-                .inspection
-                .as_ref()
-                .map_or(0, |d| d.conversions.len());
-            view.operations.scroll = (view.operations.scroll as i64 - i64::from(delta))
-                .clamp(0, rows.saturating_sub(1) as i64)
-                as usize;
             return;
         }
         if let Some(planning) = self
@@ -1654,36 +1640,9 @@ impl Intro {
                     return;
                 }
             }
-            if view.main_panel_visible()
-                && view.details_visible
-                && !view.strategic
-                && view.adjustment.is_none()
-                && view.operations.building.is_some()
-                && let Some(menu) = &self.menu
-                && (view.operations.captured()
-                    || view.pointer.is_some_and(|p| {
-                        menu.business_assets().contains(p.map(|v| v as f32 * 0.5))
-                    }))
+            if let Some(menu) = &self.menu
+                && management::mouse(view, menu.business_assets(), button, pressed)
             {
-                if button == winit::event::MouseButton::Left {
-                    view.operations.mouse(
-                        menu.business_assets(),
-                        view.pointer.map(|p| p.map(|v| v as f32 * 0.5)),
-                        pressed,
-                    );
-                    if let Some((control, event)) = view.operations.take_tutorial_producer() {
-                        view.send_tutorial_producer(control, event);
-                    }
-                    if let Some(id) = view.operations.take_tutorial_control()
-                        && view
-                            .live_status
-                            .as_ref()
-                            .is_some_and(|s| s.tutorial_enabled_controls.contains(&id))
-                    {
-                        view.send_tutorial_control(id);
-                    }
-                }
-                view.mouse_buttons = [false; 2];
                 return;
             }
             if let Some(adjustment) = &mut view.adjustment {
