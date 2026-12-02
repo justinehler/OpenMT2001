@@ -1407,7 +1407,9 @@ impl Route {
                 [&title, &difficulty],
                 |b| Ok(openmt2001::prompt_format::map_text_lossy(b, &self.map)),
                 roster::Presentation {
-                    chat: chat.as_ref().map(|c| (c, self.chat_input.as_slice())),
+                    chat: chat
+                        .as_ref()
+                        .map(|c| (c.lines.as_slice(), self.chat_input.as_slice())),
                     network_host: Some(view.host),
                     visible: true,
                     name_focused: self.lobby_focus == LobbyFocus::Name,

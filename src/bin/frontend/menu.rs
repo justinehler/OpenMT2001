@@ -2850,10 +2850,8 @@ mod frontend_key_tests {
 
 fn mode_available(catalog: &openmt2001::level_catalog::Catalog, index: usize) -> bool {
     match index {
-        0 => catalog
-            .levels
-            .iter()
-            .any(|l| (200001..=200016).contains(&l.id())),
+        // 0x499160 always opens Campaign; its picker owns the empty state.
+        0 => true,
         1 => catalog
             .levels
             .iter()
@@ -2869,9 +2867,10 @@ mod older_content_tests {
     #[test]
     fn absent_modes_have_no_menu_action() {
         let catalog = openmt2001::level_catalog::Catalog::default();
-        for mode in 0..3 {
+        for mode in 1..3 {
             assert!(!super::mode_available(&catalog, mode));
         }
+        assert!(super::mode_available(&catalog, 0));
         assert!(super::mode_available(&catalog, 4));
     }
 }
@@ -2928,3 +2927,7 @@ pub(crate) mod held_routing_tests;
 #[cfg(test)]
 #[path = "menu_held_family_tests.rs"]
 mod held_family_tests;
+
+#[cfg(test)]
+#[path = "menu_catalog_tests.rs"]
+mod catalog_tests;

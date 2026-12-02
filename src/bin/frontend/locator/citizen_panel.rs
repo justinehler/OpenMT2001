@@ -111,6 +111,11 @@ impl Assets {
         if let Some(amount) = report.home_amount {
             rows.push((label(0x4a3)?, self.money(amount)?, None));
         }
+        rows.push((
+            label(openmt2001::gameplay_values::panels::RESIDENT_MONETARY_HEADING)?,
+            Vec::new(),
+            None,
+        ));
         if let Some(cash) = report.cash {
             rows.push((label(0x4a4)?, self.money(cash)?, None));
         }
@@ -229,3 +234,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "citizen_monetary_tests.rs"]
+mod monetary_tests;
