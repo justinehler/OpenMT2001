@@ -225,3 +225,6 @@ pub const POLL_HEADING_HEIGHT: f32 = 10.;
 /// Font manager spacing and baseline used by strategic label widgets.
 pub const STRATEGIC_LABEL_GAP: i32 = -1;
 pub const STRATEGIC_LABEL_BASELINE: i32 = 0;
+
+/// Left and right business detail arrows, each in normal/hover/held order.
+pub const BUSINESS_DETAIL_ARROW_IMAGES: [usize; 6] = [97, 98, 99, 101, 102, 103];

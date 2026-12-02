@@ -54,6 +54,10 @@ fn assets() -> Assets {
         title_backgrounds: vec![tagged(200)],
         textures: (0..300).map(|i| tagged(i as u8)).collect(),
         action_buttons: std::array::from_fn(|_| [76, 77, 78, 143].map(tagged)),
+        detail_arrows: std::array::from_fn(|_| {
+            openmt2001::gameplay_values::panels::BUSINESS_DETAIL_ARROW_IMAGES
+                .map(|i| tagged(i as u8))
+        }),
         display: [640, 480],
         fonts: [
             vec![tagged(240); 2],
@@ -148,7 +152,7 @@ fn detail_selector_draws_translucent_navy_before_arrows_and_caption_only_in_summ
     for offset in [[0., 0.], [100., 50.]] {
         let mut assets = assets();
         assets.bounds = [32. + offset[0], 20. + offset[1], 190. + offset[0], 300.];
-        assets.textures[97].height = 16;
+        assets.detail_arrows[0][0].height = 16;
         assets.detail_buttons = [
             [
                 56. + offset[0],
@@ -255,7 +259,11 @@ fn assert_action_tabs(assets: &Assets, view: &mut View, visible: &[usize]) {
         );
         let backing_count = surfaces
             .iter()
-            .filter(|s| [191, 192, 193].contains(&(s.pixels[0] as usize)) && same_rectangle(s))
+            .filter(|s| {
+                openmt2001::gameplay_values::panels::SIDE_BUTTON_IMAGES
+                    .contains(&(s.pixels[0] as usize))
+                    && same_rectangle(s)
+            })
             .count();
         assert_eq!(backing_count, usize::from(visible.contains(&mode)));
 
