@@ -18,7 +18,7 @@ impl FramePresenter for Offscreen<'_> {
     }
 }
 
-fn input_host(assets: Assets, root: &std::path::Path) -> Intro {
+pub(super) fn input_host(assets: Assets, root: &std::path::Path) -> Intro {
     let renderer = pollster::block_on(Renderer::new(
         wgpu::InstanceDescriptor::new_without_display_handle(),
     ))
