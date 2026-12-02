@@ -4,7 +4,7 @@ use crate::locator::toolbar_collapse::{Action, Policy};
 use winit::event::MouseButton;
 
 impl Inspection {
-    pub(super) fn ordinary_toolbar_mouse(
+    pub(in crate::intro) fn ordinary_toolbar_mouse(
         &mut self,
         menu: &crate::menu::Menu,
         blocks: &[openmt2001::board::Block],
@@ -21,12 +21,21 @@ impl Inspection {
             self.pointer.map(|p| p.map(|v| v as f32 * 0.5)),
             pressed,
         );
+        if self.citizen.active.is_some() && action == Some(Action::Info) {
+            self.details_visible = true;
+            self.send_tutorial_control(Action::Info.tutorial());
+            return Some((policy, consumed, None));
+        }
         Some((policy, consumed, action))
     }
 }
 
 impl Inspection {
-    pub(super) fn track_panel_right_button(&mut self, button: MouseButton, pressed: bool) {
+    pub(in crate::intro) fn track_panel_right_button(
+        &mut self,
+        button: MouseButton,
+        pressed: bool,
+    ) {
         if button == MouseButton::Right && self.toolbar_right_held != pressed {
             self.toolbar_right_held = pressed;
             self.toolbar_input.cancel();

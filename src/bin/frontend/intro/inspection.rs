@@ -1149,7 +1149,12 @@ impl Inspection {
         input: bool,
     ) -> Option<crate::locator::toolbar_collapse::Policy> {
         use crate::locator::toolbar_collapse::Action;
-        let category = self.ordinary_toolbar_category(blocks)?;
+        let resident = self.citizen.active.as_ref().filter(|_| !self.strategic);
+        let category = if let Some(active) = resident {
+            blocks.len() + active.snapshot.query.id
+        } else {
+            self.ordinary_toolbar_category(blocks)?
+        };
         let mut shown = self.main_panel_visible()
             && !self.game_options.open
             && self.planning.is_none()
@@ -1205,6 +1210,16 @@ impl Inspection {
             {
                 shown = false;
             }
+        }
+        if resident.is_some() {
+            return Some(crate::locator::toolbar_collapse::Policy {
+                category,
+                shown,
+                nonzero_kind: false,
+                lease_available: false,
+                build_allowed: false,
+                tutorial_allowed: allowed,
+            });
         }
         let build = self.block_information.as_ref()?.build_available[category]
             && self._fresh_session.is_some()

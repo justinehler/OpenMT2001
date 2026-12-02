@@ -10,6 +10,7 @@ pub(super) fn synthetic_assets() -> Assets {
         property_title_text_bounds: std::array::from_fn(|_| 0.),
         navigator_title_bounds: std::array::from_fn(|_| 0.),
         property_title_icon: Surface::solid(),
+        citizen_title_icon: Surface::solid(),
         property_title_fonts: Vec::new(),
         property_title_tab: Vec::new(),
         icon: Surface::solid(),
