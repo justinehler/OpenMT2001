@@ -1935,7 +1935,7 @@ mod tests {
                 tint.rect([0., 0., 1., 1.], [assets.palette[16]; 4]);
                 let glyphs = output
                     .iter()
-                    .flat_map(|s| s.vertices.chunks_exact(6))
+                    .flat_map(|s| s.vertices.as_chunks::<6>().0.iter())
                     .filter(|q| q[0][3..6] == tint.vertices[0][3..6])
                     .collect::<Vec<_>>();
                 assert_eq!(glyphs.len(), 16); // Amber Coral / Ivory, wrap space omitted.
@@ -2001,7 +2001,7 @@ mod tests {
             tint.rect([0., 0., 1., 1.], [assets.color; 4]);
             let actual = output
                 .iter()
-                .flat_map(|s| s.vertices.chunks_exact(6))
+                .flat_map(|s| s.vertices.as_chunks::<6>().0.iter())
                 .filter(|q| q[0][3..6] == tint.vertices[0][3..6])
                 .collect::<Vec<_>>();
             assert_eq!(actual.len(), glyphs, "caption rows at {display:?}");

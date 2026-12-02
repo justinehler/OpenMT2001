@@ -859,7 +859,7 @@ fn refurbish_names_use_rich_text_origin_at_each_scroll_offset() {
         let header_glyphs = "ref: Kiosks".len();
         let actual =
             &font.vertices[header_glyphs * 6..(header_glyphs + assets.strings[129].len()) * 6];
-        for (index, glyph) in actual.chunks_exact(6).enumerate() {
+        for (index, glyph) in actual.as_chunks::<6>().0.iter().enumerate() {
             // Invented 4x8 glyphs advance three units from logical (35,123).
             assert_eq!(&glyph[5][..2], &[34.5 + index as f32 * 3., 122.5]);
             assert_eq!(glyph[1][0] - glyph[0][0], 4.);
@@ -985,7 +985,9 @@ fn refurbish_wrapping_adds_rows_without_scaling_names_or_quotes() {
             let output = assets.surfaces(&view, 128).unwrap();
             let glyphs = bold(&output)
                 .vertices
-                .chunks_exact(6)
+                .as_chunks::<6>()
+                .0
+                .iter()
                 .filter(|q| q[5][1] >= 123.5)
                 .collect::<Vec<_>>();
             let actual = glyphs
@@ -1049,7 +1051,9 @@ fn refurbish_quotes_wrap_at_full_width_and_keep_oversize_glyphs() {
     let output = assets.surfaces(&view, 128).unwrap();
     let glyphs = bold(&output)
         .vertices
-        .chunks_exact(6)
+        .as_chunks::<6>()
+        .0
+        .iter()
         .filter(|q| q[5][1] >= 122.5)
         .collect::<Vec<_>>();
     // Each quote wraps after two six-letter words. The first quote row
@@ -1082,7 +1086,9 @@ fn refurbish_quotes_wrap_at_full_width_and_keep_oversize_glyphs() {
     let output = assets.surfaces(&view, 128).unwrap();
     let glyphs = bold(&output)
         .vertices
-        .chunks_exact(6)
+        .as_chunks::<6>()
+        .0
+        .iter()
         .filter(|q| q[5][1] >= 122.5)
         .collect::<Vec<_>>();
     assert_eq!(&glyphs[2][5][..2], &[3.5, 132.5]);
