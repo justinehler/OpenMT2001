@@ -23,6 +23,8 @@ pub mod auction_panel;
 pub mod auction_scene;
 #[path = "../../../src/bin/frontend/audio_bus.rs"]
 pub mod audio_bus;
+#[path = "../../../src/bin/frontend/autosave_notice.rs"]
+pub mod autosave_notice;
 #[path = "../../../src/bin/frontend/block_information.rs"]
 pub mod block_information;
 #[path = "../../../src/bin/frontend/block_sidewalk_labels.rs"]
