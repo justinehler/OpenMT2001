@@ -164,7 +164,18 @@ impl PreparedWrite {
     /// Publication is the commit boundary. Every earlier failure leaves the
     /// destination untouched. A later directory-sync error reports uncertain
     /// durability; rolling back would introduce another unsafe replacement.
-    pub fn publish(mut self, replace: bool) -> io::Result<()> {
+    pub fn publish(self, replace: bool) -> io::Result<()> {
+        self.publish_and_hold(replace, || {}).map(drop)
+    }
+    /// The resolved destination to read during a storage transaction.
+    pub fn destination(&self) -> &Path {
+        &self.destination
+    }
+    /// Invoke `committed` immediately after rename, even if a later flush
+    /// fails. Keep the returned lock alive through related cleanup; never
+    /// unlink its retained marker. This lets callers track uncertain commits
+    /// without replaying a logical edit on retry.
+    pub fn publish_and_hold(mut self, replace: bool, committed: impl FnOnce()) -> io::Result<File> {
         source_paths::check(&self.destination)?;
         let temporary = self
             .temporary
@@ -188,6 +199,7 @@ impl PreparedWrite {
                 format!("publish staging file: {}", error.error),
             )
         })?;
+        committed();
         #[cfg(windows)]
         step(
             "File published, but storage durability could not be confirmed",
@@ -208,7 +220,8 @@ impl PreparedWrite {
                 error.kind(),
                 format!("File published, but storage durability could not be confirmed: {error}"),
             )
-        })
+        })?;
+        Ok(self._lock)
     }
 }
 
@@ -341,6 +354,23 @@ mod tests {
         assert_eq!(result.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
         assert_eq!(fs::read(target).unwrap(), b"old");
     }
+    #[test]
+    fn publication_retains_transaction_exclusion_through_followup_cleanup() {
+        let root = tempfile::tempdir().unwrap();
+        let target = root.path().join("invented.dat");
+        let mut stage = PreparedWrite::new(&target).unwrap();
+        stage.write_and_sync(b"Nv8!committed#s2").unwrap();
+        let mut committed = false;
+        let lock = stage.publish_and_hold(true, || committed = true).unwrap();
+        assert!(committed);
+        assert_eq!(
+            PreparedWrite::new(&target).err().unwrap().kind(),
+            io::ErrorKind::WouldBlock
+        );
+        drop(lock);
+        write(&target, b"Nv8!next#w3").unwrap();
+    }
+
     #[test]
     fn deletion_does_not_race_an_active_replacement() {
         let root = tempfile::tempdir().unwrap();

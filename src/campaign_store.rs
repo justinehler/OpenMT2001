@@ -287,18 +287,103 @@ pub fn profile_path(root: &Path, name: &[u8]) -> PathBuf {
     let key: String = name.iter().map(|b| format!("{b:02x}")).collect();
     root.join("campaign").join(format!("{key}.lua"))
 }
+fn progress_snapshot(
+    catalog: &Catalog,
+    path: &Path,
+    existed: bool,
+) -> Result<crate::level_catalog::ProgressSnapshot, String> {
+    let mut attempts = std::collections::BTreeMap::new();
+    for level in &catalog.levels {
+        attempts.entry(level.id()).or_insert(level.attempts());
+    }
+    Ok(crate::level_catalog::ProgressSnapshot {
+        path: std::path::absolute(path).map_err(|e| e.to_string())?,
+        attempts,
+        existed,
+    })
+}
 pub fn load_progress(catalog: &mut Catalog, path: &Path) -> Result<(), String> {
     catalog.reset_progress();
-    match crate::stall::read_to_string(path, crate::stall_site!("campaign progress file read")) {
-        Ok(source) => script::apply_profile(catalog, &source)?,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(format!("{}: {e}", path.display())),
-    }
+    let existed =
+        match crate::stall::read_to_string(path, crate::stall_site!("campaign progress file read"))
+        {
+            Ok(source) => {
+                script::apply_profile(catalog, &source)?;
+                true
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+            Err(e) => return Err(format!("{}: {e}", path.display())),
+        };
     catalog.unlock_first();
+    *catalog
+        .progress_snapshot
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) =
+        Some(progress_snapshot(catalog, path, existed)?);
     Ok(())
 }
 pub fn save_progress(catalog: &Catalog, path: &Path) -> Result<(), String> {
-    crate::durable_write::write(path, script::profile_text(catalog).as_bytes())
+    let mut stage = crate::durable_write::PreparedWrite::new(path).map_err(|e| e.to_string())?;
+    let local = progress_snapshot(catalog, path, true)?;
+    let prior_snapshot = catalog
+        .progress_snapshot
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    let baseline = prior_snapshot
+        .as_ref()
+        .filter(|prior| prior.path == local.path);
+    // Read the latest progression while holding the same lock as publication.
+    // Completion/unlock flags only grow. Apply this session's attempt delta,
+    // rather than publishing its stale total or counting a retry twice.
+    let mut merged = catalog.clone();
+    load_progress(&mut merged, stage.destination())?;
+    if baseline.is_some_and(|prior| prior.existed)
+        && !merged
+            .progress_snapshot
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .is_some_and(|latest| latest.existed)
+    {
+        return Err(
+            "Progress was removed by another instance; reload the player before saving".into(),
+        );
+    }
+    for (id, attempts, completed) in catalog.profile_records() {
+        let Some(index) = merged.find(id) else {
+            continue;
+        };
+        let latest = &merged.levels[index];
+        let attempts = match baseline {
+            Some(prior) => latest
+                .attempts()
+                .wrapping_add(attempts.wrapping_sub(prior.attempts.get(&id).copied().unwrap_or(0))),
+            // A catalog not loaded from this file can bootstrap flags/totals,
+            // but cannot claim every old attempt as a new result.
+            None => latest.attempts().max(attempts),
+        };
+        let previous = latest.completed();
+        merged.set_level_info(
+            id,
+            attempts,
+            std::array::from_fn(|i| i32::from(previous[i] || completed[i])),
+        );
+    }
+    let bytes = script::profile_text(&merged);
+    stage
+        .write_and_sync(bytes.as_bytes())
+        .map_err(|e| e.to_string())?;
+    // Advance the local baseline at the actual commit boundary, including an
+    // acknowledged-uncertain directory flush, so a retry cannot award twice.
+    stage
+        .publish_and_hold(true, || {
+            *catalog
+                .progress_snapshot
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(local);
+        })
+        .map(drop)
         .map_err(|e| e.to_string())
 }
 /// Test support for campaign continuations: a new V2 profile in which every
@@ -716,6 +801,55 @@ mod tests {
             b"custom\\deepred\\Jon001"
         );
     }
+    fn invented_catalog() -> Catalog {
+        let mut catalog = Catalog::default();
+        for id in [234561, 234562] {
+            catalog
+                .register(
+                    crate::level_catalog::Registration {
+                        id,
+                        directory: format!("invented-{id}").into_bytes(),
+                        labels: crate::level_catalog::Labels::Literal {
+                            title: vec![],
+                            description: vec![],
+                        },
+                        checksum: 0,
+                    },
+                    false,
+                    true,
+                )
+                .unwrap();
+        }
+        catalog
+    }
+    #[test]
+    fn concurrent_progress_saves_preserve_both_results_and_count_each_once() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("invented-progress.lua");
+        let mut first = invented_catalog();
+        let mut second = first.clone();
+        load_progress(&mut first, &path).unwrap();
+        load_progress(&mut second, &path).unwrap();
+        first.select(234561, false);
+        second.select(234561, false);
+        first.difficulty = 0;
+        second.difficulty = 2;
+        first.finish(true, 1).unwrap();
+        second.finish(true, 1).unwrap();
+        save_progress(&first, &path).unwrap();
+        save_progress(&second, &path).unwrap();
+        save_progress(&second, &path).unwrap(); // retry without another result
+        let mut reopened = invented_catalog();
+        load_progress(&mut reopened, &path).unwrap();
+        assert_eq!(reopened.levels[0].completed(), [true, false, true]);
+        assert_eq!(reopened.levels[0].attempts(), 2);
+        second.finish(true, 2).unwrap();
+        save_progress(&second, &path).unwrap();
+        load_progress(&mut reopened, &path).unwrap();
+        assert_eq!(reopened.levels[0].attempts(), 3);
+        assert_eq!(reopened.levels[0].completed(), [true, false, true]);
+    }
+
     #[test]
     fn retrying_failed_profile_write_does_not_finish_twice() {
         use crate::level_catalog::{Labels, Registration};
