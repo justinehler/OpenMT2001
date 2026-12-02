@@ -1,0 +1,4 @@
+# Keep Windows packages runnable without the Visual C++ Redistributable.
+# cc-rs also reads crt-static and builds the bundled Lua C code with /MT.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
