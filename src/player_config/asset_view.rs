@@ -68,7 +68,9 @@ fn owned(view: &Path, key: &str) -> bool {
         return false;
     }
     #[cfg(windows)]
-    if junction::exists(view).unwrap_or(true) {
+    // junction::exists errors on ordinary directories. Inspect no-follow
+    // metadata instead, rejecting every reparse point without opening it.
+    if std::os::windows::fs::MetadataExt::file_attributes(&metadata) & 0x400 != 0 {
         return false;
     }
     let owner = view.join(OWNER);
@@ -424,7 +426,7 @@ mod repair_tests {
         #[cfg(unix)]
         fs::remove_file(&broken).unwrap();
         #[cfg(windows)]
-        junction::delete(&broken).unwrap();
+        fs::remove_dir(&broken).unwrap();
         fs::create_dir(&broken).unwrap();
         fs::write(broken.join("keep.dat"), b"qz8!elm72").unwrap();
         paths.assets = source.clone();
