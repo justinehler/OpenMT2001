@@ -522,6 +522,8 @@ pub struct State {
     edit_hover: Option<crate::business_edit::Action>,
     edit_pressed: Option<crate::business_edit::Action>,
     edit_repeat: ui::ButtonRepeat,
+    pub ui_tick: u32,
+    edit_service_tick: u32,
     edit_queue: std::collections::VecDeque<crate::business_edit::Action>,
     diagnostic: Option<String>,
     pub initialized: bool,
@@ -705,6 +707,7 @@ impl State {
             {
                 self.queue_edit(action);
                 self.edit_repeat.press();
+                self.edit_service_tick = self.ui_tick;
             }
         } else {
             self.edit_repeat.cancel();
@@ -758,8 +761,19 @@ impl State {
         self.diagnostic = None;
     }
     /// A held arrow stays the pointer target after the pointer leaves it
-    /// (0x43c8e0 with 0x443350), so it repeats until release.
-    pub fn held_update(&mut self) {
+    /// (0x43c8e0 with 0x443350), so it repeats until release. Consume the
+    /// elapsed 50 Hz services (0x4ba580), independently of redraw frequency.
+    pub fn service_held(&mut self) {
+        let ticks = self.ui_tick.wrapping_sub(self.edit_service_tick);
+        self.edit_service_tick = self.ui_tick;
+        if !self.edit_repeat.is_active() {
+            return;
+        }
+        for _ in 0..ticks {
+            self.held_update();
+        }
+    }
+    fn held_update(&mut self) {
         if !self.closing
             && self.edit_target.is_some()
             && self
@@ -1363,6 +1377,8 @@ impl Assets {
                 edit_hover: None,
                 edit_pressed: None,
                 edit_repeat: Default::default(),
+                ui_tick: 0,
+                edit_service_tick: 0,
                 edit_queue: Default::default(),
                 diagnostic: None,
                 initialized: b.initialized_apartment.is_some(),
@@ -1415,6 +1431,8 @@ impl Assets {
             edit_hover: None,
             edit_pressed: None,
             edit_repeat: Default::default(),
+            ui_tick: 0,
+            edit_service_tick: 0,
             edit_queue: Default::default(),
             diagnostic: None,
             initialized: b.runtime_slot.is_some(),
@@ -2519,6 +2537,8 @@ mod tests {
             edit_hover: None,
             edit_pressed: None,
             edit_repeat: Default::default(),
+            ui_tick: 0,
+            edit_service_tick: 0,
             edit_queue: Default::default(),
             diagnostic: None,
             initialized: true,
@@ -2738,6 +2758,72 @@ mod tests {
         readonly.mouse(true);
         readonly.mouse(false);
         assert_eq!(readonly.take_edit_request(), None);
+    }
+
+    #[test]
+    fn numeric_arrows_consume_ui_ticks_independently_of_redraws() {
+        use crate::business_edit::Action;
+        let mut assets = refresh_assets_fixture();
+        assets.regions = vec![[0.; 4]; 30];
+        assets.regions[1] = [12., 18., 180., 216.];
+        assets.regions[15] = assets.regions[1];
+        let pause = u32::from(openmt2001::gameplay_values::panels::BUTTON_REPEAT_PAUSE_TICKS);
+        for action in [
+            Action::Price {
+                slot: 0,
+                increase: false,
+            },
+            Action::Price {
+                slot: 0,
+                increase: true,
+            },
+            Action::Stock {
+                slot: 0,
+                increase: false,
+            },
+            Action::Stock {
+                slot: 0,
+                increase: true,
+            },
+        ] {
+            for (base, catch_up) in [(73u32, false), (u32::MAX - 3, true)] {
+                let mut state = retail_state_fixture();
+                assets.remembered_row.set(0);
+                assets.retail_numeric = vec![(action, [20., 20., 30., 30.])];
+                state.ui_tick = base;
+                state.pointer(&assets, Some([50, 50]));
+                state.mouse(true);
+                assert_eq!(state.take_edit_request(), Some(action));
+                // Many redraws without any central UI tick cannot repeat.
+                for _ in 0..pause + 4 {
+                    state.service_held();
+                    assert_eq!(state.take_edit_request(), None, "redraw is not a UI tick");
+                }
+                state.pointer(&assets, Some([50, 140]));
+                let mut serviced = 0;
+                for elapsed in 1..=pause + 5 {
+                    state.ui_tick = base.wrapping_add(elapsed);
+                    if catch_up && elapsed % 3 != 0 && elapsed != pause + 5 {
+                        continue;
+                    }
+                    state.service_held();
+                    let mut pulses = 0;
+                    while let Some(edit) = state.take_edit_request() {
+                        assert_eq!(edit, action, "capture keeps row and direction");
+                        pulses += 1;
+                    }
+                    assert_eq!(pulses, elapsed.saturating_sub(pause) - serviced);
+                    serviced = elapsed.saturating_sub(pause);
+                    state.service_held();
+                    assert_eq!(state.take_edit_request(), None, "same tick is silent");
+                }
+                assert_eq!(serviced, 5);
+                state.mouse(false);
+                state.ui_tick = state.ui_tick.wrapping_add(pause + 3);
+                state.service_held();
+                assert_eq!(state.take_edit_request(), None, "release stays silent");
+            }
+        }
     }
 
     #[test]
