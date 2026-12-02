@@ -808,3 +808,8 @@ mod frontend_test_support;
 
 #[path = "frontend_controls.rs"]
 pub(crate) mod frontend_controls;
+
+#[path = "frontend_selectable_list.rs"]
+pub(crate) mod frontend_selectable_list;
+#[path = "frontend_toggle.rs"]
+pub(crate) mod frontend_toggle;

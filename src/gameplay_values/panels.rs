@@ -444,3 +444,33 @@ pub const FRONTEND_STATS_GAME_MODE: i32 = 4;
 
 // Common modal allocation span.
 pub const PROMPT_OWNER_SPAN: u32 = 0x12b0;
+// Session browser construction order and specialized refresh frontier.
+pub const SESSION_SPAN: u32 = 0x1b6c;
+pub const SESSION_REGIONS: usize = 20;
+pub const SESSION_TEXTS: usize = 13;
+pub const SESSION_REGION_WRITES: [usize; 18] =
+    [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 14, 15, 16, 17, 19];
+pub const SESSION_TEXT_REGIONS: [usize; 12] = [0, 1, 4, 8, 9, 10, 11, 14, 15, 16, 17, 13];
+pub const SESSION_TEXT_FONTS: [u32; 12] = [4, 1, 1, 1, 1, 1, 1, 3, 3, 3, 3, 1];
+pub const SESSION_EARLY_COLOR_TEXTS: [usize; 4] = [3, 4, 5, 6];
+pub const SESSION_LATE_COLOR_TEXT: usize = 11;
+pub const SESSION_EMPTY_TEXTS: [usize; 4] = [7, 8, 9, 10];
+pub const SESSION_ACTION_REGIONS: [usize; 3] = [5, 6, 7];
+pub const SESSION_ACTION_RGB: [[u8; 3]; 3] = [[175, 6, 6], [80, 148, 34], [166, 133, 0]];
+pub const SESSION_ACTION_FONT: u32 = 1;
+pub const SESSION_INITIAL_ROWS: usize = 10;
+pub const SESSION_LIST_REGIONS: [usize; 2] = [2, 19];
+pub const SESSION_NETWORK_VERSION: [u32; 2] = [1, 4];
+pub const SESSION_REFRESH_LIMIT: u32 = 6;
+pub const SESSION_DETAIL_FONT: u32 = 3;
+
+pub const SESSION_CAPTION_COLOR: u8 = 16;
+pub const SESSION_DETAIL_STYLES: [u32; 2] = [0, 2];
+pub const SESSION_DETAIL_OFFSETS: [i32; 2] = [3, 3];
+
+// Selectable Rect3 rows and image trigger event identities.
+pub const FRONTEND_LIST_ENTRY_HEIGHT: f32 = 10.;
+pub const FRONTEND_TRIGGER_IDLE: u32 = 11;
+pub const FRONTEND_TRIGGER_LEAVE: u32 = 34;
+pub const FRONTEND_TRIGGER_ENTER: u32 = 35;
+pub const FRONTEND_TRIGGER_CHANGED: u32 = 36;

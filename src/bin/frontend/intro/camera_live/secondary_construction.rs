@@ -21,6 +21,7 @@ pub struct Secondary {
     save_name: Option<frontend_save_name_construction::SaveName>,
     registration: Option<frontend_registration_construction::Registration>,
     confirmation: Option<frontend_confirmation_construction::Confirmation>,
+    session_browser: Option<session_browser_construction::SessionBrowser>,
 }
 impl Secondary {
     pub fn new(
@@ -71,6 +72,7 @@ impl Secondary {
             save_name: None,
             registration: None,
             confirmation: None,
+            session_browser: None,
         })
     }
     pub fn group(&self) -> &PointerGroup {
@@ -180,3 +182,5 @@ pub(crate) mod frontend_stats_construction;
 
 #[path = "frontend_prompt_construction.rs"]
 pub(crate) mod frontend_prompt_construction;
+#[path = "session_browser_construction.rs"]
+pub(crate) mod session_browser_construction;
