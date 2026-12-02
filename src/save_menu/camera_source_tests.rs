@@ -282,7 +282,10 @@ fn manual_and_automatic_publication_share_cut_and_retirement_protection() {
     assert_eq!(fs::read(&manual).unwrap(), native(17));
     assert_eq!(fs::read(&automatic).unwrap(), native(17));
     assert_eq!(
-        fs::read_dir(manual.parent().unwrap()).unwrap().count(),
+        fs::read_dir(manual.parent().unwrap())
+            .unwrap()
+            .filter(|e| e.as_ref().unwrap().file_name() != ".openmt-write.lock")
+            .count(),
         2,
         "failed guarded publications leave only the two previous complete slots"
     );

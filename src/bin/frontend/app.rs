@@ -1455,6 +1455,7 @@ pub fn run(
     else {
         return Ok(());
     };
+    openmt2001::durable_write::source_paths::check_profile(&profile_root)?;
     openmt2001::player_startup::validate_paths(
         &root,
         &scene_root,
