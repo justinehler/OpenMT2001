@@ -101,16 +101,67 @@ impl Config {
             Err(e) => Err(format!("{}: {e}", path.display())),
         }
     }
+    /// Startup may recover malformed engine metadata, but only after preserving
+    /// it under a unique timestamped backup directory beside the original.
+    /// Other I/O errors and future schemas still refuse without moving anything.
+    #[cfg(feature = "native")]
+    fn load_for_startup(path: &Path, mut notice: impl FnMut(&str)) -> Result<Self, String> {
+        let bytes = match fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(Self::default());
+            }
+            Err(error) => return Err(format!("{}: {error}", path.display())),
+        };
+        match serde_json::from_slice::<Self>(&bytes) {
+            Ok(config) => config
+                .validate_version()
+                .map_err(|error| format!("{}: {error}", path.display())),
+            Err(error) => {
+                let failure = format!("{}: Invalid configuration: {error}", path.display());
+                let preserve = || -> Result<PathBuf, Box<dyn std::error::Error>> {
+                    let parent = path
+                        .parent()
+                        .ok_or("Configuration has no parent directory")?;
+                    let filename = path.file_name().ok_or("Configuration has no filename")?;
+                    let timestamp = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)?
+                        .as_millis();
+                    let prefix = format!("{}.corrupt-{timestamp}-", filename.to_string_lossy());
+                    // Reserve a private directory, so rename never overwrites an
+                    // earlier backup, even on repeated or concurrent recoveries.
+                    let directory = tempfile::Builder::new()
+                        .prefix(&prefix)
+                        .tempdir_in(parent)?;
+                    let backup = directory.path().join(filename);
+                    fs::rename(path, &backup)?;
+                    let _ = directory.keep();
+                    Ok(backup)
+                };
+                let backup = preserve().map_err(|error| {
+                    format!("{failure}. Could not preserve the damaged configuration: {error}")
+                })?;
+                notice(&format!(
+                    "{failure}. Preserved the damaged configuration at '{}'. Using default settings; setup can select your game source again.",
+                    backup.display()
+                ));
+                Ok(Self::default())
+            }
+        }
+    }
     pub fn parse(text: &str) -> Result<Self, String> {
         let config: Self =
             serde_json::from_str(text).map_err(|e| format!("Invalid configuration: {e}"))?;
-        if config.version != 1 {
+        config.validate_version()
+    }
+    fn validate_version(self) -> Result<Self, String> {
+        if self.version != 1 {
             return Err(format!(
                 "Unsupported configuration version {} (expected 1)",
-                config.version
+                self.version
             ));
         }
-        Ok(config)
+        Ok(self)
     }
     /// Same-directory temporary file and atomic replacement, including Windows.
     /// Failed writes leave the previous config and all extension sections intact.
