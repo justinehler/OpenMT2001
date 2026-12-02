@@ -795,3 +795,151 @@ fn escape_and_options_button_open_options_over_a_prompt_and_continue_returns_to_
         .join()
         .unwrap();
 }
+
+#[test]
+#[ignore = "requires X11/GPU and supplied original assets/SAVE_ONE; actual locator dispatcher"]
+#[allow(deprecated)]
+fn tutorial_locator_controls_dispatch_over_prompt() {
+    std::thread::Builder::new()
+        .stack_size(32 * 1024 * 1024)
+        .spawn(|| {
+            let root = openmt2001::fixtures::scratch("TOOLBAR_RIGHT_TEST_ROOT");
+            assert!(
+                root.is_dir(),
+                "supply an existing owned disk scratch parent"
+            );
+            let cleanup = openmt2001::fixtures::ScratchDirectory::new("TOOLBAR_RIGHT_TEST_ROOT");
+            let scratch = cleanup.0.clone();
+            let save = scratch.join("fixture.sav");
+            fs::write(
+                &save,
+                fs::read(openmt2001::fixtures::path("SAVE_ONE")).unwrap(),
+            )
+            .unwrap();
+            let exe = openmt2001::fixtures::path("EXE");
+            let params = openmt2001::fixtures::path("PARAMETERS");
+            let directory = openmt2001::fixtures::path("ARCHIVE_DIR");
+            let mut builder = EventLoop::builder();
+            builder.with_x11().with_any_thread(true);
+            let event_loop = builder.build().unwrap();
+            let window = Arc::new(
+                event_loop
+                    .create_window(
+                        Window::default_attributes()
+                            .with_visible(false)
+                            .with_inner_size(winit::dpi::PhysicalSize::new(1280, 960)),
+                    )
+                    .unwrap(),
+            );
+            let presenter = pollster::block_on(Presenter::new(window)).unwrap();
+            let assets = Assets::load(Paths {
+                compatibility: crate::compatibility::Mode::Modern,
+                installer: params.parent().unwrap().parent().unwrap().to_path_buf(),
+                ffmpeg: PathBuf::from(
+                    std::env::var("OPENMT2001_FFMPEG").unwrap_or_else(|_| "ffmpeg".into()),
+                ),
+                scene: directory.parent().unwrap().to_path_buf(),
+                executable: exe.clone(),
+                map: openmt2001::fixtures::path("MAP"),
+                quality: Some("low".into()),
+                language: exe
+                    .parent()
+                    .unwrap()
+                    .parent()
+                    .unwrap()
+                    .join("US/language/usa"),
+                profile_root: scratch.join("profiles"),
+                save_root: scratch.join("saves"),
+            })
+            .unwrap();
+            let mut intro = Intro::new(
+                &presenter,
+                assets,
+                None,
+                &crate::render_settings::RenderSettings::original(),
+            )
+            .unwrap();
+            intro.open_menu();
+            install_snapshot(&mut intro, &presenter, &save, false);
+
+            let (tx, rx) = mpsc::channel();
+            {
+                let view = intro.inspection.as_mut().unwrap();
+                view.strategic = true;
+                view._fresh_session = Some(tx);
+                let status = view.live_status.as_mut().unwrap();
+                status.tutorial_enabled_controls = (20..=27).collect();
+                let locator = view.locator.as_mut().unwrap();
+                locator.city_info = true;
+                locator.open = true;
+            }
+            let points = (24..=27)
+                .map(|id| {
+                    let view = intro.inspection.as_ref().unwrap();
+                    let locator = view.locator.as_ref().unwrap();
+                    let assets = intro.menu.as_ref().unwrap().locator_assets();
+                    let point = (64..380)
+                        .step_by(2)
+                        .flat_map(|x| (60..150).step_by(2).map(move |y| [x, y]))
+                        .find(|&p| locator.tutorial_control_at(assets, Some(p)) == Some(id))
+                        .expect("enabled city tab must be hit-testable");
+                    (id, point)
+                })
+                .chain([
+                    (21, [32, 180]),
+                    (20, [32, 130]),
+                    (22, [32, 225]),
+                    (23, [32, 275]),
+                ])
+                .collect::<Vec<_>>();
+            for (id, point) in points {
+                intro.inspection_cursor(point.map(f64::from), [1280, 960]);
+                intro.inspection_mouse(MouseButton::Left, true);
+                assert!(
+                    intro
+                        .inspection
+                        .as_ref()
+                        .unwrap()
+                        .locator
+                        .as_ref()
+                        .unwrap()
+                        .pressed(),
+                    "control {id}: real dispatcher must retain the press"
+                );
+                // A held press crosses ordinary camera and draw updates. The
+                // tutorial disables camera input, independently of this button.
+                intro.inspection.as_mut().unwrap().tick = 0;
+                intro.inspection_update().unwrap();
+                assert!(
+                    !intro.inspection.as_ref().unwrap().mouse_buttons[0],
+                    "the camera gate must clear its own pan/orbit input"
+                );
+                // The production inspection phase owns held input. Bypass
+                // saved-session presentation, since this fixture has no worker.
+                intro.draw_inspection(&presenter).unwrap();
+                assert!(
+                    intro
+                        .inspection
+                        .as_ref()
+                        .unwrap()
+                        .locator
+                        .as_ref()
+                        .unwrap()
+                        .pressed(),
+                    "control {id}: camera suppression must not cancel a held UI press"
+                );
+                intro.inspection_mouse(MouseButton::Left, false);
+                assert!(
+                    rx.try_iter().any(|request| matches!(request,
+                    FreshRequest::TutorialControl(actual) if actual == id)),
+                    "control {id}: real dispatcher must publish its tutorial event"
+                );
+                assert_prompt(&intro);
+            }
+            drop(intro);
+            drop(cleanup);
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}

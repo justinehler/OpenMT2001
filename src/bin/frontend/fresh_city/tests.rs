@@ -5296,13 +5296,17 @@ fn original_fresh_city_renders_live_records() {
                 city_assets.verify_fresh_players(&scene, financial, scenario);
                 let mut city = city_assets.people_state().unwrap();
                 city.attach_people(report.clone());
-                // Unsupported saved-only controls do not capture input when panel is closed.
+                // 0x40d080 creates this icon as a tab child; 0x411860 keeps
+                // an active tab selected rather than closing its parent.
                 city.mouse(&city_assets, &scene, Some([32, 125]), true);
                 city.mouse(&city_assets, &scene, Some([32, 125]), false);
+                assert!(city.open && city.city_info);
+                // Emulate the separate parent transition at 0x43bf70. The
+                // unsupported saved-only controls must not capture when closed.
+                city.open = false;
                 assert!(!city_assets.contains(&city, [32, 180]));
                 assert!(!city_assets.contains(&city, [32, 225]));
-                city.mouse(&city_assets, &scene, Some([32, 125]), true);
-                city.mouse(&city_assets, &scene, Some([32, 125]), false);
+                city.open = true;
                 #[cfg(feature = "capture")]
                 if let Ok(prefix) = std::env::var("OPENMT2001_FRESH_PEOPLE_CAPTURE") {
                     let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();

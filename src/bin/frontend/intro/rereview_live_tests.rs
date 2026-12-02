@@ -415,3 +415,63 @@ fn live_candidate_hold_suspends_during_player_pause_until_resume() {
         assert!(!intro.inspection.as_ref().unwrap().operations.captured());
     });
 }
+
+#[test]
+#[ignore = "requires supplied host assets and an offscreen GPU"]
+fn live_candidate_tap_publishes_once_and_serviced_release_keeps_last_row() {
+    cursor_input_tests::with_intro(|intro| {
+        let top = install_candidate_gesture(intro, false);
+        let view = intro.inspection.as_mut().unwrap();
+        let data = view.operations.inspection.as_mut().unwrap();
+        let mut next = data.conversions[0].clone();
+        next.kind += 1;
+        data.conversions.push(next);
+        view.live_status.as_mut().unwrap().tutorial_enabled_controls = vec![40];
+        let (sender, events) = mpsc::channel();
+        view._fresh_session = Some(sender);
+        let mut retained = Vec::new();
+        let drain = |retained: &mut Vec<FreshRequest>| {
+            let mut published = Vec::new();
+            while let Ok(request) = events.try_recv() {
+                match request {
+                    FreshRequest::TutorialProducer { control, event } => {
+                        published.push((control, event))
+                    }
+                    other => retained.push(other),
+                }
+            }
+            published
+        };
+        let row = |index: u32| [40., (top + 5. + f64::from(index) * 10.) * 2.];
+        intro.inspection_cursor(row(0), [1280, 960]);
+        intro.inspection_mouse(MouseButton::Left, true);
+        assert_eq!(intro.inspection.as_ref().unwrap().operations.selected, None);
+        assert!(drain(&mut retained).is_empty());
+        intro.inspection_mouse(MouseButton::Left, false);
+        assert_eq!(
+            intro.inspection.as_ref().unwrap().operations.selected,
+            Some(0)
+        );
+        assert_eq!(drain(&mut retained), [(40, 7)]);
+        intro.inspection_mouse(MouseButton::Left, false);
+        assert!(drain(&mut retained).is_empty());
+
+        intro.inspection_mouse(MouseButton::Left, true);
+        intro.sync_management_selection().unwrap();
+        assert_eq!(drain(&mut retained), [(40, 7)]);
+        intro.inspection_cursor(row(1), [1280, 960]);
+        intro.sync_management_selection().unwrap();
+        assert_eq!(
+            intro.inspection.as_ref().unwrap().operations.selected,
+            Some(1)
+        );
+        assert_eq!(drain(&mut retained), [(40, 7)]);
+        intro.inspection_cursor(row(0), [1280, 960]);
+        intro.inspection_mouse(MouseButton::Left, false);
+        assert_eq!(
+            intro.inspection.as_ref().unwrap().operations.selected,
+            Some(1)
+        );
+        assert!(drain(&mut retained).is_empty());
+    });
+}

@@ -154,6 +154,7 @@ mod planner_widget_tests {
                 state.input_mouse(row, false);
                 assert_eq!(state.step, 2);
                 assert!(state.business.is_some());
+                let retained_business = state.business;
                 assert!(state.preview_business.is_some());
                 state.take_tutorial_control();
                 state.step = stage;
@@ -162,7 +163,9 @@ mod planner_widget_tests {
                 assert!(state.input_mouse(point(target), false));
                 assert_eq!(state.step, 1);
                 assert_eq!(state.scroll, 0);
-                assert_eq!(state.business, None);
+                // 0x420d00 clears the list selection while retaining the
+                // chosen catalog ID for subsequent controller operations.
+                assert_eq!(state.business, retained_business);
                 assert_eq!(state.preview_business, None);
                 assert_eq!(state.rectangle, None);
                 assert_eq!(state.take_tutorial_control(), None);

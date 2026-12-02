@@ -1082,6 +1082,7 @@ pub struct View {
     pub error: Option<String>,
     pressed: Option<usize>,
     conversion_held: bool,
+    candidate_serviced: bool,
     hovered: Option<usize>,
     pointer: Option<[f32; 2]>,
     scroll_capture: Option<[f32; 2]>,
@@ -1242,6 +1243,7 @@ impl View {
     pub fn cancel_press(&mut self) {
         self.pressed = None;
         self.conversion_held = false;
+        self.candidate_serviced = false;
         self.scroll_capture = None;
         self.scroll_repeat.cancel();
     }
@@ -1257,6 +1259,12 @@ impl View {
         }
         .min(maximum);
     }
+    fn select_candidate(&mut self, row: usize) {
+        self.selected = Some(row);
+        // 408430 publishes the tutorial event after refreshing the quote.
+        self.tutorial_control = Some(7);
+        self.tutorial_producer = Some((40, 7));
+    }
     /// 431c90 selects candidates on held service; 431f50 repeats arrows.
     pub fn held_update(&mut self, assets: &Assets) {
         if self.mode != 3 || self.inspection.is_none() {
@@ -1266,18 +1274,16 @@ impl View {
             if let Some(point) = self.pointer {
                 self.scroll_to_pointer(assets, point);
             }
-        } else if self.conversion_held
-            && let Some(row) = self.pointer.and_then(|p| {
+        } else if self.conversion_held {
+            self.candidate_serviced = true;
+            if let Some(row) = self.pointer.and_then(|p| {
                 let data = self.inspection.as_ref()?;
                 (data.permissions.convert && data.owned && self.action_pending.is_none())
                     .then(|| assets.conversion_hit(data, p, self.scroll))
                     .flatten()
-            })
-        {
-            self.selected = Some(row);
-            // 408430 publishes the tutorial event after refreshing the quote.
-            self.tutorial_control = Some(7);
-            self.tutorial_producer = Some((40, 7));
+            }) {
+                self.select_candidate(row);
+            }
         } else if let Some(arrow @ 200..=201) = self.pressed
             // 0x443360 keeps counting while captured; 0x432360 admits
             // pulses over either arrow, using the originally pressed child.
@@ -1416,6 +1422,9 @@ impl View {
     pub fn mouse(&mut self, assets: &Assets, point: Option<[f32; 2]>, down: bool) {
         self.pointer(assets, point);
         self.conversion_held = down && self.conversion_list_hit(assets, point);
+        if down {
+            self.candidate_serviced = false;
+        }
         if down && matches!(self.hovered, Some(200..=202)) {
             self.pressed = self.hovered;
             self.scroll_capture = point;
@@ -1492,6 +1501,19 @@ impl View {
             index @ 100..=101 => {
                 self.info = index - 100;
                 self.tutorial_control = Some(15 + self.info as u32);
+            }
+            _ if self.mode == 3
+                && !self.candidate_serviced
+                && data.permissions.convert
+                && data.owned
+                && self.action_pending.is_none() =>
+            {
+                // 431c90/43c8e0 select only on a sampled hold. Preserve the
+                // frontend's quick-tap accommodation when both edges arrive
+                // before that service; a serviced drag has already committed.
+                if let Some(row) = point.and_then(|p| assets.conversion_hit(data, p, self.scroll)) {
+                    self.select_candidate(row);
+                }
             }
             _ => {}
         }

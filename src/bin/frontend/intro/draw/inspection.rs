@@ -3,7 +3,10 @@ use super::*;
 use openmt2001::stall::SenderExt;
 
 impl Intro {
-    pub(super) fn draw_inspection(&mut self, presenter: &Presenter) -> Result<bool, String> {
+    pub(in crate::intro) fn draw_inspection(
+        &mut self,
+        presenter: &Presenter,
+    ) -> Result<bool, String> {
         if let Some(view) = &mut self.inspection {
             let interface_input = view.interface_input_enabled();
             let size = presenter.window.inner_size();
@@ -237,8 +240,10 @@ impl Intro {
                             .as_ref()
                             .is_some_and(|status| status.tutorial_enabled_controls.contains(&id))
                     });
+                // Camera suppression clears mouse_buttons on every tick.
+                // UI controls retain the physical press until its release.
                 if input
-                    && view.mouse_buttons[0]
+                    && view.city_click.held
                     && (!view.prompts.blocks_controls() || tutorial_allowed)
                 {
                     locator.service_held(menu.locator_assets(), point);

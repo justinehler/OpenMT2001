@@ -118,7 +118,7 @@ impl Intro {
                         })
                     });
                 planning.pointer(view.pointer.filter(|_| !occupied));
-                let tutorial_allowed = planning.tutorial_control_at().is_some_and(|id| {
+                let tutorial_allowed = planning.tutorial_input_control_at().is_some_and(|id| {
                     view.live_status
                         .as_ref()
                         .is_some_and(|status| status.tutorial_enabled_controls.contains(&id))

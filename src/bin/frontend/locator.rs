@@ -1608,16 +1608,16 @@ impl Assets {
         surfaces: &mut Vec<Surface>,
         state: &crate::utility_report::View,
     ) -> Result<(), String> {
-        if let Some(id) = state.selection_caption() {
-            let mut fonts = self.fonts.clone();
-            report_text::paint_title(
-                &mut fonts,
-                &self.tab,
-                report_text::rights_message_bounds(self.bounds),
-                &self.strings[id as usize],
-                report_text::Align::Left,
-                self.text_palette[0],
-            )?;
+        let mut fonts = self.fonts.clone();
+        if report_text::paint_selection_status(
+            &mut fonts,
+            &self.tab,
+            self.bounds,
+            &self.strings,
+            state,
+            self.text_palette[0],
+        )? > 0
+        {
             surfaces.extend(fonts);
         }
         Ok(())
@@ -4905,6 +4905,19 @@ impl Locator {
             }
             return None;
         }
+        // 0x40d080 creates the side icons as tab children (descriptor 0x53373c
+        // names the City icon). 0x411860 returns before parent/tutorial effects
+        // for the active tab. Parent visibility belongs to 0x43bf70 separately.
+        let active_tab = match action {
+            Action::City => self.city_info,
+            Action::Player => self.player_info,
+            Action::Poll => self.poll_info,
+            Action::Toggle => !self.city_info && !self.player_info && !self.poll_info,
+            _ => false,
+        };
+        if active_tab {
+            return None;
+        }
         self.tutorial_activated = tutorial_event(action);
         match action {
             Action::OwnershipBlock(category) => {
@@ -4945,20 +4958,17 @@ impl Locator {
                         owner.field460 = u32::MAX;
                     }
                 }
-                self.open = !self.open || !self.poll_info;
+                self.open = true;
                 self.poll_info = true;
                 self.city_info = false;
                 self.player_info = false;
             }
             Action::Toggle => {
-                self.open = !self.open || self.player_info || self.city_info || self.poll_info;
+                self.open = true;
                 self.poll_info = false;
                 self.player_info = false;
                 self.city_info = false;
             }
-            // 0x411860 leaves the active side tab selected without rebuilding it.
-            Action::City if self.city_info => (),
-            Action::Player if self.player_info => (),
             Action::City => {
                 // 0x410ee0 re-applies the retained City page on a tab change.
                 // Showing the existing panel (0x40f550) does not do this.
@@ -6559,11 +6569,14 @@ mod tests {
                 );
             }
             let _ = people;
-            // The City Information icon is the original P_MAIN_ICON2 region.
-            for expected in [false, true] {
+            // 0x40d080 creates this region as a tab child, using descriptor
+            // 0x53373c. 0x411860 keeps the active tab selected; the separate
+            // parent toggle at 0x43bf70 does not run for this child action.
+            assert_eq!(assets.hit(&state, [32, 130]), Action::City);
+            for _ in 0..2 {
                 state.mouse(&assets, &scene, Some([32, 130]), true);
                 state.mouse(&assets, &scene, Some([32, 130]), false);
-                assert_eq!(state.open, expected);
+                assert!(state.open);
                 assert!(state.city_info);
             }
             state.mouse(&assets, &scene, Some([32, 178]), true);
