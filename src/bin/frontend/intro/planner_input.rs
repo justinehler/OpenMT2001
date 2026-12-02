@@ -1,0 +1,101 @@
+//! Planner adapters used by the live inspection wheel and button routes.
+use super::*;
+
+impl State {
+    pub fn input_scroll(&mut self, point: Option<[i32; 2]>, buttons: [bool; 2], delta: i32) {
+        // 0x43c8e0 dispatches wheel phases only to the selected control,
+        // with neither mouse button held. 0x431c90 links this list's slider.
+        let point = point.map(|p| p.map(|v| v as f32 * 0.5));
+        if !buttons.into_iter().any(|down| down)
+            && self.message.is_none()
+            && !self.close
+            && !self.placement_choices_pending
+            && self.placement_pending.is_none()
+            && point.is_some_and(|p| hit(BUSINESS_LIST, p) || hit(BUSINESS_SCROLL, p))
+        {
+            self.scroll(delta);
+        }
+    }
+
+    pub fn input_mouse(&mut self, point: Option<[i32; 2]>, down: bool) -> bool {
+        self.pointer(point);
+        self.mouse(down)
+    }
+}
+
+#[cfg(test)]
+mod planner_widget_tests {
+    use super::*;
+
+    fn planner() -> State {
+        let mut rows = [[0; openmt2001::business_pool::BUSINESS_INFO_SIZE];
+            openmt2001::business_pool::BUSINESS_INFO_COUNT];
+        for row in rows.iter_mut().take(24) {
+            row[0x30] = 1;
+            row[0x5c] = 9;
+            row[0x44..0x48].copy_from_slice(&5u32.to_le_bytes());
+            row[0x48..0x4c].copy_from_slice(&2u32.to_le_bytes());
+        }
+        let mut category_record = [0; 0x17c];
+        category_record[5] = 1;
+        category_record[0x78..0x7c].copy_from_slice(&2u32.to_le_bytes());
+        let context = Context {
+            category: 0,
+            category_record,
+            catalog: openmt2001::business_pool::BusinessCatalog::from_rows(rows),
+            products: [[[0; 2]; 6]; 45],
+            commodities: [[0; 0x1c]; 32],
+            current_owner: 1,
+            player_active: true,
+            category_owners: [0; 52],
+            players: Vec::new(),
+            era: 0,
+        };
+        let mut assets = Assets::routing_test_fixture();
+        assets.order = std::array::from_fn(|id| id as u32);
+        assets.styles = vec![Styles::default()];
+        assets.open(context).unwrap()
+    }
+
+    fn point(bounds: [f32; 4]) -> Option<[i32; 2]> {
+        Some([
+            (bounds[0] + bounds[2]) as i32,
+            (bounds[1] + bounds[3]) as i32,
+        ])
+    }
+
+    #[test]
+    fn wheel_targets_only_the_live_use_list_and_scrollbar() {
+        let mut state = planner();
+        state.step = 1;
+        state.display_rows = (0..24).map(BusinessRow::Business).collect();
+        for target in [
+            BUSINESS_LIST,
+            BUSINESS_UP,
+            BUSINESS_DOWN,
+            ui::slider_track(BUSINESS_SCROLL, true),
+        ] {
+            let before = state.scroll;
+            state.input_scroll(point(target), [false; 2], -1);
+            assert_eq!(state.scroll, before + 1);
+        }
+        let before = state.scroll;
+        for target in [
+            None,
+            Some([900, 500]),
+            point(STEP_TITLES[1]),
+            point(CANCEL),
+            point(STEPS[0]),
+        ] {
+            state.input_scroll(target, [false; 2], -1);
+            assert_eq!(state.scroll, before);
+        }
+        for buttons in [[true, false], [false, true], [true; 2]] {
+            state.input_scroll(point(BUSINESS_LIST), buttons, -1);
+            assert_eq!(state.scroll, before);
+        }
+        state.step = 2;
+        state.input_scroll(point(BUSINESS_LIST), [false; 2], -1);
+        assert_eq!(state.scroll, before);
+    }
+}

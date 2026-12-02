@@ -1,5 +1,7 @@
 //! Host presentation of the original four planning stages. All quotes,
 //! affordability and placements are checked again by the authoritative worker.
+#[path = "intro/planner_input.rs"]
+mod input;
 use crate::{
     build_panel::{self, Context, Request, Styles},
     fresh_city::BuildInspection,
