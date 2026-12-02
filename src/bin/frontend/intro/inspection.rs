@@ -202,6 +202,11 @@ impl Inspection {
                 selection,
                 std::mem::take(&mut pending.posts),
                 |state| {
+                    if state.strategic && !view.strategic {
+                        view.hide_adjustment();
+                        view.planning = None;
+                        view.planning_pending = None;
+                    }
                     if state.active.selected != view.selected {
                         view.hide_adjustment();
                     }
@@ -678,12 +683,13 @@ impl Inspection {
         }
     }
     pub(super) fn toggle_navigation(&mut self, navigation: &crate::navigation::Navigation) {
+        self.toggle_navigation_camera(navigation.camera);
+    }
+    pub(super) fn toggle_navigation_camera(&mut self, strategic: CameraSample) {
         if self.camera_producer.is_some() {
             let post = self.camera_control_post(73);
             match self.queue_camera_event(
-                camera_producer::Event::Compass {
-                    strategic: navigation.camera,
-                },
+                camera_producer::Event::Compass { strategic },
                 None,
                 None,
                 false,
@@ -702,7 +708,10 @@ impl Inspection {
             self.strategic = false;
         } else {
             self.return_camera = Some(current);
-            self.camera = navigation.camera;
+            self.hide_adjustment();
+            self.planning = None;
+            self.planning_pending = None;
+            self.camera = strategic;
             self.selected = None;
             self.strategic = true;
         }
