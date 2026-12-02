@@ -157,7 +157,13 @@ mod tests {
             }
         }
         // An axis-aligned camera exposes each billboard's full diameter.
-        for (quad, point) in draw.vertices.chunks_exact(6).zip(assets.points(&state)) {
+        for (quad, point) in draw
+            .vertices
+            .as_chunks::<6>()
+            .0
+            .iter()
+            .zip(assets.points(&state))
+        {
             let left = quad.iter().map(|v| v[0]).fold(f32::INFINITY, f32::min);
             let right = quad.iter().map(|v| v[0]).fold(f32::NEG_INFINITY, f32::max);
             assert_eq!(right - left, point.size + point.size);

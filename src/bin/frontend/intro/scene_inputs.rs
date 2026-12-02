@@ -2033,8 +2033,8 @@ impl SceneInputs {
             },
         )?;
         let business_states = Self::appearance_business_states(session)?;
-        let (details, replacements, spans) =
-            crate::save_appearance::restored_draws_with_business_states(
+        let (details, replacements, spans, mut lighting) =
+            crate::save_appearance::restored_draws_with_lighting(
                 &prepared,
                 &callbacks,
                 &image,
@@ -2048,6 +2048,10 @@ impl SceneInputs {
             .sum::<usize>();
         let first = scene.draws.len();
         scene.draws.extend(details);
+        for inputs in &mut lighting {
+            inputs.draw += first;
+        }
+        scene.retain_detail_lighting(lighting)?;
         for (slot, range, pivot_y) in spans {
             let building = &prepared.get(&slot).ok_or("appearance span slot missing")?.0;
             let center = board
@@ -2170,20 +2174,21 @@ impl SceneInputs {
             };
             prepared.insert(slot, (building, identity, class));
         }
-        let (details, spans) = if prepared.is_empty() {
-            (Vec::new(), Vec::new())
+        let (details, spans, mut lighting) = if prepared.is_empty() {
+            (Vec::new(), Vec::new(), Vec::new())
         } else {
             self.ensure_appearance_assets(cache)?;
             let business_states = Self::appearance_business_states(session)?;
-            let (details, _, spans) = crate::save_appearance::restored_draws_with_business_states(
-                &prepared,
-                &callbacks,
-                &image,
-                cache.appearance_assets.as_ref().unwrap(),
-                &labels,
-                &business_states,
-            )?;
-            (details, spans)
+            let (details, _, spans, lighting) =
+                crate::save_appearance::restored_draws_with_lighting(
+                    &prepared,
+                    &callbacks,
+                    &image,
+                    cache.appearance_assets.as_ref().unwrap(),
+                    &labels,
+                    &business_states,
+                )?;
+            (details, spans, lighting)
         };
         scene.vertex_count += details
             .iter()
@@ -2191,6 +2196,10 @@ impl SceneInputs {
             .sum::<usize>();
         let first = scene.draws.len();
         scene.draws.extend(details);
+        for inputs in &mut lighting {
+            inputs.draw += first;
+        }
+        scene.retain_detail_lighting(lighting)?;
         for (slot, range, pivot_y) in spans {
             let building = &prepared.get(&slot).ok_or("appearance span slot missing")?.0;
             let center = board
