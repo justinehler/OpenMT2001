@@ -117,8 +117,8 @@ class WorkflowSigningTests(unittest.TestCase):
         workflow = (ROOT / ".github/workflows/package.yml").read_text()
         self.assertIn("value: ${{ jobs.checksums.outputs.build-result }}", workflow)
         checksums = workflow_job("checksums")
-        self.assertRegex(checksums, r"(?m)^    needs: build$")
-        self.assertIn("if: always() && needs.build.result == 'success'", checksums)
+        self.assertIn("needs: [build, appimage, linux-packages, windows-installer]", checksums)
+        self.assertIn("always() && needs.build.result == 'success'", checksums)
         self.assertIn("build-result: ${{ steps.build-result.outputs.result }}", checksums)
         self.assertTrue(workflow_steps("checksums")[-1].startswith("name: Record successful platform builds"))
         self.assertIn("run: echo 'result=success'", workflow_steps("checksums")[-1])
@@ -158,13 +158,23 @@ class WorkflowSigningTests(unittest.TestCase):
 
 
 class ArtifactSelectionTests(unittest.TestCase):
-    def fixture(self, root, kinds, checksums=False):
+    def fixture(self, root, kinds, checksums=False, packages=False):
         for target in package.TARGETS:
             names = [f"openmt2001-macos-arm64-{kind}" for kind in kinds] if target == "macos-arm64" else [package.package_name(target)]
             for name in names:
                 artifact = root / name
                 artifact.mkdir()
                 (artifact / package.archive_name(target)).write_bytes(name.encode())
+        if packages:
+            extra = {
+                "openmt2001-linux-x86_64-appimage": ["openmt2001-linux-x86_64.AppImage"],
+                "openmt2001-linux-x86_64-packages": ["openmt2001-linux-x86_64.deb", "openmt2001-linux-x86_64.rpm"],
+                "openmt2001-windows-x86_64-installer": ["openmt2001-windows-x86_64-setup.exe"],
+            }
+            for artifact, names in extra.items():
+                (root / artifact).mkdir()
+                for name in names:
+                    (root / artifact / name).write_bytes(f"invented {name}".encode())
         if checksums:
             (root / "SHA256SUMS").mkdir()
             (root / "SHA256SUMS/SHA256SUMS").write_text("invented checksums")
@@ -174,10 +184,10 @@ class ArtifactSelectionTests(unittest.TestCase):
             for with_checksums in (False, True):
                 with self.subTest(kinds=kinds, checksums=with_checksums), tempfile.TemporaryDirectory() as directory:
                     root = Path(directory)
-                    self.fixture(root, kinds, with_checksums)
+                    self.fixture(root, kinds, with_checksums, packages=True)
                     selected = "signed" if "signed" in kinds else "adhoc"
                     self.assertEqual(package.select_artifacts(root), selected == "signed")
-                    expected = {package.archive_name(target) for target in package.TARGETS}
+                    expected = set(package.RELEASE_FILE_NAMES) - {package.MACOS_DMG}
                     if with_checksums:
                         expected.add("SHA256SUMS")
                         self.assertEqual((root / "SHA256SUMS").read_text(), "invented checksums")
@@ -186,9 +196,60 @@ class ArtifactSelectionTests(unittest.TestCase):
                                      f"openmt2001-macos-arm64-{selected}")
                     package.checksums(root)
                     sums = (root / "SHA256SUMS").read_text().splitlines()
-                    self.assertEqual(len(sums), 3)
+                    self.assertEqual(len(sums), 7)
                     digest = hashlib.sha256(f"openmt2001-macos-arm64-{selected}".encode()).hexdigest()
                     self.assertIn(f"{digest}  {package.archive_name('macos-arm64')}", sums)
+
+    def test_extra_formats_are_flattened_once_with_signed_or_adhoc_macos(self):
+        extra = {
+            "openmt2001-linux-x86_64-appimage": ["openmt2001-linux-x86_64.AppImage"],
+            "openmt2001-linux-x86_64-packages": ["openmt2001-linux-x86_64.deb", "openmt2001-linux-x86_64.rpm"],
+            "openmt2001-windows-x86_64-installer": ["openmt2001-windows-x86_64-setup.exe"],
+        }
+        required = set(package.RELEASE_FILE_NAMES) - {"openmt2001-macos-arm64.dmg"}
+        for kinds in (("signed", "adhoc"), ("adhoc",), ("signed",)):
+            with self.subTest(kinds=kinds), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                self.fixture(root, kinds, checksums=True)
+                for artifact, names in extra.items():
+                    (root / artifact).mkdir()
+                    for name in names:
+                        (root / artifact / name).write_bytes(f"invented {name}".encode())
+                self.assertEqual(package.select_artifacts(root), "signed" in kinds)
+                self.assertEqual({p.name for p in root.iterdir()}, required | {"SHA256SUMS"})
+                for names in extra.values():
+                    for name in names:
+                        self.assertEqual((root / name).read_bytes(), f"invented {name}".encode())
+                package.checksums(root, required)
+                self.assertEqual(len((root / "SHA256SUMS").read_text().splitlines()), 7)
+                self.assertIn("signed" if "signed" in kinds else "adhoc",
+                              (root / package.archive_name("macos-arm64")).read_text())
+
+    def test_extra_artifact_missing_duplicate_or_unexpected_file_fails_before_mutation(self):
+        for bad in ("missing", "duplicate", "unexpected", "symlink"):
+            if bad == "symlink" and os.name != "posix":
+                continue
+            with self.subTest(bad=bad), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                self.fixture(root, ("signed", "adhoc"))
+                artifact = root / "openmt2001-linux-x86_64-packages"
+                artifact.mkdir()
+                deb = artifact / "openmt2001-linux-x86_64.deb"
+                deb.write_bytes(b"invented deb")
+                if bad != "missing":
+                    (artifact / "openmt2001-linux-x86_64.rpm").write_bytes(b"invented rpm")
+                if bad == "duplicate":
+                    other = root / "openmt2001-linux-x86_64"
+                    (other / deb.name).write_bytes(b"dup")
+                elif bad == "unexpected":
+                    (artifact / "unexpected").touch()
+                elif bad == "symlink":
+                    deb.unlink()
+                    deb.symlink_to(root / "openmt2001-linux-x86_64" / package.archive_name("linux-x86_64"))
+                before = set(root.rglob("*"))
+                with self.assertRaises(ValueError):
+                    package.select_artifacts(root)
+                self.assertEqual(set(root.rglob("*")), before)
 
     def test_missing_and_unexpected_artifacts_fail_before_mutation(self):
         for kinds, extra in (((), False), (("adhoc",), True)):

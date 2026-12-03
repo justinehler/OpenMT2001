@@ -26,6 +26,7 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
+          pattern: openmt2001-*
           path: dist
           merge-multiple: false
       - name: Select platform archives (prefer notarized macOS)

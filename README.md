@@ -28,21 +28,37 @@ not launch it.
 
 ## Nightly alpha builds
 
-Untested alpha archives of `main` for macOS (Apple Silicon), Windows x86_64
+Untested alpha downloads of `main` for macOS (Apple Silicon), Windows x86_64
 and Linux x86_64 are published at the
 [`nightly` pre-release](https://github.com/justinehler/OpenMT2001/releases/tag/nightly).
 They include the engine and a minimal LGPL FFmpeg decoder. You need your own
 installed game folder, disc/copy or ISO; an optional patch must also be yours.
 Versions 1.0, 1.2, 1.3 and 1.4 use the engine's 1.4 rules; 1.4 is preferred.
 
-Extract the whole archive and read `START HERE.txt`. On macOS, move
-`OpenMT2001.app` to Applications or another folder and double-click it; if
-blocked, use **System Settings > Privacy & Security > Open Anyway**. On Windows,
-extract the whole ZIP before double-clicking `openmt2001.exe`; SmartScreen may
-need **More info > Run anyway** for a download you trust. On Linux, a desktop
-launch without arguments opens first-run setup; a first terminal launch needs
-`./openmt2001 --setup`. Keep FFmpeg with the engine. Linux needs ALSA,
-xkbcommon, an XDG Desktop Portal backend and zenity.
+### Which file should I download?
+
+| Platform | Recommended file | Portable alternative | First launch |
+| --- | --- | --- | --- |
+| Linux x86_64 | `openmt2001-linux-x86_64.AppImage` | `openmt2001-linux-x86_64.tar.gz` | No install: make executable if the file manager asks, then double-click. |
+| Windows x86_64 | `openmt2001-windows-x86_64-setup.exe` | `openmt2001-windows-x86_64.zip` | Per-user installer, no admin. Unsigned: SmartScreen **More info > Run anyway** for a download you trust. |
+| macOS Apple Silicon | `openmt2001-macos-arm64.dmg` (when available) | `openmt2001-macos-arm64.tar.gz` | Open DMG, drag to Applications. Signed and notarized when signing secrets were present; otherwise unsigned: **Open Anyway**. |
+
+Linux packages: `openmt2001-linux-x86_64.deb` for Ubuntu/Debian/Mint, or
+`openmt2001-linux-x86_64.rpm` for Fedora/openSUSE. Download `SHA256SUMS` too;
+it covers every release file. The macOS DMG is optional and may be absent;
+use the macOS tarball when no DMG is listed.
+
+macOS apps are signed and notarized by the developer's Apple account when built
+by the nightly workflow with its signing secrets present. Builds from forks are
+ad-hoc sealed only unless configured with their own Apple signing credentials.
+Without those credentials, use **System Settings > Privacy & Security > Open
+Anyway** for a download you trust. Windows downloads are unsigned.
+
+Read the included `START HERE.txt`. The first desktop launch opens setup.
+For a portable archive, extract the whole download and keep
+FFmpeg with the engine. A first terminal launch on Linux needs
+`./openmt2001 --setup`. Linux needs ALSA, xkbcommon, an XDG Desktop Portal
+backend and zenity.
 
 The first desktop launch asks for your game source and optional patch. Saved
 paths are reused; missing saved files reopen setup. See the
@@ -53,8 +69,9 @@ have not yet been verified on a stranger's machine.
 
 ### macOS application
 
-Extract `OpenMT2001.app`, move it to a location of your choice (such
-as `~/Applications`), and double-click it in Finder. No Terminal window is
+Open the DMG and drag `OpenMT2001.app` to Applications, then double-click it
+in Finder. For the portable tarball, extract the app and move it to a location
+of your choice (such as `~/Applications`). No Terminal window is
 needed. The app runs natively on Apple Silicon; its metadata records the
 minimum macOS version required by the packaged engine and decoder.
 

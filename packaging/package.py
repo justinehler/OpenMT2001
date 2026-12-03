@@ -4,10 +4,12 @@
 import argparse
 import hashlib
 import os
+import mmap
 from pathlib import Path
 import re
 import shutil
 import stat
+import struct
 import tarfile
 import tomllib
 import zipfile
@@ -21,6 +23,24 @@ from macos_app import png
 MACOS_DMG = "openmt2001-macos-arm64.dmg"
 
 TARGETS = ("linux-x86_64", "windows-x86_64", "macos-arm64")
+# Public download names and their purpose; portable archive names stay stable.
+RELEASE_FILES = {
+    "linux-x86_64": [
+        ("openmt2001-linux-x86_64.AppImage", "recommended"),
+        ("openmt2001-linux-x86_64.deb", "Ubuntu/Debian/Mint"),
+        ("openmt2001-linux-x86_64.rpm", "Fedora/openSUSE"),
+        ("openmt2001-linux-x86_64.tar.gz", "portable"),
+    ],
+    "windows-x86_64": [
+        ("openmt2001-windows-x86_64-setup.exe", "recommended"),
+        ("openmt2001-windows-x86_64.zip", "portable"),
+    ],
+    "macos-arm64": [
+        (MACOS_DMG, "optional"),
+        ("openmt2001-macos-arm64.tar.gz", "portable"),
+    ],
+}
+RELEASE_FILE_NAMES = tuple(name for files in RELEASE_FILES.values() for name, _ in files)
 TARGET_TRIPLES = dict(zip(TARGETS, ("x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc", "aarch64-apple-darwin")))
 FFMPEG_LICENSES = ("COPYING.LGPLv2.1", "FFmpeg-LICENSE.md", "buildconf.txt", "license.txt", "SOURCE.txt")
 # Match the source version pinned by build-ffmpeg.sh; never glob local archives.
@@ -316,15 +336,125 @@ def inspect_dmg(path):
     print(f"{path.name}: UDIF trailer valid ({size} bytes)")
 
 
-def checksums(directory):
+def inspect_appimage(path):
+    """Check the outer x86_64 type-2 ELF and an embedded SquashFS superblock.
+
+    This structural gate is complemented by executing --version in CI; it does
+    not claim to validate every compressed file inside the SquashFS payload.
+    """
+    path = Path(path)
+    if path.is_symlink() or not path.is_file():
+        raise ValueError("AppImage must be a regular file")
+    info = path.stat()
+    if not info.st_mode & 0o111:
+        raise ValueError("AppImage must be executable")
+    if not 1024 * 1024 <= info.st_size <= 2 * 1024**3:
+        raise ValueError("AppImage size outside 1 MiB–2 GiB sanity bounds")
+    with path.open("rb") as source, mmap.mmap(source.fileno(), 0, access=mmap.ACCESS_READ) as data:
+        if (data[:7] != b"\x7fELF\x02\x01\x01" or data[8:11] != b"AI\x02"
+                or struct.unpack_from("<HHI", data, 16) not in ((2, 62, 1), (3, 62, 1))
+                or struct.unpack_from("<H", data, 52)[0] != 64):
+            raise ValueError("Expected an x86_64 ELF type-2 AppImage")
+        # The payload must follow the ELF tables and all file-backed sections.
+        phoff, shoff = struct.unpack_from("<QQ", data, 32)
+        phsize, phnum, shsize, shnum = struct.unpack_from("<4H", data, 54)
+        extent = 64
+        for offset, width, count, expected in ((phoff, phsize, phnum, 56), (shoff, shsize, shnum, 64)):
+            if count and (width != expected or offset < 64 or offset + width * count > len(data)):
+                raise ValueError("Invalid AppImage ELF table")
+            extent = max(extent, offset + width * count if count else 64)
+        for index in range(phnum):
+            program = phoff + phsize * index
+            start = struct.unpack_from("<Q", data, program + 8)[0]
+            size = struct.unpack_from("<Q", data, program + 32)[0]
+            if size:
+                extent = max(extent, start + size)
+        for index in range(shnum):
+            section = shoff + shsize * index
+            if struct.unpack_from("<I", data, section + 4)[0] != 8:  # SHT_NOBITS has no file bytes.
+                start, size = struct.unpack_from("<QQ", data, section + 24)
+                extent = max(extent, start + size)
+        offset = data.find(b"hsqs", extent)
+        while offset != -1 and offset + 96 <= len(data):
+            inodes, _, block_size = struct.unpack_from("<III", data, offset + 4)
+            compression, block_log = struct.unpack_from("<HH", data, offset + 20)
+            major, minor = struct.unpack_from("<HH", data, offset + 28)
+            used = struct.unpack_from("<Q", data, offset + 40)[0]
+            if (inodes and major == 4 and minor == 0 and 1 <= compression <= 6
+                    and 12 <= block_log <= 20 and block_size == 1 << block_log
+                    and 96 <= used <= len(data) - offset):
+                print(f"{path.name}: executable x86_64 AppImage, SquashFS at {offset}, {info.st_size} bytes")
+                return offset
+            offset = data.find(b"hsqs", offset + 4)
+        raise ValueError("Missing or truncated embedded SquashFS filesystem")
+def inspect_deb(path):
+    from linux_packages import inspect_deb as inspect_native
+    return inspect_native(path)
+
+
+def inspect_rpm(path):
+    from linux_packages import inspect_rpm as inspect_native
+    return inspect_native(path)
+def inspect_installer(path):
+    """Check the unsigned Inno Setup container, without executing Windows code.
+
+    The installer loader may be PE32 even though its payload is x86-64.
+    This is a structural check, not an authenticity or signature check.
+    """
+    size = path.stat().st_size
+    if not 1024 * 1024 <= size <= 1024 * 1024 * 1024:
+        raise ValueError("Installer size outside the 1 MiB to 1 GiB range")
+    with path.open("rb") as source:
+        dos = source.read(64)
+        if dos[:2] != b"MZ":
+            raise ValueError("Installer missing DOS signature")
+        pe_offset, = struct.unpack_from("<I", dos, 0x3c)
+        if not 64 <= pe_offset <= size - 24:
+            raise ValueError("Installer PE header outside file")
+        source.seek(pe_offset)
+        pe = source.read(24)
+        if pe[:4] != b"PE\0\0":
+            raise ValueError("Installer missing PE signature")
+        machine, = struct.unpack_from("<H", pe, 4)
+        optional_size, = struct.unpack_from("<H", pe, 20)
+        if optional_size < 70 or pe_offset + 24 + optional_size > size:
+            raise ValueError("Installer optional header outside file")
+        optional = source.read(optional_size)
+        magic, = struct.unpack_from("<H", optional)
+        if (machine, magic) not in ((0x14c, 0x10b), (0x8664, 0x20b)):
+            raise ValueError("Installer must have an x86 or x64 PE loader")
+        subsystem, = struct.unpack_from("<H", optional, 68)
+        if subsystem != 2:
+            raise ValueError("Installer must use the Windows GUI subsystem")
+        # Inno stores this ASCII setup-data identifier in its executable.
+        signature = b"Inno Setup Setup Data (6."
+        source.seek(0)
+        tail = b""
+        while block := source.read(1024 * 1024):
+            window = tail + block
+            if signature in window:
+                print(f"{path.name}: Inno Setup 6, Windows GUI, {size} bytes")
+                return
+            tail = window[-(len(signature) - 1):]
+    raise ValueError("Installer missing Inno Setup 6 signature")
+
+
+def checksums(directory, expected=()):
+    """Require the seven downloads; hash them and any optional signed DMG present."""
+    expected = {name for files in RELEASE_FILES.values() for name, role in files
+                if role != "optional"} | set(expected)
+    allowed = set(RELEASE_FILE_NAMES)
+    if unknown := expected - allowed:
+        raise ValueError(f"Unknown expected release files: {sorted(unknown)}")
     archives = sorted(directory.glob("openmt2001-*"))
-    required = {archive_name(target) for target in TARGETS}
     names = {path.name for path in archives}
-    if not required <= names or names - required - {MACOS_DMG}:
-        raise ValueError("Expected the three platform archives and optional signed macOS DMG")
+    if missing := expected - names:
+        raise ValueError(f"Missing expected release files: {sorted(missing)}")
+    if unexpected := names - allowed:
+        raise ValueError(f"Unexpected release files: {sorted(unexpected)}")
     lines = []
     for path in archives:
-        with path.open("rb") as source:
+        with regular_file(directory, path.name).open("rb") as source:
             digest = hashlib.file_digest(source, "sha256").hexdigest()
         lines.append(f"{digest}  {path.name}\n")
     (directory / "SHA256SUMS").write_text("".join(lines), encoding="ascii")
@@ -342,19 +472,25 @@ def select_artifacts(directory):
         raise ValueError("Signed DMG requires the signed macOS app artifact")
     files = []
     discarded = []
-    # Validate every input before moving anything. Artifacts contain only the
-    # canonical archive, so unexpected files cannot silently become release assets.
-    expected = {package_name(target): archive_name(target) for target in TARGETS if target != "macos-arm64"}
-    expected.update({path.name: archive_name("macos-arm64") for path in candidates})
-    expected[dmg_artifact.name] = MACOS_DMG
-    expected["SHA256SUMS"] = "SHA256SUMS"
+    # Validate every input before moving anything. Each artifact has an exact
+    # file inventory; only the macOS archive has signed/ad-hoc alternatives.
+    expected = {package_name(target): {archive_name(target)} for target in TARGETS if target != "macos-arm64"}
+    expected.update({path.name: {archive_name("macos-arm64")} for path in candidates})
+    expected[dmg_artifact.name] = {MACOS_DMG}
+    expected.update({
+        "openmt2001-linux-x86_64-appimage": {"openmt2001-linux-x86_64.AppImage"},
+        "openmt2001-linux-x86_64-packages": {"openmt2001-linux-x86_64.deb", "openmt2001-linux-x86_64.rpm"},
+        "openmt2001-windows-x86_64-installer": {"openmt2001-windows-x86_64-setup.exe"},
+        "SHA256SUMS": {"SHA256SUMS"},
+    })
     for artifact in sorted(directory.iterdir()):
         if artifact.name not in expected:
             raise ValueError(f"Unexpected artifact: {artifact.name}")
-        name = expected[artifact.name]
-        validate_tree(artifact, {name}, {name})
-        source = regular_file(artifact, name)
-        (discarded if artifact in candidates and artifact != selected else files).append(source)
+        names = expected[artifact.name]
+        validate_tree(artifact, names, names)
+        for name in sorted(names):
+            source = regular_file(artifact, name)
+            (discarded if artifact in candidates and artifact != selected else files).append(source)
     for source in files:
         destination = directory / source.name
         if destination == source.parent:
@@ -387,10 +523,16 @@ def main():
         command.add_argument("--target", choices=TARGETS, required=True)
     commands.add_parser("inspect").add_argument("archives", nargs="+", type=Path)
     commands.add_parser("inspect-dmg").add_argument("images", nargs="+", type=Path)
-    commands.add_parser("checksums").add_argument("directory", type=Path)
     selection = commands.add_parser("select-artifacts")
     selection.add_argument("directory", type=Path)
     selection.add_argument("--github-output", type=Path)
+    commands.add_parser("inspect-appimage").add_argument("path", type=Path)
+    commands.add_parser("inspect-linux-packages").add_argument("packages", nargs="+", type=Path)
+    commands.add_parser("inspect-installer").add_argument("installer", type=Path)
+    checksum_command = commands.add_parser("checksums")
+    checksum_command.add_argument("directory", type=Path)
+    checksum_command.add_argument("--expect", action="append", default=[], choices=RELEASE_FILE_NAMES,
+                                  metavar="NAME", help="require this release file (repeatable)")
     args = parser.parse_args()
     root = Path.cwd()
     if args.command == "identity":
@@ -405,13 +547,25 @@ def main():
     elif args.command == "inspect-dmg":
         for path in args.images:
             inspect_dmg(path)
+    elif args.command == "inspect-appimage":
+        inspect_appimage(args.path)
+    elif args.command == "inspect-linux-packages":
+        for path in args.packages:
+            if path.suffix == ".deb":
+                inspect_deb(path)
+            elif path.suffix == ".rpm":
+                inspect_rpm(path)
+            else:
+                raise ValueError(f"Unexpected native Linux package: {path.name}")
     elif args.command == "checksums":
-        checksums(args.directory)
+        checksums(args.directory, args.expect)
     elif args.command == "select-artifacts":
         signed = select_artifacts(args.directory)
         if args.github_output:
             with args.github_output.open("a", encoding="utf-8") as output:
                 output.write(f"macos_signed={str(signed).lower()}\n")
+    elif args.command == "inspect-installer":
+        inspect_installer(args.installer)
 
 
 if __name__ == "__main__":

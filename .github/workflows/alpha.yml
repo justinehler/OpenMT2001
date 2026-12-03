@@ -166,6 +166,8 @@ jobs:
 
   publish:
     needs: [build, macos-sign]
+    # build-result requires all three package jobs: never publish a nightly
+    # missing recommended downloads. A failed/skipped macos-sign never blocks it.
     if: always() && needs.build.result == 'success' && needs.build.outputs.build-result == 'success' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -177,6 +179,7 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
+          pattern: openmt2001-*
           path: dist
           merge-multiple: false
       - name: Select platform archives (prefer notarized macOS)
@@ -184,6 +187,22 @@ jobs:
         run: python3 packaging/package.py select-artifacts dist --github-output "$GITHUB_OUTPUT"
       - name: Generate SHA256SUMS for selected archives
         run: python3 packaging/package.py checksums dist
+      - name: Verify every download before publishing
+        run: |
+          set -euo pipefail
+          cd dist
+          for file in \
+            openmt2001-linux-x86_64.AppImage \
+            openmt2001-linux-x86_64.deb \
+            openmt2001-linux-x86_64.rpm \
+            openmt2001-linux-x86_64.tar.gz \
+            openmt2001-windows-x86_64-setup.exe \
+            openmt2001-windows-x86_64.zip \
+            openmt2001-macos-arm64.tar.gz SHA256SUMS; do
+            test -f "$file" || { echo "Missing expected release file: $file" >&2; exit 1; }
+          done
+          # The signed DMG is optional; the selected macOS tarball may be signed or ad-hoc.
+          sha256sum --check SHA256SUMS
       - name: Replace the nightly pre-release
         env:
           MACOS_SIGNED: ${{ steps.archives.outputs.macos_signed }}
@@ -199,7 +218,23 @@ jobs:
               macos_notice='macOS build is Developer ID signed and notarized (archive and dmg)'
             fi
           fi
+          notes=$(cat <<EOF
+          Automated alpha build of main at $short. ${macos_notice}. Windows and Linux builds are unsigned. Untested beyond CI.
+
+          ### Which file should I download?
+
+          | Platform | Recommended file | Portable alternative | First launch |
+          | --- | --- | --- | --- |
+          | Linux x86_64 | openmt2001-linux-x86_64.AppImage | openmt2001-linux-x86_64.tar.gz | AppImage needs no install; make executable if asked, then double-click. |
+          | Windows x86_64 | openmt2001-windows-x86_64-setup.exe | openmt2001-windows-x86_64.zip | Per-user installer, no admin. Unsigned: SmartScreen **More info > Run anyway** for a download you trust. |
+          | macOS Apple Silicon | openmt2001-macos-arm64.dmg (when the signing job succeeded) | openmt2001-macos-arm64.tar.gz | Open DMG, drag to Applications. Signed and notarized when signing secrets were present; otherwise unsigned: **Open Anyway**. |
+
+          Linux packages: openmt2001-linux-x86_64.deb for Ubuntu/Debian/Mint, or openmt2001-linux-x86_64.rpm for Fedora/openSUSE. SHA256SUMS covers every download. The macOS DMG is optional; use the macOS tarball when no DMG is listed. Builds from forks are ad-hoc sealed only unless configured with their own Apple signing credentials.
+
+          Play-test with your own Monopoly Tycoon 1.0, 1.2, 1.3 or 1.4 files; 1.4 is preferred. All copies use the engine's 1.4 rules. Setup recognition does not guarantee every edition, city or feature works; campaign, tutorial and audiovisual fidelity remain under verification. See the [alpha tester guide](https://github.com/$GH_REPO/blob/$GITHUB_SHA/docs/ALPHA.md), also included as docs/ALPHA.md in the package resources.
+          EOF
+          )
           gh release delete nightly --cleanup-tag --yes 2>/dev/null || true
           gh release create nightly dist/* --prerelease --target "$GITHUB_SHA" \
             --title "Nightly alpha $(date -u +%F) ($short)" \
-            --notes "Automated alpha build of main at $short. ${macos_notice}. Windows and Linux builds are unsigned. Untested beyond CI. This alpha supports setup and play testing with your own Monopoly Tycoon 1.0, 1.2, 1.3 and 1.4 files; 1.4 is preferred. All copies use the engine's 1.4 rules. Setup recognition does not guarantee every edition, city or feature works; campaign, tutorial and audiovisual fidelity remain under verification. See the [alpha tester guide](https://github.com/$GH_REPO/blob/$GITHUB_SHA/docs/ALPHA.md), also included as docs/ALPHA.md in the package resources."
+            --notes "$notes"
