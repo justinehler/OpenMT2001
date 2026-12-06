@@ -3009,6 +3009,14 @@ impl Menu {
         menu.assets.locator = crate::locator::Assets::toolbar_admission_test_fixture();
         menu
     }
+    /// Invented auction strip and left-panel header geometry for hover tests.
+    pub(crate) fn hud_hover_test_fixture(root: &std::path::Path, header: [f32; 4]) -> Self {
+        let mut menu = Self::routing_test_fixture(root);
+        menu.assets.auction_notice = crate::auction_notice::Assets::hover_test_fixture();
+        menu.assets.locator =
+            crate::locator::Assets::routing_test_fixture().with_header_strip_test_bounds(header);
+        menu
+    }
     pub(crate) fn routing_test_fixture(root: &std::path::Path) -> Self {
         let mut strings = vec![vec![]; 2400];
         strings[0] = (0..95).collect();

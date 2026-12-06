@@ -3438,6 +3438,10 @@ mod board_names;
 mod panel_tooltip_tests;
 
 #[cfg(test)]
+#[path = "intro/hud_hover_gap_tests.rs"]
+mod hud_hover_gap_tests;
+
+#[cfg(test)]
 #[path = "intro/city_audio_retirement_tests.rs"]
 mod city_audio_retirement_tests;
 
