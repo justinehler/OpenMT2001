@@ -187,3 +187,79 @@ fn direct_vertex_writes_match_a_fresh_prepare() {
         }
     }
 }
+
+#[test]
+fn colour_only_updates_match_a_fresh_prepare() {
+    let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+    if cfg!(windows) {
+        descriptor.backends = wgpu::Backends::DX12;
+    }
+    let renderer = pollster::block_on(Renderer::new(descriptor)).unwrap();
+    let identity = [
+        1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.,
+    ];
+    let white = [250, 240, 230, 255];
+    let before = geometry(1);
+    let other = geometry(2);
+    // Same geometry, UVs and alpha as `before`; only the colours differ.
+    let mut after = Geometry {
+        vertices: before.vertices.clone(),
+        specular: other.specular.clone(),
+        alpha: before.alpha.clone(),
+    };
+    for (vertex, source) in after.vertices.iter_mut().zip(&other.vertices) {
+        vertex[3..6].copy_from_slice(&source[3..6]);
+    }
+    for mode in [
+        SurfaceMode::Diagnostic,
+        SurfaceMode::StaticLit,
+        SurfaceMode::TreeFoliage,
+    ] {
+        let fresh = renderer
+            .prepare(&[draw(&after, mode, &white)], identity, None)
+            .unwrap();
+        let expected = picture(&renderer, &fresh);
+        let mut scene = renderer
+            .prepare(&[draw(&before, mode, &white)], identity, None)
+            .unwrap();
+        assert!(picture(&renderer, &scene) != expected, "{mode:?} premise");
+        renderer
+            .update_colours(&mut scene, 0, &draw(&after, mode, &white))
+            .unwrap();
+        assert!(picture(&renderer, &scene) == expected, "{mode:?} colours");
+        // A colour update never touches the geometry stream: moving the
+        // geometry through it must leave the old geometry in place.
+        let moved = geometry(3);
+        renderer
+            .update_colours(&mut scene, 0, &draw(&moved, mode, &white))
+            .unwrap();
+        let kept = renderer
+            .prepare(
+                &[draw(
+                    &Geometry {
+                        vertices: after
+                            .vertices
+                            .iter()
+                            .zip(&moved.vertices)
+                            .map(|(old, new)| {
+                                let mut vertex = *old;
+                                vertex[3..6].copy_from_slice(&new[3..6]);
+                                vertex
+                            })
+                            .collect(),
+                        specular: moved.specular.clone(),
+                        alpha: after.alpha.clone(),
+                    },
+                    mode,
+                    &white,
+                )],
+                identity,
+                None,
+            )
+            .unwrap();
+        assert!(
+            picture(&renderer, &scene) == picture(&renderer, &kept),
+            "{mode:?} geometry stream stays as uploaded"
+        );
+    }
+}
