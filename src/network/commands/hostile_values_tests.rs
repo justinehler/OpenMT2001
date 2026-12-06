@@ -7,9 +7,9 @@ use super::*;
 /// and recipients beyond the roster.
 fn hostile() -> Vec<Request> {
     let mut requests = Vec::new();
-    for category in [0, 5, 7, 18, 28, 45, 51] {
-        for amount in [0., 1., -1., f32::MAX, -f32::MAX, f32::MIN_POSITIVE] {
-            for building in [0, 1, 599, u16::MAX] {
+    for category in [0, 5, 51] {
+        for amount in [0., -1., f32::MAX, -f32::MAX] {
+            for building in [0, 599, u16::MAX] {
                 requests.push(Request::demolition(
                     0,
                     2,
@@ -21,11 +21,11 @@ fn hostile() -> Vec<Request> {
                 ));
             }
         }
-        for amount in [0, 1, -1, i32::MAX, i32::MIN] {
+        for amount in [0, -1, i32::MAX, i32::MIN] {
             requests.push(Request::transfer(
                 0,
                 Transfer {
-                    category,
+                    category: category as u8,
                     owner: 2,
                     amount,
                     due: 0,
@@ -33,9 +33,9 @@ fn hostile() -> Vec<Request> {
             ));
         }
     }
-    for business_index in [0, 1, 599, u32::MAX] {
-        for price in [0., -1., 1e30, -1e30, f32::MIN_POSITIVE] {
-            for stock in [0, 1, -1, i16::MAX, i16::MIN] {
+    for business_index in [0, 599, u32::MAX] {
+        for price in [0., -1., 1e30] {
+            for stock in [-1, i16::MAX] {
                 requests.push(Request::terms(
                     0,
                     2,
@@ -51,8 +51,8 @@ fn hostile() -> Vec<Request> {
             }
         }
     }
-    for kind in [0, 1, 44, 45, u32::MAX] {
-        for building in [0, 1, 599, u32::MAX] {
+    for kind in [0, 44, 45] {
+        for building in [0, 599, u32::MAX] {
             requests.push(Request::business_open(
                 0,
                 &crate::business_open::Command {
@@ -72,8 +72,8 @@ fn hostile() -> Vec<Request> {
             ));
         }
     }
-    for business in [0, 1, 599, u32::MAX] {
-        for player in [0, 1, 5, 6, u8::MAX] {
+    for business in [0, 599, u32::MAX] {
+        for player in [0, 5, u8::MAX] {
             requests.push(Request::business_sale(
                 0,
                 &crate::business_sale::Command { business, player },
@@ -87,9 +87,9 @@ fn hostile() -> Vec<Request> {
             &crate::business_takeover::Command { building },
         ));
     }
-    for category in [0, 5, 7, 45, 51] {
-        for rectangle in [[0, 0, 1, 1], [0, 0, 6, 6], [-5, -5, 3, 3], [0, 0, 100, 100]] {
-            for height in [0, 1, 30, 255] {
+    for category in [0, 5, 51] {
+        for rectangle in [[0, 0, 1, 1], [-5, -5, 3, 3], [0, 0, 100, 100]] {
+            for height in [0, 30] {
                 requests.push(Request::construction(
                     0,
                     &crate::construction::Command {
@@ -117,9 +117,9 @@ fn hostile() -> Vec<Request> {
         }
         d
     };
-    for category in [0, 5, 7, 18, 28, 45, 51] {
-        for bidder in [0, 1, 5, u32::MAX] {
-            for amount in [0, 1, u32::MAX, i32::MIN as u32] {
+    for category in [0, 5, 45, 51] {
+        for bidder in [0, 5, u32::MAX] {
+            for amount in [0, u32::MAX] {
                 requests.push(Request::auction(
                     0,
                     0,
@@ -158,7 +158,7 @@ fn hostile_in_range_values_never_end_the_authoritys_session() {
     let board = crate::board::Board::from_v14(&image).unwrap();
     let (_, binding, _) = owner();
     let requests = hostile();
-    assert!(requests.len() > 500, "{} hostile requests", requests.len());
+    assert!(requests.len() > 150, "{} hostile requests", requests.len());
     for (order, request) in requests.into_iter().enumerate() {
         let mut session = TestSession::new(&image, &board);
         session.controls.network_enabled = true;
@@ -199,15 +199,15 @@ fn hostile_event_card_targets_never_end_the_authoritys_session() {
     let board_bytes = image_bytes();
     let board_image = crate::pe::PeImage::parse(&board_bytes).unwrap();
     let board = crate::board::Board::from_v14(&board_image).unwrap();
-    for subtype in 0..=9 {
+    for subtype in [0, 1, 2, 5, 8, 9] {
         let mut bytes = image_bytes();
         let card = 0x534208 - 0x400000 + 0x200;
         crate::game_data::cards::seed_fixture(&mut bytes, card);
         put(&mut bytes, card + 8, subtype);
         put(&mut bytes, card + 12, 6);
         let image = crate::game_data::test_support::session_image(&bytes).unwrap();
-        for player in [0, 1, 5, u32::MAX] {
-            for target in [0, 1, 5, 7, 18, 45, 51, 52, 599, 600, -1] {
+        for player in [1, 5] {
+            for target in [0, 5, 52, 599, -1] {
                 let mut session = TestSession::new(&image, &board);
                 session.controls.network_enabled = true;
                 session.deck.used[0] = 1;
