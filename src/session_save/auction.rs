@@ -120,6 +120,11 @@ impl AuctionContinuation {
             activation_player_flags: Vec::new(),
         })
     }
+    /// The city camera record the room retained at 0x464b22, kept inside the
+    /// auction record (bytes 0x8c..0x150) of a save made while the room is open.
+    pub fn retained_camera(&self) -> Option<[u8; 196]> {
+        (self.game_mode == 2).then(|| self.record[0x8c..0x150].try_into().unwrap())
+    }
     pub fn encode(&self) -> Vec<u8> {
         let mut out = Output(Vec::new());
         for value in [

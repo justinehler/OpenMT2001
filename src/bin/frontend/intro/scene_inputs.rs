@@ -415,9 +415,10 @@ impl SceneInputs {
                             Err(crate::live_host::camera_bridge::RequestError::Retired) => {
                                 cancelled_session!()
                             }
-                            Err(crate::live_host::camera_bridge::RequestError::Failed(error)) => {
-                                host.fail(error)
-                            }
+                            Err(
+                                crate::live_host::camera_bridge::RequestError::Failed(error)
+                                | crate::live_host::camera_bridge::RequestError::Rejected(error),
+                            ) => host.fail(error),
                         }
                         if host.camera_retired() {
                             cancelled_session!();
@@ -1571,7 +1572,17 @@ impl SceneInputs {
     ) -> Result<(LoadedInspection, crate::fresh_city::Session<'_>), crate::load::Failure> {
         self.prepare_saved_preview(path, camera, cache, selected_root, dispatch)
             .map_err(|error| {
-                error.context(&format!("Load Game {}: prepare saved city", path.display()))
+                error
+                    .context(&format!("Load Game {}: prepare saved city", path.display()))
+                    // Game files read from the game folder are named from it.
+                    .relative_to(&[
+                        &self.installer,
+                        // `scripts/...` is how the game folder names them.
+                        self.maps
+                            .parent()
+                            .and_then(|scripts| scripts.parent())
+                            .unwrap_or(&self.installer),
+                    ])
             })
     }
 
@@ -1585,7 +1596,7 @@ impl SceneInputs {
     ) -> Result<(LoadedInspection, crate::fresh_city::Session<'_>), crate::load::Failure> {
         let bytes =
             openmt2001::stall::read(path, openmt2001::stall_site!("scenario/audio file read"))
-                .map_err(|e| format!("{}: {e}", path.display()))?;
+                .map_err(|e| e.to_string())?;
         let image = self.image()?;
         let scripts = self.maps.parent().ok_or("script directory missing")?;
         let catalog = crate::campaign_store::load_catalog(&image, scripts)?;
@@ -1688,6 +1699,28 @@ impl SceneInputs {
                 "Load Game {}: repaired camera records written by an older engine build",
                 path.display()
             );
+        }
+        if let (Some(cameras), Some(metadata)) = (&mut session.saved_cameras, &metadata) {
+            // A save made inside the auction room holds the room camera.
+            let prior = metadata
+                .auction
+                .as_ref()
+                .map(|auction| auction.prior_mode)
+                .or(metadata.interface_mode)
+                .unwrap_or(0);
+            if crate::save_menu::camera_records::room_return(
+                cameras,
+                prior,
+                metadata
+                    .auction
+                    .as_ref()
+                    .and_then(|auction| auction.retained_camera()),
+            )? {
+                eprintln!(
+                    "Load Game {}: the saved auction room camera returns to a city view",
+                    path.display()
+                );
+            }
         }
         session.repair_imported_resident_models(self.compatibility, metadata.is_some())?;
         let saved_auction = metadata
@@ -2697,7 +2730,7 @@ impl SceneInputs {
                     &path,
                     openmt2001::stall_site!("scenario file read"),
                 )
-                .map_err(|e| format!("{}: {e}", path.display()))?
+                .map_err(|e| e.to_string())?
             }
             crate::singleplayer::Preview::Sandbox => String::new(),
         };

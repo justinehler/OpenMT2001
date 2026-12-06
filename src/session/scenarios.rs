@@ -98,7 +98,7 @@ fn register_optional(runtime: &mut Runtime, root: &Path, relative: &str) -> Resu
         return Ok(());
     };
     let bytes = crate::stall::read(path, crate::stall_site!("scenario script file read"))
-        .map_err(|e| format!("{relative}: {e}"))?;
+        .map_err(|e| e.to_string())?;
     runtime.script_buffer(&format!("scripts/{relative}"), &bytes)
 }
 

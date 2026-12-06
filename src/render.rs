@@ -203,6 +203,25 @@ fn city_draw_order<'a, T>(
         .chain(lights.pools.iter().filter_map(|&index| city.get(index)))
 }
 
+/// One log line per distinct repair site, so a per-frame repair cannot flood
+/// the log.
+fn report_surface_repair(caller: &'static std::panic::Location<'static>, index: usize, what: &str) {
+    static SEEN: std::sync::Mutex<Vec<(&'static str, u32, usize)>> =
+        std::sync::Mutex::new(Vec::new());
+    let key = (caller.file(), caller.line(), index);
+    if let Ok(mut seen) = SEEN.lock()
+        && !seen.contains(&key)
+        && seen.len() < 256
+    {
+        seen.push(key);
+        eprintln!(
+            "[render] retained surface {index} at {}:{}: {what}",
+            caller.file(),
+            caller.line()
+        );
+    }
+}
+
 fn retained_material_compatible(before: SurfaceMode, after: SurfaceMode) -> bool {
     before == after
         || matches!(
@@ -1201,6 +1220,11 @@ impl Renderer {
 
     /// Update a retained surface while keeping its primary image and capacity.
     /// The facade pair may switch between opaque and secondary-texture pipelines.
+    ///
+    /// A draw that outgrows the retained vertex buffer, or changes to an
+    /// incompatible material, rebuilds that one surface and carries on: one
+    /// log line names the caller, surface and sizes, and the frame is drawn.
+    #[track_caller]
     pub fn update_surface(
         &self,
         scene: &mut PreparedScene,
@@ -1209,14 +1233,51 @@ impl Renderer {
         camera: [f32; 16],
         fog: Option<EyeFog>,
     ) -> Result<(), String> {
+        let caller = std::panic::Location::caller();
+        let needed = draw.vertices.len() as u64 * 56;
         let surface = scene
             .draws
             .get_mut(index)
             .ok_or("missing retained surface")?;
-        if !retained_material_compatible(surface.mode, draw.mode)
-            || draw.vertices.len() as u64 * 56 > surface.vertices.size()
-        {
-            return Err("retained surface layout changed".into());
+        if !retained_material_compatible(surface.mode, draw.mode) {
+            report_surface_repair(
+                caller,
+                index,
+                &format!(
+                    "material {:?} -> {:?}, rebuilding the surface",
+                    surface.mode, draw.mode
+                ),
+            );
+            let values = camera_uniform(draw.view_projection.unwrap_or(camera), fog)?;
+            let uniform = self
+                .device
+                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("rebuilt camera and fog"),
+                    contents: bytemuck::cast_slice(&values),
+                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                });
+            let world_overlay = surface.world_overlay;
+            let mut rebuilt = self.upload_draw(draw, uniform, 0)?;
+            rebuilt.world_overlay = world_overlay;
+            scene.draws[index] = rebuilt;
+            return Ok(());
+        }
+        if needed > surface.vertices.size() {
+            let size = needed.max(surface.vertices.size().saturating_mul(2));
+            report_surface_repair(
+                caller,
+                index,
+                &format!(
+                    "needs {needed} vertex bytes but holds {}, growing to {size}",
+                    surface.vertices.size()
+                ),
+            );
+            surface.vertices = self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("grown retained vertices"),
+                size,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
         }
         let expanded = expand_vertices(draw)?;
         let values = camera_uniform(draw.view_projection.unwrap_or(camera), fog)?;

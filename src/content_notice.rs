@@ -34,12 +34,12 @@ pub fn once(feature: Feature, message: &str) {
         }
         _ => message,
     };
-    Report::current().record(
-        name,
-        dependency,
-        State::Missing,
-        "Check your game files or supply a patch.",
-    );
+    let remedy = match feature {
+        // The engine skips these deliberately; no file is missing.
+        Feature::Era => "Nothing is wrong with your game files.",
+        _ => "Check your game files or supply a patch.",
+    };
+    Report::current().record(name, dependency, State::Missing, remedy);
 }
 
 #[cfg(feature = "lua4")]
@@ -53,6 +53,25 @@ pub extern "C" fn openmt_lua4_older_era_notice() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn deliberate_era_suppression_does_not_ask_for_a_patch() {
+        use crate::executable::notice::Report;
+        let report = Report::default();
+        let _scope = report.enter();
+        super::once(super::Feature::Era, "suppressed");
+        super::once(super::Feature::Maps, "absent");
+        let notices = report.notices();
+        let remedy = |feature: &str| {
+            notices
+                .iter()
+                .find(|n| n.feature == feature)
+                .unwrap()
+                .remedy
+                .clone()
+        };
+        assert!(!remedy("Era restoration prompts and sounds").contains("patch"));
+        assert!(remedy("Optional maps").contains("patch"));
+    }
     #[test]
     fn process_startup_degrades_once_without_exposing_internal_diagnostics() {
         use crate::executable::notice::{Report, State};

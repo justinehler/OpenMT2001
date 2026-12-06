@@ -32,6 +32,10 @@ pub struct Route {
     metadata: [Vec<u8>; 2],
     pub request: Option<Request>,
     pub busy: bool,
+    /// A plain-words notice over the setup screen, dismissed by the next
+    /// click or key. Set when Start finds the chosen map gone from the game
+    /// folder.
+    pub notice: Option<String>,
 }
 // Original language row0 maps code-page byte32 onward to glyph indices.
 pub(super) fn encode(map: &[u8], bytes: &[u8]) -> Result<Vec<u8>, String> {
@@ -110,6 +114,7 @@ impl Route {
             metadata: [vec![], vec![]],
             request: None,
             busy: false,
+            notice: None,
         })
     }
     pub fn open(
@@ -119,7 +124,10 @@ impl Route {
         token: usize,
         save_root: PathBuf,
     ) -> Result<(), String> {
-        let maps = crate::skirmish_maps::Catalog::discover(&self.scripts)?;
+        let maps = crate::skirmish_maps::Catalog::discover_for(
+            &self.scripts,
+            openmt2001::executable::release::Release::identify(&self.executable),
+        )?;
         // 4a3c10 fills from the profile session buffer, which 4a4630
         // updates on input commit/confirmation and 4c2250 persists.
         let session_name = if save_root.as_os_str().is_empty() {
@@ -278,6 +286,11 @@ impl Route {
         if self.busy {
             return Ok(());
         }
+        // The notice stands until the player answers it; that answer does
+        // nothing else.
+        if self.notice.take().is_some() {
+            return Ok(());
+        }
         if let Some(r) = self.roster.as_mut().filter(|r| r.visible) {
             if target == Some(PointerTarget::Chat) {
                 r.focus_chat();
@@ -303,6 +316,15 @@ impl Route {
                         setup,
                         participants,
                     } => {
+                        // The map list was read when the setup opened. A map
+                        // removed since then would fail the city start,
+                        // which cannot be retried: check it still launches
+                        // before committing to a start.
+                        let map =
+                            String::from_utf8(setup.map.clone()).map_err(|e| e.to_string())?;
+                        if let Err(detail) = map_still_launches(&self.scripts, &map) {
+                            return self.refuse_missing_map(&map, &detail);
+                        }
                         self.busy = true;
                         r.busy = true;
                         r.visible = true;
@@ -450,6 +472,32 @@ impl Route {
             s.backspace()
         }
     }
+    /// Start found the chosen map unusable. Stay in the front end: go back
+    /// to the setup screen with the map list read again from the folder as
+    /// it is now (the missing map drops out and the choice falls back to the
+    /// default) and say which map is gone.
+    fn refuse_missing_map(&mut self, map: &str, detail: &str) -> Result<(), String> {
+        eprintln!("Skirmish: map {map} cannot be launched: {detail}");
+        let message = openmt2001::engine_wording::skirmish_map_gone_notice(map);
+        match crate::skirmish_maps::Catalog::discover(&self.scripts) {
+            Ok(maps) => {
+                if let Some(setup) = self.setup.as_mut() {
+                    setup.offer_maps(&maps)?;
+                    setup.visible = true;
+                    self.roster = None;
+                }
+            }
+            // The folder cannot be listed at all: keep the lobby up.
+            Err(error) => {
+                eprintln!("Skirmish: map list not refreshed: {error}");
+                if let Some(roster) = self.roster.as_mut() {
+                    roster.visible = true;
+                }
+            }
+        }
+        self.notice = Some(message);
+        Ok(())
+    }
     /// A failed start returns to the roster; a successful one hides it.
     pub fn finish(&mut self, error: Option<String>) {
         self.busy = false;
@@ -561,6 +609,7 @@ mod route_contract_tests {
             metadata: [vec![], vec![]],
             request: None,
             busy: false,
+            notice: None,
         };
         route
             .open(Catalog::default(), b"Player", 0, PathBuf::new())
@@ -716,6 +765,12 @@ mod pointer_tests {
 /// Engine-side Skirmish and menu failures have no original text (tycoon.bin
 /// has no row for them), so they are logged and not drawn, like the other
 /// menu routes' failures.
+/// Whether `map` is still in the game folder's map picker and can be read
+/// for launch, as the city start will need.
+fn map_still_launches(scripts: &Path, map: &str) -> Result<(), String> {
+    let maps = crate::skirmish_maps::Catalog::discover(scripts)?;
+    maps.resolve_launch(scripts, map).map(|_| ())
+}
 pub fn fail(error: impl std::fmt::Display) {
     eprintln!("Skirmish: {error}");
 }
@@ -759,6 +814,7 @@ mod failure_tests {
             metadata: [vec![], vec![]],
             request: None,
             busy: false,
+            notice: None,
         }
     }
     #[test]
@@ -816,6 +872,7 @@ mod failure_tests {
             metadata: [vec![], vec![]],
             request: None,
             busy: false,
+            notice: None,
         };
         route.mouse(Some([150., 110.]), true);
         assert!(route.is_editing());
@@ -966,6 +1023,7 @@ impl Route {
             metadata: Default::default(),
             request: None,
             busy: false,
+            notice: None,
         }
     }
 }
@@ -1281,6 +1339,7 @@ mod reopen_tests {
                 metadata: [vec![], vec![]],
                 request: None,
                 busy: false,
+                notice: None,
             },
             catalog,
         )
@@ -1374,3 +1433,152 @@ mod reopen_tests {
 #[cfg(test)]
 #[path = "skirmish_offline_chat_tests.rs"]
 mod offline_chat_tests;
+
+#[cfg(test)]
+mod missing_map_tests {
+    use super::*;
+
+    /// A scripts folder with two invented maps; each is in the picker and in
+    /// `MAPS`, as a map pair is.
+    fn scripts_with_maps() -> tempfile::TempDir {
+        let scripts = tempfile::tempdir().unwrap();
+        let maps = scripts.path().join("MAPS");
+        let picker = maps.join("Multiplayer");
+        fs::create_dir_all(&picker).unwrap();
+        for name in ["gone.lua", "kept.lua"] {
+            for folder in [&maps, &picker] {
+                fs::write(folder.join(name), b"-- invented map\n").unwrap();
+            }
+        }
+        scripts
+    }
+
+    /// The route on its lobby screen, ready to Start with `map`, the setup
+    /// screen behind it listing the folder as it is now.
+    fn route_ready_to_start(scripts: &Path, map: &str) -> Route {
+        let mut exe = vec![0u8; 0x200 + 7 * 24];
+        exe[..2].copy_from_slice(b"MZ");
+        let (panel, mut setup_state) = setup::held_fixture();
+        let maps = crate::skirmish_maps::Catalog::discover(scripts).unwrap();
+        setup_state.offer_maps(&maps).unwrap();
+        setup_state.set_map(Some(map.as_bytes().to_vec()));
+        setup_state.visible = false;
+        let mut lobby = roster::State::open(
+            setup::Handoff {
+                level_id: 300001,
+                directory: b"net1".to_vec(),
+                map: map.as_bytes().to_vec(),
+                objective_kind: 6,
+                objective_target: 1.,
+                difficulty: 0,
+                session_name: b"Game".to_vec(),
+            },
+            openmt2001::skirmish::roster::Roster::new(
+                b"Local",
+                0,
+                std::array::from_fn(|i| vec![b'A' + i as u8]),
+                [0; 6],
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        lobby.activate(13).unwrap(); // a computer player, so Start is enabled
+        assert!(lobby.enabled(25));
+        Route {
+            press: None,
+            keyboard: None,
+            setup_panel: panel,
+            roster_panel: roster::RosterPanel::inert(vec![]),
+            setup: Some(setup_state),
+            setup_input: setup::Input::default(),
+            roster: Some(lobby),
+            executable: exe,
+            scripts: scripts.to_path_buf(),
+            strings: vec![],
+            map: (0..95).collect(),
+            profile: b"Local".to_vec(),
+            token: 0,
+            save_root: PathBuf::new(),
+            metadata: [vec![], vec![]],
+            request: None,
+            busy: false,
+            notice: None,
+        }
+    }
+    const START: PointerTarget = PointerTarget::Roster(25);
+
+    #[test]
+    fn start_with_a_map_still_in_the_folder_launches() {
+        let scripts = scripts_with_maps();
+        let mut route = route_ready_to_start(scripts.path(), "gone.lua");
+        route.activate_target(Some(START), None).unwrap();
+        let request = route.request.as_ref().expect("a start request");
+        assert_eq!(request.launch.map, "gone.lua");
+        assert!(route.busy && route.notice.is_none());
+    }
+
+    #[test]
+    fn start_with_a_map_removed_since_setup_stays_in_the_front_end() {
+        let scripts = scripts_with_maps();
+        let mut route = route_ready_to_start(scripts.path(), "gone.lua");
+        // The list was built; now the file goes from the game folder.
+        for folder in [
+            scripts.path().join("MAPS"),
+            scripts.path().join("MAPS/Multiplayer"),
+        ] {
+            fs::remove_file(folder.join("gone.lua")).unwrap();
+        }
+        route.activate_target(Some(START), None).unwrap();
+        // No city start was committed to, and the player is told which map.
+        assert!(route.request.is_none() && !route.busy);
+        let notice = route.notice.clone().expect("a notice");
+        assert!(notice.contains("gone.lua"), "{notice}");
+        assert!(notice.contains("no longer in the game folder"), "{notice}");
+        // Back on the setup screen, whose list was read again: the choice has
+        // fallen back to the map that is left.
+        assert!(route.roster.is_none());
+        let state = route.setup.as_mut().filter(|s| s.visible).expect("setup");
+        let setup::Outcome::Roster(handoff) = state.confirm() else {
+            panic!("setup confirms with the remaining map");
+        };
+        assert_eq!(handoff.map, b"kept.lua");
+        // The next click only answers the notice.
+        route.activate_target(Some(START), None).unwrap();
+        assert!(route.notice.is_none() && route.request.is_none());
+    }
+
+    #[test]
+    fn start_with_the_whole_map_folder_gone_returns_to_setup_without_a_picker() {
+        let scripts = scripts_with_maps();
+        let mut route = route_ready_to_start(scripts.path(), "kept.lua");
+        fs::remove_dir_all(scripts.path().join("MAPS")).unwrap();
+        route.activate_target(Some(START), None).unwrap();
+        assert!(route.request.is_none() && !route.busy);
+        assert!(
+            route
+                .notice
+                .as_deref()
+                .is_some_and(|n| n.contains("kept.lua"))
+        );
+        // Content without a map picker, as older versions are, offers no map.
+        assert!(route.roster.is_none() && route.setup.as_ref().is_some_and(|s| s.visible));
+    }
+
+    #[test]
+    fn start_when_the_map_folder_cannot_be_listed_keeps_the_lobby_and_says_so() {
+        let scripts = scripts_with_maps();
+        let mut route = route_ready_to_start(scripts.path(), "kept.lua");
+        // `MAPS` is now something that is not a folder.
+        fs::remove_dir_all(scripts.path().join("MAPS")).unwrap();
+        fs::write(scripts.path().join("MAPS"), b"not a folder").unwrap();
+        route.activate_target(Some(START), None).unwrap();
+        assert!(route.request.is_none() && !route.busy);
+        assert!(
+            route
+                .notice
+                .as_deref()
+                .is_some_and(|n| n.contains("kept.lua"))
+        );
+        assert!(route.roster.as_ref().is_some_and(|r| r.visible));
+    }
+}

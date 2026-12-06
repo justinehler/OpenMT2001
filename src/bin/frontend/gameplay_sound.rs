@@ -38,7 +38,7 @@ pub struct Assets {
 pub fn pcm16(path: &Path) -> Result<Vec<f32>, String> {
     let path = crate::transport_audio::original_case_path(path)?;
     let bytes = openmt2001::stall::read(&path, openmt2001::stall_site!("scenario/audio file read"))
-        .map_err(|error| format!("{}: {error}", path.display()))?;
+        .map_err(|error| error.to_string())?;
     openmt2001::pcm_audio::mono16(&bytes).map_err(|e| format!("{}: {e}", path.display()))
 }
 
