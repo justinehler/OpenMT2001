@@ -681,7 +681,14 @@ impl SceneInputs {
                             Ok(focus::BeforeFrame::Request(other)) => other,
                             Err(_) => break,
                         };
-                        if last_tick.elapsed() >= period {
+                        // A planner quote is read before the due frame, not after
+                        // it: 0x424170 prices the edited form in the edit call, so
+                        // the cost line should wait for this one read only. The
+                        // frame is still due on the next turn (`last_tick` is not
+                        // advanced), so the simulation loses nothing.
+                        let quote_only =
+                            matches!(request, Some(FreshRequest::Build { submit: false, .. }));
+                        if !quote_only && last_tick.elapsed() >= period {
                             let elapsed = timing.elapsed_now();
                             last_tick = Instant::now();
                             {
@@ -1256,15 +1263,9 @@ impl SceneInputs {
                                             "Stopped session cannot submit construction".into()
                                         );
                                     }
-                                    let image = self.image()?;
-                                    let board = self.styled_board(&image)?;
-                                    let file =
-                                        openmt2001::build_file::BuildFile::parse(&self.build_file)?;
-                                    let assets = crate::fresh_city::CommandAssets {
-                                        image: &image,
-                                        board: &board,
-                                        file: &file,
-                                    };
+                                    // The loop's own assets are the same image, board
+                                    // and build file: rebuilding them per quote only
+                                    // added to the wait.
                                     let reply = session.plan_build(&form, &assets, submit, |event|
                                         Err(format!("paused worker received immediate command effect {event:?}")))?;
                                     // 424600's Accept asks 48a6d0, which shows the

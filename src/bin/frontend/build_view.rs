@@ -471,7 +471,6 @@ impl Assets {
             grid: None,
             activity: Default::default(),
             quote: None,
-            held_cost: None,
             preview_cache: None,
             preview_marker_cache: None,
             preview_draws: 0,
@@ -557,14 +556,22 @@ impl Assets {
         surfaces: &mut Vec<Surface>,
         captions: &mut [Surface],
     ) -> Result<(), String> {
-        // 423914/423bed disable Accept on steps 1-3 and enable it on step 4.
+        // 423914/423bed disable Accept on steps 1-3 and enable it on step 4;
+        // here it is also disabled while the form's amount is being fetched.
         // 443090 renders its text before checking the disabled flag, so the
         // caption stays white even while clicks are ignored (424a7f..424a98).
         // 420f20 registers native one-based normal/hover/disabled/pressed
         // handles: Cancel 83/85/144/84, Accept 80/82/144/81.
         for (bounds, label, normal, hover, pressed, disabled) in [
             (CANCEL, 1436, 82, 84, 83, false),
-            (ACCEPT, 1511, 79, 81, 80, state.step < 3),
+            (
+                ACCEPT,
+                1511,
+                79,
+                81,
+                80,
+                state.step < 3 || state.quote_pending(),
+            ),
         ] {
             let over = state.pointer.is_some_and(|point| hit(bounds, point));
             let index = if disabled {
@@ -908,12 +915,12 @@ impl Assets {
                         if state.kind == 2 { 1523 } else { 1521 },
                         [30.4, 213.6, 188.8, 227.6],
                     )?;
-                    if let Some(total) = state.cost_line() {
+                    if let Some(quote) = &state.quote {
                         // Child39 carries the quoted amount on its own navy
                         // text-widget background in the original constructor.
                         panel.rect([30.4, 229.6, 188.8038, 243.6], [0xff000a48; 4]);
                         let amount = ui::formatted_float_money(
-                            total,
+                            quote.total,
                             self.strings.get(2243).ok_or("Planning board currency")?,
                             self.strings.get(2244).and_then(|value| value.first()) != Some(&0x4c),
                         )?;
@@ -1161,9 +1168,6 @@ pub struct State {
     pub grid: Option<[[f32; 2]; 64]>,
     pub activity: std::sync::Arc<std::sync::Mutex<build_panel::Activity>>,
     pub quote: Option<BuildInspection>,
-    /// Total of the last quote shown, kept for the cost line only while the
-    /// worker is quoting an edited form.
-    held_cost: Option<f32>,
     preview_cache: Option<PreparedScene>,
     preview_marker_cache: Option<PreparedScene>,
     preview_draws: usize,
@@ -1941,14 +1945,19 @@ impl State {
         form.request(false, true, true)?
             .map_err(|e| format!("Planning form: {e:?}"))
     }
-    /// Accept the player's action while its current form is being quoted.
-    /// 0x424600 has no quote-transport input lock; submission still uses the
-    /// matching quote, never a price belonging to a previous form.
+    /// The quote for the current form has been asked for or is on its way.
+    /// 0x424170 quotes inside the edit call, so the original has no such
+    /// moment; here the cost line is empty for it.
+    pub fn quote_pending(&self) -> bool {
+        self.step == 3 && (self.needs_quote || self.pending.is_some())
+    }
+    /// Accept is live once the amount of the current form has been returned.
+    /// In the original Accept can only meet the amount on screen, so a click
+    /// while the line is still empty must not queue a build that would then be
+    /// charged at a price the player has not seen: it is not accepted, and the
+    /// button is drawn disabled meanwhile.
     pub fn can_confirm(&self) -> bool {
-        !self.close
-            && self.step == 3
-            && self.request().is_ok()
-            && (self.needs_quote || self.pending.is_some() || self.can_submit())
+        !self.close && self.step == 3 && self.request().is_ok() && !self.quote_pending()
     }
     pub fn take_build_request(&mut self) -> Result<Option<(Request, bool)>, String> {
         if self.step != 3 {
@@ -2038,7 +2047,6 @@ impl State {
                         self.businesses = businesses;
                         self.enter_use_stage();
                         self.quote = None;
-                        self.held_cost = None;
                         self.reset_preview();
                         self.tutorial_activated = Some(86);
                         return true;
@@ -2203,7 +2211,6 @@ impl State {
                 self.plate_cells = PlateCells::default();
             }
             self.quote = None;
-            self.held_cost = None;
             self.reset_preview();
             // 0x4249f6..0x424a14 routes the circle, region and arrow to
             // 0x424f23: reset, enter footprint selection, then tutorial89.
@@ -2236,7 +2243,6 @@ impl State {
                         ) as i32;
                         self.quality = 0;
                         self.quote = None;
-                        self.held_cost = None;
                         self.needs_quote = false;
                         // Original424010 generates all three authoritative
                         // design choices before event88 and the stage3 switch.
@@ -2332,23 +2338,8 @@ impl State {
     }
     fn changed(&mut self) {
         self.needs_quote = true;
-        if let Some(quote) = &self.quote {
-            self.held_cost = Some(quote.total);
-        }
         self.quote = None;
         self.reset_preview();
-    }
-    /// The amount on the cost line, if any. 0x424170 quotes the edited form
-    /// in the same call that changes it, so the original line is never empty
-    /// within a plate. Here the quote comes from the worker a moment later:
-    /// until it does, keep the last amount shown instead of a blank line.
-    /// The held amount is display only; submission still waits for a quote
-    /// that matches the form (`can_submit`, `request`).
-    pub fn cost_line(&self) -> Option<f32> {
-        self.quote
-            .as_ref()
-            .map(|quote| quote.total)
-            .or(self.held_cost)
     }
 }
 
@@ -4162,7 +4153,6 @@ mod plate_readout_tests {
             })),
             activity: Default::default(),
             quote: None,
-            held_cost: None,
             preview_cache: None,
             preview_marker_cache: None,
             preview_draws: 0,
@@ -5781,77 +5771,8 @@ impl State {
 mod confirmation_handoff_tests {
     use super::*;
 
-    #[test]
-    fn live_confirm_click_waits_for_matching_quote_and_submits_once() {
-        for already_pending in [false, true] {
-            let mut state = State::mouse_admission_test_fixture();
-            let mut quote = state.quote.take().unwrap();
-            state.height += 1;
-            state.changed();
-            let current = state.request().unwrap();
-            let (_reply, receiver) = mpsc::channel();
-            if already_pending {
-                state.pending = Some(receiver);
-                state.quote_request = Some(current.clone());
-                state.needs_quote = false;
-            }
-            let point = [140, 552];
-            state.pointer(Some(point));
-            assert_eq!(state.tutorial_control_at(), Some(97));
-            state.mouse(true);
-            assert!(state.pointer_click_cue());
-            assert!(state.mouse(false));
-            assert!(state.submit);
-            assert_eq!(state.take_tutorial_control(), Some(97));
-            if already_pending {
-                assert!(state.take_build_request().unwrap().is_none());
-                state.pending = None;
-            } else {
-                let (request, submit) = state.take_build_request().unwrap().unwrap();
-                assert_eq!(request, current);
-                assert!(!submit, "obtain the current price before submission");
-                assert!(state.submit, "retain the accepted click while quoting");
-            }
-            quote.total = 739.;
-            state.quote = Some(quote);
-            assert!(state.can_submit());
-            let (request, submit) = state.take_build_request().unwrap().unwrap();
-            assert!(submit);
-            assert_eq!(request.height, current.height);
-            assert_eq!(request.displayed_quote, 739.);
-            assert!(!state.submit);
-            assert!(state.take_build_request().unwrap().is_none());
-        }
-    }
-
-    #[test]
-    fn queued_confirm_requotes_after_another_design_change() {
-        let mut state = State::mouse_admission_test_fixture();
-        let mut quote = state.quote.take().unwrap();
-        state.changed();
-        state.pointer(Some([140, 552]));
-        state.mouse(true);
-        state.mouse(false);
-        let (_, submit) = state.take_build_request().unwrap().unwrap();
-        assert!(!submit);
-        state.height += 2;
-        state.changed();
-        // A previous request's response is not accepted by the draw consumer.
-        assert!(!state.quote_matches_request());
-        let (latest, submit) = state.take_build_request().unwrap().unwrap();
-        assert!(!submit);
-        quote.total = 581.;
-        state.quote = Some(quote);
-        let (request, submit) = state.take_build_request().unwrap().unwrap();
-        assert!(submit);
-        assert_eq!(request.height, latest.height);
-        assert_eq!(request.displayed_quote, 581.);
-    }
-}
-
-#[cfg(test)]
-mod cost_line_tests {
-    use super::*;
+    const ACCEPT_POINT: [i32; 2] = [140, 552];
+    const MEDIUM_QUALITY_POINT: [i32; 2] = [197, 357];
 
     /// Window-mouse route: move, press, one service pass, release.
     fn click(state: &mut State, point: [i32; 2]) -> bool {
@@ -5861,58 +5782,81 @@ mod cost_line_tests {
         state.mouse(false) || held || pressed
     }
 
-    fn reply_with(total: f32) -> BuildInspection {
-        let mut quote = State::mouse_admission_test_fixture().quote.take().unwrap();
-        quote.total = total;
-        quote
-    }
-
     #[test]
-    fn cost_line_keeps_the_last_price_while_an_edited_form_is_quoted() {
+    fn edit_asks_for_its_quote_in_the_same_turn_and_never_shows_the_old_amount() {
         let mut state = State::mouse_admission_test_fixture();
-        assert_eq!(state.cost_line(), Some(321.));
-        // The player picks another build quality. The worker has not
-        // answered yet, so there is no quote for this form.
-        assert!(click(&mut state, [197, 357]));
+        assert!(state.quote.is_some());
+        assert!(!state.quote_pending());
+        // The player picks another build quality through the mouse path.
+        assert!(click(&mut state, MEDIUM_QUALITY_POINT));
         assert_eq!(state.quality, 1);
-        assert!(state.quote.is_none());
-        assert!(state.needs_quote);
-        assert_eq!(
-            state.cost_line(),
-            Some(321.),
-            "the cost line must not go blank while the new price is on its way"
+        assert!(
+            state.quote.is_none(),
+            "no amount of the previous form is kept on screen"
         );
-        // The held price is never a price for submission.
-        assert_eq!(state.request().unwrap().displayed_quote, 0.);
-        assert!(!state.can_submit());
-        // A second edit before any reply still shows the last shown price.
-        state.height += 1;
-        state.changed();
-        assert_eq!(state.cost_line(), Some(321.));
-        // The reply replaces it at once.
-        state.quote = Some(reply_with(654.));
-        assert_eq!(state.cost_line(), Some(654.));
-        // The next edit holds the newer price.
-        state.changed();
-        assert_eq!(state.cost_line(), Some(654.));
+        assert!(state.quote_pending());
+        // The very next planner turn sends the request for this form.
+        let (request, submit) = state.take_build_request().unwrap().unwrap();
+        assert!(!submit);
+        assert_eq!(request.quality, 1);
+        assert_eq!(request.displayed_quote, 0., "no old price is sent along");
+        assert!(state.quote_request.is_some());
     }
 
     #[test]
-    fn cost_line_is_empty_until_the_first_quote_of_a_new_plate() {
+    fn accept_is_not_accepted_until_the_amount_of_the_form_is_shown() {
+        for already_sent in [false, true] {
+            let mut state = State::mouse_admission_test_fixture();
+            let mut quote = state.quote.take().unwrap();
+            state.height += 1;
+            state.changed();
+            let (_reply, receiver) = mpsc::channel();
+            if already_sent {
+                let _ = state.take_build_request().unwrap().unwrap();
+                state.pending = Some(receiver);
+            }
+            // Accept is inert and drawn disabled while the amount is missing.
+            assert!(state.quote_pending());
+            assert!(!state.can_confirm());
+            state.pointer(Some(ACCEPT_POINT));
+            assert_eq!(state.tutorial_control_at(), None);
+            state.mouse(true);
+            assert!(!state.pointer_click_cue());
+            assert!(!state.mouse(false));
+            assert!(!state.submit, "the click is not queued");
+            state.pending = None;
+            // The amount comes back and is on screen: now Accept charges it.
+            quote.total = 739.;
+            state.quote_request = Some(state.request().unwrap());
+            state.needs_quote = false;
+            state.quote = Some(quote);
+            assert!(!state.quote_pending());
+            assert!(state.can_confirm());
+            assert_eq!(state.tutorial_control_at(), Some(97));
+            state.mouse(true);
+            assert!(state.pointer_click_cue());
+            assert!(state.mouse(false));
+            assert!(state.submit);
+            assert_eq!(state.take_tutorial_control(), Some(97));
+            let (request, submit) = state.take_build_request().unwrap().unwrap();
+            assert!(submit);
+            assert_eq!(request.displayed_quote, 739.);
+            assert!(!state.submit);
+            assert!(state.take_build_request().unwrap().is_none());
+        }
+    }
+
+    #[test]
+    fn edit_after_the_amount_showed_disables_accept_again_until_the_new_amount() {
         let mut state = State::mouse_admission_test_fixture();
-        assert_eq!(state.cost_line(), Some(321.));
-        // Back to the plate step: nothing of the old plate's price remains.
-        assert!(click(&mut state, [200, 210]));
-        assert_eq!(state.step, 2);
-        assert_eq!(state.cost_line(), None);
-        // Placing a plate and receiving its choices leaves the line empty
-        // until a quote for that plate arrives.
-        state.apply_placement_choices([0; 3]);
-        assert_eq!(state.step, 3);
-        assert!(state.needs_quote);
-        assert_eq!(state.cost_line(), None);
-        state.quote = Some(reply_with(480.));
-        assert_eq!(state.cost_line(), Some(480.));
+        assert!(state.can_confirm());
+        assert!(click(&mut state, MEDIUM_QUALITY_POINT));
+        assert!(!state.can_confirm());
+        assert!(!click(&mut state, ACCEPT_POINT));
+        assert!(!state.submit);
+        let _ = state.take_build_request().unwrap().unwrap();
+        // The reply of an older form does not count: still no Accept.
+        assert!(!state.can_confirm());
     }
 }
 
@@ -5922,7 +5866,6 @@ mod confirmation_cancel_tests {
     #[test]
     fn leaving_design_stage_cancels_a_queued_confirmation() {
         let mut state = State::mouse_admission_test_fixture();
-        state.changed();
         state.pointer(Some([140, 552]));
         state.mouse(true);
         state.mouse(false);
