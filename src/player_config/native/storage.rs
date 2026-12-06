@@ -273,11 +273,17 @@ mod tests {
     #[test]
     fn the_report_dialog_text_stays_short_for_every_case_with_button_help() {
         use super::super::super::setup_report::tests::{
-            MAX_REPORT_LINES, REPORT_COLUMNS, sample_reports, wrapped_lines,
+            MAX_REPORT_LINES, REPORT_COLUMNS, sample_reports, sample_reports_in, wrapped_lines,
         };
         use super::super::{Console, Dialogs, Launch, NativeDialogs};
         let temp = tempfile::tempdir().unwrap();
-        for (name, report) in sample_reports() {
+        // Copies in a language with its own board add the board line.
+        let reports = sample_reports().into_iter().chain(
+            ["gb", "ger", "spa"]
+                .into_iter()
+                .flat_map(|language| sample_reports_in(temp.path(), language)),
+        );
+        for (name, report) in reports {
             let mut launch = Launch::new(
                 false,
                 false,

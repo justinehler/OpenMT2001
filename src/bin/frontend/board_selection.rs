@@ -6,6 +6,26 @@ use std::{
     path::{Path, PathBuf},
 };
 
+/// The board that matches the language of the game copy in use, set once the
+/// copy is known; `None` keeps the standard board.
+static LANGUAGE_DEFAULT: std::sync::Mutex<Option<Name>> = std::sync::Mutex::new(None);
+
+/// Make the board of the copy's language the starting board for every profile
+/// that has not chosen one. A copy whose language has no board folder keeps
+/// the standard board. A board the player chose is read from the profile and
+/// never replaced by this.
+pub fn use_language_default(installer: &Path, language: &Path) {
+    if let Ok(mut slot) = LANGUAGE_DEFAULT.lock() {
+        *slot = language_board(installer, language);
+    }
+}
+
+/// The board of the copy's language folder, when that board is installed.
+fn language_board(installer: &Path, language: &Path) -> Option<Name> {
+    openmt2001::board_style::board_for_language_folder(installer, language)
+        .and_then(|folder| Name::parse(folder.as_bytes()).ok())
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Name([u8; 128]);
 impl Default for Name {
@@ -17,38 +37,21 @@ impl Default for Name {
     }
 }
 impl Name {
-    ///4c2880 uses the installed DefaultBoard, or USA when absent/empty.
+    ///4c2880 uses the installed DefaultBoard, or USA when absent/empty. The
+    /// original installer wrote that value per language; where there is none
+    /// (every non-Windows system) the board that matches the game copy's
+    /// language is used, if there is one (see `use_language_default`).
     pub fn initial() -> Self {
-        #[cfg(windows)]
+        if let Some(name) = openmt2001::board_style::registered_default_board()
+            .and_then(|value| Self::parse(&value).ok())
         {
-            use windows_sys::Win32::System::Registry::{
-                HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RRF_SUBKEY_WOW6432KEY, RRF_ZEROONFAILURE,
-                RegGetValueA,
-            };
-            let mut value = [0u8; 128];
-            let mut length = value.len() as u32;
-            // Read-only, bounded REG_SZ query; all pointers live through the call.
-            let result = unsafe {
-                RegGetValueA(
-                    HKEY_LOCAL_MACHINE,
-                    c"Software\\Infogrames Interactive\\Monopoly Tycoon"
-                        .as_ptr()
-                        .cast(),
-                    c"DefaultBoard".as_ptr().cast(),
-                    RRF_RT_REG_SZ | RRF_ZEROONFAILURE | RRF_SUBKEY_WOW6432KEY,
-                    std::ptr::null_mut(),
-                    value.as_mut_ptr().cast(),
-                    &mut length,
-                )
-            };
-            if result == 0 {
-                let end = value.iter().position(|b| *b == 0).unwrap_or(value.len());
-                if let Ok(name) = Self::parse(&value[..end]) {
-                    return name;
-                }
-            }
+            return name;
         }
-        Self::default()
+        LANGUAGE_DEFAULT
+            .lock()
+            .ok()
+            .and_then(|board| *board)
+            .unwrap_or_default()
     }
 
     pub fn parse(bytes: &[u8]) -> Result<Self, String> {
@@ -83,17 +86,24 @@ impl Name {
         PackedLanguage::load_board(&self.directory(installer).content_join("tycoon"))
     }
     pub fn load(path: &Path) -> Result<Self, String> {
+        Self::load_or(path, Self::initial())
+    }
+    /// The saved choice; with none saved yet, `unchosen`.
+    fn load_or(path: &Path, unchosen: Self) -> Result<Self, String> {
         match fs::read(path.with_extension("board")) {
             Ok(bytes) => Self::parse(&bytes),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::initial()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(unchosen),
             Err(e) => Err(e.to_string()),
         }
     }
     /// The board choice as the front end opens it. A file that cannot be read
-    /// never ends the start: it is kept under another name, the standard
+    /// never ends the start: it is kept under another name, the starting
     /// board is used, and the second value is the notice that says so.
     pub fn load_or_keep(path: &Path) -> (Self, Option<String>) {
-        match Self::load(path) {
+        Self::load_or_keep_from(path, Self::initial())
+    }
+    fn load_or_keep_from(path: &Path, unchosen: Self) -> (Self, Option<String>) {
+        match Self::load_or(path, unchosen) {
             Ok(name) => (name, None),
             Err(reason) => {
                 let file = path.with_extension("board");
@@ -102,10 +112,14 @@ impl Name {
                 let notice = openmt2001::user_files::player_file_damaged(
                     &file,
                     "board choice",
-                    "the standard board is used",
+                    if unchosen == Self::default() {
+                        "the standard board is used"
+                    } else {
+                        "the board for your game's language is used"
+                    },
                     &kept,
                 );
-                (Self::initial(), Some(notice))
+                (unchosen, Some(notice))
             }
         }
     }
@@ -199,6 +213,95 @@ mod tests {
         let (board, notice) = Name::load_or_keep(&options);
         assert_eq!(board.as_str(), "USA");
         assert!(notice.is_none());
+    }
+
+    /// A copy with the given language folder and the given board folders.
+    fn copy_with(
+        scratch: &ScratchDirectory,
+        language: &str,
+        boards: &[&str],
+    ) -> (PathBuf, PathBuf) {
+        let installer = scratch.0.join(format!("copy-{language}-{}", boards.len()));
+        for board in boards {
+            let directory = installer.join("Standard/fonts/board").join(board);
+            fs::create_dir_all(&directory).unwrap();
+            fs::write(directory.join("tycoon.bin"), b"x").unwrap();
+        }
+        let language = installer.join("language").join(language);
+        fs::create_dir_all(&language).unwrap();
+        (installer, language)
+    }
+    const EVERY_BOARD: &[&str] = &[
+        "dan", "f", "fin", "gb", "ger", "hol", "nor", "spa_bar", "spa_mad", "swe", "usa",
+    ];
+
+    #[test]
+    fn each_language_starts_with_its_own_board() {
+        let scratch = ScratchDirectory::new("BOARD_BY_LANGUAGE");
+        for (language, board) in [
+            ("dan", "dan"),
+            ("f", "f"),
+            ("fin", "fin"),
+            ("gb", "gb"),
+            ("ger", "ger"),
+            ("hol", "hol"),
+            ("nor", "nor"),
+            ("spa", "spa_mad"),
+            ("swe", "swe"),
+            ("usa", "usa"),
+            ("GER", "ger"),
+        ] {
+            let (installer, folder) = copy_with(&scratch, language, EVERY_BOARD);
+            let chosen = language_board(&installer, &folder).unwrap();
+            assert_eq!(chosen.as_str(), board, "{language}");
+            // The board folder is a real one of the copy.
+            assert!(chosen.directory(&installer).is_dir(), "{language}");
+        }
+    }
+
+    #[test]
+    fn a_language_without_a_board_keeps_the_standard_board() {
+        let scratch = ScratchDirectory::new("BOARD_NO_LANGUAGE_BOARD");
+        // Italian has no board folder of its own; an unknown code has none either.
+        for language in ["ita", "invented-region"] {
+            let (installer, folder) = copy_with(&scratch, language, EVERY_BOARD);
+            assert_eq!(language_board(&installer, &folder), None, "{language}");
+        }
+        // The language has a board but this copy lacks the folder, or its files.
+        let (installer, folder) = copy_with(&scratch, "ger", &["usa"]);
+        assert_eq!(language_board(&installer, &folder), None);
+        let (installer, folder) = copy_with(&scratch, "ger", EVERY_BOARD);
+        fs::remove_file(installer.join("Standard/fonts/board/ger/tycoon.bin")).unwrap();
+        assert_eq!(language_board(&installer, &folder), None);
+        // A folder without a language name at all.
+        assert_eq!(language_board(&installer, Path::new("/")), None);
+    }
+
+    #[test]
+    fn a_first_run_takes_the_language_board_and_a_saved_choice_is_never_replaced() {
+        let scratch = ScratchDirectory::new("BOARD_FIRST_RUN");
+        let (installer, folder) = copy_with(&scratch, "ger", EVERY_BOARD);
+        let german = language_board(&installer, &folder).unwrap();
+        let options = scratch.0.join("profile/options/ab");
+        fs::create_dir_all(options.parent().unwrap()).unwrap();
+
+        // Nothing chosen yet: the language board, with no notice.
+        assert_eq!(Name::load_or(&options, german).unwrap(), german);
+        assert_eq!(Name::load_or_keep_from(&options, german), (german, None));
+        assert!(!options.with_extension("board").exists());
+
+        // The player picked another board, even the standard one: kept as it is.
+        for picked in ["usa", "f", "swi_ger"] {
+            let picked = Name::parse(picked.as_bytes()).unwrap();
+            picked.save(&options).unwrap();
+            assert_eq!(Name::load_or_keep_from(&options, german), (picked, None));
+        }
+
+        // A damaged choice is kept aside and the notice names the board used.
+        fs::write(options.with_extension("board"), [0u8, 255]).unwrap();
+        let (board, notice) = Name::load_or_keep_from(&options, german);
+        assert_eq!(board, german);
+        assert!(notice.unwrap().contains("board for your game's language"));
     }
 
     #[test]
