@@ -8,7 +8,7 @@ This is a draft of the release notes for the first alpha. Details such as the bu
 
 OpenMT2001 is a free, open-source engine that lets you play your own copy of *Monopoly Tycoon* (2001) on a modern computer. You buy city blocks, build businesses, set prices and compete with rival tycoons.
 
-It is free. Its own code is under the MIT licence, and it contains nothing from the original game. We cannot give legal advice about your copy of the game.
+It is free. Its own code is under the MIT licence, and it contains none of the original game's code, text, art, sound or video; setup reads those from your own copy. We cannot give legal advice about your copy of the game.
 
 This is an **alpha**. You can start a city and play, but it is not finished. Some parts differ from the original game, and some parts are missing. We would like your help finding the rough edges.
 
@@ -35,7 +35,7 @@ A "nightly" is a build made automatically from the newest code; the file names s
 
 **Windows:** the download is not code-signed, so Windows shows "Windows protected your PC". Click **More info**, then **Run anyway**. The warning means Windows does not recognise the publisher. The Linux downloads are not signed either.
 
-**Mac:** the build system reports that the app is signed and notarized by the developer. Opening it on a real Mac as a new user has not yet been verified. If macOS blocks it, open System Settings, Privacy & Security, and click **Open Anyway**.
+**Mac:** when the build's signing step succeeded, the build system reports that the app is signed and notarized by the developer; otherwise the file is unsigned. Opening it on a real Mac as a new user has not yet been verified. If macOS blocks it, open System Settings, Privacy & Security, and click **Open Anyway**.
 
 **Check your download.** Download `SHA256SUMS` from the same page. Compute the SHA-256 of your file and compare it with the matching line in `SHA256SUMS` (all 64 characters must match). If they differ, download both files again.
 
@@ -64,12 +64,12 @@ Setup copies what it needs into a private folder and never changes your original
 - Saving and loading. Saves from the original 1.0, 1.2, 1.3 and 1.4 load (the 1.0 case was tested without a game window so far). Saves written by a current build of OpenMT2001 loaded in the original 1.4 in one test under Wine; this is not widely tested.
 - Sound, movies and compressed music through the decoder that comes with the download.
 
-These were checked by the project's own testing on all four game versions. Not yet verified by many outside players and computers.
+These were checked by the project's own testing. Not every feature was tried on every game version (see below), and few outside players and computers have tried it.
 
 ## What does not work yet
 
 - Tutorials on 1.0, 1.2 and 1.3 are not fully tested. All 13 finished on 1.2 and 1.4 in our tests, 9 of 13 on 1.0, and the 1.3 tutorials have not been played through.
-- Some interface panels are not wired up yet, and a few look different from the original (the city locator and commission poll maps are incomplete).
+- Some interface panels are not wired up yet, and a few look different from the original (some building details and bridges).
 - The picture differs from the original in places (some building details, trees, bridges).
 - New games start with lower business rents and building values than the original (about half). A fix is in progress.
 - Multiplayer is experimental. It works only between OpenMT2001 players with the same build, is not encrypted, and cannot connect to the original game. Use it on a private network.
@@ -86,7 +86,7 @@ We would rather say this plainly than let you find out. All of it is about what 
 - **Linux only in tests, not on a real desktop.** Setup, a game, a save and a load were tested on a real graphics card with the portable `.tar.gz`. The AppImage, `.deb` and `.rpm` were tested in containers and by installing, not by double-clicking them in a file manager or opening them from an application menu. Wayland and a Linux machine without `zenity` on a full desktop are untested.
 - **No physical disc drive, no 1.4 disc, no digital-store copy.** A 1.0 disc and ISO were tested. Other copies are recognised from their files but have not been run.
 - **Multiplayer is experimental.** It is for OpenMT2001 players on the same build on a private network, is not encrypted and was only lightly tested.
-- **The economy of a new game is easier than the original's** until its fix is in a nightly (see above).
+- **New games start with lower business rents and building values than the original** (about half) until a fix is in a nightly (see above).
 - **Few outside players.** Everything here was checked by the project itself.
 
 ## Known issues
@@ -97,7 +97,7 @@ The full list, with issue numbers and workarounds, is in [docs/KNOWN-ISSUES.md](
 
 ## Uninstall
 
-Windows installer: Settings, Apps, OpenMT2001. Your saves and settings are kept unless you tick the delete box. Zip, AppImage and `.tar.gz`: delete the folder or file. `.deb` and `.rpm`: remove the package `openmt2001`. Mac: drag the app to the Bin. Saves and settings stay in the folders listed below until you delete them. Your original game is never touched.
+Windows installer: Settings, Apps, OpenMT2001. Your saves and settings are kept unless you tick the delete box (an installer from a nightly built on 2026-12-06 or later; older ones ignore the box). Zip, AppImage and `.tar.gz`: delete the folder or file. `.deb` and `.rpm`: remove the package `openmt2001`. Mac: drag the app to the Bin. Saves and settings stay in the folders listed below until you delete them. Your original game is never touched.
 
 ## Reporting bugs
 
