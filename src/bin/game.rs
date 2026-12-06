@@ -64,6 +64,8 @@ mod singleplayer;
 mod skirmish_roster;
 #[path = "frontend/skirmish_setup.rs"]
 mod skirmish_setup;
+#[path = "frontend/stop_report.rs"]
+mod stop_report;
 #[path = "frontend/time_panel.rs"]
 pub mod time_panel;
 #[cfg(any(windows, test))]
@@ -123,10 +125,16 @@ fn main() -> std::process::ExitCode {
         Err(error) => {
             eprintln!("{error}");
             if launch.show_fatal_dialog() {
-                #[cfg(windows)]
-                windows_log::show_error(&error.to_string());
-                #[cfg(not(windows))]
-                openmt2001::player_config::native::show_error(&error.to_string());
+                // A game that stopped while running has its own wording; the
+                // setup dialogs below speak of choosing game files.
+                if error.downcast_ref::<stop_report::Stopped>().is_some() {
+                    stop_report::show(&error.to_string());
+                } else {
+                    #[cfg(windows)]
+                    windows_log::show_error(&error.to_string());
+                    #[cfg(not(windows))]
+                    openmt2001::player_config::native::show_error(&error.to_string());
+                }
             }
             std::process::ExitCode::from(
                 error

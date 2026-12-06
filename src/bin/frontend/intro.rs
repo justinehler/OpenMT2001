@@ -70,6 +70,8 @@ use std::{
 mod construction_scaffold;
 #[path = "intro/content_notice.rs"]
 mod content_notice;
+#[path = "intro/emergency_save.rs"]
+mod emergency_save;
 use crate::autosave_notice;
 
 // Normal city reset004b9d40 loads53.0 from00545acc into renderer slot14.
