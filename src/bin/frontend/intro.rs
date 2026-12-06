@@ -1856,6 +1856,13 @@ impl Intro {
                 &self.assets.selection,
                 self.menu.as_ref().map(|menu| menu.adjustment_assets()),
             );
+            if let Err(error) = view.service_controller(
+                &self.assets,
+                self.menu.as_ref(),
+                self.camera_physical.left_shift(),
+            ) {
+                view.save_dialog.fail(error);
+            }
             if let Err(error) = view.service_navigator_input(&self.assets.selection) {
                 view.save_dialog.fail(error);
             }
@@ -2306,6 +2313,11 @@ impl Intro {
         })
     }
     pub fn resize(&mut self, presenter: &Presenter, window: [u32; 2]) {
+        // A minimised window reports 0x0, which Presenter::resize also ignores.
+        // Keep the current target, projection and star size until it is restored.
+        if window.contains(&0) {
+            return;
+        }
         self.frame_target.resize(
             presenter,
             &self.renderer,
@@ -2537,6 +2549,19 @@ impl Intro {
             }
             // Otherwise the pass shows what the cached world pick holds; a
             // pointer over a panel leaves that pick empty.
+            if view.navigator_input.is_some() {
+                let paused = view
+                    .live_status
+                    .as_ref()
+                    .is_some_and(|status| status.running && status.script_paused);
+                // The controller's cursor belongs to the city under the pointer.
+                // Over a panel background (or an open planner's view) the
+                // original shows the plain arrow, never the last pick's image.
+                let over_city = view
+                    .world_caption_pointer(&self.assets.time_panel, self.menu.as_ref())
+                    .is_some();
+                return view.controller_cursor(over_city, paused);
+            }
             let pick = if view
                 .pick_policy()
                 .hover_mode()
@@ -2808,15 +2833,9 @@ impl Intro {
                 && (view.ui_graph.is_none() || view.graph_input(camera_live::ui_graph::PanelId::E));
             // 0x4ba7c9 requires ordinary frame mode0; camera sequences and
             // media suppression bypass central keyboard dispatch entirely.
-            gates.resident_cycle = view._fresh_session.is_some()
-                && view.camera_producer.is_some()
+            gates.resident_cycle = camera_live::flight::resident_cycle_view_gate(view)
                 && !self.engine_page.visible()
-                && !view.strategic
                 && resident_busy == Some(0)
-                && view
-                    .camera_navigation
-                    .as_ref()
-                    .is_none_or(|n| n.mode() == 0)
                 && pause_keys::suppressed(&self.assets.process_runtime)
                     .is_ok_and(|blocked| !blocked);
             if resident_busy.is_some() {
@@ -3358,6 +3377,8 @@ impl Intro {
         self.present_frame(presenter)
     }
 }
+#[path = "intro/controller.rs"]
+mod controller;
 #[path = "intro/draw.rs"]
 mod draw;
 #[path = "intro/input.rs"]
@@ -3400,9 +3421,13 @@ mod camera_producer_live_tests;
 #[cfg(test)]
 #[path = "intro/load_missing_file_tests.rs"]
 mod load_missing_file_tests;
+
 #[cfg(test)]
 #[path = "intro/process_worker_tests.rs"]
 mod process_worker_tests;
+#[cfg(test)]
+#[path = "intro/resident_hand_off_tests.rs"]
+mod resident_hand_off_tests;
 
 #[cfg(test)]
 #[path = "intro/process_review_tests.rs"]

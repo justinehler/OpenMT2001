@@ -40,7 +40,7 @@ pub enum Detected {
 pub fn detect(path: &Path) -> Result<Detected, Problem> {
     let folder_error = if path.is_dir() {
         match super::discover(path, None) {
-            Ok(paths) => return installed(paths),
+            Ok(paths) => return installed(path, paths),
             Err(error) => Some(error),
         }
     } else {
@@ -71,18 +71,28 @@ pub fn detect(path: &Path) -> Result<Detected, Problem> {
 /// An installed folder passes only when everything the engine reads is there
 /// (a patch may still add the language banks): the player is told before any
 /// question about a patch, not after.
-fn installed(paths: GamePaths) -> Result<Detected, Problem> {
+fn installed(picked: &Path, paths: GamePaths) -> Result<Detected, Problem> {
     let gaps = super::content::missing(&paths, true);
     match gaps.into_iter().find(|group| group.fatal) {
         None => Ok(Detected::Installed(paths)),
-        Some(group) => Err(problem::explain_files(
-            &group.files,
-            format!(
+        Some(group) => {
+            let technical = format!(
                 "Installed folder '{}' is missing: {}",
                 paths.assets.display(),
                 group.files.join(", ")
-            ),
-        )),
+            );
+            // The original installer's Minimum setup type keeps the scene
+            // archive on the disc: name that, not the three files (#1527).
+            Err(if super::content::only_scene_files(&group.files) {
+                problem::explain(
+                    picked,
+                    &Cause::MinimumInstall,
+                    format!("{technical} (a Minimum install keeps its scene files on the disc)"),
+                )
+            } else {
+                problem::explain_files(&group.files, technical)
+            })
+        }
     }
 }
 

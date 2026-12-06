@@ -178,7 +178,7 @@ impl State {
         self.next_presses -= 1;
         Some(self.active.as_ref().map(|active| active.snapshot.query.id))
     }
-    fn select(&mut self, snapshot: Snapshot, first_person: bool, prior: Return) {
+    pub(super) fn select(&mut self, snapshot: Snapshot, first_person: bool, prior: Return) {
         self.report_pending = None;
         self.report_activity = None;
         let prior = self.active.take().map_or(prior, |active| active.prior);

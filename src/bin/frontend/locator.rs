@@ -740,8 +740,11 @@ impl Assets {
             base,
             property_base,
             welcome_body_bounds,
-            welcome_version: openmt2001::executable::product_version::caption_version(exe)
-                .unwrap_or_else(|| "1.4".into()),
+            welcome_version: {
+                let [major, minor] =
+                    openmt2001::executable::release::Release::identify(exe).caption_numbers();
+                format!("{major}.{minor}")
+            },
             property_title_bounds,
             property_title_action_bounds,
             property_title_text_bounds,
@@ -1376,8 +1379,7 @@ impl Assets {
         ))
     }
     /// The packed version caption supplies the localized label and token; the
-    /// number is the one the player's own executable prints (see
-    /// `executable::product_version`).
+    /// number is the one of the player's own release (`Release::caption_numbers`).
     fn welcome_version_line(&self) -> Result<Vec<u8>, String> {
         let version = &self.strings[1419];
         let token = [b'%' - 32, b'f' - 32];
@@ -1392,16 +1394,11 @@ impl Assets {
     }
     fn welcome_surfaces(&self) -> Result<Vec<Surface>, String> {
         let mut surfaces = self.base.clone();
-        // Mode0 shows the same block icon as mode1 beside its title (41edb0).
+        // Mode0 shows the same block icon as mode1 beside the title area
+        // (41edb0). 40a850 queues a title string into that area, but the
+        // original v1.4 under Wine draws nothing there for this mode (icon
+        // only), so no title text is drawn.
         surfaces.push(self.property_title_icon.clone());
-        let mut title = self.property_title_fonts.clone();
-        ui::text_widget_style4(
-            &mut title,
-            &self.property_title_tab,
-            &self.strings[1417],
-            self.property_title_text_bounds,
-            self.text_palette[0],
-        )?;
         let mut body = self.fonts.clone();
         let version_text = self.welcome_version_line()?;
         let [l, mut y, r, b] = self.welcome_body_bounds;
@@ -1434,7 +1431,6 @@ impl Assets {
                 y += report_text::ROW_PITCH;
             }
         }
-        surfaces.extend(title);
         surfaces.extend(body);
         Ok(surfaces)
     }

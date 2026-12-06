@@ -8,23 +8,26 @@ impl Inspection {
         &self,
         assets: &crate::selection::Assets,
         left_shift: bool,
-    ) -> Option<crate::selection::Hit> {
+    ) -> Result<Option<crate::selection::Hit>, String> {
         let policy = self.pick_policy();
         let mode = policy.hover_mode();
-        mode.update_hover(self.hovered, || {
-            self.scene_pointer()
-                .filter(|_| !mode.person_pool(self.strategic, left_shift))
-                .and_then(|point| {
-                    assets.pick_with_policy(
-                        self.camera,
-                        &self.scene,
-                        point,
-                        self.selected,
-                        policy,
-                        self.strategic,
-                    )
-                })
-        })
+        if mode == openmt2001::picking::HoverMode::Disabled {
+            return Ok(self.hovered);
+        }
+        self.scene_pointer()
+            .filter(|_| !mode.person_pool(self.strategic, left_shift))
+            .map(|point| {
+                assets.try_pick_with_policy(
+                    self.camera,
+                    &self.scene,
+                    point,
+                    self.selected,
+                    policy,
+                    self.strategic,
+                )
+            })
+            .transpose()
+            .map(Option::flatten)
     }
 
     pub(in crate::intro) fn retain_operations_report(&mut self, previous: &mut Inspection) {

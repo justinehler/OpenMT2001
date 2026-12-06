@@ -5,6 +5,13 @@ fn word(bytes: &[u8], at: usize) -> u32 {
     u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap())
 }
 
+/// The planner lists the special whole-group Hotel (row 43) under the
+/// residential kind although its catalog type word is the retail zero;
+/// `inspect_build` admits row 43 only for kind 1.
+fn request_kind(business: u32, catalog_type: u32) -> u32 {
+    if business == 43 { 1 } else { catalog_type }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn build(
     session: &mut Session<'_>,
@@ -42,7 +49,7 @@ pub(super) fn build(
             "business type {business} is not available"
         )));
     }
-    let kind = word(&info, 0x0c);
+    let kind = request_kind(business, word(&info, 0x0c));
     let (min_area, max_area, max_side) = (
         word(&info, 0x38) as i32,
         word(&info, 0x3c) as i32,
@@ -203,5 +210,18 @@ mod tests {
             request.packed_model,
             form.variants[(choices[0] % 2) as usize] + (((choices[0] / 2) as u32) << 16)
         );
+    }
+}
+
+#[cfg(test)]
+mod request_kind_tests {
+    use super::request_kind;
+
+    #[test]
+    fn hotel_is_requested_as_residential_and_other_rows_use_their_catalog_type() {
+        assert_eq!(request_kind(43, 0), 1);
+        assert_eq!(request_kind(42, 1), 1);
+        assert_eq!(request_kind(44, 2), 2);
+        assert_eq!(request_kind(5, 0), 0);
     }
 }

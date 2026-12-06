@@ -60,6 +60,9 @@ pub struct Launch {
     automation: bool,
     /// The last file or folder the person picked: the next chooser opens beside it.
     last_pick: Option<PathBuf>,
+    /// An installed game the search found but setup would refuse (a Minimum
+    /// install, or one with files missing): the questions say so (#1527, #1530).
+    unusable_install: Option<crate::player_config::locate::Candidate>,
 }
 #[derive(Clone, Copy, Debug)]
 enum Console {
@@ -93,6 +96,7 @@ impl Launch {
             picker_opened: false,
             automation,
             last_pick: None,
+            unusable_install: None,
         }
     }
     fn use_setup(&self, requested: bool, has_path_flags: bool) -> bool {
@@ -339,23 +343,32 @@ impl<B: Backend> Dialogs for NativeDialogs<'_, B> {
     fn found_source(&mut self) -> FoundSource {
         let window = self.backend.searching("Looking for your game");
         let found = super::locate::find(window);
-        if found.is_empty() {
-            return FoundSource::Chooser;
-        }
-        self.launch.opened_picker();
-        found::offer(&mut self.backend, &found)
+        self.offer_found(&found)
     }
     fn pick_folder(&mut self) -> Option<PathBuf> {
         self.launch.opened_picker();
         loop {
             let chosen = match MessageDialog::new()
-            .set_title("OpenMT2001 setup")
-            .set_description("OpenMT2001 needs your own full copy of Monopoly Tycoon. Choose its installed folder, the folder of the game disc, or an ISO file of the disc. A 1.4 patch alone is not a full game; you can add it after choosing the full copy. If you have no copy yet, close setup and find your own first. Your files stay unchanged and no installer will run.")
-            .set_buttons(MessageButtons::YesNoCancelCustom("Folder or disc".into(), "ISO file".into(), "Cancel".into()))
-            .show(&mut self.backend)
+                .set_title("OpenMT2001 setup")
+                .set_description(found::first_question(self.launch.unusable_install.as_ref()))
+                .set_buttons(MessageButtons::YesNoCancelCustom(
+                    "Folder or disc".into(),
+                    "ISO file".into(),
+                    "Cancel".into(),
+                ))
+                .show(&mut self.backend)
             {
-                MessageDialogResult::Custom(choice) if choice == "Folder or disc" => self.chooser().set_title("Choose your installed game folder or the top-level folder of your disc").pick_folder(&mut self.backend),
-                MessageDialogResult::Custom(choice) if choice == "ISO file" => self.chooser().set_title("Choose an ISO image of your original game disc").add_filter("ISO disc image", &["iso"]).pick_file(&mut self.backend),
+                MessageDialogResult::Custom(choice) if choice == "Folder or disc" => self
+                    .chooser()
+                    .set_title(
+                        "Choose your installed game folder or the top-level folder of your disc",
+                    )
+                    .pick_folder(&mut self.backend),
+                MessageDialogResult::Custom(choice) if choice == "ISO file" => self
+                    .chooser()
+                    .set_title("Choose an ISO image of your original game disc")
+                    .add_filter("ISO disc image", &["iso"])
+                    .pick_file(&mut self.backend),
                 _ => return None,
             };
             if chosen.is_some() {
@@ -511,6 +524,16 @@ impl<B: Backend> Dialogs for NativeDialogs<'_, B> {
     }
 }
 impl<B: Backend> NativeDialogs<'_, B> {
+    /// What the search found, as the one question before the chooser. An
+    /// install setup would refuse is only remembered, for the questions' words.
+    fn offer_found(&mut self, found: &[crate::player_config::locate::Candidate]) -> FoundSource {
+        self.launch.unusable_install = found::unusable_install(found);
+        if !found::has_usable(found) {
+            return FoundSource::Chooser;
+        }
+        self.launch.opened_picker();
+        found::offer(&mut self.backend, found)
+    }
     /// A chooser that opens in a useful folder instead of the empty "Recent"
     /// list: beside the last pick, else Downloads, else home.
     fn chooser(&self) -> FileDialog {

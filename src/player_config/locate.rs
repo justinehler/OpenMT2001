@@ -3,8 +3,9 @@
 //!
 //! The search is read-only and bounded. It reads only the short per-OS list of
 //! places in [`environment::places`] (program folders, Wine prefixes, mounted
-//! volumes, the usual download folders), never follows a symlink, never reads a
-//! network mount, and stops at a wall-clock time budget, an entry budget and a
+//! volumes, the usual download folders), never follows a symlink found while
+//! listing a folder (a Wine prefix's drive links are read on purpose), never
+//! reads a network mount, and stops at a wall-clock time budget, an entry budget and a
 //! candidate limit. A folder or disc image is offered only when it passes the
 //! same checks the chooser path applies to a selected source.
 mod environment;
@@ -13,7 +14,7 @@ mod tests;
 #[cfg(windows)]
 mod windows;
 
-use super::{GamePaths, disc::DiscPlan, discovery};
+use super::{GamePaths, content, disc::DiscPlan, discovery};
 use crate::{content_path::ContentPath as _, iso9660::IsoImage};
 pub use environment::{Environment, Place};
 use std::{
@@ -37,6 +38,13 @@ pub enum Source {
     DiscFolder,
     /// An ISO-style disc image file.
     DiscImage,
+    /// An installed game from the original installer's Minimum setup type: it
+    /// keeps the scene archive on the disc, so setup cannot use it alone. Never
+    /// offered as a choice; the first-run question only says it was found.
+    MinimumInstall,
+    /// An installed game that lacks other files setup needs (see
+    /// `Candidate::missing`). Recorded like a Minimum install: never offered.
+    IncompleteInstall,
 }
 
 #[derive(Clone, Debug)]
@@ -46,6 +54,9 @@ pub struct Candidate {
     pub source: Source,
     /// The executable's recognized version, for installed games.
     pub version: Option<&'static str>,
+    /// For an installed game setup would refuse: the files it lacks, named
+    /// relative to the game folder.
+    pub missing: Vec<String>,
     order: usize,
 }
 impl Candidate {
@@ -55,6 +66,7 @@ impl Candidate {
             path,
             source,
             version,
+            missing: Vec::new(),
             order: 0,
         }
     }
@@ -72,6 +84,8 @@ impl Candidate {
             Source::Installed => 0,
             Source::DiscFolder => 1,
             Source::DiscImage => 2,
+            Source::MinimumInstall => 3,
+            Source::IncompleteInstall => 4,
         };
         (source, version, self.order)
     }
@@ -136,8 +150,8 @@ struct Walk<'a> {
     entries: usize,
     images: usize,
     stopped: bool,
-    seen_dirs: HashSet<PathBuf>,
-    seen_files: HashSet<PathBuf>,
+    seen_dirs: HashSet<PlaceKey>,
+    seen_files: HashSet<PlaceKey>,
     seen_prefixes: HashSet<PathBuf>,
     network: Vec<PathBuf>,
     /// Resolves a place to its real folder; `fs::canonicalize` except in
@@ -209,7 +223,17 @@ fn search_with(
         }
         walk.run(&place);
     }
-    let found = sink.lock().map_or(0, |found| found.len());
+    let found = sink.lock().map_or(0, |found| {
+        found
+            .iter()
+            .filter(|candidate| {
+                !matches!(
+                    candidate.source,
+                    Source::MinimumInstall | Source::IncompleteInstall
+                )
+            })
+            .count()
+    });
     walk.note(format!(
         "finished {}: {found} offered, {} entries read, {} left out as links or unreadable, {} disc images opened",
         if !walk.stopped {
@@ -480,21 +504,38 @@ impl Walk<'_> {
     }
 
     /// A Wine prefix: the folder the original installer recorded, and the
-    /// program folders of its `C:` drive.
+    /// program folders of each drive the prefix maps (`C:` is `drive_c`, the
+    /// other letters are the links in `dosdevices`).
     fn prefix(&mut self, prefix: &Path) {
         if self.out_of_budget() || !self.seen_prefixes.insert(prefix.to_owned()) {
             return;
         }
+        let drives = wine_drives(prefix);
         if let Some(text) = read_registry(&prefix.join("system.reg")) {
             self.entries += 64;
-            if let Some(path) = environment::wine_install_path(&text)
-                .and_then(|windows| environment::wine_path_in_prefix(prefix, &windows))
-            {
-                self.run(&Place::Exact(path));
+            if let Some(windows) = environment::wine_install_path(&text) {
+                match environment::wine_split_path(&windows) {
+                    Some((letter, below)) => {
+                        match drives.iter().find(|(known, _)| *known == letter) {
+                            Some((_, root)) => self.run(&Place::Exact(root.join(below))),
+                            None => self.note(format!(
+                                "left out {windows}, recorded in {}: the prefix has no drive {}:",
+                                prefix.display(),
+                                letter.to_ascii_uppercase()
+                            )),
+                        }
+                    }
+                    None => self.note(format!(
+                        "left out {windows}, recorded in {}: not a plain Windows path",
+                        prefix.display()
+                    )),
+                }
             }
         }
-        for place in environment::prefix_places(prefix) {
-            self.run(&place);
+        for (letter, root) in &drives {
+            for place in environment::wine_drive_places(root, *letter == 'c') {
+                self.run(&place);
+            }
         }
     }
 
@@ -512,14 +553,14 @@ impl Walk<'_> {
                 return false;
             }
         };
-        if !self.seen_dirs.insert(dedup_key(real.clone())) {
+        if !self.seen_dirs.insert(place_key(&real)) {
             return true;
         }
         self.entries += 1;
         match installed(&real, self.canonicalize) {
-            Ok(Some((candidate, covered))) => {
-                self.seen_dirs.extend(covered);
-                self.publish(candidate.0, candidate.1, candidate.2);
+            Ok(Some(found)) => {
+                self.seen_dirs.extend(found.covered);
+                self.publish(found.path, found.source, found.version, found.missing);
                 return true;
             }
             Ok(None) => {}
@@ -534,12 +575,17 @@ impl Walk<'_> {
         if !has_disc_layout(&real) {
             return false;
         }
-        if let Ok((child, _)) = resolve_with(&real.content_join(TITLE_FOLDER), self.canonicalize) {
-            self.seen_dirs.insert(dedup_key(child));
-        }
+        // The disc's title folder is covered by the root's candidate, found
+        // by name in the root's own listing (in the spelling stored on disk)
+        // so a differently cased request cannot miss it.
+        let child = crate::content_path::entry(&real, TITLE_FOLDER)
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| real.content_join(TITLE_FOLDER));
+        self.seen_dirs.insert(place_key(&child));
         match DiscPlan::open(&real) {
             Ok(_) => {
-                self.publish(plain(real), Source::DiscFolder, None);
+                self.publish(plain(real), Source::DiscFolder, None, Vec::new());
                 true
             }
             Err(error) => {
@@ -569,7 +615,7 @@ impl Walk<'_> {
                 return;
             }
         };
-        if !self.seen_files.insert(dedup_key(real.clone())) {
+        if !self.seen_files.insert(place_key(&real)) {
             return;
         }
         self.images += 1;
@@ -577,7 +623,7 @@ impl Walk<'_> {
             .map(drop)
             .and_then(|()| DiscPlan::open(&real).map(drop))
         {
-            Ok(()) => self.publish(plain(real), Source::DiscImage, None),
+            Ok(()) => self.publish(plain(real), Source::DiscImage, None, Vec::new()),
             Err(error) => self.note(format!(
                 "{} is not an image setup accepts: {error}",
                 child.path.display()
@@ -585,7 +631,13 @@ impl Walk<'_> {
         }
     }
 
-    fn publish(&mut self, path: PathBuf, source: Source, version: Option<&'static str>) {
+    fn publish(
+        &mut self,
+        path: PathBuf,
+        source: Source,
+        version: Option<&'static str>,
+        missing: Vec<String>,
+    ) {
         let Ok(mut found) = self.sink.lock() else {
             return;
         };
@@ -593,11 +645,25 @@ impl Walk<'_> {
             return;
         }
         let order = found.len();
-        let line = format!("offering {} ({source:?})", path.display());
+        let line = if source == Source::MinimumInstall {
+            format!(
+                "found a Minimum install at {}: not offered, it needs the disc too",
+                path.display()
+            )
+        } else if source == Source::IncompleteInstall {
+            format!(
+                "found an installed game at {} that lacks {} game files: not offered, setup would refuse it",
+                path.display(),
+                missing.len()
+            )
+        } else {
+            format!("offering {} ({source:?})", path.display())
+        };
         found.push(Candidate {
             path,
             source,
             version,
+            missing,
             order,
         });
         drop(found);
@@ -618,11 +684,35 @@ fn plain(path: PathBuf) -> PathBuf {
     path
 }
 
-/// What folders are compared by to tell that one was already looked at,
-/// whichever way it was spelled: `\\?\D:\Game`, `D:\Game` or `d:\game` (a path
-/// that could not be canonicalized keeps the case it was written in).
-fn dedup_key(path: PathBuf) -> PathBuf {
-    let path = plain(path);
+/// What tells that a folder or image was already looked at, whichever way it
+/// was spelled (`\\?\D:\Game`, `D:\Game`, a different case on a volume that
+/// ignores case).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum PlaceKey {
+    /// The file system's own identity: volume and file number. Two spellings
+    /// of one folder share it, and two folders that differ only in case on a
+    /// case-sensitive volume do not.
+    #[cfg(unix)]
+    Identity(u64, u64),
+    /// The path itself, when the identity cannot be read.
+    Path(PathBuf),
+}
+
+fn place_key(path: &Path) -> PlaceKey {
+    #[cfg(unix)]
+    if let Ok(metadata) = fs::metadata(path) {
+        use std::os::unix::fs::MetadataExt as _;
+        return PlaceKey::Identity(metadata.dev(), metadata.ino());
+    }
+    PlaceKey::Path(lexical_key(path))
+}
+
+/// A path as a comparable spelling when there is no identity: `\\?\` taken
+/// off, and lower case on Windows, whose volumes ignore case (a path that
+/// could not be canonicalized keeps the case it was written in, while a
+/// listing gives the case stored on disk).
+fn lexical_key(path: &Path) -> PathBuf {
+    let path = plain(path.to_owned());
     if cfg!(windows) {
         PathBuf::from(path.to_string_lossy().to_lowercase())
     } else {
@@ -699,32 +789,54 @@ fn has_installed_layout(directory: &Path) -> bool {
     directory.content_join("gamedata").is_dir() && directory.content_join("mc.exe").is_file()
 }
 
-/// An installed game folder (or the folder holding one) that setup accepts.
-/// Returns the candidate and the folders it covers; `Ok(None)` when the folder
-/// is not laid out like an installed game, `Err` with the reason when it is
-/// but setup would refuse it.
-#[allow(clippy::type_complexity)]
+/// An installed game folder found by the search, and the folders it covers.
+struct InstalledFolder {
+    path: PathBuf,
+    source: Source,
+    version: Option<&'static str>,
+    missing: Vec<String>,
+    covered: Vec<PlaceKey>,
+}
+
+/// An installed game folder (or the folder holding one), judged the way setup
+/// judges a chosen folder: the files the engine reads (`content::missing`)
+/// first, then the startup check. `Ok(None)` when the folder is not laid out
+/// like an installed game, `Err` with the reason when it is but setup would
+/// refuse it. A folder that lacks files is still returned, as a Minimum or an
+/// incomplete install, so the player can be told; it is never offered.
 fn installed(
     directory: &Path,
     canonicalize: fn(&Path) -> io::Result<PathBuf>,
-) -> Result<Option<((PathBuf, Source, Option<&'static str>), Vec<PathBuf>)>, String> {
+) -> Result<Option<InstalledFolder>, String> {
     let child = directory.content_join(TITLE_FOLDER);
     if !has_installed_layout(directory) && !has_installed_layout(&child) {
         return Ok(None);
     }
-    // Exactly what choosing this folder does: discovery, then the checks
-    // setup runs before it reports (`finish`).
     let paths: GamePaths = super::discover(directory, None)?;
-    paths.validate()?;
+    let missing = content::fatal_gaps(&paths);
+    let source = if missing.is_empty() {
+        paths.validate()?;
+        Source::Installed
+    } else if content::only_scene_files(&missing) {
+        Source::MinimumInstall
+    } else {
+        Source::IncompleteInstall
+    };
     let version = discovery::digest(&paths.executable)
         .ok()
         .map(|hash| discovery::executable_version(&hash));
     let covered = [directory.to_owned(), child, paths.assets.clone()]
         .into_iter()
         .filter_map(|path| resolve_with(&path, canonicalize).ok())
-        .map(|(path, _)| dedup_key(path))
+        .map(|(path, _)| place_key(&path))
         .collect();
-    Ok(Some(((paths.assets, Source::Installed, version), covered)))
+    Ok(Some(InstalledFolder {
+        path: paths.assets,
+        source,
+        version,
+        missing,
+        covered,
+    }))
 }
 
 fn has_disc_layout(directory: &Path) -> bool {
@@ -750,6 +862,22 @@ fn is_image_name(name: &str) -> bool {
                 .iter()
                 .any(|k| ext.eq_ignore_ascii_case(k))
         })
+}
+
+/// The drives of a Wine prefix as `(lower-case letter, folder)`: `C:` is its
+/// `drive_c`, and `D:` to `Y:` are the links in `dosdevices` that point at a
+/// folder (a link that names a device, or nothing, is no drive). `Z:` is the
+/// whole file system and is never searched. The target is only named here;
+/// `open_place` still refuses the file system root and network mounts.
+fn wine_drives(prefix: &Path) -> Vec<(char, PathBuf)> {
+    let links = prefix.join("dosdevices");
+    let mut drives = vec![('c', prefix.join("drive_c"))];
+    for letter in 'd'..='y' {
+        if let Ok(target) = fs::read_link(links.join(format!("{letter}:"))) {
+            drives.push((letter, links.join(target)));
+        }
+    }
+    drives
 }
 
 fn read_registry(path: &Path) -> Option<String> {

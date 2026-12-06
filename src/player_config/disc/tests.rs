@@ -617,6 +617,55 @@ fn bad_folder_is_explained_in_plain_words_and_keeps_the_technical_detail_for_the
     );
 }
 #[test]
+fn an_installed_folder_without_its_scene_archive_is_called_a_minimum_install() {
+    let temp = tempfile::tempdir().unwrap();
+    let folder = temp.path().join("Tycoon install");
+    fs::create_dir_all(&folder).unwrap();
+    crate::player_config::discovery::tests::tree(&folder);
+    // A complete installed folder is accepted.
+    assert!(matches!(detect(&folder), Ok(Detected::Installed(_))));
+    // Not one file of the scene archive is there, as the Minimum setup type
+    // leaves it: the cause is named, not three file names.
+    fs::remove_dir_all(folder.join("max")).unwrap();
+    let problem = detect(&folder).err().unwrap();
+    let text = &problem.message;
+    assert!(text.starts_with("You chose 'Tycoon install'."), "{text}");
+    assert!(
+        text.contains("This looks like a Minimum install: the original installer left part of the game on the disc."),
+        "{text}"
+    );
+    assert!(
+        text.contains("Choose your game disc or its ISO file instead (it has everything)."),
+        "{text}"
+    );
+    for developer in ["archive", "BuildFile", "missing"] {
+        assert!(!text.contains(developer), "{developer}: {text}");
+    }
+    assert!(
+        problem.technical.contains("archive.DIR"),
+        "{}",
+        problem.technical
+    );
+    assert!(
+        super::problem::tests_support::lines(text, 28) <= 11,
+        "{text}"
+    );
+    // The scene folder is there but one file is not: the same words.
+    crate::player_config::discovery::tests::tree(&folder);
+    fs::remove_file(folder.join("max/archive.bin")).unwrap();
+    let one = detect(&folder).err().unwrap();
+    assert!(one.message.contains("Minimum install"), "{}", one.message);
+    // Something else gone as well: the plain list of files, no guess.
+    fs::remove_file(folder.join("scripts/DEFAULT/hub.lua")).unwrap();
+    let both = detect(&folder).err().unwrap();
+    assert!(!both.message.contains("Minimum"), "{}", both.message);
+    assert!(
+        both.message.contains("missing 2 game files"),
+        "{}",
+        both.message
+    );
+}
+#[test]
 fn copy_confirmation_uses_player_words_and_readable_space_units() {
     let temp = tempfile::tempdir().unwrap();
     let folder = temp.path().join("invented disc");

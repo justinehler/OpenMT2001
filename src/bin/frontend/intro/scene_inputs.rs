@@ -2370,10 +2370,18 @@ impl SceneInputs {
         let mut assembly_elapsed = std::time::Duration::ZERO;
         let mut appearance_elapsed = std::time::Duration::ZERO;
         let mut retained = None;
-        if cache.hour == hour
-            && cache.appearance_business_states == business_states
+        // A new game hour no longer forces a rebuild: the retained city is relit
+        // to it (`Scene::relight_for_hour`), which gives the draws a cold
+        // assembly at that hour starts from. Building and business changes
+        // still rebuild.
+        if cache.appearance_business_states == business_states
             && let Some(mut city) = cache.city.take()
         {
+            let relit = if cache.hour != hour {
+                city.relight_for_hour(hour, camera)?
+            } else {
+                Vec::new()
+            };
             if cache.buildings.as_slice() == session.world.buildings.as_slice() {
                 reuse_city = true;
             } else if let Some(draws) =
@@ -2384,6 +2392,8 @@ impl SceneInputs {
                 cache.buildings = session.world.buildings.to_vec();
             }
             if reuse_city {
+                cache.hour = hour;
+                updated_city_draws.extend(relit);
                 // Move the base out while patching: a pose/metadata error can
                 // leave partial writes, and must discard that base. Successful
                 // snapshots clone only once for their actor layers.
