@@ -6,12 +6,15 @@ impl Intro {
     /// The GPU scene for a snapshot's draws. A refresh of an unchanged city
     /// keeps the GPU draws the retained view already holds and writes only
     /// what differs; anything else is prepared from scratch. The flag says the
-    /// retained view's GPU scene was shared and is now stale.
+    /// retained view's GPU scene was shared and is now stale. `reapplied`
+    /// lists draws a from-scratch scene would have updated once more after its
+    /// prepare; a retained scene already holds their final contents.
     fn prepare_snapshot(
         &self,
         retain: bool,
         draws: &[openmt2001::render::TexturedDraw<'_>],
         scene: &Scene,
+        reapplied: &[usize],
     ) -> Result<(PreparedScene, bool), String> {
         if retain && let Some(previous) = &self.inspection {
             let before: Vec<_> = previous.scene.draws.iter().map(|d| d.borrowed()).collect();
@@ -24,7 +27,14 @@ impl Intro {
                 previous.hover_colour.tinted_draws(),
             )? {
                 if std::env::var_os("OPENMT2001_VERIFY_RETAIN").is_some() {
-                    let fresh = self.renderer.prepare(draws, scene.camera, scene.fog)?;
+                    let mut fresh = self.renderer.prepare(draws, scene.camera, scene.fog)?;
+                    for &index in reapplied {
+                        let draw = &scene.draws[index];
+                        self.renderer.update_dynamic_surface(
+                            &mut fresh, index, &draw.borrowed(),
+                            draw.view_projection.unwrap_or(scene.camera), scene.fog,
+                        )?;
+                    }
                     let (kept, expected) = (
                         self.renderer.fingerprint(&prepared)?,
                         self.renderer.fingerprint(&fresh)?,
@@ -147,9 +157,10 @@ impl Intro {
                     let profile_prepare = std::env::var_os("OPENMT2001_PROFILE_SNAPSHOTS")
                         .map(|_| Instant::now());
                     let (mut prepared, shared) = self.prepare_snapshot(
-                        refreshing && loaded.reuse_city,
+                        refreshing,
                         &draws,
                         &scene,
+                        if loaded.reuse_city { &environment_changed } else { &[] },
                     )?;
                     shared_previous.set(shared);
                     if let Some(started) = profile_prepare {
@@ -159,7 +170,7 @@ impl Intro {
                             true, draws.len(), started.elapsed(),
                         );
                     }
-                    if refreshing && loaded.reuse_city {
+                    if refreshing && loaded.reuse_city && !shared {
                         for index in environment_changed {
                             let draw = &scene.draws[index];
                             self.renderer.update_dynamic_surface(
