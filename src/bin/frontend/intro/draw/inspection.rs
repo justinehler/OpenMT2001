@@ -1024,6 +1024,23 @@ impl Intro {
                     view.auction_notice.visible(),
                 );
                 while let Some(id) = panel_id {
+                    // The price/offer editor is the reports panel B (apartments: H),
+                    // painted at its own place in the primary list: under the card,
+                    // auction notice and prompt panels, over the earlier ones.
+                    if let (Some(adjustment), Some(menu)) = (&mut view.adjustment, &self.menu)
+                        && super::city_panel_order::adjustment_slot(adjustment.apartment.is_some())
+                            == id
+                    {
+                        adjustment.pointer(menu.adjustment_assets(), view.pointer);
+                        adjustment.prepare(menu.adjustment_assets(), &self.renderer)?;
+                        if let Some(panel) = &adjustment.prepared {
+                            self.renderer.draw_overlay(
+                                &self.frame_target.color_view,
+                                &self.frame_target.depth_view,
+                                panel,
+                            );
+                        }
+                    }
                     match id {
                         OtherPrimary(2) => {
                             if let (Some(menu), Some(status)) = (&self.menu, &view.live_status) {
@@ -1144,19 +1161,6 @@ impl Intro {
                                     &self.frame_target.depth_view,
                                     &view.detail_icons[view.detail_scene_index()],
                                 );
-                            }
-                            if let (Some(adjustment), Some(menu)) =
-                                (&mut view.adjustment, &self.menu)
-                            {
-                                adjustment.pointer(menu.adjustment_assets(), view.pointer);
-                                adjustment.prepare(menu.adjustment_assets(), &self.renderer)?;
-                                if let Some(panel) = &adjustment.prepared {
-                                    self.renderer.draw_overlay(
-                                        &self.frame_target.color_view,
-                                        &self.frame_target.depth_view,
-                                        panel,
-                                    );
-                                }
                             }
                             if let Some(menu) = &self.menu
                                 && view.planning.is_none()
