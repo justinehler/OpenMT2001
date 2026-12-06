@@ -1000,15 +1000,27 @@ impl Intro {
             // pointer is inside its frame (or a press it took is waiting for
             // its release). Everything else, and the right button, reaches
             // the city and the other panels as usual.
-            if button == winit::event::MouseButton::Left
-                && view
-                    .live_status
-                    .as_ref()
-                    .is_some_and(|s| s.market_share.is_some())
-                && (view.market_share_captures_pointer() || view.market_share_panel.holds_press())
+            if let Some(menu) = &self.menu {
+                // The cached hit follows the pointer, a right release and a
+                // newly opened panel only when refreshed, so refresh it here.
+                view.market_share_pointer_feedback(menu);
+            }
+            let vote_open = view
+                .live_status
+                .as_ref()
+                .is_some_and(|s| s.market_share.is_some());
+            // A release is the panel's own when its press was (even off the
+            // frame); a release inside the frame of a press made elsewhere is not.
+            let vote_edge = button == winit::event::MouseButton::Left
+                && vote_open
                 && !view.prompts.blocks_controls()
-                && let Some(menu) = &self.menu
-            {
+                && ((pressed && view.market_share_captures_pointer())
+                    || (!pressed && view.market_share_panel.holds_press()));
+            if button == winit::event::MouseButton::Left && vote_open && pressed && !vote_edge {
+                // A new press elsewhere ends any interrupted confirm click.
+                view.market_share_panel.abandon_press();
+            }
+            if vote_edge && let Some(menu) = &self.menu {
                 if view.market_share_mouse(menu.market_share_assets(), pressed)
                     && let Some(sender) = &view._fresh_session
                 {

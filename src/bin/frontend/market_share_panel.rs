@@ -350,6 +350,11 @@ impl View {
     pub fn holds_press(&self) -> bool {
         self.down || self.armed
     }
+    /// A press made outside the panel supersedes a confirm click that a
+    /// right-button override left armed.
+    pub fn abandon_press(&mut self) {
+        self.armed = false;
+    }
     pub fn leave_pointer(&mut self) {
         self.dirty |= self.pressed || self.hovered;
         self.pressed = false;
