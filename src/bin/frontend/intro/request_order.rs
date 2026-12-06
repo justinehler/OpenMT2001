@@ -302,7 +302,7 @@ mod tests {
         })
         .unwrap();
         opened.recv().unwrap().unwrap();
-        quoted.recv().unwrap().unwrap_err();
+        assert!(quoted.recv().unwrap().is_err());
         // Only the scene request already running was waited for; the two
         // queued behind it are served after both clicks.
         drop(tx);
