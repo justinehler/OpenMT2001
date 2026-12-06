@@ -2514,7 +2514,13 @@ impl Intro {
                     .live_status
                     .as_ref()
                     .is_some_and(|status| status.running && status.script_paused);
-                return if paused { 0 } else { view.hover_colour.cursor };
+                // The controller's cursor belongs to the city under the pointer.
+                // Over a panel background (or an open planner's view) the
+                // original shows the plain arrow, never the last pick's image.
+                let over_city = view
+                    .world_caption_pointer(&self.assets.time_panel, self.menu.as_ref())
+                    .is_some();
+                return view.controller_cursor(over_city, paused);
             }
             let pick = if view
                 .pick_policy()

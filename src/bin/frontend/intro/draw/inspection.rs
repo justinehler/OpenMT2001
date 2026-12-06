@@ -140,14 +140,7 @@ impl Intro {
                     view.tooltip_state = tooltip_state;
                 }
             }
-            view.locator_blocked = view.strategic
-                && (view.ui_graph.is_none() || view.graph_input(camera_live::ui_graph::PanelId::C))
-                && view.locator.as_ref().is_some_and(|locator| {
-                    self.menu.as_ref().is_some_and(|menu| {
-                        view.pointer
-                            .is_some_and(|p| menu.locator_assets().contains(locator, p))
-                    })
-                });
+            view.refresh_locator_blocked(self.menu.as_ref());
             let locator_options_visible = view.options_visible();
             let picking = view.pick_policy();
             let mode = picking.hover_mode();
@@ -158,18 +151,26 @@ impl Intro {
                 // The registered controller row owns the live pick (0x4c2ba0).
                 view.hovered
             } else {
+                // An optional presentation query: a failure drops this pick (as a
+                // miss), says so once, and never stops the city.
                 view.pick_inspection_hover(
                     &self.assets.selection,
                     self.camera_physical.left_shift(),
-                )?
+                )
+                .unwrap_or_else(|error| {
+                    crate::live_host::controller::report_presentation_failure(&error);
+                    None
+                })
             };
             let world_occupied =
                 view.world_caption_panel_occupied(&self.assets.time_panel, self.menu.as_ref());
-            let world_visible = view.strategic
-                && view.city_layers().hud_visible()
-                && !view.auction_visible()
-                && view.adjustment.is_none()
-                && view.planning.is_none();
+            let world_visible = view.strategic_world_visible();
+            let world_pointer = view.strategic_world_pointer(
+                &self.assets.selection.blocks,
+                self.menu.as_ref(),
+                view.controller_ui_lock(&self.assets.time_panel, self.menu.as_ref()),
+                hovered,
+            );
             if let (Some(locator), Some(menu)) = (&mut view.locator, &self.menu) {
                 if let Some(session) = &view._fresh_session
                     && let Some(activity) = locator.activity_frame(
@@ -192,23 +193,8 @@ impl Intro {
                         .get(hit.category)
                         .map(|block| block.id)
                 }));
-                if view.ui_graph.is_none() {
-                    let inside_report =
-                        menu.locator_assets().report_contains(locator, view.pointer);
-                    locator.world_frame(
-                        world_visible,
-                        openmt2001::strategic_inputs::activity::WorldPointer {
-                            strategic: world_visible,
-                            occupied: world_occupied,
-                            inside_report,
-                            property: hovered.and_then(|hit| {
-                                self.assets.selection.blocks.get(hit.category).map(|b| b.id)
-                            }),
-                            list_category: locator
-                                .report_cache_category(menu.locator_assets(), view.pointer),
-                            clear_list_cache: locator.poll_info_visible(),
-                        },
-                    )?;
+                if let Some(pointer) = world_pointer {
+                    locator.world_frame(world_visible, pointer)?;
                 }
                 let input = interface_input
                     && view.strategic
@@ -698,7 +684,7 @@ impl Intro {
             if let Some(surface) = view.refresh_inspection_markers(
                 &self.assets.selection,
                 hovered,
-                caption_hit,
+                view.resident_hover_target(caption_hit),
                 view.live_status.as_ref().map_or(0, |status| status.ticks),
             )? {
                 let mut draw = surface.draw();

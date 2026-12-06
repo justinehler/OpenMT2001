@@ -14,6 +14,9 @@ struct Input {
     selected_descriptor: Option<openmt2001::hover_colour::DescriptorId>,
     right_held: bool,
     footprint: bool,
+    /// The build planner is open: 0x4c2ba0 skips the world pick (the caption
+    /// stays) but still runs its footer, which selects the default cursor.
+    planner: bool,
 }
 #[derive(Default)]
 struct Pick {
@@ -47,7 +50,18 @@ fn update(
         return Ok(true);
     }
     if input.scene == 1 {
-        let picked = pick()?;
+        // Footprint-grid production remains with the existing build-form
+        // consumer, and an open planner (the build manager) skips the pick the
+        // same way: no caption change, no target, but the footer still runs and
+        // selects the default cursor.
+        let picked = if input.footprint || input.planner {
+            Pick {
+                retain_caption: true,
+                ..Default::default()
+            }
+        } else {
+            pick()?
+        };
         state.target = picked.target;
         if !picked.retain_caption {
             focus.update_world(0, input.strategic, || Ok(picked.caption), caption)?;
@@ -71,7 +85,79 @@ fn update(
     Ok(true)
 }
 
+/// Answer the waiting worker. A failed query is reported once and dropped:
+/// the worker is told the tick completed, so neither thread stops the city.
+fn answer(reply: &std::sync::mpsc::Sender<Result<(), String>>, result: Result<(), String>) {
+    if let Err(error) = result {
+        crate::live_host::controller::report_presentation_failure(&error);
+    }
+    let _ = reply.send(Ok(()));
+}
+
 impl Inspection {
+    /// The strategic panel's locator rectangle covers the pointer. One
+    /// definition for the draw path and the controller.
+    pub(super) fn refresh_locator_blocked(&mut self, menu: Option<&crate::menu::Menu>) {
+        self.locator_blocked = self.strategic
+            && (self.ui_graph.is_none() || self.graph_input(camera_live::ui_graph::PanelId::C))
+            && self.locator.as_ref().is_some_and(|locator| {
+                menu.is_some_and(|menu| {
+                    self.pointer
+                        .is_some_and(|point| menu.locator_assets().contains(locator, point))
+                })
+            });
+    }
+    /// The strategic world cache and bracket clock only run over the plain
+    /// strategic city (no planner, adjustment, auction or hidden HUD).
+    pub(super) fn strategic_world_visible(&self) -> bool {
+        self.strategic
+            && self.city_layers().hud_visible()
+            && !self.auction_visible()
+            && self.adjustment.is_none()
+            && !self.planner_open()
+    }
+    /// The single value both writers of C's world pointer publish, so the
+    /// controller row and the frame agree in every strategic sub-state.
+    pub(super) fn strategic_world_pointer(
+        &self,
+        blocks: &[openmt2001::board::Block],
+        menu: Option<&crate::menu::Menu>,
+        occupied: bool,
+        hovered: Option<selection::Hit>,
+    ) -> Option<openmt2001::strategic_inputs::activity::WorldPointer> {
+        let (locator, menu) = self.locator.as_ref().zip(menu)?;
+        self.ui_graph
+            .is_none()
+            .then(|| openmt2001::strategic_inputs::activity::WorldPointer {
+                strategic: self.strategic_world_visible(),
+                occupied,
+                inside_report: menu.locator_assets().report_contains(locator, self.pointer),
+                property: hovered.and_then(|hit| blocks.get(hit.category).map(|b| b.id)),
+                list_category: locator.report_cache_category(menu.locator_assets(), self.pointer),
+                clear_list_cache: locator.poll_info_visible(),
+            })
+    }
+    /// The cursor image for the attached controller. Only the city under the
+    /// pointer shows the last pick's image: elsewhere (panel backgrounds, the
+    /// time panel, an open planner's view) it is the plain arrow.
+    pub(super) fn controller_cursor(&self, over_city: bool, paused: bool) -> usize {
+        if paused || !over_city {
+            0
+        } else {
+            self.hover_colour.cursor
+        }
+    }
+    /// Hovered resident for the corner markers. With the registered controller
+    /// attached the pick lives in the controller's stored target, not in the
+    /// frame's own (skipped) pick.
+    pub(super) fn resident_hover_target(&self, frame_pick: Option<Target>) -> Option<Target> {
+        let picked = if self.navigator_input.is_some() {
+            self.hover_colour.target
+        } else {
+            frame_pick
+        };
+        picked.filter(|target| matches!(target, Target::Descriptor { kind: 1 | 2, .. }))
+    }
     pub(super) fn service_controller(
         &mut self,
         assets: &Assets,
@@ -79,10 +165,11 @@ impl Inspection {
         left_shift: bool,
     ) -> Result<(), String> {
         while let Some(Ok(request)) = self.navigator_input.as_ref().map(|ui| ui.try_controller()) {
+            // A failed query only drops this optional presentation (the original
+            // controller cannot fail): say so once and answer the worker with
+            // success, so neither side stops the city.
             let result = self.apply_controller(assets, menu, left_shift, &request);
-            // Always answer a reached query failure before surfacing it to the UI.
-            let _ = request.reply.send(result.clone());
-            result?;
+            answer(&request.reply, result);
         }
         Ok(())
     }
@@ -117,18 +204,12 @@ impl Inspection {
         let picking = selection::PickPolicy::from_projection(
             process.picking_projection().map_err(|e| e.to_string())?,
         );
-        self.locator_blocked = self.strategic
-            && self.locator.as_ref().is_some_and(|locator| {
-                menu.is_some_and(|menu| {
-                    self.pointer
-                        .is_some_and(|point| menu.locator_assets().contains(locator, point))
-                })
-            });
+        self.refresh_locator_blocked(menu);
         let input = Input {
             sequence,
             enabled,
             mode: if self.strategic { 3 } else { request.mode },
-            activity: self.world_caption_panel_occupied(&assets.time_panel, menu),
+            activity: self.controller_ui_lock(&assets.time_panel, menu),
             scene: request.scene,
             strategic: self.strategic,
             selected: self.selected,
@@ -141,6 +222,7 @@ impl Inspection {
             }),
             right_held: self.mouse_buttons[1],
             footprint: self.planning.as_ref().is_some_and(|form| form.step == 2),
+            planner: self.planner_open(),
         };
         let person_pool = picking.person_pool(left_shift, self.strategic);
         let pointer = self.world_caption_pointer(&assets.time_panel, menu);
@@ -159,14 +241,6 @@ impl Inspection {
             &mut self.hover_colour,
             input,
             || {
-                // Footprint-grid production remains with the existing build-form
-                // consumer; this branch must not substitute an ordinary caption.
-                if input.footprint {
-                    return Ok(Pick {
-                        retain_caption: true,
-                        ..Default::default()
-                    });
-                }
                 let target = if let Some(point) = pointer {
                     if person_pool {
                         selection::person_pick(people, camera, scene, detail, point, left_shift)?
@@ -227,28 +301,15 @@ impl Inspection {
                 Some(Target::City(hit)) => Some(hit),
                 _ => None,
             };
-            let visible = self.strategic
-                && self.city_layers().hud_visible()
-                && !self.auction_visible()
-                && self.adjustment.is_none()
-                && self.planning.is_none();
-            if let (Some(locator), Some(menu)) = (&mut self.locator, menu) {
-                let inside_report = menu.locator_assets().report_contains(locator, self.pointer);
-                let list_category =
-                    locator.report_cache_category(menu.locator_assets(), self.pointer);
-                locator.world_frame(
-                    visible,
-                    openmt2001::strategic_inputs::activity::WorldPointer {
-                        strategic: self.strategic,
-                        occupied: input.activity,
-                        inside_report,
-                        property: self.hovered.and_then(|hit| {
-                            assets.selection.blocks.get(hit.category).map(|b| b.id)
-                        }),
-                        list_category,
-                        clear_list_cache: locator.poll_info_visible(),
-                    },
-                )?;
+            let visible = self.strategic_world_visible();
+            let pointer = self.strategic_world_pointer(
+                &assets.selection.blocks,
+                menu,
+                input.activity,
+                self.hovered,
+            );
+            if let (Some(locator), Some(pointer)) = (&mut self.locator, pointer) {
+                locator.world_frame(visible, pointer)?;
             }
         }
         Ok(())
@@ -270,6 +331,7 @@ mod tests {
             selected_descriptor: None,
             right_held: false,
             footprint: false,
+            planner: false,
         }
     }
     fn target(category: usize, building: Option<usize>) -> Target {
@@ -599,5 +661,164 @@ mod tests {
         )
         .unwrap();
         assert_eq!(state.cursor, 0);
+    }
+
+    fn city_view() -> Inspection {
+        let mut scene = openmt2001::render_scene::Scene::routing_test_fixture();
+        scene.world_size = [1280., 960.];
+        let mut view = camera_live::host_primary_containing_tests::inspection_products(
+            scene,
+            [0.; 4],
+            [0.; 4],
+            [0.; 4],
+            crate::auction_audio::Assets::routing_test_fixture(),
+            crate::transport_audio::Assets::routing_test_fixture(),
+            crate::era_audio::Assets::routing_test_fixture(),
+            crate::gameplay_sound::Assets::default(),
+        );
+        view.pointer = Some([640, 480]);
+        view.world_pointer = view.pointer;
+        view
+    }
+    /// The planner is not the UI lock: with it open and the pointer over the
+    /// city the controller keeps its caption, drops the stale pick and runs the
+    /// footer, whose default cursor replaces the last property's image.
+    #[test]
+    fn open_planner_is_not_a_ui_lock_and_its_footer_resets_the_cursor() {
+        let mut view = city_view();
+        let mut focus = camera_live::focus::Focus::default();
+        let mut state = selection::hover_colour::State::default();
+        let first = Some(target(7, Some(13)));
+        update(&mut focus, &mut state, input(), || sample(first), text).unwrap();
+        assert_ne!(state.cursor, 0, "a picked building has its own cursor");
+        let (_keep, pending) = std::sync::mpsc::channel();
+        view.planning_pending = Some(pending);
+        assert!(view.planner_open());
+        // The caption pointer is gone (no world pick), but the city is not locked.
+        assert_eq!(view.scene_pointer(), None);
+        let lock = view.scene_pointer_with(false).is_none();
+        assert!(!lock, "pointer over the city is not over a control");
+        update(
+            &mut focus,
+            &mut state,
+            Input {
+                activity: lock,
+                planner: view.planner_open(),
+                ..input()
+            },
+            || panic!("planner open queried the world"),
+            |_| panic!("planner open formatted a caption"),
+        )
+        .unwrap();
+        assert_eq!(state.cursor, 0, "default arrow over the city");
+        assert_eq!(state.target, None);
+        assert_eq!(state.clock.output().unwrap(), None);
+        assert_eq!(focus.world_target(), first, "caption untouched");
+        // Over a planner control (the lock) the previous cursor survives.
+        let cursor = {
+            update(&mut focus, &mut state, input(), || sample(first), text).unwrap();
+            state.cursor
+        };
+        update(
+            &mut focus,
+            &mut state,
+            Input {
+                activity: true,
+                planner: true,
+                ..input()
+            },
+            || panic!("locked"),
+            |_| panic!("locked"),
+        )
+        .unwrap();
+        assert_eq!(state.cursor, cursor);
+    }
+    /// The Wine-observed rule: property -> panel background is the plain arrow.
+    #[test]
+    fn cursor_off_the_city_is_the_plain_arrow_not_the_last_pick() {
+        let mut view = city_view();
+        let mut focus = camera_live::focus::Focus::default();
+        update(
+            &mut focus,
+            &mut view.hover_colour,
+            input(),
+            || sample(Some(target(7, Some(13)))),
+            text,
+        )
+        .unwrap();
+        let picked = view.hover_colour.cursor;
+        assert_ne!(picked, 0);
+        assert_eq!(view.controller_cursor(true, false), picked);
+        assert_eq!(view.controller_cursor(false, false), 0);
+        assert_eq!(view.controller_cursor(true, true), 0);
+        // The planner's view is not "the city under the pointer" either.
+        view.planning_pending = Some(std::sync::mpsc::channel().1);
+        view.pointer = Some([640, 480]);
+        view.world_pointer = view.pointer;
+        assert_eq!(view.scene_pointer(), None);
+        assert_eq!(
+            view.controller_cursor(view.scene_pointer().is_some(), false),
+            0
+        );
+    }
+    /// With the controller attached the hover corner markers of a Shift-hovered
+    /// resident come from its stored pick; the frame no longer picks.
+    #[test]
+    fn attached_controller_pick_feeds_resident_hover_markers() {
+        let mut view = city_view();
+        let resident = Some(Target::Descriptor { kind: 1, id: 5 });
+        let vehicle = Some(Target::Descriptor { kind: 9, id: 5 });
+        // Unattached: the frame's own pick.
+        assert_eq!(view.resident_hover_target(resident), resident);
+        assert_eq!(view.resident_hover_target(vehicle), None);
+        let (_worker, ui) = crate::live_host::navigator_input::channel();
+        view.navigator_input = Some(ui);
+        view.hover_colour.target = resident;
+        assert_eq!(view.resident_hover_target(None), resident);
+        view.hover_colour.target = Some(Target::City(selection::Hit {
+            category: 2,
+            building: None,
+        }));
+        assert_eq!(view.resident_hover_target(None), None);
+        view.hover_colour.target = None;
+        assert_eq!(view.resident_hover_target(resident), None);
+    }
+    /// One definition of "the strategic world is live": a planner, adjustment or
+    /// auction makes the controller row and the frame both publish
+    /// strategic = false, so a property miss keeps the cached category.
+    #[test]
+    fn strategic_world_pointer_agrees_in_every_substate() {
+        use openmt2001::strategic_inputs::activity::{World, WorldPointer};
+        let mut view = city_view();
+        view.strategic = true;
+        assert!(view.strategic_world_visible());
+        let mut publish = |view: &Inspection| {
+            let mut world = World::default();
+            world.category = Some(3);
+            world.pointer = WorldPointer {
+                strategic: view.strategic_world_visible(),
+                ..Default::default()
+            };
+            world.controller(true);
+            world.category
+        };
+        assert_eq!(
+            publish(&view),
+            None,
+            "plain strategic city clears on a miss"
+        );
+        view.planning_pending = Some(std::sync::mpsc::channel().1);
+        assert!(view.planner_open());
+        // An open planner is a planner state, not a plain city: keep the cache.
+        assert!(!view.strategic_world_visible());
+        assert_eq!(publish(&view), Some(3));
+    }
+    #[test]
+    fn failed_query_answers_the_worker_with_success() {
+        let (reply, answer_rx) = std::sync::mpsc::channel();
+        answer(&reply, Err("invented geometry failure".into()));
+        assert_eq!(answer_rx.try_recv(), Ok(Ok(())));
+        answer(&reply, Ok(()));
+        assert_eq!(answer_rx.try_recv(), Ok(Ok(())));
     }
 }
