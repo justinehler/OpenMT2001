@@ -68,7 +68,21 @@ impl MessageDialog {
         self.buttons = buttons;
         self
     }
+    /// A question with several buttons that would need more than
+    /// `MAX_SHORT_LINES` lines in a narrow dialog goes into a scrolling text
+    /// area, where the buttons stay in reach however long the text is. (The
+    /// helper's text area cannot hide its second button, so a one-button
+    /// message is cut short instead.)
+    pub(super) fn needs_scrolling(&self) -> bool {
+        !self.scrollable
+            && !matches!(self.buttons, MessageButtons::Ok)
+            && wrapped_lines(&self.description, NARROW_COLUMNS) > MAX_SHORT_LINES
+    }
     pub fn show(mut self, backend: &mut impl Backend) -> MessageDialogResult {
+        // Only the Linux helpers can scroll; the other systems cut long text.
+        if cfg!(target_os = "linux") && self.needs_scrolling() {
+            self.scrollable = true;
+        }
         if !self.scrollable {
             self.shorten_if_needed(backend);
         }
@@ -87,7 +101,12 @@ impl MessageDialog {
         }
     }
     fn shorten_if_needed(&mut self, backend: &mut impl Backend) {
-        if let Some(prefix) = shortened_description(&self.description) {
+        let prefix = if cfg!(target_os = "linux") {
+            shortened_narrow(&self.description)
+        } else {
+            shortened_description(&self.description)
+        };
+        if let Some(prefix) = prefix {
             let more = match backend.record_message_details(&self.title, &self.description) {
                 Some(path) => format!(
                     "More details were saved to:\n{}",
@@ -108,6 +127,69 @@ impl MessageDialog {
     }
 }
 
+/// Setup dialogs wrap near 28 columns on Linux and 14 lines is about 570 pixels,
+/// which leaves room for a title bar and a panel on a 768 pixel screen.
+pub(super) const NARROW_COLUMNS: usize = 28;
+pub(super) const MAX_SHORT_LINES: usize = 14;
+/// Lines a text takes when wrapped greedily at `columns` characters; an empty
+/// line counts as one and a word longer than a line is split.
+pub(super) fn wrapped_lines(text: &str, columns: usize) -> usize {
+    text.split('\n')
+        .map(|paragraph| {
+            let (mut lines, mut used) = (1, 0);
+            for word in paragraph.split_whitespace() {
+                let mut length = word.chars().count();
+                if used > 0 && used + 1 + length <= columns {
+                    used += 1 + length;
+                    continue;
+                }
+                if used > 0 {
+                    lines += 1;
+                }
+                while length > columns {
+                    lines += 1;
+                    length -= columns;
+                }
+                used = length;
+            }
+            lines
+        })
+        .sum()
+}
+/// The first `limit` lines of `text` when wrapped at `columns`, flattened.
+fn first_lines(text: &str, columns: usize, limit: usize) -> String {
+    let mut lines: Vec<String> = vec![String::new()];
+    for word in text.split_whitespace() {
+        let last = lines.last_mut().expect("a line");
+        if last.is_empty() || last.chars().count() + 1 + word.chars().count() <= columns {
+            if !last.is_empty() {
+                last.push(' ');
+            }
+            last.push_str(word);
+        } else if lines.len() < limit {
+            lines.push(word.to_owned());
+        } else {
+            break;
+        }
+    }
+    lines.join("\n")
+}
+/// A message that does not fit a narrow dialog, cut to a few lines of its
+/// beginning and its closing paragraph (usually what to do next).
+fn shortened_narrow(text: &str) -> Option<String> {
+    if wrapped_lines(text, NARROW_COLUMNS) <= MAX_SHORT_LINES {
+        return None;
+    }
+    let head = first_lines(text, NARROW_COLUMNS, 4);
+    let ending = text.rsplit("\n\n").next().unwrap_or("");
+    Some(
+        if ending != text && wrapped_lines(ending, NARROW_COLUMNS) <= 3 {
+            format!("{head}…\n\n{ending}")
+        } else {
+            format!("{head}…")
+        },
+    )
+}
 fn shortened_description(text: &str) -> Option<String> {
     let mut lines = Vec::new();
     for line in text.split('\n') {
@@ -397,6 +479,14 @@ pub(super) mod tests {
             result,
             MessageDialogResult::Custom("Choose other files".into())
         );
+        let mut request = backend.messages.pop().unwrap();
+        if cfg!(target_os = "linux") {
+            // Linux scrolls long text instead of cutting it.
+            assert!(request.scrollable);
+            assert_eq!(request.description, original);
+            assert!(backend.recorded_details.is_empty());
+            return;
+        }
         assert_eq!(backend.recorded_details[0].1, original);
         assert_eq!(
             shortened_description(&"x".repeat(2000))
@@ -405,7 +495,6 @@ pub(super) mod tests {
                 .count(),
             20
         );
-        let mut request = backend.messages.pop().unwrap();
         assert!(request.description.contains("message was shortened"));
         assert!(
             request
@@ -423,6 +512,53 @@ pub(super) mod tests {
             .map(|line| line.chars().count().div_ceil(40).max(1))
             .sum();
         assert!(lines <= 30, "{lines} wrapped lines");
+    }
+    #[test]
+    fn a_message_over_fourteen_narrow_lines_scrolls_and_a_short_one_does_not() {
+        let question = || {
+            MessageDialog::new().set_buttons(MessageButtons::YesNoCancelCustom(
+                "A".into(),
+                "B".into(),
+                "C".into(),
+            ))
+        };
+        let long = "word ".repeat(80);
+        assert!(question().set_description(&long).needs_scrolling());
+        assert!(
+            !question()
+                .set_description("Short question?")
+                .needs_scrolling()
+        );
+        let edge = question().set_description(["abcdefghijklmnopqrstuvwxy"; 14].join(" "));
+        assert_eq!(wrapped_lines(&edge.description, NARROW_COLUMNS), 14);
+        assert!(!edge.needs_scrolling());
+        let over = question().set_description(["abcdefghijklmnopqrstuvwxy"; 15].join(" "));
+        assert!(over.needs_scrolling());
+        assert_eq!(wrapped_lines("a\n\nb", 28), 3);
+        // One button: no scrolling, the text is cut instead.
+        let single = MessageDialog::new()
+            .set_description(&long)
+            .set_buttons(MessageButtons::Ok);
+        assert!(!single.needs_scrolling());
+    }
+    #[test]
+    fn a_long_one_button_message_is_cut_to_fit_a_narrow_dialog_and_keeps_what_to_do_next() {
+        let long = format!(
+            "Something failed: {}\n\nChoose another folder and try again.",
+            "a long account of what went wrong. ".repeat(40)
+        );
+        let cut = shortened_narrow(&long).expect("cut");
+        assert!(cut.starts_with("Something failed:"));
+        assert!(cut.ends_with("Choose another folder and try again."));
+        let mut backend = FakeBackend::default();
+        let mut request = MessageDialog::new().set_description(&long);
+        request.shorten_if_needed(&mut backend);
+        if cfg!(target_os = "linux") {
+            let lines = wrapped_lines(&request.description, NARROW_COLUMNS);
+            assert!(lines <= 16, "{lines} lines:\n{}", request.description);
+        }
+        assert_eq!(shortened_narrow("A short message."), None);
+        assert_eq!(wrapped_lines(&"x".repeat(60), 28), 3);
     }
     #[test]
     fn the_setup_log_collects_entries_and_starts_over_when_it_grows_large() {

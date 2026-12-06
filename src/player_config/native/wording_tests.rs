@@ -23,8 +23,15 @@ fn welcome_explains_full_copy_requirement_and_patch_only_recovery() {
     let message = &ui.backend.messages[0].description;
     assert!(message.contains("own full copy"));
     assert!(message.contains("1.4 patch alone is not a full game"));
-    assert!(message.contains("locate your own copy"));
+    assert!(message.contains("find your own first"));
     assert!(message.contains("no installer will run"));
+    // Windows adds a "Yes: ... No: ..." explanation; its dialog does not wrap narrow.
+    if !cfg!(windows) {
+        assert!(
+            crate::player_config::problem::tests_support::lines(message, 28) <= 14,
+            "{message}"
+        );
+    }
 }
 #[test]
 fn optional_patch_names_version_and_format_and_allows_the_existing_copy() {
@@ -50,6 +57,13 @@ fn optional_patch_names_version_and_format_and_allows_the_existing_copy() {
     ));
     let message = &ui.backend.messages[0].description;
     assert!(message.contains("1.4 patch (.exe)"));
+    // Windows adds a "Yes: ... No: ..." explanation; its dialog does not wrap narrow.
+    if !cfg!(windows) {
+        assert!(
+            crate::player_config::problem::tests_support::lines(message, 28) <= 14,
+            "{message}"
+        );
+    }
     assert!(message.contains("without running"));
     assert!(message.contains("Skip patch to use your current copy"));
     assert!(!message.contains("payload"));

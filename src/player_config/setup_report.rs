@@ -72,6 +72,15 @@ impl SourceSpec {
                 .into(),
         })
     }
+    /// One short line: what kind of source, which version, which language.
+    pub fn summary(&self) -> String {
+        format!(
+            "Found: {}, version {}, {}.",
+            self.kind,
+            self.version,
+            language_name(&self.locale)
+        )
+    }
     pub fn description(&self) -> String {
         format!(
             "Found: {}; version: {}; {}.\nFiles: '{}'\nOriginal files stay unchanged.",

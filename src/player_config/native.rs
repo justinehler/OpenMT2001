@@ -263,7 +263,7 @@ impl<B: Backend> Dialogs for NativeDialogs<'_, B> {
         loop {
             let chosen = match MessageDialog::new()
             .set_title("OpenMT2001 setup")
-            .set_description("OpenMT2001 needs the files from your own full copy of Monopoly Tycoon. Choose its installed folder, an original or copied disc folder, or an ISO disc image. A version 1.4 patch alone is not a full game; you can add your own patch after choosing the full copy. If you do not have the original files, close setup and locate your own copy before trying again. Your files stay unchanged and no installer will run.")
+            .set_description("OpenMT2001 needs your own full copy of Monopoly Tycoon. Choose its installed folder, the folder of the game disc, or an ISO file of the disc. A 1.4 patch alone is not a full game; you can add it after choosing the full copy. If you have no copy yet, close setup and find your own first. Your files stay unchanged and no installer will run.")
             .set_buttons(MessageButtons::YesNoCancelCustom("Folder or disc".into(), "ISO file".into(), "Cancel".into()))
             .show(&mut self.backend)
             {
@@ -287,7 +287,7 @@ impl<B: Backend> Dialogs for NativeDialogs<'_, B> {
         loop {
             match MessageDialog::new()
             .set_title("OpenMT2001 optional patch")
-            .set_description(format!("{_source}\n\nOptional: add your own version 1.4 patch (.exe). Setup can read supported patch files without running them; other download formats may not work. It copies the game into a separate engine folder and leaves your files unchanged. Choose Skip patch to use your current copy."))
+            .set_description(format!("{_source}\n\nOptional: add your own version 1.4 patch (.exe). Setup copies the game into a separate engine folder and applies it there, without running it. Your files stay unchanged. Choose Skip patch to use your current copy."))
             .set_buttons(MessageButtons::YesNoCancelCustom("Choose patch".into(), "Skip patch".into(), "Cancel setup".into()))
             .show(&mut self.backend)
             {
@@ -574,7 +574,7 @@ fn optional_patch(
     loop {
         let choice = match next_choice.take() {
             Some(choice) => choice,
-            None => dialogs.pick_patch(&source.description()),
+            None => dialogs.pick_patch(&source.summary()),
         };
         match choice {
             PatchChoice::Cancel => return Ok(None),
@@ -604,7 +604,7 @@ fn optional_patch(
                         let problem = super::problem::explain_patch(&patch, &error);
                         dialogs.technical(&problem.technical);
                         next_choice =
-                            Some(dialogs.patch_problem(&problem.message, &source.description()));
+                            Some(dialogs.patch_problem(&problem.message, &source.summary()));
                         continue;
                     }
                 };
@@ -628,7 +628,7 @@ fn optional_patch(
                         let problem = super::problem::Problem::from_error(&error);
                         dialogs.technical(&problem.technical);
                         next_choice =
-                            Some(dialogs.patch_problem(&problem.message, &source.description()));
+                            Some(dialogs.patch_problem(&problem.message, &source.summary()));
                         continue;
                     }
                 };
