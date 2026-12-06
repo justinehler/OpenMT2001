@@ -313,7 +313,9 @@ fn relight_timing_probe() {
                 0,
                 1.,
             );
-            f(&colours, [0.3 + step as f32 * 0.01, -0.8, 0.5]);
+            let sun = [0.3 + step as f32 * 0.01, -0.8, 0.5];
+            let length = (sun[0] * sun[0] + sun[1] * sun[1] + sun[2] * sun[2]).sqrt();
+            f(&colours, sun.map(|v| v / length));
         }
         started.elapsed() / 20
     };
