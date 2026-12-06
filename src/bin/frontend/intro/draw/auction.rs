@@ -10,9 +10,14 @@ fn map_caption(focus: &mut camera_live::focus::Focus, hovered: Option<(usize, u3
 }
 
 fn map_graph_admitted(graph: Option<&camera_live::ui_graph::UiGraphState>) -> bool {
+    auction_panel_admitted(graph, 3)
+}
+
+/// The room's panels draw only while their group and panel are enabled.
+fn auction_panel_admitted(graph: Option<&camera_live::ui_graph::UiGraphState>, index: u8) -> bool {
     graph.is_none_or(|graph| {
         graph
-            .panel(camera_live::ui_graph::PanelId::Auction(3))
+            .panel(camera_live::ui_graph::PanelId::Auction(index))
             .ok()
             .is_some_and(|panel| {
                 graph.group(panel.group).enabled != 0
@@ -237,6 +242,55 @@ impl Intro {
                         );
                     }
                     if let Some(tooltip) = &view.tooltip {
+                        self.renderer.draw_overlay(
+                            &self.frame_target.color_view,
+                            &self.frame_target.depth_view,
+                            tooltip,
+                        );
+                    }
+                    // 415220 draws the block layout and asks the shared caption
+                    // to show the building under the pointer, immediately.
+                    let layout = view
+                        .live_status
+                        .as_ref()
+                        .and_then(|s| s.auction.as_ref())
+                        .filter(|a| a.visible && a.info.is_some())
+                        .and_then(|a| a.maps.as_ref())
+                        .filter(|_| {
+                            !request.blocked
+                                && !request.modal
+                                && auction_panel_admitted(view.ui_graph.as_ref(), 4)
+                        });
+                    let building = match layout.zip(view.pointer) {
+                        Some((maps, point)) => menu
+                            .auction_panel_assets()
+                            .hovered_building_caption(maps, point.map(|v| v / 2))?
+                            .map(|caption| {
+                                crate::tooltip::world::business_caption(
+                                    caption.proprietor.as_deref(),
+                                    caption.name_text_id,
+                                    &self.assets.ui_text.fonts().language,
+                                )
+                                .map(|text| (text, crate::tooltip::pointer_anchor(point)))
+                            })
+                            .transpose()?,
+                        None => None,
+                    };
+                    if building != view.world_tooltip_state {
+                        view.world_tooltip = building
+                            .as_ref()
+                            .map(|(text, point)| {
+                                self.assets.tooltip.prepare_glyphs(
+                                    &self.renderer,
+                                    self.assets.ui_text.fonts(),
+                                    text,
+                                    *point,
+                                )
+                            })
+                            .transpose()?;
+                        view.world_tooltip_state = building;
+                    }
+                    if let Some(tooltip) = &view.world_tooltip {
                         self.renderer.draw_overlay(
                             &self.frame_target.color_view,
                             &self.frame_target.depth_view,

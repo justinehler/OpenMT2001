@@ -353,10 +353,12 @@ fn original_auction_panel_resources() {
                     openmt2001::auction_panel::Footprint {
                         grid: [0, 0, 2, 3],
                         character: Some(2),
+                        caption: None,
                     },
                     openmt2001::auction_panel::Footprint {
                         grid: [4, 1, 6, 6],
                         character: None,
+                        caption: None,
                     },
                 ],
                 ..maps
