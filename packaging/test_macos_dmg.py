@@ -107,7 +107,7 @@ class DmgWorkflowTests(unittest.TestCase):
         publish = next(step for step in steps if step.startswith('name: Replace the nightly'))
         run = re.search(r'(?ms)^        run: \|\n(.*)', publish)[1]
         # Exercise the notice from the real workflow without invoking release commands.
-        run = '\n'.join(line[10:] for line in run.splitlines()).split('gh release delete')[0]
+        run = '\n'.join(line[10:] for line in run.splitlines()).split('# GitHub removes the tag of a deleted release')[0]
         run += 'printf "%s" "$macos_notice"\n'
         for signed, dmg, expected in (
                 ('true', True, 'macOS build is Developer ID signed and notarized (archive and dmg)'),
