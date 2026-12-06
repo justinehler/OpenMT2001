@@ -669,7 +669,10 @@ impl Options {
         }
         // A fresh Skirmish can also be saved: it has no camera records, so its
         // saves carry zeroed cameras (only input moves a camera).
-        let save_start = matches!(options.start, Start::Save { .. } | Start::Skirmish { .. });
+        let save_start = matches!(
+            options.start,
+            Start::Save { .. } | Start::Skirmish { .. } | Start::Scenario { .. }
+        );
         if connected
             && (options.write_save.is_some()
                 || options.autosave_dir.is_some()
@@ -931,7 +934,14 @@ fn skirmish_launch(
     scripts: &Path,
     names: &[Vec<u8>; 10],
     (level, map, target, difficulty, character, ai): (&str, &str, Option<u32>, i32, usize, usize),
-) -> Result<(openmt2001::level_catalog::Catalog, crate::fresh_city::SkirmishLaunch, String), String> {
+) -> Result<
+    (
+        openmt2001::level_catalog::Catalog,
+        crate::fresh_city::SkirmishLaunch,
+        String,
+    ),
+    String,
+> {
     use openmt2001::skirmish::roster::{Kind, Participant};
     let catalog = crate::campaign_store::load_catalog(image, scripts)?;
     let id = number(level).ok();
@@ -1273,12 +1283,7 @@ fn run_city(
             let selected = launch.participants[0].token.ok_or("human token missing")?;
             let skirmish_difficulty = launch.difficulty;
             session = crate::fresh_city::Session::initialize_joined(
-                tables.inputs_for(
-                    &directory,
-                    skirmish_difficulty,
-                    selected,
-                    &profile_name,
-                )?,
+                tables.inputs_for(&directory, skirmish_difficulty, selected, &profile_name)?,
                 crate::fresh_city::Policy {
                     seed: *seed,
                     auxiliary_prior_bytes: [0; 0x11c],
