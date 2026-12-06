@@ -106,7 +106,7 @@ Please use the [bug report form](https://github.com/justinehler/OpenMT2001/issue
 - Logs: Windows `%LOCALAPPDATA%\OpenMT2001\openmt2001.log`; macOS `~/Library/Logs/OpenMT2001/openmt2001.log`; Linux has no automatic log file, so start from a terminal.
 - Saves: Windows `%LOCALAPPDATA%\OpenMT2001\`; Linux `~/.local/share/openmt2001/`; macOS `~/Library/Application Support/OpenMT2001/`.
 
-Screenshots of OpenMT2001's own windows and error messages are welcome; describe anything that shows the game's own art or text in words instead. **Never attach your game files, installers, patches or saves.** Remove personal names and folder paths from anything you paste.
+Screenshots of OpenMT2001's own windows and error messages are welcome; describe anything that shows the game's own art or text in words instead. **Never attach your game files, installers, patches or saves.** Logs contain folder paths from your computer (your user name, where the game is installed): look through them and replace personal names and paths before you post.
 
 ## Thanks / credits
 

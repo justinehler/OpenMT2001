@@ -117,7 +117,7 @@ OpenMT2001 never touched your original game, so removing it does not affect your
 
 You need a free GitHub account. Please use the [**bug report form**](https://github.com/justinehler/OpenMT2001/issues/new/choose). It asks what you did, what you expected, what happened, your system, which download you used, which game version you have and the build number (shown in the game window's title bar, or printed by `openmt2001 --version` in a terminal). Look at [docs/KNOWN-ISSUES.md](docs/KNOWN-ISSUES.md) first; your problem may already be listed.
 
-Show the problem in your own words. A screenshot of OpenMT2001's own windows or error messages is fine; please describe anything that shows the game's own art or text instead of attaching it. **Never attach your game files, installers, patches or saves.** Remove personal names and paths from any log text you paste. The project has no help desk and cannot promise an answer or a fix. See [SUPPORT.md](SUPPORT.md) for what the project can and cannot offer.
+Show the problem in your own words. A screenshot of OpenMT2001's own windows or error messages is fine; please describe anything that shows the game's own art or text instead of attaching it. **Never attach your game files, installers, patches or saves.** The log files (`openmt2001.log`, `setup.log`) contain folder paths from your computer, such as your user name and where the game is installed: look through a log before you post it, and replace personal names and paths with something neutral such as `<user>`. The project has no help desk and cannot promise an answer or a fix. See [SUPPORT.md](SUPPORT.md) for what the project can and cannot offer.
 
 ---
 
