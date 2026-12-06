@@ -825,9 +825,10 @@ impl CameraCallbackInput {
 }
 
 /// The independent script-owned camera gate (0x920889). Prompt activation
-/// disables UI trees, leaving camera callbacks and physical input admitted.
+/// and `DisableAllControls` disable UI trees, leaving camera callbacks and
+/// physical input admitted.
 fn camera_input_disabled(tutorial: Option<crate::live_host::TutorialControls>) -> bool {
-    tutorial.is_some_and(|controls| controls.camera_disabled || controls.all_disabled)
+    tutorial.is_some_and(crate::live_host::TutorialControls::camera_input_disabled)
 }
 
 /// The legacy camera state one callback advances.

@@ -150,6 +150,17 @@ pub struct TutorialControls {
     pub picking_disabled: bool,
     pub camera_disabled: bool,
 }
+impl TutorialControls {
+    /// Whether the script has taken the player's mouse and keys away from the
+    /// camera. Only `Interface.DisableCameraControl` (0x4dba50) clears the
+    /// camera-input byte at 0x920889. `DisableAllControls` (0x4db7f0) walks the
+    /// UI control list and writes nothing there, so a tutorial that disables
+    /// all controls but not the camera (the 3D view rotation lesson) still
+    /// lets the player drag the view.
+    pub fn camera_input_disabled(self) -> bool {
+        self.camera_disabled
+    }
+}
 /// Terminal diagnostics replace the intrusive city overlay. Emit only a state,
 /// speed or hour transition; clock polling must not flood the console.
 pub fn report_status(status: &Status, previous: Option<&Status>) {
