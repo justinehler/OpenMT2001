@@ -1020,11 +1020,17 @@ impl Host {
             return Ok(None);
         };
         let process = self.process_runtime.as_ref();
-        worker
-            .request_with_handler(operation, |call| {
-                camera_session_service::handle_with_process(session, process, call)
-            })
-            .map(Some)
+        let started = openmt2001::bridge_cost::enabled().then(std::time::Instant::now);
+        let result = worker.request_with_handler(operation, |call| {
+            camera_session_service::handle_with_process(session, process, call)
+        });
+        if let Some(started) = started {
+            openmt2001::bridge_cost::worker_waited(
+                started.elapsed(),
+                session.world.clock.timing[0],
+            );
+        }
+        result.map(Some)
     }
     fn tutorial_camera_action(&mut self, session: &Session<'_>, action: TutorialCameraAction) {
         if self.camera_bridge.is_none() {
@@ -4089,6 +4095,9 @@ impl Host {
         elapsed: i32,
         mut boundary: impl FnMut(&mut Self, &mut Session<'_>, InputPhase) -> Result<(), String>,
     ) {
+        if openmt2001::bridge_cost::enabled() {
+            openmt2001::bridge_cost::host_frame(elapsed);
+        }
         if self.stop_retired_camera() || self.failure.is_some() || self.result_completed {
             return;
         }
