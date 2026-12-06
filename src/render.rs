@@ -2590,6 +2590,18 @@ fn write_colours(draw: &TexturedDraw<'_>, bytes: wgpu::WriteOnly<'_, [u8]>) {
     );
 }
 
+/// The whole expanded vertex list of a draw, for tests of the byte layout.
+#[cfg(test)]
+fn expand_vertices(draw: &TexturedDraw<'_>) -> Result<Vec<[f32; 14]>, String> {
+    validate_expansion(draw)?;
+    Ok(draw
+        .vertices
+        .iter()
+        .enumerate()
+        .map(|(i, v)| expand_vertex(draw, i, v))
+        .collect())
+}
+
 #[cfg(all(test, feature = "capture"))]
 mod texture_override_tests {
     use super::*;
