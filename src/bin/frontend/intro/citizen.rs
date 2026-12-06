@@ -556,13 +556,25 @@ impl Inspection {
         }
         Ok(())
     }
+    /// 0x4e02d0 runs only the callback of the current camera kind: 0x481a90
+    /// (9), 0x4819c0 (10) and the block orbit (12) that 0x481a90 hands an
+    /// indoor resident to. Flight (0) and every other kind leave the stored
+    /// follow target unused, whether or not the resident is still selected.
+    pub(in crate::intro) fn resident_camera_runs(&self) -> bool {
+        !self.strategic
+            && self.citizen.following().is_some()
+            && self
+                .camera_producer
+                .as_ref()
+                .is_some_and(|producer| matches!(producer.kind(), 9 | 10 | 12))
+    }
     pub(super) fn update_citizen_camera(
         &mut self,
         assets: &crate::selection::Assets,
         amount: f32,
         input: openmt2001::camera::primary::Mode12Input,
     ) -> Result<(), String> {
-        if self.strategic {
+        if !self.resident_camera_runs() {
             return Ok(());
         }
         let Some(active) = self.citizen.following() else {

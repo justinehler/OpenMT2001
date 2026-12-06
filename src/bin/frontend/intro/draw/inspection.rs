@@ -1487,7 +1487,7 @@ impl Inspection {
     /// 0x43d0f0 reads current logic eye/yaw even while a resident owns the
     /// camera. The ordinary block inertia is retained only for returning.
     pub(in crate::intro) fn navigator_arrow_pose(&self) -> Result<([f32; 2], f32), String> {
-        if !self.strategic && self.citizen.following().is_some() {
+        if self.resident_camera_runs() {
             return self
                 .camera_producer
                 .as_ref()

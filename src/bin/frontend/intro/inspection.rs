@@ -689,10 +689,13 @@ impl Inspection {
         picks: Vec<crate::tutorial_two_interaction::Pick>,
     ) -> Result<&mut camera_producer::Pending, String> {
         // Compass retains resident follow; scene actors retire it only after
-        // the worker admits their related building.
+        // the worker admits their related building. Alt+F (0x4ba8bf) only seeds
+        // the flight origin and selects kind 0: the committed resident, its
+        // panel and the stored follow target all stay.
         if !matches!(
             event,
             camera_producer::Event::Compass { .. }
+                | camera_producer::Event::FreeCamera
                 | camera_producer::Event::Actor {
                     origin: camera_producer::ActorOrigin::Scene
                         | camera_producer::ActorOrigin::Action,
@@ -758,6 +761,29 @@ impl Inspection {
             if let Err(error) = producer.commit(self.camera, if self.strategic { 3 } else { 0 }) {
                 self.game_options.set_save_disabled(true);
                 self.save_dialog.fail(format!("Save failed: {error}"));
+            }
+        }
+    }
+    /// The one route from an admitted camera key edge (0x4ba580) to its
+    /// transaction, shared by the live window and the input tests.
+    pub(super) fn apply_camera_action(
+        &mut self,
+        action: super::camera_keys::Action,
+        strategic: CameraSample,
+        selection: &crate::selection::Assets,
+    ) {
+        use super::camera_keys::Action;
+        match action {
+            // The compass transaction owns both raw records and the return pose.
+            Action::CityView => self.toggle_navigation_camera(strategic),
+            Action::ParentBlock => self.focus_parent_block(selection),
+            Action::NextResident => self.citizen.queue_next(),
+            Action::FreeCamera => {
+                if let Err(error) =
+                    self.queue_camera_event(camera_producer::Event::FreeCamera, None, None, false)
+                {
+                    self.save_dialog.message = Some(error);
+                }
             }
         }
     }

@@ -337,3 +337,229 @@ fn tab_live_resident_round_trip_preserves_follow_camera_without_old_selection() 
         );
     }
 }
+
+// Resident follow through the real key route: 0x4ba79b (G), 0x4ba8bf (Alt+F)
+// and 0x4baf10 (Tab). Each key goes through camera_keys::Input::sample and the
+// shared Inspection::apply_camera_action, as Intro::apply_camera_shortcut does.
+struct Follow {
+    view: Inspection,
+    requests: mpsc::Receiver<FreshRequest>,
+    selection: crate::selection::Assets,
+    input: Input,
+    snapshot_id: usize,
+}
+fn follow_setup() -> Follow {
+    let mut view = view();
+    let epoch = citizen::tests::epoch();
+    let (publisher, _reader) = crate::save_menu::camera_source::channel(epoch);
+    let initial =
+        camera_producer::Initial::prepare(None, None, camera_producer::Controls::read(&view))
+            .unwrap();
+    let mut parked = Some(camera_producer::new_process_owner().unwrap());
+    view.camera_producer =
+        Some(camera_producer::Producer::attach(&mut parked, publisher, &initial).unwrap());
+    view.camera_epoch = Some(epoch);
+    let (sender, requests) = mpsc::channel();
+    view._fresh_session = Some(sender);
+    Follow {
+        view,
+        requests,
+        selection: crate::selection::Assets::descriptor_test_assets(vec![], [0; 116]),
+        input: Input::default(),
+        snapshot_id: citizen::snapshot_fixture().1.query.id,
+    }
+}
+impl Follow {
+    fn gates(&self) -> Gates {
+        Gates {
+            active: true,
+            free_camera: true,
+            resident_cycle: true,
+            city_view: true,
+            ..Default::default()
+        }
+    }
+    /// A physical key edge, routed like Intro::apply_camera_shortcut.
+    fn press(&mut self, code: KeyCode) -> Option<Action> {
+        let action = self.input.sample(key(code, true), self.gates());
+        if let Some(action) = action {
+            let strategic = self.view.camera;
+            self.view
+                .apply_camera_action(action, strategic, &self.selection);
+        }
+        action
+    }
+    fn release(&mut self, code: KeyCode) {
+        assert_eq!(self.input.sample(key(code, false), self.gates()), None);
+    }
+    /// The worker answers every queued request; replies carry `snapshot`.
+    fn serve(&mut self, snapshot: impl Fn() -> citizen::Snapshot) -> Vec<Option<usize>> {
+        let mut after = vec![];
+        while let Ok(request) = self.requests.try_recv() {
+            match request {
+                FreshRequest::NextCitizen {
+                    after: previous,
+                    reply,
+                } => {
+                    after.push(previous);
+                    reply.send(Ok(Some(snapshot()))).unwrap();
+                }
+                FreshRequest::Citizen { reply, .. } => {
+                    reply.send(Ok(Some(snapshot()))).unwrap();
+                }
+                FreshRequest::CameraTurn { turn, reply } => {
+                    let (payload, completed) = camera_producer::tests::selection_payload(
+                        turn,
+                        camera_producer::Resolved::Local,
+                    );
+                    reply.send(Ok(payload)).unwrap();
+                    self.view.service_camera_turns(&self.selection, None);
+                    assert!(completed.try_recv().unwrap().is_ok());
+                }
+                _ => (),
+            }
+        }
+        after
+    }
+    /// G: the next household is selected and followed (kind 9 third person).
+    fn cycle(&mut self) -> Vec<Option<usize>> {
+        assert_eq!(self.press(KeyCode::KeyG), Some(Action::NextResident));
+        self.release(KeyCode::KeyG);
+        self.view.poll_citizen().unwrap();
+        let after = self.serve(|| citizen::snapshot_fixture().1);
+        self.view.poll_citizen().unwrap();
+        self.serve(|| citizen::snapshot_fixture().1);
+        self.follow_frame();
+        after
+    }
+    fn follow_frame(&mut self) {
+        self.view
+            .update_citizen_camera(&self.selection, 1., citizen::tests::idle_camera_input())
+            .unwrap();
+    }
+    fn alt_f(&mut self) {
+        assert_eq!(
+            self.input.sample(key(KeyCode::AltLeft, true), self.gates()),
+            None
+        );
+        assert_eq!(self.press(KeyCode::KeyF), Some(Action::FreeCamera));
+        self.release(KeyCode::KeyF);
+        self.input
+            .sample(key(KeyCode::AltLeft, false), self.gates());
+        self.serve(|| citizen::snapshot_fixture().1);
+    }
+    fn tab(&mut self) {
+        assert_eq!(self.press(KeyCode::Tab), Some(Action::CityView));
+        self.release(KeyCode::Tab);
+        self.serve(|| citizen::snapshot_fixture().1);
+    }
+    fn kind(&self) -> u32 {
+        self.view.camera_producer.as_ref().unwrap().kind()
+    }
+    fn raw(&self) -> [u8; 196] {
+        *self
+            .view
+            .camera_producer
+            .as_ref()
+            .unwrap()
+            .capture()
+            .records()
+            .first()
+            .unwrap()
+    }
+}
+
+#[test]
+fn g_then_alt_f_keeps_the_resident_selection_and_leaves_the_follow_camera_for_flight() {
+    let mut run = follow_setup();
+    assert_eq!(run.cycle(), [None], "G starts from the first household");
+    assert_eq!(run.kind(), 9);
+    assert!(run.view.citizen.active.is_some());
+    assert!(run.view.resident_camera_runs());
+    let followed = run.raw();
+    run.alt_f();
+    // 0x4ba8bf seeds the origin and selects kind 0; it clears no selection.
+    assert_eq!(run.kind(), 0, "Alt+F selects built-in flight");
+    assert!(
+        run.view.citizen.active.is_some(),
+        "the committed resident and its report stay selected"
+    );
+    assert!(run.view.selected.is_none());
+    assert!(!run.view.resident_camera_runs(), "kind 0 runs no follow");
+    // The eye is the followed camera's requested eye, not a restored older pose.
+    assert_eq!(run.raw()[0x34..0x40], followed[0x34..0x40]);
+    let flown = run.view.camera;
+    run.follow_frame();
+    assert_eq!(run.kind(), 0, "a follow update cannot retake the camera");
+    assert_eq!(run.view.camera.eye, flown.eye);
+    // G keeps cycling from the resident that is still selected.
+    assert_eq!(run.cycle(), [Some(run.snapshot_id)]);
+    assert_eq!(run.kind(), 9);
+}
+
+#[test]
+fn g_tab_tab_restores_the_follow_camera_and_clears_only_the_selection() {
+    let mut run = follow_setup();
+    run.cycle();
+    let followed = run.raw();
+    run.tab();
+    assert!(run.view.strategic);
+    assert_eq!(run.kind(), 4);
+    assert!(
+        run.view.citizen.active.is_none(),
+        "0x4baf10 clears the committed selection"
+    );
+    assert!(run.view.citizen.following().is_some());
+    run.tab();
+    assert!(!run.view.strategic);
+    assert!(
+        run.view.citizen.active.is_none(),
+        "no old selection returns"
+    );
+    assert_eq!(run.raw(), followed, "the saved camera record returns whole");
+    assert_eq!(run.kind(), 9);
+    assert!(run.view.resident_camera_runs(), "the follow callback runs");
+    // The follow target is still the resident: a moved resident moves the camera.
+    let before = run.view.camera;
+    std::thread::sleep(std::time::Duration::from_millis(120));
+    run.view.poll_citizen().unwrap();
+    run.serve(|| {
+        let mut moved = citizen::snapshot_fixture().1;
+        moved.follow.position[0] += 40.;
+        moved.follow.local_xz[0] += 40.;
+        moved
+    });
+    run.view.poll_citizen().unwrap();
+    run.follow_frame();
+    assert_eq!(run.kind(), 9);
+    assert_ne!(run.view.camera.target, before.target);
+    // G now starts from the first household again: nothing is selected.
+    assert_eq!(run.cycle(), [None]);
+}
+
+#[test]
+fn g_alt_f_tab_tab_returns_to_flight_with_no_selection_and_no_follow() {
+    let mut run = follow_setup();
+    run.cycle();
+    run.alt_f();
+    assert_eq!(run.kind(), 0);
+    let flight = run.raw();
+    run.tab();
+    assert_eq!(run.kind(), 4);
+    assert!(run.view.citizen.active.is_none());
+    run.tab();
+    assert!(!run.view.strategic);
+    // The saved record is the flight camera: Tab never returns to the follow.
+    assert_eq!(run.kind(), 0);
+    assert_eq!(run.raw(), flight);
+    assert!(run.view.citizen.active.is_none(), "selection stays cleared");
+    assert!(!run.view.resident_camera_runs());
+    let flown = run.view.camera;
+    run.follow_frame();
+    assert_eq!(run.kind(), 0);
+    assert_eq!(run.view.camera.eye, flown.eye);
+    // Leaving flight is a new selection: G selects and follows again.
+    assert_eq!(run.cycle(), [None]);
+    assert_eq!(run.kind(), 9);
+    assert!(run.view.citizen.active.is_some());
+}
