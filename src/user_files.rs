@@ -336,14 +336,10 @@ mod tests {
         assert!(scenario_failed("x\u{e9}: y").is_ascii());
         assert!(why("whatever").contains("disk reported"));
         let folder = Path::new("a/saves");
-        for text in [saves_cannot_be_listed(
-            folder,
-            "Permission denied (os error 13)",
-        )] {
-            assert!(text.contains("a/saves"), "{text}");
-            assert!(text.is_ascii() && text.len() < 400, "{text}");
-            assert!(!text.contains("os error"), "{text}");
-        }
+        let text = saves_cannot_be_listed(folder, "Permission denied (os error 13)");
+        assert!(text.contains("a/saves"), "{text}");
+        assert!(text.is_ascii() && text.len() < 400, "{text}");
+        assert!(!text.contains("os error"), "{text}");
         assert!(
             write_failed_line("Player list", "Permission denied (os error 13)", 60).len() <= 60
         );
