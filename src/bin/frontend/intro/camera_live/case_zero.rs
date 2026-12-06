@@ -215,7 +215,8 @@ impl<K: Clone> List<K> {
         if let Some(id) = id {
             self.primary.append_packed(font, id)?;
         } else {
-            self.primary.literal(font, &literals.version, &[1, 4])?;
+            self.primary
+                .literal(font, &literals.version, &literals.version_numbers)?;
         }
         self.adjust(font, old, selector)?;
         let remaining = self
@@ -878,4 +879,36 @@ fn process_refresh_when_clear(
     owner: &mut Owner,
 ) -> Result<(), String> {
     refresh_when_clear(view, owner)
+}
+#[cfg(test)]
+mod version_tests {
+    use super::super::main_panel::regression_tests as fixture;
+    use super::*;
+
+    /// The glyph row 0x40a850 shows for its version line, for given integers.
+    fn version_row(numbers: [i32; 2]) -> Vec<u8> {
+        let mut state = State {
+            state: 0,
+            list: Some(fixture::list(0x610000)),
+            indicator: Some(fixture::selector()),
+            literals: fixture::literals(),
+        };
+        state.literals.version_numbers = numbers;
+        let mut font = fixture::fonts();
+        state.two(&mut font, None).unwrap();
+        let list = state.list.unwrap();
+        list.primary.group.row(0).unwrap().to_vec()
+    }
+
+    #[test]
+    fn version_row_shows_the_executables_own_numbers() {
+        let rows = [[1, 0], [1, 2], [1, 3], [1, 4]].map(version_row);
+        for (at, row) in rows.iter().enumerate() {
+            assert_eq!(row.len(), rows[0].len());
+            for other in &rows[..at] {
+                assert_ne!(row, other, "each version prints its own number");
+            }
+        }
+        assert_eq!(version_row([1, 3]), rows[2]);
+    }
 }
