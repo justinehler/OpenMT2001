@@ -257,4 +257,45 @@ mod tests {
         assert!(loaded.strategic());
         producer.retire().1
     }
+
+    /// A save made in the Strategic View room, loaded, then the room ends: the
+    /// camera is the strategic overview (kind 4, strategic pose), never a block
+    /// camera under the strategic interface.
+    #[test]
+    fn strategic_room_save_loads_and_ends_on_the_strategic_overview() -> Result<(), String> {
+        use super::super::tests::{fresh, pair};
+        use openmt2001::gameplay_values::camera::STRATEGIC_VIEW_EYE;
+        let initial = Initial::prepare(Some(pair()), Some(3), fresh())?;
+        let (publisher, reader) = crate::save_menu::camera_source::routing_test_fixture();
+        let mut parked = Some(new_process_owner()?);
+        let mut producer = Producer::attach(&mut parked, publisher, &initial)?;
+        let pre_room = producer.capture().records()[0];
+        let mut camera = initial.active.camera;
+        producer.activate_auction(&mut camera)?;
+        producer.commit(camera, 3)?;
+        let records = reader.read_serial(0)?.capture().into_records();
+        producer.retire().1?;
+        // Load side: the save's retained record, else the substitute, give the
+        // same strategic overview.
+        for retained in [Some(pre_room), None] {
+            let mut rows = records;
+            assert!(crate::save_menu::camera_records::room_return(
+                &mut rows, 3, retained
+            )?);
+            let loaded = Initial::prepare(Some(Capture::from_records(rows)), Some(3), fresh())?;
+            assert!(loaded.strategic());
+            assert_eq!(loaded.active.camera.eye, STRATEGIC_VIEW_EYE);
+            let (publisher, _reader) = crate::save_menu::camera_source::routing_test_fixture();
+            let mut slot = Some(new_process_owner()?);
+            let mut producer = Producer::attach(&mut slot, publisher, &loaded)?;
+            let mut camera = loaded.active.camera;
+            producer.activate_auction(&mut camera)?;
+            producer.restore_auction(&mut camera)?;
+            producer.commit(camera, 3)?;
+            assert_eq!(producer.kind(), 4);
+            assert_eq!(camera.eye, STRATEGIC_VIEW_EYE);
+            producer.retire().1?;
+        }
+        Ok(())
+    }
 }
