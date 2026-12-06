@@ -44,6 +44,9 @@ a stranger's machine.
 START ON LINUX (x86_64)
 Recommended: download openmt2001-linux-x86_64.AppImage, make it executable
 in file properties if asked, then double-click it. No install is needed.
+If it does not start or says "Cannot mount AppImage", FUSE is missing:
+install libfuse2 (Ubuntu 24.04: libfuse2t64; Fedora: fuse-libs) or run it as
+./openmt2001-linux-x86_64.AppImage --appimage-extract-and-run
 For Ubuntu/Debian/Mint, install openmt2001-linux-x86_64.deb with your package
 manager; for Fedora/openSUSE, use openmt2001-linux-x86_64.rpm. Then launch
 OpenMT2001 from your app menu. Portable: extract
