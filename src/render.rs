@@ -305,13 +305,55 @@ struct GpuDraw {
     camera_offset: u64,
     mode: SurfaceMode,
     world_overlay: bool,
+    /// The buffer holding this draw's vertices. A prepared scene places all of
+    /// its draws in one shared buffer; a draw that outgrows its slot moves to a
+    /// buffer of its own.
     vertices: wgpu::Buffer,
+    vertex_offset: u64,
+    vertex_capacity: u64,
     count: u32,
     texture: wgpu::Texture,
     texture_view: wgpu::TextureView,
     sampler: wgpu::Sampler,
     bind_group: wgpu::BindGroup,
     secondary: Option<(wgpu::Texture, wgpu::TextureView)>,
+}
+
+type ImageKey = (usize, usize, u32, u32, bool, bool);
+type ImageLookups = std::collections::HashMap<ImageKey, (wgpu::Texture, wgpu::TextureView)>;
+
+/// While alive, repeated uploads of the same borrowed image return the first
+/// result without comparing the pixels again. The caller's draws are borrowed
+/// for the whole `prepare` call, so one address and length is one image.
+struct ImageLookupsGuard<'a>(&'a RefCell<Option<ImageLookups>>);
+impl Drop for ImageLookupsGuard<'_> {
+    fn drop(&mut self) {
+        *self.0.borrow_mut() = None;
+    }
+}
+
+/// Where a draw's vertices already sit: a slot of a buffer filled beforehand.
+struct VertexSlot {
+    buffer: wgpu::Buffer,
+    offset: u64,
+    capacity: u64,
+}
+
+/// One buffer holding every draw's vertices for a prepared scene, so that
+/// preparing thousands of draws creates one allocation instead of thousands.
+struct VertexArena {
+    buffer: wgpu::Buffer,
+    slots: Vec<(u64, u64)>,
+}
+impl VertexArena {
+    fn slot(&self, index: usize) -> VertexSlot {
+        let (offset, capacity) = self.slots[index];
+        VertexSlot {
+            buffer: self.buffer.clone(),
+            offset,
+            capacity,
+        }
+    }
 }
 
 /// Optional CPU timings for command encoding (including finish) and queue submit.
@@ -417,6 +459,8 @@ pub struct Renderer {
     water_first_pipeline: wgpu::RenderPipeline,
     water_quality_pipeline: wgpu::RenderPipeline,
     texture_cache: RefCell<TextureCache>,
+    /// Images already resolved during the `prepare` call in progress.
+    image_lookups: RefCell<Option<ImageLookups>>,
     texture_overrides: Option<crate::texture_override::OverrideIndex>,
     window_texture: RefCell<Option<WindowTextureGpu>>,
     surface_sampler: wgpu::Sampler,
@@ -891,6 +935,7 @@ impl Renderer {
         Self {
             submission_profile: None,
             texture_cache: RefCell::default(),
+            image_lookups: RefCell::new(None),
             texture_overrides: None,
             window_texture: RefCell::default(),
             surface_sampler,
@@ -1041,6 +1086,18 @@ impl Renderer {
         camera: [f32; 16],
         fog: Option<EyeFog>,
     ) -> Result<PreparedScene, String> {
+        self.prepare_scene(draws, camera, fog, true)
+    }
+
+    /// `share` keeps all vertices in one buffer and resolves each distinct
+    /// image once; without it every draw gets its own buffer and image lookup.
+    fn prepare_scene(
+        &self,
+        draws: &[TexturedDraw<'_>],
+        camera: [f32; 16],
+        fog: Option<EyeFog>,
+        share: bool,
+    ) -> Result<PreparedScene, String> {
         if draws.is_empty() {
             return Ok(PreparedScene::default());
         }
@@ -1079,9 +1136,21 @@ impl Renderer {
             "render/prepare/vertex_bytes",
             draws.iter().map(|d| d.vertices.len() as u64 * 56).sum(),
         );
+        let _images = share.then(|| self.share_image_lookups());
+        let arena = if share {
+            self.vertex_arena(draws)?
+        } else {
+            None
+        };
         let mut prepared = Vec::with_capacity(draws.len());
         for (index, draw) in draws.iter().enumerate() {
-            prepared.push(self.upload_draw(draw, uniform.clone(), (index * stride) as u64)?);
+            let slot = arena.as_ref().map(|arena| arena.slot(index));
+            prepared.push(self.upload_draw(
+                draw,
+                uniform.clone(),
+                (index * stride) as u64,
+                slot,
+            )?);
         }
         Ok(PreparedScene { draws: prepared })
     }
@@ -1177,7 +1246,7 @@ impl Renderer {
                         contents: bytemuck::cast_slice(&values),
                         usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
                     });
-                scene.draws[index] = self.upload_draw(draw, uniform, 0)?;
+                scene.draws[index] = self.upload_draw(draw, uniform, 0, None)?;
             }
         }
         self.update_dynamic_vertices_batch(scene, &updates)?;
@@ -1268,19 +1337,19 @@ impl Renderer {
                     usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
                 });
             let world_overlay = surface.world_overlay;
-            let mut rebuilt = self.upload_draw(draw, uniform, 0)?;
+            let mut rebuilt = self.upload_draw(draw, uniform, 0, None)?;
             rebuilt.world_overlay = world_overlay;
             scene.draws[index] = rebuilt;
             return Ok(());
         }
-        if needed > surface.vertices.size() {
-            let size = needed.max(surface.vertices.size().saturating_mul(2));
+        if needed > surface.vertex_capacity {
+            let size = needed.max(surface.vertex_capacity.saturating_mul(2));
             report_surface_repair(
                 caller,
                 index,
                 &format!(
                     "needs {needed} vertex bytes but holds {}, growing to {size}",
-                    surface.vertices.size()
+                    surface.vertex_capacity
                 ),
             );
             surface.vertices = self.device.create_buffer(&wgpu::BufferDescriptor {
@@ -1289,6 +1358,8 @@ impl Renderer {
                 usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             });
+            surface.vertex_offset = 0;
+            surface.vertex_capacity = size;
         }
         let expanded = expand_vertices(draw)?;
         let values = camera_uniform(draw.mode, draw.view_projection.unwrap_or(camera), fog)?;
@@ -1302,8 +1373,11 @@ impl Renderer {
             bytemuck::cast_slice(&values),
         );
         if !expanded.is_empty() {
-            self.queue
-                .write_buffer(&surface.vertices, 0, bytemuck::cast_slice(&expanded));
+            self.queue.write_buffer(
+                &surface.vertices,
+                surface.vertex_offset,
+                bytemuck::cast_slice(&expanded),
+            );
         }
         surface.count = draw.vertices.len() as u32;
         Ok(())
@@ -1328,13 +1402,15 @@ impl Renderer {
             return Err("dynamic surface material changed".into());
         }
         let bytes = draw.vertices.len() as u64 * 56;
-        if bytes > surface.vertices.size() {
+        if bytes > surface.vertex_capacity {
             surface.vertices = self.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("live population vertices"),
                 size: bytes,
                 usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             });
+            surface.vertex_offset = 0;
+            surface.vertex_capacity = bytes;
         }
         self.update_surface(scene, index, draw, camera, fog)
     }
@@ -1366,17 +1442,22 @@ impl Renderer {
         }
         surface.mode = draw.mode;
         let bytes = draw.vertices.len() as u64 * 56;
-        if bytes > surface.vertices.size() {
+        if bytes > surface.vertex_capacity {
             surface.vertices = self.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("live population vertices"),
                 size: bytes,
                 usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             });
+            surface.vertex_offset = 0;
+            surface.vertex_capacity = bytes;
         }
         if !expanded.is_empty() {
-            self.queue
-                .write_buffer(&surface.vertices, 0, bytemuck::cast_slice(&expanded));
+            self.queue.write_buffer(
+                &surface.vertices,
+                surface.vertex_offset,
+                bytemuck::cast_slice(&expanded),
+            );
         }
         surface.count = draw.vertices.len() as u32;
         Ok(())
@@ -1452,13 +1533,15 @@ impl Renderer {
         }
         for &(index, count, _, bytes) in &copies {
             let surface = &mut scene.draws[index];
-            if bytes > surface.vertices.size() {
+            if bytes > surface.vertex_capacity {
                 surface.vertices = self.device.create_buffer(&wgpu::BufferDescriptor {
                     label: Some("live population vertices"),
                     size: bytes,
                     usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
                     mapped_at_creation: false,
                 });
+                surface.vertex_offset = 0;
+                surface.vertex_capacity = bytes;
             }
             surface.count = count;
         }
@@ -1480,11 +1563,12 @@ impl Renderer {
             });
         for &(index, _, offset, bytes) in &copies {
             if bytes != 0 {
+                let draw = &scene.draws[index];
                 encoder.copy_buffer_to_buffer(
                     &upload,
                     offset,
-                    &scene.draws[index].vertices,
-                    0,
+                    &draw.vertices,
+                    draw.vertex_offset,
                     bytes,
                 );
             }
@@ -1619,24 +1703,78 @@ impl Renderer {
         surface.secondary = Some(secondary);
     }
 
+    /// Expand every draw's vertices into one mapped buffer. `None` when the
+    /// total would exceed the device's buffer size limit: each draw then gets a
+    /// buffer of its own, as `update_surface` and friends already handle.
+    fn vertex_arena(&self, draws: &[TexturedDraw<'_>]) -> Result<Option<VertexArena>, String> {
+        let _t = crate::frame_trace::scope("render/prepare/vertex_arena");
+        let mut slots = Vec::with_capacity(draws.len());
+        let mut total = 0u64;
+        for draw in draws {
+            // A buffer of its own is never smaller than one copy unit.
+            let capacity = (draw.vertices.len() as u64 * 56).max(wgpu::COPY_BUFFER_ALIGNMENT);
+            slots.push((total, capacity));
+            total = total.saturating_add(capacity);
+        }
+        if total > self.device.limits().max_buffer_size {
+            return Ok(None);
+        }
+        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("textured scene vertices"),
+            size: total,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: true,
+        });
+        {
+            let mut mapped = buffer
+                .slice(..)
+                .get_mapped_range_mut()
+                .map_err(|error| error.to_string())?;
+            for (draw, &(offset, _)) in draws.iter().zip(&slots) {
+                let expanded = expand_vertices(draw)?;
+                let bytes: &[u8] = bytemuck::cast_slice(&expanded);
+                mapped
+                    .slice(offset as usize..offset as usize + bytes.len())
+                    .copy_from_slice(bytes);
+            }
+        }
+        buffer.unmap();
+        Ok(Some(VertexArena { buffer, slots }))
+    }
+
     fn upload_draw(
         &self,
         draw: &TexturedDraw<'_>,
         camera: wgpu::Buffer,
         camera_offset: u64,
+        slot: Option<VertexSlot>,
     ) -> Result<GpuDraw, String> {
-        let t_expand = crate::frame_trace::scope("render/upload_draw/expand_vertices");
-        let expanded = expand_vertices(draw)?;
-        drop(t_expand);
-        let t_buffer = crate::frame_trace::scope("render/upload_draw/vertex_buffer");
-        let vertices = self
-            .device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("textured scene vertices"),
-                contents: bytemuck::cast_slice(&expanded),
-                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            });
-        drop(t_buffer);
+        let VertexSlot {
+            buffer: vertices,
+            offset: vertex_offset,
+            capacity: vertex_capacity,
+        } = match slot {
+            Some(slot) => slot,
+            None => {
+                let t_expand = crate::frame_trace::scope("render/upload_draw/expand_vertices");
+                let expanded = expand_vertices(draw)?;
+                drop(t_expand);
+                let _t_buffer = crate::frame_trace::scope("render/upload_draw/vertex_buffer");
+                let vertices = self
+                    .device
+                    .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                        label: Some("textured scene vertices"),
+                        contents: bytemuck::cast_slice(&expanded),
+                        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                    });
+                let capacity = vertices.size();
+                VertexSlot {
+                    buffer: vertices,
+                    offset: 0,
+                    capacity,
+                }
+            }
+        };
         let t_texture = crate::frame_trace::scope("render/upload_draw/texture_lookup");
         let (texture, texture_view) = self.upload_primary(draw)?;
         drop(t_texture);
@@ -1696,6 +1834,8 @@ impl Renderer {
             mode: draw.mode,
             world_overlay: false,
             vertices,
+            vertex_offset,
+            vertex_capacity,
             count: draw.vertices.len() as u32,
             texture,
             texture_view,
@@ -1778,7 +1918,43 @@ impl Renderer {
         self.upload_texture_filtered(width, height, rgba, mipmaps, false)
     }
 
+    fn share_image_lookups(&self) -> ImageLookupsGuard<'_> {
+        *self.image_lookups.borrow_mut() = Some(ImageLookups::new());
+        ImageLookupsGuard(&self.image_lookups)
+    }
+
     fn upload_texture_filtered(
+        &self,
+        width: u32,
+        height: u32,
+        rgba: &[u8],
+        mipmaps: bool,
+        mmpx: bool,
+    ) -> Result<(wgpu::Texture, wgpu::TextureView), String> {
+        let key = (
+            rgba.as_ptr() as usize,
+            rgba.len(),
+            width,
+            height,
+            mipmaps,
+            mmpx,
+        );
+        if let Some(found) = self
+            .image_lookups
+            .borrow()
+            .as_ref()
+            .and_then(|lookups| lookups.get(&key))
+        {
+            return Ok(found.clone());
+        }
+        let result = self.upload_texture_through_cache(width, height, rgba, mipmaps, mmpx)?;
+        if let Some(lookups) = self.image_lookups.borrow_mut().as_mut() {
+            lookups.insert(key, result.clone());
+        }
+        Ok(result)
+    }
+
+    fn upload_texture_through_cache(
         &self,
         width: u32,
         height: u32,
@@ -2144,7 +2320,11 @@ impl Renderer {
                     &draw.secondary,
                 );
                 pass.set_bind_group(0, &draw.bind_group, &[]);
-                pass.set_vertex_buffer(0, draw.vertices.slice(..));
+                pass.set_vertex_buffer(
+                    0,
+                    draw.vertices
+                        .slice(draw.vertex_offset..draw.vertex_offset + draw.vertex_capacity),
+                );
                 if draw.mode == SurfaceMode::Stars && self.star_size.is_some() {
                     pass.draw(0..6, 0..draw.count);
                 } else {
@@ -2192,6 +2372,10 @@ impl Renderer {
 #[cfg(test)]
 #[path = "render/pavement_tests.rs"]
 mod pavement_tests;
+
+#[cfg(all(test, feature = "capture"))]
+#[path = "render/shared_vertex_tests.rs"]
+mod shared_vertex_tests;
 
 #[cfg(test)]
 #[path = "render/facade_option_tests.rs"]
