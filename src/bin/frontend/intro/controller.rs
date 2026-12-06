@@ -792,11 +792,13 @@ mod tests {
         let mut view = city_view();
         view.strategic = true;
         assert!(view.strategic_world_visible());
-        let mut publish = |view: &Inspection| {
-            let mut world = World::default();
-            world.category = Some(3);
-            world.pointer = WorldPointer {
-                strategic: view.strategic_world_visible(),
+        let publish = |view: &Inspection| {
+            let mut world = World {
+                category: Some(3),
+                pointer: WorldPointer {
+                    strategic: view.strategic_world_visible(),
+                    ..Default::default()
+                },
                 ..Default::default()
             };
             world.controller(true);
