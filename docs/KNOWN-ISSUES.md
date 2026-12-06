@@ -1,6 +1,6 @@
 # Known issues
 
-Last checked against the nightly of 2026-12-06 (built from main b3fc217).
+Last checked against the nightly of 2026-12-06 (built from main dff7000).
 
 This is the list of problems we know about in the alpha, in plain words. It is built from the project's open issues and from the project's own test runs. If you hit something that is not here, please [open a bug report](https://github.com/justinehler/OpenMT2001/issues/new/choose). For what works, see the [README](../README.md#what-works-and-what-does-not-yet). For setup and data folders, see the [alpha tester guide](ALPHA.md).
 
@@ -11,7 +11,6 @@ Contents: [Setup and first run](#setup-and-first-run) | [Gameplay](#gameplay) | 
 ## Setup and first run
 
 - **If setup does not find your game by itself, you browse to it.** This nightly first looks for an installed game and for a mounted disc and offers what it finds; if you have an ISO, a copied disc folder or the game somewhere unusual, choose it yourself. The new search has had little testing on other computers.
-- **Windows: the setup search may not offer a game disc that is in the drive** ([#1493](https://github.com/justinehler/OpenMT2001/issues/1493)). *Workaround:* when setup asks, choose **Folder or disc** and pick the disc drive (for example D:\).
 - **Windows: the setup questions use Yes, No and Cancel buttons.** The question text says what each button means (for example "Yes: Folder or disc. No: ISO file."). *Affects:* Windows. No issue yet.
 
 ## Gameplay
@@ -73,7 +72,7 @@ Rendering is close to the original but not identical. Known differences:
 
 ## Fixed recently (nightlies of 2026-12-06)
 
-These were reported earlier and are fixed in the nightlies of 6 December (main cca96c8, 1f7f77c, 860059d and b3fc217). If you still see one, please [report it](https://github.com/justinehler/OpenMT2001/issues/new/choose).
+These were reported earlier and are fixed in the nightlies of 6 December (main cca96c8, 1f7f77c, 860059d, b3fc217 and dff7000). If you still see one, please [report it](https://github.com/justinehler/OpenMT2001/issues/new/choose).
 
 - An auction room opening while you were in Strategic View ended the game ([#1454](https://github.com/justinehler/OpenMT2001/issues/1454)), and a save made while an auction room was open did not load.
 - The game ending when its window was minimised, resized or lost its surface (#1448). *Not provoked on Linux; please tell us if you see it on your computer.*
@@ -82,6 +81,7 @@ These were reported earlier and are fixed in the nightlies of 6 December (main c
 - The tutorial that teaches the camera (tutorial 7) could not be completed, and the right-button camera drag did nothing there ([#1407](https://github.com/justinehler/OpenMT2001/issues/1407)).
 - A Skirmish map that had been deleted from disk ended the game on Start (#1453).
 - The first panel of a new city said "Version 1.4" on 1.0, 1.2 and 1.3 copies; it now names the version you are running ([#1393](https://github.com/justinehler/OpenMT2001/issues/1393)).
+- On Windows the setup search did not offer a game disc in the drive, and a disc image in Downloads was not offered either; both are now offered with "Use this one" ([#1493](https://github.com/justinehler/OpenMT2001/issues/1493)). Tested with a 1.0 disc and ISO in a virtual machine; a physical drive and a 1.4 disc are not tested.
 - Pressing Escape (or Space, Enter or a click) while the 3D intro was still loading could close the game; it now opens the menu ([#1456](https://github.com/justinehler/OpenMT2001/issues/1456)).
 - Starting a second copy of the game on a profile that another copy already holds gave no warning and let saves overwrite each other; the second copy now refuses to start (#1486).
 - Older game versions showed false "check your files" banners; Load Game errors now name the file (#1468, #1450).
