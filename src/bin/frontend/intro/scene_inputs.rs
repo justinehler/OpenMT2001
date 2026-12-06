@@ -2415,7 +2415,13 @@ impl SceneInputs {
             #[cfg(test)]
             cache.fixed_detail_spans.clear();
             let assembly_started = Instant::now();
-            let mut scene = session.scene_with_style(
+            // The retained game-data store spares every PE image the assembler
+            // opens its own extraction of the executable's data (~0.23 s each).
+            #[cfg(test)]
+            let retained_data = (!cache.cold_extraction).then(|| &*self.game_data);
+            #[cfg(not(test))]
+            let retained_data = Some(&*self.game_data);
+            let mut scene = session.scene_with_style_data(
                 &self.build_file,
                 OriginalAssets {
                     executable: &self.executable,
@@ -2426,6 +2432,7 @@ impl SceneInputs {
                 Some(camera),
                 true,
                 Some(&self.style),
+                retained_data,
             )?;
             // A new scene holds roads.tm's built-in pages until its first draw.
             self.set_road_era(

@@ -1090,6 +1090,10 @@ struct SnapshotCache {
     static_details: Option<crate::static_detail::Resources>,
     #[cfg(test)]
     static_detail_ranges: Vec<std::ops::Range<usize>>,
+    /// Test-only: rebuild as before the retained game-data store was passed to
+    /// the assembler (each PE image extracts the executable's data itself).
+    #[cfg(test)]
+    cold_extraction: bool,
     /// Fixed-structure vertex spans (draw, vertices), drawn without the
     /// category visibility gate.
     #[cfg(test)]
@@ -3371,6 +3375,9 @@ mod particle_fog_tests;
 #[path = "intro/marker_growth_tests.rs"]
 mod marker_growth_tests;
 
+#[cfg(test)]
+#[path = "intro/scene_rebuild_tests.rs"]
+mod scene_rebuild_tests;
 #[cfg(test)]
 #[path = "intro/static_detail_tests.rs"]
 mod static_detail_tests;

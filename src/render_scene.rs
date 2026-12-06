@@ -384,7 +384,31 @@ pub fn assemble_with_style(
     request: Request<'_>,
     style: Option<&crate::board_style::Style>,
 ) -> Result<Scene, String> {
-    assemble_with_style_internal(request, style)
+    assemble_with_style_internal(request, style, None)
+}
+
+/// Same scene, but every PE image the assembler opens reuses the caller's
+/// already extracted game-data store (the one `PeImage::with_game_data` gives
+/// the rest of the host) instead of extracting the executable's data again for
+/// each of the half dozen consumers. The store must come from the same
+/// executable as `request.original`; output is identical to
+/// `assemble_with_style`.
+pub fn assemble_with_style_data(
+    request: Request<'_>,
+    style: Option<&crate::board_style::Style>,
+    game_data: Option<&crate::game_data::GameDataStore>,
+) -> Result<Scene, String> {
+    assemble_with_style_internal(request, style, game_data)
+}
+
+fn open_image<'a>(
+    bytes: &'a [u8],
+    game_data: Option<&'a crate::game_data::GameDataStore>,
+) -> Result<PeImage<'a>, String> {
+    match game_data {
+        Some(data) => PeImage::with_game_data(bytes, data),
+        None => PeImage::parse(bytes),
+    }
 }
 
 pub fn assemble_with_style_cached(
@@ -392,12 +416,13 @@ pub fn assemble_with_style_cached(
     style: Option<&crate::board_style::Style>,
 ) -> Result<Scene, String> {
     // #712: archived materials need no loose-file conversion cache.
-    assemble_with_style_internal(request, style)
+    assemble_with_style_internal(request, style, None)
 }
 
 fn assemble_with_style_internal(
     request: Request<'_>,
     style: Option<&crate::board_style::Style>,
+    game_data: Option<&crate::game_data::GameDataStore>,
 ) -> Result<Scene, String> {
     if request.width == 0
         || request.height == 0
@@ -422,7 +447,9 @@ fn assemble_with_style_internal(
     if (scene_mode || preview_mode) && request.original.is_none() {
         return Err("city and building preview require original assets".into());
     }
-    let materials = executable.map(BuildingMaterials::from_v14).transpose()?;
+    let materials = executable
+        .map(|bytes| BuildingMaterials::from_image(&open_image(bytes, game_data)?))
+        .transpose()?;
     let mut sets = Vec::new();
     let mut scenery_pages = Vec::new();
     let mut scenery_families = BTreeMap::new();
@@ -469,7 +496,7 @@ fn assemble_with_style_internal(
     let mut saved_businesses = Vec::new();
     let mut saved_owner_characters = Vec::new();
     if scene_mode {
-        let mut board = Board::from_v14(&PeImage::parse(executable.unwrap())?)?;
+        let mut board = Board::from_v14(&open_image(executable.unwrap(), game_data)?)?;
         if let Some(style) = style {
             style.apply_board(&mut board)?;
         }
@@ -729,7 +756,7 @@ fn assemble_with_style_internal(
     let mut facade_inputs = BTreeMap::<(usize, usize), Vec<([f32; 3], [f32; 2])>>::new();
     let building_count = inputs.len();
     let city_structures = if scene_mode {
-        let board = Board::from_v14(&PeImage::parse(executable.unwrap())?)?;
+        let board = Board::from_v14(&open_image(executable.unwrap(), game_data)?)?;
         crate::city_structures::buildings(&board, &file)?
     } else {
         Vec::new()
@@ -1081,7 +1108,7 @@ fn assemble_with_style_internal(
     }
 
     if scene_mode {
-        let image = PeImage::parse(executable.unwrap())?;
+        let image = open_image(executable.unwrap(), game_data)?;
         let mut board = Board::from_v14(&image)?;
         if let Some(style) = style {
             style.apply_board(&mut board)?;
@@ -1655,7 +1682,7 @@ fn assemble_with_style_internal(
             let index = ArchiveIndex::parse(directory.unwrap(), archive.len() as u64)
                 .map_err(|e| e.to_string())?;
             let panels = crate::panels::FontPanels::from_v14(
-                &PeImage::parse(executable.unwrap())?,
+                &open_image(executable.unwrap(), game_data)?,
                 &index,
                 archive,
                 1280,
@@ -1758,7 +1785,7 @@ fn assemble_with_style_internal(
         if strips != 0
             && (request.animated || light.as_ref().is_some_and(|l| l.diffuse & 255 < 127))
         {
-            let image = crate::pe::PeImage::parse(executable.unwrap())?;
+            let image = open_image(executable.unwrap(), game_data)?;
             for star in crate::sky::stars(&image)? {
                 let [x, y, z] = star.position;
                 star_vertices.push([x, y, z, 1., 1., 1., 0., 0.]);
@@ -2347,6 +2374,7 @@ fn assemble_with_style_internal(
                 vertical_fov: fov,
             },
             [width, height_pixels],
+            game_data,
         )?;
         layer.signal_meshes = signal_meshes;
         layer.furniture_meshes = furniture_meshes;
@@ -3758,6 +3786,93 @@ mod tests {
             record[0x70 + axis * 4..0x74 + axis * 4].copy_from_slice(&0.25f32.to_le_bytes());
         }
         assert_eq!(BuildingPose::from_record(&record).unwrap().scale, [0.25; 3]);
+    }
+
+    fn assert_same_scene(cold: &Scene, warm: &Scene) {
+        assert_eq!(cold.draws.len(), warm.draws.len());
+        for (index, (a, b)) in cold.draws.iter().zip(&warm.draws).enumerate() {
+            let bits = |draw: &OwnedDraw| -> Vec<u32> {
+                draw.vertices
+                    .iter()
+                    .flatten()
+                    .chain(draw.specular.iter().flatten().flatten())
+                    .map(|value| value.to_bits())
+                    .collect()
+            };
+            assert_eq!(a.active_vertices, b.active_vertices, "draw {index}");
+            assert_eq!(
+                a.view_projection.map(|m| m.map(f32::to_bits)),
+                b.view_projection.map(|m| m.map(f32::to_bits)),
+                "draw {index}"
+            );
+            assert_eq!(bits(a), bits(b), "draw {index} vertices/specular");
+            assert_eq!(a.diffuse_alpha, b.diffuse_alpha, "draw {index}");
+            assert!(a.mode == b.mode, "draw {index}");
+            assert_eq!([a.width, a.height], [b.width, b.height], "draw {index}");
+            assert_eq!(a.rgba, b.rgba, "draw {index} texels");
+            assert_eq!(a.mipmaps, b.mipmaps, "draw {index}");
+            assert_eq!(a.secondary.is_some(), b.secondary.is_some(), "draw {index}");
+            if let (Some(x), Some(y)) = (&a.secondary, &b.secondary) {
+                assert_eq!(x.uv, y.uv, "draw {index} secondary uv");
+                assert_eq!(x.rgba, y.rgba, "draw {index} secondary texels");
+                assert_eq!(x.diffuse_alpha, y.diffuse_alpha, "draw {index}");
+            }
+        }
+        assert_eq!(cold.camera.map(f32::to_bits), warm.camera.map(f32::to_bits));
+        assert_eq!(cold.vertex_count, warm.vertex_count);
+        assert_eq!(cold.building_count, warm.building_count);
+        assert_eq!(cold.diagnostics, warm.diagnostics);
+        assert_eq!(
+            cold.inspection_buildings.len(),
+            warm.inspection_buildings.len()
+        );
+        assert_eq!(cold.halos.is_some(), warm.halos.is_some());
+        assert_eq!(cold.fog.is_some(), warm.fog.is_some());
+    }
+
+    /// A rebuild that reuses the host's retained game-data store must draw
+    /// exactly what a rebuild that extracts the executable's data itself draws,
+    /// by day and by night (the night scene adds the star catalogue).
+    #[test]
+    #[ignore = "requires original v1.4 executable, intro map and graphics assets"]
+    fn retained_game_data_assembly_matches_cold_extraction() {
+        let read = |key| std::fs::read(crate::fixtures::path(key)).unwrap();
+        let executable = read("OPENMT2001_EXE");
+        let directory = read("OPENMT2001_ARCHIVE_DIR");
+        let archive = read("OPENMT2001_ARCHIVE_BIN");
+        let build_file = read("OPENMT2001_BUILD_FILE");
+        let suncols = read("OPENMT2001_SUNCOLS");
+        let map = read("OPENMT2001_INTRO_MAP");
+        let track = read("OPENMT2001_INTRO_TRACK");
+        let track = crate::flyby::Flyby::parse(&track).unwrap();
+        let store = crate::executable::game_data::extract(
+            &PeImage::parse(&executable).unwrap(),
+            crate::executable::notice::Report::current(),
+        )
+        .unwrap();
+        for phase in [9, 20] {
+            let request = || Request {
+                build_file: &build_file,
+                source: Source::Map(std::str::from_utf8(&map).unwrap()),
+                original: Some(OriginalAssets {
+                    executable: &executable,
+                    directory: &directory,
+                    archive: &archive,
+                }),
+                suncols: Some(&suncols),
+                phase: Some(phase),
+                camera: Some(track.sample(1).unwrap()),
+                width: 1280,
+                height: 960,
+                animated: true,
+            };
+            let cold = assemble(request()).unwrap();
+            let warm = assemble_with_style_data(request(), None, Some(&store)).unwrap();
+            assert_same_scene(&cold, &warm);
+            // The store is only read: a second warm build is identical again.
+            let again = assemble_with_style_data(request(), None, Some(&store)).unwrap();
+            assert_same_scene(&cold, &again);
+        }
     }
 
     #[test]

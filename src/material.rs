@@ -78,7 +78,12 @@ impl MaterialSelection {
 
 impl BuildingMaterials {
     pub fn from_v14(executable: &[u8]) -> Result<Self, String> {
-        let image = PeImage::parse(executable)?;
+        Self::from_image(&PeImage::parse(executable)?)
+    }
+
+    /// Same table from an already opened image, so a retained game-data store is
+    /// reused instead of extracting the executable's data again.
+    pub fn from_image(image: &PeImage<'_>) -> Result<Self, String> {
         let data = image.game_data()?;
         let Ok(materials) = data.get(crate::game_data::presentation::MATERIALS) else {
             return Ok(Self { slots: [None; 720] });
