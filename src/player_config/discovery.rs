@@ -12,7 +12,6 @@ pub(super) const VERSION_GUIDANCE: &str =
     "Recognized original versions: 1.0, 1.2, 1.3, 1.4. Rules target version 1.4 for every copy.";
 const MAX_STARTUP_RESOURCE_BYTES: u64 = 64 * 1024 * 1024;
 
-const EXE_HASH: &str = "1401be713210eec37f2eddfedb49afb358cc252a566c6bb0e0d6a64e1c7d4e2b";
 const MAP_HASH: &str = "e03f38bb8992f0a82587a76bdcdae8eeb9d94b80847c3de89e51dc22c01787f2";
 // Metadata from the supplied 1.4 patch. No original bytes are distributed.
 const LANGUAGES: &[(&str, &str, &str)] = &[
@@ -192,13 +191,7 @@ pub fn version_notice(paths: &GamePaths) -> Result<Option<VersionNotice>, String
 }
 /// Whole-file identities label provenance only; they never select game rules.
 pub(super) fn executable_version(hash: &str) -> &'static str {
-    match hash {
-        "3547d55e1cd6fe608b7d155b9a3283534204a134668c73013215abf2e35b1a95" => "1.0",
-        "c92fb2c76bd5318540a58b748b574f97db99e1361b9889be326b1c7dd8f7d55d" => "1.2",
-        "91bb79b697c9c8b4a06145c655ffc54a300952f600674886252215128d6c2928" => "1.3",
-        EXE_HASH => "1.4",
-        _ => "unrecognized",
-    }
+    crate::executable::release::Release::from_digest(hash).label()
 }
 fn language_hash(path: &Path, offsets: bool) -> Option<&'static str> {
     let code = path.file_name()?.to_str()?;
