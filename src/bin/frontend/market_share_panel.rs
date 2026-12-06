@@ -575,6 +575,7 @@ mod tests {
             colors: vec![],
             tokens: vec![],
             body: 0,
+            frame: [0.; 4],
         };
         for map in [peer::alphabet(), (0..95).collect()] {
             assets.strings[0] = map;
