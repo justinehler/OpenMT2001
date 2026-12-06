@@ -311,7 +311,12 @@ struct GpuDraw {
     mode: SurfaceMode,
     world_overlay: bool,
     vertices: wgpu::Buffer,
+    /// Colour stream: a slot of `colour_capacity` bytes at `colour_offset` in
+    /// a buffer that `prepare` shares between all its draws (a draw that
+    /// outgrows its slot gets a buffer of its own).
     colours: wgpu::Buffer,
+    colour_offset: u64,
+    colour_capacity: u64,
     count: u32,
     texture: wgpu::Texture,
     texture_view: wgpu::TextureView,
@@ -1101,9 +1106,33 @@ impl Renderer {
                 contents: &uniforms,
                 usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             });
+        // One buffer holds every draw's colours, so a relight can rewrite them
+        // with a few large copies; each draw reads its own slot of it.
+        let mut slots = Vec::with_capacity(draws.len());
+        let mut colour_bytes = 0u64;
+        for draw in draws {
+            validate_expansion(draw)?;
+            let size = draw.vertices.len() as u64 * COLOUR_STRIDE;
+            slots.push((colour_bytes, size));
+            colour_bytes += size;
+        }
+        let shared = self.stream_buffer("retained scene colours", colour_bytes, |bytes| {
+            let mut bytes = bytes;
+            for (draw, &(offset, size)) in draws.iter().zip(&slots) {
+                if size != 0 {
+                    write_colours(draw, bytes.slice(offset as usize..(offset + size) as usize));
+                }
+            }
+        })?;
         let mut prepared = Vec::with_capacity(draws.len());
         for (index, draw) in draws.iter().enumerate() {
-            prepared.push(self.upload_draw(draw, uniform.clone(), (index * stride) as u64)?);
+            let (offset, size) = slots[index];
+            prepared.push(self.upload_draw_in(
+                draw,
+                uniform.clone(),
+                (index * stride) as u64,
+                Some((shared.clone(), offset, size)),
+            )?);
         }
         Ok(PreparedScene { draws: prepared })
     }
@@ -1423,7 +1452,7 @@ impl Renderer {
         };
         let mut view = self
             .queue
-            .write_buffer_with(&surface.colours, 0, size)
+            .write_buffer_with(&surface.colours, surface.colour_offset, size)
             .ok_or("colour stream smaller than the draw")?;
         write_colours(draw, view.slice(..));
         Ok(())
@@ -1483,9 +1512,37 @@ impl Renderer {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("batched colour copies"),
             });
+        // Draws sharing one destination buffer whose slots are back to back
+        // (prepare lays them out in draw order) copy as a single run.
+        let mut run: Option<(usize, u64, u64, u64)> = None; // (draw, source, destination, size)
+        let flush = |run: Option<(usize, u64, u64, u64)>, encoder: &mut wgpu::CommandEncoder| {
+            if let Some((index, source, destination, size)) = run {
+                encoder.copy_buffer_to_buffer(
+                    &upload,
+                    source,
+                    &scene.draws[index].colours,
+                    destination,
+                    size,
+                );
+            }
+        };
         for &(index, _, offset, size) in &eligible {
-            encoder.copy_buffer_to_buffer(&upload, offset, &scene.draws[index].colours, 0, size);
+            let destination = scene.draws[index].colour_offset;
+            run = match run {
+                Some((first, source, start, length))
+                    if scene.draws[first].colours == scene.draws[index].colours
+                        && start + length == destination
+                        && source + length == offset =>
+                {
+                    Some((first, source, start, length + size))
+                }
+                other => {
+                    flush(other, &mut encoder);
+                    Some((index, offset, destination, size))
+                }
+            };
         }
+        flush(run, &mut encoder);
         self.submit_encoder(encoder, encode_started);
         Ok(())
     }
@@ -1501,13 +1558,15 @@ impl Renderer {
 
     /// Grow the colour stream to hold `bytes` (doubling when asked).
     fn grow_colours(&self, surface: &mut GpuDraw, bytes: u64, double: bool) {
-        if bytes > surface.colours.size() {
+        if bytes > surface.colour_capacity {
             let size = if double {
-                bytes.max(surface.colours.size().saturating_mul(2))
+                bytes.max(surface.colour_capacity.saturating_mul(2))
             } else {
                 bytes
             };
             surface.colours = self.vertex_stream("grown retained colours", size);
+            surface.colour_offset = 0;
+            surface.colour_capacity = size;
         }
     }
 
@@ -1525,6 +1584,33 @@ impl Renderer {
         self.grow_colours(surface, vertices * COLOUR_STRIDE, double);
     }
 
+    /// A new vertex-stream buffer of `size` bytes filled by `write` through
+    /// its mapped memory.
+    fn stream_buffer(
+        &self,
+        label: &'static str,
+        size: u64,
+        write: impl FnOnce(wgpu::WriteOnly<'_, [u8]>),
+    ) -> Result<wgpu::Buffer, String> {
+        if size == 0 {
+            return Ok(self.vertex_stream(label, 0));
+        }
+        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some(label),
+            size,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: true,
+        });
+        {
+            let mut range = buffer
+                .get_mapped_range_mut(..)
+                .map_err(|error| format!("map new vertex buffer: {error:?}"))?;
+            write(range.slice(..));
+        }
+        buffer.unmap();
+        Ok(buffer)
+    }
+
     /// New geometry and colour streams holding the draw's vertices, written
     /// straight into the buffers' mapped memory.
     fn vertex_buffers(
@@ -1533,29 +1619,17 @@ impl Renderer {
     ) -> Result<(wgpu::Buffer, wgpu::Buffer), String> {
         validate_expansion(draw)?;
         let vertices = draw.vertices.len() as u64;
-        let make = |label, stride: u64, write: fn(&TexturedDraw<'_>, wgpu::WriteOnly<'_, [u8]>)| {
-            let size = vertices * stride;
-            if size == 0 {
-                return Ok(self.vertex_stream(label, 0));
-            }
-            let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some(label),
-                size,
-                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: true,
-            });
-            {
-                let mut range = buffer
-                    .get_mapped_range_mut(..)
-                    .map_err(|error| format!("map new vertex buffer: {error:?}"))?;
-                write(draw, range.slice(..));
-            }
-            buffer.unmap();
-            Ok::<_, String>(buffer)
-        };
         Ok((
-            make("textured scene vertices", STATIC_STRIDE, write_static)?,
-            make("textured scene colours", COLOUR_STRIDE, write_colours)?,
+            self.stream_buffer(
+                "textured scene vertices",
+                vertices * STATIC_STRIDE,
+                |bytes| write_static(draw, bytes),
+            )?,
+            self.stream_buffer(
+                "textured scene colours",
+                vertices * COLOUR_STRIDE,
+                |bytes| write_colours(draw, bytes),
+            )?,
         ))
     }
 
@@ -1564,20 +1638,26 @@ impl Renderer {
     /// temporary `Vec` that `write_buffer` would copy again.
     fn write_vertices(&self, surface: &GpuDraw, draw: &TexturedDraw<'_>) {
         let vertices = draw.vertices.len() as u64;
-        for (buffer, stride, write) in [
+        for (buffer, offset, stride, write) in [
             (
                 &surface.vertices,
+                0,
                 STATIC_STRIDE,
                 write_static as fn(&TexturedDraw<'_>, wgpu::WriteOnly<'_, [u8]>),
             ),
-            (&surface.colours, COLOUR_STRIDE, write_colours),
+            (
+                &surface.colours,
+                surface.colour_offset,
+                COLOUR_STRIDE,
+                write_colours,
+            ),
         ] {
             let Some(size) = wgpu::BufferSize::new(vertices * stride) else {
                 continue;
             };
             let mut view = self
                 .queue
-                .write_buffer_with(buffer, 0, size)
+                .write_buffer_with(buffer, offset, size)
                 .expect("vertex buffers hold the draw (checked by the caller)");
             write(draw, view.slice(..));
         }
@@ -1696,7 +1776,7 @@ impl Renderer {
                     &colour_upload,
                     colour_offset,
                     &surface.colours,
-                    0,
+                    surface.colour_offset,
                     vertices * COLOUR_STRIDE,
                 );
             }
@@ -1837,7 +1917,38 @@ impl Renderer {
         camera: wgpu::Buffer,
         camera_offset: u64,
     ) -> Result<GpuDraw, String> {
-        let (vertices, colours) = self.vertex_buffers(draw)?;
+        self.upload_draw_in(draw, camera, camera_offset, None)
+    }
+
+    /// `upload_draw`, with the colours already written into a slot of a
+    /// shared buffer: `(buffer, offset, capacity)`.
+    fn upload_draw_in(
+        &self,
+        draw: &TexturedDraw<'_>,
+        camera: wgpu::Buffer,
+        camera_offset: u64,
+        shared: Option<(wgpu::Buffer, u64, u64)>,
+    ) -> Result<GpuDraw, String> {
+        let (vertices, colours, colour_offset, colour_capacity) = match shared {
+            Some((buffer, offset, capacity)) => {
+                validate_expansion(draw)?;
+                (
+                    self.stream_buffer(
+                        "textured scene vertices",
+                        draw.vertices.len() as u64 * STATIC_STRIDE,
+                        |bytes| write_static(draw, bytes),
+                    )?,
+                    buffer,
+                    offset,
+                    capacity,
+                )
+            }
+            None => {
+                let (vertices, colours) = self.vertex_buffers(draw)?;
+                let capacity = colours.size();
+                (vertices, colours, 0, capacity)
+            }
+        };
         let (texture, texture_view) = self.upload_primary(draw)?;
         let secondary = draw
             .secondary
@@ -1895,6 +2006,8 @@ impl Renderer {
             world_overlay: false,
             vertices,
             colours,
+            colour_offset,
+            colour_capacity,
             count: draw.vertices.len() as u32,
             texture,
             texture_view,
@@ -2327,7 +2440,7 @@ impl Renderer {
                 );
                 pass.set_bind_group(0, &draw.bind_group, &[]);
                 pass.set_vertex_buffer(0, draw.vertices.slice(..));
-                pass.set_vertex_buffer(1, draw.colours.slice(..));
+                pass.set_vertex_buffer(1, draw.colours.slice(draw.colour_offset..));
                 if draw.mode == SurfaceMode::Stars && self.star_size.is_some() {
                     pass.draw(0..6, 0..draw.count);
                 } else {
@@ -3225,7 +3338,7 @@ mod depth_tests {
         assert_eq!(scene.draws[0].count, 9);
         assert_eq!(scene.draws[1].count, 0);
         assert!(scene.draws[0].vertices.size() >= 9 * STATIC_STRIDE);
-        assert!(scene.draws[0].colours.size() >= 9 * COLOUR_STRIDE);
+        assert!(scene.draws[0].colour_capacity >= 9 * COLOUR_STRIDE);
         for (draw, camera) in scene.draws.iter().zip(&cameras) {
             assert_eq!(&draw.camera, camera);
             assert_eq!(draw.mode, SurfaceMode::Diagnostic);
