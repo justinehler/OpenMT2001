@@ -109,7 +109,13 @@ impl PropertySource {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RequestError {
     Retired,
+    /// The worker, the protocol or the owner broke. Latched: every later
+    /// request fails the same way.
     Failed(String),
+    /// This one request was refused and nothing was changed. The sequence did
+    /// not advance and the next request is served normally. Only a read-only
+    /// boundary (`RawCapture`, a save's camera cut) can be refused this way.
+    Rejected(String),
 }
 impl From<String> for RequestError {
     fn from(error: String) -> Self {
@@ -125,7 +131,7 @@ impl std::fmt::Display for RequestError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Retired => f.write_str("Camera generation explicitly retired"),
-            Self::Failed(error) => f.write_str(error),
+            Self::Failed(error) | Self::Rejected(error) => f.write_str(error),
         }
     }
 }
@@ -300,6 +306,13 @@ pub enum Boundary {
     RawCapture,
     CurrentPose,
     Sample(u32),
+}
+impl Boundary {
+    /// A boundary that reads and changes nothing, so a refusal needs no
+    /// recovery: the requester gets an error and the bridge carries on.
+    fn refusable(self) -> bool {
+        matches!(self, Self::RawCapture)
+    }
 }
 impl Operation {
     fn boundary(&self) -> Boundary {
@@ -1019,6 +1032,7 @@ impl Inbox {
         };
         let boundary = request.operation.boundary();
         let mut service_error = None;
+        let mut refused = false;
         let result: Result<Ack, String> = (|| {
             if request.generation != self.generation || request.sequence != self.next {
                 return Err("Camera request generation/sequence mismatch".into());
@@ -1049,7 +1063,13 @@ impl Inbox {
                 service_error = Some(error.clone());
                 return Err(error.to_string());
             }
-            let observation = applied?;
+            let observation = match applied {
+                Ok(observation) => observation,
+                Err(error) => {
+                    refused = boundary.refusable();
+                    return Err(error);
+                }
+            };
             let subcalls = services.next;
             validate_observation(boundary, &observation)?;
             self.next = following;
@@ -1063,15 +1083,24 @@ impl Inbox {
             })
         })();
         let failure = match &result {
+            // A refused read-only request is answered, not latched.
+            Err(_) if refused => None,
             Err(error) => Some(error.clone()),
             Ok(ack) => ack.observation.finalization_fault.clone(),
         };
+        if refused && let Err(error) = &result {
+            eprintln!("Camera request refused: {error}");
+        }
         request
             .reply
             .stall_send(
-                Reply::Complete(
-                    result.map_err(|error| service_error.unwrap_or_else(|| error.into())),
-                ),
+                Reply::Complete(result.map_err(|error| {
+                    if refused {
+                        RequestError::Rejected(error)
+                    } else {
+                        service_error.unwrap_or_else(|| error.into())
+                    }
+                })),
                 openmt2001::stall_site!("channel send"),
             )
             .map_err(|_| "Camera worker dropped direct reply receiver")?;

@@ -415,9 +415,10 @@ impl SceneInputs {
                             Err(crate::live_host::camera_bridge::RequestError::Retired) => {
                                 cancelled_session!()
                             }
-                            Err(crate::live_host::camera_bridge::RequestError::Failed(error)) => {
-                                host.fail(error)
-                            }
+                            Err(
+                                crate::live_host::camera_bridge::RequestError::Failed(error)
+                                | crate::live_host::camera_bridge::RequestError::Rejected(error),
+                            ) => host.fail(error),
                         }
                         if host.camera_retired() {
                             cancelled_session!();

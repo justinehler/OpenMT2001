@@ -38,6 +38,7 @@ pub(super) fn input_host(assets: Assets, root: &std::path::Path) -> Intro {
     let sidewalk_labels = PreparedScene::default();
     Intro {
         autosave_notice: Default::default(),
+        save_failure_notice: Default::default(),
         software_cursor,
         camera_worker: None,
         camera_worker_failure: None,
