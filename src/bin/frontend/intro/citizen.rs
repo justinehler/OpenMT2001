@@ -200,6 +200,14 @@ impl State {
             self.camera_follow = Some(active);
         }
     }
+    /// Compass return with no strategic pick: the resident that was selected
+    /// at entry is the selection again (its follow runs only if the restored
+    /// camera kind is a follow kind).
+    pub(super) fn leave_strategic(&mut self) {
+        if self.active.is_none() {
+            self.active = self.camera_follow.take();
+        }
+    }
     fn close(&mut self) -> Option<Return> {
         self.camera_follow = None;
         self.cancel_pending();

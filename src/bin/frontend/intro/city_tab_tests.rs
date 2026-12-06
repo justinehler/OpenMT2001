@@ -248,7 +248,7 @@ fn tab_live_round_trip_restores_camera_and_keeps_strategic_selection() {
 }
 
 #[test]
-fn tab_live_resident_round_trip_preserves_follow_camera_without_old_selection() {
+fn tab_live_resident_round_trip_preserves_follow_camera_and_resident_selection() {
     for first_person in [false, true] {
         let mut view = view();
         let epoch = citizen::tests::epoch();
@@ -297,10 +297,9 @@ fn tab_live_resident_round_trip_preserves_follow_camera_without_old_selection() 
             view.service_camera_turns(&selection, None);
             assert!(completed.try_recv().unwrap().is_ok());
             assert_eq!(view.strategic, entering);
-            assert!(
-                view.citizen.active.is_none(),
-                "entry clears the committed resident report"
-            );
+            // Strategic view shows no resident report; the original (Wine) has
+            // the same resident selected again after the return.
+            assert_eq!(view.citizen.active.is_none(), entering);
             assert!(view.citizen.following().is_some());
             if entering {
                 let overhead = view.camera;
@@ -506,7 +505,7 @@ fn g_then_alt_f_keeps_the_resident_selection_and_leaves_the_follow_camera_for_fl
 }
 
 #[test]
-fn g_tab_tab_restores_the_follow_camera_and_clears_only_the_selection() {
+fn g_tab_tab_resumes_the_follow_and_keeps_the_same_resident_selected() {
     let mut run = follow_setup();
     run.cycle();
     let followed = run.raw();
@@ -515,14 +514,14 @@ fn g_tab_tab_restores_the_follow_camera_and_clears_only_the_selection() {
     assert_eq!(run.kind(), 4);
     assert!(
         run.view.citizen.active.is_none(),
-        "0x4baf10 clears the committed selection"
+        "strategic view shows no resident report"
     );
     assert!(run.view.citizen.following().is_some());
     run.tab();
     assert!(!run.view.strategic);
     assert!(
-        run.view.citizen.active.is_none(),
-        "no old selection returns"
+        run.view.citizen.active.is_some(),
+        "Wine: the same resident is selected again after Tab Tab"
     );
     assert_eq!(run.raw(), followed, "the saved camera record returns whole");
     assert_eq!(run.kind(), 9);
@@ -541,12 +540,12 @@ fn g_tab_tab_restores_the_follow_camera_and_clears_only_the_selection() {
     run.follow_frame();
     assert_eq!(run.kind(), 9);
     assert_ne!(run.view.camera.target, before.target);
-    // G now starts from the first household again: nothing is selected.
-    assert_eq!(run.cycle(), [None]);
+    // The resident is still selected, so G advances from it.
+    assert_eq!(run.cycle(), [Some(run.snapshot_id)]);
 }
 
 #[test]
-fn g_alt_f_tab_tab_returns_to_flight_with_no_selection_and_no_follow() {
+fn g_alt_f_tab_tab_returns_to_flight_with_the_selection_and_no_follow() {
     let mut run = follow_setup();
     run.cycle();
     run.alt_f();
@@ -560,14 +559,20 @@ fn g_alt_f_tab_tab_returns_to_flight_with_no_selection_and_no_follow() {
     // The saved record is the flight camera: Tab never returns to the follow.
     assert_eq!(run.kind(), 0);
     assert_eq!(run.raw(), flight);
-    assert!(run.view.citizen.active.is_none(), "selection stays cleared");
-    assert!(!run.view.resident_camera_runs());
+    assert!(
+        run.view.citizen.active.is_some(),
+        "Wine: the resident stays selected after Tab Tab"
+    );
+    assert!(
+        !run.view.resident_camera_runs(),
+        "the follow does not resume"
+    );
     let flown = run.view.camera;
     run.follow_frame();
     assert_eq!(run.kind(), 0);
     assert_eq!(run.view.camera.eye, flown.eye);
-    // Leaving flight is a new selection: G selects and follows again.
-    assert_eq!(run.cycle(), [None]);
+    // Leaving flight is a new selection: G advances and follows again.
+    assert_eq!(run.cycle(), [Some(run.snapshot_id)]);
     assert_eq!(run.kind(), 9);
     assert!(run.view.citizen.active.is_some());
 }

@@ -221,6 +221,12 @@ impl Inspection {
                         view.planning = None;
                         view.planning_pending = None;
                     }
+                    if !state.strategic && view.strategic && state.active.selected.is_none() {
+                        // Observed in the original (Wine, G Tab Tab and G Alt+F
+                        // Tab Tab): with nothing picked in strategic view the
+                        // resident is still the selection after the return.
+                        view.citizen.leave_strategic();
+                    }
                     if state.active.selected != view.selected {
                         view.hide_adjustment();
                     }
