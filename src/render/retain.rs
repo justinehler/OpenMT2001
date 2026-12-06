@@ -15,8 +15,10 @@ pub struct DrawFingerprint {
     pub mode: SurfaceMode,
     pub count: u32,
     pub world_overlay: bool,
-    /// Hash of the submitted vertices' bytes.
+    /// Hash of the submitted geometry stream's bytes.
     pub vertices: u64,
+    /// Hash of the submitted colour stream's bytes.
+    pub colours: u64,
     /// Hash of the 96-byte camera and fog slot.
     pub camera: u64,
     pub texture: [u32; 3],
@@ -112,7 +114,6 @@ impl Renderer {
                 *flag = true;
             }
         }
-        let _images = self.share_image_lookups();
         let mut kept = Vec::with_capacity(count);
         let mut updates = Vec::new();
         for (index, (old, (before, after))) in previous
@@ -132,7 +133,7 @@ impl Renderer {
                 }
             } else {
                 // Same slot of the shared camera allocation as before.
-                kept.push(self.upload_draw(after, old.camera.clone(), old.camera_offset, None)?);
+                kept.push(self.upload_draw(after, old.camera.clone(), old.camera_offset)?);
             }
         }
         let mut scene = PreparedScene {
@@ -155,7 +156,7 @@ impl Renderer {
     pub fn fingerprint(&self, scene: &PreparedScene) -> Result<Vec<DrawFingerprint>, String> {
         let mut sources: Vec<&wgpu::Buffer> = Vec::new();
         for draw in &scene.draws {
-            for buffer in [&draw.vertices, &draw.camera] {
+            for buffer in [&draw.vertices, &draw.colours, &draw.camera] {
                 if !sources.contains(&buffer) {
                     sources.push(buffer);
                 }
@@ -203,14 +204,17 @@ impl Renderer {
             .draws
             .iter()
             .map(|draw| {
-                let start = at(&draw.vertices) + draw.vertex_offset as usize;
-                let vertices = &bytes[start..start + draw.count as usize * 56];
+                let start = at(&draw.vertices);
+                let vertices = &bytes[start..start + draw.count as usize * STATIC_STRIDE as usize];
+                let cstart = at(&draw.colours) + draw.colour_offset as usize;
+                let colours = &bytes[cstart..cstart + draw.count as usize * COLOUR_STRIDE as usize];
                 let slot = at(&draw.camera) + draw.camera_offset as usize;
                 DrawFingerprint {
                     mode: draw.mode,
                     count: draw.count,
                     world_overlay: draw.world_overlay,
                     vertices: hash_bytes(vertices),
+                    colours: hash_bytes(colours),
                     camera: hash_bytes(&bytes[slot..slot + 96]),
                     texture: dimensions(&draw.texture),
                     secondary: draw
