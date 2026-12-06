@@ -847,7 +847,7 @@ fn run_scenario_eight_utility_income_auctions(
             assert!(acquired.is_disjoint(&lost));
             assert!(acquired.is_subset(&requested) && lost.is_subset(&requested));
             writeln!(std::io::stdout(),"Scenario8 utility frontier caps{caps:?} requested{requested:?} acquired{acquired:?} lost{lost:?} cash{} profit{} reached{} result{:?} settlements{settlement_rows:?}",
-                session.world.ledgers.players[0].cash, super::campaign_metric(&session, &image, 3),
+                session.world.ledgers.players[0].cash, result.map_or_else(|| super::campaign_metric(&session, &image, 3), |_| f32::NAN),
                 session.world.objective.reached[0], result.map(|dialog| dialog.context)).unwrap();
             if horizon_day > 2 && result.is_none() {
                 assert!(session.world.clock.calendar[4] >= horizon_day,
@@ -868,7 +868,16 @@ fn run_scenario_eight_utility_income_auctions(
                 assert_eq!(requested.len(), targets.len(), "Scenario8 did not offer all four utilities");
                 assert!(!settlement_rows.is_empty(), "Scenario8 did not measure a daily utility payout");
                 assert!(!acquired.is_empty(), "Scenario8 legal utility auctions yielded no human lease to measure");
-                if let Some(dialog) = result {
+                if let Some(dialog) = result.filter(|dialog| dialog.context != 0) {
+                    // With the original's initial prices an opponent reaches the
+                    // profit objective first (slot 2 at day 11, hour 20, tick
+                    // 201825 on this engine); the human's passive utility income
+                    // never does. The result removes the human's player record,
+                    // so there is no profit to read afterwards.
+                    check_frontier_result(&session, dialog);
+                    writeln!(std::io::stdout(), "Scenario8 utility horizon: opponent slot{} reached the profit objective first at day{} hour{} tick{}",
+                        dialog.context, session.world.clock.calendar[4], session.world.clock.hour(), session.world.clock.timing[0]).unwrap();
+                } else if let Some(dialog) = result {
                     assert_eq!(dialog.context, 0);
                     assert_eq!(session.world.objective.reached[0], 1);
                     host.human_dialog_reply(&mut session, &assets, crate::human_dialog::Reply {

@@ -1,19 +1,47 @@
 //! Shared GPU drawing. Host window creation and capture live outside.
 //! Prepared lighting and material state are supplied by the scene caller.
-use std::{
-    cell::RefCell,
-    collections::VecDeque,
-    hash::{Hash, Hasher},
-    sync::Arc,
-};
+use std::{cell::RefCell, collections::VecDeque, sync::Arc};
 use wgpu::util::DeviceExt;
 
 // A bounded content cache also serves transient GUI scenes: their geometry can
 // change each frame while original texture pages remain identical. Keep owned
 // bytes and compare them after hashing, so recycled pointers/hash collisions
 // cannot accidentally select another image.
-const TEXTURE_CACHE_BYTES: usize = 64 * 1024 * 1024;
-const TEXTURE_CACHE_ENTRIES: usize = 1024;
+//
+// A developed city holds about 700 distinct images, counted at about 80 MB
+// (the CPU copy plus an upper bound for the GPU image and its mips; the GPU
+// share is the textures the city's draws hold anyway). Every city refresh
+// prepares all of them again. With a 64 MB budget the least recently used
+// 400 or so were evicted just before they were needed, so each refresh
+// uploaded and mipped them again: a stall about once a second. The budget
+// keeps more than twice that working set; entries beyond it are evicted
+// oldest first as before.
+const TEXTURE_CACHE_BYTES: usize = 192 * 1024 * 1024;
+const TEXTURE_CACHE_ENTRIES: usize = 2048;
+
+/// Cache key for an image's bytes. Only a lookup key (entries are confirmed by
+/// comparing the bytes), so it needs to be fast and well spread, not secure:
+/// the standard hasher spent about 25 ms per city refresh on it.
+fn content_hash(bytes: &[u8]) -> u64 {
+    const MULTIPLIER: u64 = 0x9e37_79b9_7f4a_7c15;
+    fn absorb(state: &mut [u64; 2], block: &[u8; 16]) {
+        let (low, high) = block.split_at(8);
+        for (lane, word) in state.iter_mut().zip([low, high]) {
+            let word = u64::from_le_bytes(word.try_into().expect("eight bytes"));
+            *lane = (lane.rotate_left(23) ^ word).wrapping_mul(MULTIPLIER);
+        }
+    }
+    let mut state = [bytes.len() as u64, MULTIPLIER];
+    let (blocks, remainder) = bytes.as_chunks::<16>();
+    for block in blocks {
+        absorb(&mut state, block);
+    }
+    let mut tail = [0u8; 16];
+    tail[..remainder.len()].copy_from_slice(remainder);
+    absorb(&mut state, &tail);
+    let mixed = state[0] ^ state[1].rotate_left(32);
+    (mixed ^ (mixed >> 29)).wrapping_mul(MULTIPLIER) ^ (mixed >> 32)
+}
 struct CachedTexture {
     key: (u32, u32, bool, bool, u64),
     source_hint: usize,
@@ -30,6 +58,11 @@ struct TextureCache {
 
 // Original D3D8 sampling/blending uses normalized channel values without
 // automatic sRGB transfer. Display gamma is a separate presentation concern.
+/// Bytes per vertex in the geometry stream (position, UV, secondary UV, alpha)
+/// and in the colour stream (diffuse, specular).
+const STATIC_STRIDE: u64 = 32;
+const COLOUR_STRIDE: u64 = 24;
+
 pub const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 pub const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
@@ -306,6 +339,12 @@ struct GpuDraw {
     mode: SurfaceMode,
     world_overlay: bool,
     vertices: wgpu::Buffer,
+    /// Colour stream: a slot of `colour_capacity` bytes at `colour_offset` in
+    /// a buffer that `prepare` shares between all its draws (a draw that
+    /// outgrows its slot gets a buffer of its own).
+    colours: wgpu::Buffer,
+    colour_offset: u64,
+    colour_capacity: u64,
     count: u32,
     texture: wgpu::Texture,
     texture_view: wgpu::TextureView,
@@ -719,22 +758,44 @@ impl Renderer {
                         },
                         ..Default::default()
                     },
-                    buffers: &[Some(wgpu::VertexBufferLayout {
-                        array_stride: 56,
-                        step_mode: if scaled_stars {
-                            wgpu::VertexStepMode::Instance
-                        } else {
-                            wgpu::VertexStepMode::Vertex
-                        },
-                        attributes: &wgpu::vertex_attr_array![
-                            0 => Float32x3,
-                            1 => Float32x3,
-                            2 => Float32x2,
-                            3 => Float32x3,
-                            4 => Float32x2,
-                            5 => Float32
-                        ],
-                    })],
+                    // Two streams: geometry that only moves with the scene, and
+                    // the colours a relight rewrites on its own.
+                    buffers: &[
+                        Some(wgpu::VertexBufferLayout {
+                            array_stride: STATIC_STRIDE,
+                            step_mode: if scaled_stars {
+                                wgpu::VertexStepMode::Instance
+                            } else {
+                                wgpu::VertexStepMode::Vertex
+                            },
+                            attributes: &wgpu::vertex_attr_array![
+                                0 => Float32x3,
+                                2 => Float32x2,
+                                4 => Float32x2,
+                                5 => Float32
+                            ],
+                        }),
+                        Some(wgpu::VertexBufferLayout {
+                            array_stride: COLOUR_STRIDE,
+                            step_mode: if scaled_stars {
+                                wgpu::VertexStepMode::Instance
+                            } else {
+                                wgpu::VertexStepMode::Vertex
+                            },
+                            attributes: &[
+                                wgpu::VertexAttribute {
+                                    format: wgpu::VertexFormat::Float32x3,
+                                    offset: 0,
+                                    shader_location: 1,
+                                },
+                                wgpu::VertexAttribute {
+                                    format: wgpu::VertexFormat::Float32x3,
+                                    offset: 12,
+                                    shader_location: 3,
+                                },
+                            ],
+                        }),
+                    ],
                 },
                 primitive: wgpu::PrimitiveState {
                     topology: if mode == SurfaceMode::Stars && !scaled_stars {
@@ -1073,9 +1134,33 @@ impl Renderer {
                 contents: &uniforms,
                 usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             });
+        // One buffer holds every draw's colours, so a relight can rewrite them
+        // with a few large copies; each draw reads its own slot of it.
+        let mut slots = Vec::with_capacity(draws.len());
+        let mut colour_bytes = 0u64;
+        for draw in draws {
+            validate_expansion(draw)?;
+            let size = draw.vertices.len() as u64 * COLOUR_STRIDE;
+            slots.push((colour_bytes, size));
+            colour_bytes += size;
+        }
+        let shared = self.stream_buffer("retained scene colours", colour_bytes, |bytes| {
+            let mut bytes = bytes;
+            for (draw, &(offset, size)) in draws.iter().zip(&slots) {
+                if size != 0 {
+                    write_colours(draw, bytes.slice(offset as usize..(offset + size) as usize));
+                }
+            }
+        })?;
         let mut prepared = Vec::with_capacity(draws.len());
         for (index, draw) in draws.iter().enumerate() {
-            prepared.push(self.upload_draw(draw, uniform.clone(), (index * stride) as u64)?);
+            let (offset, size) = slots[index];
+            prepared.push(self.upload_draw_in(
+                draw,
+                uniform.clone(),
+                (index * stride) as u64,
+                Some((shared.clone(), offset, size)),
+            )?);
         }
         Ok(PreparedScene { draws: prepared })
     }
@@ -1271,7 +1356,7 @@ impl Renderer {
         fog: Option<EyeFog>,
     ) -> Result<(), String> {
         let caller = std::panic::Location::caller();
-        let needed = draw.vertices.len() as u64 * 56;
+        let needed = draw.vertices.len() as u64 * STATIC_STRIDE;
         let surface = scene
             .draws
             .get_mut(index)
@@ -1309,14 +1394,10 @@ impl Renderer {
                     surface.vertices.size()
                 ),
             );
-            surface.vertices = self.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("grown retained vertices"),
-                size,
-                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
+            surface.vertices = self.vertex_stream("grown retained vertices", size);
         }
-        let expanded = expand_vertices(draw)?;
+        self.grow_colours(surface, draw.vertices.len() as u64 * COLOUR_STRIDE, true);
+        validate_expansion(draw)?;
         let values = camera_uniform(draw.mode, draw.view_projection.unwrap_or(camera), fog)?;
         if let Some(secondary) = self.retained_facade_image(draw)? {
             self.bind_retained_facade(surface, secondary);
@@ -1327,10 +1408,7 @@ impl Renderer {
             surface.camera_offset,
             bytemuck::cast_slice(&values),
         );
-        if !expanded.is_empty() {
-            self.queue
-                .write_buffer(&surface.vertices, 0, bytemuck::cast_slice(&expanded));
-        }
+        self.write_vertices(surface, draw);
         surface.count = draw.vertices.len() as u32;
         Ok(())
     }
@@ -1353,15 +1431,7 @@ impl Renderer {
         if !retained_material_compatible(surface.mode, draw.mode) {
             return Err("dynamic surface material changed".into());
         }
-        let bytes = draw.vertices.len() as u64 * 56;
-        if bytes > surface.vertices.size() {
-            surface.vertices = self.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("live population vertices"),
-                size: bytes,
-                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
-        }
+        self.grow_streams(surface, draw.vertices.len() as u64, false);
         self.update_surface(scene, index, draw, camera, fog)
     }
 
@@ -1380,26 +1450,245 @@ impl Renderer {
         if !retained_material_compatible(surface.mode, draw.mode) {
             return Err("dynamic surface material changed".into());
         }
-        let expanded = expand_vertices(draw)?;
+        validate_expansion(draw)?;
         if let Some(secondary) = self.retained_facade_image(draw)? {
             self.bind_retained_facade(surface, secondary);
         }
         surface.mode = draw.mode;
-        let bytes = draw.vertices.len() as u64 * 56;
-        if bytes > surface.vertices.size() {
-            surface.vertices = self.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("live population vertices"),
-                size: bytes,
-                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
-        }
-        if !expanded.is_empty() {
-            self.queue
-                .write_buffer(&surface.vertices, 0, bytemuck::cast_slice(&expanded));
-        }
+        self.grow_streams(surface, draw.vertices.len() as u64, false);
+        self.write_vertices(surface, draw);
         surface.count = draw.vertices.len() as u32;
         Ok(())
+    }
+
+    /// Update only the colour stream (diffuse and specular) of a draw whose
+    /// geometry, material and vertex count are as last uploaded. This is what
+    /// a relight changes; anything else falls back to a full update.
+    pub fn update_colours(
+        &self,
+        scene: &mut PreparedScene,
+        index: usize,
+        draw: &TexturedDraw<'_>,
+    ) -> Result<(), String> {
+        let surface = scene.draws.get(index).ok_or("missing retained surface")?;
+        if surface.mode != draw.mode || surface.count as usize != draw.vertices.len() {
+            return self.update_dynamic_vertices(scene, index, draw);
+        }
+        validate_expansion(draw)?;
+        let Some(size) = wgpu::BufferSize::new(draw.vertices.len() as u64 * COLOUR_STRIDE) else {
+            return Ok(());
+        };
+        let mut view = self
+            .queue
+            .write_buffer_with(&surface.colours, surface.colour_offset, size)
+            .ok_or("colour stream smaller than the draw")?;
+        write_colours(draw, view.slice(..));
+        Ok(())
+    }
+
+    /// `update_colours` for many draws at once: one mapped upload buffer holds
+    /// every draw's colours and one encoder copies them into place, instead of
+    /// a staging allocation per draw. Draws that are not colour-only
+    /// (different material or vertex count) take the full update.
+    pub fn update_colours_batch(
+        &self,
+        scene: &mut PreparedScene,
+        updates: &[(usize, TexturedDraw<'_>)],
+    ) -> Result<(), String> {
+        let mut eligible = Vec::with_capacity(updates.len());
+        let mut bytes = 0u64;
+        for (index, draw) in updates {
+            let surface = scene.draws.get(*index).ok_or("missing retained surface")?;
+            if surface.mode != draw.mode || surface.count as usize != draw.vertices.len() {
+                self.update_dynamic_vertices(scene, *index, draw)?;
+                continue;
+            }
+            validate_expansion(draw)?;
+            let size = draw.vertices.len() as u64 * COLOUR_STRIDE;
+            if size != 0 {
+                eligible.push((*index, draw, bytes, size));
+                bytes += size;
+            }
+        }
+        if eligible.is_empty() {
+            return Ok(());
+        }
+        if bytes > self.device.limits().max_buffer_size {
+            for (index, draw, _, _) in eligible {
+                self.update_colours(scene, index, draw)?;
+            }
+            return Ok(());
+        }
+        let upload = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("batched colour upload"),
+            size: bytes,
+            usage: wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: true,
+        });
+        {
+            let mut range = upload
+                .get_mapped_range_mut(..)
+                .map_err(|error| format!("map colour upload: {error:?}"))?;
+            for &(_, draw, offset, size) in &eligible {
+                write_colours(draw, range.slice(offset as usize..(offset + size) as usize));
+            }
+        }
+        upload.unmap();
+        let encode_started = self.profile_encode_started();
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("batched colour copies"),
+            });
+        // Draws sharing one destination buffer whose slots are back to back
+        // (prepare lays them out in draw order) copy as a single run.
+        let mut run: Option<(usize, u64, u64, u64)> = None; // (draw, source, destination, size)
+        let flush = |run: Option<(usize, u64, u64, u64)>, encoder: &mut wgpu::CommandEncoder| {
+            if let Some((index, source, destination, size)) = run {
+                encoder.copy_buffer_to_buffer(
+                    &upload,
+                    source,
+                    &scene.draws[index].colours,
+                    destination,
+                    size,
+                );
+            }
+        };
+        for &(index, _, offset, size) in &eligible {
+            let destination = scene.draws[index].colour_offset;
+            run = match run {
+                Some((first, source, start, length))
+                    if scene.draws[first].colours == scene.draws[index].colours
+                        && start + length == destination
+                        && source + length == offset =>
+                {
+                    Some((first, source, start, length + size))
+                }
+                other => {
+                    flush(other, &mut encoder);
+                    Some((index, offset, destination, size))
+                }
+            };
+        }
+        flush(run, &mut encoder);
+        self.submit_encoder(encoder, encode_started);
+        Ok(())
+    }
+
+    fn vertex_stream(&self, label: &'static str, size: u64) -> wgpu::Buffer {
+        self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some(label),
+            size,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        })
+    }
+
+    /// Grow the colour stream to hold `bytes` (doubling when asked).
+    fn grow_colours(&self, surface: &mut GpuDraw, bytes: u64, double: bool) {
+        if bytes > surface.colour_capacity {
+            let size = if double {
+                bytes.max(surface.colour_capacity.saturating_mul(2))
+            } else {
+                bytes
+            };
+            surface.colours = self.vertex_stream("grown retained colours", size);
+            surface.colour_offset = 0;
+            surface.colour_capacity = size;
+        }
+    }
+
+    /// Grow both streams to hold `vertices` vertices.
+    fn grow_streams(&self, surface: &mut GpuDraw, vertices: u64, double: bool) {
+        let bytes = vertices * STATIC_STRIDE;
+        if bytes > surface.vertices.size() {
+            let size = if double {
+                bytes.max(surface.vertices.size().saturating_mul(2))
+            } else {
+                bytes
+            };
+            surface.vertices = self.vertex_stream("live population vertices", size);
+        }
+        self.grow_colours(surface, vertices * COLOUR_STRIDE, double);
+    }
+
+    /// A new vertex-stream buffer of `size` bytes filled by `write` through
+    /// its mapped memory.
+    fn stream_buffer(
+        &self,
+        label: &'static str,
+        size: u64,
+        write: impl FnOnce(wgpu::WriteOnly<'_, [u8]>),
+    ) -> Result<wgpu::Buffer, String> {
+        if size == 0 {
+            return Ok(self.vertex_stream(label, 0));
+        }
+        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some(label),
+            size,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: true,
+        });
+        {
+            let mut range = buffer
+                .get_mapped_range_mut(..)
+                .map_err(|error| format!("map new vertex buffer: {error:?}"))?;
+            write(range.slice(..));
+        }
+        buffer.unmap();
+        Ok(buffer)
+    }
+
+    /// New geometry and colour streams holding the draw's vertices, written
+    /// straight into the buffers' mapped memory.
+    fn vertex_buffers(
+        &self,
+        draw: &TexturedDraw<'_>,
+    ) -> Result<(wgpu::Buffer, wgpu::Buffer), String> {
+        validate_expansion(draw)?;
+        let vertices = draw.vertices.len() as u64;
+        Ok((
+            self.stream_buffer(
+                "textured scene vertices",
+                vertices * STATIC_STRIDE,
+                |bytes| write_static(draw, bytes),
+            )?,
+            self.stream_buffer(
+                "textured scene colours",
+                vertices * COLOUR_STRIDE,
+                |bytes| write_colours(draw, bytes),
+            )?,
+        ))
+    }
+
+    /// Write a validated draw's vertices into both streams of `surface`,
+    /// straight into the queue's staging memory rather than through a
+    /// temporary `Vec` that `write_buffer` would copy again.
+    fn write_vertices(&self, surface: &GpuDraw, draw: &TexturedDraw<'_>) {
+        let vertices = draw.vertices.len() as u64;
+        for (buffer, offset, stride, write) in [
+            (
+                &surface.vertices,
+                0,
+                STATIC_STRIDE,
+                write_static as fn(&TexturedDraw<'_>, wgpu::WriteOnly<'_, [u8]>),
+            ),
+            (
+                &surface.colours,
+                surface.colour_offset,
+                COLOUR_STRIDE,
+                write_colours,
+            ),
+        ] {
+            let Some(size) = wgpu::BufferSize::new(vertices * stride) else {
+                continue;
+            };
+            let mut view = self
+                .queue
+                .write_buffer_with(buffer, offset, size)
+                .expect("vertex buffers hold the draw (checked by the caller)");
+            write(draw, view.slice(..));
+        }
     }
 
     /// Copy camera-dependent geometry with one temporary upload allocation.
@@ -1424,9 +1713,10 @@ impl Renderer {
         upload_limit: u64,
     ) -> Result<(), String> {
         let oversized = updates.iter().fold(0u64, |bytes, (_, draw)| {
-            bytes.saturating_add(draw.vertices.len() as u64 * 56)
+            bytes.saturating_add(draw.vertices.len() as u64 * (STATIC_STRIDE + COLOUR_STRIDE))
         }) > upload_limit;
-        let mut expanded = Vec::<[f32; 14]>::new();
+        let mut geometry = Vec::<[f32; 8]>::new();
+        let mut colours = Vec::<[f32; 6]>::new();
         let mut copies = Vec::with_capacity(updates.len());
         let mut facades = Vec::new();
         for (index, draw) in updates {
@@ -1434,16 +1724,22 @@ impl Renderer {
             if !retained_material_compatible(surface.mode, draw.mode) {
                 return Err("dynamic surface material changed".into());
             }
-            let offset = expanded.len() as u64 * 56;
-            let vertices = expand_vertices(draw)?;
+            validate_expansion(draw)?;
+            let offsets = (
+                geometry.len() as u64 * STATIC_STRIDE,
+                colours.len() as u64 * COLOUR_STRIDE,
+            );
             if let Some(secondary) = self.retained_facade_image(draw)? {
                 facades.push((*index, secondary));
             }
-            let bytes = vertices.len() as u64 * 56;
             if !oversized {
-                expanded.extend(vertices);
+                for (i, vertex) in draw.vertices.iter().enumerate() {
+                    let expanded = expand_vertex(draw, i, vertex);
+                    geometry.push(static_half(&expanded));
+                    colours.push(colour_half(&expanded));
+                }
             }
-            copies.push((*index, draw.vertices.len() as u32, offset, bytes));
+            copies.push((*index, draw.vertices.len() as u32, offsets));
         }
         // Several individually valid surfaces can exceed the limit for one
         // upload allocation. Preserve the existing per-surface path in that
@@ -1451,7 +1747,7 @@ impl Renderer {
         // Oversized input is validated one surface at a time above, without
         // allocating a concatenation of the complete scene.
         if oversized {
-            drop(expanded);
+            drop((geometry, colours));
             for (index, draw) in updates {
                 self.update_dynamic_vertices(scene, *index, draw)?;
             }
@@ -1463,42 +1759,53 @@ impl Renderer {
         for (index, secondary) in facades {
             self.bind_retained_facade(&mut scene.draws[index], secondary);
         }
-        for &(index, count, _, bytes) in &copies {
+        for &(index, count, _) in &copies {
             let surface = &mut scene.draws[index];
-            if bytes > surface.vertices.size() {
-                surface.vertices = self.device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some("live population vertices"),
-                    size: bytes,
-                    usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                    mapped_at_creation: false,
-                });
-            }
+            self.grow_streams(surface, u64::from(count), false);
             surface.count = count;
         }
-        if expanded.is_empty() {
+        if geometry.is_empty() {
             return Ok(());
         }
-        let upload = self
-            .device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("batched dynamic vertex upload"),
-                contents: bytemuck::cast_slice(&expanded),
-                usage: wgpu::BufferUsages::COPY_SRC,
-            });
+        let upload = |label, contents: &[u8]| {
+            self.device
+                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some(label),
+                    contents,
+                    usage: wgpu::BufferUsages::COPY_SRC,
+                })
+        };
+        let geometry_upload = upload(
+            "batched dynamic geometry upload",
+            bytemuck::cast_slice(&geometry),
+        );
+        let colour_upload = upload(
+            "batched dynamic colour upload",
+            bytemuck::cast_slice(&colours),
+        );
         let encode_started = self.profile_encode_started();
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("batched dynamic vertex copies"),
             });
-        for &(index, _, offset, bytes) in &copies {
-            if bytes != 0 {
+        for &(index, count, (geometry_offset, colour_offset)) in &copies {
+            let surface = &scene.draws[index];
+            let vertices = u64::from(count);
+            if vertices != 0 {
                 encoder.copy_buffer_to_buffer(
-                    &upload,
-                    offset,
-                    &scene.draws[index].vertices,
+                    &geometry_upload,
+                    geometry_offset,
+                    &surface.vertices,
                     0,
-                    bytes,
+                    vertices * STATIC_STRIDE,
+                );
+                encoder.copy_buffer_to_buffer(
+                    &colour_upload,
+                    colour_offset,
+                    &surface.colours,
+                    surface.colour_offset,
+                    vertices * COLOUR_STRIDE,
                 );
             }
         }
@@ -1638,14 +1945,38 @@ impl Renderer {
         camera: wgpu::Buffer,
         camera_offset: u64,
     ) -> Result<GpuDraw, String> {
-        let expanded = expand_vertices(draw)?;
-        let vertices = self
-            .device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("textured scene vertices"),
-                contents: bytemuck::cast_slice(&expanded),
-                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            });
+        self.upload_draw_in(draw, camera, camera_offset, None)
+    }
+
+    /// `upload_draw`, with the colours already written into a slot of a
+    /// shared buffer: `(buffer, offset, capacity)`.
+    fn upload_draw_in(
+        &self,
+        draw: &TexturedDraw<'_>,
+        camera: wgpu::Buffer,
+        camera_offset: u64,
+        shared: Option<(wgpu::Buffer, u64, u64)>,
+    ) -> Result<GpuDraw, String> {
+        let (vertices, colours, colour_offset, colour_capacity) = match shared {
+            Some((buffer, offset, capacity)) => {
+                validate_expansion(draw)?;
+                (
+                    self.stream_buffer(
+                        "textured scene vertices",
+                        draw.vertices.len() as u64 * STATIC_STRIDE,
+                        |bytes| write_static(draw, bytes),
+                    )?,
+                    buffer,
+                    offset,
+                    capacity,
+                )
+            }
+            None => {
+                let (vertices, colours) = self.vertex_buffers(draw)?;
+                let capacity = colours.size();
+                (vertices, colours, 0, capacity)
+            }
+        };
         let (texture, texture_view) = self.upload_primary(draw)?;
         let secondary = draw
             .secondary
@@ -1702,6 +2033,9 @@ impl Renderer {
             mode: draw.mode,
             world_overlay: false,
             vertices,
+            colours,
+            colour_offset,
+            colour_capacity,
             count: draw.vertices.len() as u32,
             texture,
             texture_view,
@@ -1810,9 +2144,7 @@ impl Renderer {
             cache.entries.push_back(entry);
             return Ok(result);
         }
-        let mut hash = std::collections::hash_map::DefaultHasher::new();
-        rgba.hash(&mut hash);
-        let key = (width, height, mipmaps, mmpx, hash.finish());
+        let key = (width, height, mipmaps, mmpx, content_hash(rgba));
         if let Some(index) = cache
             .entries
             .iter()
@@ -2134,6 +2466,7 @@ impl Renderer {
                 );
                 pass.set_bind_group(0, &draw.bind_group, &[]);
                 pass.set_vertex_buffer(0, draw.vertices.slice(..));
+                pass.set_vertex_buffer(1, draw.colours.slice(draw.colour_offset..));
                 if draw.mode == SurfaceMode::Stars && self.star_size.is_some() {
                     pass.draw(0..6, 0..draw.count);
                 } else {
@@ -2186,6 +2519,10 @@ mod facade_option_tests;
 
 #[cfg(test)]
 mod anisotropy_tests;
+
+#[cfg(test)]
+#[path = "render/direct_upload_tests.rs"]
+mod direct_upload_tests;
 
 /// No viewport/scissor override outside the opt-in UI pass; its shift retains
 /// the original target-sized calculation exactly.
@@ -2357,7 +2694,8 @@ mod foliage_fog_tests {
     }
 }
 
-fn expand_vertices(draw: &TexturedDraw<'_>) -> Result<Vec<[f32; 14]>, String> {
+/// The consistency checks made before any vertex bytes are built.
+fn validate_expansion(draw: &TexturedDraw<'_>) -> Result<(), String> {
     if draw
         .specular
         .is_some_and(|s| s.len() != draw.vertices.len())
@@ -2388,32 +2726,80 @@ fn expand_vertices(draw: &TexturedDraw<'_>) -> Result<Vec<[f32; 14]>, String> {
     {
         return Err("diffuse alpha and vertex counts differ".into());
     }
-    let expanded: Vec<[f32; 14]> = draw
+    Ok(())
+}
+
+/// One expanded vertex: the eight scene floats, then specular, secondary UV
+/// and the diffuse alpha, in the layout the vertex shader reads.
+fn expand_vertex(draw: &TexturedDraw<'_>, i: usize, v: &[f32; 8]) -> [f32; 14] {
+    let mut out = [0.; 14];
+    out[..8].copy_from_slice(v);
+    // Absence of a per-vertex override means opaque diffuse color.
+    // Zero silently hides alpha-blended original material pages.
+    out[13] = 1.;
+    if let Some(specular) = draw.specular {
+        out[8..11].copy_from_slice(&specular[i]);
+    }
+    if let Some(secondary) = &draw.secondary {
+        out[11..13].copy_from_slice(&secondary.uv[i]);
+        if draw.mode != SurfaceMode::FacadeOpaque {
+            out[13] = f32::from(secondary.diffuse_alpha) / 255.;
+        }
+    }
+    if let Some(alpha) = draw.diffuse_alpha {
+        out[13] = f32::from(alpha[i]) / 255.;
+    }
+    out
+}
+
+/// The geometry half of an expanded vertex: position, UV, secondary UV, alpha.
+fn static_half(e: &[f32; 14]) -> [f32; 8] {
+    [e[0], e[1], e[2], e[6], e[7], e[11], e[12], e[13]]
+}
+
+/// The colour half of an expanded vertex: diffuse, then specular.
+fn colour_half(e: &[f32; 14]) -> [f32; 6] {
+    [e[3], e[4], e[5], e[8], e[9], e[10]]
+}
+
+fn bytes_of<const N: usize, const M: usize>(values: &[f32; N]) -> [u8; M] {
+    let mut out = [0u8; M];
+    out.copy_from_slice(bytemuck::cast_slice(values));
+    out
+}
+
+/// Write the draw's geometry stream (32 bytes a vertex) into mapped memory.
+fn write_static(draw: &TexturedDraw<'_>, bytes: wgpu::WriteOnly<'_, [u8]>) {
+    let (vertices, _) = bytes.into_chunks::<32>();
+    vertices.write_iter(
+        draw.vertices
+            .iter()
+            .enumerate()
+            .map(|(i, vertex)| bytes_of::<8, 32>(&static_half(&expand_vertex(draw, i, vertex)))),
+    );
+}
+
+/// Write the draw's colour stream (24 bytes a vertex) into mapped memory.
+fn write_colours(draw: &TexturedDraw<'_>, bytes: wgpu::WriteOnly<'_, [u8]>) {
+    let (vertices, _) = bytes.into_chunks::<24>();
+    vertices.write_iter(
+        draw.vertices
+            .iter()
+            .enumerate()
+            .map(|(i, vertex)| bytes_of::<6, 24>(&colour_half(&expand_vertex(draw, i, vertex)))),
+    );
+}
+
+/// The whole expanded vertex list of a draw, for tests of the byte layout.
+#[cfg(test)]
+fn expand_vertices(draw: &TexturedDraw<'_>) -> Result<Vec<[f32; 14]>, String> {
+    validate_expansion(draw)?;
+    Ok(draw
         .vertices
         .iter()
         .enumerate()
-        .map(|(i, v)| {
-            let mut out = [0.; 14];
-            out[..8].copy_from_slice(v);
-            // Absence of a per-vertex override means opaque diffuse color.
-            // Zero silently hides alpha-blended original material pages.
-            out[13] = 1.;
-            if let Some(specular) = draw.specular {
-                out[8..11].copy_from_slice(&specular[i]);
-            }
-            if let Some(secondary) = &draw.secondary {
-                out[11..13].copy_from_slice(&secondary.uv[i]);
-                if draw.mode != SurfaceMode::FacadeOpaque {
-                    out[13] = f32::from(secondary.diffuse_alpha) / 255.;
-                }
-            }
-            if let Some(alpha) = draw.diffuse_alpha {
-                out[13] = f32::from(alpha[i]) / 255.;
-            }
-            out
-        })
-        .collect();
-    Ok(expanded)
+        .map(|(i, v)| expand_vertex(draw, i, v))
+        .collect())
 }
 
 #[cfg(all(test, feature = "capture"))]
@@ -2981,7 +3367,8 @@ mod depth_tests {
             .unwrap();
         assert_eq!(scene.draws[0].count, 9);
         assert_eq!(scene.draws[1].count, 0);
-        assert!(scene.draws[0].vertices.size() >= 9 * 56);
+        assert!(scene.draws[0].vertices.size() >= 9 * STATIC_STRIDE);
+        assert!(scene.draws[0].colour_capacity >= 9 * COLOUR_STRIDE);
         for (draw, camera) in scene.draws.iter().zip(&cameras) {
             assert_eq!(&draw.camera, camera);
             assert_eq!(draw.mode, SurfaceMode::Diagnostic);
@@ -3109,6 +3496,62 @@ mod depth_tests {
             assert_eq!(renderer.upload_primary(&draw(mode)).unwrap().0, original);
         }
         assert_eq!(renderer.texture_cache.borrow().entries.len(), 2);
+    }
+
+    #[test]
+    fn content_hash_follows_every_byte_and_the_length() {
+        let image: Vec<u8> = (0..1000u32).map(|i| (i * 7 + i / 13) as u8).collect();
+        assert_eq!(content_hash(&image), content_hash(&image.clone()));
+        let base = content_hash(&image);
+        // Any single changed byte (blocks and the short tail alike) changes the key.
+        for position in (0..image.len()).step_by(3).chain([997, 998, 999]) {
+            let mut changed = image.clone();
+            changed[position] ^= 1;
+            assert_ne!(content_hash(&changed), base, "byte {position}");
+        }
+        // Zero padding of the tail is not the same image as a shorter one.
+        for length in 0..40 {
+            assert_ne!(
+                content_hash(&image[..length]),
+                content_hash(&[&image[..length], &[0]].concat()),
+                "length {length}"
+            );
+        }
+    }
+
+    #[test]
+    fn texture_cache_keeps_a_developed_city_s_working_set_between_refreshes() {
+        let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+        if cfg!(windows) {
+            descriptor.backends = wgpu::Backends::DX12;
+        }
+        let renderer = pollster::block_on(Renderer::new(descriptor)).unwrap();
+        // 520 distinct mipmapped 128 x 128 images count as about 72 MB: more
+        // than the old 64 MB budget, about what a developed city prepares.
+        let images: Vec<Vec<u8>> = (0..520u32)
+            .map(|i| {
+                let mut image = vec![0; 128 * 128 * 4];
+                for (n, byte) in image.iter_mut().enumerate() {
+                    *byte = (n as u32).wrapping_mul(31).wrapping_add(i * 7) as u8;
+                }
+                // Distinct images: the pattern above repeats every 256 values of `i`.
+                image[..4].copy_from_slice(&i.to_le_bytes());
+                image
+            })
+            .collect();
+        let first: Vec<_> = images
+            .iter()
+            .map(|image| renderer.upload_texture(128, 128, image, true).unwrap().0)
+            .collect();
+        let counted = renderer.texture_cache.borrow().resident_bytes;
+        assert!(counted > 64 * 1024 * 1024, "counted {counted}");
+        // Another refresh prepares the same images from fresh copies: all hit.
+        for (image, before) in images.iter().zip(&first) {
+            let copy = image.clone();
+            let (again, _) = renderer.upload_texture(128, 128, &copy, true).unwrap();
+            assert!(again == *before, "image was uploaded again");
+        }
+        assert_eq!(renderer.texture_cache.borrow().entries.len(), 520);
     }
 
     #[test]

@@ -770,40 +770,6 @@ impl Intro {
                 }
                 view.title_state = Some((view.selected, hovered));
                 view.hovered = hovered;
-                let name = |index: Option<crate::selection::Hit>| {
-                    index
-                        .map(|i| {
-                            let category = &self.assets.selection.blocks[i.category].name;
-                            match i.building {
-                                Some(b) => match view.scene.inspection_buildings[b].saved_slot {
-                                    Some(slot) => format!("{category}, building #{slot}"),
-                                    None => format!("{category}, scene building {b}"),
-                                },
-                                None => category.clone(),
-                            }
-                        })
-                        .unwrap_or_else(|| "none".to_owned())
-                };
-                presenter.set_title(&format!(
-                    "OpenMT2001 - {} {} / selected: {} / hover: {} / {}",
-                    view.live_status
-                        .as_ref()
-                        .map_or("inspection", |s| if s.failure.is_some() {
-                            "stopped"
-                        } else if s.running && !s.script_paused {
-                            "running"
-                        } else {
-                            "paused"
-                        }),
-                    if view.strategic { "strategic" } else { "city" },
-                    name(view.selected),
-                    name(view.hovered),
-                    if view.strategic {
-                        "double-click block to enter, compass restores camera, Esc returns"
-                    } else {
-                        "right-drag orbit, compass overview, Esc returns"
-                    }
-                ));
             }
             if let Some(layer) = &mut view.construction
                 && let Some(changed) = layer.step(

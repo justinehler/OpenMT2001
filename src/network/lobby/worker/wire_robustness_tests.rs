@@ -257,6 +257,7 @@ impl RawPeer {
         self.frame(Message::LobbyRequest(network::lobby::Request::Join {
             name: format!("Raw {token}").into_bytes(),
             token,
+            release: crate::executable::release::Release::V1_4,
         }))
     }
     fn write(&mut self, bytes: &[u8]) {

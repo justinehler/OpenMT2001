@@ -30,11 +30,15 @@ impl Intro {
         let Some(menu) = &mut self.menu else {
             return Ok(());
         };
-        if let Some(text) = menu.take_user_notice() {
-            eprintln!("[Files] {text}");
+        let next = menu
+            .take_user_notice()
+            .map(|text| ("Your files", text))
+            .or_else(|| menu.take_network_notice());
+        if let Some((title, text)) = next {
+            eprintln!("[{title}] {text}");
             self.end_failure = Some(menu.frontend_prompt_assets().prepare_request(
                 &self.renderer,
-                notice_request(&text),
+                notice_request(title, &text),
                 [0., 0.],
                 None,
             )?);
@@ -44,9 +48,9 @@ impl Intro {
     }
 }
 
-/// The modal for a notice about the player's files: the engine's own title and
-/// words, one button (the one the Load Game refusals use).
-fn notice_request(text: &str) -> crate::prompt::Request {
+/// The modal for a plain-words notice: the engine's own title and words, one
+/// button (the one the Load Game refusals use).
+fn notice_request(title: &str, text: &str) -> crate::prompt::Request {
     let literal = |text: &str| -> std::sync::Arc<[u8]> {
         // Percent signs would be read as format escapes.
         text.bytes()
@@ -62,7 +66,7 @@ fn notice_request(text: &str) -> crate::prompt::Request {
     };
     crate::prompt::Request {
         script: Some(crate::prompt::ScriptText {
-            title: Some(literal("Your files")),
+            title: Some(literal(title)),
             body: Some(literal(text)),
             format_value: 0,
             timeout: false,

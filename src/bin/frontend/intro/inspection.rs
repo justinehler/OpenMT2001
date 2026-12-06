@@ -499,6 +499,14 @@ impl Inspection {
         if let Some((button, id)) = self.time_tooltip(time) {
             return Some((ChildKey::Time(button), id));
         }
+        if self.auction_toggle_hover(menu) {
+            // The strip's button shares the open/close captions of the main
+            // and comparison panels.
+            return Some((
+                ChildKey::AuctionToggle,
+                if self.auction_notice.expanded() { 2 } else { 1 },
+            ));
+        }
         if self
             .live_status
             .as_ref()
@@ -522,6 +530,29 @@ impl Inspection {
             1142
         };
         Some((ChildKey::Compass, identifier))
+    }
+    /// The pointer is over the auction announcement's open/close button and
+    /// the strip admits input: the same gates as its click target.
+    pub(super) fn auction_toggle_hover(&self, menu: Option<&crate::menu::Menu>) -> bool {
+        let Some(menu) = menu else {
+            return false;
+        };
+        !(self.auction_visible()
+            || self.planner_open()
+            || self.chat_panel.open
+            || self.options_visible()
+            || self.save_visible()
+            || self.settings_visible()
+            || self.toolbar_right_held
+            || self.prompts.blocks_controls()
+            || self
+                .live_status
+                .as_ref()
+                .is_some_and(|s| s.tutorial_controls.all_disabled))
+            && self.auction_notice.over_button(
+                menu.auction_notice_assets(),
+                self.pointer.map(|p| p.map(|v| v as f32 * 0.5)),
+            )
     }
     pub(super) fn time_tooltip(
         &self,
@@ -1440,6 +1471,9 @@ impl Inspection {
             return false;
         }
         let prompt_blocks = self.prompts.blocks_controls();
+        if self.auction_toggle_hover(menu) {
+            return true;
+        }
         let disabled = self
             .live_status
             .as_ref()
@@ -1556,6 +1590,9 @@ impl Inspection {
             ) {
                 return true;
             }
+            if self.over_header_strip(menu) {
+                return true;
+            }
             if !self.strategic && self.main_body_active() {
                 if self.operations.building.is_some() {
                     if self.operations.enabled_cursor_hover(
@@ -1604,6 +1641,16 @@ impl Inspection {
             }
         }
         false
+    }
+    /// The open left panel's header strip is the main panel's own title child
+    /// (41e1e8): the original gives it the control cursor, with no caption, in
+    /// the welcome, block and business states alike.
+    fn over_header_strip(&self, menu: &crate::menu::Menu) -> bool {
+        self.main_body_active()
+            && (!self.strategic || self.locator.as_ref().is_some_and(|l| l.header_visible()))
+            && self
+                .pointer
+                .is_some_and(|point| menu.locator_assets().header_strip_at(point))
     }
     pub(super) fn begin_toolbar_planning(&mut self, category: usize) {
         if let Some(sender) = &self._fresh_session {
@@ -1781,14 +1828,18 @@ impl Inspection {
             self.live_status.as_ref().is_some_and(|s| {
                 s.event_list_visible && menu.event_list_assets().contains(point)
                     || s.card.is_some() && menu.card_assets().contains(Some(point))
-            }) || message_covers(
-                &self.prompts,
-                menu.prompt_assets(),
-                point,
-                self.live_status
-                    .as_ref()
-                    .map_or([0.; 2], |s| s.tutorial_interaction.prompt_offset()),
-            )
+            }) || self.city_layers().hud_visible()
+                && self
+                    .auction_notice
+                    .covers(menu.auction_notice_assets(), Some(point))
+                || message_covers(
+                    &self.prompts,
+                    menu.prompt_assets(),
+                    point,
+                    self.live_status
+                        .as_ref()
+                        .map_or([0.; 2], |s| s.tutorial_interaction.prompt_offset()),
+                )
         });
         self.scene_pointer_with(planner_blocks).is_none() || time_covered || panel_covered
     }

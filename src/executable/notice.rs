@@ -14,6 +14,10 @@ pub enum State {
     Missing,
     Ambiguous,
     Malformed,
+    /// The engine deliberately skips this on purpose; nothing is wrong and
+    /// nothing is degraded. It stays in the report and the log but never
+    /// raises a player notice.
+    Skipped,
 }
 impl From<DependencyState> for State {
     fn from(value: DependencyState) -> Self {
@@ -33,7 +37,10 @@ pub struct Capability {
 }
 impl Capability {
     pub fn degraded(&self) -> bool {
-        !matches!(self.state, State::Resolved | State::Derived)
+        !matches!(
+            self.state,
+            State::Resolved | State::Derived | State::Skipped
+        )
     }
 }
 /// Clones share updates across the asset loader, city worker and presentation.
@@ -87,6 +94,12 @@ impl Report {
     /// One entry per feature. Repeated reads never multiply player notices.
     /// A later failure replaces an earlier successful probe.
     pub fn record(&self, feature: &str, dependency: &str, state: State, remedy: &str) {
+        self.record_new(feature, dependency, state, remedy);
+    }
+    /// Like [`record`](Self::record), and says whether the report changed
+    /// (a new feature row, or a failure replacing an earlier success), so the
+    /// caller can log the event once instead of on every repeat.
+    pub fn record_new(&self, feature: &str, dependency: &str, state: State, remedy: &str) -> bool {
         let mut rows = self.0.lock().unwrap_or_else(|e| e.into_inner());
         let row = Capability {
             feature: feature.into(),
@@ -97,9 +110,12 @@ impl Report {
         if let Some(old) = rows.iter_mut().find(|old| old.feature == feature) {
             if !old.degraded() && row.degraded() {
                 *old = row;
+                return true;
             }
+            false
         } else {
             rows.push(row);
+            true
         }
     }
     /// Use a typed absence for optional data, never a fabricated zero image.

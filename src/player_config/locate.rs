@@ -150,15 +150,20 @@ struct Walk<'a> {
     entries: usize,
     images: usize,
     stopped: bool,
-    seen_dirs: HashSet<PathBuf>,
-    seen_files: HashSet<PathBuf>,
+    seen_dirs: HashSet<PlaceKey>,
+    seen_files: HashSet<PlaceKey>,
     seen_prefixes: HashSet<PathBuf>,
     network: Vec<PathBuf>,
     /// Resolves a place to its real folder; `fs::canonicalize` except in
     /// tests that stand in for a drive that refuses it.
     canonicalize: fn(&Path) -> io::Result<PathBuf>,
-    /// Entries left out because they are links or cannot be read.
-    skipped_entries: usize,
+    /// Entries left out because they are links or not plain files and folders.
+    skipped_links: usize,
+    /// Entries left out because the system would not give them up.
+    skipped_unreadable: usize,
+    /// Places already reported as left out or unreadable, so a place reached
+    /// from several roots is mentioned once.
+    reported: HashSet<PlaceKey>,
     notes: Vec<String>,
 }
 
@@ -199,14 +204,16 @@ fn search_with(
             .map(|mount| mount.point.clone())
             .collect(),
         canonicalize,
-        skipped_entries: 0,
+        skipped_links: 0,
+        skipped_unreadable: 0,
+        reported: HashSet::new(),
         notes: Vec::new(),
     };
     let places = environment::places(env);
     let drives: Vec<String> = env
         .drives
         .iter()
-        .map(|drive| format!("{} ({:?})", drive.root.display(), drive.kind))
+        .map(|drive| format!("{} ({:?})", shown(&drive.root), drive.kind))
         .collect();
     walk.note(format!(
         "{} places to look in; drives: {}",
@@ -235,7 +242,7 @@ fn search_with(
             .count()
     });
     walk.note(format!(
-        "finished {}: {found} offered, {} entries read, {} left out as links or unreadable, {} disc images opened",
+        "finished {}: {found} offered, {} entries read, {} left out as links, {} unreadable, {} disc images opened",
         if !walk.stopped {
             "complete"
         } else if walk.cancel.load(Ordering::Relaxed) {
@@ -246,7 +253,8 @@ fn search_with(
             "early (entry or candidate limit reached)"
         },
         walk.entries,
-        walk.skipped_entries,
+        walk.skipped_links,
+        walk.skipped_unreadable,
         walk.images,
     ));
     Walked {
@@ -308,6 +316,14 @@ impl Walk<'_> {
         self.notes.push(line);
     }
 
+    /// [`Self::note`] for a problem with `path`, once however many roots reach
+    /// the same place.
+    fn note_once(&mut self, path: &Path, text: String) {
+        if self.reported.insert(place_key(path)) {
+            self.note(text);
+        }
+    }
+
     /// A place or folder that was left out, and why.
     fn skipped(&mut self, path: &Path, error: &io::Error) {
         let reason = if error.kind() == io::ErrorKind::NotFound {
@@ -315,7 +331,7 @@ impl Walk<'_> {
         } else {
             error.to_string()
         };
-        self.note(format!("left out {}: {reason}", path.display()));
+        self.note_once(path, format!("left out {}: {reason}", shown(path)));
     }
 
     /// The real folder of `path`: [`resolve_with`], writing a line to the log
@@ -325,7 +341,7 @@ impl Walk<'_> {
         if let Some(error) = refused {
             self.note(format!(
                 "{} could not be resolved ({error}); using it as written",
-                path.display()
+                shown(path)
             ));
         }
         Ok(real)
@@ -361,7 +377,7 @@ impl Walk<'_> {
         } else {
             return Some(real);
         };
-        self.note(format!("left out {}: {reason}", path.display()));
+        self.note(format!("left out {}: {reason}", shown(path)));
         None
     }
 
@@ -376,7 +392,7 @@ impl Walk<'_> {
                 if let Some(real) = self.open_place(path)
                     && !self.examine(&real)
                 {
-                    self.note(format!("nothing to offer in {}", path.display()));
+                    self.note(format!("nothing to offer in {}", shown(path)));
                 }
             }
             Place::Loose { path, depth } => {
@@ -389,7 +405,7 @@ impl Walk<'_> {
                     if !self.examine(&real) {
                         self.note(format!(
                             "no game or disc at the top of {}; looking below it",
-                            path.display()
+                            shown(path)
                         ));
                     }
                     self.scan(&real, 2, true, false);
@@ -426,7 +442,10 @@ impl Walk<'_> {
         let read = match fs::read_dir(directory) {
             Ok(read) => read,
             Err(error) => {
-                self.note(format!("cannot read {}: {error}", directory.display()));
+                self.note_once(
+                    directory,
+                    format!("cannot read {}: {error}", shown(directory)),
+                );
                 return children;
             }
         };
@@ -436,20 +455,20 @@ impl Walk<'_> {
             }
             self.entries += 1;
             let Ok(entry) = entry else {
-                self.skipped_entries += 1;
+                self.skipped_unreadable += 1;
                 continue;
             };
             let Ok(kind) = entry.file_type() else {
-                self.skipped_entries += 1;
+                self.skipped_unreadable += 1;
                 continue;
             };
             // A symlink can loop, or lead out of the place; neither is read.
             if kind.is_symlink() || !(kind.is_dir() || kind.is_file()) {
-                self.skipped_entries += 1;
+                self.skipped_links += 1;
                 continue;
             }
             let Ok(name) = entry.file_name().into_string() else {
-                self.skipped_entries += 1;
+                self.skipped_unreadable += 1;
                 continue;
             };
             let len = if kind.is_file() && is_image_name(&name) {
@@ -520,14 +539,14 @@ impl Walk<'_> {
                             Some((_, root)) => self.run(&Place::Exact(root.join(below))),
                             None => self.note(format!(
                                 "left out {windows}, recorded in {}: the prefix has no drive {}:",
-                                prefix.display(),
+                                shown(prefix),
                                 letter.to_ascii_uppercase()
                             )),
                         }
                     }
                     None => self.note(format!(
                         "left out {windows}, recorded in {}: not a plain Windows path",
-                        prefix.display()
+                        shown(prefix)
                     )),
                 }
             }
@@ -553,7 +572,7 @@ impl Walk<'_> {
                 return false;
             }
         };
-        if !self.seen_dirs.insert(dedup_key(real.clone())) {
+        if !self.seen_dirs.insert(place_key(&real)) {
             return true;
         }
         self.entries += 1;
@@ -567,7 +586,7 @@ impl Walk<'_> {
             Err(reason) => {
                 self.note(format!(
                     "{} looks like an installed game but setup would not accept it: {reason}",
-                    directory.display()
+                    shown(directory)
                 ));
                 return false;
             }
@@ -575,9 +594,14 @@ impl Walk<'_> {
         if !has_disc_layout(&real) {
             return false;
         }
-        if let Ok((child, _)) = resolve_with(&real.content_join(TITLE_FOLDER), self.canonicalize) {
-            self.seen_dirs.insert(dedup_key(child));
-        }
+        // The disc's title folder is covered by the root's candidate, found
+        // by name in the root's own listing (in the spelling stored on disk)
+        // so a differently cased request cannot miss it.
+        let child = crate::content_path::entry(&real, TITLE_FOLDER)
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| real.content_join(TITLE_FOLDER));
+        self.seen_dirs.insert(place_key(&child));
         match DiscPlan::open(&real) {
             Ok(_) => {
                 self.publish(plain(real), Source::DiscFolder, None, Vec::new());
@@ -586,7 +610,7 @@ impl Walk<'_> {
             Err(error) => {
                 self.note(format!(
                     "{} has the disc files but they were not accepted: {error}",
-                    directory.display()
+                    shown(directory)
                 ));
                 false
             }
@@ -610,7 +634,7 @@ impl Walk<'_> {
                 return;
             }
         };
-        if !self.seen_files.insert(dedup_key(real.clone())) {
+        if !self.seen_files.insert(place_key(&real)) {
             return;
         }
         self.images += 1;
@@ -621,7 +645,7 @@ impl Walk<'_> {
             Ok(()) => self.publish(plain(real), Source::DiscImage, None, Vec::new()),
             Err(error) => self.note(format!(
                 "{} is not an image setup accepts: {error}",
-                child.path.display()
+                shown(&child.path)
             )),
         }
     }
@@ -643,16 +667,16 @@ impl Walk<'_> {
         let line = if source == Source::MinimumInstall {
             format!(
                 "found a Minimum install at {}: not offered, it needs the disc too",
-                path.display()
+                shown(&path)
             )
         } else if source == Source::IncompleteInstall {
             format!(
                 "found an installed game at {} that lacks {} game files: not offered, setup would refuse it",
-                path.display(),
+                shown(&path),
                 missing.len()
             )
         } else {
-            format!("offering {} ({source:?})", path.display())
+            format!("offering {} ({source:?})", shown(&path))
         };
         found.push(Candidate {
             path,
@@ -679,16 +703,50 @@ fn plain(path: PathBuf) -> PathBuf {
     path
 }
 
-/// What folders are compared by to tell that one was already looked at,
-/// whichever way it was spelled: `\\?\D:\Game`, `D:\Game` or `d:\game` (a path
-/// that could not be canonicalized keeps the case it was written in).
-fn dedup_key(path: PathBuf) -> PathBuf {
-    let path = plain(path);
+/// What tells that a folder or image was already looked at, whichever way it
+/// was spelled (`\\?\D:\Game`, `D:\Game`, a different case on a volume that
+/// ignores case).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum PlaceKey {
+    /// The file system's own identity: volume and file number. Two spellings
+    /// of one folder share it, and two folders that differ only in case on a
+    /// case-sensitive volume do not.
+    #[cfg(unix)]
+    Identity(u64, u64),
+    /// The path itself, when the identity cannot be read.
+    Path(PathBuf),
+}
+
+fn place_key(path: &Path) -> PlaceKey {
+    #[cfg(unix)]
+    if let Ok(metadata) = fs::metadata(path) {
+        use std::os::unix::fs::MetadataExt as _;
+        return PlaceKey::Identity(metadata.dev(), metadata.ino());
+    }
+    PlaceKey::Path(lexical_key(path))
+}
+
+/// A path as a comparable spelling when there is no identity: `\\?\` taken
+/// off, and lower case on Windows, whose volumes ignore case (a path that
+/// could not be canonicalized keeps the case it was written in, while a
+/// listing gives the case stored on disk).
+fn lexical_key(path: &Path) -> PathBuf {
+    let path = plain(path.to_owned());
     if cfg!(windows) {
         PathBuf::from(path.to_string_lossy().to_lowercase())
     } else {
         path
     }
+}
+
+/// A path as the log shows it: one separator style, and without the `\\?\`
+/// prefix Windows gives resolved paths.
+fn shown(path: &Path) -> String {
+    plain(path.to_owned())
+        .components()
+        .collect::<PathBuf>()
+        .display()
+        .to_string()
 }
 
 fn system_canonicalize(path: &Path) -> io::Result<PathBuf> {
@@ -766,7 +824,7 @@ struct InstalledFolder {
     source: Source,
     version: Option<&'static str>,
     missing: Vec<String>,
-    covered: Vec<PathBuf>,
+    covered: Vec<PlaceKey>,
 }
 
 /// An installed game folder (or the folder holding one), judged the way setup
@@ -799,7 +857,7 @@ fn installed(
     let covered = [directory.to_owned(), child, paths.assets.clone()]
         .into_iter()
         .filter_map(|path| resolve_with(&path, canonicalize).ok())
-        .map(|(path, _)| dedup_key(path))
+        .map(|(path, _)| place_key(&path))
         .collect();
     Ok(Some(InstalledFolder {
         path: paths.assets,
@@ -913,7 +971,17 @@ pub(crate) fn find_with(
     ranked(&sink)
 }
 
+/// Held while a test mounts a disc on the real machine (see
+/// `tests::macos`), and by [`find`] in tests: a search of the real machine in
+/// another test thread must not offer a volume that exists only for a moment.
+#[cfg(test)]
+pub(crate) static REAL_MACHINE: Mutex<()> = Mutex::new(());
+
 /// The real machine, with the default limits.
 pub(crate) fn find(window: Option<super::disc::progress::ProgressWindow>) -> Vec<Candidate> {
+    #[cfg(test)]
+    let _quiet = REAL_MACHINE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     find_with(window, Environment::current, Limits::default())
 }

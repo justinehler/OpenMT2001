@@ -146,6 +146,7 @@ mod tests {
             difficulty: 0,
             map: b"Map".to_vec(),
             map_checksum: 0,
+            release: crate::executable::release::Release::V1_4,
         };
         let mut snapshot = Snapshot::host(settings, b"Host".to_vec(), 0).unwrap();
         snapshot
@@ -154,6 +155,7 @@ mod tests {
                 Request::Join {
                     name: b"Blue".to_vec(),
                     token: 3,
+                    release: crate::executable::release::Release::V1_4,
                 },
             )
             .unwrap();
