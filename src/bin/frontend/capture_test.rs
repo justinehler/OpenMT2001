@@ -169,12 +169,17 @@ fn capture_impl_at_size(
             )
             .unwrap();
     }
+    // OPENMT2001_TEST_BATCH_OVERLAYS=1 records the UI passes into one shared
+    // encoder, as the game does; the captured pixels must not change.
+    renderer
+        .set_batching(std::env::var_os("OPENMT2001_TEST_BATCH_OVERLAYS").is_some_and(|v| v != "0"));
     for geometry in world {
         renderer.draw_world_overlay(&cv, &dv, geometry);
     }
     for panel in panels {
         renderer.draw_overlay(&cv, &dv, panel);
     }
+    renderer.set_batching(false);
     let buffer = renderer.device.create_buffer(&wgpu::BufferDescriptor {
         label: None,
         size: u64::from(stride) * u64::from(height),
