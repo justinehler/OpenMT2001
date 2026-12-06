@@ -901,4 +901,237 @@ mod tests {
         );
         assert_eq!(runtime.inputs, ["Line one\nLine two"]);
     }
+    fn kdialog_args(request: &MessageDialog) -> Vec<String> {
+        let mut runtime = FakeRuntime {
+            replies: [Err("zenity is not installed".into()), reply(0, "", "")].into(),
+            ..Default::default()
+        };
+        message(request, &mut runtime);
+        runtime.commands[1]
+            .1
+            .iter()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect()
+    }
+    #[test]
+    fn kdialog_gets_each_button_layout_with_the_engine_labels_and_escaped_text() {
+        let three = kdialog_args(&question().set_description("Use <b>this</b> & that\nnext"));
+        assert_eq!(
+            three,
+            [
+                "--title",
+                "OpenMT2001 setup",
+                "--yesnocancel",
+                "<qt>Use &lt;b&gt;this&lt;/b&gt; &amp; that<br/>next</qt>",
+                "--yes-label",
+                "Folder",
+                "--no-label",
+                "ISO",
+                "--cancel-label",
+                "Cancel setup"
+            ]
+        );
+        let two = kdialog_args(
+            &MessageDialog::new()
+                .set_title("Copy")
+                .set_description("Continue?")
+                .set_buttons(MessageButtons::OkCancel),
+        );
+        assert_eq!(two[2], "--yesno");
+        assert_eq!(&two[4..], ["--yes-label", "OK", "--no-label", "Cancel"]);
+        for (level, flag) in [
+            (super::super::MessageLevel::Error, "--error"),
+            (super::super::MessageLevel::Warning, "--sorry"),
+            (super::super::MessageLevel::Info, "--msgbox"),
+        ] {
+            let one = kdialog_args(
+                &MessageDialog::new()
+                    .set_description("Done")
+                    .set_level(level)
+                    .set_buttons(MessageButtons::Ok),
+            );
+            assert_eq!(one[2], flag);
+        }
+    }
+    #[test]
+    fn kdialog_answers_map_to_the_same_choices_as_zenity() {
+        let answer = |request: &MessageDialog, code: i32, stderr: &str| {
+            let mut runtime = FakeRuntime {
+                replies: [
+                    Err("zenity is not installed".into()),
+                    reply(code, "", stderr),
+                ]
+                .into(),
+                ..Default::default()
+            };
+            (message(request, &mut runtime), runtime.reports.len())
+        };
+        // Yes, No and Cancel of a three-button question.
+        assert_eq!(
+            answer(&question(), 0, ""),
+            (MessageDialogResult::Custom("Folder".into()), 0)
+        );
+        assert_eq!(
+            answer(&question(), 1, ""),
+            (MessageDialogResult::Custom("ISO".into()), 0)
+        );
+        assert_eq!(answer(&question(), 2, ""), (MessageDialogResult::Cancel, 0));
+        // A two-button question: No is Cancel.
+        let two = MessageDialog::new()
+            .set_description("Continue?")
+            .set_buttons(MessageButtons::OkCancel);
+        assert_eq!(answer(&two, 0, ""), (MessageDialogResult::Ok, 0));
+        assert_eq!(answer(&two, 1, ""), (MessageDialogResult::Cancel, 0));
+        // Qt chatter on stderr never turns an answer into a failure, but a
+        // display that could not be opened is a failure even with status 1.
+        assert_eq!(
+            answer(&question(), 2, "qt.qpa.xcb: could not connect").0,
+            MessageDialogResult::Cancel
+        );
+        let (result, reports) = answer(&question(), 1, "kdialog: cannot connect to X server");
+        assert_eq!((result, reports), (MessageDialogResult::Cancel, 1));
+    }
+    #[test]
+    fn kdialog_pickers_get_the_start_folder_and_the_file_filter() {
+        let request = super::super::FileDialog::new()
+            .set_title("Choose your disc")
+            .set_directory("/invented start")
+            .add_filter("ISO disc image", &["iso"]);
+        for (folder, flag) in [
+            (true, "--getexistingdirectory"),
+            (false, "--getopenfilename"),
+        ] {
+            let mut runtime = FakeRuntime {
+                replies: [
+                    Err("zenity is not installed".into()),
+                    reply(0, "/invented/disc.iso\n", ""),
+                ]
+                .into(),
+                ..Default::default()
+            };
+            assert_eq!(
+                pick(&request, folder, &mut runtime),
+                Some("/invented/disc.iso".into())
+            );
+            let args: Vec<_> = runtime.commands[1]
+                .1
+                .iter()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect();
+            assert_eq!(
+                &args[..4],
+                ["--title", "Choose your disc", flag, "/invented start"]
+            );
+            assert_eq!(
+                args.get(4).map(String::as_str),
+                if folder {
+                    None
+                } else {
+                    Some("*.iso|ISO disc image")
+                }
+            );
+        }
+        // Cancel in kdialog's chooser is a cancel, not a reason to ask in the terminal.
+        let mut runtime = FakeRuntime {
+            replies: [Err("zenity is not installed".into()), reply(1, "", "")].into(),
+            ..Default::default()
+        };
+        assert_eq!(pick(&request, false, &mut runtime), None);
+        assert!(runtime.prompts.is_empty() && runtime.reports.is_empty());
+    }
+    #[test]
+    fn the_terminal_prompt_maps_numbers_enter_and_end_of_input() {
+        let ask = |lines: Vec<Result<Option<String>, String>>| {
+            let mut runtime = FakeRuntime {
+                replies: [
+                    Err("zenity is not installed".into()),
+                    Err("kdialog is not installed".into()),
+                ]
+                .into(),
+                lines: lines.into(),
+                ..Default::default()
+            };
+            let result = message(&question(), &mut runtime);
+            (result, runtime)
+        };
+        assert_eq!(
+            ask(vec![Ok(Some(" 2 ".into()))]).0,
+            MessageDialogResult::Custom("ISO".into())
+        );
+        assert_eq!(
+            ask(vec![Ok(Some("3".into()))]).0,
+            MessageDialogResult::Cancel
+        );
+        // Enter alone closes setup; so does the end of the input (Ctrl-D).
+        for end in [Ok(Some(String::new())), Ok(Some("  ".into())), Ok(None)] {
+            let (result, runtime) = ask(vec![end]);
+            assert_eq!(result, MessageDialogResult::Cancel);
+            assert!(
+                runtime.reports.is_empty(),
+                "a terminal answer is not a failure"
+            );
+        }
+        // 0, 4 and words are not choices: the question is asked again.
+        let (result, runtime) = ask(vec![
+            Ok(Some("0".into())),
+            Ok(Some("4".into())),
+            Ok(Some("x".into())),
+            Ok(Some("1".into())),
+        ]);
+        assert_eq!(result, MessageDialogResult::Custom("Folder".into()));
+        assert_eq!(runtime.prompts.len(), 4);
+        assert!(runtime.prompts[0].contains("Enter a number, or press Enter to close setup"));
+        assert!(runtime.prompts[3].contains("not listed"));
+        // A terminal that fails mid-question ends in the plain help, once.
+        let (result, runtime) = ask(vec![Err("input closed".into())]);
+        assert_eq!(result, MessageDialogResult::Cancel);
+        assert_eq!(runtime.reports.len(), 1);
+    }
+    #[test]
+    fn the_terminal_file_prompt_takes_a_pasted_name_and_enter_goes_back() {
+        let request = super::super::FileDialog::new().set_title("Choose your disc");
+        let ask = |folder: bool, line: Result<Option<String>, String>| {
+            let mut runtime = FakeRuntime {
+                replies: [
+                    Err("zenity is not installed".into()),
+                    Err("kdialog is not installed".into()),
+                ]
+                .into(),
+                lines: [line].into(),
+                ..Default::default()
+            };
+            (pick(&request, folder, &mut runtime), runtime)
+        };
+        let (picked, runtime) = ask(true, Ok(Some("/invented/my games/mt".into())));
+        assert_eq!(picked, Some("/invented/my games/mt".into()));
+        assert!(runtime.prompts[0].contains("Paste the full folder name"));
+        let (picked, runtime) = ask(false, Ok(Some("/invented/disc.iso".into())));
+        assert_eq!(picked, Some("/invented/disc.iso".into()));
+        assert!(runtime.prompts[0].contains("Paste the full file name"));
+        for end in [Ok(Some(String::new())), Ok(None)] {
+            let (picked, runtime) = ask(false, end);
+            assert_eq!(picked, None);
+            assert!(runtime.reports.is_empty());
+        }
+    }
+    #[test]
+    fn a_display_failure_still_reaches_a_terminal_prompt_when_a_terminal_exists() {
+        // Over SSH: no display, so both helpers fail, but the person can answer
+        // in the terminal and setup goes on without any help text.
+        let mut runtime = FakeRuntime {
+            replies: [
+                reply(1, "", "Gtk-WARNING **: cannot open display: "),
+                reply(1, "", "kdialog: cannot connect to X server"),
+            ]
+            .into(),
+            lines: [Ok(Some("2".into()))].into(),
+            no_display: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            message(&question(), &mut runtime),
+            MessageDialogResult::Custom("ISO".into())
+        );
+        assert!(runtime.reports.is_empty());
+    }
 }
