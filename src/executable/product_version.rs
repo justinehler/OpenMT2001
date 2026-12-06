@@ -15,7 +15,12 @@ const LONGEST_WORD: usize = 16;
 /// caption call in the expected shape (`push minor; push major; push format`)
 /// or its call sites disagree.
 pub fn caption_version(exe: &[u8]) -> Option<String> {
-    let raw = RawPe::parse(exe).ok()?;
+    let (major, minor) = caption_pair(&RawPe::parse(exe).ok()?)?;
+    Some(format!("{major}.{minor}"))
+}
+
+/// The same version as the (major, minor) integers the original passes.
+pub fn caption_pair(raw: &RawPe<'_>) -> Option<(i32, i32)> {
     let sections = raw.sections();
     let bytes = |section: &super::raw_pe::Section| raw.file_at(section.raw).ok();
     let mut found = None;
@@ -53,7 +58,7 @@ pub fn caption_version(exe: &[u8]) -> Option<String> {
             }
         }
     }
-    found.map(|(major, minor)| format!("{major}.{minor}"))
+    found.map(|(major, minor)| (i32::from(major), i32::from(minor)))
 }
 
 /// Start of a "<word> " literal ending right before `tail`: ASCII letters and
