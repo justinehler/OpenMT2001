@@ -251,10 +251,18 @@ jobs:
               --title "Nightly alpha $(date -u +%F) ($short)" \
               --notes "$notes"
           }
-          # What a stranger sees: no token, the public URLs. The release page API and one asset must answer.
+          # What a stranger sees, with no token. The SHA256SUMS download from the public release URL is the
+          # deciding check. The release API is asked too, but it is rate limited per runner address
+          # (60 an hour, shared): only a 404 counts as "not public"; 403 or 429 is "could not check".
           public_ok() {
-            curl -fsS --retry 3 --retry-delay 5 -o /dev/null "https://api.github.com/repos/$GH_REPO/releases/tags/nightly" \
-              && curl -fsSL --retry 3 --retry-delay 5 -o /dev/null "https://github.com/$GH_REPO/releases/download/nightly/SHA256SUMS"
+            curl -fsSL --retry 3 --retry-delay 5 -o /dev/null \
+              "https://github.com/$GH_REPO/releases/download/nightly/SHA256SUMS" || return 1
+            api=$(curl -sS -o /dev/null -w '%{http_code}' "https://api.github.com/repos/$GH_REPO/releases/tags/nightly" || echo 000)
+            case "$api" in
+              200) ;;
+              404) echo "The release API answered 404 for the nightly tag" >&2; return 1 ;;
+              *) echo "Release API answered $api (rate limit or transient): not a failure" >&2 ;;
+            esac
           }
           publish
           # Check at once and again after the window in which the detachment happened.
