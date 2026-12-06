@@ -65,12 +65,26 @@ start (exactly one):
                         multiplayer level directory or id (net0 is Daily
                         Profit); the lobby starts once every human is ready
   --join ADDRESS:PORT   join the connected game hosted there
+  --skirmish LEVEL      offline Skirmish through the windowed game's start (a
+                        multiplayer level directory or id, e.g. net1): the
+                        human plus --ai N computers (1 to 5, default 1) on the
+                        first free tokens. Takes --map, --target, --difficulty,
+                        --character (0 to 9) and --seed; refuses --scenario,
+                        --save, --host, --join and --players. Nothing
+                        drives the human except --actions, --dialogs and
+                        --auctions, so mostly the computers play
+
+--host and --skirmish options:
+  --ai N                computers: after the humans with --host (default 0,
+                        at most 6 players in all); 1 to 5 with --skirmish
+                        (default 1)
+  --map NAME            map script listed in the multiplayer map picker under
+                        scripts/MAPS (default empty.lua)
+  --target N            objective target, within the level's objective range
+                        (default: the objective's initial value)
 
 connected options (--host only):
   --players N           humans, host included, to wait for (default 2)
-  --ai N                computer rows added after the humans (default 0)
-  --map NAME            map script under scripts/MAPS (default empty.lua)
-  --target N            objective target (default: the objective's initial)
   --shared-dir DIR      (any connected peer) also write each hourly line's
                         shared tag bytes to DIR/<tick>-<tag>.bin
   --pace-ms N           (any connected peer) spend at least N wall ms per
@@ -122,8 +136,8 @@ run:
   --trace-ai T0,T1      trace AI draws, controller gates, stage choices, auction
                         guards/countdowns, commands, budgets and floor planning
                         to stderr at Total ticks T0 through T1 (inclusive; local)
-  --difficulty 0|1|2    fresh city only (default 1)
-  --character N         fresh city only (default 4)
+  --difficulty 0|1|2    fresh city or --skirmish (default 1)
+  --character N         fresh city or --skirmish: the human's token (default 4)
   --seed N              host RNG seed, decimal or 0x hex (default 0). A save
                         start uses it for the startup reseed the load runs on.
   --frame-ms N          host milliseconds per frame (default 40)
@@ -132,12 +146,17 @@ run:
                         (repeatable; property must belong to the local human)
   --dialogs first|last|wait|stop   reply to modal dialogs (default last)
   --auctions pass|wait|stop   human auction turn (default pass)
-  --write-save FILE     write a V2 save when the run ends
+  --write-save FILE     write a V2 save when the run ends (--save or --skirmish
+                        starts; a fresh Skirmish has no camera records, so the
+                        save carries zeroed cameras)
   --autosave-dir DIR    copy each midnight autosave to DIR/autosave-N.sav;
                         local runs always autosave to a disposable profile
   --autosaves N         stop after the Nth autosave (needs --autosave-dir)
-  --checkpoint-saves DIR  save starts: also write a V2 save at every checkpoint
-                        to DIR/checkpoint-<tick>.sav
+  --checkpoint-saves DIR  --save and --skirmish starts: also write a V2 save at
+                        every checkpoint to DIR/checkpoint-<tick>.sav
+  --player-stats        also print a line after every digest line (start,
+                        checkpoints, end) with each player's cash and sales
+                        counters (comparison panel values; local runs only)
   --rng                 print the live RNG stream states, keyed by original
                         registry address, at the start, at each checkpoint,
                         at each autosave and at the end
@@ -169,6 +188,17 @@ pub enum Start {
     },
     Save {
         path: PathBuf,
+        seed: u32,
+    },
+    /// Offline Skirmish with one human and `ai` computers: the launch the
+    /// windowed game builds from its setup and roster screens.
+    Skirmish {
+        level: String,
+        map: String,
+        target: Option<u32>,
+        difficulty: i32,
+        character: usize,
+        ai: usize,
         seed: u32,
     },
     /// Host a connected game. The lobby worker mints the seed, as the original.
@@ -231,6 +261,8 @@ pub struct Options {
     pub hold_result: Option<PathBuf>,
     /// Timed actions for the local human (`--actions`).
     pub actions: Option<actions::Script>,
+    /// One extra line per checkpoint with each player's sales counters.
+    pub player_stats: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -366,6 +398,7 @@ impl Options {
         let (mut host, mut join) = (None, None);
         let (mut players, mut ai, mut map, mut target) = (None, None, None, None);
         let mut seeded = false;
+        let mut skirmish = None;
         let mut options = Self {
             start: Start::Save {
                 path: PathBuf::new(),
@@ -397,11 +430,14 @@ impl Options {
             starting_cash: Vec::new(),
             hold_result: None,
             actions: None,
+            player_stats: false,
         };
         while let Some(arg) = args.next() {
             let mut value = || args.next().ok_or(format!("{arg} requires a value"));
             match arg.as_str() {
                 "--scenario" => scenario = Some(value()?),
+                "--skirmish" => skirmish = Some(value()?),
+                "--player-stats" => options.player_stats = true,
                 "--save" => save = Some(PathBuf::from(value()?)),
                 "--fixtures" => fixtures = true,
                 "--assets" => installer = Some(PathBuf::from(value()?)),
@@ -529,8 +565,38 @@ impl Options {
                 other => return Err(format!("unknown option {other}\n{USAGE}")),
             }
         }
-        let host_only = players.is_some() || ai.is_some() || map.is_some() || target.is_some();
+        if let Some(level) = skirmish {
+            if scenario.is_some() || save.is_some() || host.is_some() || join.is_some() {
+                return Err(
+                    "--skirmish is a start of its own: give no --scenario, --save, --host or --join"
+                        .into(),
+                );
+            }
+            if players.is_some() {
+                return Err("--skirmish has one human; --players needs --host".into());
+            }
+            let ai = ai.unwrap_or(1);
+            if !(1..=5).contains(&ai) {
+                return Err("--skirmish needs --ai 1 to 5".into());
+            }
+            if character >= 10 {
+                return Err("--character must be 0 to 9".into());
+            }
+            options.start = Start::Skirmish {
+                level,
+                map: map.take().unwrap_or_else(|| "empty.lua".into()),
+                target,
+                difficulty,
+                character,
+                ai,
+                seed,
+            };
+        }
+        let skirmish_start = matches!(options.start, Start::Skirmish { .. });
+        let host_only = !skirmish_start
+            && (players.is_some() || ai.is_some() || map.is_some() || target.is_some());
         options.start = match (scenario, save, host, join) {
+            _ if skirmish_start => options.start.clone(),
             (Some(token), None, None, None) if !host_only => Start::Scenario {
                 token,
                 difficulty,
@@ -617,7 +683,9 @@ impl Options {
                 return Err("a connected run's --ticks must be a positive multiple of 200".into());
             }
         }
-        let save_start = matches!(options.start, Start::Save { .. });
+        // A fresh Skirmish can also be saved: it has no camera records, so its
+        // saves carry zeroed cameras (only input moves a camera).
+        let save_start = matches!(options.start, Start::Save { .. } | Start::Skirmish { .. });
         if connected
             && (options.write_save.is_some()
                 || options.autosave_dir.is_some()
@@ -626,12 +694,16 @@ impl Options {
         {
             return Err("a connected game never saves; --rng needs a local start".into());
         }
+        if connected && options.player_stats {
+            return Err("--player-stats needs a local start; not --host or --join".into());
+        }
         if options.write_save.is_some() && !save_start {
-            // A fresh city has no camera records to save; no camera owner runs headless.
-            return Err("--write-save needs a run started with --save".into());
+            // A fresh scenario has no camera records to save and no camera
+            // owner runs headless; a fresh Skirmish saves zeroed cameras.
+            return Err("--write-save needs a run started with --save or --skirmish".into());
         }
         if options.checkpoint_saves.is_some() && !save_start {
-            return Err("--checkpoint-saves needs a run started with --save".into());
+            return Err("--checkpoint-saves needs a run started with --save or --skirmish".into());
         }
         if options.autosaves.is_some() && options.autosave_dir.is_none() {
             return Err("--autosaves needs --autosave-dir".into());
@@ -765,6 +837,35 @@ pub fn digest(session: &crate::fresh_city::Session<'_>) -> String {
     )
 }
 
+/// Each player's cash and sales counters as the comparison panel reads them:
+/// `sold` is the sales count (record +1b4), `native` the word at record +14c
+/// and `quantity` the +1ac/+1a8 total.
+pub fn player_stats(session: &crate::fresh_city::Session<'_>) -> String {
+    let word = |bytes: &[u8], at: usize| i32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+    let rows: Vec<String> = session
+        .world
+        .ledgers
+        .players
+        .iter()
+        .zip(&session.roster.manager.players)
+        .map(|(account, player)| {
+            let bytes = &player.bytes;
+            format!(
+                "{{\"cash\":{},\"sold\":{},\"native\":{},\"quantity\":{}}}",
+                account.cash,
+                account.retail_counters[1],
+                word(bytes, 0x14c),
+                account.retail_counters[0].wrapping_add(account.housing_counter)
+            )
+        })
+        .collect();
+    format!(
+        "{{\"tick\":{},\"players\":[{}]}}",
+        session.world.clock.timing[0],
+        rows.join(",")
+    )
+}
+
 /// Live RNG stream states keyed by the original registry node that owns them
 /// (`0x93c818` is the registry's master stream).
 pub fn rng_report(session: &crate::fresh_city::Session<'_>, tick: u32) -> String {
@@ -839,6 +940,147 @@ pub(crate) fn auction_stand_in(
     })
 }
 
+/// A multiplayer level chosen by directory or id, with the objective target a
+/// start on it uses. `option` names the command line option in errors.
+pub(crate) struct LevelChoice {
+    pub catalog: openmt2001::level_catalog::Catalog,
+    pub id: u32,
+    pub directory: String,
+    /// The directory's spelling under the scripts folder.
+    pub on_disk: String,
+    pub objective_kind: i32,
+    pub target: u32,
+}
+
+/// Select the multiplayer level `level` (directory or id) and its objective
+/// target: the level's default objective, whose number `target` may change
+/// within the setup screen's range for that objective.
+pub(crate) fn choose_level(
+    image: &openmt2001::pe::PeImage<'_>,
+    scripts: &Path,
+    option: &str,
+    level: &str,
+    target: Option<u32>,
+) -> Result<LevelChoice, String> {
+    let catalog = crate::campaign_store::load_catalog(image, scripts)?;
+    let id = number(level).ok();
+    let selected = catalog
+        .levels
+        .iter()
+        .filter(|l| !l.single_player() && (300000..=300006).contains(&l.id()))
+        .find(|l| Some(l.id()) == id || l.directory().eq_ignore_ascii_case(level.as_bytes()))
+        .ok_or(format!("{option} {level}: not a multiplayer level"))?;
+    let directory = std::str::from_utf8(selected.directory())
+        .map_err(|_| "level directory is not UTF-8")?
+        .to_owned();
+    let id = selected.id();
+    let hub = crate::campaign_store::original_path(scripts, &format!("{directory}/hub.lua"))?
+        .ok_or(format!("{directory}/hub.lua is missing"))?;
+    let on_disk = hub
+        .parent()
+        .and_then(Path::file_name)
+        .and_then(|s| s.to_str())
+        .ok_or("level directory is not text")?
+        .to_owned();
+    let hub = std::fs::read(&hub).map_err(|e| format!("{}: {e}", hub.display()))?;
+    let kind =
+        openmt2001::level_script::objective_selection::evaluate_setup(image, selected, &hub)?.kind;
+    let options = openmt2001::skirmish::Options::from_pe(image)?;
+    let rule = options
+        .rules()
+        .iter()
+        .find(|r| r.kind == kind)
+        .ok_or("level objective has no setup option")?;
+    let target = match target {
+        Some(t) if !(rule.minimum..=rule.maximum).contains(&t) => {
+            return Err(format!(
+                "--target must be {} to {} for this objective",
+                rule.minimum, rule.maximum
+            ));
+        }
+        Some(t) => t,
+        None => rule.initial.clamp(rule.minimum, rule.maximum),
+    };
+    Ok(LevelChoice {
+        catalog,
+        id,
+        directory,
+        on_disk,
+        objective_kind: kind,
+        target,
+    })
+}
+
+/// The windowed game's Skirmish start without its screens: the selected
+/// multiplayer level, the default objective of that level (`--target` may
+/// change its number), `ai` computers on the first unused tokens in slot
+/// order, and every participant's retained difficulty word 0, as the roster
+/// screen leaves them. Returns the catalog, the launch and the script
+/// directory's spelling on disk. Every refusal is a bad command line, so a
+/// caller can check it before the run starts.
+fn skirmish_launch(
+    image: &openmt2001::pe::PeImage<'_>,
+    scripts: &Path,
+    names: &[Vec<u8>; 10],
+    (level, map, target, difficulty, character, ai): (&str, &str, Option<u32>, i32, usize, usize),
+) -> Result<
+    (
+        openmt2001::level_catalog::Catalog,
+        crate::fresh_city::SkirmishLaunch,
+        String,
+    ),
+    String,
+> {
+    use openmt2001::skirmish::roster::{Kind, Participant};
+    let choice = choose_level(image, scripts, "--skirmish", level, target)?;
+    // The map must be one the multiplayer picker lists, as the setup screen
+    // offers only those.
+    openmt2001::skirmish_maps::Catalog::discover_for(scripts, image.release())
+        .and_then(|maps| maps.resolve_launch(scripts, map))
+        .map_err(|e| format!("--map {map}: {e}"))?;
+    let (catalog, directory, on_disk, kind, target) = (
+        choice.catalog,
+        choice.directory,
+        choice.on_disk,
+        choice.objective_kind,
+        choice.target,
+    );
+    let selected_id = choice.id;
+    if character >= 10 {
+        return Err("--character must be 0 to 9".into());
+    }
+    let mut participants = vec![Participant {
+        kind: Kind::Human,
+        token: Some(character),
+        name: b"Headless".to_vec(),
+        ready: true,
+        difficulty: 0,
+    }];
+    for _ in 0..ai {
+        let token = (0..10)
+            .find(|t| !participants.iter().any(|p| p.token == Some(*t)))
+            .ok_or("no unused participant token")?;
+        participants.push(Participant {
+            kind: Kind::Ai,
+            token: Some(token),
+            name: names[token].clone(),
+            ready: true,
+            difficulty: 0,
+        });
+    }
+    let launch = crate::fresh_city::SkirmishLaunch {
+        level_id: selected_id,
+        directory,
+        map: map.into(),
+        objective_kind: kind,
+        target: target as f32,
+        difficulty,
+        participants,
+    };
+    launch.validate()?;
+    Ok((catalog, launch, on_disk))
+}
+
 /// Borrowed asset tables shared by both start routes.
 struct Tables<'a, 'data> {
     files: &'data Files,
@@ -857,6 +1099,19 @@ impl<'a, 'data> Tables<'a, 'data> {
         selected_character: usize,
         profile_name: &'a [u8],
     ) -> Result<crate::fresh_city::Inputs<'a, 'data>, String> {
+        self.inputs_for(scenario, difficulty, selected_character, profile_name)
+    }
+    /// The same tables for a scenario and profile name that outlive only this call's caller.
+    fn inputs_for<'s>(
+        &self,
+        scenario: &'s str,
+        difficulty: i32,
+        selected_character: usize,
+        profile_name: &'s [u8],
+    ) -> Result<crate::fresh_city::Inputs<'s, 'data>, String>
+    where
+        'a: 's,
+    {
         let (image, index, archive) = (self.image, self.index, &self.files.archive[..]);
         Ok(crate::fresh_city::Inputs {
             tree_locators: Some(openmt2001::trees::ambient_locators(image, index, archive)?),
@@ -1055,6 +1310,62 @@ fn run_city(
                 task[12..16].copy_from_slice(&0f32.to_le_bytes());
             }
         }
+        Start::Skirmish {
+            level,
+            map,
+            target,
+            difficulty,
+            character,
+            ai,
+            seed,
+        } => {
+            process.source_fresh_world().map_err(|e| e.to_string())?;
+            let (catalog, launch, directory) = skirmish_launch(
+                &image,
+                &paths.scripts,
+                &names,
+                (level, map, *target, *difficulty, *character, *ai),
+            )?;
+            eprintln!(
+                "skirmish: {} map {} objective {} target {} difficulty {} players {}",
+                launch.directory,
+                launch.map,
+                launch.objective_kind,
+                launch.target,
+                launch.difficulty,
+                launch
+                    .participants
+                    .iter()
+                    .map(|p| format!(
+                        "{}(token {})",
+                        String::from_utf8_lossy(&p.name),
+                        p.token.unwrap_or(99)
+                    ))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+            let profile_name = launch.participants[0].name.clone();
+            let selected = launch.participants[0].token.ok_or("human token missing")?;
+            let skirmish_difficulty = launch.difficulty;
+            session = crate::fresh_city::Session::initialize_joined(
+                tables.inputs_for(&directory, skirmish_difficulty, selected, &profile_name)?,
+                crate::fresh_city::Policy {
+                    seed: *seed,
+                    auxiliary_prior_bytes: [0; 0x11c],
+                },
+                Some(catalog),
+                None,
+                false,
+                Some(&style),
+                crate::compatibility::Mode::StrictV14,
+                Some(launch),
+                Some(process.clone()),
+                Some(dispatch),
+            )?;
+            for task in &mut session.hooks.timers {
+                task[12..16].copy_from_slice(&0f32.to_le_bytes());
+            }
+        }
         Start::Host { .. } | Start::Join { .. } => {
             let prepared = connected_start
                 .take()
@@ -1207,9 +1518,7 @@ fn write_save(
     path: &Path,
 ) -> Result<(), String> {
     // No camera owner runs headless; keep the cameras the session loaded with.
-    let cameras = session
-        .saved_cameras
-        .ok_or("the loaded save has no camera records to write back")?;
+    let cameras = session.saved_cameras.unwrap_or([[0; 196]; 2]);
     let mode = session.world.clock.timing[5];
     // A save during an auction also carries the Host's auction widgets, as the
     // live autosave and manual save do.
@@ -1233,6 +1542,9 @@ fn report_checkpoint(
 ) -> Result<(), String> {
     let tick = session.world.clock.timing[0];
     line(out, &digest(session))?;
+    if options.player_stats {
+        line(out, &player_stats(session))?;
+    }
     if options.rng {
         line(out, &rng_report(session, tick))?;
     }
@@ -1270,6 +1582,9 @@ fn advance(
         report_checkpoint(host, session, assets.image, options, out)?;
     } else {
         line(out, &digest(session))?;
+        if options.player_stats {
+            line(out, &player_stats(session))?;
+        }
         if options.rng {
             line(out, &rng_report(session, start))?;
         }
@@ -1376,6 +1691,9 @@ fn advance(
         // Fine samples may coincide with the final digest. Keep one report per
         // tick in windowed runs, retaining the existing output otherwise.
         line(out, &digest(session))?;
+        if options.player_stats {
+            line(out, &player_stats(session))?;
+        }
         if options.rng {
             line(out, &rng_report(session, tick))?;
         }
@@ -1541,6 +1859,56 @@ fn respond(
     Ok(None)
 }
 
+/// Refuse a `--skirmish` start the original files cannot launch (unknown
+/// level or map, a target outside the objective's range) before the run opens
+/// anything, as the setup screens would not let it be confirmed.
+fn check_skirmish(options: &Options) -> Result<(), String> {
+    let Start::Skirmish {
+        level,
+        map,
+        target,
+        difficulty,
+        character,
+        ai,
+        ..
+    } = &options.start
+    else {
+        return Ok(());
+    };
+    let paths = &options.paths;
+    // Files that cannot be read are not a command line problem: the run
+    // itself reports them in its end record.
+    let Ok(executable) = std::fs::read(&paths.executable) else {
+        return Ok(());
+    };
+    let Ok(language) =
+        openmt2001::packed_language::PackedLanguage::load(&paths.language.content_join("tycoon"))
+    else {
+        return Ok(());
+    };
+    let Ok(game_data) = openmt2001::pe::PeImage::parse(&executable).and_then(|image| {
+        openmt2001::executable::game_data::extract(
+            &image.with_source_language(&language),
+            openmt2001::executable::notice::Report::default(),
+        )
+    }) else {
+        return Ok(());
+    };
+    let Ok(image) = openmt2001::pe::PeImage::with_game_data(&executable, &game_data) else {
+        return Ok(());
+    };
+    let Ok(names) = crate::fresh_city::character_names(&image, &paths.language) else {
+        return Ok(());
+    };
+    skirmish_launch(
+        &image,
+        &paths.scripts,
+        &names,
+        (level, map, *target, *difficulty, *character, *ai),
+    )
+    .map(|_| ())
+}
+
 /// Entry point for `game headless …`. Returns the process exit status: 0 when
 /// the tick budget, a result or a requested quit is reached, 1 on a failure
 /// or a policy stop, 2 on bad arguments.
@@ -1561,15 +1929,25 @@ pub fn main(args: impl IntoIterator<Item = String>) -> i32 {
         }
     };
     // Session startup recurses deeply through the original scripts.
-    let result = std::thread::Builder::new()
+    let worker = std::thread::Builder::new()
         .stack_size(32 * 1024 * 1024)
-        .spawn(move || run(&options, &mut std::io::stdout().lock()))
-        .map_err(|e| e.to_string())
-        .and_then(|worker| {
-            worker
-                .join()
-                .unwrap_or_else(|_| Err("headless runner panicked".into()))
+        .spawn(move || {
+            // What only the original files can tell (level, map, target) is
+            // still a bad command line: refuse it before anything runs.
+            match check_skirmish(&options) {
+                Err(error) => Err(error),
+                Ok(()) => Ok(run(&options, &mut std::io::stdout().lock())),
+            }
         });
+    let result = match worker.map(|worker| worker.join()) {
+        Ok(Ok(Err(refusal))) => {
+            eprintln!("{refusal}");
+            return 2;
+        }
+        Ok(Ok(Ok(result))) => result,
+        Ok(Err(_)) => Err("headless runner panicked".into()),
+        Err(error) => Err(error.to_string()),
+    };
     match result {
         Ok(End::Ticks | End::Result { .. } | End::Autosaves { .. } | End::Quit | End::Menu) => 0,
         Ok(_) => 1,
@@ -2207,6 +2585,147 @@ mod tests {
         assert_eq!(bounded.ticks, 9);
     }
 
+    const INSTALL: [&str; 6] = ["--assets", "a", "--scene-root", "b", "--executable", "c/d"];
+
+    fn parse_with_install(args: &[&str]) -> Result<Options, String> {
+        let mut all = args.to_vec();
+        all.extend(INSTALL);
+        parse(&all)
+    }
+
+    #[test]
+    fn skirmish_start_takes_its_setup_options() {
+        let options = parse_with_install(&["--skirmish", "net1"]).unwrap();
+        assert_eq!(
+            options.start,
+            Start::Skirmish {
+                level: "net1".into(),
+                map: "empty.lua".into(),
+                target: None,
+                difficulty: 1,
+                character: 4,
+                ai: 1,
+                seed: 0
+            }
+        );
+        assert!(!options.player_stats);
+        assert_eq!(options.ticks, 250);
+        let options = parse_with_install(&[
+            "--skirmish",
+            "300002",
+            "--ai",
+            "5",
+            "--map",
+            "x.lua",
+            "--target",
+            "3000",
+            "--difficulty",
+            "2",
+            "--character",
+            "9",
+            "--seed",
+            "0x10",
+            "--days",
+            "1",
+            "--player-stats",
+            "--write-save",
+            "out.sav",
+            "--checkpoint-saves",
+            "cp",
+            "--autosave-dir",
+            "auto",
+        ])
+        .unwrap();
+        assert_eq!(
+            options.start,
+            Start::Skirmish {
+                level: "300002".into(),
+                map: "x.lua".into(),
+                target: Some(3000),
+                difficulty: 2,
+                character: 9,
+                ai: 5,
+                seed: 16
+            }
+        );
+        assert!(options.player_stats);
+        assert_eq!(options.ticks, TICKS_PER_DAY);
+        assert_eq!(options.write_save, Some(PathBuf::from("out.sav")));
+        assert_eq!(options.checkpoint_saves, Some(PathBuf::from("cp")));
+        assert!(!options.start.connected());
+    }
+
+    #[test]
+    fn skirmish_refuses_bad_combinations_with_one_line() {
+        let refused = |args: &[&str]| -> String {
+            let error = parse_with_install(args).expect_err(&args.join(" "));
+            assert_eq!(error.lines().count(), 1, "{args:?}: {error}");
+            error
+        };
+        for other in [
+            ["--scenario", "SCENARIO3"],
+            ["--save", "a.sav"],
+            ["--host", "9000"],
+            ["--join", "127.0.0.1:9000"],
+        ] {
+            let mut args = vec!["--skirmish", "net1"];
+            args.extend(other);
+            assert!(refused(&args).contains("--skirmish"), "{args:?}");
+        }
+        for ai in ["0", "6", "100"] {
+            assert!(refused(&["--skirmish", "net1", "--ai", ai]).contains("--ai 1 to 5"));
+        }
+        assert!(refused(&["--skirmish", "net1", "--ai", "x"]).contains("not a number"));
+        assert!(refused(&["--skirmish", "net1", "--players", "2"]).contains("--players"));
+        assert!(refused(&["--skirmish", "net1", "--character", "10"]).contains("--character"));
+        assert!(refused(&["--skirmish", "net1", "--difficulty", "3"]).contains("--difficulty"));
+        assert_eq!(
+            parse(&["--skirmish"]).unwrap_err(),
+            "--skirmish requires a value"
+        );
+        // The options for a connected start still need it, and a scenario run
+        // still takes neither them nor a save.
+        assert!(parse_with_install(&["--scenario", "SCENARIO3", "--ai", "2"]).is_err());
+        assert!(parse_with_install(&["--scenario", "SCENARIO3", "--map", "x.lua"]).is_err());
+        assert!(parse_with_install(&["--scenario", "SCENARIO3", "--write-save", "z"]).is_err());
+        assert!(parse_with_install(&["--scenario", "SCENARIO3", "--player-stats"]).is_ok());
+        assert!(
+            parse_with_install(&["--join", "127.0.0.1:9000", "--player-stats"])
+                .unwrap_err()
+                .contains("--player-stats")
+        );
+        assert!(parse(&["--skirmish", "net1"]).is_err());
+    }
+
+    #[test]
+    fn skirmish_files_are_checked_before_the_run_opens_anything() {
+        // Unreadable files are the run's failure, not a refused command line.
+        let options = parse_with_install(&["--skirmish", "net1"]).unwrap();
+        assert_eq!(check_skirmish(&options), Ok(()));
+        let scenario = parse_with_install(&["--scenario", "SCENARIO3"]).unwrap();
+        assert_eq!(check_skirmish(&scenario), Ok(()));
+    }
+
+    #[test]
+    fn usage_documents_every_skirmish_option_and_its_limits() {
+        let usage = USAGE.split_whitespace().collect::<Vec<_>>().join(" ");
+        for text in [
+            "--skirmish LEVEL",
+            "--ai N computers (1 to 5, default 1)",
+            "--character (0 to 9)",
+            "refuses --scenario, --save, --host, --join and --players",
+            "--host and --skirmish options:",
+            "--player-stats also print a line after every digest line",
+            "local runs only",
+            "(--save or --skirmish starts; a fresh Skirmish has no camera records",
+            "zeroed cameras",
+            "--checkpoint-saves DIR --save and --skirmish starts",
+            "within the level's objective range",
+        ] {
+            assert!(usage.contains(text), "usage does not say: {text}");
+        }
+    }
+
     #[test]
     fn local_action_cli_accepts_save_and_refuses_unsupported_scripts() {
         let scratch = openmt2001::fixtures::ScratchDirectory::new("HEADLESS_LOCAL_ACTIONS_PARSE");
@@ -2390,6 +2909,7 @@ mod tests {
             starting_cash: Vec::new(),
             hold_result: None,
             actions: None,
+            player_stats: false,
         }
     }
 
@@ -2433,6 +2953,116 @@ mod tests {
         );
         // Initial digest, one every 25 ticks, and the final digest.
         assert!(report.lines().count() >= 22, "{report}");
+    }
+
+    fn skirmish_options(ai: usize, ticks: u32) -> Options {
+        let mut options = fixture_options(
+            Start::Skirmish {
+                level: "net1".into(),
+                map: "empty.lua".into(),
+                target: None,
+                difficulty: 1,
+                character: 4,
+                ai,
+                seed: 7,
+            },
+            ticks,
+        );
+        options.every = None;
+        options.player_stats = true;
+        options.rng = true;
+        options
+    }
+
+    /// The `{"tick":N,...}` line of each hour, without its state hash (a V2
+    /// reload rebuilds resident movement), and the stats line after it.
+    fn hourly(report: &str) -> Vec<String> {
+        report
+            .lines()
+            .filter(|line| {
+                line.starts_with("{\"tick\":")
+                    && (line.contains("\"year\":") || line.contains("\"players\":["))
+            })
+            .map(|line| line.split(",\"state\"").next().unwrap().to_owned())
+            .collect()
+    }
+
+    #[test]
+    #[ignore = "requires original assets"]
+    fn skirmish_advances_a_day_prints_stats_and_is_deterministic() {
+        let report = twice(&skirmish_options(2, TICKS_PER_DAY));
+        assert!(
+            report.ends_with(&format!(
+                "{{\"end\":\"ticks\",\"ticks\":{TICKS_PER_DAY}}}\n"
+            )),
+            "{report}"
+        );
+        assert!(!report.contains("failure"), "{report}");
+        let stats: Vec<&str> = report
+            .lines()
+            .filter(|line| line.starts_with("{\"tick\":") && line.contains("\"players\":["))
+            .collect();
+        // After the start, each of the day's 24 hours and the end.
+        assert!(stats.len() >= 25, "{report}");
+        // The human and two computers, each with all four counters.
+        for line in &stats {
+            assert_eq!(line.matches("\"cash\":").count(), 3, "{line}");
+            assert_eq!(line.matches("\"sold\":").count(), 3, "{line}");
+            assert_eq!(line.matches("\"native\":").count(), 3, "{line}");
+            assert_eq!(line.matches("\"quantity\":").count(), 3, "{line}");
+        }
+        let digests = hourly(&report).len() - stats.len();
+        assert_eq!(digests, stats.len(), "{report}");
+    }
+
+    /// The lines of a report that name `tick`, with the digest's state hash
+    /// (a reload rebuilds resident movement) dropped.
+    fn lines_at(report: &str, tick: u32) -> Vec<String> {
+        let prefix = format!("{{\"tick\":{tick},");
+        report
+            .lines()
+            .filter(|line| line.starts_with(&prefix))
+            .map(|line| line.split(",\"state\"").next().unwrap().to_owned())
+            .collect()
+    }
+
+    #[test]
+    #[ignore = "requires original assets"]
+    fn fresh_skirmish_save_loads_back_and_resumes_deterministically() {
+        let scratch = openmt2001::fixtures::ScratchDirectory::new("HEADLESS_SKIRMISH_SAVE");
+        let root = scratch.0.clone();
+        std::fs::create_dir_all(&root).unwrap();
+        // Three hours, written to a save and to a checkpoint save per hour.
+        let split = 3 * 625;
+        let mut first = skirmish_options(2, split);
+        first.write_save = Some(root.join("fresh.sav"));
+        first.checkpoint_saves = Some(root.join("checkpoints"));
+        let (end, first_report) = run_once(&first);
+        assert_eq!(end, End::Ticks, "{first_report}");
+        assert!(root.join("checkpoints/checkpoint-625.sav").exists());
+        let bytes = std::fs::read(root.join("fresh.sav")).unwrap();
+        let save = openmt2001::save::SaveFile::parse(&bytes).unwrap();
+        assert_eq!(save.clock().unwrap().timing[0], split);
+        // The save loads and runs on for two hours, the same way every time.
+        let mut resumed = skirmish_options(2, 2 * 625);
+        resumed.start = Start::Save {
+            path: root.join("fresh.sav"),
+            seed: 7,
+        };
+        let report = twice(&resumed);
+        assert!(!report.contains("failure"), "{report}");
+        // It starts where the Skirmish stopped: the same clock, cash, owners,
+        // sales counters and random streams.
+        let before = lines_at(&first_report, split);
+        let after = lines_at(&report, split);
+        assert!(after.len() >= 3, "{report}");
+        assert!(
+            after.iter().all(|line| before.contains(line)),
+            "the loaded Skirmish does not start where it was saved:\n{after:#?}\n{before:#?}"
+        );
+        // Later hours are reported: digest, stats and random streams.
+        assert_eq!(lines_at(&report, split + 625).len(), 3, "{report}");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

@@ -94,41 +94,11 @@ fn host_settings(
     target: Option<u32>,
     difficulty: u8,
 ) -> Result<Settings, String> {
-    let catalog = crate::campaign_store::load_catalog(image, scripts)?;
-    let id = super::number(level).ok();
-    let level = catalog
-        .levels
-        .iter()
-        .filter(|l| !l.single_player() && (300000..=300006).contains(&l.id()))
-        .find(|l| Some(l.id()) == id || l.directory().eq_ignore_ascii_case(level.as_bytes()))
-        .ok_or(format!("--scenario {level}: not a multiplayer level"))?;
-    let directory =
-        std::str::from_utf8(level.directory()).map_err(|_| "level directory is not UTF-8")?;
-    let hub = crate::campaign_store::original_path(scripts, &format!("{directory}/hub.lua"))?
-        .ok_or(format!("{directory}/hub.lua is missing"))?;
-    let hub = std::fs::read(&hub).map_err(|e| format!("{}: {e}", hub.display()))?;
-    let kind =
-        openmt2001::level_script::objective_selection::evaluate_setup(image, level, &hub)?.kind;
-    let options = openmt2001::skirmish::Options::from_pe(image)?;
-    let rule = options
-        .rules()
-        .iter()
-        .find(|r| r.kind == kind)
-        .ok_or("level objective has no host option")?;
-    let target = match target {
-        Some(target) if !(rule.minimum..=rule.maximum).contains(&target) => {
-            return Err(format!(
-                "--target must be {} to {} for this objective",
-                rule.minimum, rule.maximum
-            ));
-        }
-        Some(target) => target,
-        None => rule.initial.clamp(rule.minimum, rule.maximum),
-    };
+    let choice = super::choose_level(image, scripts, "--scenario", level, target)?;
     Ok(Settings {
         name: b"Headless".to_vec(),
-        level: level.id(),
-        parameter_bits: (target as f32).to_bits(),
+        level: choice.id,
+        parameter_bits: (choice.target as f32).to_bits(),
         difficulty,
         map: map.as_bytes().to_vec(),
         map_checksum: 0,
@@ -220,7 +190,7 @@ pub fn lobby(
             };
             (worker, ticket)
         }
-        Start::Scenario { .. } | Start::Save { .. } => {
+        Start::Scenario { .. } | Start::Save { .. } | Start::Skirmish { .. } => {
             return Err("not a connected start".into());
         }
     };
@@ -1715,6 +1685,7 @@ mod tests {
             starting_cash: Vec::new(),
             hold_result: None,
             actions: None,
+            player_stats: false,
         };
         let host = options(Start::Host {
             port,
@@ -1796,6 +1767,7 @@ mod tests {
             starting_cash: Vec::new(),
             hold_result: None,
             actions: None,
+            player_stats: false,
         };
         let host = options(Start::Host {
             port,
