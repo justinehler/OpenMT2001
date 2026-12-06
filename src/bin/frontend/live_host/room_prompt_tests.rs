@@ -59,11 +59,11 @@ fn walk(host: &mut Host) -> Vec<openmt2001::human_dialog::Reply> {
     let pause = openmt2001::pause::State::default();
     let mut replies = vec![];
     host.walk_interface(&pause, |host, panel| {
-        if panel == Panel::Message {
-            if let Some(prompt_queue::TimeoutEvent::Dialog(reply)) = tick(host) {
-                replies.push(reply);
-                finish(host);
-            }
+        if panel == Panel::Message
+            && let Some(prompt_queue::TimeoutEvent::Dialog(reply)) = tick(host)
+        {
+            replies.push(reply);
+            finish(host);
         }
         Ok(())
     })
