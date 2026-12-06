@@ -86,7 +86,7 @@ pub fn load_failed_notice(save: &str, problem: &str) -> Notice {
     Notice {
         title: b"Load failed".to_vec(),
         body: format!(
-            "The saved game \"{save}\" did not open.\n{problem}\nThe save itself was left as it was.\nPick another save. If this keeps\nhappening, start OpenMT2001 with\n--setup to choose your files again."
+            "The saved game {save} did not open.\n{problem}\nThe save itself was left as it was.\nPick another save. If this keeps\nhappening, start OpenMT2001 with\n--setup to choose your files again."
         )
         .into_bytes(),
     }

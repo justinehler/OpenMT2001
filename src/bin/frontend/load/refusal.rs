@@ -459,7 +459,7 @@ mod tests {
         assert!(load.prompt_pending() && !load.busy && load.request.is_none());
         let (title, body) = notice_text(&load);
         assert_eq!(title, "Load failed");
-        assert!(body.contains("\"ab\""), "{body}");
+        assert!(body.contains("The saved game ab did not open."), "{body}");
         assert!(
             body.contains("The game file parameters/parameter.prm is missing."),
             "{body}"
