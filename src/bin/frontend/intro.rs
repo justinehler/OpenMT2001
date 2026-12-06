@@ -3366,6 +3366,9 @@ mod focus_worker_tests;
 mod camera_producer_live_tests;
 
 #[cfg(test)]
+#[path = "intro/load_missing_file_tests.rs"]
+mod load_missing_file_tests;
+#[cfg(test)]
 #[path = "intro/process_worker_tests.rs"]
 mod process_worker_tests;
 

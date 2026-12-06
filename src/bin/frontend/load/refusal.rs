@@ -94,7 +94,7 @@ fn plain(text: &str, limit: usize) -> String {
 /// One line saying what went wrong, from the loader's detail text. A file
 /// problem names the file as the detail does (relative to the game folder
 /// when the loader could make it so); anything else gets a general line.
-fn problem_line(detail: &str) -> String {
+pub(crate) fn problem_line(detail: &str) -> String {
     // The text the system gives for "no such file" differs by platform; the
     // error number does not.
     let missing =
