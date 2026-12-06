@@ -26,7 +26,7 @@ fn common(b: &mut [u8]) {
 /// Entirely made-up cabinet and ISO payloads, generated rather than shipped.
 pub(crate) fn synthetic(root: &Path) -> BTreeMap<String, Vec<u8>> {
     let mut expected = BTreeMap::new();
-    let groups: &[(&str, &[&str])] = &[
+    let listed: &[(&str, &[&str])] = &[
         (
             "Standard",
             &[
@@ -81,6 +81,26 @@ pub(crate) fn synthetic(root: &Path) -> BTreeMap<String, Vec<u8>> {
         ),
         ("Installer", &["never-run.exe"]),
     ];
+    let mut groups: Vec<(String, Vec<String>)> = listed
+        .iter()
+        .map(|(group, files)| {
+            (
+                (*group).to_owned(),
+                files.iter().map(|file| (*file).to_owned()).collect(),
+            )
+        })
+        .collect();
+    // Everything else the engine reads at startup and city load.
+    for item in crate::player_config::content::engine_content() {
+        let Some((group, name)) = item.path.split_once('/') else {
+            continue;
+        };
+        if let Some((_, files)) = groups.iter_mut().find(|(known, _)| known == group)
+            && !files.iter().any(|file| file.eq_ignore_ascii_case(name))
+        {
+            files.push(name.to_owned());
+        }
+    }
     let count: usize = groups.iter().map(|(_, files)| files.len()).sum();
     let records = count * 4;
     let mut table = vec![0; records + count * 87];
@@ -98,6 +118,7 @@ pub(crate) fn synthetic(root: &Path) -> BTreeMap<String, Vec<u8>> {
         let link = 0x300 + group_index * 12;
         let desc = 0x500 + group_index * 64;
         let name_at = 0x800 + group_index * 64;
+        let group = group.as_str();
         put32(&mut descriptor, link + 4, desc as u32);
         if group_index + 1 < groups.len() {
             put32(&mut descriptor, link + 8, (link + 12) as u32);
@@ -106,7 +127,7 @@ pub(crate) fn synthetic(root: &Path) -> BTreeMap<String, Vec<u8>> {
         descriptor[name_at..name_at + group.len()].copy_from_slice(group.as_bytes());
         put32(&mut descriptor, desc + 22, index as u32);
         put32(&mut descriptor, desc + 26, (index + names.len() - 1) as u32);
-        for name in *names {
+        for name in names {
             let (directory, leaf) = name.rsplit_once('/').unwrap_or(("", name));
             let path = format!("{group}/{name}");
             let payload = crate::player_config::validation::tests::bytes(&path);
@@ -122,7 +143,7 @@ pub(crate) fn synthetic(root: &Path) -> BTreeMap<String, Vec<u8>> {
             put16(&mut table, at + 62, index as u16);
             put16(&mut table, at + 85, 1);
             volume.extend_from_slice(&payload);
-            if *group != "Installer" {
+            if group != "Installer" {
                 expected.insert(path, payload);
             }
             index += 1;
@@ -398,15 +419,28 @@ fn no_space_invalid_sources_and_config_failure_never_publish() {
     assert!(!output.exists());
     assert_eq!(fs::read(bad_config).unwrap(), b"unchanged");
     fs::remove_file(folder.join("monopoly tycoon/max/archive.bin")).unwrap();
-    assert!(detect(&folder).err().unwrap().contains("Incomplete disc"));
+    let incomplete = detect(&folder).err().unwrap();
+    assert!(
+        incomplete
+            .message
+            .contains("missing a game file: archive.bin"),
+        "{}",
+        incomplete.message
+    );
+    assert!(
+        incomplete
+            .technical
+            .contains("Incomplete disc: missing max/archive.bin")
+    );
     let iso = scratch.0.join("broken.iso");
     fs::write(&iso, b"not an ISO").unwrap();
+    let broken = detect(&iso).err().unwrap();
     assert!(
-        detect(&iso)
-            .err()
-            .unwrap()
-            .contains("Cannot read complete game files")
+        broken.message.contains("not a game disc image"),
+        "{}",
+        broken.message
     );
+    assert!(!broken.message.contains("buffer"));
 }
 #[cfg(unix)]
 #[test]
@@ -551,16 +585,36 @@ fn published_config_sync_failure_keeps_the_import_it_names() {
     paths.validate().unwrap();
 }
 #[test]
-fn bad_folder_keeps_the_installed_and_disc_diagnoses_and_explains_the_next_step() {
+fn bad_folder_is_explained_in_plain_words_and_keeps_the_technical_detail_for_the_log() {
     let temp = tempfile::tempdir().unwrap();
     let folder = temp.path().join("invented downloads");
     fs::create_dir(&folder).unwrap();
-    let error = detect(&folder).err().unwrap();
-    assert!(error.contains("Folder check:"));
-    assert!(error.contains("Disc/image check:"));
-    assert!(error.contains("containing mc.exe and gamedata"));
-    assert!(error.contains("only a patch"));
-    assert!(!error.contains("2048-byte-sector"));
+    let problem = detect(&folder).err().unwrap();
+    let text = &problem.message;
+    assert!(
+        text.starts_with("You chose 'invented downloads'."),
+        "{text}"
+    );
+    assert!(
+        text.contains("does not look like Monopoly Tycoon"),
+        "{text}"
+    );
+    assert!(text.contains("installed"), "{text}");
+    for developer in [
+        "data1.hdr",
+        "Folder check",
+        "Disc/image check",
+        "2048-byte-sector",
+    ] {
+        assert!(!text.contains(developer), "{developer}: {text}");
+    }
+    assert!(problem.technical.contains("data1.hdr was not found"));
+    assert!(problem.technical.contains("Folder check:"));
+    assert_eq!(
+        text.matches("invented downloads").count(),
+        1,
+        "the name is said once"
+    );
 }
 #[test]
 fn copy_confirmation_uses_player_words_and_readable_space_units() {

@@ -9,6 +9,8 @@ mod cancel;
 mod command;
 mod destination;
 #[cfg(test)]
+mod failure_flow_tests;
+#[cfg(test)]
 mod feedback_tests;
 mod language;
 mod planning;
@@ -25,7 +27,7 @@ fn retry(backend: &mut impl Backend, message: &str) -> bool {
         .set_title("OpenMT2001 setup")
         .set_level(MessageLevel::Error)
         .set_description(format!(
-            "{message}\n\nChoose OK to choose your full game folder or disc again. If you have only a patch, locate your own full copy first. Cancel closes setup."
+            "{message}\n\nChoose OK to choose again, or Cancel to close setup."
         ))
         .set_buttons(MessageButtons::OkCancel)
         .show(backend)
@@ -110,6 +112,12 @@ fn console() -> Console {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Offer {
+    Use,
+    Choose,
+    Cancel,
+}
 enum PatchChoice {
     Skip,
     File(PathBuf),
@@ -136,8 +144,31 @@ trait Dialogs {
         Ok(true)
     }
     fn retry(&mut self, message: &str) -> bool;
+    /// The technical text behind a failure message: for the terminal and
+    /// `setup.log`, never for a dialog.
+    fn technical(&mut self, detail: &str) {
+        eprintln!("{detail}");
+    }
+    /// A rejected pick with one safe alternative beside it: use it, choose
+    /// again, or close setup. Unattended setup never takes the alternative.
+    fn offer(&mut self, message: &str, _alternative: &Path) -> Offer {
+        if self.retry(message) {
+            Offer::Choose
+        } else {
+            Offer::Cancel
+        }
+    }
     fn retry_patch(&mut self, message: &str) -> bool {
         self.retry(message)
+    }
+    /// A patch file that cannot be used. Stays on the patch step: choose
+    /// another file, skip the patch, or cancel setup.
+    fn patch_problem(&mut self, message: &str, source: &str) -> PatchChoice {
+        if self.retry_patch(message) {
+            self.pick_patch(source)
+        } else {
+            PatchChoice::Cancel
+        }
     }
     fn pick_patch(&mut self, _source: &str) -> PatchChoice {
         PatchChoice::Skip
@@ -243,10 +274,38 @@ impl<B: Backend> Dialogs for NativeDialogs<'_, B> {
             .show(&mut self.backend)
             {
                 MessageDialogResult::Custom(choice) if choice == "Choose patch" => {
-                    if let Some(file) = FileDialog::new().set_title("Choose your version 1.4 patch file (it will not be run)").add_filter("Patch file (.exe)", &["exe"]).pick_file(&mut self.backend) { return PatchChoice::File(file); }
+                    if let Some(file) = self.choose_patch_file() { return PatchChoice::File(file); }
                     if self.backend.has_failure() { return PatchChoice::Cancel; }
                 }
                 MessageDialogResult::Custom(choice) if choice == "Skip patch" => return PatchChoice::Skip,
+                _ => return PatchChoice::Cancel,
+            }
+        }
+    }
+    fn patch_problem(&mut self, message: &str, _source: &str) -> PatchChoice {
+        loop {
+            match MessageDialog::new()
+                .set_title("OpenMT2001 patch")
+                .set_level(MessageLevel::Error)
+                .set_description(message)
+                .set_buttons(MessageButtons::YesNoCancelCustom(
+                    "Choose another file".into(),
+                    "Skip patch".into(),
+                    "Cancel setup".into(),
+                ))
+                .show(&mut self.backend)
+            {
+                MessageDialogResult::Custom(choice) if choice == "Choose another file" => {
+                    if let Some(file) = self.choose_patch_file() {
+                        return PatchChoice::File(file);
+                    }
+                    if self.backend.has_failure() {
+                        return PatchChoice::Cancel;
+                    }
+                }
+                MessageDialogResult::Custom(choice) if choice == "Skip patch" => {
+                    return PatchChoice::Skip;
+                }
                 _ => return PatchChoice::Cancel,
             }
         }
@@ -278,14 +337,29 @@ impl<B: Backend> Dialogs for NativeDialogs<'_, B> {
             window.update(progress)
         })
     }
-    fn retry_patch(&mut self, message: &str) -> bool {
-        MessageDialog::new().set_title("OpenMT2001 patch")
-            .set_level(MessageLevel::Error)
-            .set_description(format!("{message}\n\nChoose OK to choose another patch or skip it, or Cancel to quit setup."))
-            .set_buttons(MessageButtons::OkCancel).show(&mut self.backend) == MessageDialogResult::Ok
-    }
     fn retry(&mut self, message: &str) -> bool {
         retry(&mut self.backend, message)
+    }
+    fn technical(&mut self, detail: &str) {
+        eprintln!("{detail}");
+        self.backend.log_detail(detail);
+    }
+    fn offer(&mut self, message: &str, _alternative: &Path) -> Offer {
+        match MessageDialog::new()
+            .set_title("OpenMT2001 setup")
+            .set_level(MessageLevel::Info)
+            .set_description(message)
+            .set_buttons(MessageButtons::YesNoCancelCustom(
+                "Use this one".into(),
+                "Choose another".into(),
+                "Cancel setup".into(),
+            ))
+            .show(&mut self.backend)
+        {
+            MessageDialogResult::Custom(choice) if choice == "Use this one" => Offer::Use,
+            MessageDialogResult::Custom(choice) if choice == "Choose another" => Offer::Choose,
+            _ => Offer::Cancel,
+        }
     }
     fn continue_version(&mut self, message: &str) -> bool {
         self.final_report(message, true)
@@ -330,6 +404,21 @@ impl<B: Backend> Dialogs for NativeDialogs<'_, B> {
             .show(&mut self.backend)
             == MessageDialogResult::Ok
     }
+}
+impl<B: Backend> NativeDialogs<'_, B> {
+    fn choose_patch_file(&mut self) -> Option<PathBuf> {
+        FileDialog::new()
+            .set_title("Choose your version 1.4 patch file (it will not be run)")
+            .add_filter("Patch file (.exe)", &["exe"])
+            .pick_file(&mut self.backend)
+    }
+}
+/// Shows a failure in plain words and asks whether to choose again. The
+/// technical text goes to the log.
+fn fail(dialogs: &mut impl Dialogs, error: &str) -> bool {
+    let problem = super::problem::Problem::from_error(error);
+    dialogs.technical(&problem.technical);
+    dialogs.retry(&problem.message)
 }
 fn finish(
     mut paths: GamePaths,
@@ -440,8 +529,14 @@ fn optional_patch(
     data_directory: &impl Fn() -> Result<PathBuf, String>,
     source: SourceSpec,
 ) -> Result<Option<GamePaths>, String> {
+    // After a patch fails, the problem dialog hands back the next choice.
+    let mut next_choice: Option<PatchChoice> = None;
     loop {
-        match dialogs.pick_patch(&source.description()) {
+        let choice = match next_choice.take() {
+            Some(choice) => choice,
+            None => dialogs.pick_patch(&source.description()),
+        };
+        match choice {
             PatchChoice::Cancel => return Ok(None),
             PatchChoice::Skip => {
                 let busy = dialogs.working("Checking files for the setup report");
@@ -466,10 +561,11 @@ fn optional_patch(
                     Ok(Some(plan)) => plan,
                     Ok(None) => return Ok(None),
                     Err(error) => {
-                        if dialogs.retry_patch(&error) {
-                            continue;
-                        }
-                        return Ok(None);
+                        let problem = super::problem::explain_patch(&patch, &error);
+                        dialogs.technical(&problem.technical);
+                        next_choice =
+                            Some(dialogs.patch_problem(&problem.message, &source.description()));
+                        continue;
                     }
                 };
                 let Some(data) = dialogs.data_destination(&data_directory()?, plan.total_bytes)?
@@ -489,10 +585,11 @@ fn optional_patch(
                         return Ok(None);
                     }
                     Err(error) => {
-                        if dialogs.retry_patch(&error) {
-                            continue;
-                        }
-                        return Ok(None);
+                        let problem = super::problem::Problem::from_error(&error);
+                        dialogs.technical(&problem.technical);
+                        next_choice =
+                            Some(dialogs.patch_problem(&problem.message, &source.description()));
+                        continue;
                     }
                 };
                 staged.watch_publication(file);
@@ -702,31 +799,63 @@ fn resolve_workflow(
             Ok(()) => {
                 return finish(paths, config, path, false, None, dialogs);
             }
-            Err(error) if config.game.is_some() && !dialogs.retry(&error) => return Ok(None),
+            Err(error) if config.game.is_some() && !fail(dialogs, &error) => return Ok(None),
             Err(_) => {}
         }
     }
+    // A pick that setup offered in place of the rejected one skips the chooser.
+    let mut offered: Option<PathBuf> = None;
     loop {
-        let Some(folder) = dialogs.pick_folder() else {
-            return Ok(None);
+        let folder = match offered.take() {
+            Some(folder) => folder,
+            None => {
+                let Some(folder) = dialogs.pick_folder() else {
+                    return Ok(None);
+                };
+                folder
+            }
         };
         let busy = dialogs.working("Checking the selected game files");
         let check_folder = folder.clone();
         let prepared = planning::run(busy, move || -> Result<_, String> {
-            let detected = super::disc::detect(&check_folder)?;
+            let detected = match super::disc::detect_with_hint(&check_folder) {
+                Ok(detected) => detected,
+                Err(rejected) => return Ok(Err(rejected)),
+            };
             let source = match &detected {
                 super::disc::Detected::Installed(paths) => {
                     Some(SourceSpec::inspect(&check_folder, paths, true)?)
                 }
                 super::disc::Detected::Disc(_) => None,
             };
-            Ok((detected, source))
+            Ok(Ok((detected, source)))
         });
         let (detected, mut source) = match prepared {
-            Ok(Some(prepared)) => prepared,
+            Ok(Some(Ok(prepared))) => prepared,
+            Ok(Some(Err(rejected))) => {
+                dialogs.technical(&rejected.problem.technical);
+                match rejected.offer {
+                    Some(alternative) => {
+                        match dialogs.offer(&rejected.problem.message, &alternative) {
+                            Offer::Use => {
+                                offered = Some(alternative);
+                                continue;
+                            }
+                            Offer::Choose => continue,
+                            Offer::Cancel => return Ok(None),
+                        }
+                    }
+                    None => {
+                        if dialogs.retry(&rejected.problem.message) {
+                            continue;
+                        }
+                        return Ok(None);
+                    }
+                }
+            }
             Ok(None) => return Ok(None),
             Err(error) => {
-                if dialogs.retry(&error) {
+                if fail(dialogs, &error) {
                     continue;
                 }
                 return Ok(None);
@@ -849,7 +978,7 @@ fn resolve_workflow(
                 return Ok(None);
             }
             Err(error) => {
-                if !dialogs.retry(&error) {
+                if !fail(dialogs, &error) {
                     return Ok(None);
                 }
             }
@@ -1144,9 +1273,13 @@ mod tests {
         ui.cancel_patch = false;
         ui.folders.push_back(replacement.assets);
         assert!(
-            resolve_setup_with_data(true, &file, missing(root), &mut ui, || panic!(
-                "skip needs no data directory"
-            ))
+            resolve_setup_with_data(
+                true,
+                &file,
+                missing(root),
+                &mut ui,
+                || Ok(root.join("data"))
+            )
             .unwrap()
             .is_some()
         );
@@ -1201,7 +1334,9 @@ mod tests {
         let root = &scratch.0;
         let source = install(&root.join("source"));
         // The patch cannot supply this required base file.
-        std::fs::remove_file(source.scene_root.join("archive.bin")).unwrap();
+        // An empty archive passes the file check, so the failure comes after the
+        // patched copy is made and that copy must be cleaned up.
+        std::fs::write(source.scene_root.join("archive.bin"), b"").unwrap();
         let patch = root.join("patch.exe");
         crate::patch::tests::synthetic_patch(&patch);
         let file = root.join("config/config.json");

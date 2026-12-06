@@ -11,6 +11,8 @@ pub(super) trait Backend {
     fn open_folder(&mut self, _path: &Path) -> Result<(), String> {
         Err("Your desktop does not provide a folder opener".into())
     }
+    /// Keeps the technical text behind a failure message in `setup.log`.
+    fn log_detail(&mut self, _detail: &str) {}
     fn has_failure(&self) -> bool {
         false
     }
@@ -131,6 +133,24 @@ fn shortened_description(text: &str) -> Option<String> {
     }
     None
 }
+/// Adds one entry to the setup log. The log is bounded: past 64 KiB it starts
+/// over, so a long session cannot fill the disk.
+fn append_log(path: &Path, detail: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let old = std::fs::metadata(path).map_or(0, |metadata| metadata.len());
+    let mut options = std::fs::OpenOptions::new();
+    options.create(true);
+    if old > 64 * 1024 {
+        options.write(true).truncate(true);
+    } else {
+        options.append(true);
+    }
+    let text: String = detail.chars().take(4096).collect();
+    writeln!(options.open(path)?, "{text}\n")
+}
 fn save_message_details(directory: &Path, title: &str, text: &str) -> std::io::Result<PathBuf> {
     let file = directory.join("setup-message.txt");
     let mut details = format!("{title}\n\n{text}");
@@ -198,6 +218,15 @@ impl Backend for SystemBackend {
                 eprintln!("{title}: {text}\nCould not save message details: {error}");
                 None
             }
+        }
+    }
+    fn log_detail(&mut self, detail: &str) {
+        let result = crate::player_config::disc::data_directory().and_then(|data| {
+            let directory = data.parent().ok_or("Cannot locate the setup log folder")?;
+            append_log(&directory.join("setup.log"), detail).map_err(|error| error.to_string())
+        });
+        if let Err(error) = result {
+            eprintln!("Could not save setup log: {error}");
         }
     }
     fn open_folder(&mut self, path: &Path) -> Result<(), String> {
@@ -302,6 +331,7 @@ pub(super) mod tests {
     #[derive(Default)]
     pub(in super::super) struct FakeBackend {
         pub recorded_details: Vec<(String, String)>,
+        pub logged: Vec<String>,
         pub opened_folders: Vec<PathBuf>,
         pub failure: Option<String>,
         pub statuses: Vec<String>,
@@ -314,6 +344,9 @@ pub(super) mod tests {
         fn record_message_details(&mut self, title: &str, text: &str) -> Option<PathBuf> {
             self.recorded_details.push((title.into(), text.into()));
             Some("engine/setup-message.txt".into())
+        }
+        fn log_detail(&mut self, detail: &str) {
+            self.logged.push(detail.into());
         }
         fn open_folder(&mut self, path: &Path) -> Result<(), String> {
             self.opened_folders.push(path.into());
@@ -390,6 +423,23 @@ pub(super) mod tests {
             .map(|line| line.chars().count().div_ceil(40).max(1))
             .sum();
         assert!(lines <= 30, "{lines} wrapped lines");
+    }
+    #[test]
+    fn the_setup_log_collects_entries_and_starts_over_when_it_grows_large() {
+        let temp = tempfile::tempdir().unwrap();
+        let log = temp.path().join("engine/setup.log");
+        append_log(&log, "first detail").unwrap();
+        append_log(&log, "second detail").unwrap();
+        let text = std::fs::read_to_string(&log).unwrap();
+        assert!(text.contains("first detail") && text.contains("second detail"));
+        std::fs::write(&log, vec![b'x'; 70 * 1024]).unwrap();
+        append_log(&log, "fresh detail").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&log).unwrap().trim(),
+            "fresh detail"
+        );
+        append_log(&log, &"y".repeat(10_000)).unwrap();
+        assert!(std::fs::metadata(&log).unwrap().len() < 6000);
     }
     #[test]
     fn message_logs_are_bounded_and_leave_other_files_unchanged() {

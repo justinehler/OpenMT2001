@@ -380,7 +380,7 @@ mod tests {
         assert!(
             ui.error
                 .unwrap()
-                .contains("Cannot read complete game files")
+                .contains("does not look like Monopoly Tycoon")
         );
         assert!(!file.exists());
     }

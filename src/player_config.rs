@@ -12,9 +12,12 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub mod content;
 pub mod disc;
 mod discovery;
+pub mod nearby;
 pub mod patch_overlay;
+pub mod problem;
 pub mod setup_report;
 mod staging;
 pub(crate) mod validation;
