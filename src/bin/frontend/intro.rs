@@ -3397,6 +3397,9 @@ mod particle_fog_tests;
 mod marker_growth_tests;
 
 #[cfg(test)]
+#[path = "intro/city_tick_probe_tests.rs"]
+mod city_tick_probe_tests;
+#[cfg(test)]
 #[path = "intro/scene_rebuild_tests.rs"]
 mod scene_rebuild_tests;
 #[cfg(test)]
