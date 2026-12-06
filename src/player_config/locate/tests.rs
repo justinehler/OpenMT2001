@@ -74,7 +74,7 @@ fn linux_finds_wine_prefix_disc_and_image_and_ranks_them() {
     fs::write(home.join("Downloads/notes.iso"), vec![7u8; 5000]).unwrap();
     let broken = home.join("Documents/Monopoly Tycoon");
     game(&broken);
-    fs::remove_file(broken.join("max/archive.bin")).unwrap();
+    fs::remove_file(broken.join("language/usa/tycoon.bin")).unwrap();
     fs::create_dir_all(home.join("Desktop/Monopoly Tycoon Notes")).unwrap();
 
     let (found, outcome) = run(&env, &limits());
@@ -813,7 +813,7 @@ fn every_left_out_place_says_why() {
     // A game folder that setup would refuse.
     let broken = root.join("c/Custom/Anything");
     game(&broken);
-    fs::remove_file(broken.join("max/archive.bin")).unwrap();
+    fs::remove_file(broken.join("language/usa/tycoon.bin")).unwrap();
     env.registry = vec![broken, root.join("c/Gone"), root.join("c")];
     let (found, outcome) = run(&env, &limits());
     assert!(found.is_empty());

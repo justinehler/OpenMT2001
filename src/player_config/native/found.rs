@@ -28,9 +28,60 @@ fn shown(path: &std::path::Path) -> String {
 const USE: &str = "Use this one";
 const CHOOSE: &str = "Choose another";
 
+/// The copies setup can use; a Minimum install is not one of them.
+fn usable(found: &[Candidate]) -> impl Iterator<Item = &Candidate> {
+    found
+        .iter()
+        .filter(|candidate| candidate.source != Source::MinimumInstall)
+}
+pub(super) fn has_usable(found: &[Candidate]) -> bool {
+    usable(found).next().is_some()
+}
+/// The Minimum install the search found, if any (#1527).
+pub(super) fn minimum_install(found: &[Candidate]) -> Option<PathBuf> {
+    found
+        .iter()
+        .find(|candidate| candidate.source == Source::MinimumInstall)
+        .map(|candidate| candidate.path.clone())
+}
+
+/// A place for a few lines of a narrow dialog: both ends are kept.
+fn briefly(path: &std::path::Path) -> String {
+    let text = shown(path);
+    let length = text.chars().count();
+    if length <= 50 {
+        return text;
+    }
+    let head: String = text.chars().take(14).collect();
+    let tail: String = text.chars().skip(length - 35).collect();
+    format!("{head}…{tail}")
+}
+
+/// The sentence that says why a Minimum install is not offered itself.
+fn minimum_note(path: &std::path::Path) -> String {
+    format!(
+        "Found a Minimum install of the game at {}; it needs your disc or ISO too.",
+        briefly(path)
+    )
+}
+
+const FIRST_QUESTION: &str = "OpenMT2001 needs your own full copy of Monopoly Tycoon. Choose its installed folder, the folder of the game disc, or an ISO file of the disc. A 1.4 patch alone is not a full game; you can add it after choosing the full copy. If you have no copy yet, close setup and find your own first. Your files stay unchanged and no installer will run.";
+
+/// The question before the chooser. When the search found a Minimum install
+/// it says that is the reason for asking, instead of the general text.
+pub(super) fn first_question(minimum: Option<&std::path::Path>) -> String {
+    match minimum {
+        None => FIRST_QUESTION.into(),
+        Some(path) => format!(
+            "{}\n\nChoose your game disc, or an ISO file of it.\n\nYour files stay unchanged and no installer will run.",
+            minimum_note(path)
+        ),
+    }
+}
+
 /// Kept short: a Linux message dialog does not scroll.
 pub(super) fn description(found: &[Candidate]) -> String {
-    let Some(best) = found.first() else {
+    let Some(best) = usable(found).next() else {
         return String::new();
     };
     let kind = match (best.source, best.version) {
@@ -40,20 +91,28 @@ pub(super) fn description(found: &[Candidate]) -> String {
         (Source::Installed, _) => "Installed game.".into(),
         (Source::DiscFolder, _) => "Game disc (folder).".into(),
         (Source::DiscImage, _) => "Game disc image.".into(),
+        (Source::MinimumInstall, _) => "Minimum install.".into(),
     };
-    let more = match found.len() - 1 {
+    let more = match usable(found).count() - 1 {
         0 => String::new(),
         1 => "\n1 more was found.".into(),
         n => format!("\n{n} more were found."),
     };
+    // A disc is what a Minimum install is missing: say so beside the offer.
+    let minimum = match (best.source, minimum_install(found)) {
+        (Source::DiscFolder | Source::DiscImage, Some(path)) => {
+            format!("\n\n{}", minimum_note(&path))
+        }
+        _ => String::new(),
+    };
     format!(
-        "Found your game:\n{}\n{kind}{more}\n\nYour files stay unchanged and no installer will run.",
+        "Found your game:\n{}\n{kind}{more}{minimum}\n\nYour files stay unchanged and no installer will run.",
         shown(&best.path)
     )
 }
 
 pub(super) fn offer(backend: &mut impl Backend, found: &[Candidate]) -> FoundSource {
-    let Some(best) = found.first() else {
+    let Some(best) = usable(found).next() else {
         return FoundSource::Chooser;
     };
     match MessageDialog::new()
@@ -145,6 +204,155 @@ mod tests {
         let mut backend = FakeBackend::default();
         assert!(matches!(offer(&mut backend, &[]), FoundSource::Chooser));
         assert!(backend.messages.is_empty());
+    }
+
+    const WINE_INSTALL: &str =
+        "/home/someone/.wine/drive_c/Program Files (x86)/Infogrames Interactive/Monopoly Tycoon";
+
+    #[test]
+    fn a_minimum_install_is_the_reason_given_beside_the_disc_that_is_offered() {
+        let found = [
+            candidate("/home/someone/Downloads/disc.iso", Source::DiscImage, None),
+            candidate(WINE_INSTALL, Source::MinimumInstall, Some("1.0")),
+        ];
+        let text = description(&found);
+        // Paths are shown the way the system spells them.
+        let disc = shown(Path::new("/home/someone/Downloads/disc.iso"));
+        assert!(
+            text.starts_with(&format!("Found your game:\n{disc}\nGame disc image.")),
+            "{text}"
+        );
+        assert!(
+            text.contains("Found a Minimum install of the game at "),
+            "{text}"
+        );
+        assert!(text.contains("it needs your disc or ISO too."), "{text}");
+        assert!(text.contains("no installer will run"), "{text}");
+        // The install is not counted among the copies that could be used.
+        assert!(!text.contains("more"), "{text}");
+        assert!(lines(&text) <= 12, "{} lines:\n{text}", lines(&text));
+        assert!(
+            crate::player_config::problem::tests_support::lines(&text, 28) <= 14,
+            "{text}"
+        );
+        // A usable installed copy ranks first and needs no such sentence.
+        let text = description(&[
+            candidate("/invented/game", Source::Installed, Some("1.4")),
+            candidate(WINE_INSTALL, Source::MinimumInstall, None),
+        ]);
+        assert!(!text.contains("Minimum"), "{text}");
+        // The answer is the disc.
+        let mut backend = FakeBackend {
+            replies: [MessageDialogResult::Yes].into(),
+            ..Default::default()
+        };
+        assert!(matches!(
+            offer(&mut backend, &found),
+            FoundSource::Use(path) if path == Path::new("/home/someone/Downloads/disc.iso")
+        ));
+        assert!(backend.messages[0].description.contains("Minimum install"));
+    }
+
+    #[test]
+    fn a_minimum_install_alone_changes_the_first_question_and_is_never_offered() {
+        let found = [candidate(WINE_INSTALL, Source::MinimumInstall, Some("1.0"))];
+        let mut backend = FakeBackend::default();
+        assert!(!has_usable(&found));
+        assert!(matches!(offer(&mut backend, &found), FoundSource::Chooser));
+        assert!(backend.messages.is_empty());
+        assert_eq!(minimum_install(&found), Some(PathBuf::from(WINE_INSTALL)));
+        assert_eq!(minimum_install(&[]), None);
+
+        let text = first_question(Some(Path::new(WINE_INSTALL)));
+        assert!(
+            text.starts_with("Found a Minimum install of the game at "),
+            "{text}"
+        );
+        assert!(text.contains("it needs your disc or ISO too."), "{text}");
+        assert!(
+            text.contains("Choose your game disc, or an ISO file of it."),
+            "{text}"
+        );
+        assert!(text.contains("no installer will run"), "{text}");
+        assert!(
+            crate::player_config::problem::tests_support::lines(&text, 28) <= 14,
+            "{text}"
+        );
+        // Without one it is the ordinary question.
+        assert!(first_question(None).starts_with("OpenMT2001 needs your own full copy"));
+    }
+
+    #[test]
+    fn the_search_result_reaches_the_questions_the_player_sees() {
+        use crate::player_config::native::{Console, Launch, NativeDialogs};
+        let launch = || {
+            Launch::new(
+                false,
+                false,
+                Console::Other {
+                    stderr_is_terminal: false,
+                },
+            )
+        };
+        let questions = |launch: &mut Launch, found: &[Candidate], replies| {
+            let mut ui = NativeDialogs {
+                launch,
+                selected_data: None,
+                storage: None,
+                backend: FakeBackend {
+                    replies,
+                    ..Default::default()
+                },
+            };
+            let first = ui.offer_found(found);
+            let asked = ui.backend.messages.len();
+            let picked = ui.pick_folder();
+            let messages: Vec<_> = ui
+                .backend
+                .messages
+                .iter()
+                .map(|message| message.description.clone())
+                .collect();
+            (first, asked, picked, messages)
+        };
+        // Only a Minimum install: no offer; the one question names it, with
+        // the same three buttons as the ordinary question.
+        let mut one = launch();
+        let (first, asked, _, messages) = questions(
+            &mut one,
+            &[candidate(WINE_INSTALL, Source::MinimumInstall, None)],
+            [MessageDialogResult::Cancel].into(),
+        );
+        assert!(matches!(first, FoundSource::Chooser));
+        assert_eq!((asked, messages.len()), (0, 1));
+        assert!(
+            messages[0].starts_with("Found a Minimum install"),
+            "{}",
+            messages[0]
+        );
+        // Nothing found: the ordinary question, unchanged.
+        let mut none = launch();
+        let (_, _, _, messages) = questions(&mut none, &[], [MessageDialogResult::Cancel].into());
+        assert!(messages[0].starts_with("OpenMT2001 needs your own full copy"));
+        // A disc beside it: the offer carries the sentence; "Choose another"
+        // reaches the question that names the install.
+        let mut both = launch();
+        let (first, asked, _, messages) = questions(
+            &mut both,
+            &[
+                candidate("/invented/disc.iso", Source::DiscImage, None),
+                candidate(WINE_INSTALL, Source::MinimumInstall, None),
+            ],
+            [
+                MessageDialogResult::Custom(CHOOSE.into()),
+                MessageDialogResult::Cancel,
+            ]
+            .into(),
+        );
+        assert!(matches!(first, FoundSource::Chooser));
+        assert_eq!((asked, messages.len()), (1, 2));
+        assert!(messages[0].contains("Minimum install"), "{}", messages[0]);
+        assert!(messages[1].starts_with("Found a Minimum install"));
     }
 
     struct Scripted {
