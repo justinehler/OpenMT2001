@@ -102,10 +102,73 @@ impl<T: Send + 'static> OutputProbe<T> {
     }
 }
 
+#[derive(Clone)]
 struct OpenedOutput {
     mixer: Mixer,
     channels: u16,
     sample_rate: u32,
+}
+
+/// One thread owns the host's default audio output for the whole process.
+/// Every bus asks it for the device's mixer instead of opening its own stream.
+///
+/// Opening and closing a device from several threads at once crashed Windows
+/// processes (#1449): WASAPI worker threads of different buses ran COM/RPC
+/// calls while another bus's worker was tearing its stream down, and the
+/// process faulted in already-unloaded audio DLLs and in the RPC client. Here
+/// opens happen one at a time on this thread, and the stream is never dropped,
+/// so no bus can close a device under another. A failed open is tried again
+/// for the next bus that asks, as each bus tried once before.
+mod device {
+    use super::OpenedOutput;
+    use std::sync::{
+        OnceLock,
+        mpsc::{self, Receiver, Sender},
+    };
+
+    type Reply = Sender<Option<OpenedOutput>>;
+
+    pub(super) fn default_output() -> Option<OpenedOutput> {
+        static OWNER: OnceLock<Option<Sender<Reply>>> = OnceLock::new();
+        let owner = OWNER
+            .get_or_init(|| {
+                let (requests, receiver) = mpsc::channel();
+                std::thread::Builder::new()
+                    .name("audio-device".into())
+                    .spawn(move || serve(receiver, open_default))
+                    .ok()
+                    .map(|_| requests)
+            })
+            .as_ref()?;
+        let (reply, answer) = mpsc::channel();
+        owner.send(reply).ok()?;
+        answer.recv().ok()?
+    }
+
+    fn open_default() -> Option<(OpenedOutput, rodio::OutputStream)> {
+        let stream = rodio::OutputStreamBuilder::open_default_stream().ok()?;
+        let output = OpenedOutput {
+            mixer: stream.mixer().clone(),
+            channels: stream.config().channel_count(),
+            sample_rate: stream.config().sample_rate(),
+        };
+        Some((output, stream))
+    }
+
+    /// Answer requests one at a time. `open` runs only here, so two opens
+    /// never overlap; the stream it returns is kept until the process ends.
+    pub(super) fn serve<K>(
+        requests: Receiver<Reply>,
+        mut open: impl FnMut() -> Option<(OpenedOutput, K)>,
+    ) {
+        let mut opened = None;
+        for reply in requests {
+            if opened.is_none() {
+                opened = open();
+            }
+            let _ = reply.send(opened.as_ref().map(|(output, _stream)| output.clone()));
+        }
+    }
 }
 
 #[path = "spatial_audio.rs"]
@@ -155,15 +218,9 @@ impl Bus {
     }
     pub fn mixer(&mut self) -> Option<&Mixer> {
         if self.mixer.is_none()
-            && let Some(output) = self.output.poll_with(|| {
-                let stream = rodio::OutputStreamBuilder::open_default_stream().ok()?;
-                let output = OpenedOutput {
-                    mixer: stream.mixer().clone(),
-                    channels: stream.config().channel_count(),
-                    sample_rate: stream.config().sample_rate(),
-                };
-                Some((output, stream))
-            })
+            && let Some(output) = self
+                .output
+                .poll_with(|| Some((device::default_output()?, ())))
         {
             self.connect_to(&output.mixer, output.channels, output.sample_rate);
         }
@@ -233,6 +290,91 @@ impl Bus {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn fake_output() -> OpenedOutput {
+        let (mixer, _source) = rodio::mixer::mixer(2, 44100);
+        OpenedOutput {
+            mixer,
+            channels: 2,
+            sample_rate: 44100,
+        }
+    }
+
+    #[test]
+    fn device_opens_never_overlap_and_a_working_device_opens_once() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+        for works in [true, false] {
+            let (requests, receiver) = mpsc::channel();
+            let inside = Arc::new(AtomicUsize::new(0));
+            let overlapped = Arc::new(AtomicUsize::new(0));
+            let opens = Arc::new(AtomicUsize::new(0));
+            let owner = {
+                let (inside, overlapped, opens) =
+                    (inside.clone(), overlapped.clone(), opens.clone());
+                std::thread::spawn(move || {
+                    device::serve(receiver, move || {
+                        if inside.fetch_add(1, Ordering::SeqCst) != 0 {
+                            overlapped.fetch_add(1, Ordering::SeqCst);
+                        }
+                        opens.fetch_add(1, Ordering::SeqCst);
+                        // Long enough that any concurrent open would collide.
+                        std::thread::sleep(Duration::from_millis(5));
+                        inside.fetch_sub(1, Ordering::SeqCst);
+                        works.then(|| (fake_output(), ()))
+                    })
+                })
+            };
+            let askers: Vec<_> = (0..8)
+                .map(|_| {
+                    let requests = requests.clone();
+                    std::thread::spawn(move || {
+                        let (reply, answer) = mpsc::channel();
+                        requests.send(reply).unwrap();
+                        answer.recv().unwrap().is_some()
+                    })
+                })
+                .collect();
+            for asker in askers {
+                assert_eq!(asker.join().unwrap(), works);
+            }
+            drop(requests);
+            owner.join().unwrap();
+            assert_eq!(overlapped.load(Ordering::SeqCst), 0, "two opens overlapped");
+            if works {
+                assert_eq!(opens.load(Ordering::SeqCst), 1, "the device opens once");
+            } else {
+                assert_eq!(opens.load(Ordering::SeqCst), 8, "each ask tries again");
+            }
+        }
+    }
+
+    /// Opens the real default device from several buses at once, as the game
+    /// does at start-up. A runner without an audio device must report it
+    /// unavailable to every bus rather than crash the process.
+    #[cfg(windows)]
+    #[test]
+    fn buses_opening_the_host_device_together_agree_and_do_not_crash() {
+        let buses: Vec<_> = (0..6)
+            .map(|_| {
+                std::thread::spawn(|| {
+                    let mut bus = Bus::new();
+                    let deadline = Instant::now() + Duration::from_secs(10);
+                    while bus.output_pending() && Instant::now() < deadline {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    bus.mixer().is_some()
+                })
+            })
+            .collect();
+        let results: Vec<bool> = buses.into_iter().map(|b| b.join().unwrap()).collect();
+        assert!(
+            results.iter().all(|&r| r == results[0]),
+            "buses disagree about the one host device: {results:?}"
+        );
+    }
     #[test]
     fn unavailable_output_is_probed_once_across_repeated_cues() {
         use std::sync::{
