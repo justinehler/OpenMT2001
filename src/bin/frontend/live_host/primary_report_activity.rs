@@ -95,6 +95,7 @@ mod tests {
                     operations.frame(true).unwrap();
                     resident.frame(true).unwrap();
                     let mut host = Host::new([0.; 3]);
+                    host.game_active = true; // an active presented city, as the activity gate requires
                     assert!(!host.running);
                     host.process_runtime = Some(process_runtime::test_fixture());
                     host.watch_operations(operations.watch());

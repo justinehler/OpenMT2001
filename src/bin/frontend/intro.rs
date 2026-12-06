@@ -1856,6 +1856,13 @@ impl Intro {
                 &self.assets.selection,
                 self.menu.as_ref().map(|menu| menu.adjustment_assets()),
             );
+            if let Err(error) = view.service_controller(
+                &self.assets,
+                self.menu.as_ref(),
+                self.camera_physical.left_shift(),
+            ) {
+                view.save_dialog.fail(error);
+            }
             if let Err(error) = view.service_navigator_input(&self.assets.selection) {
                 view.save_dialog.fail(error);
             }
@@ -2537,6 +2544,19 @@ impl Intro {
             }
             // Otherwise the pass shows what the cached world pick holds; a
             // pointer over a panel leaves that pick empty.
+            if view.navigator_input.is_some() {
+                let paused = view
+                    .live_status
+                    .as_ref()
+                    .is_some_and(|status| status.running && status.script_paused);
+                // The controller's cursor belongs to the city under the pointer.
+                // Over a panel background (or an open planner's view) the
+                // original shows the plain arrow, never the last pick's image.
+                let over_city = view
+                    .world_caption_pointer(&self.assets.time_panel, self.menu.as_ref())
+                    .is_some();
+                return view.controller_cursor(over_city, paused);
+            }
             let pick = if view
                 .pick_policy()
                 .hover_mode()
@@ -3358,6 +3378,8 @@ impl Intro {
         self.present_frame(presenter)
     }
 }
+#[path = "intro/controller.rs"]
+mod controller;
 #[path = "intro/draw.rs"]
 mod draw;
 #[path = "intro/input.rs"]

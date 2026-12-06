@@ -1752,6 +1752,23 @@ impl Inspection {
         time: &crate::time_panel::Assets,
         menu: Option<&crate::menu::Menu>,
     ) -> bool {
+        self.panel_occupied(time, menu, true)
+    }
+    /// The UI-lock operand of 0x4c2ba0 (fed by 0x4ba6b2): the pointer is over a
+    /// control. An open planner is not a lock; it only skips the world pick.
+    pub(super) fn controller_ui_lock(
+        &self,
+        time: &crate::time_panel::Assets,
+        menu: Option<&crate::menu::Menu>,
+    ) -> bool {
+        self.panel_occupied(time, menu, false)
+    }
+    fn panel_occupied(
+        &self,
+        time: &crate::time_panel::Assets,
+        menu: Option<&crate::menu::Menu>,
+        planner_blocks: bool,
+    ) -> bool {
         let Some(point) = self.pointer.map(|p| p.map(|v| v as f32 * 0.5)) else {
             return false;
         };
@@ -1773,7 +1790,7 @@ impl Inspection {
                     .map_or([0.; 2], |s| s.tutorial_interaction.prompt_offset()),
             )
         });
-        self.scene_pointer().is_none() || time_covered || panel_covered
+        self.scene_pointer_with(planner_blocks).is_none() || time_covered || panel_covered
     }
     /// 0x4c3a20 hides adjustments when a different world target is committed.
     /// Keep the hidden edit owner alive until its queued edits and Apply reply finish.
@@ -1802,18 +1819,29 @@ impl Inspection {
         });
     }
     pub(super) fn scene_pointer(&self) -> Option<[i32; 2]> {
+        self.scene_pointer_with(true)
+    }
+    /// Whether the build planner (the original's build manager) is open or
+    /// opening. 0x4c2ba0 then skips the world pick but still runs its footer.
+    pub(super) fn planner_open(&self) -> bool {
+        self.planning.is_some() || self.planning_pending.is_some()
+    }
+    /// The pointer over the city, optionally not counting an open planner as a
+    /// UI region. `scene_pointer` treats the planner as covering the city (no
+    /// world pick, no caption); the controller's UI-lock operand must not.
+    pub(super) fn scene_pointer_with(&self, planner_blocks: bool) -> Option<[i32; 2]> {
+        let planner = planner_blocks && self.planner_open();
         if self.pointer.is_none() {
-            return self.world_pointer.filter(|_| {
-                self.planning.is_none() && self.planning_pending.is_none() && !self.locator_blocked
-            });
+            return self
+                .world_pointer
+                .filter(|_| !planner && !self.locator_blocked);
         }
         let point = self.pointer.filter(|[x, y]| {
             if self
                 .adjustment
                 .as_ref()
                 .is_some_and(|s| s.contains([*x, *y]) || s.captured())
-                || self.planning.is_some()
-                || self.planning_pending.is_some()
+                || planner
                 || (self.statistics_visible()
                     && self
                         .comparison

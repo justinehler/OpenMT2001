@@ -70,7 +70,7 @@ fn without_preview_occupancy(
     Ok(())
 }
 
-fn media_blocked(process: Option<&process_runtime::Handle>) -> Result<bool, String> {
+pub(super) fn media_blocked(process: Option<&process_runtime::Handle>) -> Result<bool, String> {
     let Some(process) = process else {
         return Ok(false);
     };

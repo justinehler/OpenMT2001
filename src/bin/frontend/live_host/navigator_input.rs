@@ -3,8 +3,18 @@ use super::{CommandAssets, Host, Session, TutorialControls};
 use openmt2001::stall::{ReceiverExt, SenderExt};
 use std::{
     collections::VecDeque,
-    sync::{Arc, Mutex, mpsc},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+    time::Duration,
 };
+
+/// How long the simulation worker waits for the UI thread's answer to one
+/// controller tick. The tick is optional presentation: when the UI is busy,
+/// closing, in a modal state or never drains, the worker drops it and goes on.
+pub(super) const CONTROLLER_WAIT: Duration = Duration::from_millis(500);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Pointer {
@@ -30,23 +40,37 @@ pub struct Worker {
     pointer: Arc<Mutex<Samples>>,
     requests: mpsc::Sender<Request>,
     previous_down: bool,
+    controller: mpsc::Sender<super::controller::Request>,
+    /// One controller request at a time: set while a sent request has not yet
+    /// been taken by the UI thread, so a stalled UI never queues a backlog.
+    controller_pending: Arc<AtomicBool>,
+    controller_wait: Duration,
 }
 pub struct Ui {
     pointer: Arc<Mutex<Samples>>,
     requests: mpsc::Receiver<Request>,
+    controller: mpsc::Receiver<super::controller::Request>,
+    controller_pending: Arc<AtomicBool>,
 }
 pub fn channel() -> (Worker, Ui) {
     let pointer = Arc::new(Mutex::new(Samples::default()));
     let (requests, receiver) = mpsc::channel();
+    let (controller, controller_receiver) = mpsc::channel();
+    let controller_pending = Arc::new(AtomicBool::new(false));
     (
         Worker {
             pointer: pointer.clone(),
             requests,
             previous_down: false,
+            controller,
+            controller_pending: controller_pending.clone(),
+            controller_wait: CONTROLLER_WAIT,
         },
         Ui {
             pointer,
             requests: receiver,
+            controller: controller_receiver,
+            controller_pending,
         },
     )
 }
@@ -96,6 +120,20 @@ impl Ui {
             .map_err(|_| "Navigator input poisoned")? = Samples::default();
         Ok(())
     }
+    #[cfg(test)]
+    pub(super) fn controller_request(&self) -> super::controller::Request {
+        let request = self
+            .controller
+            .recv_timeout(Duration::from_secs(5))
+            .expect("registered controller did not reach its live UI consumer");
+        self.controller_pending.store(false, Ordering::SeqCst);
+        request
+    }
+    pub fn try_controller(&self) -> Result<super::controller::Request, mpsc::TryRecvError> {
+        let request = self.controller.try_recv()?;
+        self.controller_pending.store(false, Ordering::SeqCst);
+        Ok(request)
+    }
     pub fn try_recv(&self) -> Result<Request, mpsc::TryRecvError> {
         self.requests.try_recv()
     }
@@ -107,6 +145,51 @@ impl Drop for Ui {
     }
 }
 impl Worker {
+    #[cfg(test)]
+    pub(super) fn set_controller_wait(&mut self, wait: Duration) {
+        self.controller_wait = wait;
+    }
+    /// Hand one controller tick to the UI thread and wait for its answer, for
+    /// at most `controller_wait`. Returns whether the UI ran it. A tick the UI
+    /// cannot take (busy, retiring, modal) is dropped, never waited out, and a
+    /// failed query is not a simulation fault: the city goes on without it.
+    pub(super) fn controller(
+        &self,
+        scene: u32,
+        mode: u32,
+        colour: openmt2001::hover_colour::Handle,
+    ) -> Result<bool, String> {
+        if self.controller_pending.swap(true, Ordering::SeqCst) {
+            // The previous request is still unanswered by a stalled UI.
+            return Ok(false);
+        }
+        let (reply, answer) = mpsc::channel();
+        let request = super::controller::Request {
+            scene,
+            mode,
+            colour,
+            reply,
+        };
+        if self
+            .controller
+            .stall_send(request, openmt2001::stall_site!("controller send"))
+            .is_err()
+        {
+            self.controller_pending.store(false, Ordering::SeqCst);
+            return Ok(false);
+        }
+        match answer.stall_recv_timeout(
+            self.controller_wait,
+            openmt2001::stall_site!("controller reply"),
+        ) {
+            Ok(Ok(())) => Ok(true),
+            Ok(Err(error)) => {
+                super::controller::report_presentation_failure(&error);
+                Ok(false)
+            }
+            Err(_) => Ok(false),
+        }
+    }
     fn pointer(&self) -> Result<Pointer, String> {
         self.pointer
             .lock()
