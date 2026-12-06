@@ -324,4 +324,76 @@ mod auction_menu_handoff_tests {
         );
         producer.retire().1.unwrap();
     }
+
+    /// Intro::inspection_update ends every frame with `commit_camera` (intro.rs),
+    /// whatever the player does. Opening the room over Strategic View and then
+    /// leaving the machine alone must keep committing, frame after frame, until
+    /// the room closes.
+    #[test]
+    fn auction_room_over_strategic_view_survives_every_frame_without_input() {
+        let mut view = camera_live::host_primary_containing_tests::inspection_products(
+            openmt2001::render_scene::Scene::routing_test_fixture(),
+            [0.; 4],
+            [0.; 4],
+            [0.; 4],
+            crate::auction_audio::Assets::routing_test_fixture(),
+            crate::transport_audio::Assets::routing_test_fixture(),
+            crate::era_audio::Assets::routing_test_fixture(),
+            crate::gameplay_sound::Assets::default(),
+        );
+        let initial = camera_producer::Initial::prepare(
+            None,
+            Some(0),
+            camera_producer::Controls::read(&view),
+        )
+        .unwrap();
+        let (publisher, reader) = crate::save_menu::camera_source::routing_test_fixture();
+        let mut parked = Some(camera_producer::new_process_owner().unwrap());
+        let mut producer =
+            camera_producer::Producer::attach(&mut parked, publisher, &initial).unwrap();
+        let entered = producer
+            .navigate(
+                initial.active,
+                None,
+                crate::navigation::strategic_camera(0.),
+            )
+            .unwrap();
+        entered.active.put(&mut view);
+        view.strategic = entered.strategic;
+        view.camera_producer = Some(producer);
+        view.commit_camera();
+
+        let (_, events) = mpsc::channel();
+        for operation in [
+            crate::auction_bridge::Operation::Prepare {
+                characters: vec![0],
+                actor_events: events,
+            },
+            crate::auction_bridge::Operation::Activate,
+        ] {
+            present_auction_operation(&mut view, operation, |_, _, mode| Ok(mode)).unwrap();
+        }
+        // No key, no click: only the per-frame commit.
+        for frame in 0..200 {
+            view.commit_camera();
+            let producer = view.camera_producer.as_ref().unwrap();
+            assert!(
+                producer.error().is_none(),
+                "frame {frame}: {:?}",
+                producer.error()
+            );
+        }
+        assert_eq!(reader.read_serial(0).unwrap().interface_mode(), 3);
+        present_auction_operation(
+            &mut view,
+            crate::auction_bridge::Operation::Restore,
+            |_, _, mode| Ok(mode),
+        )
+        .unwrap();
+        for _ in 0..10 {
+            view.commit_camera();
+        }
+        assert!(view.camera_producer.as_ref().unwrap().error().is_none());
+        view.camera_producer.take().unwrap().retire().1.unwrap();
+    }
 }

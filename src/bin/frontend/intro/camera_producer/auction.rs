@@ -200,4 +200,114 @@ mod tests {
         // City mode never checked the kind.
         assert!(coherent(strategic(16), 0, false).is_ok());
     }
+
+    /// Every city sub-state the room can open over (normal view, block and
+    /// district cameras, building camera, resident follow) returns to the very
+    /// record it left, and stays coherent in city mode while the room is open.
+    #[test]
+    fn each_city_camera_kind_returns_unchanged_after_an_auction_room() -> Result<(), String> {
+        for kind in [6, 9, 10, 11, 12, 13] {
+            let mut owner = new_process_owner()?;
+            owner.set_kind(kind);
+            let mut core = Core::new(owner);
+            let initial = super::super::tests::fresh();
+            let mut camera = initial.camera;
+            core.project(camera)?;
+            let before = core.capture();
+            assert_eq!(core.kind(), kind);
+            core.activate_auction(&mut camera)?;
+            assert_eq!(core.kind(), 16, "kind {kind}");
+            assert!(coherent(core.capture(), 0, true).is_ok());
+            core.restore_auction(&mut camera)?;
+            assert_eq!(core.capture(), before, "kind {kind}");
+            assert!(!core.room_open());
+        }
+        Ok(())
+    }
+
+    /// A game loaded in Strategic View, a room opening afterwards, a save taken
+    /// in the room (menu Save or autosave read the same published cut), and the
+    /// load of that save: every step keeps the producer healthy and the final
+    /// attachment is the strategic view the room retained.
+    #[test]
+    fn strategic_view_loaded_then_room_then_save_then_load_round_trips() -> Result<(), String> {
+        use super::super::tests::{fresh, pair};
+        let initial = Initial::prepare(Some(pair()), Some(3), fresh())?;
+        assert!(initial.strategic());
+        let (publisher, reader) = crate::save_menu::camera_source::routing_test_fixture();
+        let mut parked = Some(new_process_owner()?);
+        let mut producer = Producer::attach(&mut parked, publisher, &initial)?;
+        let pre_room = producer.capture().records()[0];
+        let mut camera = initial.active.camera;
+        producer.activate_auction(&mut camera)?;
+        producer.commit(camera, 3)?;
+        assert!(producer.error().is_none());
+        let saved = reader.read_serial(0)?;
+        assert_eq!(saved.interface_mode(), 3);
+        let mut records = saved.capture().into_records();
+        assert_eq!(u32::from_le_bytes(records[0][..4].try_into().unwrap()), 16);
+        // The auction record of that save holds the pre-room primary.
+        assert!(crate::save_menu::camera_records::room_return(
+            &mut records,
+            3,
+            Some(pre_room)
+        )?);
+        assert_eq!(records[0], pre_room);
+        let loaded = Initial::prepare(Some(Capture::from_records(records)), Some(3), fresh())?;
+        assert!(loaded.strategic());
+        producer.retire().1
+    }
+
+    /// A save made in the Strategic View room, loaded, then the room ends: the
+    /// camera is the strategic overview (kind 4, strategic pose), never a block
+    /// camera under the strategic interface.
+    #[test]
+    fn strategic_room_save_loads_and_ends_on_the_strategic_overview() -> Result<(), String> {
+        use super::super::tests::{fresh, pair};
+        use openmt2001::save_menu::camera_records::strategic_sampled_eye as strategic_eye;
+        let initial = Initial::prepare(Some(pair()), Some(3), fresh())?;
+        let (publisher, reader) = crate::save_menu::camera_source::routing_test_fixture();
+        let mut parked = Some(new_process_owner()?);
+        let mut producer = Producer::attach(&mut parked, publisher, &initial)?;
+        let pre_room = producer.capture().records()[0];
+        let mut camera = initial.active.camera;
+        producer.activate_auction(&mut camera)?;
+        producer.commit(camera, 3)?;
+        let records = reader.read_serial(0)?.capture().into_records();
+        producer.retire().1?;
+        // Load side: the save's retained record, else the substitute, give the
+        // same strategic overview.
+        let record_eye: [f32; 3] = std::array::from_fn(|axis| {
+            f32::from_le_bytes(
+                pre_room[0x4c + 4 * axis..0x50 + 4 * axis]
+                    .try_into()
+                    .unwrap(),
+            )
+        });
+        for retained in [Some(pre_room), None] {
+            let expected_eye = if retained.is_some() {
+                record_eye
+            } else {
+                strategic_eye()
+            };
+            let mut rows = records;
+            assert!(crate::save_menu::camera_records::room_return(
+                &mut rows, 3, retained
+            )?);
+            let loaded = Initial::prepare(Some(Capture::from_records(rows)), Some(3), fresh())?;
+            assert!(loaded.strategic());
+            assert_eq!(loaded.active.camera.eye, expected_eye);
+            let (publisher, _reader) = crate::save_menu::camera_source::routing_test_fixture();
+            let mut slot = Some(new_process_owner()?);
+            let mut producer = Producer::attach(&mut slot, publisher, &loaded)?;
+            let mut camera = loaded.active.camera;
+            producer.activate_auction(&mut camera)?;
+            producer.restore_auction(&mut camera)?;
+            producer.commit(camera, 3)?;
+            assert_eq!(producer.kind(), 4);
+            assert_eq!(camera.eye, expected_eye);
+            producer.retire().1?;
+        }
+        Ok(())
+    }
 }

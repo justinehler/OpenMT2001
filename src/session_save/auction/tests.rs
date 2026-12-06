@@ -419,3 +419,30 @@ fn session_load_keeps_native_room_reset_and_checkpoint_can_continue() {
         .join()
         .unwrap();
 }
+
+#[test]
+fn an_engine_room_save_carries_the_camera_the_room_retained() {
+    use crate::save_menu::camera_records::{fresh_city, room_return};
+    let city = fresh_city().unwrap()[0];
+    let mut source = mid_bidding(true);
+    source.controller.record[0x8c..0x150].copy_from_slice(&city);
+    let continuation_of = |bytes: &[u8]| {
+        let save = SaveFile::parse(bytes).unwrap();
+        extension::Extension::parse(&save)
+            .unwrap()
+            .map(|extension| AuctionContinuation::decode(extension.required(14).unwrap()).unwrap())
+    };
+    let room = continuation_of(&save_bytes(&source, true, true)).unwrap();
+    assert_eq!(room.retained_camera(), Some(city));
+    // The load seam: the saved room camera gives way to the retained record.
+    let mut room_camera = city;
+    room_camera[..4].copy_from_slice(&16u32.to_le_bytes());
+    let secondary = [0; 196];
+    let mut cameras = [room_camera, secondary];
+    assert!(room_return(&mut cameras, room.prior_mode, room.retained_camera()).unwrap());
+    assert_eq!(cameras, [city, secondary]);
+    // An announcement-phase save and an original-written save retain nothing.
+    let announcing = continuation_of(&save_bytes(&mid_bidding(false), false, true)).unwrap();
+    assert_eq!(announcing.retained_camera(), None);
+    assert!(continuation_of(&save_bytes(&source, true, false)).is_none());
+}

@@ -59,9 +59,15 @@ fn an_auction_room_save_attaches_once_its_room_camera_has_a_city_return() {
             Initial::prepare(Some(Capture::from_records(rows)), Some(prior), fresh()).unwrap();
         assert_eq!(initial.strategic(), prior == 3);
         assert_eq!(initial.provenance, Attachment::Explicit(prior));
-        if prior == 0 {
-            assert_eq!(initial.active.camera.eye, eye(&city));
-        }
+        assert_eq!(
+            initial.active.camera.eye,
+            if prior == 3 {
+                openmt2001::save_menu::camera_records::strategic_sampled_eye()
+            } else {
+                eye(&city)
+            },
+            "prior {prior}"
+        );
         // The retained city record is what the room hands back at its end.
         let (publisher, _reader) = crate::save_menu::camera_source::routing_test_fixture();
         let mut parked = Some(new_process_owner().unwrap());
