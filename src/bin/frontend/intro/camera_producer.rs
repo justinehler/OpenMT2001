@@ -14,6 +14,9 @@ mod auction;
 #[path = "camera_producer/script.rs"]
 pub(super) mod script;
 
+/// Raw camera kind of the auction room (0x464b22 -> 0x4e06c0).
+pub(super) const AUCTION_ROOM_KIND: u32 = 16;
+
 /// Saved raw camera records do not store the retained gameplay renderer FOV.
 pub(super) const STRATEGIC_FOV: f32 = crate::navigation::STRATEGIC_VERTICAL_FOV;
 
@@ -42,7 +45,9 @@ fn valid_pose(camera: CameraSample) -> Result<(), String> {
 }
 fn coherent(capture: Capture, mode: u32) -> Result<(), String> {
     let kind = u32::from_le_bytes(capture.records()[0][..4].try_into().unwrap());
-    if !matches!(mode, 0 | 3) || (mode == 3 && kind != 4) {
+    // The auction room (kind 16, set by 0x464b22) runs while the interface mode
+    // retained for the return, which may be strategic, is still the host mode.
+    if !matches!(mode, 0 | 3) || (mode == 3 && !matches!(kind, 4 | AUCTION_ROOM_KIND)) {
         return Err(
             "Legacy camera raw kind disagrees with host mode; normalization refused".into(),
         );
