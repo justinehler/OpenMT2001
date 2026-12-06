@@ -12,6 +12,8 @@ pub mod camera_bridge;
 pub mod camera_session_service;
 #[path = "live_host/direct_end.rs"]
 mod direct_end;
+#[path = "live_host/emergency_save.rs"]
+mod emergency_save;
 #[path = "live_host/hover_colour_timer.rs"]
 mod hover_colour_timer;
 #[path = "live_host/planner_activity.rs"]

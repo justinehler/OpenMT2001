@@ -1693,9 +1693,40 @@ impl State {
     }
     /// 0x443350/0x43c8e0 retain the enabled pressed child until release.
     pub fn enabled_cursor_hover(&self) -> bool {
-        let captured =
-            self.button_down && self.pressed.is_some_and(|p| self.click_target(p).is_some());
-        !self.close && (captured || self.pointer.is_some_and(|p| self.click_target(p).is_some()))
+        let captured = self.button_down
+            && (self.pressed.is_some_and(|p| self.click_target(p).is_some())
+                || self.slider_capture.is_some());
+        !self.close
+            && (captured
+                || self
+                    .pointer
+                    .is_some_and(|p| self.click_target(p).is_some() || self.track_hover(p)))
+    }
+    /// 0x432920 accepts a hit over an enabled slider's whole bounds and asks
+    /// for the interactive cursor; the track press itself stays silent
+    /// (43f510), so this is separate from `click_target`.
+    fn track_hover(&self, p: [f32; 2]) -> bool {
+        if self.placement_choices_pending
+            || self.placement_pending.is_some()
+            || self.message.is_some()
+        {
+            return false;
+        }
+        match self.step {
+            1 => {
+                self.business_scroll_maximum() > 0
+                    && hit(ui::slider_track(BUSINESS_SCROLL, true), p)
+            }
+            3 if self.kind != 2 => {
+                [FLOOR_SLIDER, STYLE_SLIDER]
+                    .into_iter()
+                    .enumerate()
+                    .any(|(slider, bounds)| {
+                        self.design_slider_enabled(slider) && hit(slider_track(bounds), p)
+                    })
+            }
+            _ => false,
+        }
     }
     /// Native generic 443360 press latch for the builder's 43ed20 children.
     /// List rows (43ec30), text captions (43e9a0), and 43f510 tracks are silent.

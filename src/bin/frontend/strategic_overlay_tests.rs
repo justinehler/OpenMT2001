@@ -200,3 +200,139 @@ fn strategic_overlay_aspect_icons_footprints_labels_align_with_property_squares(
         assert_ne!(pixel(&pixels, -0.99, 0.9), [255, 255, 0]);
     }
 }
+
+/// 0x43cb40 paints primary panels tail to head. D (0x574488) owns the map
+/// markers and is first, so a popup (the prompt, 0x575d98) is composited over
+/// them and tints them through its own alpha; C (0x58e8d0) paints after it.
+/// Invented colours and rectangles only.
+fn layered_popup_pixels(split: bool) -> (Vec<u8>, [usize; 2], [usize; 2]) {
+    let _gpu = crate::gpu_test::guard();
+    let renderer = renderer(&_gpu);
+    let window = [640, 480];
+    let presenter = OffscreenPresenter {
+        renderer: &renderer,
+        blit: Blit::new(&renderer.device, COLOR_FORMAT),
+        format: COLOR_FORMAT,
+    };
+    let frame = FrameTarget::for_scale(
+        &presenter,
+        &renderer,
+        RenderScale::Fixed,
+        FrameLayout::Stretch,
+        window,
+    );
+    let rectangle = |[l, t, r, b]: [f32; 4]| {
+        let vertex = |x, y| [x, y, 0.5, 1., 1., 1., 0., 0.];
+        [
+            vertex(l, b),
+            vertex(r, b),
+            vertex(l, t),
+            vertex(l, t),
+            vertex(r, b),
+            vertex(r, t),
+        ]
+    };
+    let solid = |vertices, rgba, mode| TexturedDraw {
+        view_projection: None,
+        vertices,
+        specular: None,
+        diffuse_alpha: None,
+        mode,
+        width: 1,
+        height: 1,
+        rgba,
+        mipmaps: false,
+        secondary: None,
+    };
+    let identity = glam::Mat4::IDENTITY.to_cols_array();
+    let backdrop = rectangle([-1., 1., 1., -1.]);
+    let base = renderer
+        .prepare(
+            &[solid(
+                &backdrop,
+                &[80, 80, 80, 255],
+                SurfaceMode::StaticOpaque,
+            )],
+            identity,
+            None,
+        )
+        .unwrap();
+    renderer.draw_prepared(&frame.world_color_view, &frame.world_depth_view, &base);
+    frame.finish_world(&renderer);
+    // One retained locator scene: a marker first, a panel body after it.
+    let marker = rectangle([-0.2, 0.2, 0.2, -0.2]).to_vec();
+    let body = rectangle([-1., 1., -0.9, 0.8]).to_vec();
+    let mut locator = renderer
+        .prepare(
+            &[
+                solid(&marker, &[255, 0, 0, 255], SurfaceMode::Overlay),
+                solid(&body, &[255, 255, 0, 255], SurfaceMode::Overlay),
+            ],
+            identity,
+            None,
+        )
+        .unwrap();
+    locator.set_world_overlay_prefix(1).unwrap();
+    let popup_vertices = rectangle([-0.5, 0.5, 0.5, -0.5]).to_vec();
+    let popup = renderer
+        .prepare(
+            &[solid(
+                &popup_vertices,
+                &[0, 0, 255, 128],
+                SurfaceMode::Overlay,
+            )],
+            identity,
+            None,
+        )
+        .unwrap();
+    let (color, depth) = (&frame.color_view, &frame.depth_view);
+    if split {
+        renderer.draw_overlay_world(color, depth, &locator);
+        renderer.draw_overlay(color, depth, &popup);
+        renderer.draw_overlay_hud(color, depth, &locator);
+    } else {
+        // The old order: the whole locator scene painted after the popup.
+        renderer.draw_overlay(color, depth, &popup);
+        renderer.draw_overlay(color, depth, &locator);
+    }
+    let rgba = presenter
+        .blit
+        .capture(
+            &renderer.device,
+            &renderer.queue,
+            &frame.binding,
+            window[0],
+            window[1],
+        )
+        .unwrap()
+        .rgba;
+    let at = |x: f32, y: f32| {
+        [
+            ((x + 1.) * 0.5 * window[0] as f32) as usize,
+            ((1. - y) * 0.5 * window[1] as f32) as usize,
+        ]
+    };
+    (rgba, at(0., 0.), at(-0.95, 0.9))
+}
+
+#[test]
+fn map_markers_are_dimmed_by_a_popup_and_the_locator_body_stays_above_it() {
+    let pixel = |image: &[u8], [x, y]: [usize; 2]| {
+        let at = (y * 640 + x) * 4;
+        [image[at], image[at + 1], image[at + 2]]
+    };
+    let (layered, marker, body) = layered_popup_pixels(true);
+    let [red, _, blue] = pixel(&layered, marker);
+    assert!(
+        (60..250).contains(&red) && blue > 60,
+        "marker keeps some red and takes the popup's tint: {:?}",
+        pixel(&layered, marker)
+    );
+    assert_eq!(pixel(&layered, body), [255, 255, 0], "body paints over");
+    let (old, marker, _) = layered_popup_pixels(false);
+    assert_eq!(
+        pixel(&old, marker),
+        [255, 0, 0],
+        "the old order left the marker undimmed over the popup"
+    );
+}

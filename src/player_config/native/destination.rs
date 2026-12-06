@@ -108,7 +108,7 @@ fn offer_with(
         let status = inspect(&folder, bytes);
         let description = match &status {
             Ok(available) => format!(
-                "{}\n\nAbout {} needed, including extra working space; {} free. Your original files stay unchanged. Choose another folder to use a different disk. Escape or closing the progress window cancels the copy.",
+                "{}\n\nAbout {} needed, {} free.",
                 (offer.describe)(&folder),
                 size(required_space(bytes)),
                 size(*available)
@@ -235,5 +235,60 @@ mod tests {
         assert_eq!(std::fs::read(&file).unwrap(), b"synthetic");
         assert!(required_space(100) > 100);
         assert_eq!(required_space(u64::MAX), u64::MAX);
+    }
+    /// A zenity question is 310 pixels wide (about 25 letters a line) and its
+    /// buttons must stay on a 768 pixel screen with a title bar and a panel:
+    /// measured 2026-12-06 with real zenity, the first wording gave 680 pixels
+    /// (21 model lines for long paths 752), which fits a 768 pixel screen only
+    /// without a title bar and a panel; this wording gives 534 and 571 pixels.
+    /// The model counts a few more lines than zenity draws, so 16 is about 600.
+    #[test]
+    fn the_copy_question_stays_short_enough_for_a_768_pixel_screen_with_long_paths() {
+        let segment = "a-directory-name-longer-than-sixty-characters-for-this-test-x";
+        let long = PathBuf::from(format!("/home/a-player/{segment}/{segment}/{segment}"));
+        let name = "A-DISC-IMAGE-FILE-NAME-OF-SOME-LENGTH.iso";
+        for (what, folder) in [
+            ("disc", long.clone()),
+            (
+                "disc",
+                PathBuf::from("/home/p/.local/share/OpenMT2001/game-data"),
+            ),
+            ("patch", long),
+        ] {
+            let describe = |folder: &Path| {
+                if what == "disc" {
+                    format!(
+                        "Setup will copy the game from {name} (429 files, about 96.9 MB) into a new folder in:\n{}\nYour original files stay unchanged.",
+                        crate::player_config::setup_report::compact_path(folder)
+                    )
+                } else {
+                    format!(
+                        "Setup will make a separate patched copy of the game in a new folder in:\n{}\nYour game files and the patch stay unchanged.",
+                        crate::player_config::setup_report::compact_path(folder)
+                    )
+                }
+            };
+            let mut backend = FakeBackend {
+                replies: [MessageDialogResult::Cancel].into(),
+                ..Default::default()
+            };
+            let offer = Offer {
+                describe: &describe,
+                accept: "Copy game files",
+            };
+            offer_with(
+                &mut backend,
+                &mut None,
+                &folder,
+                163_000_000,
+                &offer,
+                |_, _| Ok(97_000_000_000),
+            );
+            let text = &backend.messages[0].description;
+            let lines = crate::player_config::setup_report::tests::wrapped_lines(text, 25);
+            // Windows also appends "Yes: ... No: ... Cancel: ..." to the text.
+            let limit = if cfg!(windows) { 20 } else { 16 };
+            assert!(lines <= limit, "{what}: {lines} lines:\n{text}");
+        }
     }
 }

@@ -1,8 +1,8 @@
 # Known issues
 
-Last checked against the nightly of 2026-12-06 (built from main 1f7f77c).
+Last checked against the nightly of 2026-12-06 (built from main 4512610).
 
-This is the list of problems we know about in the alpha, in plain words. It is built from the project's open issues and from the project's own test runs. If you hit something that is not here, please [open a bug report](https://github.com/justinehler/OpenMT2001/issues/new/choose). For what works, see the [README](../README.md#what-works-and-what-does-not-yet). For setup and data folders, see the [alpha tester guide](ALPHA.md).
+This is the list of problems we know about in the alpha, in plain words. It is built from the project's open issues and from the project's own test runs. Issue numbers link to GitHub; you need no account to read them. If you hit something that is not here, please [open a bug report](https://github.com/justinehler/OpenMT2001/issues/new/choose). For what works, see the [README](../README.md#what-works-and-what-does-not-yet). For setup and data folders, see the [alpha tester guide](ALPHA.md).
 
 Every entry shows what you see, which versions or systems it affects, a workaround if we know one, and the issue number. "No issue yet" means we saw it in testing but have not filed it.
 
@@ -10,31 +10,32 @@ Contents: [Setup and first run](#setup-and-first-run) | [Gameplay](#gameplay) | 
 
 ## Setup and first run
 
-- **If setup does not find your game by itself, you browse to it.** This nightly first looks for an installed game and for a mounted disc and offers what it finds; if you have an ISO, a copied disc folder or the game somewhere unusual, choose it yourself. The new search has had little testing on other computers.
+- **If setup does not find your game by itself, you browse to it.** Setup first looks for an installed game, a mounted disc and a disc image in the usual places and offers what it finds. If you have a copied disc folder or the game somewhere unusual, choose it yourself. The search has had little testing on other computers.
+- **Real disc drives and digital copies are not tested.** We tried a 1.0 disc image and a disc copy in a virtual machine. We have not tried a physical disc in a drive on any system, a 1.4 disc, or any digital-store copy of the game.
 - **Windows: the setup questions use Yes, No and Cancel buttons.** The question text says what each button means (for example "Yes: Folder or disc. No: ISO file."). *Affects:* Windows. No issue yet.
-- **Setup wording is rough in places.** The patch question names only "1.4" without saying why a patch helps ([#1432](https://github.com/justinehler/OpenMT2001/issues/1432)), and error windows are cut in the middle of words ([#1434](https://github.com/justinehler/OpenMT2001/issues/1434)).
 
 ## Gameplay
 
-- **In tutorials 1, 2 and 11 the information panel at the top left can be empty** while a block or building is selected, and in tutorial 11 one instruction can be skipped. Normal games show the panel as usual. Some cases were fixed; others may remain. *Affects:* all versions we tried (seen on 1.4 and 1.0). Issue [#1395](https://github.com/justinehler/OpenMT2001/issues/1395).
-- **The game can freeze for a few seconds when a building is started, appears or is completed.** It carries on by itself. Being fixed; no issue number yet.
-- **The dates in the save list are shown in UTC,** not your local time. No issue yet.
-- **A damaged save or profile file gives no reason on screen.** Choosing a damaged save in the Load Game list can do nothing visible, and damaged profile files give a vague message ([#1460](https://github.com/justinehler/OpenMT2001/issues/1460), [#1461](https://github.com/justinehler/OpenMT2001/issues/1461)). *Workaround:* keep backups of your saves.
-- **Loading a save may not restore the exact view you were in when you saved.** The engine restores the city, but part of how the original switched views when loading is not reproduced yet. Issue [#20](https://github.com/justinehler/OpenMT2001/issues/20).
-- **Saves from this engine cannot be loaded by the original game.** Saves from the original game load in OpenMT2001, but not the other way round. *Workaround:* keep your original saves backed up and use OpenMT2001 profiles for engine saves. Issue [#1441](https://github.com/justinehler/OpenMT2001/issues/1441).
+- **Saved games from the original game:** saves from the original 1.0, 1.2, 1.3 and 1.4 all load and play on. The 1.2, 1.3 and 1.4 cases were tested with real saves; the 1.0 case was tested without a game window so far (a check in a window is still to do).
+- **The objective box at the start of some Campaign and Skirmish levels can show a code such as `%c3000` instead of a money amount.** The level list and the character screen show the amount correctly. The game plays normally. Seen on 1.4. Issues [#1503](https://github.com/justinehler/OpenMT2001/issues/1503) and [#1511](https://github.com/justinehler/OpenMT2001/issues/1511).
+- **Tutorial 13 can show a red "automatic saving failed" banner** if you leave its prompt open past midnight. The tutorial still finishes. Seen on 1.2; not checked on the others. Use **Save Game** yourself. Issue [#1499](https://github.com/justinehler/OpenMT2001/issues/1499).
+- **Options can fail to open if you press it just as an auction window opens.** The game stays paused with no menu; press Options again (it can take about half a minute to appear). Issues [#1502](https://github.com/justinehler/OpenMT2001/issues/1502) and [#1520](https://github.com/justinehler/OpenMT2001/issues/1520).
+- **While the game is paused (P), a click on a block does nothing.** The original still selects the block. The engine selects it again after you unpause. Issue [#1509](https://github.com/justinehler/OpenMT2001/issues/1509).
+- **The game can freeze for a few seconds when a building is started, appears or is completed.** It carries on by itself. Being fixed. Issue [#1505](https://github.com/justinehler/OpenMT2001/issues/1505) makes the pause shorter but does not remove it.
+- **The dates in the save list are shown in UTC** (a world time standard), not your local time. No issue yet.
+- **Loading a save may not restore the exact view you were in when you saved.** The city comes back, but you may land in a different view than the one you saved in. Issue [#20](https://github.com/justinehler/OpenMT2001/issues/20).
+- **New games start with lower business rents and building values than the original** (about half). Games loaded from saves made by the original are not affected. A fix is in progress. No issue yet.
 
 ## Game versions 1.0, 1.2 and 1.3
 
-All four versions play by the 1.4 rules. Choosing an older source does **not** give you the old rules.
+All four versions play by the 1.4 rules. Choosing an older source does **not** give you the old rules. We make no claim about how the engine's difficulty or the computer players' pace compares with the original's.
 
-- **The first panel of a new city can name version 1.4 on 1.0, 1.2 and 1.3.** We do not yet know whether the original shows the same text for those installs. *Affects:* 1.0, 1.2, 1.3. Issue [#1393](https://github.com/justinehler/OpenMT2001/issues/1393).
-- **Some tutorials on older versions are not fully tested.** In our tests: all 13 tutorials finished on 1.2 and 1.4, but only 9 of 13 on 1.0 (four were not played), and the 1.3 tutorials have not been played through. On 1.2 the last tutorial showed a warning about an unsupported tutorial autosave. *Affects:* 1.0, 1.2, 1.3. No issue yet (see also #1402 and #1395 above).
+- **Some tutorials on older versions are not fully tested.** In our tests: all 13 tutorials finished on 1.2 and 1.4, but only 9 of 13 on 1.0 (four were not played), and the 1.3 tutorials have not been played through. On 1.2 the last tutorial showed the autosave banner described above. *Affects:* 1.0, 1.2, 1.3. No issue yet.
 - **Fewer cities and rule sets are available on older versions.** You only see what your copy's own files provide. *Affects:* 1.0, 1.2, 1.3. See [docs/ALPHA.md](ALPHA.md#modes-and-current-limits).
-- **Some save and load cases were not tested on older versions.** Starting a city, playing a day, saving, quitting and loading worked in our tests on all four versions. Not yet tested: loading a save in a fresh start on 1.3, and saving during an active auction on 1.0, 1.2 and 1.3. No issue yet.
+- **Some save and load cases were not tested on older versions.** Starting a city, playing a day, saving, quitting and loading worked in our tests on all four versions. Not yet tested: loading a save right after a fresh start on 1.3, and saving during an active auction on 1.0, 1.2 and 1.3. No issue yet.
 
 ## Interface
 
-- **City locator and commission poll maps are incomplete.** Civic icons, block names and moving dots are missing, some city buildings are drawn white instead of grey, the highlight of what you are locating does not flash as in the original, and the commission poll map shows no building shapes. The page titles and some text are aligned differently. Issue [#474](https://github.com/justinehler/OpenMT2001/issues/474).
 - **Some hover highlights, captions and status text update less than in the original.** The original updates parts of the interface on a regular timer; the engine does not do all of that yet, so some highlights or status lines may be missing or late. Issues [#44](https://github.com/justinehler/OpenMT2001/issues/44) and [#43](https://github.com/justinehler/OpenMT2001/issues/43).
 - **Some interface panels may not be wired up yet,** and we have no complete list. If a button does nothing, please report it with the name of the screen.
 
@@ -43,7 +44,6 @@ All four versions play by the 1.4 rules. Choosing an older source does **not** g
 Rendering is close to the original but not identical. Known differences:
 
 - **Railway bridge girders look darker and sharper than the original's.** *Affects:* all versions we compared (1.4). Issue [#501](https://github.com/justinehler/OpenMT2001/issues/501).
-- **Some buildings and trees are missing or look different in one of the beginner cities** (a few empty lots, and trees that look fewer, smaller and paler). Issue [#356](https://github.com/justinehler/OpenMT2001/issues/356).
 - **Optional picture improvements** (smoother edges, sharper textures, render scale) are planned and partly available through the F10 settings page. The default look aims to match the original. This is a wish list, not a bug. Issue [#653](https://github.com/justinehler/OpenMT2001/issues/653).
 
 ## Multiplayer
@@ -57,37 +57,45 @@ Rendering is close to the original but not identical. Known differences:
 
 - **"Windows protected your PC" appears when you start the installer or the game.** The build is not code-signed. Click **More info**, then **Run anyway**. See the [README](../README.md#get-it) for why.
 - **The game window can open larger than a small (1024x768) screen, and its title bar shows developer text.** Maximise it with the Windows key and the up arrow. *Affects:* Windows. No issue yet.
-- **Tested only on a virtual machine so far** (Windows 11, software graphics) and in the project's automatic tests, not on a real graphics card. Please tell us what you see. No issue yet.
+- **Tested only on a virtual machine so far** (Windows 11, software graphics, so no real graphics card) and in the project's automatic tests. Please tell us what you see. No issue yet.
 - **Not tested:** installing for all users, upgrading over an older install, and the option to delete saves when uninstalling. By default uninstalling keeps your saves and settings. No issue yet.
 
 ### Linux
 
-- **Needs glibc 2.35 or newer** (Ubuntu 22.04, Debian 12 and newer). Older systems cannot start it.
-- **The setup windows need `zenity`, and without it a double-click shows nothing.** The `.deb` and `.rpm` packages ask your package manager to install it; the `.AppImage` and `.tar.gz` do not bring it. If you start OpenMT2001 from a terminal it prints what to install. *Workaround:* install `zenity` (`sudo apt install zenity`, `sudo dnf install zenity`) and start again. A message in the game's own window is being added. Issue [#1427](https://github.com/justinehler/OpenMT2001/issues/1427).
+- **Needs glibc 2.35 or newer** (glibc is the system's basic library; Ubuntu 22.04, Debian 12 and newer have it). Older systems cannot start it. It also needs a graphics driver with Vulkan.
+- **The setup windows need `zenity` (or `kdialog`).** The `.deb` and `.rpm` packages ask your package manager to install it; the `.AppImage` and `.tar.gz` do not bring it. Without it OpenMT2001 opens one small window of its own that says what to install (and prints the same text if you started it from a terminal). *Workaround:* install `zenity` (`sudo apt install zenity`, `sudo dnf install zenity`, `sudo pacman -S zenity`) and start again, or set up from a terminal with `--setup --source`.
 - **Not tested on a real desktop:** double-clicking the AppImage in a file manager, and the menu entry after installing the `.deb` or `.rpm`. Wayland has not been tested. No issue yet.
 - **There is no automatic log file on Linux.** Start the game from a terminal to see messages.
 
 ### macOS
 
 - **Apple silicon only.** Intel Macs are not supported.
-- **Not yet opened on a real Mac by a tester.** The build system checked that the app is signed, notarized and accepted by Gatekeeper, but nobody has double-clicked it on a physical Mac. If macOS says the app is damaged, see the [alpha tester guide](ALPHA.md#first-launch) and tell us. No issue yet.
+- **Not yet opened on a real Mac by a tester.** The build system checked that the app is signed, notarized and accepted by Gatekeeper (macOS's download check), but nobody has double-clicked it on a physical Mac. If macOS blocks it, use **System Settings, Privacy & Security, Open Anyway**. If it says the app is damaged, see the [alpha tester guide](ALPHA.md#first-launch) and tell us. No issue yet.
 
 ## Fixed recently (nightlies of 2026-12-06)
 
-These were reported earlier and are fixed in the nightlies of 6 December (main cca96c8 and 1f7f77c). If you still see one, please [report it](https://github.com/justinehler/OpenMT2001/issues/new/choose).
+These were reported earlier and are fixed in the nightlies of 6 December (main cca96c8, 1f7f77c, 860059d, b3fc217 and dff7000). If you still see one, please [report it](https://github.com/justinehler/OpenMT2001/issues/new/choose).
 
-- An auction room opening while you were in Strategic View ended the game ([#1454](https://github.com/justinehler/OpenMT2001/issues/1454)), and a save made while an auction room was open did not load.
-- The game ending when its window was minimised, resized or lost its surface (#1448). *Not provoked on Linux; please tell us if you see it on your computer.*
+- The game ended when an auction window opened while you were in Strategic View, and a save made while an auction window was open did not load ([#1454](https://github.com/justinehler/OpenMT2001/issues/1454)).
+- The game ended when its window was minimised, resized or lost its drawing surface (#1448). *Not provoked on Linux; please tell us if you see it on your computer.*
 - A failed save or autosave ended the game, and a save to a read-only or full folder showed nothing (#1440).
-- A loaded game could end a minute later with a "retained surface layout changed" message ([#1452](https://github.com/justinehler/OpenMT2001/issues/1452), fixed; please report if you see it).
+- A game that was started by loading a save could end a minute or so later with a "retained surface layout changed" message ([#1452](https://github.com/justinehler/OpenMT2001/issues/1452)). A fix is in; the issue stays open until a player confirms it on a real window. Please report it if you see it.
 - The tutorial that teaches the camera (tutorial 7) could not be completed, and the right-button camera drag did nothing there ([#1407](https://github.com/justinehler/OpenMT2001/issues/1407)).
 - A Skirmish map that had been deleted from disk ended the game on Start (#1453).
+- The first panel of a new city said "Version 1.4" on 1.0, 1.2 and 1.3 copies; it now names the version you are running ([#1393](https://github.com/justinehler/OpenMT2001/issues/1393)).
+- On Windows the setup search did not offer a game disc in the drive, and a disc image in Downloads was not offered either; both are now offered with "Use this one" ([#1493](https://github.com/justinehler/OpenMT2001/issues/1493)). Tested with a 1.0 disc and ISO in a virtual machine; a physical drive and a 1.4 disc are not tested.
+- In tutorials 1, 2 and 11 the information panel at the top left could be empty while a block or building was selected. We could not reproduce it when replaying those tutorials on 1.0, 1.2, 1.3 and 1.4 ([#1395](https://github.com/justinehler/OpenMT2001/issues/1395), closed). If you still see an empty panel, please tell us.
+- Saved games from the original 1.0 did not load ("Load failed"); they now load ([#1504](https://github.com/justinehler/OpenMT2001/pull/1504)).
+- The City View Locator and the Commission Poll maps lacked civic icons, block names, moving dots and building shapes, drew some buildings white, and did not flash the located block; all six differences are fixed ([#474](https://github.com/justinehler/OpenMT2001/issues/474), closed).
 - Pressing Escape (or Space, Enter or a click) while the 3D intro was still loading could close the game; it now opens the menu ([#1456](https://github.com/justinehler/OpenMT2001/issues/1456)).
-- Starting a second copy of the game on a profile that another copy already holds gave no warning and let saves overwrite each other; the second copy now refuses to start (#1486).
+- Starting a second copy of the game on a profile that another copy already holds let saves overwrite each other; the second copy now refuses to start (#1486).
 - Older game versions showed false "check your files" banners; Load Game errors now name the file (#1468, #1450).
-- On Linux the last setup window was too tall for a small screen, and Cancel was read as a failure (#1421, #1422).
-- Choosing the wrong folder, file or patch in setup showed text written for developers and no way forward; an incomplete game folder was announced as found and offered **Start game**; setup left every earlier prepared copy on disk; the copy window had no words in its body; file choosers opened on an empty "Recent" list; several setup windows were too tall for a small screen (#1428, #1429, #1430, #1431, #1433, #1435, #1436, #1437, #1438). Setup now says in plain words what is wrong and what to do, offers the disc image or game folder it finds beside your pick, lists missing game files before **Start game**, and removes the earlier copies it made.
-- A game folder missing `scripts/GAMESTART/hub.lua` told you setup would open next time and then never opened it (#1445).
+- Setup now gives plain messages: a wrong folder, file or patch choice says what to pick instead; an incomplete game folder is reported (with the missing files listed) before **Start game** and before the patch question; setup windows are shorter and file choosers open somewhere useful; running setup again says a game is already set up; setup removes the earlier copies it made. These cover #1428 to #1438, #1445, #1455 and #1469.
+- Setup now looks for an installed game and for a game disc or ISO in the usual places and offers what it finds (#1442).
+- Linux without `zenity`: a double-click showed nothing; the game now opens one small window of its own with the install commands (#1427). Also on Linux, the last setup window was too tall for a small screen, and Cancel was read as a failure (#1421, #1422).
+- A damaged save or profile file gave no reason on screen; it is now kept and reported (#1460, #1461).
+- Saves written by OpenMT2001 now load in the original 1.4. This was checked once under Wine (the original ran about five game years from such a save). Saves written by older builds still load in OpenMT2001 but the original will refuse them until you save them again with a newer build (#1441). Saves from the original already loaded in OpenMT2001. We have not tested this widely, so keep backups.
+- Trees in the beginner cities looked smaller and paler than the original's (#356, #1481).
 
 ---
 

@@ -213,10 +213,12 @@ impl Dialog {
         Ok(title.paragraphs(strings)?.remove(0))
     }
     pub fn paragraphs(&self, strings: &[Vec<u8>]) -> Result<Vec<Vec<u8>>, String> {
-        let mut text = strings
-            .get(self.body as usize)
-            .ok_or("Human dialog body language missing")?
-            .clone();
+        let mut text = crate::prompt_format::expand_currency(
+            strings
+                .get(self.body as usize)
+                .ok_or("Human dialog body language missing")?,
+            strings,
+        );
         let mut from = 0;
         for argument in &self.arguments[..self.argument_count] {
             let at = text[from..]
@@ -290,6 +292,49 @@ fn name_arguments_draw_through_row_0_and_hold_a_full_field() {
         );
     }
     assert_eq!(paragraph(&[b'x'; 200]).len(), 128);
+}
+
+#[test]
+fn money_directives_in_a_briefing_become_amounts() {
+    // Briefing text carries `%c<digits>` for a fixed amount; the scenario
+    // list formats it, and so must the dialog that reopens the briefing.
+    let encode = |text: &[u8]| text.iter().map(|b| b - 32).collect::<Vec<u8>>();
+    let mut strings = vec![vec![]; 2245];
+    strings[0] = (0..224u8).collect();
+    strings[1] = encode(b"Earn %c4200 a day");
+    strings[2] = encode(b"Raise %c75 for %s");
+    strings[3] = encode(b"No amount");
+    strings[2243] = encode(b"#");
+    for (layout, title, body) in [
+        (
+            b'L',
+            b"Earn #4200 a day".as_slice(),
+            b"Raise #75 for 9".as_slice(),
+        ),
+        (b'R', b"Earn 4200# a day", b"Raise 75# for 9"),
+    ] {
+        strings[2244] = vec![layout];
+        let dialog = Dialog {
+            title: 1,
+            body: 2,
+            title_argument: None,
+            arguments: [Argument::Integer(9); 3],
+            argument_count: 1,
+            ..Dialog::default()
+        };
+        assert_eq!(dialog.title_text(&strings).unwrap(), encode(title));
+        assert_eq!(dialog.paragraphs(&strings).unwrap(), vec![encode(body)]);
+    }
+    // A language table without currency rows leaves other text alone.
+    strings.truncate(4);
+    let plain = Dialog {
+        body: 3,
+        ..Dialog::default()
+    };
+    assert_eq!(
+        plain.paragraphs(&strings).unwrap(),
+        vec![encode(b"No amount")]
+    );
 }
 
 /// Original429630: equal gaps around count60x24 buttons in the main region.

@@ -340,7 +340,8 @@ pub(in crate::intro) fn update_player_hint(
         && view
             .live_status
             .as_ref()
-            .is_none_or(|s| s.market_share.is_none() && !s.tutorial_controls.all_disabled)
+            .is_none_or(|s| !s.tutorial_controls.all_disabled)
+        && !view.market_share_captures_pointer()
         && !view.options_visible()
         && !view.save_visible()
         && !view.settings_visible()

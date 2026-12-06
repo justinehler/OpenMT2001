@@ -309,8 +309,9 @@ impl<B: Backend> Dialogs for NativeDialogs<'_, B> {
             && let Ok(available) = destination::check(&folder, bytes)
         {
             let text = format!(
-                "{}\n\n{} free. Escape or closing the progress window cancels the copy.",
+                "{}\n\nAbout {} needed, {} free.",
                 (copy.describe)(&folder),
+                super::disc::display_size(bytes),
                 super::disc::display_size(available)
             );
             return Ok(self.confirm_disc(&text).then_some(folder));
@@ -697,9 +698,8 @@ fn optional_patch(
                 };
                 let describe = |data: &Path| {
                     format!(
-                        "Setup will make a separate patched copy of the game in a new folder in:\n{}\nIt needs about {}. Your game files and the patch stay unchanged.",
-                        super::setup_report::compact_path(data),
-                        super::disc::display_size(plan.total_bytes)
+                        "Setup will make a separate patched copy of the game in a new folder in:\n{}\nYour game files and the patch stay unchanged.",
+                        super::setup_report::compact_path(data)
                     )
                 };
                 let Some(data) = dialogs.copy_place(

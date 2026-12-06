@@ -74,6 +74,8 @@ use std::{
 mod construction_scaffold;
 #[path = "intro/content_notice.rs"]
 mod content_notice;
+#[path = "intro/emergency_save.rs"]
+mod emergency_save;
 use crate::autosave_notice;
 
 // Normal city reset004b9d40 loads53.0 from00545acc into renderer slot14.
@@ -1255,6 +1257,14 @@ enum FreshRequest {
         camera: CameraSample,
         // Event-thread by-value cut; Some is supplied only by the live owner.
         capture: Option<openmt2001::camera::bank::Capture>,
+        game_mode: u32,
+        interface_mode: u32,
+        reply: mpsc::Sender<Result<PathBuf, String>>,
+    },
+    /// A stopping game's last save of this city (see `emergency_save.rs`).
+    /// Unlike `SaveSelected` it does not need Options to be open.
+    EmergencySave {
+        camera: CameraSample,
         game_mode: u32,
         interface_mode: u32,
         reply: mpsc::Sender<Result<PathBuf, String>>,
@@ -2846,22 +2856,11 @@ impl Intro {
         if let Some(action) = self.camera_keys.sample(sample, gates)
             && let Some(view) = &mut self.inspection
         {
-            match action {
-                // The compass transaction owns both raw records and the return pose.
-                camera_keys::Action::CityView => view.toggle_navigation(&self.assets.navigation),
-                camera_keys::Action::ParentBlock => view.focus_parent_block(&self.assets.selection),
-                camera_keys::Action::NextResident => view.citizen.queue_next(),
-                camera_keys::Action::FreeCamera => {
-                    if let Err(error) = view.queue_camera_event(
-                        camera_producer::Event::FreeCamera,
-                        None,
-                        None,
-                        false,
-                    ) {
-                        view.save_dialog.message = Some(error);
-                    }
-                }
-            }
+            view.apply_camera_action(
+                action,
+                self.assets.navigation.camera,
+                &self.assets.selection,
+            );
         }
         Ok(())
     }
@@ -2938,7 +2937,7 @@ impl Intro {
             }
             let callback_time = view.started.elapsed().as_secs_f64() * 50.;
             let tick = callback_time.floor() as usize;
-            if !view.strategic && view.citizen.following().is_some() {
+            if view.resident_camera_runs() {
                 while view.tick <= tick {
                     let disabled = camera_input_disabled(
                         view.live_status
@@ -3447,6 +3446,10 @@ mod input_followup_tests;
 #[cfg(test)]
 #[path = "intro/panel_feedback_tests.rs"]
 mod panel_feedback_tests;
+
+#[cfg(test)]
+#[path = "intro/vote_modality_tests.rs"]
+mod vote_modality_tests;
 
 #[cfg(test)]
 #[path = "intro/rereview_live_tests.rs"]

@@ -1351,7 +1351,7 @@ impl<'data> Session<'data> {
         let saved_objective = save.scenario_objective()?;
         let saved_history = save.player_history()?;
         save.cameras()?; // Validate both records before restoration starts.
-        let session_option_word = save.session_option_word()?;
+        let session_option_word = save.session_option_word_for(assets.image.release())?;
         let game_mode = saved_clock.timing[5];
 
         // 4bcd34..4bcd57 reset before the full 4bc290 stream. The category
