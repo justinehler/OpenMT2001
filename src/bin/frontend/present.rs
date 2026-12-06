@@ -1,9 +1,9 @@
 use crate::frame_profile::{Phase, Profile};
 use crate::render_settings::{FrameLayout, PresentFilter, RenderSettings};
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicU64, Ordering},
     },
     time::{Duration, Instant},
@@ -30,6 +30,96 @@ pub(crate) fn clamp_sample_count(
     }
 }
 
+/// One surface acquisition result, with the frame type left open so the
+/// decision below can be exercised without a GPU.
+pub(crate) enum Acquired<T> {
+    Success(T),
+    Suboptimal(T),
+    Timeout,
+    Occluded,
+    Outdated,
+    Lost,
+    Validation,
+}
+impl From<wgpu::CurrentSurfaceTexture> for Acquired<wgpu::SurfaceTexture> {
+    fn from(result: wgpu::CurrentSurfaceTexture) -> Self {
+        use wgpu::CurrentSurfaceTexture as Result;
+        match result {
+            Result::Success(frame) => Self::Success(frame),
+            Result::Suboptimal(frame) => Self::Suboptimal(frame),
+            Result::Timeout => Self::Timeout,
+            Result::Occluded => Self::Occluded,
+            Result::Outdated => Self::Outdated,
+            Result::Lost => Self::Lost,
+            Result::Validation => Self::Validation,
+        }
+    }
+}
+
+/// What the presenter does with an acquisition result.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum AcquireAction<T> {
+    /// Draw into the frame and present it.
+    Present(T),
+    /// Draw nothing this time; the next redraw tries again. `occluded` marks a
+    /// window nobody can see, which must not be redrawn as fast as possible.
+    SkipFrame { occluded: bool },
+    /// The surface no longer matches the window: configure it for the window's
+    /// current size, then try again on the next redraw.
+    Reconfigure,
+    /// The surface itself is gone: create a new one from the window.
+    RecreateSurface,
+    /// Nothing the presenter can repair.
+    Fatal(&'static str),
+}
+
+/// Maps an acquisition result to the presenter's response. A frame that is
+/// merely `Suboptimal` is still drawn, as before.
+pub(crate) fn acquire_action<T>(acquired: Acquired<T>) -> AcquireAction<T> {
+    match acquired {
+        Acquired::Success(frame) | Acquired::Suboptimal(frame) => AcquireAction::Present(frame),
+        Acquired::Timeout => AcquireAction::SkipFrame { occluded: false },
+        Acquired::Occluded => AcquireAction::SkipFrame { occluded: true },
+        Acquired::Outdated => AcquireAction::Reconfigure,
+        Acquired::Lost => AcquireAction::RecreateSurface,
+        Acquired::Validation => AcquireAction::Fatal("the graphics driver rejected the surface"),
+    }
+}
+
+/// The window size to configure the surface for: the window's current size,
+/// or `None` while the window has no area (minimized), when configuring would
+/// be invalid and the next resize does it.
+pub(crate) fn surface_size(window: [u32; 2]) -> Option<[u32; 2]> {
+    (window[0] != 0 && window[1] != 0).then_some(window)
+}
+
+/// Set by the device-lost callback, which wgpu may call from any thread.
+#[derive(Default)]
+pub(crate) struct DeviceLoss(Mutex<Option<String>>);
+impl DeviceLoss {
+    pub(crate) fn record(&self, reason: String) {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_or_insert(reason);
+    }
+    pub(crate) fn reason(&self) -> Option<String> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+}
+
+/// The player-facing message when the graphics device is gone. Every GPU
+/// resource of the running game lives on that device and cannot be moved to a
+/// new one, so the game has to close.
+pub(crate) fn device_lost_message(reason: &str) -> String {
+    format!(
+        "The graphics device stopped working ({reason}), so OpenMT2001 has to close. \
+         The game is autosaved regularly; the most recent autosave, if one was made, is \
+         autosave.sav in your profile's saves folder. Restart your computer or update your \
+         graphics driver if this keeps happening."
+    )
+}
+
 #[derive(Default)]
 struct CompletionProfile {
     submitted: AtomicU64,
@@ -54,11 +144,19 @@ struct PresentProfile {
 pub struct Presenter {
     pub window: Arc<Window>,
     pub cursor_pointer: std::cell::Cell<Option<[f64; 2]>>,
-    surface: wgpu::Surface<'static>,
+    /// Kept so a lost surface can be created again from the window.
+    instance: wgpu::Instance,
+    adapter: wgpu::Adapter,
+    surface: RefCell<wgpu::Surface<'static>>,
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
     sample_count: u32,
-    config: wgpu::SurfaceConfiguration,
+    config: RefCell<wgpu::SurfaceConfiguration>,
+    device_loss: Arc<DeviceLoss>,
+    /// The last present was skipped because nothing can be seen.
+    idle: Cell<bool>,
+    /// The window size last refused for exceeding the device's texture limit.
+    oversize: Cell<Option<[u32; 2]>>,
     blit: Blit,
     cached: Option<(wgpu::Texture, wgpu::BindGroup, usize)>,
     profile: Option<RefCell<PresentProfile>>,
@@ -91,9 +189,18 @@ impl Presenter {
                 ..Default::default()
             })
             .await?;
+        // A window can be wider than wgpu's default 8192-pixel texture limit
+        // (several monitors side by side); configuring a surface beyond the
+        // device's limit is a validation error that stops the process. Ask for
+        // what the adapter itself supports.
+        let required_limits = wgpu::Limits {
+            max_texture_dimension_2d: adapter.limits().max_texture_dimension_2d,
+            ..wgpu::Limits::default()
+        };
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("OpenMT2001 native"),
+                required_limits,
                 // 2x/8x may exceed WebGPU's guaranteed format capabilities.
                 required_features: if settings.msaa > 1 {
                     adapter.features() & wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES
@@ -103,6 +210,26 @@ impl Presenter {
                 ..Default::default()
             })
             .await?;
+        let device_loss = Arc::new(DeviceLoss::default());
+        {
+            let loss = device_loss.clone();
+            device.set_device_lost_callback(move |reason, message| {
+                eprintln!("Graphics: device lost ({reason:?}): {message}");
+                loss.record(format!("{reason:?}: {message}"));
+            });
+            // wgpu's own default stops the process on any error. Keep that,
+            // except for the errors a lost device raises on every later call:
+            // the presenter reports those as one clear exit instead.
+            let loss = device_loss.clone();
+            device.on_uncaptured_error(Arc::new(move |error: wgpu::Error| {
+                if loss.reason().is_some() {
+                    eprintln!("Graphics: ignored after device loss: {error}");
+                } else {
+                    eprintln!("Graphics: wgpu error is fatal: {error}");
+                    panic!("wgpu error: {error}\n");
+                }
+            }));
+        }
         use openmt2001::render::{COLOR_FORMAT, DEPTH_FORMAT};
         let flags = |format: wgpu::TextureFormat| {
             let supported = adapter.get_texture_format_features(format).flags;
@@ -154,11 +281,16 @@ impl Presenter {
         Ok(Self {
             window,
             cursor_pointer: std::cell::Cell::new(None),
-            surface,
+            instance,
+            adapter,
+            surface: RefCell::new(surface),
             device,
             queue,
             sample_count,
-            config,
+            config: RefCell::new(config),
+            device_loss,
+            idle: Cell::new(false),
+            oversize: Cell::new(None),
             blit,
             cached: None,
             frame_profile: Profile::from_env(),
@@ -232,12 +364,43 @@ impl Presenter {
         }
     }
     pub fn resize(&mut self, width: u32, height: u32) {
-        if width == 0 || height == 0 {
+        let Some([width, height]) = surface_size([width, height]) else {
             return;
+        };
+        self.configure_surface(width, height);
+    }
+    /// Configures the surface for `width` x `height`; false when the size is
+    /// beyond the device's limit and the previous configuration stays.
+    fn configure_surface(&self, width: u32, height: u32) -> bool {
+        if !self.fits_device(width, height) {
+            return false;
         }
-        self.config.width = width;
-        self.config.height = height;
-        self.surface.configure(&self.device, &self.config);
+        let mut config = self.config.borrow_mut();
+        config.width = width;
+        config.height = height;
+        self.surface.borrow().configure(&self.device, &config);
+        true
+    }
+    /// A surface larger than the device's texture limit cannot be configured
+    /// (wgpu stops the process). Keep the last working configuration and say so
+    /// once per size.
+    fn fits_device(&self, width: u32, height: u32) -> bool {
+        let limit = self.device.limits().max_texture_dimension_2d;
+        if width <= limit && height <= limit {
+            self.oversize.set(None);
+            return true;
+        }
+        if self.oversize.replace(Some([width, height])) != Some([width, height]) {
+            eprintln!(
+                "Graphics: window {width}x{height} exceeds the graphics device's limit of {limit} pixels; keeping the previous surface size"
+            );
+        }
+        false
+    }
+    /// True while the last present was skipped because the window cannot be
+    /// seen (minimized or occluded). The caller must not redraw at full speed.
+    pub fn idle(&self) -> bool {
+        self.idle.get()
     }
     pub fn draw(
         &mut self,
@@ -245,6 +408,7 @@ impl Presenter {
         height: u32,
         rgba: &[u8],
     ) -> Result<(), Box<dyn std::error::Error>> {
+        let srgb = self.config.borrow().format.is_srgb();
         if self
             .cached
             .as_ref()
@@ -260,7 +424,7 @@ impl Presenter {
                 mip_level_count: 1,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
-                format: if self.config.format.is_srgb() {
+                format: if srgb {
                     wgpu::TextureFormat::Rgba8UnormSrgb
                 } else {
                     wgpu::TextureFormat::Rgba8Unorm
@@ -305,7 +469,7 @@ impl Presenter {
     }
 
     pub fn scene_view_format(&self) -> wgpu::TextureFormat {
-        if self.config.format.is_srgb() {
+        if self.config.borrow().format.is_srgb() {
             wgpu::TextureFormat::Rgba8UnormSrgb
         } else {
             wgpu::TextureFormat::Rgba8Unorm
@@ -323,26 +487,121 @@ impl Presenter {
     /// pixel size with the same letterboxing, and read it back as top-down
     /// RGBA rows.
     pub fn capture(&self, binding: &wgpu::BindGroup) -> Result<Capture, String> {
+        let config = self.config.borrow();
         self.blit.capture(
             &self.device,
             &self.queue,
             binding,
-            self.config.width,
-            self.config.height,
+            config.width,
+            config.height,
         )
+    }
+
+    /// Turns an acquisition result into a frame to draw, or `None` when this
+    /// frame is skipped. A lost surface is created again from the window and
+    /// acquired once more; every recovery logs one line.
+    fn take_frame(
+        &self,
+        mut acquired: Acquired<wgpu::SurfaceTexture>,
+    ) -> Result<Option<wgpu::SurfaceTexture>, Box<dyn std::error::Error>> {
+        let mut recreated = false;
+        loop {
+            match acquire_action(acquired) {
+                AcquireAction::Present(frame) => {
+                    self.idle.set(false);
+                    return Ok(Some(frame));
+                }
+                AcquireAction::SkipFrame { occluded } => {
+                    self.idle.set(occluded);
+                    return Ok(None);
+                }
+                AcquireAction::Reconfigure => {
+                    let window = self.window.inner_size();
+                    if let Some([width, height]) = surface_size([window.width, window.height])
+                        && self.configure_surface(width, height)
+                    {
+                        eprintln!(
+                            "Graphics: surface outdated; reconfigured for the window's {width}x{height}"
+                        );
+                    }
+                    return Ok(None);
+                }
+                AcquireAction::RecreateSurface => {
+                    if let Some(reason) = self.device_loss.reason() {
+                        return Err(device_lost_message(&reason).into());
+                    }
+                    if recreated {
+                        return Err("The window's drawing surface was lost again right after \
+                                    OpenMT2001 created it anew, so the game has to close."
+                            .into());
+                    }
+                    self.recreate_surface()?;
+                    recreated = true;
+                    acquired = Acquired::from(self.surface.borrow().get_current_texture());
+                }
+                AcquireAction::Fatal(reason) => {
+                    return Err(format!(
+                        "OpenMT2001 cannot draw to its window: {reason}, so the game has to close."
+                    )
+                    .into());
+                }
+            }
+        }
+    }
+    /// Creates the window's surface again, keeping the instance, adapter,
+    /// device and every resource built on them, and configures it as before
+    /// for the window's current size.
+    fn recreate_surface(&self) -> Result<(), String> {
+        let window = self.window.inner_size();
+        let surface = self
+            .instance
+            .create_surface(self.window.clone())
+            .map_err(|error| format!("The window's drawing surface was lost and could not be created again ({error}), so the game has to close."))?;
+        let capabilities = surface.get_capabilities(&self.adapter);
+        let mut config = self.config.borrow_mut();
+        if !capabilities.formats.contains(&config.format)
+            || !capabilities.present_modes.contains(&config.present_mode)
+            || !capabilities.alpha_modes.contains(&config.alpha_mode)
+        {
+            return Err(
+                "The window's drawing surface was lost and the new one no longer \
+                        supports the display format the game was drawing in, so the game has \
+                        to close."
+                    .into(),
+            );
+        }
+        if let Some([width, height]) = surface_size([window.width, window.height])
+            && self.fits_device(width, height)
+        {
+            config.width = width;
+            config.height = height;
+        }
+        // Dropping the lost surface first frees the window for the new one.
+        *self.surface.borrow_mut() = surface;
+        self.surface.borrow().configure(&self.device, &config);
+        eprintln!(
+            "Graphics: surface lost; created it again for the window's {}x{}",
+            config.width, config.height
+        );
+        Ok(())
     }
 
     pub fn present_binding(
         &self,
         binding: &wgpu::BindGroup,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        if self.window.inner_size().width == 0 || self.window.inner_size().height == 0 {
+        if let Some(reason) = self.device_loss.reason() {
+            return Err(device_lost_message(&reason).into());
+        }
+        let window = self.window.inner_size();
+        if surface_size([window.width, window.height]).is_none() {
+            self.idle.set(true);
             return Ok(());
         }
         let acquire_started = self.profile.as_ref().map(|_| Instant::now());
         let acquired = {
             let _stage = openmt2001::stall_stage!("surface acquire");
-            self.surface.get_current_texture()
+            Acquired::from(self.surface.borrow().get_current_texture())
         };
         if let (Some(profile), Some(started)) = (&self.frame_profile, acquire_started) {
             profile.record(Phase::Acquire, started.elapsed());
@@ -352,25 +611,16 @@ impl Presenter {
             let elapsed = started.elapsed();
             p.acquire += elapsed;
             p.slowest_acquire = p.slowest_acquire.max(elapsed);
-            if !matches!(
-                &acquired,
-                wgpu::CurrentSurfaceTexture::Success(_)
-                    | wgpu::CurrentSurfaceTexture::Suboptimal(_)
-            ) {
+            if !matches!(&acquired, Acquired::Success(_) | Acquired::Suboptimal(_)) {
                 p.skipped += 1;
             }
         }
-        let frame = match acquired {
-            wgpu::CurrentSurfaceTexture::Success(frame)
-            | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
-            wgpu::CurrentSurfaceTexture::Outdated => {
-                self.surface.configure(&self.device, &self.config);
-                return Ok(());
-            }
-            wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
-                return Ok(());
-            }
-            other => return Err(format!("Surface acquisition failed: {other:?}").into()),
+        let Some(frame) = self.take_frame(acquired)? else {
+            return Ok(());
+        };
+        let [width, height] = {
+            let config = self.config.borrow();
+            [config.width, config.height]
         };
         let encode_started = self.profile_started();
         let target = frame.texture.create_view(&Default::default());
@@ -381,7 +631,7 @@ impl Presenter {
             &self.blit.surface,
             &target,
             binding,
-            [self.config.width, self.config.height],
+            [width, height],
         );
         let commands = encoder.finish();
         let submit_started = self.profile_started();
@@ -1060,5 +1310,92 @@ mod render_settings_gpu_tests {
                 .count()
         };
         assert!(transitions(&sharp_pixels) < transitions(&linear_pixels));
+    }
+}
+
+#[cfg(test)]
+mod surface_recovery_tests {
+    use super::*;
+
+    fn action(acquired: Acquired<u32>) -> AcquireAction<u32> {
+        acquire_action(acquired)
+    }
+
+    #[test]
+    fn usable_frames_are_presented_even_when_suboptimal() {
+        assert_eq!(action(Acquired::Success(7)), AcquireAction::Present(7));
+        assert_eq!(action(Acquired::Suboptimal(8)), AcquireAction::Present(8));
+    }
+
+    #[test]
+    fn timeout_and_occlusion_skip_the_frame_and_only_occlusion_marks_idle() {
+        assert_eq!(
+            action(Acquired::Timeout),
+            AcquireAction::SkipFrame { occluded: false }
+        );
+        assert_eq!(
+            action(Acquired::Occluded),
+            AcquireAction::SkipFrame { occluded: true }
+        );
+    }
+
+    #[test]
+    fn outdated_reconfigures_and_lost_recreates_the_surface() {
+        assert_eq!(action(Acquired::Outdated), AcquireAction::Reconfigure);
+        assert_eq!(action(Acquired::Lost), AcquireAction::RecreateSurface);
+    }
+
+    #[test]
+    fn validation_errors_are_fatal_with_a_reason() {
+        assert!(matches!(
+            action(Acquired::Validation),
+            AcquireAction::Fatal(reason) if !reason.is_empty()
+        ));
+    }
+
+    #[test]
+    fn every_wgpu_result_maps_to_its_own_case_without_a_gpu() {
+        use wgpu::CurrentSurfaceTexture as Result;
+        assert!(matches!(
+            Acquired::<wgpu::SurfaceTexture>::from(Result::Timeout),
+            Acquired::Timeout
+        ));
+        assert!(matches!(
+            Acquired::<wgpu::SurfaceTexture>::from(Result::Occluded),
+            Acquired::Occluded
+        ));
+        assert!(matches!(
+            Acquired::<wgpu::SurfaceTexture>::from(Result::Outdated),
+            Acquired::Outdated
+        ));
+        assert!(matches!(
+            Acquired::<wgpu::SurfaceTexture>::from(Result::Lost),
+            Acquired::Lost
+        ));
+        assert!(matches!(
+            Acquired::<wgpu::SurfaceTexture>::from(Result::Validation),
+            Acquired::Validation
+        ));
+    }
+
+    #[test]
+    fn a_surface_is_only_configured_for_a_window_with_area() {
+        assert_eq!(surface_size([800, 600]), Some([800, 600]));
+        assert_eq!(surface_size([0, 600]), None);
+        assert_eq!(surface_size([800, 0]), None);
+        assert_eq!(surface_size([0, 0]), None);
+        assert_eq!(surface_size([1, 1]), Some([1, 1]));
+    }
+
+    #[test]
+    fn device_loss_keeps_the_first_reason_and_the_message_names_it() {
+        let loss = DeviceLoss::default();
+        assert_eq!(loss.reason(), None);
+        loss.record("Unknown: driver reset".into());
+        loss.record("Destroyed: later".into());
+        assert_eq!(loss.reason().as_deref(), Some("Unknown: driver reset"));
+        let message = device_lost_message(&loss.reason().unwrap());
+        assert!(message.contains("driver reset"));
+        assert!(message.contains("autosave.sav"));
     }
 }
