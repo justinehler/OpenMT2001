@@ -1455,8 +1455,6 @@ mod missing_map_tests {
     fn route_ready_to_start(scripts: &Path, map: &str) -> Route {
         let mut exe = vec![0u8; 0x200 + 7 * 24];
         exe[..2].copy_from_slice(b"MZ");
-        let options =
-            openmt2001::skirmish::Options::from_rules(vec![Default::default(); 7]).unwrap();
         let (panel, mut setup_state) = setup::held_fixture();
         let maps = crate::skirmish_maps::Catalog::discover(scripts).unwrap();
         setup_state.offer_maps(&maps).unwrap();
