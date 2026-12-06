@@ -6,6 +6,7 @@
 //! still told what happened. They are written from the purpose of each line,
 //! not from the original wording, and are plain ASCII so that every language
 //! alphabet can draw them.
+use crate::executable::release::Release;
 use crate::game_data::{
     ItemId,
     credits::CREDITS,
@@ -59,6 +60,41 @@ pub fn map_transfer_notices() -> MapTransferNotices {
         missing: b"The host does not have this map.".to_vec(),
         write_failed: b"The map could not be saved.".to_vec(),
     }
+}
+
+/// Title of the network notice for players whose game versions differ.
+pub const VERSION_MISMATCH_TITLE: &str = "Different versions";
+
+/// Told to the player hosting, when someone with another game version asks to
+/// join. The host's lobby stays as it was.
+pub fn version_mismatch_for_host(host: Release, guest: Release) -> String {
+    format!(
+        "This game is version {} and the player who wants to join has version {}. Everyone must have the same version.",
+        host.label(),
+        guest.label()
+    )
+}
+
+/// Told to the player who tried to join a game of another version.
+pub fn version_mismatch_for_guest(host: Release, guest: Release) -> String {
+    format!(
+        "The game you tried to join is version {} and yours is version {}. Everyone must have the same version.",
+        host.label(),
+        guest.label()
+    )
+}
+
+/// Told to every player when a connected game could not start because the
+/// players' game content differs without the versions telling (a patched or
+/// changed copy, a different map).
+pub fn game_content_differs_notice() -> String {
+    "The game could not start: the players' games are not the same. Everyone must have the same version and the same game files.".into()
+}
+
+/// Whether a failed connected start is the players' game content differing:
+/// this player's own check, or a peer's report of its check.
+pub fn is_content_mismatch(error: &str) -> bool {
+    error.contains("digest mismatch") || error.contains("could not validate connected startup")
 }
 
 /// Load Game refusal for a save whose level is not installed; `%d` is the
@@ -221,6 +257,33 @@ mod tests {
     use crate::game_data::{
         Absence, GameItem, ItemKey, Requirement, SourceId, StoreBuilder, interface::TEXT_LITERALS,
     };
+
+    #[test]
+    fn version_mismatch_sentences_name_both_versions_for_every_pair() {
+        use Release::*;
+        let known = [V1_0, V1_2, V1_3, V1_4];
+        for host in known {
+            for guest in known.into_iter().filter(|&guest| guest != host) {
+                let (h, g) = (host.label(), guest.label());
+                assert_eq!(
+                    version_mismatch_for_host(host, guest),
+                    format!(
+                        "This game is version {h} and the player who wants to join has version {g}. Everyone must have the same version."
+                    )
+                );
+                assert_eq!(
+                    version_mismatch_for_guest(host, guest),
+                    format!(
+                        "The game you tried to join is version {h} and yours is version {g}. Everyone must have the same version."
+                    )
+                );
+            }
+        }
+        assert_eq!(
+            version_mismatch_for_host(V1_4, V1_3),
+            "This game is version 1.4 and the player who wants to join has version 1.3. Everyone must have the same version."
+        );
+    }
 
     fn absent<T: GameItem>(builder: &mut StoreBuilder, key: ItemKey<T>, feature: &'static str) {
         builder

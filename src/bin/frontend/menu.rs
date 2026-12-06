@@ -1027,6 +1027,12 @@ impl Menu {
         let mut posted = self.user_notices.borrow_mut();
         (!posted.is_empty()).then(|| posted.remove(0))
     }
+    /// The next plain-words notice from the network game screens (title and
+    /// text) that the window has not shown.
+    pub(crate) fn take_network_notice(&mut self) -> Option<(&'static str, String)> {
+        let notices = &mut self.multiplayer.notices;
+        (!notices.is_empty()).then(|| notices.remove(0))
+    }
     pub fn select(&mut self, selected: Option<usize>, pressed: bool) {
         if self.load.visible
             && let Some(i) = selected

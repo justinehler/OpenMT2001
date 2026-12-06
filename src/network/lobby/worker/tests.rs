@@ -188,6 +188,7 @@ fn delayed_client(host: &Handle, token: i8) -> (DelayedReplies, Handle, View) {
             selection,
             name: b"Client".to_vec(),
             token,
+            release: crate::executable::release::Release::V1_4,
         },
     )
     .unwrap();
@@ -504,6 +505,7 @@ fn loopback_probe_join_edit_revision_start_and_leave_over_real_transport() {
             selection,
             name: b"Client".to_vec(),
             token: 3,
+            release: crate::executable::release::Release::V1_4,
         },
     )
     .unwrap();
@@ -614,6 +616,7 @@ fn full_six_human_session_still_answers_read_only_probes() {
                 selection,
                 name: format!("Client {i}").into_bytes(),
                 token: i,
+                release: crate::executable::release::Release::V1_4,
             },
         )
         .unwrap();
@@ -657,6 +660,7 @@ fn join_refuses_a_rehosted_session_selected_by_an_earlier_probe() {
             selection,
             name: b"Client".to_vec(),
             token: 1,
+            release: crate::executable::release::Release::V1_4,
         },
     )
     .unwrap();
@@ -684,6 +688,7 @@ fn cancelling_an_unjoined_connection_keeps_existing_lobby_peers() {
             selection,
             name: b"Client".to_vec(),
             token: 1,
+            release: crate::executable::release::Release::V1_4,
         },
     )
     .unwrap();
@@ -728,6 +733,7 @@ fn mismatched_content_never_releases_construction() {
             selection,
             name: b"Other".to_vec(),
             token: 2,
+            release: crate::executable::release::Release::V1_4,
         },
     )
     .unwrap();
@@ -830,6 +836,7 @@ pub(crate) fn playing_pair(with_ai: bool) -> (Handle, Handle, u8) {
             selection,
             name: b"Client".to_vec(),
             token: if with_ai { 2 } else { 1 },
+            release: crate::executable::release::Release::V1_4,
         },
     )
     .unwrap();
@@ -939,6 +946,7 @@ fn preparing_peers_with(
             selection,
             name: format!("Client {token}").into_bytes(),
             token,
+            release: crate::executable::release::Release::V1_4,
         };
         let client = Handle::spawn_with_timeout(client_owner, open, client_timeout, None).unwrap();
         let Update::Lobby(view) = wait(&client, |u| matches!(u, Update::Lobby(_))) else {
@@ -1322,6 +1330,7 @@ fn lobby_peer_loss_reopens_its_row_for_the_remaining_peers() {
                 selection,
                 name: format!("Client {token}").into_bytes(),
                 token,
+                release: crate::executable::release::Release::V1_4,
             },
         )
         .unwrap();
@@ -1902,6 +1911,7 @@ fn chat_join(host: &Handle, name: &[u8], token: i8) -> Handle {
             },
             name: name.to_vec(),
             token,
+            release: crate::executable::release::Release::V1_4,
         },
     )
     .unwrap();
@@ -2149,6 +2159,7 @@ fn lobby_host_loss_leaves_without_promotion() {
             selection,
             name: b"Client".to_vec(),
             token: 1,
+            release: crate::executable::release::Release::V1_4,
         },
     )
     .unwrap();
@@ -2187,6 +2198,7 @@ fn startup_directory_uses_reported_ports_and_lobby_admission_order_after_slot_re
                 selection,
                 name: format!("Client {token}").into_bytes(),
                 token,
+                release: crate::executable::release::Release::V1_4,
             },
         )
         .unwrap();
@@ -2289,6 +2301,7 @@ pub(crate) fn playing_reused_slot() -> (Handle, Vec<(Handle, u8)>) {
                 selection,
                 name: format!("Client {token}").into_bytes(),
                 token,
+                release: crate::executable::release::Release::V1_4,
             },
         )
         .unwrap();
@@ -2421,6 +2434,7 @@ fn join_lobby(owner: &'static Owner, address: SocketAddr, token: i8) -> (Handle,
             selection,
             name: format!("Guest {token}").into_bytes(),
             token,
+            release: crate::executable::release::Release::V1_4,
         },
     )
     .unwrap();
@@ -2538,6 +2552,7 @@ fn removed_guest_can_rejoin_only_an_open_human_row_without_replacing_the_compute
             selection: probe_selection(initial.address, WAIT).unwrap(),
             name: b"Guest".to_vec(),
             token: 1,
+            release: crate::executable::release::Release::V1_4,
         },
     )
     .unwrap();
@@ -2602,6 +2617,7 @@ fn removed_peers_late_edits_rejoins_chat_failure_and_eof_cannot_affect_the_lobby
                         Message::LobbyRequest(Request::Join {
                             name: b"Removed".to_vec(),
                             token: 1,
+                            release: crate::executable::release::Release::V1_4,
                         }),
                     )
                     .unwrap();
@@ -2635,6 +2651,7 @@ fn removed_peers_late_edits_rejoins_chat_failure_and_eof_cannot_affect_the_lobby
         Message::LobbyRequest(Request::Join {
             name: b"Late rejoin".to_vec(),
             token: 9,
+            release: crate::executable::release::Release::V1_4,
         }),
         Message::Chat(network::chat::Packet {
             sender: 0,
@@ -2687,6 +2704,7 @@ fn removal_followed_by_other_frames_and_host_eof_is_a_successful_deferred_exit()
             },
             name: b"Guest".to_vec(),
             token: 1,
+            release: crate::executable::release::Release::V1_4,
         },
     )
     .unwrap();
@@ -2823,6 +2841,7 @@ fn malformed_name_frames_disconnect_only_the_sender_and_keep_the_host_alive() {
                     message: Message::LobbyRequest(Request::Join {
                         name: b"Untrusted".to_vec(),
                         token: 3,
+                        release: crate::executable::release::Release::V1_4,
                     }),
                 })
                 .unwrap(),
@@ -2901,6 +2920,7 @@ fn wire_robustness_unexpected_client_lobby_messages_cannot_end_other_peers_sessi
                     selection: selection.clone(),
                     name: vec![b'A' + token as u8],
                     token,
+                    release: crate::executable::release::Release::V1_4,
                 },
             )
             .unwrap();
@@ -3043,4 +3063,100 @@ fn a_false_give_up_does_not_end_a_responsive_successor() {
         panic!("the successor did not take over");
     };
     assert!(departed[usize::from(liar_slot)]);
+}
+
+fn probe_session(address: SocketAddr) -> Selection {
+    let probe = spawn_worker(owner(), Open::Probe(address)).unwrap();
+    let Update::Probed(selection) = wait(&probe, |u| matches!(u, Update::Probed(_))) else {
+        panic!()
+    };
+    selection
+}
+fn join_as(selection: Selection, release: Release) -> Handle {
+    spawn_worker(
+        owner(),
+        Open::Join {
+            selection,
+            name: b"Client".to_vec(),
+            token: 1,
+            release,
+        },
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_player_of_another_game_version_is_refused_on_both_sides_and_the_lobby_stays_usable() {
+    let host = spawn_worker(owner(), host_open(settings())).unwrap();
+    let Update::Lobby(initial) = wait(&host, |u| matches!(u, Update::Lobby(_))) else {
+        panic!()
+    };
+    let selection = probe_session(initial.address);
+    // The host advertises the version it plays.
+    assert_eq!(selection.snapshot.settings.release, Release::V1_4);
+    let guest = join_as(selection.clone(), Release::V1_3);
+    let Update::Refused(told_guest) = wait(&guest, |u| matches!(u, Update::Refused(_))) else {
+        panic!()
+    };
+    assert_eq!(
+        told_guest,
+        engine_wording::version_mismatch_for_guest(Release::V1_4, Release::V1_3)
+    );
+    let Update::Refused(told_host) = wait(&host, |u| matches!(u, Update::Refused(_))) else {
+        panic!()
+    };
+    assert_eq!(
+        told_host,
+        "This game is version 1.4 and the player who wants to join has version 1.3. Everyone must have the same version."
+    );
+    // No row was given: one human, so Start stays disabled.
+    let seats = selection.snapshot.capacity();
+    assert_eq!(seats.0, 1);
+    let still_alone = probe_session(initial.address);
+    assert_eq!(still_alone.snapshot.capacity(), seats);
+    assert!(!still_alone.snapshot.start_enabled());
+    // The host is still in its lobby and a player of the same version can join.
+    let friend = join_as(still_alone, Release::V1_4);
+    let Update::Lobby(joined) = wait(&friend, |u| matches!(u, Update::Lobby(_))) else {
+        panic!()
+    };
+    assert!(joined.snapshot.local_row(joined.local_peer).is_some());
+}
+
+#[test]
+fn every_pair_of_different_known_game_versions_is_refused_on_both_sides() {
+    let known = [Release::V1_0, Release::V1_2, Release::V1_3, Release::V1_4];
+    for host_release in known {
+        let mut host_settings = settings();
+        host_settings.release = host_release;
+        let host = spawn_worker(owner(), host_open(host_settings)).unwrap();
+        let Update::Lobby(initial) = wait(&host, |u| matches!(u, Update::Lobby(_))) else {
+            panic!()
+        };
+        for guest_release in known.into_iter().filter(|&r| r != host_release) {
+            let guest = join_as(probe_session(initial.address), guest_release);
+            let Update::Refused(told_guest) = wait(&guest, |u| matches!(u, Update::Refused(_)))
+            else {
+                panic!()
+            };
+            let Update::Refused(told_host) = wait(&host, |u| matches!(u, Update::Refused(_)))
+            else {
+                panic!()
+            };
+            for text in [&told_guest, &told_host] {
+                assert!(text.contains(host_release.label()), "{text}");
+                assert!(text.contains(guest_release.label()), "{text}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_copy_that_is_not_recognized_is_not_refused_on_version_alone() {
+    let host = spawn_worker(owner(), host_open(settings())).unwrap();
+    let Update::Lobby(initial) = wait(&host, |u| matches!(u, Update::Lobby(_))) else {
+        panic!()
+    };
+    let guest = join_as(probe_session(initial.address), Release::Unrecognized);
+    wait(&guest, |u| matches!(u, Update::Lobby(_)));
 }
