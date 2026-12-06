@@ -16,6 +16,8 @@ const START_TIMEOUT: Duration = network::transport::SILENCE_LIMIT.saturating_mul
 const GAMEPLAY_CAPACITY: usize = 128 * 1024 * 1024;
 const SYNCHRONIZATION_CAPACITY: usize = 64 * 1024 * 1024;
 use super::{Action, Request, Snapshot};
+use crate::engine_wording;
+use crate::executable::release::Release;
 use crate::network::{self, Attempt, Connection, Message, Owner, SLOTS, transport::Event};
 use std::{
     net::SocketAddr,
@@ -49,6 +51,10 @@ pub enum Update {
     /// Normal lobby exit requested by the host, without an error or notice.
     Removed,
     Notice(String),
+    /// A player-facing reason this session cannot go on or take a player (the
+    /// game versions differ). The player is told in a notice; the host's lobby
+    /// stays as it was and a joining player's worker has ended.
+    Refused(String),
     /// A step of the map download before a connected start (0x49f1e0).
     Map(MapStatus),
     Failed(String),
@@ -108,6 +114,8 @@ pub enum Open {
         selection: Selection,
         name: Vec<u8>,
         token: i8,
+        /// The original release this player runs.
+        release: Release,
     },
 }
 pub struct Cancellation {
@@ -894,7 +902,21 @@ fn run(
                     }
                     Message::LobbyRequest(request) if host => {
                         let roster = snapshot.as_mut().unwrap();
-                        if starting.is_none() && roster.request(connection.slot(), request).is_ok()
+                        if let Request::Join { release, .. } = &request
+                            && !roster.settings.release.plays_with(*release)
+                        {
+                            // Not admitted: no row, so Start never counts this peer.
+                            reply(owner, connection, Message::LobbyDenied)?;
+                            deliver(
+                                publish,
+                                cancel,
+                                Update::Refused(engine_wording::version_mismatch_for_host(
+                                    roster.settings.release,
+                                    *release,
+                                )),
+                            );
+                        } else if starting.is_none()
+                            && roster.request(connection.slot(), request).is_ok()
                         {
                             let slot = usize::from(connection.slot());
                             if admission_ranks[slot].is_none() {
@@ -912,6 +934,7 @@ fn run(
                             selection,
                             name,
                             token,
+                            release,
                         } = &open
                         {
                             if session(owner, attempt)? != selection.session
@@ -920,6 +943,28 @@ fn run(
                                 return Err(
                                     "The selected session changed. Probe the address again.".into(),
                                 );
+                            }
+                            if !release.plays_with(next.settings.release) {
+                                // The request still goes out so the host can tell
+                                // its player who tried to join, then this side ends.
+                                let _ = owner.send(
+                                    connection,
+                                    Message::LobbyRequest(Request::Join {
+                                        name: name.clone(),
+                                        token: *token,
+                                        release: *release,
+                                    }),
+                                );
+                                let _ = owner.pump(attempt, None);
+                                deliver(
+                                    publish,
+                                    cancel,
+                                    Update::Refused(engine_wording::version_mismatch_for_guest(
+                                        next.settings.release,
+                                        *release,
+                                    )),
+                                );
+                                return Ok(());
                             }
                             if !requested_join {
                                 if next.capacity().0 >= next.capacity().1 {
@@ -933,6 +978,7 @@ fn run(
                                         Message::LobbyRequest(Request::Join {
                                             name: name.clone(),
                                             token: *token,
+                                            release: *release,
                                         }),
                                     )
                                     .map_err(|e| e.to_string())?;
@@ -1825,6 +1871,20 @@ fn send_chat(
 /// Send an optional answer or relay to one peer. A full queue drops it. A link
 /// that the current receive pass already ended has no one left to hear it; its
 /// own failure event handles the departure.
+/// Hand one update to the UI, waiting briefly for room, unless cancelled.
+fn deliver(publish: &SyncSender<Update>, cancel: &AtomicBool, update: Update) {
+    let mut update = update;
+    while !cancel.load(Ordering::Relaxed) {
+        match publish.try_send(update) {
+            Err(TrySendError::Full(back)) => {
+                update = back;
+                thread::sleep(Duration::from_millis(10));
+            }
+            _ => break,
+        }
+    }
+}
+
 fn reply(owner: &Owner, connection: Connection, message: Message) -> Result<(), String> {
     use network::transport::Error;
     match owner.send(connection, message) {

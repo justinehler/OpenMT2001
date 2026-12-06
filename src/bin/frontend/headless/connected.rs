@@ -7,6 +7,7 @@
 //! ahead freely; a client waits at its tick ceiling for the host's grants
 //! (0x481680), which is the only synchronization between them.
 use super::{End, Options, Start, line, respond};
+use openmt2001::executable::release::Release;
 use openmt2001::network::{
     RowKind,
     lobby::{
@@ -93,6 +94,7 @@ fn host_settings(
     map: &str,
     target: Option<u32>,
     difficulty: u8,
+    release: Release,
 ) -> Result<Settings, String> {
     let choice = super::choose_level(image, scripts, "--scenario", level, target)?;
     Ok(Settings {
@@ -102,7 +104,15 @@ fn host_settings(
         difficulty,
         map: map.as_bytes().to_vec(),
         map_checksum: 0,
+        release,
     })
+}
+
+/// The original release of the executable this process was started with.
+fn own_release(paths: &super::Paths) -> Release {
+    std::fs::read(&paths.executable)
+        .map(|bytes| Release::identify(&bytes))
+        .unwrap_or(Release::Unrecognized)
 }
 
 /// The original files a connected city is staged from (`SceneInputs`).
@@ -159,7 +169,15 @@ pub fn lobby(
             players,
             ai,
         } => {
-            let settings = host_settings(image, &paths.scripts, level, map, *target, *difficulty)?;
+            let settings = host_settings(
+                image,
+                &paths.scripts,
+                level,
+                map,
+                *target,
+                *difficulty,
+                own_release(paths),
+            )?;
             let snapshot = Snapshot::host(settings, b"Host".to_vec(), *character as i8)
                 .map_err(|e| e.to_string())?;
             let worker = open_worker(
@@ -182,6 +200,7 @@ pub fn lobby(
                     selection,
                     name: b"Client".to_vec(),
                     token: *character as i8,
+                    release: own_release(paths),
                 },
                 Some(&paths.scripts),
             )?;
@@ -253,6 +272,7 @@ fn host_lobby(worker: &Handle, players: usize, ai: usize) -> Result<Option<Ticke
                 Update::Prepare(ticket) => return Ok(Some(ticket)),
                 Update::Removed => return Ok(None),
                 Update::Notice(notice) => eprintln!("lobby: {notice}"),
+                Update::Refused(reason) => eprintln!("lobby: {reason}"),
                 Update::Map(status) => eprintln!("lobby: map {status:?}"),
                 Update::Failed(error) => return Err(error),
                 Update::Probed(_) | Update::Validated => (),
@@ -306,6 +326,8 @@ fn client_lobby(worker: &Handle) -> Result<Option<Ticket>, String> {
                 Update::Prepare(ticket) => return Ok(Some(ticket)),
                 Update::Removed => return Ok(None),
                 Update::Notice(notice) => eprintln!("lobby: {notice}"),
+                // The host plays another version: this peer cannot join.
+                Update::Refused(reason) => return Err(reason),
                 // With no one to ask, a headless player accepts the overwrite.
                 Update::Map(MapStatus::Overwrite) => {
                     eprintln!("lobby: local map differs from the host's; downloading it");
@@ -1229,6 +1251,7 @@ mod tests {
                             difficulty: 0,
                             map: b"default".to_vec(),
                             map_checksum: 0,
+                            release: openmt2001::executable::release::Release::V1_4,
                         },
                         b"Host".to_vec(),
                         0,
@@ -1258,6 +1281,7 @@ mod tests {
                     },
                     name: b"Guest".to_vec(),
                     token: 1,
+                    release: openmt2001::executable::release::Release::V1_4,
                 },
                 None,
             )
@@ -1377,6 +1401,7 @@ mod tests {
                 difficulty: 1,
                 map: b"empty.lua".to_vec(),
                 map_checksum: 0,
+                release: openmt2001::executable::release::Release::V1_4,
             },
             b"Host".to_vec(),
             4,
