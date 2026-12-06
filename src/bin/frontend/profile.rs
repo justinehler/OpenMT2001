@@ -183,6 +183,36 @@ impl Profiles {
             path,
         })
     }
+    /// The player list as the window opens it. Files the player owns that
+    /// cannot be used never end the start: a damaged `profiles.txt` is kept
+    /// under another name and an empty list is started (so the player lands
+    /// on Registration), and the player's folders are looked over. The notices
+    /// say what was found and done, in the player's words.
+    pub fn load_or_recover(root: PathBuf) -> (Self, Vec<String>) {
+        let mut notices = openmt2001::user_files::survey_folders(&root);
+        let store = match Self::load(root.clone()) {
+            Ok(store) => store,
+            Err(reason) => {
+                let path = root.join("profiles.txt");
+                eprintln!("Player list {} cannot be used: {reason}", path.display());
+                let kept = if fs::symlink_metadata(&path).is_ok() {
+                    openmt2001::user_files::keep(&path)
+                } else {
+                    openmt2001::user_files::Kept::InPlace
+                };
+                notices.insert(0, openmt2001::user_files::player_list_damaged(&path, &kept));
+                Self {
+                    names: vec![],
+                    current: None,
+                    // A list that could not be moved still stands on disk; with
+                    // nothing observed, a save refuses instead of writing over it.
+                    observed: Default::default(),
+                    path,
+                }
+            }
+        };
+        (store, notices)
+    }
     fn save(&self) -> Result<(), String> {
         self.save_and_hold().map(drop)
     }
@@ -195,6 +225,11 @@ impl Profiles {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
             Err(error) => return Err(error.to_string()),
         };
+        if latest.is_some() && self.observed.borrow().is_none() {
+            // The list on disk was never read successfully (it could not be
+            // used and could not be moved aside): never write over it.
+            return Err("Cannot save: the player list file is not usable. Restart.".into());
+        }
         if latest != *self.observed.borrow() {
             return Err(
                 "Player list changed in another instance; restart this instance before editing players"
@@ -282,6 +317,9 @@ pub struct Profile {
     first: usize,
     error: Option<String>,
     notice: Option<Notice>,
+    /// What the engine found wrong with the player's files while opening, in
+    /// the player's words. The window shows each once, over whatever screen.
+    pub notices: Vec<String>,
     notice_keys: crate::desktop_quit::Modal,
     pointer_position: Option<[f32; 2]>,
     pub ui_tick: u32,
@@ -432,8 +470,8 @@ impl Profile {
                     .ok_or("profile language ID".to_string())
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let store = Profiles::load(root)?;
-        Ok(Self::from_store(
+        let (store, notices) = Profiles::load_or_recover(root);
+        let mut profile = Self::from_store(
             Assets {
                 base,
                 modal: vec![border],
@@ -452,7 +490,9 @@ impl Profile {
                 slider_textures,
             },
             store,
-        ))
+        );
+        profile.notices = notices;
+        Ok(profile)
     }
     fn from_store(assets: Assets, store: Profiles) -> Self {
         // 491835..49184d opens registration instead of the main menu when
@@ -470,6 +510,7 @@ impl Profile {
             first: 0,
             error: None,
             notice: None,
+            notices: Vec::new(),
             notice_keys: Default::default(),
             pointer_position: None,
             ui_tick: 0,
@@ -1114,7 +1155,7 @@ mod tests {
     use crate::ui;
     use std::{fs, path::PathBuf};
 
-    fn synthetic_assets() -> Assets {
+    pub(super) fn synthetic_assets() -> Assets {
         let mut confirm = vec![[0.; 4]; 7];
         confirm[4] = [200., 265., 300., 290.];
         confirm[6] = [340., 265., 440., 290.];
@@ -1816,6 +1857,7 @@ mod tests {
             first: 0,
             error: None,
             notice: None,
+            notices: Vec::new(),
             notice_keys: Default::default(),
             pointer_position: None,
             ui_tick: 0,
@@ -2278,6 +2320,7 @@ mod tests {
             first: 0,
             error: None,
             notice: None,
+            notices: Vec::new(),
             notice_keys: Default::default(),
             pointer_position: None,
             ui_tick: 0,
@@ -2459,5 +2502,220 @@ impl Profile {
                 path: root.join("profiles.txt"),
             },
         )
+    }
+}
+
+#[cfg(test)]
+mod damaged_file_tests {
+    use super::*;
+    use openmt2001::user_files::Kept;
+
+    /// A scratch folder that removes itself, whatever the test did to its
+    /// permissions.
+    struct Folder(PathBuf);
+    impl Folder {
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fn open_up(path: &Path) {
+                    let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o700));
+                    if let Ok(entries) = fs::read_dir(path) {
+                        for entry in entries.flatten() {
+                            if entry.path().is_dir() {
+                                open_up(&entry.path());
+                            }
+                        }
+                    }
+                }
+                open_up(&self.0);
+            }
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    fn folder() -> Folder {
+        Folder(openmt2001::fixtures::unique_scratch(
+            "PROFILE_DAMAGED_TESTS",
+        ))
+    }
+    fn open(root: &Path) -> Profile {
+        let (store, notices) = Profiles::load_or_recover(root.to_path_buf());
+        let mut profile = Profile::from_store(tests::synthetic_assets(), store);
+        profile.notices = notices;
+        profile
+    }
+    fn valid_index(root: &Path) -> Vec<u8> {
+        let mut profile = open(root);
+        profile.input("Cedar");
+        profile.activate(0);
+        fs::read(root.join("profiles.txt")).unwrap()
+    }
+
+    /// Every way the player list can be damaged: the player is told which file,
+    /// what became of it and what to do, lands on Registration, can register,
+    /// and the damaged file is still there under its own name.
+    #[test]
+    fn a_damaged_player_list_is_kept_and_registration_opens() {
+        let sample = valid_index(folder().path());
+        let lines: Vec<&[u8]> = sample.split_inclusive(|b| *b == b'\n').collect();
+        let cases: Vec<(&str, Vec<u8>)> = vec![
+            ("garbage", [0, 255, 7, 1, 200, 10, 0, 90, 3].to_vec()),
+            ("empty", Vec::new()),
+            ("truncated", lines[..3].concat()),
+            (
+                "checksum",
+                [&sample[..sample.len() - 3], &[b'a', b'b', b'\n'][..]].concat(),
+            ),
+            (
+                "old header",
+                sample
+                    .iter()
+                    .map(|b| if *b == b'2' { b'9' } else { *b })
+                    .collect(),
+            ),
+        ];
+        for (what, bytes) in cases {
+            let root = folder();
+            fs::write(root.path().join("profiles.txt"), &bytes).unwrap();
+            let mut profile = open(root.path());
+            assert_eq!(profile.notices.len(), 1, "{what}");
+            let notice = &profile.notices[0];
+            assert!(notice.contains("profiles.txt"), "{what}: {notice}");
+            assert!(notice.contains("profiles.txt.damaged"), "{what}: {notice}");
+            assert!(
+                notice.contains("Register your name again"),
+                "{what}: {notice}"
+            );
+            assert!(notice.is_ascii() && notice.len() < 400, "{what}: {notice}");
+            // A usable screen: first registration, no exit.
+            assert!(profile.visible && profile.first_registration, "{what}");
+            assert!(!root.path().join("profiles.txt").exists(), "{what}");
+            assert_eq!(
+                fs::read(root.path().join("profiles.txt.damaged")).unwrap(),
+                bytes,
+                "{what}"
+            );
+            profile.input("Alice");
+            profile.activate(0);
+            assert!(profile.error.is_none(), "{what}: {:?}", profile.error);
+            assert!(!profile.visible, "{what}");
+            // The next start reads the new list and says nothing.
+            let again = open(root.path());
+            assert!(again.notices.is_empty(), "{what}: {:?}", again.notices);
+            assert_eq!(again.store.names, ["Alice"], "{what}");
+            assert_eq!(
+                fs::read(root.path().join("profiles.txt.damaged")).unwrap(),
+                bytes,
+                "{what}: the kept copy is untouched"
+            );
+        }
+    }
+
+    #[test]
+    fn a_player_list_that_is_a_folder_is_moved_aside() {
+        let root = folder();
+        fs::create_dir(root.path().join("profiles.txt")).unwrap();
+        fs::write(root.path().join("profiles.txt/inner"), b"x").unwrap();
+        let profile = open(root.path());
+        assert!(profile.notices[0].contains("profiles.txt.damaged"));
+        assert!(root.path().join("profiles.txt.damaged/inner").exists());
+        assert!(profile.visible && profile.first_registration);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_player_list_without_permission_is_kept_and_not_read() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = folder();
+        let file = root.path().join("profiles.txt");
+        fs::write(&file, valid_index(folder().path())).unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0)).unwrap();
+        if fs::read(&file).is_ok() {
+            return; // running as a user that ignores permissions
+        }
+        let profile = open(root.path());
+        assert_eq!(profile.notices.len(), 1);
+        assert!(profile.notices[0].contains("profiles.txt.damaged"));
+        assert!(profile.visible && profile.first_registration);
+        assert!(root.path().join("profiles.txt.damaged").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_player_list_that_cannot_be_moved_is_never_written_over() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = folder();
+        let file = root.path().join("profiles.txt");
+        fs::write(&file, b"garbage").unwrap();
+        fs::set_permissions(root.path(), fs::Permissions::from_mode(0o500)).unwrap();
+        let writable = fs::write(root.path().join("probe"), b"x").is_ok();
+        let mut profile = open(root.path());
+        if !writable {
+            assert!(profile.notices[0].contains("could not be moved aside"));
+            profile.input("Alice");
+            profile.activate(0);
+            assert!(profile.error.is_some());
+            assert!(profile.visible, "registration stays open");
+            assert_eq!(fs::read(&file).unwrap(), b"garbage");
+        }
+        fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    }
+
+    #[test]
+    fn a_player_folder_that_is_a_file_is_moved_aside_with_a_notice() {
+        let root = folder();
+        for (name, _) in openmt2001::user_files::MANAGED_FOLDERS {
+            fs::write(root.path().join(name), b"not a folder").unwrap();
+        }
+        let notices = Profiles::load_or_recover(root.path().to_path_buf()).1;
+        // Three are named; the rest are counted.
+        assert_eq!(notices.len(), 4, "{notices:?}");
+        assert!(notices[0].contains("campaign") && notices[0].contains("campaign.damaged"));
+        assert!(notices[3].contains("3 more"), "{}", notices[3]);
+        for (name, _) in openmt2001::user_files::MANAGED_FOLDERS {
+            assert_eq!(
+                fs::read(root.path().join(format!("{name}.damaged"))).unwrap(),
+                b"not a folder"
+            );
+            assert!(!root.path().join(name).exists());
+        }
+        // The engine's own check passes, and the folders are made again when
+        // something is saved.
+        openmt2001::durable_write::source_paths::check_profile(root.path()).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_player_folder_without_permission_is_named_and_left_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = folder();
+        let player = root.path().join("profiles/4162");
+        fs::create_dir_all(player.join("saves")).unwrap();
+        fs::set_permissions(&player, fs::Permissions::from_mode(0)).unwrap();
+        if fs::read_dir(&player).is_ok() {
+            return;
+        }
+        // The engine's own start check no longer ends the start.
+        openmt2001::durable_write::source_paths::check_profile(root.path()).unwrap();
+        let notices = Profiles::load_or_recover(root.path().to_path_buf()).1;
+        fs::set_permissions(&player, fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(notices.len(), 1, "{notices:?}");
+        assert!(notices[0].contains("profiles/4162"), "{}", notices[0]);
+        assert!(notices[0].contains("Nothing was changed"), "{}", notices[0]);
+        assert!(player.join("saves").exists());
+    }
+
+    #[test]
+    fn an_unusable_list_says_it_could_not_be_moved_in_its_own_words() {
+        let text = openmt2001::user_files::player_list_damaged(
+            Path::new("a/profiles.txt"),
+            &Kept::InPlace,
+        );
+        assert!(text.contains("could not be moved aside"));
     }
 }

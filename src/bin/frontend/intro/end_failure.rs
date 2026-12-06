@@ -20,6 +20,27 @@ impl Intro {
     }
 }
 
+impl Intro {
+    /// Shows the next notice about the player's own files in the same modal,
+    /// one at a time, once the menu is up. Dismissing one shows the next.
+    pub(super) fn show_user_notice(&mut self) -> Result<(), String> {
+        if self.end_failure.is_some() || self.loading.is_some() || self.inspection.is_some() {
+            return Ok(());
+        }
+        let Some(menu) = &mut self.menu else {
+            return Ok(());
+        };
+        if let Some(text) = menu.take_user_notice() {
+            eprintln!("[Files] {text}");
+            self.end_failure = Some(
+                menu.frontend_prompt_assets()
+                    .prepare_error(&self.renderer, &text)?,
+            );
+        }
+        Ok(())
+    }
+}
+
 pub(super) fn dismisses(event: &winit::event::WindowEvent) -> bool {
     use winit::{event::*, keyboard::*};
     match event {

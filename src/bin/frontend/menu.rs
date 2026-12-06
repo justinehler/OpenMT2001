@@ -401,6 +401,9 @@ pub struct Menu {
     dirty: bool,
     single_mode: bool,
     network_launch_pending: bool,
+    /// Notices about the player's files raised after start, for the window to
+    /// show; the ones found at start wait in the profile.
+    user_notices: std::cell::RefCell<Vec<String>>,
 }
 #[derive(Clone, Copy)]
 enum MenuCuePage {
@@ -947,7 +950,24 @@ impl Menu {
             dirty: true,
             single_mode: false,
             network_launch_pending: false,
+            user_notices: Default::default(),
         }
+    }
+    /// Tells the player something about their own files (see `user_files`):
+    /// the window shows it over the current screen. Said once.
+    pub(crate) fn post_user_notice(&self, text: String) {
+        let mut posted = self.user_notices.borrow_mut();
+        if !posted.contains(&text) {
+            posted.push(text);
+        }
+    }
+    /// The next notice about the player's files that the window has not shown.
+    pub(crate) fn take_user_notice(&mut self) -> Option<String> {
+        if !self.profile.notices.is_empty() {
+            return Some(self.profile.notices.remove(0));
+        }
+        let mut posted = self.user_notices.borrow_mut();
+        (!posted.is_empty()).then(|| posted.remove(0))
     }
     pub fn select(&mut self, selected: Option<usize>, pressed: bool) {
         if self.load.visible

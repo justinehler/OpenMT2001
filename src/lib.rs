@@ -174,6 +174,7 @@ pub mod font;
 pub mod render_scene;
 pub mod ui_button;
 pub mod ui_mesh;
+pub mod user_files;
 
 #[cfg(feature = "lua4")]
 pub mod map_script;

@@ -3322,6 +3322,7 @@ impl Intro {
             }
         }
         self.draw_engine_page()?;
+        self.show_user_notice()?;
         if let Some(error) = &self.end_failure {
             self.renderer.draw_overlay(
                 &self.frame_target.color_view,
