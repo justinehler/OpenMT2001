@@ -19,6 +19,10 @@ impl Producer {
     }
 }
 impl Core {
+    /// The room camera (raw kind 16) is installed until `restore_auction`.
+    pub(super) fn room_open(&self) -> bool {
+        self.auction_return.is_some()
+    }
     fn activate_auction(&mut self, camera: &mut CameraSample) -> Result<u32, String> {
         if self.auction_return.is_some() {
             return Err("Auction camera is already active".into());
@@ -141,5 +145,59 @@ mod tests {
         assert_eq!(camera.target, city.target);
         assert_eq!(camera.up, city.up);
         Ok(())
+    }
+
+    /// A player in Strategic View when an auction room opens keeps a coherent
+    /// camera publication: the original switches the interface to the room
+    /// mode when it prepares the room (0x465490) and restores the retained mode
+    /// when the room finishes (0x464bf0), while the raw primary is the room
+    /// camera, kind 16, in between.
+    #[test]
+    fn strategic_view_survives_auction_entry_and_return_without_poisoning_the_producer()
+    -> Result<(), String> {
+        let (publisher, reader) = crate::save_menu::camera_source::routing_test_fixture();
+        let initial = Initial::prepare(None, Some(0), super::super::tests::fresh())?;
+        let mut parked = Some(new_process_owner()?);
+        let mut producer = Producer::attach(&mut parked, publisher, &initial)?;
+        let strategic = crate::navigation::strategic_camera(0.);
+        let entered = producer.navigate(initial.active, None, strategic)?;
+        assert!(entered.strategic);
+        producer.commit(entered.active.camera, 3)?;
+        let before = reader.read_serial(0)?;
+        assert_eq!((before.interface_mode(), producer.kind()), (3, 4));
+
+        let mut camera = entered.active.camera;
+        assert_eq!(producer.activate_auction(&mut camera)?, 0);
+        assert_eq!(producer.kind(), 16);
+        // Every ordinary UI pass (key, click, Finance icon) re-publishes the
+        // view with the interface mode that will be restored.
+        producer.commit(camera, 3)?;
+        assert!(producer.error().is_none());
+        let room = reader.read_serial(0)?;
+        assert_eq!(room.interface_mode(), 3);
+        assert_eq!(
+            u32::from_le_bytes(room.capture().records()[0][..4].try_into().unwrap()),
+            16
+        );
+
+        producer.restore_auction(&mut camera)?;
+        producer.commit(camera, 3)?;
+        assert_eq!(producer.kind(), 4);
+        assert!(producer.error().is_none());
+        assert_eq!(reader.read_serial(0)?.capture(), before.capture());
+        producer.retire().1
+    }
+
+    #[test]
+    fn kind_16_under_strategic_host_mode_is_coherent_only_while_the_room_is_open() {
+        use super::super::tests::row;
+        let strategic = |kind| Capture::from_records([row(3, kind, [0.; 3], [1.; 3]); 2]);
+        assert!(coherent(strategic(16), 3, true).is_ok());
+        assert!(coherent(strategic(16), 3, false).is_err());
+        // Only the room camera is allowed under the room; other kinds still disagree.
+        assert!(coherent(strategic(6), 3, true).is_err());
+        assert!(coherent(strategic(4), 3, false).is_ok());
+        // City mode never checked the kind.
+        assert!(coherent(strategic(16), 0, false).is_ok());
     }
 }
