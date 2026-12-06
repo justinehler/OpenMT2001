@@ -1396,6 +1396,43 @@ impl Renderer {
         Ok(())
     }
 
+    /// A new vertex buffer holding the draw's expanded vertices, written
+    /// straight into the buffer's mapped memory.
+    fn vertex_buffer(&self, draw: &TexturedDraw<'_>) -> Result<wgpu::Buffer, String> {
+        validate_expansion(draw)?;
+        let usage = wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST;
+        let size = draw.vertices.len() as u64 * 56;
+        if size == 0 {
+            return Ok(self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("textured scene vertices"),
+                size: 0,
+                usage,
+                mapped_at_creation: false,
+            }));
+        }
+        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("textured scene vertices"),
+            size,
+            usage,
+            mapped_at_creation: true,
+        });
+        {
+            let mut range = buffer
+                .get_mapped_range_mut(..)
+                .map_err(|error| format!("map new vertex buffer: {error:?}"))?;
+            for ((vertex, out), i) in draw
+                .vertices
+                .iter()
+                .zip(range.as_chunks_mut::<56>().0)
+                .zip(0..)
+            {
+                out.copy_from_slice(bytemuck::cast_slice(&expand_vertex(draw, i, vertex)));
+            }
+        }
+        buffer.unmap();
+        Ok(buffer)
+    }
+
     /// Write a validated draw's expanded vertices at the start of `buffer`,
     /// straight into the queue's staging memory rather than through a
     /// temporary `Vec` that `write_buffer` would copy again.
@@ -1653,14 +1690,7 @@ impl Renderer {
         camera: wgpu::Buffer,
         camera_offset: u64,
     ) -> Result<GpuDraw, String> {
-        let expanded = expand_vertices(draw)?;
-        let vertices = self
-            .device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("textured scene vertices"),
-                contents: bytemuck::cast_slice(&expanded),
-                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            });
+        let vertices = self.vertex_buffer(draw)?;
         let (texture, texture_view) = self.upload_primary(draw)?;
         let secondary = draw
             .secondary
