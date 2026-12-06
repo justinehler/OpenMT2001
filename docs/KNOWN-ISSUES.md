@@ -16,7 +16,7 @@ Contents: [Setup and first run](#setup-and-first-run) | [Gameplay](#gameplay) | 
 
 ## Gameplay
 
-- **Saved games from the original game: 1.4 saves load, 1.0 saves cannot be loaded yet.** Saves from the original 1.4 load in OpenMT2001 (well tested). A save written by the original 1.0 is missing a section the engine needs, so it does not load yet (a fix is in progress). Saves from the original 1.2 and 1.3 are expected to load but have not been tested with real files. *Workaround:* start a new game, or use a save written by OpenMT2001.
+- **Saved games from the original 1.0 cannot be loaded yet** (fixed in the next build). Saves from the original 1.2, 1.3 and 1.4 load and play on. *Workaround for a 1.0 save:* start a new game, or use a save written by OpenMT2001.
 - **In tutorials 1, 2 and 11 the information panel at the top left can be empty** while a block or building is selected, and in tutorial 11 one instruction can be skipped. Normal games show the panel as usual. Some cases were fixed; others may remain. *Affects:* all versions we tried (seen on 1.4 and 1.0). Issue [#1395](https://github.com/justinehler/OpenMT2001/issues/1395).
 - **The game can freeze for a few seconds when a building is started, appears or is completed.** It carries on by itself. Being fixed; no issue number yet.
 - **The dates in the save list are shown in UTC,** not your local time. No issue yet.
