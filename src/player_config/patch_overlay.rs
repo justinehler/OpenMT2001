@@ -150,7 +150,7 @@ impl OverlayPlan {
     pub fn description(&self, data: &Path) -> String {
         format!(
             "Read your patch as data, then copy the selected game inputs and overlay its runtime files in a new folder under '{}'. Up to {} bytes of free space are required (including temporary patch extraction). Neither the game source nor the patch is modified or executed. Escape or closing the progress window cancels.",
-            data.display(),
+            super::setup_report::display_path(data),
             self.total_bytes
         )
     }
