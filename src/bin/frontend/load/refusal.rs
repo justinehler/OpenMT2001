@@ -182,6 +182,21 @@ pub(crate) fn validate<'a>(
     Ok((save, index, metadata))
 }
 
+/// A save without the session option section (0x400000) can only come from
+/// the original 1.0, the one release whose writer has none. Played with the
+/// files of a later release it is an older-version save: refuse it with the
+/// "older version" notice rather than a failed city setup, which would send
+/// the player to `--setup`. With 1.0 files it loads as a normal session.
+pub(crate) fn check_session_options(
+    save: &SaveFile<'_>,
+    release: openmt2001::executable::release::Release,
+) -> Result<(), Failure> {
+    if release.writes_session_option_word() && !save.has_session_option_word() {
+        return Err(Failure::Incompatible);
+    }
+    Ok(())
+}
+
 /// The executable's own notices; a version may not carry both. The engine's
 /// wording stands in for an absent one.
 #[derive(Default)]
@@ -469,6 +484,48 @@ mod tests {
         assert!(load.visible && !load.prompt_pending());
         assert!(validate(&save(7, 1), &[1; 40], &catalog).is_ok());
         fs::remove_dir_all(root).unwrap();
+    }
+
+    /// A save without the session option section is a 1.0 save. With 1.0's own
+    /// files it loads; with later files the player gets the older-version
+    /// notice, not a failed city setup that points at `--setup`.
+    #[test]
+    fn a_save_without_the_option_section_is_an_older_version_save_for_later_releases() {
+        use openmt2001::executable::release::Release;
+        let bytes = save(7, 1);
+        // Native 1.4 saves end with the option section; 1.0 saves do not.
+        let with = {
+            let terminator = bytes.len() - 8;
+            let mut with = bytes[..terminator].to_vec();
+            for word in [0x400000u32, 4, 0, u32::MAX, 0] {
+                with.extend_from_slice(&word.to_le_bytes());
+            }
+            with
+        };
+        let (save_without, ..) = validate(&bytes, &[1; 40], &catalog()).unwrap();
+        let (save_with, ..) = validate(&with, &[1; 40], &catalog()).unwrap();
+        for release in [
+            Release::V1_2,
+            Release::V1_3,
+            Release::V1_4,
+            Release::Unrecognized,
+        ] {
+            assert_eq!(
+                check_session_options(&save_without, release),
+                Err(Failure::Incompatible),
+                "{release:?}"
+            );
+            assert_eq!(check_session_options(&save_with, release), Ok(()));
+        }
+        assert_eq!(check_session_options(&save_without, Release::V1_0), Ok(()));
+        assert_eq!(check_session_options(&save_with, Release::V1_0), Ok(()));
+        // The window says so in the version notice, and never mentions --setup.
+        let mut load = load(PathBuf::new());
+        load.refusal_messages = Messages::default();
+        load.refuse(Failure::Incompatible);
+        let (title, body) = notice_text(&load);
+        assert_eq!(title, "Save too old");
+        assert!(!body.contains("--setup"), "{body}");
     }
 
     fn notice_text(load: &Load) -> (String, String) {

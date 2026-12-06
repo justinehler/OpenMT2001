@@ -1626,6 +1626,7 @@ impl SceneInputs {
         let catalog = crate::campaign_store::load_catalog(&image, scripts)?;
         let (save, index, [id, _, _, difficulty]) =
             crate::load::refusal::validate(&bytes, &image.session_save_compatibility()?, &catalog)?;
+        crate::load::refusal::check_session_options(&save, image.release())?;
         interim_load_mode::validate_save(&save)?;
         if let Some(process) = &self.process_runtime {
             process.source_load_unjoined().map_err(|e| e.to_string())?;

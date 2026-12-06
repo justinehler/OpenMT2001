@@ -138,6 +138,27 @@ impl<'a> SaveFile<'a> {
         ))
     }
 
+    /// Whether the save carries the session option section at all.
+    pub fn has_session_option_word(&self) -> bool {
+        self.sections.iter().any(|s| s.tag == 0x400000)
+    }
+
+    /// The option word as the given release's loader sees it. The 1.0 writer
+    /// emits no such section and its loader has no case for it, so a 1.0 save
+    /// without it is a normal single-player session: word 0. Every later
+    /// release writes the section, so a save from one of them (or from an
+    /// unrecognized executable) that lacks it is incomplete and is refused.
+    /// A section that is present is always read, whatever the release.
+    pub fn session_option_word_for(
+        &self,
+        release: crate::executable::release::Release,
+    ) -> Result<u32, String> {
+        if !release.writes_session_option_word() && !self.has_session_option_word() {
+            return Ok(0);
+        }
+        self.session_option_word()
+    }
+
     pub fn scenario_objective(&self) -> Result<crate::scenario_objective::State, String> {
         crate::scenario_objective::State::from_bytes(self.table(0x10000, 60)?)
     }
@@ -778,6 +799,98 @@ pub fn restore_timing400<T>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::executable::release::Release;
+
+    /// A native save from the engine's own writer: compatibility, level
+    /// metadata, calendar, timing and the session option word.
+    fn engine_written_native_save(option_word: u32) -> Vec<u8> {
+        let mut categories = [[0; 380]; 52];
+        let mut state = writer::State {
+            compatibility: &[0; 40],
+            level: 200001,
+            difficulty: 0,
+            current_cash: 0.,
+            players: &[],
+            businesses: &[],
+            buildings: &[],
+            building_base: 0,
+            building_sentinel_next: 0,
+            categories: &mut categories,
+            residents: &[],
+            cameras: &[[0; 196]; 2],
+            calendar: [0; 5],
+            timing: [0, 0, 0, 0, 0, 1],
+            pending: &[0; 3588],
+            resident_accounts: &[],
+            scheduled: &[],
+            auction: None,
+            objective: &[0; 60],
+            business_info: &[[0; 116]; 45],
+            commodities: &[[0; 28]; 32],
+            history: &[0; 0x10f44],
+            session_option_word: option_word,
+        };
+        writer::encode(&mut state, 0x402600, [0; 4]).unwrap()
+    }
+
+    /// What the original 1.0 writer (0x4b6bb0) produces: the same stream
+    /// without the 0x400000 section.
+    fn without_session_option_word(bytes: &[u8]) -> Vec<u8> {
+        let parsed = SaveFile::parse(bytes).unwrap();
+        let section = parsed.sections.iter().find(|s| s.tag == 0x400000).unwrap();
+        let end = section.offset + 8 + section.payload.len();
+        [&bytes[..section.offset], &bytes[end..]].concat()
+    }
+
+    #[test]
+    fn a_first_release_save_without_the_option_section_reads_as_a_normal_session() {
+        let native = engine_written_native_save(3);
+        let stripped = without_session_option_word(&native);
+        assert_eq!(stripped.len(), native.len() - 12);
+        let save = SaveFile::parse(&stripped).unwrap();
+        assert!(!save.has_session_option_word());
+        assert_eq!(save.session_option_word_for(Release::V1_0), Ok(0));
+        // The rest of the save is unaffected.
+        assert_eq!(save.level_metadata().unwrap()[0], 200001);
+        assert_eq!(save.clock().unwrap().timing[5], 1);
+    }
+
+    #[test]
+    fn a_later_release_save_without_the_option_section_is_still_refused() {
+        let stripped = without_session_option_word(&engine_written_native_save(0));
+        let save = SaveFile::parse(&stripped).unwrap();
+        for release in [
+            Release::V1_2,
+            Release::V1_3,
+            Release::V1_4,
+            Release::Unrecognized,
+        ] {
+            assert_eq!(
+                save.session_option_word_for(release),
+                Err("missing save table 400000".to_string()),
+                "{release:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_present_option_section_is_read_for_every_release() {
+        for option in [0u32, 1, 2, 3] {
+            let bytes = engine_written_native_save(option);
+            let save = SaveFile::parse(&bytes).unwrap();
+            assert!(save.has_session_option_word());
+            for release in [
+                Release::V1_0,
+                Release::V1_2,
+                Release::V1_3,
+                Release::V1_4,
+                Release::Unrecognized,
+            ] {
+                assert_eq!(save.session_option_word_for(release), Ok(option));
+            }
+        }
+    }
+
     #[test]
     fn player_pairs_preserve_order_and_reject_orphans() {
         let metadata = [0u8; 0x30];
