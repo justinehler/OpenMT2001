@@ -471,6 +471,7 @@ impl Assets {
             grid: None,
             activity: Default::default(),
             quote: None,
+            held_cost: None,
             preview_cache: None,
             preview_marker_cache: None,
             preview_draws: 0,
@@ -907,12 +908,12 @@ impl Assets {
                         if state.kind == 2 { 1523 } else { 1521 },
                         [30.4, 213.6, 188.8, 227.6],
                     )?;
-                    if let Some(quote) = &state.quote {
+                    if let Some(total) = state.cost_line() {
                         // Child39 carries the quoted amount on its own navy
                         // text-widget background in the original constructor.
                         panel.rect([30.4, 229.6, 188.8038, 243.6], [0xff000a48; 4]);
                         let amount = ui::formatted_float_money(
-                            quote.total,
+                            total,
                             self.strings.get(2243).ok_or("Planning board currency")?,
                             self.strings.get(2244).and_then(|value| value.first()) != Some(&0x4c),
                         )?;
@@ -1160,6 +1161,9 @@ pub struct State {
     pub grid: Option<[[f32; 2]; 64]>,
     pub activity: std::sync::Arc<std::sync::Mutex<build_panel::Activity>>,
     pub quote: Option<BuildInspection>,
+    /// Total of the last quote shown, kept for the cost line only while the
+    /// worker is quoting an edited form.
+    held_cost: Option<f32>,
     preview_cache: Option<PreparedScene>,
     preview_marker_cache: Option<PreparedScene>,
     preview_draws: usize,
@@ -2327,6 +2331,10 @@ impl State {
         self.needs_quote = true;
         self.quote = None;
         self.reset_preview();
+    }
+    /// The amount on the cost line, if any.
+    pub fn cost_line(&self) -> Option<f32> {
+        self.quote.as_ref().map(|quote| quote.total)
     }
 }
 
@@ -4140,6 +4148,7 @@ mod plate_readout_tests {
             })),
             activity: Default::default(),
             quote: None,
+            held_cost: None,
             preview_cache: None,
             preview_marker_cache: None,
             preview_draws: 0,
@@ -5823,6 +5832,73 @@ mod confirmation_handoff_tests {
         assert!(submit);
         assert_eq!(request.height, latest.height);
         assert_eq!(request.displayed_quote, 581.);
+    }
+}
+
+#[cfg(test)]
+mod cost_line_tests {
+    use super::*;
+
+    /// Window-mouse route: move, press, one service pass, release.
+    fn click(state: &mut State, point: [i32; 2]) -> bool {
+        state.pointer(Some(point));
+        let pressed = state.mouse(true);
+        let held = state.service_held();
+        state.mouse(false) || held || pressed
+    }
+
+    fn reply_with(total: f32) -> BuildInspection {
+        let mut quote = State::mouse_admission_test_fixture().quote.take().unwrap();
+        quote.total = total;
+        quote
+    }
+
+    #[test]
+    fn cost_line_keeps_the_last_price_while_an_edited_form_is_quoted() {
+        let mut state = State::mouse_admission_test_fixture();
+        assert_eq!(state.cost_line(), Some(321.));
+        // The player picks another build quality. The worker has not
+        // answered yet, so there is no quote for this form.
+        assert!(click(&mut state, [197, 357]));
+        assert_eq!(state.quality, 1);
+        assert!(state.quote.is_none());
+        assert!(state.needs_quote);
+        assert_eq!(
+            state.cost_line(),
+            Some(321.),
+            "the cost line must not go blank while the new price is on its way"
+        );
+        // The held price is never a price for submission.
+        assert_eq!(state.request().unwrap().displayed_quote, 0.);
+        assert!(!state.can_submit());
+        // A second edit before any reply still shows the last shown price.
+        state.height += 1;
+        state.changed();
+        assert_eq!(state.cost_line(), Some(321.));
+        // The reply replaces it at once.
+        state.quote = Some(reply_with(654.));
+        assert_eq!(state.cost_line(), Some(654.));
+        // The next edit holds the newer price.
+        state.changed();
+        assert_eq!(state.cost_line(), Some(654.));
+    }
+
+    #[test]
+    fn cost_line_is_empty_until_the_first_quote_of_a_new_plate() {
+        let mut state = State::mouse_admission_test_fixture();
+        assert_eq!(state.cost_line(), Some(321.));
+        // Back to the plate step: nothing of the old plate's price remains.
+        assert!(click(&mut state, [200, 210]));
+        assert_eq!(state.step, 2);
+        assert_eq!(state.cost_line(), None);
+        // Placing a plate and receiving its choices leaves the line empty
+        // until a quote for that plate arrives.
+        state.apply_placement_choices([0; 3]);
+        assert_eq!(state.step, 3);
+        assert!(state.needs_quote);
+        assert_eq!(state.cost_line(), None);
+        state.quote = Some(reply_with(480.));
+        assert_eq!(state.cost_line(), Some(480.));
     }
 }
 
