@@ -61,7 +61,7 @@ If setup does not appear or something fails, see [docs/ALPHA.md](docs/ALPHA.md) 
 
 **What works** (checked by the project's own testing; not yet by many outside players):
 
-- Setup from an installed folder, a disc folder or an ISO, with an optional patch, for 1.0, 1.2, 1.3 and 1.4.
+- Setup from an installed folder, a disc folder or an ISO, with an optional patch, for 1.0, 1.2, 1.3 and 1.4. An unpatched 1.0 disc copy works too: it reaches the main menu and runs a city.
 - Intro, player profiles, and starting a city: Sandbox, Campaign, Skirmish and the tutorials.
 - Building, buying, auctions, rival players, winning and losing, saving and loading.
 - Sound, and movies and compressed music through the decoder that comes with the download. If the decoder cannot run, the game still starts but skips them.
