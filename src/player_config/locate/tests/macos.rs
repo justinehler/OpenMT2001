@@ -531,6 +531,10 @@ fn mounted_discs_and_an_installed_copy_are_found_on_a_real_mac() {
         say("SKIPPED: hdiutil is not installed");
         return;
     }
+    // Other tests that search the real machine wait while discs are mounted.
+    let _alone = REAL_MACHINE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let temp = tempfile::tempdir().unwrap();
     let scratch = temp.path();
     let home = scratch.join("home/ann");
