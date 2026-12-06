@@ -400,7 +400,7 @@ fn unchanged_facades_are_neither_rewritten_nor_reported() {
         // The reference forgets what it wrote, so it always recomputes.
         {
             let state = slow.animation.as_mut().unwrap();
-            state.facade_uv_view = None;
+            state.facade_uv_stamp = None;
             state.facade_material = FacadeMaterial::select(0, true, true);
             if let Some(images) = &mut state.facade_images {
                 images[0].rgba = Arc::from([31; 4]);

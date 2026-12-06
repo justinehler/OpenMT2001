@@ -2192,7 +2192,7 @@ fn assemble_with_style_internal(
             height: height_pixels,
             facades,
             facade_material,
-            facade_uv_view: None,
+            facade_uv_stamp: None,
             facade_images,
             lighting: lighting_spans,
             water_meshes,
@@ -2639,6 +2639,15 @@ fn relight_city<'a>(
     Ok(changed)
 }
 
+/// What identifies the secondary UVs of the facade draws: the material, and
+/// the camera rows only when the material derives its UVs from them.
+fn facade_uv_stamp_for(
+    material: FacadeMaterial,
+    camera: &[f32; 12],
+) -> (FacadeMaterial, Option<[f32; 12]>) {
+    (material, material.camera_coordinates.then_some(*camera))
+}
+
 fn relight_facades(
     draws: &mut [OwnedDraw],
     state: &mut Animation,
@@ -2685,7 +2694,7 @@ fn relight_facades(
         SurfaceMode::FacadeOpaque
     };
     if state.facade_material == Some(material)
-        && (!material.camera_coordinates || state.facade_uv_view == Some(*camera))
+        && state.facade_uv_stamp == Some(facade_uv_stamp_for(material, camera))
         && state.facades.iter().all(|(index, _)| {
             let draw = &draws[*index];
             draw.mode == mode
@@ -2717,7 +2726,7 @@ fn relight_facades(
         changed.push(*index);
     }
     state.facade_material = Some(material);
-    state.facade_uv_view = Some(*camera);
+    state.facade_uv_stamp = Some(facade_uv_stamp_for(material, camera));
     Ok(changed)
 }
 
@@ -2731,8 +2740,9 @@ struct Animation {
     height: u32,
     facades: Vec<(usize, FacadeInputs)>,
     facade_material: Option<FacadeMaterial>,
-    /// The camera rows the facade secondary UVs were last computed from.
-    facade_uv_view: Option<[f32; 12]>,
+    /// The material (and, for daylight, the camera rows) the facade secondary
+    /// UVs currently hold; see `facade_uv_stamp_for`.
+    facade_uv_stamp: Option<(FacadeMaterial, Option<[f32; 12]>)>,
     facade_images: Option<[FacadeImage; 2]>,
     lighting: Vec<CityLightingSpan>,
     water_meshes: Vec<(Vec<[f32; 3]>, Vec<u16>)>,
@@ -3672,18 +3682,26 @@ impl Scene {
                 sample.eye,
             )?);
         }
-        for (index, inputs) in &state.facades {
-            let uv = &mut self.draws[*index].secondary.as_mut().unwrap().uv;
-            for (out, &(position, original_uv)) in uv.iter_mut().zip(inputs) {
-                *out =
-                    state
-                        .facade_material
-                        .unwrap()
-                        .coordinates(&scene_view, position, original_uv);
+        // Daylight UVs follow the camera rows and night UVs never change: a
+        // reframe that finds them already computed for this material and
+        // camera has nothing to rewrite or re-upload.
+        let stamp = state
+            .facade_material
+            .map(|material| facade_uv_stamp_for(material, &scene_view));
+        if stamp.is_none() || state.facade_uv_stamp != stamp {
+            for (index, inputs) in &state.facades {
+                let uv = &mut self.draws[*index].secondary.as_mut().unwrap().uv;
+                for (out, &(position, original_uv)) in uv.iter_mut().zip(inputs) {
+                    *out = state.facade_material.unwrap().coordinates(
+                        &scene_view,
+                        position,
+                        original_uv,
+                    );
+                }
+                changed.push(*index);
             }
-            changed.push(*index);
+            state.facade_uv_stamp = stamp;
         }
-        state.facade_uv_view = Some(scene_view);
         let strips = crate::sky::visible_strips(crate::sky::upper_view_angle(
             sample.eye,
             sample.target,
@@ -5184,7 +5202,7 @@ mod temporal_city_lighting_regressions {
                 height: 240,
                 facades: Vec::new(),
                 facade_material: None,
-                facade_uv_view: None,
+                facade_uv_stamp: None,
                 facade_images: None,
                 lighting: Vec::new(),
                 water_meshes: Vec::new(),
@@ -5704,7 +5722,7 @@ impl Scene {
             height: 480,
             facades: Vec::new(),
             facade_material: None,
-            facade_uv_view: None,
+            facade_uv_stamp: None,
             facade_images: None,
             lighting: Vec::new(),
             water_meshes: Vec::new(),
