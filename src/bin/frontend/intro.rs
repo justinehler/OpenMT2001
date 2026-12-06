@@ -3346,6 +3346,10 @@ mod navigator_input;
 #[path = "intro/particle_fog_tests.rs"]
 mod particle_fog_tests;
 
+#[cfg(all(test, feature = "capture"))]
+#[path = "intro/marker_growth_tests.rs"]
+mod marker_growth_tests;
+
 #[cfg(test)]
 #[path = "intro/static_detail_tests.rs"]
 mod static_detail_tests;
