@@ -93,6 +93,7 @@ impl Renderer {
         previous_draws: &[TexturedDraw<'_>],
         forced: &[usize],
     ) -> Result<Option<PreparedScene>, String> {
+        let _t = crate::frame_trace::scope("retain/total");
         let count = draws.len();
         if count == 0
             || previous.draws.len() != count
@@ -115,6 +116,8 @@ impl Renderer {
         let _images = self.share_image_lookups();
         let mut kept = Vec::with_capacity(count);
         let mut updates = Vec::new();
+        let mut uploaded = 0u64;
+        let t_compare = crate::frame_trace::scope("retain/compare_and_upload");
         for (index, (old, (before, after))) in previous
             .draws
             .iter()
@@ -132,14 +135,22 @@ impl Renderer {
                 }
             } else {
                 // Same slot of the shared camera allocation as before.
+                uploaded += 1;
                 kept.push(self.upload_draw(after, old.camera.clone(), old.camera_offset, None)?);
             }
         }
+        drop(t_compare);
+        crate::frame_trace::count("retain/draws_uploaded_fresh", uploaded);
+        crate::frame_trace::count("retain/draws_vertex_updated", updates.len() as u64);
+        crate::frame_trace::count("retain/draws_total", count as u64);
         let mut scene = PreparedScene {
             draws: kept,
             generation: self.settings_generation,
         };
+        let t_updates = crate::frame_trace::scope("retain/vertex_updates");
         self.update_dynamic_vertices_batch(&mut scene, &updates)?;
+        drop(t_updates);
+        let _t_cameras = crate::frame_trace::scope("retain/cameras");
         let cameras = draws
             .iter()
             .map(|draw| draw.view_projection.unwrap_or(camera))

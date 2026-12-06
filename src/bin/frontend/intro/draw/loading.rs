@@ -44,9 +44,12 @@ impl Intro {
                         );
                     }
                 }
+                openmt2001::frame_trace::count("refresh/retained", 1);
                 return Ok((prepared, true));
             }
+            openmt2001::frame_trace::count("refresh/not_matchable", 1);
         }
+        openmt2001::frame_trace::count("refresh/fresh_prepare", 1);
         Ok((self.renderer.prepare(draws, scene.camera, scene.fog)?, false))
     }
 
