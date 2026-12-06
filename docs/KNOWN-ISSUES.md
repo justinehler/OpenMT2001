@@ -1,6 +1,6 @@
 # Known issues
 
-Last checked against the nightly of 2026-12-06 (built from main 60f6777).
+Last checked against the nightly of 2026-12-06 (built from main 59ed78a).
 
 This is a plain list of the problems we have confirmed in the alpha, and a way around each one when we know one. Issue numbers link to GitHub; you need no account to read them. If you hit something that is not here, please [open a bug report](https://github.com/justinehler/OpenMT2001/issues/new/choose).
 
@@ -35,6 +35,7 @@ All four versions play by the 1.4 rules. Choosing an older source does **not** g
 ### Windows
 
 - **"Windows protected your PC" appears when you start the installer or the game.** The build is not code-signed. Click **More info**, then **Run anyway**. See the [README](../README.md#get-it) for why.
+- **Windows: if there is no sound at the menu on the nightly of 6 December 2026 (build 59ed78a) or later, please report it.** A fix for a rare crash in how the game opens its sound devices went into that build; nobody has yet confirmed by ear that sound plays on real Windows hardware.
 
 ### Linux
 
