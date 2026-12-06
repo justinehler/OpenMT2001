@@ -87,6 +87,14 @@ impl<'a> PeImage<'a> {
         }
     }
 
+    /// The original release this executable is, by whole-file identity.
+    pub fn release(&self) -> crate::executable::release::Release {
+        match &self.view {
+            View::Identity { bytes, .. } => crate::executable::release::Release::identify(bytes),
+            View::Resolved(data) => data.release(),
+        }
+    }
+
     /// Native input for typed extractors. Ordinary game payload reads retain
     /// the canonical at() boundary; native addresses never enter dispatch.
     pub fn raw(&self) -> &RawPe<'_> {

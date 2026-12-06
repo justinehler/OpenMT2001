@@ -251,4 +251,77 @@ mod auction_menu_handoff_tests {
             }
         }
     }
+
+    /// The window's own pass: an auction room opens while the player is in
+    /// Strategic View, then every ordinary UI pass publishes the camera.
+    #[test]
+    fn auction_room_over_strategic_view_keeps_the_camera_publishable() {
+        let mut view = camera_live::host_primary_containing_tests::inspection_products(
+            openmt2001::render_scene::Scene::routing_test_fixture(),
+            [0.; 4],
+            [0.; 4],
+            [0.; 4],
+            crate::auction_audio::Assets::routing_test_fixture(),
+            crate::transport_audio::Assets::routing_test_fixture(),
+            crate::era_audio::Assets::routing_test_fixture(),
+            crate::gameplay_sound::Assets::default(),
+        );
+        let initial = camera_producer::Initial::prepare(
+            None,
+            Some(0),
+            camera_producer::Controls::read(&view),
+        )
+        .unwrap();
+        let (publisher, reader) = crate::save_menu::camera_source::routing_test_fixture();
+        let mut parked = Some(camera_producer::new_process_owner().unwrap());
+        let mut producer =
+            camera_producer::Producer::attach(&mut parked, publisher, &initial).unwrap();
+        let entered = producer
+            .navigate(
+                initial.active,
+                None,
+                crate::navigation::strategic_camera(0.),
+            )
+            .unwrap();
+        entered.active.put(&mut view);
+        view.strategic = entered.strategic;
+        view.camera_producer = Some(producer);
+        view.commit_camera();
+        assert!(view.strategic && view.camera_producer.as_ref().unwrap().error().is_none());
+        let strategic_cut = reader.read_serial(0).unwrap();
+
+        let (_, events) = mpsc::channel();
+        for operation in [
+            crate::auction_bridge::Operation::Prepare {
+                characters: vec![0],
+                actor_events: events,
+            },
+            crate::auction_bridge::Operation::Activate,
+        ] {
+            present_auction_operation(&mut view, operation, |_, _, mode| Ok(mode)).unwrap();
+        }
+        assert_eq!(view.camera_producer.as_ref().unwrap().kind(), 16);
+        // The Finance icon, a bid click or any key: the live input path.
+        view.commit_camera();
+        view.commit_camera();
+        let producer = view.camera_producer.as_ref().unwrap();
+        assert!(producer.error().is_none(), "{:?}", producer.error());
+        assert_eq!(reader.read_serial(0).unwrap().interface_mode(), 3);
+
+        present_auction_operation(
+            &mut view,
+            crate::auction_bridge::Operation::Restore,
+            |_, _, mode| Ok(mode),
+        )
+        .unwrap();
+        view.commit_camera();
+        assert!(view.strategic);
+        let producer = view.camera_producer.take().unwrap();
+        assert_eq!(producer.kind(), 4);
+        assert_eq!(
+            reader.read_serial(0).unwrap().capture(),
+            strategic_cut.capture()
+        );
+        producer.retire().1.unwrap();
+    }
 }
