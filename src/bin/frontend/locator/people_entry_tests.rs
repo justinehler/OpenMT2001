@@ -5,6 +5,7 @@ pub(super) fn synthetic_assets() -> Assets {
         base: Vec::new(),
         property_base: Vec::new(),
         welcome_body_bounds: std::array::from_fn(|_| 0.),
+        welcome_version: "1.4".into(),
         property_title_bounds: std::array::from_fn(|_| 0.),
         property_title_action_bounds: std::array::from_fn(|_| 0.),
         property_title_text_bounds: std::array::from_fn(|_| 0.),
@@ -392,6 +393,24 @@ fn welcome_body_keeps_native_origin_pitch_and_wrapping() {
     assert_eq!(tops, [37.5, 48.5, 59.5, 70.5, 81.5]);
     assert_eq!(body.vertices.len(), (4 + 3 + 1 + 10 + 9) * 6);
     assert_eq!(body.vertices[0][0], 11.5, "keep horizontal inset");
+}
+
+#[test]
+fn welcome_caption_names_the_version_of_the_players_executable() {
+    let line_for = |version: &str| {
+        let mut assets = synthetic_assets();
+        assets.strings = vec![Vec::new(); 1421];
+        let encode = |text: &[u8]| text.iter().map(|b| b - 32).collect::<Vec<_>>();
+        assets.strings[1419] = encode(b"Release %f, ok");
+        assets.welcome_version = version.into();
+        let line = assets.welcome_version_line().unwrap();
+        String::from_utf8(line.iter().map(|b| b + 32).collect()).unwrap()
+    };
+    assert_eq!(line_for("1.0"), "Release 1.0, ok");
+    assert_eq!(line_for("1.2"), "Release 1.2, ok");
+    assert_eq!(line_for("1.3"), "Release 1.3, ok");
+    assert_eq!(line_for("1.4"), "Release 1.4, ok");
+    assert_eq!(line_for("2.10"), "Release 2.10, ok");
 }
 
 #[test]

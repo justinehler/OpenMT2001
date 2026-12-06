@@ -72,6 +72,8 @@ pub struct Assets {
     base: Vec<Surface>,
     property_base: Vec<Surface>,
     welcome_body_bounds: [f32; 4],
+    /// "major.minor" the player's own executable prints in the welcome panel.
+    welcome_version: String,
     property_title_bounds: [f32; 4],
     property_title_action_bounds: [f32; 4],
     property_title_text_bounds: [f32; 4],
@@ -736,6 +738,8 @@ impl Assets {
             base,
             property_base,
             welcome_body_bounds,
+            welcome_version: openmt2001::executable::product_version::caption_version(exe)
+                .unwrap_or_else(|| "1.4".into()),
             property_title_bounds,
             property_title_action_bounds,
             property_title_text_bounds,
@@ -1368,6 +1372,21 @@ impl Assets {
             [0., 0., 196., 320.],
         ))
     }
+    /// The packed version caption supplies the localized label and token; the
+    /// number is the one the player's own executable prints (see
+    /// `executable::product_version`).
+    fn welcome_version_line(&self) -> Result<Vec<u8>, String> {
+        let version = &self.strings[1419];
+        let token = [b'%' - 32, b'f' - 32];
+        let at = version
+            .windows(2)
+            .position(|s| s == token)
+            .ok_or("welcome version substitution missing")?;
+        let mut line = version[..at].to_vec();
+        line.extend(self.welcome_version.bytes().map(|b| b - 32));
+        line.extend_from_slice(&version[at + 2..]);
+        Ok(line)
+    }
     fn welcome_surfaces(&self) -> Result<Vec<Surface>, String> {
         let mut surfaces = self.base.clone();
         // Mode0 shows the same block icon as mode1 beside its title (41edb0).
@@ -1381,16 +1400,7 @@ impl Assets {
             self.text_palette[0],
         )?;
         let mut body = self.fonts.clone();
-        // The packed version caption supplies the localized label and token.
-        let version = &self.strings[1419];
-        let token = [b'%' - 32, b'f' - 32];
-        let at = version
-            .windows(2)
-            .position(|s| s == token)
-            .ok_or("welcome version substitution missing")?;
-        let mut version_text = version[..at].to_vec();
-        version_text.extend(b"1.4".iter().map(|b| b - 32));
-        version_text.extend_from_slice(&version[at + 2..]);
+        let version_text = self.welcome_version_line()?;
         let [l, mut y, r, b] = self.welcome_body_bounds;
         // 0x41f895..0x41f8ee gives the font3 list style0 a three-unit Y
         // inset and a two-unit line gap. 0x4406a0 adds its nine-unit W height:
@@ -8479,6 +8489,7 @@ impl Assets {
             base: Default::default(),
             property_base: Default::default(),
             welcome_body_bounds: std::array::from_fn(|_| Default::default()),
+            welcome_version: "1.4".into(),
             property_title_bounds: std::array::from_fn(|_| Default::default()),
             property_title_action_bounds: std::array::from_fn(|_| Default::default()),
             property_title_text_bounds: std::array::from_fn(|_| Default::default()),
