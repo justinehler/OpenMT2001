@@ -49,11 +49,10 @@ impl Input {
                         || view.stats_requested
                         || view.result.is_some()
                         || view.result_pending.is_some()
-                        || view.live_status.as_ref().is_some_and(|s| {
-                            s.stats.is_some()
-                                || s.market_share.is_some()
-                                || s.result_request.is_some()
-                        })
+                        || view
+                            .live_status
+                            .as_ref()
+                            .is_some_and(|s| s.stats.is_some() || s.result_request.is_some())
                 },
                 |graph| graph.group_enabled(super::camera_live::navigation::Group::Secondary),
             ),

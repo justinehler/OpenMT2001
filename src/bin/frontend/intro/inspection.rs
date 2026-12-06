@@ -400,10 +400,7 @@ impl Inspection {
             || self.auction.scene.is_some()
             || self.chat_panel.open
             || self.prompts.blocks_controls() && !enabled_business_child
-            || self
-                .live_status
-                .as_ref()
-                .is_some_and(|s| s.market_share.is_some())
+            || self.market_share_captures_pointer()
         {
             return None;
         }
@@ -536,11 +533,9 @@ impl Inspection {
             || self.save_visible()
             || self.stats_requested
             || self.prompts.request().is_some()
+            || self.market_share_captures_pointer()
             || self.live_status.as_ref().is_none_or(|s| {
-                !s.time_display.visible
-                    || s.stats.is_some()
-                    || s.market_share.is_some()
-                    || s.tutorial_controls.all_disabled
+                !s.time_display.visible || s.stats.is_some() || s.tutorial_controls.all_disabled
             })
         {
             return None;
@@ -1382,10 +1377,7 @@ impl Inspection {
         }
         if !self.city_layers().hud_visible()
             || self.chat_panel.open
-            || self
-                .live_status
-                .as_ref()
-                .is_some_and(|status| status.market_share.is_some())
+            || self.market_share_captures_pointer()
         {
             return None;
         }
@@ -1427,10 +1419,8 @@ impl Inspection {
             || self.toolbar_right_held
             || self.chat_panel.open
             || self.stats_requested
-            || self
-                .live_status
-                .as_ref()
-                .is_some_and(|s| s.stats.is_some() || s.market_share.is_some())
+            || self.market_share_captures_pointer()
+            || self.live_status.as_ref().is_some_and(|s| s.stats.is_some())
         {
             return false;
         }
@@ -1522,10 +1512,7 @@ impl Inspection {
             || self.planning_pending.is_some()
             || self.adjustment.is_some()
             || self.auction.scene.is_some()
-            || self
-                .live_status
-                .as_ref()
-                .is_some_and(|s| s.market_share.is_some())
+            || self.market_share_captures_pointer()
         {
             return false;
         }
@@ -1750,10 +1737,7 @@ impl Inspection {
             || self.prompts.blocks_controls()
             || self.auction_visible()
             || self.chat_panel.open
-            || self
-                .live_status
-                .as_ref()
-                .is_some_and(|s| s.market_share.is_some())
+            || self.market_share_captures_pointer()
         {
             return None;
         }
