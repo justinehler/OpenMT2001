@@ -110,6 +110,19 @@ pub fn prepare_engine(cameras: &mut [RawRecord; 2], engine_written: bool) -> Res
     Ok(repaired)
 }
 
+/// The eye a strategic record holds once sampled: 0x4b5509 supplies the overview
+/// eye with its Z moved by the process eye offset, which also keeps the view
+/// direction non-degenerate for the loader.
+pub fn strategic_sampled_eye() -> [f32; 3] {
+    use crate::gameplay_values::{camera::STRATEGIC_VIEW_EYE, process::STRATEGIC_CAMERA};
+    let [x, y, z] = STRATEGIC_VIEW_EYE;
+    [
+        x,
+        y,
+        (f64::from(z) - f64::from(STRATEGIC_CAMERA.eye_offset)) as f32,
+    ]
+}
+
 /// Raw kind of the auction room camera (selected by 0x464b22 -> 0x4e06c0).
 const AUCTION_ROOM_KIND: u32 = 16;
 
@@ -166,7 +179,7 @@ pub fn room_return(
         use crate::gameplay_values::camera as camera_values;
         bank.try_update_primary::<_, ()>(|row| {
             for (at, values) in [
-                (0x4c, camera_values::STRATEGIC_VIEW_EYE),
+                (0x4c, strategic_sampled_eye()),
                 (0x58, camera_values::STRATEGIC_VIEW_TARGET),
             ] {
                 for (axis, value) in values.into_iter().enumerate() {
@@ -438,7 +451,7 @@ mod tests {
         // Strategic mode must not keep the city's block-zoom sampled pose.
         use crate::gameplay_values::camera as camera_values;
         for (at, values) in [
-            (0x4c, camera_values::STRATEGIC_VIEW_EYE),
+            (0x4c, strategic_sampled_eye()),
             (0x58, camera_values::STRATEGIC_VIEW_TARGET),
         ] {
             for (axis, value) in values.into_iter().enumerate() {
@@ -451,8 +464,8 @@ mod tests {
                 f32::from_le_bytes(row[at + 4 * axis..at + 4 * axis + 4].try_into().unwrap())
             })
         };
-        assert_eq!(pose(&rows[0], 0x4c), camera_values::STRATEGIC_VIEW_EYE);
-        assert_ne!(pose(&city, 0x4c), camera_values::STRATEGIC_VIEW_EYE);
+        assert_eq!(pose(&rows[0], 0x4c), strategic_sampled_eye());
+        assert_ne!(pose(&city, 0x4c), strategic_sampled_eye());
 
         let mut rows = [room, city];
         assert!(room_return(&mut rows, 1, None).is_err());

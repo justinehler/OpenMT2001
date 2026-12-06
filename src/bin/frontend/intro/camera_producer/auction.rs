@@ -264,7 +264,7 @@ mod tests {
     #[test]
     fn strategic_room_save_loads_and_ends_on_the_strategic_overview() -> Result<(), String> {
         use super::super::tests::{fresh, pair};
-        use openmt2001::gameplay_values::camera::STRATEGIC_VIEW_EYE;
+        use openmt2001::save_menu::camera_records::strategic_sampled_eye as strategic_eye;
         let initial = Initial::prepare(Some(pair()), Some(3), fresh())?;
         let (publisher, reader) = crate::save_menu::camera_source::routing_test_fixture();
         let mut parked = Some(new_process_owner()?);
@@ -277,14 +277,26 @@ mod tests {
         producer.retire().1?;
         // Load side: the save's retained record, else the substitute, give the
         // same strategic overview.
+        let record_eye: [f32; 3] = std::array::from_fn(|axis| {
+            f32::from_le_bytes(
+                pre_room[0x4c + 4 * axis..0x50 + 4 * axis]
+                    .try_into()
+                    .unwrap(),
+            )
+        });
         for retained in [Some(pre_room), None] {
+            let expected_eye = if retained.is_some() {
+                record_eye
+            } else {
+                strategic_eye()
+            };
             let mut rows = records;
             assert!(crate::save_menu::camera_records::room_return(
                 &mut rows, 3, retained
             )?);
             let loaded = Initial::prepare(Some(Capture::from_records(rows)), Some(3), fresh())?;
             assert!(loaded.strategic());
-            assert_eq!(loaded.active.camera.eye, STRATEGIC_VIEW_EYE);
+            assert_eq!(loaded.active.camera.eye, expected_eye);
             let (publisher, _reader) = crate::save_menu::camera_source::routing_test_fixture();
             let mut slot = Some(new_process_owner()?);
             let mut producer = Producer::attach(&mut slot, publisher, &loaded)?;
@@ -293,7 +305,7 @@ mod tests {
             producer.restore_auction(&mut camera)?;
             producer.commit(camera, 3)?;
             assert_eq!(producer.kind(), 4);
-            assert_eq!(camera.eye, STRATEGIC_VIEW_EYE);
+            assert_eq!(camera.eye, expected_eye);
             producer.retire().1?;
         }
         Ok(())

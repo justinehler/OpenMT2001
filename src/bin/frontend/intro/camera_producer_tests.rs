@@ -62,7 +62,7 @@ fn an_auction_room_save_attaches_once_its_room_camera_has_a_city_return() {
         assert_eq!(
             initial.active.camera.eye,
             if prior == 3 {
-                openmt2001::gameplay_values::camera::STRATEGIC_VIEW_EYE
+                openmt2001::save_menu::camera_records::strategic_sampled_eye()
             } else {
                 eye(&city)
             },
