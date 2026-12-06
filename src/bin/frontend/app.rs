@@ -1626,6 +1626,17 @@ pub fn run(
         return Ok(());
     };
     openmt2001::durable_write::source_paths::check_profile(&profile_root)?;
+    // Held until the process ends: a second game on this profile would
+    // overwrite the first one's saves. If the lock cannot be taken for another
+    // reason, play on and let the save paths report their own errors.
+    let _instance = match openmt2001::instance_lock::acquire(&profile_root) {
+        Ok(lock) => Some(lock),
+        Err(error @ openmt2001::instance_lock::Error::AlreadyRunning) => return Err(error.into()),
+        Err(error) => {
+            eprintln!("{error}");
+            None
+        }
+    };
     openmt2001::player_startup::validate_paths(
         &root,
         &scene_root,
