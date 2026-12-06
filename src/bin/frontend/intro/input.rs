@@ -348,10 +348,10 @@ impl Intro {
                 || view.strategic
                 || view.adjustment.is_some()
                 || view.planning.is_some()
-                || view.live_status.as_ref().is_some_and(|status| {
-                    status.tutorial_controls.camera_disabled
-                        || status.tutorial_controls.all_disabled
-                })
+                || view
+                    .live_status
+                    .as_ref()
+                    .is_some_and(|status| status.tutorial_controls.camera_input_disabled())
             {
                 return Ok(());
             }
@@ -556,10 +556,10 @@ impl Intro {
                     .live_status
                     .as_ref()
                     .is_some_and(|status| status.stats.is_some())
-                && !view.live_status.as_ref().is_some_and(|status| {
-                    status.tutorial_controls.camera_disabled
-                        || status.tutorial_controls.all_disabled
-                })
+                && !view
+                    .live_status
+                    .as_ref()
+                    .is_some_and(|status| status.tutorial_controls.camera_input_disabled())
                 && !view
                     .live_status
                     .as_ref()
