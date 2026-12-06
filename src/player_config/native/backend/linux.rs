@@ -639,7 +639,10 @@ mod tests {
         let text = &runtime.reports[0];
         assert!(text.contains("sudo apt install zenity"));
         assert!(text.contains("--setup --source"));
-        assert!(!text.contains("Choose your files."), "the question is for the log");
+        assert!(
+            !text.contains("Choose your files."),
+            "the question is for the log"
+        );
         assert!(runtime.log_only[0].contains("Choose your files."));
         let temp = tempfile::tempdir().unwrap();
         let log = temp.path().join("engine/setup.log");
@@ -850,7 +853,10 @@ mod tests {
         assert!(runtime.reports[0].starts_with("OpenMT2001 needs a desktop session"));
         assert!(runtime.log_only[0].contains("no display could be opened"));
         assert!(!runtime.reports[0].contains("Gtk-WARNING"));
-        assert!(!runtime.reports[0].contains("install"), "zenity is not the cause");
+        assert!(
+            !runtime.reports[0].contains("install"),
+            "zenity is not the cause"
+        );
     }
     #[test]
     fn a_session_without_a_display_names_the_desktop_not_the_helper() {
