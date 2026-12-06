@@ -124,6 +124,9 @@ pub struct Status {
     pub script_paused: bool,
     /// 0x4ba580 admits panel traversal independently of other pause reasons.
     pub interface_input_enabled: bool,
+    /// 0x8b0700 cuts the whole 0x4ba580 branch, including the world pick; a
+    /// player pause alone only freezes the widget traversal.
+    pub input_suppressed: bool,
     /// Text identifier of the 4bad40 pause banner, while the session is active.
     pub pause_banner: Option<u32>,
     pub ticks: u32,
@@ -1890,6 +1893,7 @@ impl Host {
             network_enabled: self.policy.scheduler.network_enabled,
             script_paused: session.world.pause.has_reason(),
             interface_input_enabled: self.interface_input_enabled(&session.world.pause),
+            input_suppressed: self.policy.calendar.suppress_rollover_query,
             pause_banner: self
                 .game_active
                 .then(|| session.world.pause.banner_caption())
@@ -5738,6 +5742,7 @@ impl Status {
             synchronization: Default::default(),
             script_paused: Default::default(),
             interface_input_enabled: true,
+            input_suppressed: false,
             pause_banner: Default::default(),
             ticks: Default::default(),
             interface_ticks: Default::default(),

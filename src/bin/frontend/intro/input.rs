@@ -987,9 +987,19 @@ impl Intro {
             }
             // 0x4ba580 suspends the interface traversal while player-paused.
             // Keep the outer refresh and the independent resume-key path alive.
+            // The world pick is not part of that traversal: 0x4ba580 still
+            // hands a picked block, building or resident to 0x4c3a20.
             if !view.interface_input_enabled() {
                 view.mouse_buttons = [false; 2];
                 view.drag = [0; 2];
+                view.paused_mouse(
+                    &self.assets.selection,
+                    &self.camera_physical,
+                    &self.assets.time_panel,
+                    self.menu.as_ref(),
+                    button,
+                    pressed,
+                );
                 return;
             }
             // Mode4 captures input before any primary-group hit test, including
@@ -2338,21 +2348,60 @@ impl Inspection {
         let enabled = reason3 <= 0 && !suppressed;
         if let Some(status) = &mut self.live_status {
             status.interface_input_enabled = enabled;
+            status.input_suppressed = suppressed;
         }
         // Keep every effect from an older queued status, but do not let its
         // admission overwrite the reason already delivered by the pause prefix.
-        self.pending_input_admission = self.status_pending.as_ref().map(|_| enabled);
+        self.pending_input_admission = self.status_pending.as_ref().map(|_| (enabled, suppressed));
         self.last_status_query = Instant::now() - std::time::Duration::from_secs(1);
     }
     pub(super) fn apply_pending_input_admission(&mut self, status: &mut crate::live_host::Status) {
-        if let Some(enabled) = self.pending_input_admission.take() {
+        if let Some((enabled, suppressed)) = self.pending_input_admission.take() {
             status.interface_input_enabled = enabled;
+            status.input_suppressed = suppressed;
         }
     }
     pub(super) fn pause_blocks_options(&self) -> bool {
         self.live_status
             .as_ref()
             .is_some_and(|status| status.script_paused || !status.interface_input_enabled)
+    }
+    /// The only mouse input the player pause leaves live. Everything else was
+    /// cleared by the caller; no camera drag or held button survives it.
+    pub(super) fn paused_mouse(
+        &mut self,
+        selection: &crate::selection::Assets,
+        physical: &camera_live::PhysicalInput,
+        time: &crate::time_panel::Assets,
+        menu: Option<&crate::menu::Menu>,
+        button: winit::event::MouseButton,
+        pressed: bool,
+    ) {
+        if button == winit::event::MouseButton::Left && self.paused_world_click_admitted(time, menu)
+        {
+            scene_mouse::mouse(self, selection, physical, menu, button, pressed);
+            self.mouse_buttons = [false; 2];
+            self.drag = [0; 2];
+        }
+    }
+    /// While the player pause freezes the widget traversal (0x4ba580), a click
+    /// on the bare world still reaches the selection hand-off. Only the world
+    /// pointer that the hover caption uses qualifies, so a click on any panel,
+    /// icon, tab, speed button, minimap or open prompt stays inert.
+    pub(super) fn paused_world_click_admitted(
+        &self,
+        time: &crate::time_panel::Assets,
+        menu: Option<&crate::menu::Menu>,
+    ) -> bool {
+        self.live_status.as_ref().is_some_and(|status| {
+            !status.interface_input_enabled
+                && !status.input_suppressed
+                && !status.tutorial_controls.all_disabled
+                && status.result_request.is_none()
+                && status.result_review.is_none()
+        }) && self.result.is_none()
+            && self.result_pending.is_none()
+            && self.world_caption_pointer(time, menu).is_some()
     }
     pub(super) fn interface_input_enabled(&self) -> bool {
         self.live_status

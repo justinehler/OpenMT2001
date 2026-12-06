@@ -1434,7 +1434,7 @@ struct Inspection {
     smoke_draw: Option<usize>,
     smoke_state: Option<openmt2001::chimney_smoke::Smoke>,
     status_pending: Option<mpsc::Receiver<crate::live_host::Status>>,
-    pending_input_admission: Option<bool>,
+    pending_input_admission: Option<(bool, bool)>,
     environment_pending: Option<mpsc::Receiver<crate::time_panel::ClockSample>>,
     environment_tick: u32,
     environment_time: Option<(u32, u32)>,
