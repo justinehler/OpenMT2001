@@ -120,7 +120,7 @@ trait Dialogs {
         &mut self,
         _file: &Path,
         _paths: &GamePaths,
-        _source: &SourceSpec,
+        _report: &SetupReport,
         _config: &Config,
     ) {
     }
@@ -184,10 +184,13 @@ impl<B: Backend> Dialogs for NativeDialogs<'_, B> {
         &mut self,
         file: &Path,
         paths: &GamePaths,
-        source: &SourceSpec,
+        report: &SetupReport,
         config: &Config,
     ) {
-        self.storage = Some(storage::StorageInfo::new(file, paths, source, config));
+        self.storage = Some(
+            storage::StorageInfo::new(file, paths, &report.source, config)
+                .with_report(report.details()),
+        );
     }
     fn working(&mut self, message: &str) -> Option<super::disc::progress::ProgressWindow> {
         self.backend.working(message)
@@ -297,7 +300,9 @@ impl<B: Backend> Dialogs for NativeDialogs<'_, B> {
                     } else {
                         MessageLevel::Info
                     })
-                    .set_description(format!("{message}\n\n{}", storage.note()))
+                    .set_description(format!(
+                        "{message}\n\nStorage details has the full file locations and any differences from 1.4."
+                    ))
                     .set_buttons(MessageButtons::YesNoCancelCustom(
                         "Start game".into(),
                         "Storage details".into(),
@@ -358,12 +363,12 @@ fn finish(
             })
     });
     if let Some(report) = &mut report {
-        dialogs.storage_info(file, &paths, &report.source, config);
         report.findings.extend(
             notice
                 .as_ref()
                 .and_then(|notice| notice.content_differences.clone()),
         );
+        dialogs.storage_info(file, &paths, report, config);
         if !dialogs.final_report(&report.description(), notice.is_some()) {
             return Ok(None);
         }
@@ -503,6 +508,7 @@ fn optional_patch(
                     return Ok(None);
                 };
                 report.findings.push(staged.report());
+                report.patch_applied = true;
                 let result = finish(
                     staged.paths.clone(),
                     &mut updated,
@@ -871,6 +877,8 @@ mod tests {
         patch: Option<PathBuf>,
         patch_picks: usize,
         reports: Vec<String>,
+        /// The long report text that "Storage details" shows.
+        details: Vec<String>,
         cancel_patch: bool,
     }
     impl Ui {
@@ -884,11 +892,15 @@ mod tests {
                 patch: None,
                 patch_picks: 0,
                 reports: Vec::new(),
+                details: Vec::new(),
                 cancel_patch: false,
             }
         }
     }
     impl Dialogs for Ui {
+        fn storage_info(&mut self, _: &Path, _: &GamePaths, report: &SetupReport, _: &Config) {
+            self.details.push(report.details());
+        }
         fn configuration_warning(&mut self, message: &str) {
             self.errors.push(message.into());
         }
@@ -1095,8 +1107,9 @@ mod tests {
             "patch result and version notice share one report"
         );
         assert_eq!(ui.warnings, 1, "no separate patch confirmation");
-        assert!(ui.reports[0].contains("verified in a private copy"));
-        assert!(ui.reports[0].contains("version: unrecognized"));
+        assert!(ui.reports[0].contains("with your patch"));
+        assert!(ui.details[0].contains("verified in a private copy"));
+        assert!(ui.details[0].contains("version: unrecognized"));
         let config = Config::load(&file).unwrap();
         assert_eq!(config.game, Some(paths.clone()));
         assert_eq!(
@@ -1170,8 +1183,9 @@ mod tests {
                 .is_some()
             );
             assert_eq!(ui.reports.len(), count);
-            assert!(ui.reports[count - 1].contains("verified in a private copy"));
-            assert!(ui.reports[count - 1].contains("Rules target version 1.4 for every copy"));
+            assert!(ui.reports[count - 1].contains("with your patch"));
+            assert!(ui.details[count - 1].contains("verified in a private copy"));
+            assert!(ui.details[count - 1].contains("Rules target version 1.4 for every copy"));
             assert_eq!(
                 Config::load(&file).unwrap().extensions["acknowledged_inputs"]
                     .as_array()
@@ -1545,7 +1559,7 @@ mod tests {
                 .is_some()
             );
             assert_eq!(ui.reports.len(), 1);
-            assert!(ui.reports[0].contains(&format!("version: {label}")));
+            assert!(ui.reports[0].contains(&format!("version {label}")));
         }
     }
     #[test]
