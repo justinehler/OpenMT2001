@@ -944,3 +944,18 @@ fn real_machine_search_prints_what_it_found() {
         );
     }
 }
+
+#[cfg(windows)]
+#[test]
+fn windows_folders_are_the_same_whatever_the_spelling_or_case() {
+    let spellings = [
+        r"\\?\D:\Monopoly Tycoon",
+        r"D:\Monopoly Tycoon",
+        r"d:\monopoly tycoon",
+    ];
+    let keys: HashSet<_> = spellings
+        .iter()
+        .map(|spelling| dedup_key(PathBuf::from(spelling)))
+        .collect();
+    assert_eq!(keys.len(), 1, "{keys:?}");
+}

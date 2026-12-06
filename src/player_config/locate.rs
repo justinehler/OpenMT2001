@@ -512,7 +512,7 @@ impl Walk<'_> {
                 return false;
             }
         };
-        if !self.seen_dirs.insert(plain(real.clone())) {
+        if !self.seen_dirs.insert(dedup_key(real.clone())) {
             return true;
         }
         self.entries += 1;
@@ -535,7 +535,7 @@ impl Walk<'_> {
             return false;
         }
         if let Ok((child, _)) = resolve_with(&real.content_join(TITLE_FOLDER), self.canonicalize) {
-            self.seen_dirs.insert(plain(child));
+            self.seen_dirs.insert(dedup_key(child));
         }
         match DiscPlan::open(&real) {
             Ok(_) => {
@@ -569,7 +569,7 @@ impl Walk<'_> {
                 return;
             }
         };
-        if !self.seen_files.insert(plain(real.clone())) {
+        if !self.seen_files.insert(dedup_key(real.clone())) {
             return;
         }
         self.images += 1;
@@ -616,6 +616,18 @@ fn plain(path: PathBuf) -> PathBuf {
 #[cfg(not(windows))]
 fn plain(path: PathBuf) -> PathBuf {
     path
+}
+
+/// What folders are compared by to tell that one was already looked at,
+/// whichever way it was spelled: `\\?\D:\Game`, `D:\Game` or `d:\game` (a path
+/// that could not be canonicalized keeps the case it was written in).
+fn dedup_key(path: PathBuf) -> PathBuf {
+    let path = plain(path);
+    if cfg!(windows) {
+        PathBuf::from(path.to_string_lossy().to_lowercase())
+    } else {
+        path
+    }
 }
 
 fn system_canonicalize(path: &Path) -> io::Result<PathBuf> {
@@ -710,7 +722,7 @@ fn installed(
     let covered = [directory.to_owned(), child, paths.assets.clone()]
         .into_iter()
         .filter_map(|path| resolve_with(&path, canonicalize).ok())
-        .map(|(path, _)| plain(path))
+        .map(|(path, _)| dedup_key(path))
         .collect();
     Ok(Some(((paths.assets, Source::Installed, version), covered)))
 }
