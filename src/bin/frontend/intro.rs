@@ -74,6 +74,8 @@ use std::{
 mod construction_scaffold;
 #[path = "intro/content_notice.rs"]
 mod content_notice;
+#[path = "intro/emergency_save.rs"]
+mod emergency_save;
 use crate::autosave_notice;
 
 // Normal city reset004b9d40 loads53.0 from00545acc into renderer slot14.
@@ -1251,6 +1253,14 @@ enum FreshRequest {
         camera: CameraSample,
         // Event-thread by-value cut; Some is supplied only by the live owner.
         capture: Option<openmt2001::camera::bank::Capture>,
+        game_mode: u32,
+        interface_mode: u32,
+        reply: mpsc::Sender<Result<PathBuf, String>>,
+    },
+    /// A stopping game's last save of this city (see `emergency_save.rs`).
+    /// Unlike `SaveSelected` it does not need Options to be open.
+    EmergencySave {
+        camera: CameraSample,
         game_mode: u32,
         interface_mode: u32,
         reply: mpsc::Sender<Result<PathBuf, String>>,

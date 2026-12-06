@@ -64,6 +64,8 @@ mod singleplayer;
 mod skirmish_roster;
 #[path = "frontend/skirmish_setup.rs"]
 mod skirmish_setup;
+#[path = "frontend/stop_report.rs"]
+mod stop_report;
 #[path = "frontend/time_panel.rs"]
 pub mod time_panel;
 #[cfg(any(windows, test))]
@@ -121,7 +123,13 @@ fn main() -> std::process::ExitCode {
     match app::run(&mut launch, options.expect("native launch options")) {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(error) => {
-            let message = openmt2001::player_config::plain_error::plain(&error.to_string());
+            // A game that stopped while running has its own plain message; the
+            // first-run rewrites below speak of drivers and folders.
+            let message = if error.downcast_ref::<stop_report::Stopped>().is_some() {
+                error.to_string()
+            } else {
+                openmt2001::player_config::plain_error::plain(&error.to_string())
+            };
             eprintln!("{message}");
             if launch.show_fatal_dialog() {
                 #[cfg(windows)]
