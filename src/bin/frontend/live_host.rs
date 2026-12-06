@@ -307,18 +307,22 @@ pub enum ResultMenu {
     Scenarios,
     Tutorials,
     Custom,
+    /// The multiplayer session list (0x86da48), where a network game ends.
+    Sessions,
     Main,
 }
 impl ResultMenu {
     /// Screen after an abandoned city, 4ba313..4ba385 in finish_city_runtime
     /// (4ba1d0) with completed=false. A nonzero session option word (0x8fca9c:
-    /// Skirmish 1, Custom 3) takes the main menu first. Otherwise a tutorial
-    /// opens the tutorial picker (0x88d384) and a campaign scenario the
-    /// scenario picker (0x885e7c). This shared Options/network route retains
-    /// its existing main-menu fallback for Custom and network session lists.
+    /// Skirmish 1, Sandbox 2, Custom 3) takes the main menu first. Otherwise a
+    /// tutorial opens the tutorial picker (0x88d384), a campaign scenario or
+    /// Bonus level (single-player, not Custom) the scenario picker (0x885e7c),
+    /// and a network game the session list. Everything else is the main menu.
+    /// A game loaded from a save keeps the option word it was saved with.
     fn after_abandonment(
         level: &openmt2001::level_catalog::Level,
         session_option_word: u32,
+        network: bool,
     ) -> Self {
         if session_option_word != 0 {
             Self::Main
@@ -326,6 +330,8 @@ impl ResultMenu {
             Self::Tutorials
         } else if level.single_player() && level.bytes[2] == 0 {
             Self::Scenarios
+        } else if network {
+            Self::Sessions
         } else {
             Self::Main
         }
@@ -3192,10 +3198,12 @@ impl Host {
                 &mut session.hooks.timers,
             );
             let players = &session.roster.manager.players;
+            let network = connected.is_some();
             return self.reply_options_quit(
                 &mut session.catalog,
                 session.campaign_profile.as_deref(),
                 session.session_option_word,
+                network,
                 reply.button,
                 |policy| {
                     openmt2001::session::tick::end_connected(
@@ -3343,6 +3351,7 @@ impl Host {
         catalog: &mut openmt2001::level_catalog::Catalog,
         profile: Option<&std::path::Path>,
         session_option_word: u32,
+        network: bool,
         button: u32,
         end_network: impl FnOnce(&mut openmt2001::session::tick::Policy) -> Result<(), String>,
     ) -> Result<(), String> {
@@ -3355,7 +3364,7 @@ impl Host {
         let level = catalog
             .selected_level()
             .ok_or("Abandonment has no selected level")?;
-        let menu = ResultMenu::after_abandonment(level, session_option_word);
+        let menu = ResultMenu::after_abandonment(level, session_option_word, network);
         end_network(&mut self.policy)?;
         catalog.finish(false, 0)?;
         if let Some(path) = profile {
@@ -3421,11 +3430,13 @@ impl Host {
             .result_presentation()
             .is_some_and(|result| result.cut_scene_unhandled)
         {
+            let network = session.connected.is_some();
             session.end_connected(&mut self.policy)?;
             return self.finish_unhandled_cut_scene(
                 &mut session.catalog,
                 session.campaign_profile.as_deref(),
                 session.session_option_word,
+                network,
             );
         }
         let end_requested = session
@@ -4583,15 +4594,22 @@ mod tests {
     fn options_quit_menu_replies_preserve_pause_or_abandon_once() {
         use crate::{game_options, human_dialog};
         use openmt2001::level_catalog::{Catalog, Labels, Registration};
-        // Abandonment returns as 4ba313..4ba385 does: campaign to scenarios,
-        // tutorial to tutorials, Custom (option word 3), Skirmish (1) and
-        // other modes to the main menu. It never increments attempts or unlocks.
-        for (id, option_word, target) in [
-            (200001, 0, ResultMenu::Scenarios),
-            (200001, 1, ResultMenu::Main),
-            (100001, 0, ResultMenu::Tutorials),
-            (900001, 0, ResultMenu::Main),
-            (500001, 3, ResultMenu::Main),
+        // Abandonment returns as 4ba313..4ba385 does: campaign and Bonus to
+        // scenarios, tutorial to tutorials, a network game to its session list,
+        // Custom (option word 3), Skirmish (1), Sandbox (2) and other modes to
+        // the main menu. It never increments attempts or unlocks.
+        for (id, option_word, network, target) in [
+            (200001, 0, false, ResultMenu::Scenarios),
+            (200001, 1, false, ResultMenu::Main),
+            (400001, 0, false, ResultMenu::Scenarios),
+            (400002, 2, false, ResultMenu::Main),
+            // A Sandbox whose option word is 0 follows the level flags.
+            (400002, 0, false, ResultMenu::Scenarios),
+            (100001, 0, false, ResultMenu::Tutorials),
+            (900001, 0, false, ResultMenu::Main),
+            (500001, 3, false, ResultMenu::Main),
+            (300001, 1, false, ResultMenu::Main),
+            (300001, 0, true, ResultMenu::Sessions),
         ] {
             for player_paused in [false, true] {
                 for button in [0, 1] {
@@ -4662,6 +4680,7 @@ mod tests {
                         &mut catalog,
                         None,
                         option_word,
+                        network,
                         replies[0].button,
                         |_| {
                             settled += 1;
@@ -4700,6 +4719,7 @@ mod tests {
                             &mut catalog,
                             Some(std::path::Path::new("")),
                             option_word,
+                            network,
                             0,
                             |_| Err("the network was already settled".into()),
                         )
