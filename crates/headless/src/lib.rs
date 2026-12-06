@@ -28,6 +28,8 @@ use openmt_frontend::{
     city_rights, comparison, game_options, gameplay_sound, locator, navigation, people_scene,
     prompt, scenarios, selection, stats_panel, utility_report,
 };
+// The camera round-trip counters live in the frontend crate (one set of statics).
+use openmt_frontend::bridge_cost;
 #[path = "../../../src/bin/frontend/fresh_city.rs"]
 pub mod fresh_city;
 #[path = "../../../src/bin/frontend/live_host.rs"]
