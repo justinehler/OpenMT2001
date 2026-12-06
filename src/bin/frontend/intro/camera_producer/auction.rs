@@ -200,4 +200,28 @@ mod tests {
         // City mode never checked the kind.
         assert!(coherent(strategic(16), 0, false).is_ok());
     }
+
+    /// Every city sub-state the room can open over (normal view, block and
+    /// district cameras, building camera, resident follow) returns to the very
+    /// record it left, and stays coherent in city mode while the room is open.
+    #[test]
+    fn each_city_camera_kind_returns_unchanged_after_an_auction_room() -> Result<(), String> {
+        for kind in [6, 9, 10, 11, 12, 13] {
+            let mut owner = new_process_owner()?;
+            owner.set_kind(kind);
+            let mut core = Core::new(owner);
+            let initial = super::super::tests::fresh();
+            let mut camera = initial.camera;
+            core.project(camera)?;
+            let before = core.capture();
+            assert_eq!(core.kind(), kind);
+            core.activate_auction(&mut camera)?;
+            assert_eq!(core.kind(), 16, "kind {kind}");
+            assert!(coherent(core.capture(), 0, true).is_ok());
+            core.restore_auction(&mut camera)?;
+            assert_eq!(core.capture(), before, "kind {kind}");
+            assert!(!core.room_open());
+        }
+        Ok(())
+    }
 }
