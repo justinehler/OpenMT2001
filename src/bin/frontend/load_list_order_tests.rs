@@ -38,6 +38,7 @@ fn synthetic_load(root: &Path, profile: &Path, imports: &Path) -> Load {
         visible: false,
         busy: false,
         request: None,
+        notices: Vec::new(),
         message: None,
         delete_confirmation: None,
         refusal_messages: refusal::Messages::default(),

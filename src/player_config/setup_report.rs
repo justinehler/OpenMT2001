@@ -4,9 +4,42 @@ use super::{GamePaths, discovery};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
+/// A location as a person should read it. Windows hands back extended-length
+/// paths (`\\?\D:\mt.iso`, `\\?\UNC\server\share`) from canonicalisation and
+/// setup builds some paths with `/`; neither means anything to a player. The
+/// prefix is dropped and a Windows-style path gets one separator style.
+/// Display only: the path itself is never changed.
+pub fn display_path(path: &Path) -> String {
+    display_text(&path.to_string_lossy())
+}
+
+fn display_text(text: &str) -> String {
+    let text = text.replace(['\n', '\r', '\t'], " ");
+    let (text, extended) = if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        (format!(r"\\{rest}"), true)
+    } else if let Some(rest) = text
+        .strip_prefix(r"\\?\")
+        .or_else(|| text.strip_prefix(r"\\.\"))
+    {
+        (rest.to_owned(), true)
+    } else {
+        (text, false)
+    };
+    let bytes = text.as_bytes();
+    let drive = bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':';
+    if extended || drive || text.starts_with(r"\\") || cfg!(windows) {
+        text.replace('/', r"\")
+    } else {
+        text
+    }
+}
+
 /// Dialogs show a compact location; metadata retains the complete path.
 pub fn compact_path(path: &Path) -> String {
-    let text = path.to_string_lossy().replace(['\n', '\r', '\t'], " ");
+    shorten(display_path(path))
+}
+
+fn shorten(text: String) -> String {
     if text.chars().count() <= 80 {
         return text;
     }
@@ -72,6 +105,15 @@ impl SourceSpec {
                 .into(),
         })
     }
+    /// One short line: what kind of source, which version, which language.
+    pub fn summary(&self) -> String {
+        format!(
+            "Found: {}, version {}, {}.",
+            self.kind,
+            self.version,
+            language_name(&self.locale)
+        )
+    }
     pub fn description(&self) -> String {
         format!(
             "Found: {}; version: {}; {}.\nFiles: '{}'\nOriginal files stay unchanged.",
@@ -98,6 +140,19 @@ pub struct SetupReport {
 impl SetupReport {
     pub fn inspect(source: SourceSpec, paths: &GamePaths) -> Result<Self, String> {
         paths.validate()?;
+        // Everything the engine reads must be there before "Start game" is
+        // offered; files it can start without are reported instead.
+        let mut findings = Vec::new();
+        for group in super::content::missing(paths, false) {
+            if group.fatal {
+                return Err(super::problem::explain_files(
+                    &group.files,
+                    format!("Game files missing: {}", group.files.join(", ")),
+                )
+                .into_error());
+            }
+            findings.push(super::content::optional_note(&group.files));
+        }
         let hash = discovery::digest(&paths.executable)?;
         Ok(Self {
             revision: 1,
@@ -106,7 +161,7 @@ impl SetupReport {
             effective_executable_sha256: hash,
             paths: paths.clone(),
             patch_applied: false,
-            findings: Vec::new(),
+            findings,
         })
     }
     /// The final question. System dialogs cannot scroll, so this stays a few
@@ -126,6 +181,13 @@ impl SetupReport {
                 (version, true) => format!("Will use: version {version}, with your patch."),
                 (version, false) => format!("Will use: version {version}."),
             },
+        );
+        // Files the game can start without, but a person should know are gone.
+        lines.extend(
+            self.findings
+                .iter()
+                .filter(|finding| finding.starts_with("Missing:"))
+                .cloned(),
         );
         format!(
             "{}\n\nSave setup and start? Cancel keeps your previous setup.",
@@ -186,13 +248,67 @@ pub(crate) mod tests {
 
     #[test]
     fn compact_locations_keep_short_paths_and_bound_long_unicode_paths() {
-        assert_eq!(compact_path(Path::new("invented/game")), "invented/game");
+        let short = Path::new("invented").join("game");
+        assert_eq!(compact_path(&short), display_path(&short));
         let path = format!("/invented/{}/game.iso", "é—".repeat(1000));
         let display = compact_path(Path::new(&path));
         assert!(display.chars().count() <= 80);
-        assert!(display.starts_with("/invented/"));
-        assert!(display.ends_with("/game.iso"));
+        assert!(display.starts_with(&display_text("/invented/")));
+        assert!(display.ends_with("game.iso"));
         assert!(display.contains('…'));
+    }
+    /// The strings are handled as text, so these cases run on every OS.
+    #[test]
+    fn windows_paths_lose_the_extended_prefix_and_use_one_separator_style() {
+        for (given, shown) in [
+            (r"\\?\D:\mt.iso", r"D:\mt.iso"),
+            (
+                r"\\?\C:\Users\invented\OpenMT2001/game-data",
+                r"C:\Users\invented\OpenMT2001\game-data",
+            ),
+            (
+                r"C:\Users\invented/AppData/Local\OpenMT2001/game-data",
+                r"C:\Users\invented\AppData\Local\OpenMT2001\game-data",
+            ),
+            (
+                r"\\?\UNC\server\share\games/mt.iso",
+                r"\\server\share\games\mt.iso",
+            ),
+            (r"\\server/share/mt.iso", r"\\server\share\mt.iso"),
+            (r"\\.\D:\mt.iso", r"D:\mt.iso"),
+            ("D:/disc/mt.iso", r"D:\disc\mt.iso"),
+            (r"D:\", r"D:\"),
+            ("C:", "C:"),
+        ] {
+            assert_eq!(display_text(given), shown, "{given}");
+            assert_eq!(display_path(Path::new(given)), shown, "{given}");
+            assert_eq!(compact_path(Path::new(given)), shown, "{given}");
+        }
+    }
+    #[test]
+    fn unix_paths_keep_their_slashes_and_any_backslash_in_a_name() {
+        assert_eq!(
+            display_text("/home/invented/game"),
+            if cfg!(windows) {
+                r"\home\invented\game"
+            } else {
+                "/home/invented/game"
+            }
+        );
+        if !cfg!(windows) {
+            assert_eq!(display_text(r"/home/a\b/game"), r"/home/a\b/game");
+            assert_eq!(display_text("relative/a:b"), "relative/a:b");
+            assert_eq!(display_text("//host/share"), "//host/share");
+        }
+    }
+    #[test]
+    fn a_long_windows_path_is_shortened_after_the_prefix_is_removed() {
+        let given = format!(r"\\?\D:\{}game.iso", "folder\\".repeat(30));
+        let shown = compact_path(Path::new(&given));
+        assert!(shown.starts_with(r"D:\folder\"), "{shown}");
+        assert!(shown.ends_with(r"\game.iso"), "{shown}");
+        assert!(shown.chars().count() <= 80 && shown.contains('…'));
+        assert!(!shown.contains('?') && !shown.contains('/'));
     }
     #[test]
     fn known_language_codes_have_readable_engine_names_and_unknown_codes_are_kept() {

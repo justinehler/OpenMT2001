@@ -76,6 +76,8 @@ If setup does not appear or something fails, see [docs/ALPHA.md](docs/ALPHA.md) 
 - Windows and Linux downloads are **not code-signed**.
 - Nothing has been tested by a large number of players on many computers. Expect rough edges.
 
+**A tip for your first game.** The computer players play to win. On a short race objective (for example a low empire-value or sales target on Easy) the computer can win on the first game day, and the original game does the same, so these are meant to be hard. If you are new, start with the Campaign or with the Mayor objective in Skirmish.
+
 The full list is in [**docs/KNOWN-ISSUES.md**](docs/KNOWN-ISSUES.md). The alpha tester guide is [docs/ALPHA.md](docs/ALPHA.md).
 
 # Where your saves and logs are

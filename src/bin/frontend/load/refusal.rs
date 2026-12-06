@@ -12,6 +12,12 @@ pub(crate) enum Failure {
     UnavailableLevel(u32),
     Incompatible,
     UnsupportedAuction,
+    /// The save file itself cannot be read as a save (truncated, zeroed,
+    /// trailing data, a bad header or extension). The text is for the log.
+    Damaged(String),
+    /// The save file could not be read from disk (permissions, a fault). The
+    /// text is for the log.
+    Unreadable(String),
     Storage(String),
 }
 
@@ -19,6 +25,42 @@ impl Failure {
     pub(crate) fn context(self, context: &str) -> Self {
         match self {
             Self::Storage(error) => Self::Storage(format!("{context}: {error}")),
+            other => other,
+        }
+    }
+}
+
+impl Failure {
+    /// Shows paths under any of `roots` relative to it, the way the player
+    /// knows their game folders.
+    pub(crate) fn relative_to(self, roots: &[&std::path::Path]) -> Self {
+        match self {
+            Self::Storage(mut error) => {
+                for root in roots {
+                    let shown = root.display().to_string();
+                    let shown = shown.trim_end_matches(['/', '\\']);
+                    if shown.is_empty() {
+                        continue;
+                    }
+                    // The loader joins names with `/` onto native paths and
+                    // canonical paths on Windows carry a `\\?\` prefix, so
+                    // one folder shows up in several spellings. The longest
+                    // goes first, so a shorter one cannot leave a stub.
+                    let mut spellings = Vec::new();
+                    if cfg!(windows) {
+                        spellings.push(format!(r"\\?\{shown}"));
+                        spellings.push(format!(r"\\?\{}", shown.replace('/', "\\")));
+                    }
+                    spellings.push(shown.to_owned());
+                    spellings.push(shown.replace('\\', "/"));
+                    for spelling in spellings {
+                        for separator in ["/", "\\"] {
+                            error = error.replace(&format!("{spelling}{separator}"), "");
+                        }
+                    }
+                }
+                Self::Storage(error)
+            }
             other => other,
         }
     }
@@ -42,9 +84,72 @@ impl std::fmt::Display for Failure {
             Self::UnsupportedAuction => {
                 f.write_str("Loading an original save made during an auction is not supported yet.")
             }
-            Self::Storage(error) => f.write_str(error),
+            Self::Damaged(error) | Self::Unreadable(error) | Self::Storage(error) => {
+                f.write_str(error)
+            }
         }
     }
+}
+
+/// `text` limited to what every language alphabet can draw, and to `limit`
+/// characters.
+fn plain(text: &str, limit: usize) -> String {
+    let mut shown: String = text
+        .chars()
+        .map(|c| {
+            if c.is_ascii_graphic() || c == ' ' {
+                c
+            } else {
+                '?'
+            }
+        })
+        .take(limit + 1)
+        .collect();
+    if shown.chars().count() > limit {
+        shown.truncate(limit.saturating_sub(3));
+        shown.push_str("...");
+    }
+    shown
+}
+
+/// One line saying what went wrong, from the loader's detail text. A file
+/// problem names the file as the detail does (relative to the game folder
+/// when the loader could make it so); anything else gets a general line.
+pub(crate) fn problem_line(detail: &str) -> String {
+    // The text the system gives for "no such file" differs by platform; the
+    // error number does not.
+    let missing =
+        detail.contains("(os error 2)") || (cfg!(windows) && detail.contains("(os error 3)"));
+    let unreadable = detail.contains("(os error ");
+    if !missing && !unreadable {
+        return "The game could not set up this city.".into();
+    }
+    // `<operation>: <file>: <system reason> (os error N)`. A file name has no
+    // ": " in it, so the file is the last part before the reason.
+    let file = detail
+        .rsplit_once(": ")
+        .map(|(before, _)| before)
+        .and_then(|before| before.rsplit(": ").next())
+        .filter(|file| !file.is_empty());
+    match (file, missing) {
+        (Some(file), true) => format!("The game file {} is missing.", plain(&shorten(file), 120)),
+        (Some(file), false) => format!(
+            "The game file {} could not be read.",
+            plain(&shorten(file), 120)
+        ),
+        (None, true) => "A game file is missing.".into(),
+        (None, false) => "A game file could not be read.".into(),
+    }
+}
+/// Keeps the end of a long path, which is the part that tells files apart.
+fn shorten(file: &str) -> String {
+    const LIMIT: usize = 44;
+    let count = file.chars().count();
+    if count <= LIMIT {
+        return file.to_owned();
+    }
+    let tail: String = file.chars().skip(count - (LIMIT - 3)).collect();
+    format!("...{tail}")
 }
 
 /// Checks the exact bytes the world loader will consume, before adoption.
@@ -53,15 +158,24 @@ pub(crate) fn validate<'a>(
     compatibility: &[u8],
     catalog: &Catalog,
 ) -> Result<(SaveFile<'a>, usize, [u32; 4]), Failure> {
-    let save = SaveFile::parse(bytes)?;
+    let damaged = Failure::Damaged;
+    let save = SaveFile::parse(bytes).map_err(damaged)?;
     let header = save
         .sections
         .first()
-        .ok_or("save has no compatibility record")?;
+        .ok_or_else(|| Failure::Damaged("save has no compatibility record".into()))?;
     if header.tag != 1 || header.payload != compatibility {
         return Err(Failure::Incompatible);
     }
-    let metadata = save.level_metadata()?;
+    let metadata = save.level_metadata().map_err(Failure::Damaged)?;
+    // The engine's own runtime records, when present, must be readable too.
+    if let Some(extension) =
+        openmt2001::save::extension::Extension::parse(&save).map_err(Failure::Damaged)?
+    {
+        extension
+            .validate_runtime_section_set()
+            .map_err(Failure::Damaged)?;
+    }
     let index = catalog
         .find(metadata[0])
         .ok_or(Failure::UnavailableLevel(metadata[0]))?;
@@ -85,7 +199,8 @@ impl Messages {
             incompatible: data.get(INCOMPATIBLE_SAVE_NOTICE).ok().cloned(),
         })
     }
-    pub(super) fn prompt(&self, failure: &Failure) -> Option<crate::prompt::Request> {
+    /// `save` is the name of the saved game the player chose.
+    pub(super) fn prompt(&self, failure: &Failure, save: &str) -> Option<crate::prompt::Request> {
         let Notice { title, body } = match failure {
             // The validator at 48d990 formats one signed level identity.
             Failure::UnavailableLevel(_) => self
@@ -97,7 +212,14 @@ impl Messages {
                 .clone()
                 .unwrap_or_else(engine_wording::incompatible_save_notice),
             Failure::UnsupportedAuction => engine_wording::unsupported_auction_save_notice(),
-            Failure::Storage(_) => return None,
+            Failure::Damaged(_) => engine_wording::damaged_save_notice(&plain(save, 28)),
+            Failure::Unreadable(detail) => engine_wording::unreadable_save_notice(
+                &plain(save, 28),
+                openmt2001::user_files::why(detail),
+            ),
+            Failure::Storage(detail) => {
+                engine_wording::load_failed_notice(&plain(save, 28), &problem_line(detail))
+            }
         };
         let body = if let Failure::UnavailableLevel(id) = failure {
             let mut body = body;
@@ -230,6 +352,7 @@ mod tests {
             visible: true,
             busy: false,
             request: None,
+            notices: Vec::new(),
             message: None,
             delete_confirmation: None,
             refusal_messages: Messages {
@@ -332,17 +455,281 @@ mod tests {
         load.request.take();
         let bytes = fs::read(&path).unwrap();
         let failure = validate(&bytes, &[1; 40], &catalog).unwrap_err();
-        assert!(matches!(failure, Failure::Storage(_)));
+        assert!(matches!(failure, Failure::Damaged(_)));
         load.refuse(failure);
-        assert!(load.visible && !load.busy && !load.prompt_pending());
+        // A damaged save is shown to the player too, not only logged.
+        assert!(load.visible && !load.busy && load.prompt_pending());
         assert!(
             load.message
                 .as_ref()
                 .is_some_and(|message| message.contains("truncated"))
         );
         assert!(load.request.is_none());
+        load.activate(0); // OK
+        assert!(load.visible && !load.prompt_pending());
         assert!(validate(&save(7, 1), &[1; 40], &catalog).is_ok());
         fs::remove_dir_all(root).unwrap();
+    }
+
+    fn notice_text(load: &Load) -> (String, String) {
+        let script = load.prompt_request().unwrap().script.unwrap();
+        let text = |bytes: Option<std::sync::Arc<[u8]>>| {
+            String::from_utf8(bytes.unwrap().to_vec()).unwrap()
+        };
+        (text(script.title), text(script.body))
+    }
+
+    /// Every way a save file can be damaged: chosen in the list, it gets a
+    /// notice in the window that names the save and says the file is
+    /// damaged, the list stays, and the file is not touched.
+    #[test]
+    fn a_damaged_save_is_explained_in_the_window_and_left_alone() {
+        let catalog = catalog();
+        let good = save(7, 1);
+        let mut cases: Vec<(String, Vec<u8>)> = vec![
+            ("empty".into(), Vec::new()),
+            ("zeros".into(), vec![0; good.len()]),
+            ("one zero".into(), vec![0]),
+            ("trailing data".into(), [good.clone(), vec![9; 7]].concat()),
+            (
+                "garbage".into(),
+                (0..300u32).map(|n| (n * 31 % 251) as u8).collect(),
+            ),
+            ("bad header word".into(), {
+                let mut bytes = good.clone();
+                bytes[0] = 0x7f;
+                bytes
+            }),
+        ];
+        for cut in [1, 4, 7, 8, 20, 47, good.len() - 1] {
+            cases.push((format!("cut at {cut}"), good[..cut].to_vec()));
+        }
+        for (what, bytes) in cases {
+            let root = openmt2001::fixtures::unique_scratch("LOAD_DAMAGED_SAVE");
+            let path = root.join("ab.sav");
+            fs::write(&path, &bytes).unwrap();
+            let mut load = load(path.clone());
+            load.chosen = Some(0);
+            load.request = Some(path.clone());
+            let failure = validate(&bytes, &[1; 40], &catalog).unwrap_err();
+            assert!(
+                matches!(failure, Failure::Damaged(_) | Failure::Incompatible),
+                "{what}: {failure:?}"
+            );
+            if matches!(failure, Failure::Incompatible) {
+                continue; // that has its own original notice
+            }
+            load.refuse(failure);
+            assert!(
+                load.visible && !load.busy && load.prompt_pending(),
+                "{what}"
+            );
+            let (title, body) = notice_text(&load);
+            assert_eq!(title, "Load failed", "{what}");
+            assert!(body.contains("ab"), "{what}: {body}");
+            assert!(body.contains("damaged or incomplete"), "{what}: {body}");
+            assert!(body.contains("left as it was"), "{what}: {body}");
+            assert!(!body.contains("--setup"), "{what}: {body}");
+            assert!(body.is_ascii(), "{what}");
+            // The player answers it and is back on the same list.
+            load.activate(0);
+            assert!(load.visible && !load.prompt_pending() && load.chosen == Some(0));
+            assert_eq!(fs::read(&path).unwrap(), bytes, "{what}: file untouched");
+            let _ = fs::remove_dir_all(root);
+        }
+        assert!(validate(&good, &[1; 40], &catalog).is_ok());
+    }
+
+    /// The case #1460 reports: a save whose header cannot even be listed, chosen
+    /// in the list and answered with Ok, used to do nothing visible.
+    #[test]
+    fn ok_on_a_save_the_list_could_not_read_shows_the_notice() {
+        let root = openmt2001::fixtures::unique_scratch("LOAD_LIST_DAMAGED");
+        for (what, bytes) in [
+            ("empty", Vec::new()),
+            ("zeros", vec![0u8; 200]),
+            ("short", vec![1u8, 0, 0, 0, 9, 9]),
+        ] {
+            let path = root.join("zz.sav");
+            fs::write(&path, &bytes).unwrap();
+            let mut load = load(path.clone());
+            assert!(load.entries[0].metadata.is_err(), "{what}");
+            load.chosen = Some(0);
+            load.activate(0); // Ok
+            assert!(
+                load.visible && !load.busy && load.prompt_pending(),
+                "{what}"
+            );
+            assert!(load.request.is_none(), "{what}: nothing is started");
+            let (_, body) = notice_text(&load);
+            assert!(
+                body.contains("zz") && body.contains("damaged or incomplete"),
+                "{what}: {body}"
+            );
+            load.activate(0); // dismiss
+            assert!(load.visible && !load.prompt_pending() && load.chosen == Some(0));
+            assert_eq!(fs::read(&path).unwrap(), bytes, "{what}: untouched");
+        }
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_save_the_disk_will_not_give_is_a_notice_that_says_why() {
+        for (detail, why) in [
+            ("a.sav: Permission denied (os error 13)", "permission"),
+            ("a.sav: Input/output error (os error 5)", "disk reported"),
+        ] {
+            let mut load = load(PathBuf::from("ab.sav"));
+            load.chosen = Some(0);
+            load.request = Some(PathBuf::from("ab.sav"));
+            load.refuse(Failure::Unreadable(detail.into()));
+            assert!(load.visible && !load.busy && load.prompt_pending());
+            let (title, body) = notice_text(&load);
+            assert_eq!(title, "Load failed");
+            assert!(body.contains("ab") && body.contains(why), "{body}");
+            assert!(body.contains("left as it was"), "{body}");
+            load.activate(0);
+            assert!(load.visible && !load.prompt_pending() && load.chosen == Some(0));
+        }
+    }
+
+    /// The Load list when the saves folder cannot be opened: a notice that
+    /// names the folder, an empty list, no exit, and a good folder beside a
+    /// bad entry still lists its saves.
+    #[cfg(unix)]
+    #[test]
+    fn a_saves_folder_that_cannot_be_opened_is_named_and_the_screen_stays_usable() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = openmt2001::fixtures::unique_scratch("LOAD_FOLDER_DENIED");
+        let locked = root.join("locked");
+        let open = root.join("open");
+        fs::create_dir_all(&locked).unwrap();
+        fs::create_dir_all(&open).unwrap();
+        fs::write(open.join("good.sav"), save(7, 1)).unwrap();
+        // A saved game that is an alias to nowhere does not hide the others.
+        std::os::unix::fs::symlink(root.join("nowhere.sav"), open.join("dangling.sav")).unwrap();
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o0)).unwrap();
+        let denied = fs::read_dir(&locked).is_err();
+        let mut load = load(PathBuf::from("x.sav"));
+        load.entries.clear();
+        load.directories = vec![locked.clone(), open.clone()];
+        load.profile_root = root.join("profile");
+        load.app_root = root.clone();
+        load.open();
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(load.visible, "the Load screen stays up");
+        assert!(
+            load.entries.iter().any(|entry| entry.name == "good"),
+            "the readable folder is still listed"
+        );
+        if denied {
+            assert_eq!(load.notices.len(), 1, "{:?}", load.notices);
+            let notice = &load.notices[0];
+            assert!(notice.contains("locked"), "{notice}");
+            assert!(notice.contains("permission"), "{notice}");
+            assert!(notice.contains("Nothing was changed"), "{notice}");
+            assert!(notice.is_ascii() && notice.len() < 400, "{notice}");
+        }
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_missing_game_file_is_named_in_the_notice_the_player_sees() {
+        let mut load = load(PathBuf::from("synthetic.sav"));
+        load.chosen = Some(0);
+        load.request = Some(PathBuf::from("profiles/ab.sav"));
+        let missing = std::path::Path::new("parameters/parameter.prm");
+        // The operating system's own "not found" error, as a real read gives.
+        let io = std::io::Error::from_raw_os_error(2);
+        let failure = Failure::from(format!(
+            "Load Game profiles/ab.sav: prepare saved city: {}",
+            openmt2001::stall::name_file(missing, io)
+        ));
+        load.refuse(failure);
+        assert!(load.prompt_pending() && !load.busy && load.request.is_none());
+        let (title, body) = notice_text(&load);
+        assert_eq!(title, "Load failed");
+        assert!(body.contains("The saved game ab did not open."), "{body}");
+        assert!(
+            body.contains("The game file parameters/parameter.prm is missing."),
+            "{body}"
+        );
+        assert!(body.contains("left as it was"), "{body}");
+        assert!(body.contains("--setup"), "{body}");
+        // The log keeps the whole detail.
+        assert!(
+            load.message
+                .as_deref()
+                .is_some_and(|message| message.contains("parameters/parameter.prm"))
+        );
+        // OK closes the notice and the same save can be tried again.
+        load.activate(0);
+        assert!(!load.prompt_pending() && load.chosen == Some(0));
+    }
+
+    #[test]
+    fn problem_lines_say_what_failed_in_one_sentence() {
+        let missing = openmt2001::stall::name_file(
+            std::path::Path::new("scripts/DEFAULT/ai.lua"),
+            std::io::Error::from_raw_os_error(2),
+        );
+        assert_eq!(
+            problem_line(&format!("Load Game a.sav: prepare saved city: {missing}")),
+            "The game file scripts/DEFAULT/ai.lua is missing."
+        );
+        let denied = openmt2001::stall::name_file(
+            std::path::Path::new("Standard/route_smalltable.bin"),
+            std::io::Error::from_raw_os_error(13),
+        );
+        assert_eq!(
+            problem_line(&format!("prepare saved city: road route table: {denied}")),
+            "The game file Standard/route_smalltable.bin could not be read."
+        );
+        assert_eq!(
+            problem_line("saved difficulty differs from selected level input"),
+            "The game could not set up this city."
+        );
+        // A long path keeps its end, and odd characters are not drawn.
+        let long = format!("{}/file\u{e9}.lua", "folder".repeat(20));
+        let line = problem_line(&format!("x: {long}: gone (os error 2)"));
+        assert!(line.starts_with("The game file ..."), "{line}");
+        assert!(line.contains("folder/file?.lua is missing."), "{line}");
+        assert!(line.len() < 80, "{line}");
+    }
+
+    #[test]
+    fn game_folders_are_shown_relative_to_themselves() {
+        use std::path::Path;
+        // Built with the platform's separator, as the loader's paths are.
+        let root = Path::new("games").join("mt");
+        let other = Path::new("data").join("Essential");
+        let timetable = root.join("parameters").join("timetable.prm");
+        let script = other.join("scripts").join("a.lua");
+        let failure = Failure::from(format!(
+            "Load Game p/ab.sav: prepare saved city: {}: gone (os error 2); {}",
+            timetable.display(),
+            script.display()
+        ))
+        .relative_to(&[&root, &other]);
+        assert_eq!(
+            failure.to_string(),
+            format!(
+                "Load Game p/ab.sav: prepare saved city: {}: gone (os error 2); {}",
+                Path::new("parameters").join("timetable.prm").display(),
+                Path::new("scripts").join("a.lua").display()
+            )
+        );
+        // Names joined with `/` onto a native folder, as `content_join` does.
+        let mixed = Failure::from(format!("{}/parameters/x.prm: gone", root.display()))
+            .relative_to(&[&root]);
+        assert_eq!(mixed.to_string(), "parameters/x.prm: gone");
+        // A folder that is not a prefix is left alone.
+        let elsewhere = Failure::from(format!("{}: gone", other.display())).relative_to(&[&root]);
+        assert_eq!(elsewhere.to_string(), format!("{}: gone", other.display()));
+        assert_eq!(
+            Failure::Incompatible.relative_to(&[&root]),
+            Failure::Incompatible
+        );
     }
 
     #[test]
@@ -384,7 +771,7 @@ mod tests {
             (Failure::UnavailableLevel(987654), 0x55a0c0, 0x541e54),
             (Failure::Incompatible, 0x545ed8, 0x545e7c),
         ] {
-            let request = messages.prompt(&failure).unwrap();
+            let request = messages.prompt(&failure, "synthetic").unwrap();
             let script = request.script.unwrap();
             let title = original_text(title_address);
             let body = original_text(body_address);
@@ -410,7 +797,7 @@ mod interim_auction_tests {
     #[test]
     fn unsupported_auction_uses_engine_worded_visible_prompt() {
         let request = Messages::default()
-            .prompt(&Failure::UnsupportedAuction)
+            .prompt(&Failure::UnsupportedAuction, "synthetic")
             .unwrap();
         let text = request.script.unwrap();
         let wording = engine_wording::unsupported_auction_save_notice();

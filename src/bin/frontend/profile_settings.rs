@@ -43,6 +43,26 @@ impl Snapshot {
         }
     }
 
+    /// The options as the front end opens them. A file that cannot be read
+    /// never ends the start: it is kept under another name, the standard
+    /// options are used, and the second value is the notice that says so.
+    pub fn load_or_keep(path: &Path, profiles: &Path, name: &str) -> (Self, Option<String>) {
+        match Self::load_with_original(path, profiles, name) {
+            Ok(snapshot) => (snapshot, None),
+            Err(reason) => {
+                eprintln!("Options {} cannot be used: {reason}", path.display());
+                let kept = openmt2001::user_files::keep_or_block(path);
+                let notice = openmt2001::user_files::player_file_damaged(
+                    path,
+                    "options",
+                    "the standard options are used",
+                    &kept,
+                );
+                (Self::default(), Some(notice))
+            }
+        }
+    }
+
     pub fn load(path: &Path) -> Result<Self, String> {
         let bytes = match fs::read(path) {
             Ok(bytes) => bytes,
@@ -104,6 +124,7 @@ impl Snapshot {
     }
 
     pub fn save(&self, path: &Path) -> Result<(), String> {
+        openmt2001::user_files::check_writable(path)?;
         let fields = [
             self.audio.music,
             self.audio.effects,
@@ -165,6 +186,7 @@ fn validate_session_name(name: &[u8]) -> Result<(), String> {
 
 pub fn save_session_name(path: &Path, name: &[u8]) -> Result<(), String> {
     validate_session_name(name)?;
+    openmt2001::user_files::check_writable(path)?;
     let parent = path
         .parent()
         .ok_or("Session file has no parent directory")?;
@@ -182,6 +204,54 @@ mod tests {
         // Keep each test isolated and leave cleanup to the owner: on Windows,
         // a transient external handle can make immediate removal fail (#435).
         openmt2001::fixtures::ScratchDirectory::new("TEST_SCRATCH")
+    }
+
+    #[test]
+    fn damaged_options_are_kept_and_the_standard_options_used() {
+        let root = test_root();
+        let path = profile_path(&root.0, b"Ann");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let good = Snapshot {
+            audio: Levels {
+                music: 11,
+                effects: 22,
+            },
+            ..Snapshot::default()
+        };
+        good.save(&path).unwrap();
+        let sound = fs::read(&path).unwrap();
+        let mut flipped = sound.clone();
+        flipped[10] = 250;
+        for (what, bytes) in [
+            ("garbage", vec![9u8, 8, 7, 200, 0, 1]),
+            ("empty", Vec::new()),
+            ("truncated", sound[..sound.len() - 4].to_vec()),
+            ("out of range", flipped),
+        ] {
+            fs::write(&path, &bytes).unwrap();
+            let (snapshot, notice) = Snapshot::load_or_keep(&path, &root.0, "Ann");
+            assert_eq!(snapshot, Snapshot::default(), "{what}");
+            let notice = notice.unwrap_or_else(|| panic!("{what}: no notice"));
+            assert!(notice.contains("options file"), "{what}: {notice}");
+            assert!(notice.contains(".damaged"), "{what}: {notice}");
+            assert!(
+                notice.contains("standard options are used"),
+                "{what}: {notice}"
+            );
+            assert!(notice.is_ascii() && notice.len() < 400, "{what}: {notice}");
+            assert!(!path.exists(), "{what}");
+            let moved = path.with_file_name(format!(
+                "{}.damaged",
+                path.file_name().unwrap().to_string_lossy()
+            ));
+            assert_eq!(fs::read(&moved).unwrap(), bytes, "{what}");
+            fs::remove_file(moved).unwrap();
+        }
+        // A good file is read as it is, with nothing said.
+        good.save(&path).unwrap();
+        let (snapshot, notice) = Snapshot::load_or_keep(&path, &root.0, "Ann");
+        assert_eq!(snapshot, good);
+        assert!(notice.is_none());
     }
 
     #[test]

@@ -11,10 +11,20 @@ pub(super) trait Backend {
     fn open_folder(&mut self, _path: &Path) -> Result<(), String> {
         Err("Your desktop does not provide a folder opener".into())
     }
+    /// Keeps the technical text behind a failure message in `setup.log`.
+    fn log_detail(&mut self, _detail: &str) {}
     fn has_failure(&self) -> bool {
         false
     }
     fn working(
+        &mut self,
+        _message: &str,
+    ) -> Option<crate::player_config::disc::progress::ProgressWindow> {
+        None
+    }
+    /// Feedback for the optional search for an installed game. Unlike
+    /// `working`, an unavailable window is no reason to ask the player anything.
+    fn searching(
         &mut self,
         _message: &str,
     ) -> Option<crate::player_config::disc::progress::ProgressWindow> {
@@ -66,7 +76,21 @@ impl MessageDialog {
         self.buttons = buttons;
         self
     }
+    /// A question with several buttons that would need more than
+    /// `MAX_SHORT_LINES` lines in a narrow dialog goes into a scrolling text
+    /// area, where the buttons stay in reach however long the text is. (The
+    /// helper's text area cannot hide its second button, so a one-button
+    /// message is cut short instead.)
+    pub(super) fn needs_scrolling(&self) -> bool {
+        !self.scrollable
+            && !matches!(self.buttons, MessageButtons::Ok)
+            && wrapped_lines(&self.description, NARROW_COLUMNS) > MAX_SHORT_LINES
+    }
     pub fn show(mut self, backend: &mut impl Backend) -> MessageDialogResult {
+        // Only the Linux helpers can scroll; the other systems cut long text.
+        if cfg!(target_os = "linux") && self.needs_scrolling() {
+            self.scrollable = true;
+        }
         if !self.scrollable {
             self.shorten_if_needed(backend);
         }
@@ -85,7 +109,12 @@ impl MessageDialog {
         }
     }
     fn shorten_if_needed(&mut self, backend: &mut impl Backend) {
-        if let Some(prefix) = shortened_description(&self.description) {
+        let prefix = if cfg!(target_os = "linux") {
+            shortened_narrow(&self.description)
+        } else {
+            shortened_description(&self.description)
+        };
+        if let Some(prefix) = prefix {
             let more = match backend.record_message_details(&self.title, &self.description) {
                 Some(path) => format!(
                     "More details were saved to:\n{}",
@@ -106,30 +135,118 @@ impl MessageDialog {
     }
 }
 
-fn shortened_description(text: &str) -> Option<String> {
-    let mut lines = Vec::new();
-    for line in text.split('\n') {
-        let mut chars = line.chars().peekable();
-        loop {
-            lines.push(chars.by_ref().take(40).collect::<String>());
-            if lines.len() > 26 {
-                // Keep the final recovery paragraph as well as the diagnosis.
-                let ending = text.rsplit("\n\n").next().unwrap_or("");
-                let ending_lines: usize = ending
-                    .lines()
-                    .map(|line| line.chars().count().div_ceil(40).max(1))
-                    .sum();
-                if ending != text && ending_lines <= 5 {
-                    return Some(format!("{}\n…\n{ending}", lines[..14].join("\n")));
+/// Setup dialogs wrap near 28 columns on Linux and 14 lines is about 570 pixels,
+/// which leaves room for a title bar and a panel on a 768 pixel screen.
+pub(super) const NARROW_COLUMNS: usize = 28;
+pub(super) const MAX_SHORT_LINES: usize = 14;
+/// Lines a text takes when wrapped at `columns` characters.
+pub(super) fn wrapped_lines(text: &str, columns: usize) -> usize {
+    line_starts(text, columns).len()
+}
+/// Where each line of `text` starts (a byte offset) when it is wrapped at
+/// `columns` the way the dialogs wrap it: words stay whole, only a word longer
+/// than a line is split, and an empty line is a line.
+fn line_starts(text: &str, columns: usize) -> Vec<usize> {
+    let mut starts = Vec::new();
+    let mut offset = 0;
+    for paragraph in text.split('\n') {
+        starts.push(offset);
+        let mut column = 0;
+        for word in paragraph.split_whitespace() {
+            let at = offset + word.as_ptr() as usize - paragraph.as_ptr() as usize;
+            let length = word.chars().count();
+            if column > 0 && column + 1 + length <= columns {
+                column += 1 + length;
+                continue;
+            }
+            if column > 0 {
+                starts.push(at);
+            }
+            let mut remaining = length;
+            let mut line = 1;
+            while remaining > columns {
+                if let Some((split, _)) = word.char_indices().nth(columns * line) {
+                    starts.push(at + split);
                 }
-                return Some(lines[..20].join("\n"));
+                line += 1;
+                remaining -= columns;
             }
-            if chars.peek().is_none() {
-                break;
-            }
+            column = remaining;
         }
+        offset += paragraph.len() + 1;
     }
-    None
+    starts
+}
+/// How a long message is cut: the wrap width, the line count above which it
+/// is cut, and how many lines are kept (with or without its closing paragraph).
+struct Cut {
+    columns: usize,
+    limit: usize,
+    kept_with_ending: usize,
+    ending_lines: usize,
+    kept: usize,
+}
+/// A long message cut between words, never inside one; the final recovery
+/// paragraph is kept after the cut when it is short.
+fn cut(text: &str, how: &Cut) -> Option<String> {
+    let starts = line_starts(text, how.columns);
+    if starts.len() <= how.limit {
+        return None;
+    }
+    let ending = text.rsplit("\n\n").next().unwrap_or("");
+    if ending != text && line_starts(ending, how.columns).len() <= how.ending_lines {
+        return Some(format!(
+            "{}\n…\n{ending}",
+            text[..starts[how.kept_with_ending]].trim_end()
+        ));
+    }
+    Some(text[..starts[how.kept]].trim_end().to_owned())
+}
+/// Wide dialogs (Windows, macOS): 26 lines of 40 columns before the cut.
+fn shortened_description(text: &str) -> Option<String> {
+    cut(
+        text,
+        &Cut {
+            columns: 40,
+            limit: 26,
+            kept_with_ending: 14,
+            ending_lines: 5,
+            kept: 20,
+        },
+    )
+}
+/// Linux helpers wrap near 28 columns: a one-button message (which cannot
+/// scroll) is cut to about 14 lines, and a question with several buttons
+/// scrolls instead (`MessageDialog::needs_scrolling`).
+fn shortened_narrow(text: &str) -> Option<String> {
+    cut(
+        text,
+        &Cut {
+            columns: NARROW_COLUMNS,
+            limit: MAX_SHORT_LINES,
+            kept_with_ending: 4,
+            ending_lines: 3,
+            kept: 7,
+        },
+    )
+}
+/// Adds one entry to the setup log. The log is bounded: past 64 KiB it starts
+/// over, so a long session cannot fill the disk.
+fn append_log(path: &Path, detail: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let old = std::fs::metadata(path).map_or(0, |metadata| metadata.len());
+    let mut options = std::fs::OpenOptions::new();
+    options.create(true);
+    if old > 64 * 1024 {
+        options.write(true).truncate(true);
+    } else {
+        options.append(true);
+    }
+    let text: String = detail.chars().take(4096).collect();
+    writeln!(options.open(path)?, "{text}\n")
 }
 fn save_message_details(directory: &Path, title: &str, text: &str) -> std::io::Result<PathBuf> {
     let file = directory.join("setup-message.txt");
@@ -200,6 +317,15 @@ impl Backend for SystemBackend {
             }
         }
     }
+    fn log_detail(&mut self, detail: &str) {
+        let result = crate::player_config::disc::data_directory().and_then(|data| {
+            let directory = data.parent().ok_or("Cannot locate the setup log folder")?;
+            append_log(&directory.join("setup.log"), detail).map_err(|error| error.to_string())
+        });
+        if let Err(error) = result {
+            eprintln!("Could not save setup log: {error}");
+        }
+    }
     fn open_folder(&mut self, path: &Path) -> Result<(), String> {
         if !path.is_dir() {
             return Err("This folder is not available yet".into());
@@ -243,12 +369,27 @@ impl Backend for SystemBackend {
             }
         }
     }
+    fn searching(
+        &mut self,
+        message: &str,
+    ) -> Option<crate::player_config::disc::progress::ProgressWindow> {
+        eprintln!("{message}");
+        crate::player_config::disc::progress::ProgressWindow::open_titled(&format!(
+            "{message} — Escape skips"
+        ))
+        .ok()
+    }
     fn take_failure(&mut self) -> Option<String> {
         self.failure.take()
     }
     fn message(&mut self, request: MessageDialog) -> MessageDialogResult {
         #[cfg(target_os = "linux")]
         {
+            // After a helper failure no other dialog can be shown either, and
+            // the failure has been explained once: end the setup quietly.
+            if self.failure.is_some() {
+                return MessageDialogResult::Cancel;
+            }
             let mut runtime = linux::SystemRuntime::default();
             let result = linux::message(&request, &mut runtime);
             if let Some(error) = runtime.failure {
@@ -270,6 +411,9 @@ impl Backend for SystemBackend {
     fn pick(&mut self, request: FileDialog, folder: bool) -> Option<PathBuf> {
         #[cfg(target_os = "linux")]
         {
+            if self.failure.is_some() {
+                return None;
+            }
             let mut runtime = linux::SystemRuntime::default();
             let result = linux::pick(&request, folder, &mut runtime);
             if let Some(error) = runtime.failure {
@@ -302,6 +446,7 @@ pub(super) mod tests {
     #[derive(Default)]
     pub(in super::super) struct FakeBackend {
         pub recorded_details: Vec<(String, String)>,
+        pub logged: Vec<String>,
         pub opened_folders: Vec<PathBuf>,
         pub failure: Option<String>,
         pub statuses: Vec<String>,
@@ -314,6 +459,9 @@ pub(super) mod tests {
         fn record_message_details(&mut self, title: &str, text: &str) -> Option<PathBuf> {
             self.recorded_details.push((title.into(), text.into()));
             Some("engine/setup-message.txt".into())
+        }
+        fn log_detail(&mut self, detail: &str) {
+            self.logged.push(detail.into());
         }
         fn open_folder(&mut self, path: &Path) -> Result<(), String> {
             self.opened_folders.push(path.into());
@@ -364,15 +512,23 @@ pub(super) mod tests {
             result,
             MessageDialogResult::Custom("Choose other files".into())
         );
+        let mut request = backend.messages.pop().unwrap();
+        if cfg!(target_os = "linux") {
+            // Linux scrolls long text instead of cutting it.
+            assert!(request.scrollable);
+            assert_eq!(request.description, original);
+            assert!(backend.recorded_details.is_empty());
+            return;
+        }
         assert_eq!(backend.recorded_details[0].1, original);
+        // Twenty lines of 40 characters when a single word is that long.
         assert_eq!(
             shortened_description(&"x".repeat(2000))
                 .unwrap()
-                .lines()
+                .chars()
                 .count(),
-            20
+            800
         );
-        let mut request = backend.messages.pop().unwrap();
         assert!(request.description.contains("message was shortened"));
         assert!(
             request
@@ -390,6 +546,93 @@ pub(super) mod tests {
             .map(|line| line.chars().count().div_ceil(40).max(1))
             .sum();
         assert!(lines <= 30, "{lines} wrapped lines");
+    }
+    #[test]
+    fn a_message_over_fourteen_narrow_lines_scrolls_and_a_short_one_does_not() {
+        let question = || {
+            MessageDialog::new().set_buttons(MessageButtons::YesNoCancelCustom(
+                "A".into(),
+                "B".into(),
+                "C".into(),
+            ))
+        };
+        let long = "word ".repeat(80);
+        assert!(question().set_description(&long).needs_scrolling());
+        assert!(
+            !question()
+                .set_description("Short question?")
+                .needs_scrolling()
+        );
+        let edge = question().set_description(["abcdefghijklmnopqrstuvwxy"; 14].join(" "));
+        assert_eq!(wrapped_lines(&edge.description, NARROW_COLUMNS), 14);
+        assert!(!edge.needs_scrolling());
+        let over = question().set_description(["abcdefghijklmnopqrstuvwxy"; 15].join(" "));
+        assert!(over.needs_scrolling());
+        assert_eq!(wrapped_lines("a\n\nb", 28), 3);
+        // One button: no scrolling, the text is cut instead.
+        let single = MessageDialog::new()
+            .set_description(&long)
+            .set_buttons(MessageButtons::Ok);
+        assert!(!single.needs_scrolling());
+    }
+    #[test]
+    fn a_long_message_is_cut_between_words_and_keeps_its_own_line_breaks() {
+        let sentence = "OpenMT2001 could not open a setup window. On Ubuntu or Debian, install the dialog helper with: sudo apt install zenity";
+        let text = format!(
+            "{}\n\nFolder check: nothing found at '/invented/folder'.\n\nChoose another folder, or cancel setup.",
+            [sentence; 12].join(" ")
+        );
+        let shown = shortened_description(&text).unwrap();
+        assert!(shown.ends_with("\n…\nChoose another folder, or cancel setup."));
+        let kept: Vec<&str> = shown.split_whitespace().collect();
+        // Only whole words of the original: no word was cut in two.
+        let original: std::collections::HashSet<&str> = text.split_whitespace().collect();
+        assert!(
+            kept.iter().all(|w| original.contains(w) || *w == "…"),
+            "{shown}"
+        );
+        let starts = line_starts(&shown, 40);
+        assert!(starts.len() <= 20, "{} lines", starts.len());
+        assert!(shortened_description("short").is_none());
+        assert!(shortened_description(&["word"; 26].join("\n")).is_none());
+        assert!(shortened_description(&["word"; 27].join("\n")).is_some());
+    }
+    #[test]
+    fn a_long_one_button_message_is_cut_to_fit_a_narrow_dialog_and_keeps_what_to_do_next() {
+        let long = format!(
+            "Something failed: {}\n\nChoose another folder and try again.",
+            "a long account of what went wrong. ".repeat(40)
+        );
+        let cut = shortened_narrow(&long).expect("cut");
+        assert!(cut.starts_with("Something failed:"));
+        assert!(cut.ends_with("Choose another folder and try again."));
+        assert!(wrapped_lines(&cut, NARROW_COLUMNS) <= 9, "{cut}");
+        assert_eq!(shortened_narrow("A short message."), None);
+        let mut backend = FakeBackend::default();
+        let mut request = MessageDialog::new().set_description(&long);
+        request.shorten_if_needed(&mut backend);
+        if cfg!(target_os = "linux") {
+            let lines = wrapped_lines(&request.description, NARROW_COLUMNS);
+            assert!(lines <= 16, "{lines} lines:\n{}", request.description);
+        }
+        assert_eq!(wrapped_lines(&"x".repeat(60), 28), 3);
+    }
+    #[test]
+    fn the_setup_log_collects_entries_and_starts_over_when_it_grows_large() {
+        let temp = tempfile::tempdir().unwrap();
+        let log = temp.path().join("engine/setup.log");
+        append_log(&log, "first detail").unwrap();
+        append_log(&log, "second detail").unwrap();
+        let text = std::fs::read_to_string(&log).unwrap();
+        assert!(text.contains("first detail") && text.contains("second detail"));
+        std::fs::write(&log, vec![b'x'; 70 * 1024]).unwrap();
+        append_log(&log, "fresh detail").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&log).unwrap().trim(),
+            "fresh detail"
+        );
+        append_log(&log, &"y".repeat(10_000)).unwrap();
+        assert!(std::fs::metadata(&log).unwrap().len() < 6000);
     }
     #[test]
     fn message_logs_are_bounded_and_leave_other_files_unchanged() {

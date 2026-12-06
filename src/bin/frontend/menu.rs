@@ -401,6 +401,9 @@ pub struct Menu {
     dirty: bool,
     single_mode: bool,
     network_launch_pending: bool,
+    /// Notices about the player's files raised after start, for the window to
+    /// show; the ones found at start wait in the profile.
+    user_notices: std::cell::RefCell<Vec<String>>,
 }
 #[derive(Clone, Copy)]
 enum MenuCuePage {
@@ -779,11 +782,15 @@ impl Menu {
         else {
             return Ok(crate::profile_settings::Snapshot::default());
         };
-        crate::profile_settings::Snapshot::load_with_original(
+        let (snapshot, notice) = crate::profile_settings::Snapshot::load_or_keep(
             &path,
             &self.assets.original_profiles,
             name,
-        )
+        );
+        if let Some(text) = notice {
+            self.post_user_notice(text);
+        }
+        Ok(snapshot)
     }
 
     pub fn current_save_root(&self) -> Option<std::path::PathBuf> {
@@ -845,8 +852,7 @@ impl Menu {
                 &self.assets.profile_root,
                 &crate::ui::text_field::code_page(name),
             );
-            let mut catalog = self.assets.catalog.clone();
-            crate::campaign_store::load_progress(&mut catalog, &path)?;
+            let catalog = self.campaign_progress(&path);
             if target == ResultMenu::Tutorials {
                 self.single.open_tutorial(name, catalog, path);
             } else if target == ResultMenu::Custom {
@@ -972,7 +978,54 @@ impl Menu {
             dirty: true,
             single_mode: false,
             network_launch_pending: false,
+            user_notices: Default::default(),
         }
+    }
+    /// Tells the player something about their own files (see `user_files`):
+    /// the window shows it over the current screen. Said once.
+    pub(crate) fn post_user_notice(&self, text: String) {
+        let mut posted = self.user_notices.borrow_mut();
+        if !posted.contains(&text) {
+            posted.push(text);
+        }
+    }
+    /// The campaign progress of the player at `path`, for opening a Single
+    /// Player screen. Damaged progress is kept aside and said so on screen.
+    fn campaign_progress(&self, path: &Path) -> openmt2001::level_catalog::Catalog {
+        let (catalog, notice) =
+            crate::campaign_store::load_progress_or_keep(&self.assets.catalog, path);
+        if let Some(text) = notice {
+            self.post_user_notice(text);
+        }
+        catalog
+    }
+    /// The token the player chose, for opening Skirmish; a token file that
+    /// cannot be read is kept aside and said so on screen.
+    fn token_or_keep(&self, name: &[u8]) -> usize {
+        let (token, notice) =
+            preferred_token::load_or_keep(&preferred_token::path(&self.assets.profile_root, name));
+        if let Some(text) = notice {
+            self.post_user_notice(text);
+        }
+        token
+    }
+    /// The next notice about the player's files that the window has not shown.
+    pub(crate) fn take_user_notice(&mut self) -> Option<String> {
+        if !self.profile.notices.is_empty() {
+            return Some(self.profile.notices.remove(0));
+        }
+        if !self.single.notices.is_empty() {
+            return Some(self.single.notices.remove(0));
+        }
+        // Single Player logs its failures and draws nothing: say them.
+        if let Some(detail) = self.single.message.take() {
+            return Some(openmt2001::user_files::scenario_failed(&detail));
+        }
+        if !self.load.notices.is_empty() {
+            return Some(self.load.notices.remove(0));
+        }
+        let mut posted = self.user_notices.borrow_mut();
+        (!posted.is_empty()).then(|| posted.remove(0))
     }
     pub fn select(&mut self, selected: Option<usize>, pressed: bool) {
         if self.load.visible
@@ -1520,23 +1573,17 @@ impl Menu {
                         let name = name.as_slice();
                         let path =
                             crate::campaign_store::profile_path(&self.assets.profile_root, name);
-                        let mut catalog = self.assets.catalog.clone();
-                        let result = crate::campaign_store::load_progress(&mut catalog, &path)
-                            .and_then(|()| {
-                                self.skirmish.open(
-                                    catalog,
-                                    name,
-                                    preferred_token::Token::load(&preferred_token::path(
-                                        &self.assets.profile_root,
-                                        name,
-                                    ))?
-                                    .index(),
-                                    crate::save_menu::selected_profile_root(
-                                        &self.assets.profile_root,
-                                        name,
-                                    ),
-                                )
-                            });
+                        let catalog = self.campaign_progress(&path);
+                        let token = self.token_or_keep(name);
+                        let result = self.skirmish.open(
+                            catalog,
+                            name,
+                            token,
+                            crate::save_menu::selected_profile_root(
+                                &self.assets.profile_root,
+                                name,
+                            ),
+                        );
                         if let Err(error) = result {
                             skirmish_route::fail(error);
                         }
@@ -1553,21 +1600,16 @@ impl Menu {
                             &self.assets.profile_root,
                             &crate::ui::text_field::code_page(name),
                         );
-                        let mut catalog = self.assets.catalog.clone();
-                        match crate::campaign_store::load_progress(&mut catalog, &path) {
-                            Ok(()) => {
-                                if i == 3 {
-                                    self.single.open_custom(
-                                        name,
-                                        catalog,
-                                        path,
-                                        self.assets.scripts_root.clone(),
-                                    );
-                                } else {
-                                    self.single.open(i == 2, name, catalog, path);
-                                }
-                            }
-                            Err(error) => self.single.fail(error),
+                        let catalog = self.campaign_progress(&path);
+                        if i == 3 {
+                            self.single.open_custom(
+                                name,
+                                catalog,
+                                path,
+                                self.assets.scripts_root.clone(),
+                            );
+                        } else {
+                            self.single.open(i == 2, name, catalog, path);
                         }
                         self.selected = None;
                     } else {
@@ -1589,11 +1631,8 @@ impl Menu {
                     &self.assets.profile_root,
                     &crate::ui::text_field::code_page(name),
                 );
-                let mut catalog = self.assets.catalog.clone();
-                match crate::campaign_store::load_progress(&mut catalog, &path) {
-                    Ok(()) => self.single.open_tutorial(name, catalog, path),
-                    Err(error) => self.single.fail(error),
-                }
+                let catalog = self.campaign_progress(&path);
+                self.single.open_tutorial(name, catalog, path);
             } else {
                 self.profile.open_selection();
             }
@@ -1861,6 +1900,14 @@ impl Menu {
                 self.modal_fade.alpha(),
             )?;
             renderer.draw_overlay(color, depth, &panel);
+            if let Some(message) = &self.skirmish.notice {
+                let modal = self.assets.prompts.prepare_titled_notice(
+                    renderer,
+                    openmt2001::engine_wording::SKIRMISH_MAP_GONE_TITLE,
+                    message,
+                )?;
+                renderer.draw_overlay(color, depth, &modal);
+            }
             return Ok(());
         }
         if self.single.visible {

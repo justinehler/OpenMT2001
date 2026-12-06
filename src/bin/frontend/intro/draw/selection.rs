@@ -737,8 +737,9 @@ mod tests {
         select_property(&mut view, &assets, 1);
         let request = view.utility_report.take_property_request().unwrap();
         assert_eq!(request.category, 12);
-        assert!(!request.initialize_amount);
-        assert_eq!(request.panel.amount, 3210.);
+        // The Offer Price restarts at the new block's guide price (the worker
+        // replaces the carried amount), instead of keeping the raised offer.
+        assert!(request.initialize_amount);
         assert_eq!(
             request.panel.visible, 0,
             "hide stale admission until the new reply"

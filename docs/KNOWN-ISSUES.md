@@ -1,29 +1,28 @@
 # Known issues
 
-Last checked against main 84fc354 (2026-12-06; the nightly of that day is built from d3e84a4).
+Last checked against the nightly of 2026-12-06 (built from main 1f7f77c).
 
 This is the list of problems we know about in the alpha, in plain words. It is built from the project's open issues and from the project's own test runs. If you hit something that is not here, please [open a bug report](https://github.com/justinehler/OpenMT2001/issues/new/choose). For what works, see the [README](../README.md#what-works-and-what-does-not-yet). For setup and data folders, see the [alpha tester guide](ALPHA.md).
 
 Every entry shows what you see, which versions or systems it affects, a workaround if we know one, and the issue number. "No issue yet" means we saw it in testing but have not filed it.
 
-Contents: [Setup and first run](#setup-and-first-run) | [Gameplay](#gameplay) | [Game versions 1.0, 1.2 and 1.3](#game-versions-10-12-and-13) | [Interface](#interface) | [Graphics](#graphics) | [Multiplayer](#multiplayer) | [Windows, Linux and macOS](#platform-specific)
+Contents: [Setup and first run](#setup-and-first-run) | [Gameplay](#gameplay) | [Game versions 1.0, 1.2 and 1.3](#game-versions-10-12-and-13) | [Interface](#interface) | [Graphics](#graphics) | [Multiplayer](#multiplayer) | [Windows, Linux and macOS](#platform-specific) | [Fixed recently](#fixed-recently-nightlies-of-2026-12-06)
 
 ## Setup and first run
 
-- **Setup does not look for your game.** You browse to your installed folder, disc or ISO yourself. On Linux the file chooser starts in an empty "Recent" list instead of your Downloads or home folder ([#1437](https://github.com/justinehler/OpenMT2001/issues/1437)), and a mounted disc is not found automatically. *Workaround:* browse to the folder, disc or `.iso` file. No issue yet.
+- **If setup does not find your game by itself, you browse to it.** This nightly first looks for an installed game and for a mounted disc and offers what it finds; if you have an ISO, a copied disc folder or the game somewhere unusual, choose it yourself. The new search has had little testing on other computers.
 - **Windows: the setup questions use Yes, No and Cancel buttons.** The question text says what each button means (for example "Yes: Folder or disc. No: ISO file."). *Affects:* Windows. No issue yet.
-- **Windows: file paths in setup windows can look odd** (a `\\?\` at the start, or a mix of `\` and `/`). This is cosmetic. *Affects:* Windows. No issue yet.
-- **Setup is easy to get wrong when you choose the wrong thing.** If you pick a folder or file that is not a usable copy of the game, or a patch file that does not fit, the message is written for developers and does not say what to pick instead ([#1428](https://github.com/justinehler/OpenMT2001/issues/1428), [#1429](https://github.com/justinehler/OpenMT2001/issues/1429), [#1433](https://github.com/justinehler/OpenMT2001/issues/1433)). A game folder with files missing can be announced as found, and setup can offer **Start game** without a warning ([#1430](https://github.com/justinehler/OpenMT2001/issues/1430), [#1431](https://github.com/justinehler/OpenMT2001/issues/1431)). *Workaround:* choose the top folder of your installed game or the `.iso` file itself, and use your own complete copy.
-- **Setup wording is rough in places.** The patch question names only "1.4" without saying why a patch helps ([#1432](https://github.com/justinehler/OpenMT2001/issues/1432)); on Linux the copy window shows its words only in the title bar ([#1436](https://github.com/justinehler/OpenMT2001/issues/1436)), error windows are cut in the middle of words ([#1434](https://github.com/justinehler/OpenMT2001/issues/1434)), most setup windows are tall and narrow on a small screen ([#1438](https://github.com/justinehler/OpenMT2001/issues/1438)), and running setup a second time does not say that a game is already set up ([#1435](https://github.com/justinehler/OpenMT2001/issues/1435)).
-- **Setup with an ISO and a patch shows five windows in a row.** Each one is a real step, but it is a lot of clicking. No issue yet.
+- **Setup wording is rough in places.** The patch question names only "1.4" without saying why a patch helps ([#1432](https://github.com/justinehler/OpenMT2001/issues/1432)), and error windows are cut in the middle of words ([#1434](https://github.com/justinehler/OpenMT2001/issues/1434)).
 
 ## Gameplay
 
-- **A tutorial step that asks you to pick a block on the minimap may not react.** Seen on 1.0 in the first tutorial. The block is not selected and the tutorial cannot continue. In our tests a plain click sometimes worked on a quiet computer and sometimes did not, so we have not pinned down whether ordinary mouse use is affected. *Affects:* 1.0 (first tutorial). *Workaround:* press and hold on the minimap square for about a second; otherwise skip to another tutorial or start a city. Issue [#1402](https://github.com/justinehler/OpenMT2001/issues/1402).
 - **In tutorials 1, 2 and 11 the information panel at the top left can be empty** while a block or building is selected, and in tutorial 11 one instruction can be skipped. Normal games show the panel as usual. Some cases were fixed; others may remain. *Affects:* all versions we tried (seen on 1.4 and 1.0). Issue [#1395](https://github.com/justinehler/OpenMT2001/issues/1395).
-- **Turning the camera by holding the right mouse button may do nothing in the tutorial that teaches it.** Our testers could rotate the camera in normal play, but the tutorial exercise could not be confirmed. The tutorial finishes either way. *Workaround:* the arrow keys pan the camera and Page Down changes its height. Issue [#1407](https://github.com/justinehler/OpenMT2001/issues/1407).
+- **The game can freeze for a few seconds when a building is started, appears or is completed.** It carries on by itself. Being fixed; no issue number yet.
+- **After you load a save the cash figure can show a wrong value until a little game time has passed, and the left panel shows the Welcome text.** No issue yet.
+- **The dates in the save list are shown in UTC,** not your local time. No issue yet.
+- **A damaged save or profile file gives no reason on screen.** Choosing a damaged save in the Load Game list can do nothing visible, and damaged profile files give a vague message ([#1460](https://github.com/justinehler/OpenMT2001/issues/1460), [#1461](https://github.com/justinehler/OpenMT2001/issues/1461)). *Workaround:* keep backups of your saves.
 - **Loading a save may not restore the exact view you were in when you saved.** The engine restores the city, but part of how the original switched views when loading is not reproduced yet. Issue [#20](https://github.com/justinehler/OpenMT2001/issues/20).
-- **Saves from this engine contain extra data.** Loading them in the original game has not been tested and is not expected to work. *Workaround:* keep your original saves backed up and use OpenMT2001 profiles for engine saves. No issue yet (see [docs/ALPHA.md](ALPHA.md)).
+- **Saves from this engine cannot be loaded by the original game.** Saves from the original game load in OpenMT2001, but not the other way round. *Workaround:* keep your original saves backed up and use OpenMT2001 profiles for engine saves. Issue [#1441](https://github.com/justinehler/OpenMT2001/issues/1441).
 
 ## Game versions 1.0, 1.2 and 1.3
 
@@ -45,7 +44,6 @@ All four versions play by the 1.4 rules. Choosing an older source does **not** g
 Rendering is close to the original but not identical. Known differences:
 
 - **Railway bridge girders look darker and sharper than the original's.** *Affects:* all versions we compared (1.4). Issue [#501](https://github.com/justinehler/OpenMT2001/issues/501).
-- **A closed shop front shows plain glass** instead of the original's sign, shutters and paving, and the selection marks differ slightly. Issue [#424](https://github.com/justinehler/OpenMT2001/issues/424).
 - **Some buildings and trees are missing or look different in one of the beginner cities** (a few empty lots, and trees that look fewer, smaller and paler). Issue [#356](https://github.com/justinehler/OpenMT2001/issues/356).
 - **Optional picture improvements** (smoother edges, sharper textures, render scale) are planned and partly available through the F10 settings page. The default look aims to match the original. This is a wish list, not a bug. Issue [#653](https://github.com/justinehler/OpenMT2001/issues/653).
 
@@ -59,13 +57,14 @@ Rendering is close to the original but not identical. Known differences:
 ### Windows
 
 - **"Windows protected your PC" appears when you start the installer or the game.** The build is not code-signed. Click **More info**, then **Run anyway**. See the [README](../README.md#get-it) for why.
+- **The game window can open larger than a small (1024x768) screen, and its title bar shows developer text.** Maximise it with the Windows key and the up arrow. *Affects:* Windows. No issue yet.
 - **Tested only on a virtual machine so far** (Windows 11, software graphics) and in the project's automatic tests, not on a real graphics card. Please tell us what you see. No issue yet.
 - **Not tested:** installing for all users, upgrading over an older install, and the option to delete saves when uninstalling. By default uninstalling keeps your saves and settings. No issue yet.
 
 ### Linux
 
 - **Needs glibc 2.35 or newer** (Ubuntu 22.04, Debian 12 and newer). Older systems cannot start it.
-- **The setup windows need `zenity`, and without it a double-click shows nothing.** The `.deb` and `.rpm` packages ask your package manager to install it; the `.AppImage` and `.tar.gz` do not bring it. If you start OpenMT2001 from a terminal it prints what to install. *Workaround:* install `zenity` (`sudo apt install zenity`, `sudo dnf install zenity`) and start again. Issue [#1427](https://github.com/justinehler/OpenMT2001/issues/1427).
+- **The setup windows need `zenity`, and without it a double-click shows nothing.** The `.deb` and `.rpm` packages ask your package manager to install it; the `.AppImage` and `.tar.gz` do not bring it. If you start OpenMT2001 from a terminal it prints what to install. *Workaround:* install `zenity` (`sudo apt install zenity`, `sudo dnf install zenity`) and start again. A message in the game's own window is being added. Issue [#1427](https://github.com/justinehler/OpenMT2001/issues/1427).
 - **Not tested on a real desktop:** double-clicking the AppImage in a file manager, and the menu entry after installing the `.deb` or `.rpm`. Wayland has not been tested. No issue yet.
 - **There is no automatic log file on Linux.** Start the game from a terminal to see messages.
 
@@ -73,6 +72,23 @@ Rendering is close to the original but not identical. Known differences:
 
 - **Apple silicon only.** Intel Macs are not supported.
 - **Not yet opened on a real Mac by a tester.** The build system checked that the app is signed, notarized and accepted by Gatekeeper, but nobody has double-clicked it on a physical Mac. If macOS says the app is damaged, see the [alpha tester guide](ALPHA.md#first-launch) and tell us. No issue yet.
+
+## Fixed recently (nightlies of 2026-12-06)
+
+These were reported earlier and are fixed in the nightlies of 6 December (main cca96c8 and 1f7f77c). If you still see one, please [report it](https://github.com/justinehler/OpenMT2001/issues/new/choose).
+
+- An auction room opening while you were in Strategic View ended the game ([#1454](https://github.com/justinehler/OpenMT2001/issues/1454)), and a save made while an auction room was open did not load.
+- The game ending when its window was minimised, resized or lost its surface (#1448). *Not provoked on Linux; please tell us if you see it on your computer.*
+- A failed save or autosave ended the game, and a save to a read-only or full folder showed nothing (#1440).
+- A loaded game could end a minute later with a "retained surface layout changed" message ([#1452](https://github.com/justinehler/OpenMT2001/issues/1452), fixed; please report if you see it).
+- The tutorial that teaches the camera (tutorial 7) could not be completed, and the right-button camera drag did nothing there ([#1407](https://github.com/justinehler/OpenMT2001/issues/1407)).
+- A Skirmish map that had been deleted from disk ended the game on Start (#1453).
+- Pressing Escape (or Space, Enter or a click) while the 3D intro was still loading could close the game; it now opens the menu ([#1456](https://github.com/justinehler/OpenMT2001/issues/1456)).
+- Starting a second copy of the game on a profile that another copy already holds gave no warning and let saves overwrite each other; the second copy now refuses to start (#1486).
+- Older game versions showed false "check your files" banners; Load Game errors now name the file (#1468, #1450).
+- On Linux the last setup window was too tall for a small screen, and Cancel was read as a failure (#1421, #1422).
+- Choosing the wrong folder, file or patch in setup showed text written for developers and no way forward; an incomplete game folder was announced as found and offered **Start game**; setup left every earlier prepared copy on disk; the copy window had no words in its body; file choosers opened on an empty "Recent" list; several setup windows were too tall for a small screen (#1428, #1429, #1430, #1431, #1433, #1435, #1436, #1437, #1438). Setup now says in plain words what is wrong and what to do, offers the disc image or game folder it finds beside your pick, lists missing game files before **Start game**, and removes the earlier copies it made.
+- A game folder missing `scripts/GAMESTART/hub.lua` told you setup would open next time and then never opened it (#1445).
 
 ---
 

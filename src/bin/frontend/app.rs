@@ -588,6 +588,17 @@ impl App {
         }
         false
     }
+    /// A skip key or click while the 3D intro is still loading: the menu opens
+    /// the moment the intro is ready, as it does after an unavailable movie
+    /// decoder. The process keeps running.
+    fn skip_intro_loading(&mut self) {
+        if !self.menu_onload {
+            eprintln!(
+                "Skip requested while the original 3D intro loads; opening the menu when it is ready"
+            );
+        }
+        self.menu_onload = true;
+    }
     fn advance(&mut self, event: boot_input::Event) {
         let next = boot_input::next(self.stage, event);
         if next == self.stage {
@@ -958,16 +969,19 @@ impl App {
                 {
                     menu.key(&event.logical_key, control, event.repeat);
                 } else if !event.repeat {
-                    match event.logical_key {
-                        Key::Named(key) if self.stage == 3 => {
-                            if let Some(intro) = &mut self.intro {
-                                intro.skip_opening(key);
-                            } else if key == NamedKey::Escape {
-                                event_loop.exit();
+                    if let Key::Named(key) = event.logical_key {
+                        match boot_input::route_key(self.stage, self.intro.is_some(), key) {
+                            boot_input::KeyRoute::IntroSkip => {
+                                if let Some(intro) = &mut self.intro {
+                                    intro.skip_opening(key);
+                                }
                             }
+                            boot_input::KeyRoute::MenuWhenLoaded => self.skip_intro_loading(),
+                            boot_input::KeyRoute::Advance => {
+                                self.advance(boot_input::Event::Key(key))
+                            }
+                            boot_input::KeyRoute::Ignore => (),
                         }
-                        Key::Named(key) => self.advance(boot_input::Event::Key(key)),
-                        _ => (),
                     }
                 }
             }
@@ -1010,6 +1024,8 @@ impl App {
                     } else if state == ElementState::Pressed {
                         intro.skip_opening(NamedKey::Enter);
                     }
+                } else if self.stage == 3 && state == ElementState::Pressed {
+                    self.skip_intro_loading();
                 }
                 if light_click {
                     self.menu_click_pending = true;
@@ -1327,13 +1343,7 @@ impl App {
             if let Some(p) = &self.presenter {
                 p.window.request_redraw();
             }
-            // A minimized or occluded window presents nothing, so acquisition
-            // does not pace the loop: wait out a frame instead of spinning.
-            event_loop.set_control_flow(if self.presenter.as_ref().is_some_and(Presenter::idle) {
-                ControlFlow::WaitUntil(now + FRAME_INTERVAL)
-            } else {
-                ControlFlow::Poll
-            });
+            event_loop.set_control_flow(ControlFlow::Poll);
             return;
         }
         if now >= self.next_redraw {
@@ -1378,7 +1388,7 @@ pub(crate) struct Options {
     multiplayer_launch: crate::multiplayer_launch::Options,
 }
 
-pub(crate) const HELP: &str = "OpenMT2001 native frontend milestone\n--version, -V (print engine version and build commit, then exit)\n--install-desktop-entry / --uninstall-desktop-entry (Linux: add/remove the applications menu entry)\n--preset <original|enhanced> (temporary render preset override)\n--render <key=value> (repeatable; includes frame_layout=stretch|pillarbox|aspect; applied after preset, in order)\n--no-3d (original NO3D fallback sound presentation)\n--seed <u32|0xhex> (repeatable offline fresh starts; network hosts choose their shared seed)\n--strict-v14 (disable documented blocker fixes; default uses modern compatibility)\n--source-options <native options> (DEBUGSTUFF / TESTMODE source parser)\n--setup (choose a game source again; save setup when using --source)\n--source <game-folder|disc-folder|disc.iso> (prepare supplied files without dialogs)\n--patch <your-patch.exe> (read payload into private overlay; never run)\n--data-dir <private-directory> (extraction destination)\n--locale <language-code> (select a detected language, for example usa)\n--non-interactive (prepare/validate and exit without opening the game)\n--assets <extracted-installer-directory>\n--ffmpeg <decoder-executable> (or OPENMT2001_FFMPEG)\n--exit-after <seconds> (smoke check)\n--window-mode <windowed|borderless> (temporary window mode)\nSettings/Options: F10 opens engine settings; changes apply after restarting.\n--window-size <WIDTHxHEIGHT> (initial physical window size; captures under Xvfb should start at their target size instead of resizing the window)\nEscape closes during loading; Escape/Space/Enter opens the menu during the intro.\n--scene-root <original-max-directory>\n--executable <mc.exe>\n--intro-map <intromap.lua>\n--intro-quality <low|medium|high> (default: live process performance, no cap; explicit low=0, medium=1, high=2 cap)\n--skip-splash (intro smoke check)\n-host [-sessionname <name>] (open New Network Session)\n-join <IP> (probe and open Network Game with Host disabled)\n-port <1..65535> (GUI network port; default 2310)\n--menu (direct menu smoke check)\n--language <patched-language-directory>\n--save-dir <directory-containing-original-saves> (default V2-profile-directory/saves)\n--profile-dir <V2-profile-directory> (default per-user application data)\nNAME: creates/selects V2 player profiles; names take Windows-1252 characters up to the width of the name box, except \" * / : < > ? \\ |. Backspace edits; Return commits.\nMenu: mouse only, like the original. Quit: physical main Return confirms Yes; Backspace selects No. LOAD GAME restores original saves into a live retained city and its saved view; arrows pan, PgUp/PgDn change height, Escape returns. Scroll over scenario information to read more. SINGLE PLAYER launches supported unlocked campaign scenarios, Bonus, and Sandbox with difficulty/character setup; campaign results update V2 progression. Win/Lose/Complete result hubs use the retained city and original end callback; credits text uses original records. Winner/loser music uses original source assets. Water and clouds advance with the live logic clock.";
+pub(crate) const HELP: &str = "OpenMT2001 native frontend milestone\n--version, -V (print engine version and build commit, then exit)\n--install-desktop-entry / --uninstall-desktop-entry (Linux: add/remove the applications menu entry)\n--preset <original|enhanced> (temporary render preset override)\n--render <key=value> (repeatable; includes frame_layout=stretch|pillarbox|aspect; applied after preset, in order)\n--no-3d (original NO3D fallback sound presentation)\n--seed <u32|0xhex> (repeatable offline fresh starts; network hosts choose their shared seed)\n--strict-v14 (disable documented blocker fixes; default uses modern compatibility)\n--source-options <native options> (DEBUGSTUFF / TESTMODE source parser)\n--setup (choose a game source again; save setup when using --source)\n--source <game-folder|disc-folder|disc.iso> (prepare supplied files without dialogs)\n--patch <your-patch.exe> (read payload into private overlay; never run)\n--data-dir <private-directory> (extraction destination)\n--locale <language-code> (select a detected language, for example usa)\n--non-interactive (prepare/validate and exit without opening the game)\n--assets <extracted-installer-directory>\n--ffmpeg <decoder-executable> (or OPENMT2001_FFMPEG)\n--exit-after <seconds> (smoke check)\n--window-mode <windowed|borderless> (temporary window mode)\nSettings/Options: F10 opens engine settings; changes apply after restarting.\n--window-size <WIDTHxHEIGHT> (initial physical window size; captures under Xvfb should start at their target size instead of resizing the window)\nEscape/Space/Enter or a click skip to the menu while the intro loads and during the intro.\n--scene-root <original-max-directory>\n--executable <mc.exe>\n--intro-map <intromap.lua>\n--intro-quality <low|medium|high> (default: live process performance, no cap; explicit low=0, medium=1, high=2 cap)\n--skip-splash (intro smoke check)\n-host [-sessionname <name>] (open New Network Session)\n-join <IP> (probe and open Network Game with Host disabled)\n-port <1..65535> (GUI network port; default 2310)\n--menu (direct menu smoke check)\n--language <patched-language-directory>\n--save-dir <directory-containing-original-saves> (default V2-profile-directory/saves)\n--profile-dir <V2-profile-directory> (default per-user application data)\nNAME: creates/selects V2 player profiles; names take Windows-1252 characters up to the width of the name box, except \" * / : < > ? \\ |. Backspace edits; Return commits.\nMenu: mouse only, like the original. Quit: physical main Return confirms Yes; Backspace selects No. LOAD GAME restores original saves into a live retained city and its saved view; arrows pan, PgUp/PgDn change height, Escape returns. Scroll over scenario information to read more. SINGLE PLAYER launches supported unlocked campaign scenarios, Bonus, and Sandbox with difficulty/character setup; campaign results update V2 progression. Win/Lose/Complete result hubs use the retained city and original end callback; credits text uses original records. Winner/loser music uses original source assets. Water and clouds advance with the live logic clock.";
 
 /// Parse without opening logs, game files, setup dialogs or an event loop.
 pub(crate) fn parse_args(args: impl Iterator<Item = String>) -> Result<CommandLine, Error> {
@@ -1626,6 +1636,17 @@ pub fn run(
         return Ok(());
     };
     openmt2001::durable_write::source_paths::check_profile(&profile_root)?;
+    // Held until the process ends: a second game on this profile would
+    // overwrite the first one's saves. If the lock cannot be taken for another
+    // reason, play on and let the save paths report their own errors.
+    let _instance = match openmt2001::instance_lock::acquire(&profile_root) {
+        Ok(lock) => Some(lock),
+        Err(error @ openmt2001::instance_lock::Error::AlreadyRunning) => return Err(error.into()),
+        Err(error) => {
+            eprintln!("{error}");
+            None
+        }
+    };
     openmt2001::player_startup::validate_paths(
         &root,
         &scene_root,
@@ -1633,7 +1654,8 @@ pub fn run(
         &intro_map,
         &language,
     )?;
-    let repair_source_on_failure = launch.show_fatal_dialog() && path_overrides.is_empty();
+    let repair_source_on_failure =
+        launch.show_fatal_dialog() && launch.next_launch_opens_setup() && path_overrides.is_empty();
     let ffmpeg = openmt2001::ffmpeg_path::resolve(ffmpeg);
     let mut assets = Assets::load(&root, &language)
         .map_err(|error| source_load_failure(error, repair_source_on_failure))?;

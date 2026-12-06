@@ -128,6 +128,7 @@ mod campaign_picker_tests {
             scripts_root: PathBuf::new(),
             roster: None,
             profile_path: None,
+            notices: Vec::new(),
             request: None,
             busy: false,
             message: None,
@@ -2196,6 +2197,8 @@ pub struct SinglePlayer {
     /// scenarios keep theirs in `custom.roster`.
     roster: Option<openmt2001::player_script::PendingRoster>,
     profile_path: Option<PathBuf>,
+    /// Notices about the player's files, for the window to show.
+    pub notices: Vec<String>,
     pub request: Option<Setup>,
     pub busy: bool,
     pub message: Option<String>,
@@ -2630,6 +2633,7 @@ impl SinglePlayer {
             scripts_root: scripts.to_path_buf(),
             roster: None,
             profile_path: None,
+            notices: Vec::new(),
             request: None,
             busy: false,
             message: None,
@@ -2663,23 +2667,17 @@ impl SinglePlayer {
         self.name = crate::ui::text_field::code_page(name);
         self.profile_path = Some(profile_path.clone());
         let root = profile_path.parent().and_then(|p| p.parent());
-        let token = root
-            .ok_or("Profile root missing".to_string())
-            .and_then(|root| {
-                crate::menu::preferred_token::Token::load(&crate::menu::preferred_token::path(
-                    root,
-                    &crate::ui::text_field::code_page(name),
-                ))
-            });
-        self.character = match token {
-            Ok(t) => t.index(),
-            Err(e) => {
-                self.fail(e);
-                self.custom = None;
-                self.visible = true;
-                return;
-            }
+        let Some(root) = root else {
+            self.fail("Profile root missing".into());
+            self.custom = None;
+            self.visible = true;
+            return;
         };
+        let (token, notice) = crate::menu::preferred_token::load_or_keep(
+            &crate::menu::preferred_token::path(root, &crate::ui::text_field::code_page(name)),
+        );
+        self.notices.extend(notice);
+        self.character = token;
         self.name = crate::ui::text_field::code_page(name);
         // Original 49b1b0 walks registration order and appends only
         // non-tutorial, unlocked, non-custom scenario records.
@@ -2768,8 +2766,10 @@ impl SinglePlayer {
         let Some(path) = &self.profile_path else {
             return Ok(());
         };
-        let catalog = self.catalog.as_mut().ok_or("Campaign catalog missing")?;
-        crate::campaign_store::load_progress(catalog, path)?;
+        let base = self.catalog.as_ref().ok_or("Campaign catalog missing")?;
+        let (fresh, notice) = crate::campaign_store::load_progress_or_keep(base, path);
+        self.notices.extend(notice);
+        let catalog = self.catalog.insert(fresh);
         if self.tutorial_screen {
             self.tutorial_index = tutorial_preselection(catalog);
             self.description_first = 0;
@@ -5034,6 +5034,7 @@ mod campaign_description_tests {
 impl SinglePlayer {
     pub fn routing_test_fixture() -> Self {
         Self {
+            notices: Vec::new(),
             custom: Default::default(),
             scenario: Panel {
                 base: Default::default(),

@@ -278,6 +278,64 @@ fn vote_confirmation_hover_and_held_backings_follow_live_pointer() {
 }
 
 #[test]
+#[ignore = "requires supplied host assets and an offscreen GPU; invented snapshot through Intro input"]
+fn vote_confirmation_ignores_left_clicks_while_right_is_held() {
+    with_intro(|intro| {
+        let at = (0..960)
+            .flat_map(|y| (0..1280).map(move |x| [x, y]))
+            .find(|&p| {
+                intro
+                    .menu
+                    .as_ref()
+                    .unwrap()
+                    .market_share_assets()
+                    .button_at(p.map(|v| v as f32 * 0.5))
+            })
+            .unwrap();
+        let mut status = crate::live_host::Status::routing_test_fixture();
+        status.market_share = Some(crate::market_share_panel::Snapshot {
+            objective: 11,
+            rows: std::array::from_fn(|_| None),
+            candidate: None,
+            notice: 13,
+        });
+        intro.inspection.as_mut().unwrap().live_status = Some(status);
+        let (sender, requests) = mpsc::channel();
+        intro.inspection.as_mut().unwrap()._fresh_session = Some(sender);
+        let image = |intro: &Intro| {
+            intro
+                .inspection
+                .as_ref()
+                .unwrap()
+                .market_share_panel
+                .button_image()
+        };
+        intro.inspection_cursor([900., 500.], [1280, 960]);
+        let normal = image(intro);
+        intro.inspection_cursor(at.map(f64::from), [1280, 960]);
+        // A whole left click made while the right button is held does nothing,
+        // and the control shows no hover or held backing meanwhile.
+        intro.inspection_mouse(MouseButton::Right, true);
+        assert_eq!(image(intro), normal);
+        for down in [true, false] {
+            intro.inspection_mouse(MouseButton::Left, down);
+            assert_eq!(image(intro), normal);
+        }
+        intro.inspection_mouse(MouseButton::Right, false);
+        assert!(requests.try_recv().is_err(), "held-right click is ignored");
+        // The same click with the right button free dismisses once.
+        for down in [true, false] {
+            intro.inspection_mouse(MouseButton::Left, down);
+        }
+        assert!(matches!(
+            requests.try_recv(),
+            Ok(FreshRequest::DismissMarketShare)
+        ));
+        assert!(requests.try_recv().is_err());
+    });
+}
+
+#[test]
 #[ignore = "requires supplied host assets and an offscreen GPU; invented controls through Intro input"]
 fn paused_opening_waits_for_resume_and_preserves_right_override_edges() {
     with_intro(|intro| {

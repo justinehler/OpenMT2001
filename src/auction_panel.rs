@@ -61,6 +61,19 @@ pub struct Footprint {
     /// Inclusive seven-by-seven grid bounds: x-min, z-min, x-max, z-max.
     pub grid: [u8; 4],
     pub character: Option<u32>,
+    /// What 415220's hover caption (43e0a0's related-building branch) names;
+    /// `None` for a building without a linked business.
+    pub caption: Option<BuildingCaption>,
+}
+
+/// The business a hovered lot building names in the shared caption.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BuildingCaption {
+    /// The proprietor's name bytes up to their terminator; `None` when the
+    /// business has no proprietor (the city).
+    pub proprietor: Option<Vec<u8>>,
+    /// The business type's name text id (type-catalog row, offset 4).
+    pub name_text_id: u32,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -78,6 +91,7 @@ impl Maps {
         buildings: &[[u8; crate::building_pool::RECORD_SIZE]],
         businesses: &[[u8; 0x220]],
         players: &crate::player_manager::Manager,
+        info: &crate::business_pool::BusinessCatalog,
         category: u32,
         current_player: u32,
     ) -> Result<Self, String> {
@@ -135,25 +149,43 @@ impl Maps {
                 .get(offset / crate::building_pool::RECORD_SIZE)
                 .ok_or("Auction building outside pool")?;
             let slot = word(building, 0x1c) as i32;
-            let owner = if slot == -1 {
-                0
-            } else {
-                businesses
-                    .get(usize::try_from(slot).map_err(|_| "Negative auction business slot")?)
-                    .ok_or("Auction business outside pool")?[0xa]
-            };
-            let character = if owner == 0 {
+            let business = if slot == -1 {
                 None
             } else {
-                let player = players
-                    .players
-                    .get(usize::from(owner) - 1)
-                    .ok_or("Auction business owner outside roster")?;
-                Some(word(&player.bytes, 0x150))
+                Some(
+                    businesses
+                        .get(usize::try_from(slot).map_err(|_| "Negative auction business slot")?)
+                        .ok_or("Auction business outside pool")?,
+                )
             };
+            let owner = business.map_or(0, |business| business[0xa]);
+            let player = if owner == 0 {
+                None
+            } else {
+                Some(
+                    players
+                        .players
+                        .get(usize::from(owner) - 1)
+                        .ok_or("Auction business owner outside roster")?,
+                )
+            };
+            let character = player.map(|player| word(&player.bytes, 0x150));
+            // 43e0a0 reads the type's name id and, for a proprietor, the name
+            // at player+158. A type outside the catalog names nothing.
+            let caption = business.and_then(|business| {
+                let row = info.row(word(business, 4) as usize)?;
+                Some(BuildingCaption {
+                    proprietor: player.map(|player| {
+                        let name = &player.bytes[0x158..0x1b8];
+                        name[..name.iter().position(|&b| b == 0).unwrap_or(name.len())].to_vec()
+                    }),
+                    name_text_id: u32::from_le_bytes(row[4..8].try_into().unwrap()),
+                })
+            });
             footprints.push(Footprint {
                 grid: building[4..8].try_into().unwrap(),
                 character,
+                caption,
             });
             reference = word(building, 0x44);
         }
@@ -194,6 +226,7 @@ impl Auction {
             &session.world.buildings,
             &session.world.ledgers.businesses,
             &session.roster.manager,
+            &session.world.catalog.info,
             u32::from_le_bytes(
                 session.world.city.auction.controller.record[4..8]
                     .try_into()
@@ -288,6 +321,61 @@ mod map_tests {
     use super::*;
 
     #[test]
+    fn building_captions_name_the_business_type_and_proprietor_or_the_city() {
+        let put =
+            |row: &mut [u8], at, value: u32| row[at..at + 4].copy_from_slice(&value.to_le_bytes());
+        let mut categories = [[0; 0x17c]; 52];
+        put(
+            &mut categories[7],
+            0x15c,
+            0x591318 + 2 * crate::building_pool::RECORD_SIZE as u32,
+        );
+        let mut buildings = vec![[0; crate::building_pool::RECORD_SIZE]; 3];
+        // Chain: building 2 -> 1 -> 0. Building 2 has a city business, 1 a
+        // business of an uncatalogued type, 0 no business.
+        put(
+            &mut buildings[2],
+            0x44,
+            0x591318 + crate::building_pool::RECORD_SIZE as u32,
+        );
+        put(&mut buildings[1], 0x44, 0x591318);
+        put(&mut buildings[2], 0x1c, 0);
+        put(&mut buildings[1], 0x1c, 1);
+        put(&mut buildings[0], 0x1c, u32::MAX);
+        let mut businesses = vec![[0; 0x220]; 2];
+        put(&mut businesses[0], 4, 1);
+        put(
+            &mut businesses[1],
+            4,
+            crate::business_pool::BUSINESS_INFO_COUNT as u32,
+        );
+        let mut rows = [[0; crate::business_pool::BUSINESS_INFO_SIZE];
+            crate::business_pool::BUSINESS_INFO_COUNT];
+        put(&mut rows[1], 4, 412);
+        let info = crate::business_pool::BusinessCatalog::from_rows(rows);
+        let players = crate::player_manager::Manager {
+            bytes: [0; 0x28],
+            players: vec![],
+        };
+        let maps = Maps::from_records(&categories, &buildings, &businesses, &players, &info, 7, 1)
+            .unwrap();
+        assert_eq!(
+            maps.buildings
+                .iter()
+                .map(|b| b.caption.clone())
+                .collect::<Vec<_>>(),
+            [
+                Some(BuildingCaption {
+                    proprietor: None,
+                    name_text_id: 412
+                }),
+                None,
+                None
+            ]
+        );
+    }
+
+    #[test]
     fn live_map_records_follow_the_lot_chain_and_business_proprietors() {
         let mut categories = [[0; 0x17c]; 52];
         for row in &mut categories {
@@ -316,18 +404,27 @@ mod map_tests {
         put(&mut buildings[0], 0x1c, u32::MAX);
         let mut businesses = vec![[0; 0x220]];
         businesses[0][0xa] = 1;
+        put(&mut businesses[0], 4, 2);
+        let mut rows = [[0; crate::business_pool::BUSINESS_INFO_SIZE];
+            crate::business_pool::BUSINESS_INFO_COUNT];
+        put(&mut rows[2], 4, 777);
+        let info = crate::business_pool::BusinessCatalog::from_rows(rows);
         let mut player = crate::player_manager::Player {
             reference: 1,
             bytes: vec![0; 0x650],
             auxiliaries: vec![],
         };
         put(&mut player.bytes, 0x150, 3);
+        player.bytes[0x158..0x15f].copy_from_slice(b"Test Pl");
+        // Stale bytes after the terminator are not part of the name.
+        player.bytes[0x15f] = 0;
+        player.bytes[0x160..0x163].copy_from_slice(b"Old");
         let players = crate::player_manager::Manager {
             bytes: [0; 0x28],
             players: vec![player],
         };
-        let maps =
-            Maps::from_records(&categories, &buildings, &businesses, &players, 7, 1).unwrap();
+        let maps = Maps::from_records(&categories, &buildings, &businesses, &players, &info, 7, 1)
+            .unwrap();
         assert_eq!(maps.blocks.iter().filter(|b| b.flags & 1 == 0).count(), 1);
         assert_eq!(
             maps.blocks[7],
@@ -349,24 +446,29 @@ mod map_tests {
             [
                 Footprint {
                     grid: [0, 2, 2, 5],
-                    character: Some(3)
+                    character: Some(3),
+                    caption: Some(BuildingCaption {
+                        proprietor: Some(b"Test Pl".to_vec()),
+                        name_text_id: 777
+                    }),
                 },
                 Footprint {
                     grid: [4, 0, 6, 1],
-                    character: None
+                    character: None,
+                    caption: None,
                 }
             ]
         );
         // Utilities have no category building chain, even if the city has buildings.
         assert!(
-            Maps::from_records(&categories, &buildings, &businesses, &players, 8, 1)
+            Maps::from_records(&categories, &buildings, &businesses, &players, &info, 8, 1)
                 .unwrap()
                 .buildings
                 .is_empty()
         );
         put(&mut buildings[0], 0x44, 0x591318);
         assert!(
-            Maps::from_records(&categories, &buildings, &businesses, &players, 7, 1)
+            Maps::from_records(&categories, &buildings, &businesses, &players, &info, 7, 1)
                 .unwrap_err()
                 .contains("cyclic")
         );

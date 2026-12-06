@@ -127,7 +127,7 @@ fn read_registration(path: &Path, remaining: &mut usize) -> Result<Vec<u8>, Stri
 /// GAMESTART first, then CUSTOM descendants before each directory's register.
 /// Missing CUSTOM is valid. No installer or filesystem callback is exposed to Lua.
 fn registration_sources(scripts: &Path) -> Result<Vec<(String, Vec<u8>)>, String> {
-    let scripts = fs::canonicalize(scripts).map_err(|e| e.to_string())?;
+    let scripts = fs::canonicalize(scripts).map_err(|e| format!("{}: {e}", scripts.display()))?;
     let hub = original_path(&scripts, "GAMESTART/hub.lua")?
         .ok_or("original GAMESTART/hub.lua missing")?;
     let mut remaining = MAX_REGISTRATION_BYTES;
@@ -265,7 +265,7 @@ fn directory_checksum(scripts: &Path, name: &[u8]) -> Result<Option<i32>, String
 }
 
 pub fn load_catalog(image: &PeImage<'_>, scripts: &Path) -> Result<Catalog, String> {
-    let scripts = fs::canonicalize(scripts).map_err(|e| e.to_string())?;
+    let scripts = fs::canonicalize(scripts).map_err(|e| format!("{}: {e}", scripts.display()))?;
     let sources = registration_sources(&scripts)?;
     let buffers: Vec<_> = sources
         .iter()
@@ -274,13 +274,18 @@ pub fn load_catalog(image: &PeImage<'_>, scripts: &Path) -> Result<Catalog, Stri
     let catalog = script::load_sources(image, &buffers, false, |name| {
         directory_checksum(&scripts, name)
     })?;
-    if catalog.find(400002).is_none() {
+    note_missing_sandbox(&catalog, image.release());
+    Ok(catalog)
+}
+/// Level 400002 is the Sandbox hub. A game version that never shipped it is
+/// complete without it, so only a version that did ship it raises the notice.
+fn note_missing_sandbox(catalog: &Catalog, release: crate::executable::release::Release) {
+    if release.expects_sandbox() && catalog.find(400002).is_none() {
         crate::content_notice::once(
             crate::content_notice::Feature::Scenarios,
             "Sandbox is absent from this content set; installed campaign scenarios remain available.",
         );
     }
-    Ok(catalog)
 }
 /// A reversible encoding prevents profile names becoming filesystem paths.
 pub fn profile_path(root: &Path, name: &[u8]) -> PathBuf {
@@ -297,7 +302,7 @@ fn progress_snapshot(
         attempts.entry(level.id()).or_insert(level.attempts());
     }
     Ok(crate::level_catalog::ProgressSnapshot {
-        path: std::path::absolute(path).map_err(|e| e.to_string())?,
+        path: std::path::absolute(path).map_err(|e| format!("{}: {e}", path.display()))?,
         attempts,
         existed,
     })
@@ -321,6 +326,36 @@ pub fn load_progress(catalog: &mut Catalog, path: &Path) -> Result<(), String> {
         .unwrap_or_else(std::sync::PoisonError::into_inner) =
         Some(progress_snapshot(catalog, path, existed)?);
     Ok(())
+}
+/// The player's progress as the front end opens it. Progress that cannot be
+/// read is kept under another name (never deleted or written over) and the
+/// player starts again from the base catalog; the second value is the
+/// notice that says so.
+pub fn load_progress_or_keep(base: &Catalog, path: &Path) -> (Catalog, Option<String>) {
+    let mut catalog = base.clone();
+    let Err(reason) = load_progress(&mut catalog, path) else {
+        return (catalog, None);
+    };
+    eprintln!(
+        "Campaign progress {} cannot be used: {reason}",
+        path.display()
+    );
+    let kept = crate::user_files::keep_or_block(path);
+    let mut fresh = base.clone();
+    if load_progress(&mut fresh, path).is_err() {
+        // Still in place and unreadable: progress for this run only, and the
+        // file stays blocked from writes.
+        fresh = base.clone();
+        fresh.reset_progress();
+        fresh.unlock_first();
+    }
+    let notice = crate::user_files::player_file_damaged(
+        path,
+        "campaign progress",
+        "you start again from the beginning",
+        &kept,
+    );
+    (fresh, Some(notice))
 }
 pub fn save_progress(catalog: &Catalog, path: &Path) -> Result<(), String> {
     let mut stage = crate::durable_write::PreparedWrite::new(path).map_err(|e| e.to_string())?;
@@ -465,7 +500,77 @@ pub fn commit_result(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn missing_sandbox_is_noticed_only_for_a_release_that_shipped_it() {
+        use crate::executable::{notice::Report, release::Release};
+        for (release, noticed) in [
+            (Release::V1_0, false),
+            (Release::V1_2, true),
+            (Release::V1_3, true),
+            (Release::V1_4, true),
+            (Release::Unrecognized, true),
+        ] {
+            let report = Report::default();
+            let _scope = report.enter();
+            super::note_missing_sandbox(&crate::level_catalog::Catalog::default(), release);
+            let notices = report.notices();
+            assert_eq!(
+                notices.iter().any(|n| n.feature == "Optional scenarios"),
+                noticed,
+                "{release:?}: {notices:?}"
+            );
+        }
+    }
     use super::*;
+
+    #[test]
+    fn damaged_progress_is_kept_and_the_player_starts_again() {
+        let scratch = crate::fixtures::unique_scratch("PROGRESS_DAMAGED");
+        let path = scratch.join("campaign/ab.lua");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let base = Catalog::default();
+        for bytes in [
+            vec![0u8, 255, 254, 9],
+            "SetLevelInfo(".as_bytes().to_vec(),
+            "SetLevelInfo(1, 2)\n".as_bytes().to_vec(),
+            "SetLevelInfo(1, DEPRECATED, x, 0, 0, 0)\n"
+                .as_bytes()
+                .to_vec(),
+        ] {
+            fs::write(&path, &bytes).unwrap();
+            let (_, notice) = load_progress_or_keep(&base, &path);
+            let notice = notice.expect("a notice");
+            assert!(notice.contains("campaign progress file"), "{notice}");
+            assert!(notice.contains("ab.lua"), "{notice}");
+            assert!(notice.contains("kept as ab.lua.damaged"), "{notice}");
+            assert!(!path.exists());
+            assert_eq!(fs::read(path.with_extension("lua.damaged")).unwrap(), bytes);
+            fs::remove_file(path.with_extension("lua.damaged")).unwrap();
+        }
+        // No file: nothing to say.
+        assert!(load_progress_or_keep(&base, &path).1.is_none());
+        let _ = fs::remove_dir_all(scratch);
+    }
+
+    #[test]
+    fn a_missing_scripts_folder_is_named_by_every_reader() {
+        let scratch = crate::fixtures::unique_scratch("SCRIPTS_MISSING");
+        let missing = scratch.join("scripts");
+        let shown = missing.display().to_string();
+        for error in [
+            registration_sources(&missing).unwrap_err(),
+            original_path(&missing, "DEFAULT/ai.lua").unwrap_err(),
+            original_relative(&missing, "DEFAULT").unwrap_err(),
+        ] {
+            assert!(error.contains(&shown), "{error}");
+        }
+        // The profile read names the file when it cannot be read at all; a
+        // profile that does not exist yet is the normal first run.
+        let mut catalog = Catalog::default();
+        assert!(load_progress(&mut catalog, &scratch.join("none.lua")).is_ok());
+        let _ = fs::remove_dir_all(scratch);
+    }
+
     struct Fixture(PathBuf);
     impl Fixture {
         fn new() -> Self {

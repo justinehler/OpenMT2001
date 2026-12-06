@@ -12,9 +12,13 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub mod content;
 pub mod disc;
 mod discovery;
+pub mod nearby;
 pub mod patch_overlay;
+pub mod plain_error;
+pub mod problem;
 pub mod setup_report;
 mod staging;
 pub(crate) mod validation;
@@ -22,6 +26,8 @@ pub use discovery::{VersionNotice, discover, languages, loading_image, version_n
 pub use validation::validate_profile_textures;
 #[cfg(feature = "native")]
 mod asset_view;
+#[cfg(feature = "native")]
+mod locate;
 #[cfg(feature = "native")]
 pub mod native;
 
