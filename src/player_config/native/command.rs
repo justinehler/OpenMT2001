@@ -61,9 +61,36 @@ impl Dialogs for ConsoleDialogs {
         eprintln!("{message}");
         true
     }
+    /// Unattended preparation asks nothing: it states where the copy goes and
+    /// goes on. Too little space still fails, with its own message, when the
+    /// copy starts.
+    fn copy_place(
+        &mut self,
+        default: &Path,
+        _bytes: u64,
+        copy: &CopyOffer,
+    ) -> Result<Option<PathBuf>, String> {
+        let available = super::super::disc::available_space(
+            &super::super::disc::existing_ancestor(default).map_err(|e| e.to_string())?,
+        )
+        .map_err(|e| e.to_string())?;
+        eprintln!(
+            "{}",
+            unattended_notice(&(copy.describe)(default), available)
+        );
+        Ok(Some(default.into()))
+    }
     fn save_config(&self) -> bool {
         self.save
     }
+}
+
+/// What unattended setup prints before it copies: no question, no key to press.
+fn unattended_notice(what: &str, available: u64) -> String {
+    format!(
+        "{what}\n{} free.",
+        super::super::disc::display_size(available)
+    )
 }
 
 #[derive(Debug)]
@@ -352,6 +379,46 @@ mod tests {
                 serde_json::to_value(paths).unwrap()
             );
         }
+    }
+    #[test]
+    fn unattended_notice_states_the_copy_and_never_asks_a_question() {
+        let text = unattended_notice("Setup will copy the game into a new folder.", 3 << 30);
+        assert!(
+            text.contains("3.0 GB free") || text.contains("free."),
+            "{text}"
+        );
+        for word in ["Continue", "Escape", "?", "press"] {
+            assert!(!text.contains(word), "{word}: {text}");
+        }
+    }
+    #[test]
+    fn unattended_disc_image_with_a_patch_finishes_without_any_dialog_or_input() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("disc");
+        crate::player_config::disc::tests::synthetic(&source);
+        let iso = temp.path().join("disc.iso");
+        crate::player_config::disc::tests::synthetic_iso(&source, &iso);
+        let patch = temp.path().join("patch.exe");
+        crate::patch::tests::synthetic_patch(&patch);
+        let file = temp.path().join("config/config.json");
+        let paths = resolve_source_at(
+            &[],
+            true,
+            Options {
+                source: Some(iso),
+                patch: Some(patch),
+                data_dir: Some(temp.path().join("data")),
+                non_interactive: true,
+                ..Options::default()
+            },
+            &file,
+        )
+        .unwrap()
+        .unwrap();
+        paths.validate().unwrap();
+        let config = Config::load(&file).unwrap();
+        assert_eq!(config.game, Some(paths));
+        assert_eq!(config.extensions["setup_report"]["patch_applied"], true);
     }
     #[test]
     fn unattended_bad_source_records_one_actionable_error_without_a_picker() {

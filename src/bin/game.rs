@@ -121,12 +121,13 @@ fn main() -> std::process::ExitCode {
     match app::run(&mut launch, options.expect("native launch options")) {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("{error}");
+            let message = openmt2001::player_config::plain_error::plain(&error.to_string());
+            eprintln!("{message}");
             if launch.show_fatal_dialog() {
                 #[cfg(windows)]
-                windows_log::show_error(&error.to_string());
+                windows_log::show_error(&message);
                 #[cfg(not(windows))]
-                openmt2001::player_config::native::show_error(&error.to_string());
+                openmt2001::player_config::native::show_error(&message);
             }
             std::process::ExitCode::from(
                 error
