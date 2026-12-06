@@ -49,7 +49,11 @@ fn optional_patch_names_version_and_format_and_allows_the_existing_copy() {
         PatchChoice::Skip
     ));
     let message = &ui.backend.messages[0].description;
-    assert!(message.contains("1.4 patch (.exe)"));
+    assert!(message.contains("version 1.2, 1.3 or 1.4"));
+    assert!(message.contains(".exe"));
+    assert!(message.contains("fixes problems"));
+    assert!(message.contains("most people can skip"));
+    assert!(!message.contains("engine folder"));
     assert!(message.contains("without running"));
     assert!(message.contains("Skip patch to use your current copy"));
     assert!(!message.contains("payload"));
