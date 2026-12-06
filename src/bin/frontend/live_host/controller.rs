@@ -115,7 +115,8 @@ mod tests {
                 while !stop.load(std::sync::atomic::Ordering::SeqCst) {
                     std::thread::sleep(std::time::Duration::from_millis(150));
                     while let Ok(request) = ui.try_controller() {
-                        request.reply.send(Ok(())).unwrap();
+                        // The worker has usually stopped waiting by now.
+                        let _ = request.reply.send(Ok(()));
                         served += 1;
                     }
                 }
