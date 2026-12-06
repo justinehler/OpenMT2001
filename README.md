@@ -78,7 +78,7 @@ On Linux the folder names are case-sensitive, and the paths follow `XDG_DATA_HOM
 
 Please use the [**bug report form**](https://github.com/justinehler/OpenMT2001/issues/new/choose). It asks what you did, what you expected, what happened, your system, which download you used and which game version you have. Look at [docs/KNOWN-ISSUES.md](docs/KNOWN-ISSUES.md) first; your problem may already be listed.
 
-Show the problem in your own words. A screenshot of the problem is fine. **Never attach your game files, installers, patches or saves.** Remove personal names and paths from any log text you paste. See [SUPPORT.md](SUPPORT.md) for what the project can and cannot offer.
+Show the problem in your own words. A screenshot of OpenMT2001's own windows or error messages is fine; please describe anything that shows the game's own art or text instead of attaching it. **Never attach your game files, installers, patches or saves.** Remove personal names and paths from any log text you paste. See [SUPPORT.md](SUPPORT.md) for what the project can and cannot offer.
 
 ---
 

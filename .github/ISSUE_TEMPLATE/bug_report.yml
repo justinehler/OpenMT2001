@@ -128,7 +128,7 @@ body:
     id: screenshots
     attributes:
       label: Screenshots
-      description: Drag a screenshot of the problem into this box. Please do not attach videos or sound taken from the game, and never the game's own files.
+      description: You may attach screenshots of OpenMT2001's own windows, menus, setup dialogs and error messages. Please do not attach screenshots, videos or sound that show the game's own art, text or music, and never the game's own files. Describe what you see in your own words instead.
     validations:
       required: false
   - type: checkboxes
@@ -136,7 +136,7 @@ body:
     attributes:
       label: Before you send
       options:
-        - label: I did not attach any original game files, and I understand screenshots of the game are fine but the game's files are not.
+        - label: I did not attach any original game files, and I understand that the game's files, and pictures or sound taken from the game, must not be attached.
           required: true
         - label: I removed personal data (my name, my user folder name, anything private) from what I pasted.
           required: false
