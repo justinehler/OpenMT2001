@@ -1420,14 +1420,7 @@ impl Renderer {
             let mut range = buffer
                 .get_mapped_range_mut(..)
                 .map_err(|error| format!("map new vertex buffer: {error:?}"))?;
-            for ((vertex, out), i) in draw
-                .vertices
-                .iter()
-                .zip(range.as_chunks_mut::<56>().0)
-                .zip(0..)
-            {
-                out.copy_from_slice(bytemuck::cast_slice(&expand_vertex(draw, i, vertex)));
-            }
+            write_expanded(draw, range.slice(..));
         }
         buffer.unmap();
         Ok(buffer)
@@ -1444,14 +1437,7 @@ impl Renderer {
             .queue
             .write_buffer_with(buffer, 0, size)
             .expect("vertex buffer holds the draw (checked by the caller)");
-        for ((vertex, out), i) in draw
-            .vertices
-            .iter()
-            .zip(view.as_chunks_mut::<56>().0)
-            .zip(0..)
-        {
-            out.copy_from_slice(bytemuck::cast_slice(&expand_vertex(draw, i, vertex)));
-        }
+        write_expanded(draw, view.slice(..));
     }
 
     /// Copy camera-dependent geometry with one temporary upload allocation.
@@ -2458,6 +2444,16 @@ fn expand_vertex(draw: &TexturedDraw<'_>, i: usize, v: &[f32; 8]) -> [f32; 14] {
         out[13] = f32::from(alpha[i]) / 255.;
     }
     out
+}
+
+/// Write the draw's expanded vertices (56 bytes each) into mapped memory.
+fn write_expanded(draw: &TexturedDraw<'_>, bytes: wgpu::WriteOnly<'_, [u8]>) {
+    let (vertices, _) = bytes.into_chunks::<56>();
+    vertices.write_iter(draw.vertices.iter().enumerate().map(|(i, vertex)| {
+        let mut out = [0u8; 56];
+        out.copy_from_slice(bytemuck::cast_slice(&expand_vertex(draw, i, vertex)));
+        out
+    }));
 }
 
 fn expand_vertices(draw: &TexturedDraw<'_>) -> Result<Vec<[f32; 14]>, String> {
