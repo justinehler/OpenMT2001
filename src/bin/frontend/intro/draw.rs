@@ -829,6 +829,7 @@ impl Intro {
         self.sync_management_selection()?;
         self.poll_planning()?;
         let refresh = self.poll_session_replies()?;
+        self.flush_actor_reframes()?;
         let counter = self
             .assets
             .process_runtime

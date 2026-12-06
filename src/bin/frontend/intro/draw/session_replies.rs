@@ -438,6 +438,8 @@ impl Intro {
                                 &cameras,
                                 view.scene.fog,
                             )?;
+                            // This pass rebuilt the actor draws from their latest layers.
+                            self.actor_reframes = Default::default();
                             view.environment_tick = tick;
                             view.environment_time = Some((hour, counter));
                         }
