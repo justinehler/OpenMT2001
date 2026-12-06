@@ -817,19 +817,10 @@ mod maps_notice_tests {
             (Release::V1_4, true),
             (Release::Unrecognized, true),
         ] {
-            let entries: [(&str, Box<dyn Fn(&Path, Release)>); 2] = [
-                (
-                    "setup and refresh",
-                    Box::new(|s, r| drop(offered_maps(s, r))),
-                ),
-                (
-                    "start check",
-                    Box::new(|s, r| drop(map_still_launches(s, r, "empty.lua"))),
-                ),
-            ];
-            for (name, entry) in entries {
-                assert_eq!(raised(release, entry), expected, "{name} {release:?}");
-            }
+            let setup = raised(release, |s, r| drop(offered_maps(s, r)));
+            let start = raised(release, |s, r| drop(map_still_launches(s, r, "empty.lua")));
+            assert_eq!(setup, expected, "setup and refresh {release:?}");
+            assert_eq!(start, expected, "start check {release:?}");
         }
     }
 }

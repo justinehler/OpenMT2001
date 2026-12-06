@@ -193,6 +193,7 @@ fn player_title(feature: &str) -> &str {
         "Road models" => "Roads",
         "Transport models" => "Vehicles",
         "Camera paths" => "Opening camera",
+        "Era restoration prompts and sounds" => "Older game scripts",
         other => other,
     }
 }
