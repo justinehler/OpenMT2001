@@ -165,7 +165,7 @@ fn frame(renderer: &Renderer, batching: bool) -> (Vec<u8>, u32) {
     let mut a = renderer
         .prepare(&[draw(&first, SurfaceMode::Overlay)], camera(), None)
         .unwrap();
-    let mut b = renderer
+    let b = renderer
         .prepare(&[draw(&second, SurfaceMode::UiDepth)], camera(), None)
         .unwrap();
     let w = renderer
@@ -225,7 +225,7 @@ fn batched_overlay_frames_equal_one_submit_per_pass_and_use_fewer_submits() {
         ("mask", [255, 0, 255]),
     ] {
         assert!(
-            immediate.chunks_exact(4).any(|pixel| pixel[..3] == rgb),
+            immediate.as_chunks::<4>().0.iter().any(|pixel| pixel[..3] == rgb),
             "{name} missing from the frame"
         );
     }
