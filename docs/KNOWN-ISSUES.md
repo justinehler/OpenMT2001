@@ -18,7 +18,6 @@ Contents: [Setup and first run](#setup-and-first-run) | [Gameplay](#gameplay) | 
 
 - **In tutorials 1, 2 and 11 the information panel at the top left can be empty** while a block or building is selected, and in tutorial 11 one instruction can be skipped. Normal games show the panel as usual. Some cases were fixed; others may remain. *Affects:* all versions we tried (seen on 1.4 and 1.0). Issue [#1395](https://github.com/justinehler/OpenMT2001/issues/1395).
 - **The game can freeze for a few seconds when a building is started, appears or is completed.** It carries on by itself. Being fixed; no issue number yet.
-- **After you load a save the cash figure can show a wrong value until a little game time has passed, and the left panel shows the Welcome text.** No issue yet.
 - **The dates in the save list are shown in UTC,** not your local time. No issue yet.
 - **A damaged save or profile file gives no reason on screen.** Choosing a damaged save in the Load Game list can do nothing visible, and damaged profile files give a vague message ([#1460](https://github.com/justinehler/OpenMT2001/issues/1460), [#1461](https://github.com/justinehler/OpenMT2001/issues/1461)). *Workaround:* keep backups of your saves.
 - **Loading a save may not restore the exact view you were in when you saved.** The engine restores the city, but part of how the original switched views when loading is not reproduced yet. Issue [#20](https://github.com/justinehler/OpenMT2001/issues/20).
