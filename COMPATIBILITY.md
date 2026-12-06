@@ -196,3 +196,20 @@ lookups use an engine-owned neutral label encoded through the supplied alphabet;
 this cannot identify a shifted but in-range label. Mixed-input ignored tests
 use the common executable fixture with each older content root and short runs.
 They do not establish older-executable or full-day compatibility.
+
+## World render resolution
+
+The original rasterised the 3D world at the display resolution the player chose,
+and Direct3D picks each texture's point mip level from its on-screen size, so the
+same view reads different levels (and looks softer or crisper) at 1024x768 and at
+1280x960. The Original preset therefore draws the world at the window's own pixel
+size (`render_scale = native`), with the original per-state mip bias. Projection, picking and the UI layout stay on their
+logical coordinates and do not depend on the render size.
+
+Before this change the engine drew every frame into a fixed 1280x960 target and
+scaled it to the window, which made surfaces near a mip-level boundary (for
+example the rail-bridge girders, #501) read one level finer than the original
+does at 1024x768. The previous behaviour is still available as
+`render_scale = fixed` in the engine settings file or with `--render
+render_scale=fixed`. At a 1920x1080 window the world is finer than the
+original's largest mode; that is expected.
