@@ -61,11 +61,9 @@ Name: "{autodesktop}\OpenMT2001"; Filename: "{app}\openmt2001.exe"; WorkingDir: 
 [Run]
 Filename: "{app}\openmt2001.exe"; Description: "Run OpenMT2001"; WorkingDir: "{app}"; Flags: nowait postinstall skipifsilent
 
-[UninstallDelete]
 ; Never delete {app} recursively: Inno's uninstall log owns installed files.
-; Only this Windows user's default data folders can be removed, by opt-in.
-Type: filesandordirs; Name: "{userappdata}\OpenMT2001"; Check: ShouldRemoveUserData
-Type: filesandordirs; Name: "{localappdata}\OpenMT2001"; Check: ShouldRemoveUserData
+; Inno decides an uninstall-delete Check at INSTALL time, so an opt-in made in the uninstaller can never
+; be honoured there. The opt-in data removal is done in CurUninstallStepChanged instead (see [Code]).
 
 [Code]
 var
@@ -134,5 +132,27 @@ begin
       RemoveUserData := DeleteData.Checked;
   finally
     Dialog.Free;
+  end;
+end;
+
+// Removes one per-user data folder. The path is always the expanded constant {userappdata} or
+// {localappdata} plus the fixed name OpenMT2001, never a value read from a config file or the registry,
+// and the call refuses an empty path or one that does not end in \OpenMT2001.
+procedure RemoveUserDataFolder(Folder: String);
+begin
+  if (Length(Folder) > Length('\OpenMT2001')) and
+     (CompareText(Copy(Folder, Length(Folder) - Length('\OpenMT2001') + 1, Length('\OpenMT2001')), '\OpenMT2001') = 0) and
+     DirExists(Folder) then
+    DelTree(Folder, True, True, True);
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
+  // Only the uninstalling Windows user's data, only after the interactive opt-in checkbox.
+  // An all-users uninstall therefore never touches other users' folders.
+  if (CurUninstallStep = usPostUninstall) and ShouldRemoveUserData then
+  begin
+    RemoveUserDataFolder(ExpandConstant('{userappdata}\OpenMT2001'));
+    RemoveUserDataFolder(ExpandConstant('{localappdata}\OpenMT2001'));
   end;
 end;
