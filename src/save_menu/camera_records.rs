@@ -110,6 +110,46 @@ pub fn prepare_engine(cameras: &mut [RawRecord; 2], engine_written: bool) -> Res
     Ok(repaired)
 }
 
+/// Raw kind of the auction room camera (selected by 0x464b22 -> 0x4e06c0).
+const AUCTION_ROOM_KIND: u32 = 16;
+
+/// An engine save made while the auction room is open stores the room camera
+/// (kind 16) as the primary record. The original keeps the city camera it
+/// retains at room start inside its auction record; this engine keeps it only
+/// in the running UI, so the file has none. Give the load a city camera to
+/// return to: the saved secondary when it is a usable city view, else the
+/// start overview, entered through the strategic transition when the saved
+/// auction came from strategic view. Any other record is left untouched.
+pub fn room_return(cameras: &mut [RawRecord; 2], prior_mode: u32) -> Result<bool, String> {
+    let kind = |row: &RawRecord| u32::from_le_bytes(row[..4].try_into().unwrap());
+    if kind(&cameras[0]) != AUCTION_ROOM_KIND {
+        return Ok(false);
+    }
+    if !matches!(prior_mode, 0 | 3) {
+        return Err(format!(
+            "saved auction prior interface mode {prior_mode} is unsupported"
+        ));
+    }
+    let word = |row: &RawRecord, at: usize| f32::from_le_bytes(row[at..at + 4].try_into().unwrap());
+    let usable = |row: &RawRecord| {
+        matches!(kind(row), 6 | 11 | 12)
+            && (0x4c..0x70).step_by(4).all(|at| word(row, at).is_finite())
+            && (word(row, 0x4c) - word(row, 0x58)).hypot(word(row, 0x54) - word(row, 0x60)) > 0.001
+            && [0x64, 0x68, 0x6c].iter().any(|at| word(row, *at) != 0.)
+    };
+    let city = if usable(&cameras[1]) {
+        cameras[1]
+    } else {
+        fresh_city()?[0]
+    };
+    let mut bank = Bank::from_capture(crate::camera::bank::Capture::from_records([city, city]));
+    if prior_mode == 3 {
+        bank.strategic_after_ui_clear(&mut 0);
+    }
+    *cameras = bank.capture().into_records();
+    Ok(true)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -325,5 +365,47 @@ mod tests {
             expected[0xa4..0xa8].copy_from_slice(&400f32.to_le_bytes());
             assert_eq!(repaired, expected);
         }
+    }
+
+    #[test]
+    fn a_save_made_in_the_auction_room_gets_a_city_camera_to_return_to() {
+        let mut city = fresh_city().unwrap()[0];
+        city[..4].copy_from_slice(&12u32.to_le_bytes());
+        for (at, value) in [(0x4c, 90f32), (0x58, 10.), (0x64, 0.)] {
+            city[at..at + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        city[0x68..0x6c].copy_from_slice(&1f32.to_le_bytes());
+        let mut room = fresh_city().unwrap()[0];
+        room[..4].copy_from_slice(&16u32.to_le_bytes());
+        let kind = |row: &RawRecord| u32::from_le_bytes(row[..4].try_into().unwrap());
+
+        // Any other primary is left alone.
+        let mut rows = [city, room];
+        assert!(!room_return(&mut rows, 0).unwrap());
+        assert_eq!(rows, [city, room]);
+
+        // City view: a usable saved secondary becomes the return primary.
+        let mut rows = [room, city];
+        assert!(room_return(&mut rows, 0).unwrap());
+        assert_eq!(rows, [city, city]);
+
+        // No usable secondary (never-entered strategic storage): start overview.
+        for secondary in [[0; 196], room] {
+            let mut rows = [room, secondary];
+            assert!(room_return(&mut rows, 0).unwrap());
+            assert_eq!(rows, fresh_city().unwrap());
+        }
+
+        // Strategic view: the strategic primary over the city return record.
+        let mut rows = [room, city];
+        assert!(room_return(&mut rows, 3).unwrap());
+        assert_eq!((kind(&rows[0]), rows[1]), (4, city));
+        let mut expected =
+            Bank::from_capture(crate::camera::bank::Capture::from_records([city; 2]));
+        expected.strategic_after_ui_clear(&mut 0);
+        assert_eq!(rows, expected.capture().into_records());
+
+        let mut rows = [room, city];
+        assert!(room_return(&mut rows, 1).is_err());
     }
 }
