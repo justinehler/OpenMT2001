@@ -58,8 +58,8 @@ use ./openmt2001 --setup to open setup; without it, missing game paths produce
 text explaining how to run setup. Later terminal launches use saved paths.
 Linux needs ALSA, xkbcommon, an XDG Desktop Portal backend for file pickers,
 and zenity for setup messages. Install them with your package manager.
-If zenity is missing, OpenMT2001 opens a small window that says so and
-how to install it; do that and start again.
+If you double-click OpenMT2001 and nothing appears, zenity is probably
+missing: install it and start again.
 @@ setup
 FIRST START
 A setup window asks you to pick your installed game folder, disc or ISO.
