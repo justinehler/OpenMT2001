@@ -29,10 +29,14 @@ impl Intro {
                         self.renderer.fingerprint(&prepared)?,
                         self.renderer.fingerprint(&fresh)?,
                     );
-                    let different: Vec<_> =
-                        (0..kept.len()).filter(|&i| kept[i] != expected[i]).collect();
+                    let different: Vec<_> = (0..kept.len())
+                        .filter(|&i| kept[i] != expected[i])
+                        .collect();
                     if different.is_empty() {
-                        eprintln!("RETAIN verified: {} draws equal a fresh prepare", kept.len());
+                        eprintln!(
+                            "RETAIN verified: {} draws equal a fresh prepare",
+                            kept.len()
+                        );
                     } else {
                         eprintln!(
                             "RETAIN MISMATCH: {} of {} draws differ, first {:?}: kept {:?} fresh {:?}",
@@ -47,7 +51,10 @@ impl Intro {
                 return Ok((prepared, true));
             }
         }
-        Ok((self.renderer.prepare(draws, scene.camera, scene.fog)?, false))
+        Ok((
+            self.renderer.prepare(draws, scene.camera, scene.fog)?,
+            false,
+        ))
     }
 
     pub(super) fn receive_loading(
@@ -781,19 +788,17 @@ impl Intro {
                                 // The failed snapshot wrote into the retained
                                 // view's GPU buffers: make them match its scene.
                                 if let Some(previous) = &mut self.inspection {
-                                    let draws: Vec<_> = previous
-                                        .scene
-                                        .draws
-                                        .iter()
-                                        .map(|d| d.borrowed())
-                                        .collect();
+                                    let draws: Vec<_> =
+                                        previous.scene.draws.iter().map(|d| d.borrowed()).collect();
                                     match self.renderer.prepare(
                                         &draws,
                                         previous.scene.camera,
                                         previous.scene.fog,
                                     ) {
                                         Ok(rebuilt) => previous.prepared = rebuilt,
-                                        Err(error) => eprintln!("Retained scene rebuild failed: {error}"),
+                                        Err(error) => {
+                                            eprintln!("Retained scene rebuild failed: {error}")
+                                        }
                                     }
                                 }
                             }
