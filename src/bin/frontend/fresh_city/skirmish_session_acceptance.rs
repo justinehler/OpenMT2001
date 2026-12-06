@@ -321,7 +321,7 @@ fn original_goodspread_skirmish_prices_match_the_original_start() {
     let process = crate::live_host::process_runtime::startup(&executable, "")
         .unwrap()
         .0;
-    let mut session = Session::initialize_skirmish_with_style_in_process(
+    let session = Session::initialize_skirmish_with_style_in_process(
         Inputs {
             tree_locators: None,
             image: &image,
