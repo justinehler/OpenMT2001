@@ -1,5 +1,8 @@
 use crate::chat_panel::{InspectionKey, inspection_key_route};
 use crate::present::Presenter;
+use openmt_frontend::window_placement::{
+    DEFAULT_WINDOW, WantedSize, fit_window, shrunk_to_monitor,
+};
 use openmt2001::content_path::ContentPath as _;
 use openmt2001::stall::SenderExt;
 use std::{
@@ -614,11 +617,6 @@ impl App {
                 "Loading original 3D intro"
             ][self.stage]
         );
-        if self.stage == 3
-            && let Some(p) = &self.presenter
-        {
-            p.set_title("OpenMT2001 - loading original intro");
-        }
     }
 }
 impl ApplicationHandler for App {
@@ -626,8 +624,8 @@ impl ApplicationHandler for App {
         if self.presenter.is_some() {
             return;
         }
-        let attributes = Window::default_attributes()
-            .with_title(openmt_frontend::build_info::window_title("OpenMT2001"));
+        let attributes =
+            Window::default_attributes().with_title(openmt_frontend::build_info::window_title());
         #[cfg(target_os = "linux")]
         let attributes = {
             use winit::platform::{
@@ -637,20 +635,48 @@ impl ApplicationHandler for App {
                 WindowAttributesExtX11::with_name(attributes, "openmt2001", "openmt2001");
             WindowAttributesExtWayland::with_name(attributes, "openmt2001", "openmt2001")
         };
-        let attributes = match self.window_size {
-            Some((width, height)) => {
+        let wanted = match self.window_size {
+            Some((width, height)) => WantedSize::Physical(width, height),
+            None => DEFAULT_WINDOW,
+        };
+        let borderless =
+            self.render_settings.window_mode == crate::render_settings::WindowMode::Borderless;
+        // Where the system names the usable area (Windows) the window is made
+        // hidden, then fitted into that area and centred. Elsewhere it opens
+        // exactly as the wanted size says, where the system puts it, unless
+        // the monitor is smaller than that size.
+        let fit_after_creation = cfg!(windows) && !borderless;
+        let shrunk = if cfg!(windows) || borderless {
+            None
+        } else {
+            event_loop
+                .primary_monitor()
+                .or_else(|| event_loop.available_monitors().next())
+                .and_then(|monitor| shrunk_to_monitor(wanted, &monitor))
+        };
+        let attributes = match (shrunk, wanted) {
+            (Some((width, height)), _) | (None, WantedSize::Physical(width, height)) => {
                 attributes.with_inner_size(winit::dpi::PhysicalSize::new(width, height))
             }
-            None => attributes.with_inner_size(winit::dpi::LogicalSize::new(960., 720.)),
+            (None, WantedSize::Logical(width, height)) => attributes.with_inner_size(
+                winit::dpi::LogicalSize::new(f64::from(width), f64::from(height)),
+            ),
         };
-        let attributes =
-            if self.render_settings.window_mode == crate::render_settings::WindowMode::Borderless {
-                attributes.with_fullscreen(Some(winit::window::Fullscreen::Borderless(None)))
-            } else {
-                attributes
-            };
+        let attributes = if borderless {
+            attributes.with_fullscreen(Some(winit::window::Fullscreen::Borderless(None)))
+        } else if fit_after_creation {
+            // Hidden until fitted, so it never shows at a size that runs off
+            // the edge.
+            attributes.with_visible(false)
+        } else {
+            attributes
+        };
         let result = (|| -> Result<Presenter, Error> {
             let window = Arc::new(event_loop.create_window(attributes)?);
+            if fit_after_creation {
+                fit_window(&window, wanted);
+                window.set_visible(true);
+            }
             pollster::block_on(Presenter::with_settings(window, &self.render_settings))
         })();
         match result {
@@ -1123,9 +1149,6 @@ impl App {
                                             .as_ref()
                                             .unwrap()
                                             .reset_presentation_profile();
-                                        self.presenter.as_ref().unwrap().set_title(
-                                            "OpenMT2001 - original 3D intro / main menu",
-                                        );
                                         eprintln!("Boot stage: original 3D intro");
                                     }
                                     Err(e) => {
