@@ -1,6 +1,6 @@
 # Known issues
 
-Last checked against the nightly of 2026-12-06 (built from main 09dfee4).
+Last checked against the nightly of 2026-12-06 (built from main 60f6777).
 
 This is a plain list of the problems we have confirmed in the alpha, and a way around each one when we know one. Issue numbers link to GitHub; you need no account to read them. If you hit something that is not here, please [open a bug report](https://github.com/justinehler/OpenMT2001/issues/new/choose).
 
@@ -18,7 +18,6 @@ Contents: [Setup and first run](#setup-and-first-run) | [Gameplay](#gameplay) | 
 - **A short hitch (about 0.2 to 0.8 seconds) remains when a building is started, appears or is finished, or a business changes.** On a heavily loaded computer it can last up to about a second. It carries on by itself ([#1505](https://github.com/justinehler/OpenMT2001/issues/1505) and the later hourly-hitch fix).
 - **The dates in the save list are shown in UTC** (a world time standard), not your local time. No issue yet.
 - **Loading a save may not restore the exact view you were in when you saved.** The city comes back, but you may land in a different view than the one you saved in. Issue [#20](https://github.com/justinehler/OpenMT2001/issues/20).
-- **New games start with lower business rents and building values than the original** (about half). Games loaded from saves made by the original are not affected. A fix is in progress. No issue yet.
 
 ## Game versions 1.0, 1.2 and 1.3
 
@@ -36,7 +35,6 @@ All four versions play by the 1.4 rules. Choosing an older source does **not** g
 ### Windows
 
 - **"Windows protected your PC" appears when you start the installer or the game.** The build is not code-signed. Click **More info**, then **Run anyway**. See the [README](../README.md#get-it) for why.
-- **The game window can open larger than a small (1024x768) screen, and its title bar shows developer text.** Maximise it with the Windows key and the up arrow. *Affects:* Windows. No issue yet.
 
 ### Linux
 
