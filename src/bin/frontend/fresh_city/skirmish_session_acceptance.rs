@@ -251,6 +251,149 @@ fn original_net1_skirmish_session() {
     );
     assert!(host.failure.is_none(), "{:?}", host.failure);
 }
+/// A fresh Skirmish on goodspread (Number of Sales 2000, Easy, one computer)
+/// prices its first businesses and buildings as the original's own start
+/// save of that setup does: the descriptor table holds the default Block
+/// prestige when the world reset copies it into the live blocks, before the
+/// level script creates a business. Rents and building values are equal at
+/// tick 0 and in the original's save from tick 305, before the computer's
+/// first move.
+#[test]
+#[ignore = "requires supplied original assets and the original's Skirmish start save"]
+fn original_goodspread_skirmish_prices_match_the_original_start() {
+    let read = |key| fs::read(openmt2001::fixtures::path(key)).unwrap();
+    let executable = read("OPENMT2001_EXE");
+    let directory = read("OPENMT2001_ARCHIVE_DIR");
+    let archive = read("OPENMT2001_ARCHIVE_BIN");
+    let build = read("OPENMT2001_BUILD_FILE");
+    let _sun = read("OPENMT2001_SUNCOLS");
+    let parameters = read("OPENMT2001_PARAMETERS");
+    let timetable = read("OPENMT2001_TIMETABLE");
+    let image = openmt2001::pe::PeImage::parse(&executable).unwrap();
+    let board = openmt2001::board::Board::from_v14(&image).unwrap();
+    let file = openmt2001::build_file::BuildFile::parse(&build).unwrap();
+    let index = openmt2001::archive::ArchiveIndex::parse(&directory, archive.len() as u64).unwrap();
+    let default_path = openmt2001::fixtures::path("DEFAULT_SETTINGS");
+    let scripts = default_path.parent().unwrap().parent().unwrap();
+    let language = openmt2001::fixtures::path("EXE")
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join("US/language/usa");
+
+    let names = character_names(&image, &language).unwrap();
+    use openmt2001::skirmish::roster::{Kind, Participant};
+    let mut catalog = crate::campaign_store::load_catalog(&image, scripts).unwrap();
+    let launch = SkirmishLaunch {
+        level_id: 300001,
+        directory: "net1".into(),
+        map: "goodspread.lua".into(),
+        objective_kind: 6,
+        target: 2000.,
+        difficulty: 0,
+        participants: vec![
+            Participant {
+                kind: Kind::Human,
+                token: Some(0),
+                name: b"Fixture Player".to_vec(),
+                ready: true,
+                difficulty: 0,
+            },
+            Participant {
+                kind: Kind::Ai,
+                token: Some(1),
+                name: names[1].clone(),
+                ready: true,
+                difficulty: 0,
+            },
+        ],
+    };
+    let scratch = openmt2001::fixtures::ScratchDirectory::new("SKIRMISH_START");
+    let profile = crate::campaign_store::profile_path(&scratch.0, b"Fixture Player");
+    crate::campaign_store::load_progress(&mut catalog, &profile).unwrap();
+    let installer = openmt2001::fixtures::path("PARAMETERS");
+    let style = crate::block_sidewalk_labels::load_style(
+        &image,
+        installer.parent().unwrap().parent().unwrap(),
+    )
+    .unwrap();
+    let process = crate::live_host::process_runtime::startup(&executable, "")
+        .unwrap()
+        .0;
+    let mut session = Session::initialize_skirmish_with_style_in_process(
+        Inputs {
+            tree_locators: None,
+            image: &image,
+            board: &board,
+            file: &file,
+            people: openmt2001::people::PeopleModels::load(&image, &index, &archive).unwrap(),
+            vehicle_models: openmt2001::traffic::road::models::Models::from_original(
+                &image, &index, &archive,
+            )
+            .unwrap(),
+            transport_models: openmt2001::traffic::models::Models::from_original(
+                &image, &index, &archive,
+            )
+            .unwrap(),
+            road_routes: std::fs::read(openmt2001::fixtures::path("ROAD_ROUTE_TABLE")).unwrap(),
+            scripts,
+            parameters: std::str::from_utf8(&parameters).unwrap(),
+            era_styles: load_era_styles(
+                Path::new(&openmt2001::fixtures::path("PARAMETERS"))
+                    .parent()
+                    .unwrap(),
+            )
+            .unwrap(),
+            timetable: std::str::from_utf8(&timetable).unwrap(),
+            scenario: "NET1",
+            difficulty: 0,
+            selected_character: 0,
+            profile_name: b"Fixture Player",
+            character_names: &names,
+        },
+        Policy {
+            seed: 0x12345678,
+            auxiliary_prior_bytes: [0; 0x11c],
+        },
+        catalog,
+        launch,
+        Some(profile.clone()),
+        &style,
+        Some(process.clone()),
+    )
+    .unwrap();
+    let original = fs::read(openmt2001::fixtures::path("SKIRMISH_SALES_START")).unwrap();
+    let original = openmt2001::save::SaveFile::parse(&original).unwrap();
+    let section = |tag| {
+        original
+            .sections
+            .iter()
+            .find(|s| s.tag == tag)
+            .unwrap()
+            .payload
+    };
+    let (businesses, buildings) = (section(0x20), section(4));
+    let mut priced = 0;
+    for (slot, row) in session.world.ledgers.businesses.iter().enumerate() {
+        let saved = &businesses[slot * 0x220..(slot + 1) * 0x220];
+        assert_eq!(row[0x21c], saved[0x21c], "business {slot} active");
+        if saved[0x21c] != 0 {
+            assert_eq!(row[0x18..0x1a], saved[0x18..0x1a], "business {slot} rent");
+            priced += 1;
+        }
+    }
+    assert_eq!(priced, 38);
+    for (slot, record) in session.world.buildings.iter().enumerate() {
+        let at = slot * 0x40 + 0x38;
+        assert_eq!(
+            record[0x38..0x3c],
+            buildings[at..at + 4],
+            "building {slot} value"
+        );
+    }
+}
+
 #[test]
 #[ignore = "requires supplied originals; bounded net1 cold reload Host continuation"]
 fn original_net1_skirmish_cold_reload_continuation() {
