@@ -13,9 +13,7 @@ fn native(cash: u32) -> Vec<u8> {
 fn kind(capture: Capture) -> u32 {
     u32::from_le_bytes(capture.records()[0][..4].try_into().unwrap())
 }
-fn view_in_strategic_view(
-    publisher: camera_source::Publisher,
-) -> (Inspection, camera_producer::Initial) {
+fn view_in_strategic_view(publisher: camera_source::Publisher) -> (Inspection, Initial) {
     let mut view = camera_live::host_primary_containing_tests::inspection_products(
         openmt2001::render_scene::Scene::routing_test_fixture(),
         [0.; 4],
@@ -26,10 +24,8 @@ fn view_in_strategic_view(
         crate::era_audio::Assets::routing_test_fixture(),
         crate::gameplay_sound::Assets::default(),
     );
-    let initial =
-        camera_producer::Initial::prepare(None, Some(0), camera_producer::Controls::read(&view))
-            .unwrap();
-    let mut parked = Some(camera_producer::new_process_owner().unwrap());
+    let initial = Initial::prepare(None, Some(0), Controls::read(&view)).unwrap();
+    let mut parked = Some(new_process_owner().unwrap());
     let mut producer = Producer::attach(&mut parked, publisher, &initial).unwrap();
     let entered = producer
         .navigate(
