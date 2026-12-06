@@ -992,6 +992,9 @@ impl Menu {
         if !self.single.notices.is_empty() {
             return Some(self.single.notices.remove(0));
         }
+        if !self.load.notices.is_empty() {
+            return Some(self.load.notices.remove(0));
+        }
         let mut posted = self.user_notices.borrow_mut();
         (!posted.is_empty()).then(|| posted.remove(0))
     }

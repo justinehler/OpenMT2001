@@ -202,6 +202,58 @@ pub fn survey_folders(root: &Path) -> Vec<String> {
     notices
 }
 
+/// Why a write or read failed, in a few plain words, from the system's own
+/// error text (its number is the same on every platform's text).
+pub fn why(error: &str) -> &'static str {
+    let has = |number: u32| error.contains(&format!("(os error {number})"));
+    if has(13) || has(1) || error.to_ascii_lowercase().contains("permission denied") {
+        "you do not have permission to use it"
+    } else if has(30) || error.to_ascii_lowercase().contains("read-only") {
+        "it is read-only"
+    } else if has(28) || has(112) || error.to_ascii_lowercase().contains("no space") {
+        "the disk is full"
+    } else if has(20) || has(21) {
+        "a file is in its place"
+    } else {
+        "the disk reported a problem"
+    }
+}
+
+/// The game could not be saved into `folder`.
+pub fn save_failed(folder: &Path, error: &str) -> String {
+    format!(
+        "The game could not be saved. The folder {} cannot be written to because {}. Nothing was overwritten and the game is still running. Fix the folder and use Save Game again. {CONTINUE}",
+        shown(folder),
+        why(error)
+    )
+}
+
+/// A saved game could not be deleted from `folder`.
+pub fn delete_failed(folder: &Path, error: &str) -> String {
+    format!(
+        "The saved game could not be deleted from {} because {}. Nothing was changed. {CONTINUE}",
+        shown(folder),
+        why(error)
+    )
+}
+
+/// The list of saves in `folder` could not be read, so the Load list is
+/// empty or incomplete.
+pub fn saves_cannot_be_listed(folder: &Path, error: &str) -> String {
+    format!(
+        "Your saved games in {} could not be listed because {}. Nothing was changed. Your saves are still there; fix the folder and open Load Game again. {CONTINUE}",
+        shown(folder),
+        why(error)
+    )
+}
+
+/// One line (at most `limit` characters) for a screen with room for little:
+/// the player list or another file could not be written.
+pub fn write_failed_line(what: &str, error: &str, limit: usize) -> String {
+    let line = format!("{what} not saved: {}.", why(error));
+    line.chars().take(limit).collect()
+}
+
 const CONTINUE: &str = "Click or press Enter to go on.";
 
 /// The player list (`profiles.txt`) cannot be read.
@@ -269,6 +321,28 @@ mod tests {
 
     fn dir() -> tempfile::TempDir {
         tempfile::tempdir().unwrap()
+    }
+
+    #[test]
+    fn failures_are_explained_in_plain_words() {
+        assert!(why("x: Permission denied (os error 13)").contains("permission"));
+        assert!(why("Read-only file system (os error 30)").contains("read-only"));
+        assert!(why("No space left on device (os error 28)").contains("full"));
+        assert!(why("Not a directory (os error 20)").contains("in its place"));
+        assert!(why("whatever").contains("disk reported"));
+        let folder = Path::new("a/saves");
+        for text in [
+            save_failed(folder, "Permission denied (os error 13)"),
+            delete_failed(folder, "Permission denied (os error 13)"),
+            saves_cannot_be_listed(folder, "Permission denied (os error 13)"),
+        ] {
+            assert!(text.contains("a/saves"), "{text}");
+            assert!(text.is_ascii() && text.len() < 400, "{text}");
+            assert!(!text.contains("os error"), "{text}");
+        }
+        assert!(
+            write_failed_line("Player list", "Permission denied (os error 13)", 60).len() <= 60
+        );
     }
 
     #[test]

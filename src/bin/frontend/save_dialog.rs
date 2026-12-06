@@ -604,6 +604,9 @@ pub struct View {
     /// The last engine-side failure. The original has no failure text for
     /// saving or deleting, so it is logged rather than drawn.
     pub message: Option<String>,
+    /// What the player is told when a save, a delete or the list fails (see
+    /// `user_files`); the window shows each once.
+    pub notices: Vec<String>,
 }
 impl View {
     /// The pointer group drops selection while Right is held (0x43c8e0).
@@ -1219,7 +1222,13 @@ impl View {
         self.busy = false;
         match result {
             Ok(_) => self.refresh_rows(profile_root),
-            Err(error) => self.fail(format!("Save failed: {error}")),
+            Err(error) => {
+                self.notices.push(openmt2001::user_files::save_failed(
+                    &profile_root.join("saves"),
+                    &error,
+                ));
+                self.fail(format!("Save failed: {error}"))
+            }
         }
     }
     /// A finished Delete. Like a write, it rebuilds the rows, clears the
@@ -1229,7 +1238,13 @@ impl View {
         self.busy = false;
         match result {
             Ok(()) => self.refresh_rows(profile_root),
-            Err(error) => self.fail(format!("Delete failed: {error}")),
+            Err(error) => {
+                self.notices.push(openmt2001::user_files::delete_failed(
+                    &profile_root.join("saves"),
+                    &error,
+                ));
+                self.fail(format!("Delete failed: {error}"))
+            }
         }
     }
     /// Re-enumerates the profile's saves with no row selected (0x497660).
@@ -1267,6 +1282,47 @@ mod tests {
         view.ui_tick = view.ui_tick.wrapping_add(1);
         view.service_held(assets, point)
     }
+    #[test]
+    fn a_failed_save_or_delete_tells_the_player_which_folder_and_why() {
+        let root = std::path::Path::new("profiles/ab");
+        let mut view = View::default();
+        view.saved(
+            Err("Create V2 save: Permission denied (os error 13)".into()),
+            root,
+        );
+        view.deleted(
+            Err("Delete V2 save: Read-only file system (os error 30)".into()),
+            root,
+        );
+        assert_eq!(view.notices.len(), 2);
+        assert!(
+            view.notices[0].contains("could not be saved"),
+            "{}",
+            view.notices[0]
+        );
+        assert!(view.notices[0].contains("ab/saves"), "{}", view.notices[0]);
+        assert!(
+            view.notices[0].contains("permission"),
+            "{}",
+            view.notices[0]
+        );
+        assert!(
+            view.notices[0].contains("still running"),
+            "{}",
+            view.notices[0]
+        );
+        assert!(
+            view.notices[1].contains("could not be deleted"),
+            "{}",
+            view.notices[1]
+        );
+        assert!(view.notices[1].contains("read-only"), "{}", view.notices[1]);
+        assert!(!view.busy);
+        for notice in &view.notices {
+            assert!(notice.is_ascii() && notice.len() < 400, "{notice}");
+        }
+    }
+
     #[test]
     fn both_scrollbars_follow_held_pointer_and_keep_the_last_sample_on_release() {
         let tab = ui::synthetic_text_font(6, 10);

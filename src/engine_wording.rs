@@ -92,6 +92,31 @@ pub fn load_failed_notice(save: &str, problem: &str) -> Notice {
     }
 }
 
+/// Load Game refusal for a save file that cannot be read as a save at all
+/// (cut short, overwritten, or damaged in its header). `save` is the saved
+/// game's name. The player is told the file was left as it was.
+pub fn damaged_save_notice(save: &str) -> Notice {
+    Notice {
+        title: b"Load failed".to_vec(),
+        body: format!(
+            "The saved game {save} did not open.\nThis save file is damaged or incomplete.\nThe save itself was left as it was.\nPick another save, or move this one\nout of the saves folder."
+        )
+        .into_bytes(),
+    }
+}
+
+/// Load Game refusal for a save file the disk would not give up: `why` is a
+/// few plain words from `user_files::why`.
+pub fn unreadable_save_notice(save: &str, why: &str) -> Notice {
+    Notice {
+        title: b"Load failed".to_vec(),
+        body: format!(
+            "The saved game {save} did not open.\nThe file could not be read because\n{why}.\nThe save itself was left as it was.\nFix that, or pick another save."
+        )
+        .into_bytes(),
+    }
+}
+
 /// Hover caption of a picked scene object, by descriptor kind. Other kinds
 /// take their captions from the language bank.
 pub fn descriptor_caption(kind: u16) -> Option<&'static [u8]> {

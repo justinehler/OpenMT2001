@@ -12,6 +12,12 @@ pub(crate) enum Failure {
     UnavailableLevel(u32),
     Incompatible,
     UnsupportedAuction,
+    /// The save file itself cannot be read as a save (truncated, zeroed,
+    /// trailing data, a bad header or extension). The text is for the log.
+    Damaged(String),
+    /// The save file could not be read from disk (permissions, a fault). The
+    /// text is for the log.
+    Unreadable(String),
     Storage(String),
 }
 
@@ -65,7 +71,9 @@ impl std::fmt::Display for Failure {
             Self::UnsupportedAuction => {
                 f.write_str("Loading an original save made during an auction is not supported yet.")
             }
-            Self::Storage(error) => f.write_str(error),
+            Self::Damaged(error) | Self::Unreadable(error) | Self::Storage(error) => {
+                f.write_str(error)
+            }
         }
     }
 }
@@ -137,15 +145,24 @@ pub(crate) fn validate<'a>(
     compatibility: &[u8],
     catalog: &Catalog,
 ) -> Result<(SaveFile<'a>, usize, [u32; 4]), Failure> {
-    let save = SaveFile::parse(bytes)?;
+    let damaged = Failure::Damaged;
+    let save = SaveFile::parse(bytes).map_err(damaged)?;
     let header = save
         .sections
         .first()
-        .ok_or("save has no compatibility record")?;
+        .ok_or_else(|| Failure::Damaged("save has no compatibility record".into()))?;
     if header.tag != 1 || header.payload != compatibility {
         return Err(Failure::Incompatible);
     }
-    let metadata = save.level_metadata()?;
+    let metadata = save.level_metadata().map_err(Failure::Damaged)?;
+    // The engine's own runtime records, when present, must be readable too.
+    if let Some(extension) =
+        openmt2001::save::extension::Extension::parse(&save).map_err(Failure::Damaged)?
+    {
+        extension
+            .validate_runtime_section_set()
+            .map_err(Failure::Damaged)?;
+    }
     let index = catalog
         .find(metadata[0])
         .ok_or(Failure::UnavailableLevel(metadata[0]))?;
@@ -182,6 +199,11 @@ impl Messages {
                 .clone()
                 .unwrap_or_else(engine_wording::incompatible_save_notice),
             Failure::UnsupportedAuction => engine_wording::unsupported_auction_save_notice(),
+            Failure::Damaged(_) => engine_wording::damaged_save_notice(&plain(save, 28)),
+            Failure::Unreadable(detail) => engine_wording::unreadable_save_notice(
+                &plain(save, 28),
+                openmt2001::user_files::why(detail),
+            ),
             Failure::Storage(detail) => {
                 engine_wording::load_failed_notice(&plain(save, 28), &problem_line(detail))
             }
@@ -317,6 +339,7 @@ mod tests {
             visible: true,
             busy: false,
             request: None,
+            notices: Vec::new(),
             message: None,
             delete_confirmation: None,
             refusal_messages: Messages {
@@ -419,9 +442,9 @@ mod tests {
         load.request.take();
         let bytes = fs::read(&path).unwrap();
         let failure = validate(&bytes, &[1; 40], &catalog).unwrap_err();
-        assert!(matches!(failure, Failure::Storage(_)));
+        assert!(matches!(failure, Failure::Damaged(_)));
         load.refuse(failure);
-        // A storage failure is shown to the player too, not only logged.
+        // A damaged save is shown to the player too, not only logged.
         assert!(load.visible && !load.busy && load.prompt_pending());
         assert!(
             load.message
@@ -441,6 +464,127 @@ mod tests {
             String::from_utf8(bytes.unwrap().to_vec()).unwrap()
         };
         (text(script.title), text(script.body))
+    }
+
+    /// Every way a save file can be damaged: chosen in the list, it gets a
+    /// notice in the window that names the save and says the file is
+    /// damaged, the list stays, and the file is not touched.
+    #[test]
+    fn a_damaged_save_is_explained_in_the_window_and_left_alone() {
+        let catalog = catalog();
+        let good = save(7, 1);
+        let mut cases: Vec<(String, Vec<u8>)> = vec![
+            ("empty".into(), Vec::new()),
+            ("zeros".into(), vec![0; good.len()]),
+            ("one zero".into(), vec![0]),
+            ("trailing data".into(), [good.clone(), vec![9; 7]].concat()),
+            (
+                "garbage".into(),
+                (0..300u32).map(|n| (n * 31 % 251) as u8).collect(),
+            ),
+            ("bad header word".into(), {
+                let mut bytes = good.clone();
+                bytes[0] = 0x7f;
+                bytes
+            }),
+        ];
+        for cut in [1, 4, 7, 8, 20, 47, good.len() - 1] {
+            cases.push((format!("cut at {cut}"), good[..cut].to_vec()));
+        }
+        for (what, bytes) in cases {
+            let root = openmt2001::fixtures::unique_scratch("LOAD_DAMAGED_SAVE");
+            let path = root.join("ab.sav");
+            fs::write(&path, &bytes).unwrap();
+            let mut load = load(path.clone());
+            load.chosen = Some(0);
+            load.request = Some(path.clone());
+            let failure = validate(&bytes, &[1; 40], &catalog).unwrap_err();
+            assert!(
+                matches!(failure, Failure::Damaged(_) | Failure::Incompatible),
+                "{what}: {failure:?}"
+            );
+            if matches!(failure, Failure::Incompatible) {
+                continue; // that has its own original notice
+            }
+            load.refuse(failure);
+            assert!(
+                load.visible && !load.busy && load.prompt_pending(),
+                "{what}"
+            );
+            let (title, body) = notice_text(&load);
+            assert_eq!(title, "Load failed", "{what}");
+            assert!(body.contains("ab"), "{what}: {body}");
+            assert!(body.contains("damaged or incomplete"), "{what}: {body}");
+            assert!(body.contains("left as it was"), "{what}: {body}");
+            assert!(!body.contains("--setup"), "{what}: {body}");
+            assert!(body.is_ascii(), "{what}");
+            // The player answers it and is back on the same list.
+            load.activate(0);
+            assert!(load.visible && !load.prompt_pending() && load.chosen == Some(0));
+            assert_eq!(fs::read(&path).unwrap(), bytes, "{what}: file untouched");
+            let _ = fs::remove_dir_all(root);
+        }
+        assert!(validate(&good, &[1; 40], &catalog).is_ok());
+    }
+
+    #[test]
+    fn a_save_the_disk_will_not_give_is_a_notice_that_says_why() {
+        for (detail, why) in [
+            ("a.sav: Permission denied (os error 13)", "permission"),
+            ("a.sav: Input/output error (os error 5)", "disk reported"),
+        ] {
+            let mut load = load(PathBuf::from("ab.sav"));
+            load.chosen = Some(0);
+            load.request = Some(PathBuf::from("ab.sav"));
+            load.refuse(Failure::Unreadable(detail.into()));
+            assert!(load.visible && !load.busy && load.prompt_pending());
+            let (title, body) = notice_text(&load);
+            assert_eq!(title, "Load failed");
+            assert!(body.contains("ab") && body.contains(why), "{body}");
+            assert!(body.contains("left as it was"), "{body}");
+            load.activate(0);
+            assert!(load.visible && !load.prompt_pending() && load.chosen == Some(0));
+        }
+    }
+
+    /// The Load list when the saves folder cannot be opened: a notice that
+    /// names the folder, an empty list, no exit, and a good folder beside a
+    /// bad entry still lists its saves.
+    #[cfg(unix)]
+    #[test]
+    fn a_saves_folder_that_cannot_be_opened_is_named_and_the_screen_stays_usable() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = openmt2001::fixtures::unique_scratch("LOAD_FOLDER_DENIED");
+        let locked = root.join("locked");
+        let open = root.join("open");
+        fs::create_dir_all(&locked).unwrap();
+        fs::create_dir_all(&open).unwrap();
+        fs::write(open.join("good.sav"), save(7, 1)).unwrap();
+        // A saved game that is an alias to nowhere does not hide the others.
+        std::os::unix::fs::symlink(root.join("nowhere.sav"), open.join("dangling.sav")).unwrap();
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0)).unwrap();
+        let denied = fs::read_dir(&locked).is_err();
+        let mut load = load(PathBuf::from("x.sav"));
+        load.entries.clear();
+        load.directories = vec![locked.clone(), open.clone()];
+        load.profile_root = root.join("profile");
+        load.app_root = root.clone();
+        load.open();
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(load.visible, "the Load screen stays up");
+        assert!(
+            load.entries.iter().any(|entry| entry.name == "good"),
+            "the readable folder is still listed"
+        );
+        if denied {
+            assert_eq!(load.notices.len(), 1, "{:?}", load.notices);
+            let notice = &load.notices[0];
+            assert!(notice.contains("locked"), "{notice}");
+            assert!(notice.contains("permission"), "{notice}");
+            assert!(notice.contains("Nothing was changed"), "{notice}");
+            assert!(notice.is_ascii() && notice.len() < 400, "{notice}");
+        }
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]
