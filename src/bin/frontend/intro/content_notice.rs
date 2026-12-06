@@ -85,7 +85,7 @@ impl Overlay {
         Some([
             format!(
                 "Game files: {} ({}/{})",
-                notice.feature,
+                openmt2001::content_notice::player_title(&notice.feature),
                 index + 1,
                 notices.len()
             ),
@@ -355,6 +355,20 @@ mod tests {
 #[cfg(test)]
 mod decoder_notice_tests {
     use super::*;
+    #[test]
+    fn older_era_skip_never_reaches_the_banner_and_detail_never_shows() {
+        use openmt2001::content_notice::{Feature, once};
+        let report = Report::default();
+        let _scope = report.enter();
+        once(Feature::Era, "older script asked for a prompt");
+        let overlay = Overlay::default();
+        assert!(overlay.lines(&report, 0, None).is_none());
+        once(Feature::Labels, "internal row layout detail");
+        let lines = overlay.lines(&report, 1, None).unwrap();
+        assert_eq!(lines[0], "Game files: On-screen text (1/1)");
+        assert!(!lines.join(" ").contains("internal"));
+        assert!(lines[1].contains("language files"));
+    }
     #[test]
     fn missing_decoder_recovery_reaches_the_banner_once() {
         let report = Report::default();
