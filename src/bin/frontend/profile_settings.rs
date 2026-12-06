@@ -229,7 +229,7 @@ mod tests {
             let notice = notice.unwrap_or_else(|| panic!("{what}: no notice"));
             assert!(notice.contains("options file"), "{what}: {notice}");
             assert!(notice.contains(".damaged"), "{what}: {notice}");
-            assert!(notice.contains("standard options"), "{what}: {notice}");
+            assert!(notice.contains("standard choices"), "{what}: {notice}");
             assert!(notice.is_ascii() && notice.len() < 400, "{what}: {notice}");
             assert!(!path.exists(), "{what}");
             let moved = path.with_file_name(format!(

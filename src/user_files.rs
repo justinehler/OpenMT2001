@@ -326,12 +326,12 @@ pub fn folder_cannot_be_opened(folder: &Path, what: &str) -> String {
 pub fn player_file_damaged(file: &Path, what: &str, kept: &Kept) -> String {
     match kept {
         Kept::MovedTo(_) => format!(
-            "The {what} file {} is damaged and could not be read. It was kept as {} and the standard {what} are used instead. Your other files were not changed. {CONTINUE}",
+            "The {what} file {} is damaged and could not be read. It was kept as {} and the standard choices are used instead. Your other files were not changed. {CONTINUE}",
             shown(file),
             kept_name(kept)
         ),
         Kept::InPlace => format!(
-            "The {what} file {} is damaged and could not be read. It was not changed, and the standard {what} are used for now. Changes you make will not be saved until you move or delete that file yourself. {CONTINUE}",
+            "The {what} file {} is damaged and could not be read. It was not changed, and the standard choices are used for now. Changes you make will not be saved until you move or delete that file yourself. {CONTINUE}",
             shown(file)
         ),
     }
