@@ -2512,6 +2512,9 @@ impl Inspection {
 #[cfg(test)]
 #[path = "pause_gate_tests.rs"]
 mod pause_gate_tests;
+#[cfg(test)]
+#[path = "room_prompt_input_tests.rs"]
+mod room_prompt_input_tests;
 
 /// 0x409ec0 builds this report without a wheel indicator. Other overlays
 /// retain their own wheel recipient when the resident body is not active.

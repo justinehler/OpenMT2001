@@ -214,7 +214,7 @@ impl Host {
                             controls: self.tutorial_controls,
                             enabled: self.tutorial_enabled_controls.iter().copied().collect(),
                             interaction: self.tutorial_interaction,
-                            prompts: self.prompt_state.clone(),
+                            prompts: self.active_prompts().clone(),
                             reply,
                         },
                         answer,
