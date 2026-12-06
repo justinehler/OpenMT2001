@@ -1,12 +1,12 @@
 # Known issues
 
-Last checked against the nightly of 2026-12-06 (built from main cca96c8).
+Last checked against the nightly of 2026-12-06 (built from main 1f7f77c).
 
 This is the list of problems we know about in the alpha, in plain words. It is built from the project's open issues and from the project's own test runs. If you hit something that is not here, please [open a bug report](https://github.com/justinehler/OpenMT2001/issues/new/choose). For what works, see the [README](../README.md#what-works-and-what-does-not-yet). For setup and data folders, see the [alpha tester guide](ALPHA.md).
 
 Every entry shows what you see, which versions or systems it affects, a workaround if we know one, and the issue number. "No issue yet" means we saw it in testing but have not filed it.
 
-Contents: [Setup and first run](#setup-and-first-run) | [Gameplay](#gameplay) | [Game versions 1.0, 1.2 and 1.3](#game-versions-10-12-and-13) | [Interface](#interface) | [Graphics](#graphics) | [Multiplayer](#multiplayer) | [Windows, Linux and macOS](#platform-specific) | [Fixed recently](#fixed-in-the-nightly-of-2026-12-06)
+Contents: [Setup and first run](#setup-and-first-run) | [Gameplay](#gameplay) | [Game versions 1.0, 1.2 and 1.3](#game-versions-10-12-and-13) | [Interface](#interface) | [Graphics](#graphics) | [Multiplayer](#multiplayer) | [Windows, Linux and macOS](#platform-specific) | [Fixed recently](#fixed-recently-nightlies-of-2026-12-06)
 
 ## Setup and first run
 
@@ -17,12 +17,10 @@ Contents: [Setup and first run](#setup-and-first-run) | [Gameplay](#gameplay) | 
 ## Gameplay
 
 - **In tutorials 1, 2 and 11 the information panel at the top left can be empty** while a block or building is selected, and in tutorial 11 one instruction can be skipped. Normal games show the panel as usual. Some cases were fixed; others may remain. *Affects:* all versions we tried (seen on 1.4 and 1.0). Issue [#1395](https://github.com/justinehler/OpenMT2001/issues/1395).
-- **Pressing Escape while the 3D intro is still loading can close the game.** *Workaround:* wait for the intro to appear, then press Escape. Fixed on the development branch ([#1456](https://github.com/justinehler/OpenMT2001/issues/1456)); it will be in the next nightly.
 - **The game can freeze for a few seconds when a building is started, appears or is completed.** It carries on by itself. Being fixed; no issue number yet.
 - **After you load a save the cash figure can show a wrong value until a little game time has passed, and the left panel shows the Welcome text.** No issue yet.
 - **The dates in the save list are shown in UTC,** not your local time. No issue yet.
 - **A damaged save or profile file gives no reason on screen.** Choosing a damaged save in the Load Game list can do nothing visible, and damaged profile files give a vague message ([#1460](https://github.com/justinehler/OpenMT2001/issues/1460), [#1461](https://github.com/justinehler/OpenMT2001/issues/1461)). *Workaround:* keep backups of your saves.
-- **Do not run two copies of the game on the same profile.** There is no warning, and their saves overwrite each other. No issue yet.
 - **Loading a save may not restore the exact view you were in when you saved.** The engine restores the city, but part of how the original switched views when loading is not reproduced yet. Issue [#20](https://github.com/justinehler/OpenMT2001/issues/20).
 - **Saves from this engine cannot be loaded by the original game.** Saves from the original game load in OpenMT2001, but not the other way round. *Workaround:* keep your original saves backed up and use OpenMT2001 profiles for engine saves. Issue [#1441](https://github.com/justinehler/OpenMT2001/issues/1441).
 
@@ -75,9 +73,9 @@ Rendering is close to the original but not identical. Known differences:
 - **Apple silicon only.** Intel Macs are not supported.
 - **Not yet opened on a real Mac by a tester.** The build system checked that the app is signed, notarized and accepted by Gatekeeper, but nobody has double-clicked it on a physical Mac. If macOS says the app is damaged, see the [alpha tester guide](ALPHA.md#first-launch) and tell us. No issue yet.
 
-## Fixed in the nightly of 2026-12-06
+## Fixed recently (nightlies of 2026-12-06)
 
-These were reported earlier and are fixed in the nightly built from main cca96c8. If you still see one, please [report it](https://github.com/justinehler/OpenMT2001/issues/new/choose).
+These were reported earlier and are fixed in the nightlies of 6 December (main cca96c8 and 1f7f77c). If you still see one, please [report it](https://github.com/justinehler/OpenMT2001/issues/new/choose).
 
 - An auction room opening while you were in Strategic View ended the game ([#1454](https://github.com/justinehler/OpenMT2001/issues/1454)), and a save made while an auction room was open did not load.
 - The game ending when its window was minimised, resized or lost its surface (#1448). *Not provoked on Linux; please tell us if you see it on your computer.*
@@ -85,6 +83,9 @@ These were reported earlier and are fixed in the nightly built from main cca96c8
 - A loaded game could end a minute later with a "retained surface layout changed" message ([#1452](https://github.com/justinehler/OpenMT2001/issues/1452), fixed; please report if you see it).
 - The tutorial that teaches the camera (tutorial 7) could not be completed, and the right-button camera drag did nothing there ([#1407](https://github.com/justinehler/OpenMT2001/issues/1407)).
 - A Skirmish map that had been deleted from disk ended the game on Start (#1453).
+- Pressing Escape (or Space, Enter or a click) while the 3D intro was still loading could close the game; it now opens the menu ([#1456](https://github.com/justinehler/OpenMT2001/issues/1456)).
+- Starting a second copy of the game on a profile that another copy already holds gave no warning and let saves overwrite each other; the second copy now refuses to start (#1486).
+- Older game versions showed false "check your files" banners; Load Game errors now name the file (#1468, #1450).
 - On Linux the last setup window was too tall for a small screen, and Cancel was read as a failure (#1421, #1422).
 - Choosing the wrong folder, file or patch in setup showed text written for developers and no way forward; an incomplete game folder was announced as found and offered **Start game**; setup left every earlier prepared copy on disk; the copy window had no words in its body; file choosers opened on an empty "Recent" list; several setup windows were too tall for a small screen (#1428, #1429, #1430, #1431, #1433, #1435, #1436, #1437, #1438). Setup now says in plain words what is wrong and what to do, offers the disc image or game folder it finds beside your pick, lists missing game files before **Start game**, and removes the earlier copies it made.
 - A game folder missing `scripts/GAMESTART/hub.lua` told you setup would open next time and then never opened it (#1445).
