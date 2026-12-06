@@ -1118,8 +1118,19 @@ impl Core {
                     // Unsupported return preflight is recoverable: current P/S
                     // and its savable snapshot remain committed and unchanged.
                     let mut active = self.preflight_return(view.normal_return)?;
-                    // 0x4baf10 restores the camera independently of selection.
-                    active.selected = view.active.selected;
+                    // 0x4baf10 restores the camera record whole. The selection
+                    // comes back through the City Information window's
+                    // clear_layout (0x40f890: 0x822d50 = selected43c, related
+                    // building 0x590f60 = 0) and 0x4c39c0, so a property or
+                    // business returns as its property (no related building);
+                    // a pick made in strategic view replaces it (0x4c3b80).
+                    active.selected =
+                        view.active
+                            .selected
+                            .or(active.selected.map(|hit| crate::selection::Hit {
+                                category: hit.category,
+                                building: None,
+                            }));
                     raw = RawCommit::ReturnSecondary;
                     bank.restore_primary(*bank.secondary());
                     view = View {

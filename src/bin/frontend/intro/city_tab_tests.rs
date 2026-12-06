@@ -178,19 +178,31 @@ fn tab_selected_level_query_waits_for_the_worker_before_polling_the_edge() {
 }
 
 #[test]
-fn tab_live_round_trip_restores_camera_and_keeps_strategic_selection() {
-    for selected in [
-        None,
-        Some(crate::selection::Hit {
-            category: 7,
-            building: None,
-        }),
+fn tab_live_round_trip_restores_camera_and_the_entry_property_unless_one_is_picked() {
+    use crate::selection::Hit;
+    // (entry selection, pick made in strategic view, selection after the return).
+    // 0x40f890 hands the entry property back with its related building cleared
+    // (a business returns as its property); a strategic pick replaces it.
+    let block = Hit {
+        category: 3,
+        building: None,
+    };
+    let business = Hit {
+        category: 3,
+        building: Some(5),
+    };
+    let picked = Hit {
+        category: 7,
+        building: None,
+    };
+    for (entry, selected, expected) in [
+        (block, None, block),
+        (business, None, block),
+        (block, Some(picked), picked),
+        (business, Some(picked), picked),
     ] {
         let mut view = view();
-        view.selected = Some(crate::selection::Hit {
-            category: 3,
-            building: None,
-        });
+        view.selected = Some(entry);
         let original = view.camera;
         let mut physical = camera_live::PhysicalInput::default();
         crate::intro::process_frontend::project_camera_sample(
@@ -234,7 +246,7 @@ fn tab_live_round_trip_restores_camera_and_keeps_strategic_selection() {
                 input.sample(key(KeyCode::Tab, false), Gates::default());
             }
         }
-        assert_eq!(view.selected, selected);
+        assert_eq!(view.selected, Some(expected));
         assert_eq!(view.camera.eye, original.eye);
         assert_eq!(view.camera.target, original.target);
         crate::intro::process_frontend::project_camera_sample(
@@ -578,8 +590,9 @@ fn g_alt_f_tab_tab_returns_to_flight_with_the_selection_and_no_follow() {
 }
 
 #[test]
-fn g_with_planner_or_adjustment_open_selects_the_next_resident_and_closes_the_overlay() {
-    // 0x4ba79b has no planner/adjustment veto; the 0x4c3a20 hand-off hides G/H/B.
+fn g_with_planner_or_adjustment_open_still_selects_the_next_resident() {
+    // 0x4ba79b has no planner or adjustment veto, so the overlay does not block G.
+    // What happens to the overlay itself is not established from the source.
     for planner in [true, false] {
         let mut run = follow_setup();
         if planner {
@@ -595,8 +608,6 @@ fn g_with_planner_or_adjustment_open_selects_the_next_resident_and_closes_the_ov
             run.view.citizen.active.is_some(),
             "the resident is selected"
         );
-        assert!(run.view.planning.is_none() && run.view.planning_pending.is_none());
-        assert!(run.view.adjustment.is_none());
         assert_eq!(run.kind(), 9);
     }
 }
