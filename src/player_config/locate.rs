@@ -41,6 +41,9 @@ pub enum Source {
     /// keeps the scene archive on the disc, so setup cannot use it alone. Never
     /// offered as a choice; the first-run question only says it was found.
     MinimumInstall,
+    /// An installed game that lacks other files setup needs (see
+    /// `Candidate::missing`). Recorded like a Minimum install: never offered.
+    IncompleteInstall,
 }
 
 #[derive(Clone, Debug)]
@@ -50,6 +53,9 @@ pub struct Candidate {
     pub source: Source,
     /// The executable's recognized version, for installed games.
     pub version: Option<&'static str>,
+    /// For an installed game setup would refuse: the files it lacks, named
+    /// relative to the game folder.
+    pub missing: Vec<String>,
     order: usize,
 }
 impl Candidate {
@@ -59,6 +65,7 @@ impl Candidate {
             path,
             source,
             version,
+            missing: Vec::new(),
             order: 0,
         }
     }
@@ -77,6 +84,7 @@ impl Candidate {
             Source::DiscFolder => 1,
             Source::DiscImage => 2,
             Source::MinimumInstall => 3,
+            Source::IncompleteInstall => 4,
         };
         (source, version, self.order)
     }
@@ -214,7 +222,17 @@ fn search_with(
         }
         walk.run(&place);
     }
-    let found = sink.lock().map_or(0, |found| found.len());
+    let found = sink.lock().map_or(0, |found| {
+        found
+            .iter()
+            .filter(|candidate| {
+                !matches!(
+                    candidate.source,
+                    Source::MinimumInstall | Source::IncompleteInstall
+                )
+            })
+            .count()
+    });
     walk.note(format!(
         "finished {}: {found} offered, {} entries read, {} left out as links or unreadable, {} disc images opened",
         if !walk.stopped {
@@ -522,9 +540,9 @@ impl Walk<'_> {
         }
         self.entries += 1;
         match installed(&real, self.canonicalize) {
-            Ok(Some((candidate, covered))) => {
-                self.seen_dirs.extend(covered);
-                self.publish(candidate.0, candidate.1, candidate.2);
+            Ok(Some(found)) => {
+                self.seen_dirs.extend(found.covered);
+                self.publish(found.path, found.source, found.version, found.missing);
                 return true;
             }
             Ok(None) => {}
@@ -544,7 +562,7 @@ impl Walk<'_> {
         }
         match DiscPlan::open(&real) {
             Ok(_) => {
-                self.publish(plain(real), Source::DiscFolder, None);
+                self.publish(plain(real), Source::DiscFolder, None, Vec::new());
                 true
             }
             Err(error) => {
@@ -582,7 +600,7 @@ impl Walk<'_> {
             .map(drop)
             .and_then(|()| DiscPlan::open(&real).map(drop))
         {
-            Ok(()) => self.publish(plain(real), Source::DiscImage, None),
+            Ok(()) => self.publish(plain(real), Source::DiscImage, None, Vec::new()),
             Err(error) => self.note(format!(
                 "{} is not an image setup accepts: {error}",
                 child.path.display()
@@ -590,7 +608,13 @@ impl Walk<'_> {
         }
     }
 
-    fn publish(&mut self, path: PathBuf, source: Source, version: Option<&'static str>) {
+    fn publish(
+        &mut self,
+        path: PathBuf,
+        source: Source,
+        version: Option<&'static str>,
+        missing: Vec<String>,
+    ) {
         let Ok(mut found) = self.sink.lock() else {
             return;
         };
@@ -603,6 +627,12 @@ impl Walk<'_> {
                 "found a Minimum install at {}: not offered, it needs the disc too",
                 path.display()
             )
+        } else if source == Source::IncompleteInstall {
+            format!(
+                "found an installed game at {} that lacks {} game files: not offered, setup would refuse it",
+                path.display(),
+                missing.len()
+            )
         } else {
             format!("offering {} ({source:?})", path.display())
         };
@@ -610,6 +640,7 @@ impl Walk<'_> {
             path,
             source,
             version,
+            missing,
             order,
         });
         drop(found);
@@ -711,28 +742,38 @@ fn has_installed_layout(directory: &Path) -> bool {
     directory.content_join("gamedata").is_dir() && directory.content_join("mc.exe").is_file()
 }
 
-/// An installed game folder (or the folder holding one) that setup accepts.
-/// Returns the candidate and the folders it covers; `Ok(None)` when the folder
-/// is not laid out like an installed game, `Err` with the reason when it is
-/// but setup would refuse it.
-#[allow(clippy::type_complexity)]
+/// An installed game folder found by the search, and the folders it covers.
+struct InstalledFolder {
+    path: PathBuf,
+    source: Source,
+    version: Option<&'static str>,
+    missing: Vec<String>,
+    covered: Vec<PathBuf>,
+}
+
+/// An installed game folder (or the folder holding one), judged the way setup
+/// judges a chosen folder: the files the engine reads (`content::missing`)
+/// first, then the startup check. `Ok(None)` when the folder is not laid out
+/// like an installed game, `Err` with the reason when it is but setup would
+/// refuse it. A folder that lacks files is still returned, as a Minimum or an
+/// incomplete install, so the player can be told; it is never offered.
 fn installed(
     directory: &Path,
     canonicalize: fn(&Path) -> io::Result<PathBuf>,
-) -> Result<Option<((PathBuf, Source, Option<&'static str>), Vec<PathBuf>)>, String> {
+) -> Result<Option<InstalledFolder>, String> {
     let child = directory.content_join(TITLE_FOLDER);
     if !has_installed_layout(directory) && !has_installed_layout(&child) {
         return Ok(None);
     }
-    // Exactly what choosing this folder does: discovery, then the checks
-    // setup runs before it reports (`finish`).
     let paths: GamePaths = super::discover(directory, None)?;
-    // A Minimum install fails those checks only for the scene archive it left
-    // on the disc: it is remembered, to say so, but never offered.
-    let source = match paths.validate() {
-        Ok(()) => Source::Installed,
-        Err(_) if content::is_minimum_install(&paths) => Source::MinimumInstall,
-        Err(error) => return Err(error),
+    let missing = content::fatal_gaps(&paths);
+    let source = if missing.is_empty() {
+        paths.validate()?;
+        Source::Installed
+    } else if content::only_scene_files(&missing) {
+        Source::MinimumInstall
+    } else {
+        Source::IncompleteInstall
     };
     let version = discovery::digest(&paths.executable)
         .ok()
@@ -742,7 +783,13 @@ fn installed(
         .filter_map(|path| resolve_with(&path, canonicalize).ok())
         .map(|(path, _)| dedup_key(path))
         .collect();
-    Ok(Some(((paths.assets, source, version), covered)))
+    Ok(Some(InstalledFolder {
+        path: paths.assets,
+        source,
+        version,
+        missing,
+        covered,
+    }))
 }
 
 fn has_disc_layout(directory: &Path) -> bool {
