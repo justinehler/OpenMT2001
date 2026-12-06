@@ -2806,6 +2806,23 @@ mod frontend_key_tests {
         )
     }
 
+    #[test]
+    fn a_finished_network_game_returns_to_the_session_list() {
+        let scratch = tempfile::tempdir().unwrap();
+        let mut menu = Menu::routing_test_fixture(scratch.path());
+        assert!(!menu.multiplayer.visible);
+        menu.finish_result(crate::live_host::ResultMenu::Sessions)
+            .unwrap();
+        // The same screen the Multi-Player button opens; nothing else is up.
+        assert!(menu.multiplayer.visible);
+        assert!(!menu.load.visible && !menu.single.visible && !menu.skirmish.visible());
+        // The main menu target leaves the session list closed.
+        let mut menu = Menu::routing_test_fixture(scratch.path());
+        menu.finish_result(crate::live_host::ResultMenu::Main)
+            .unwrap();
+        assert!(!menu.multiplayer.visible);
+    }
+
     fn press_stray_keys(menu: &mut Menu, editing: bool) {
         let mut keys = vec![
             (Key::Named(NamedKey::Tab), false),
