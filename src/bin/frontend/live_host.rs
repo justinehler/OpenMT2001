@@ -1022,7 +1022,7 @@ impl Host {
             camera_session_service::handle_with_process(session, process, call)
         });
         if let Some(started) = started {
-            crate::bridge_cost::worker_waited(started.elapsed());
+            crate::bridge_cost::worker_waited(started.elapsed(), session.world.clock.timing[0]);
         }
         result.map(Some)
     }

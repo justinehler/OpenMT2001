@@ -22,10 +22,13 @@ static OPS: AtomicU64 = AtomicU64::new(0);
 static FRAMES: AtomicU64 = AtomicU64::new(0);
 static ANSWERED: AtomicU64 = AtomicU64::new(0);
 static PUMP_NANOS: AtomicU64 = AtomicU64::new(0);
+static TICK: AtomicU64 = AtomicU64::new(0);
+static TICK_AT_PRINT: AtomicU64 = AtomicU64::new(0);
 static LAST_PRINT: Mutex<Option<Instant>> = Mutex::new(None);
 
 /// The worker waited `waited` for one operation's acknowledgement.
-pub fn worker_waited(waited: Duration) {
+pub fn worker_waited(waited: Duration, logic_tick: u32) {
+    TICK.fetch_max(u64::from(logic_tick), Relaxed);
     let nanos = waited.as_nanos() as u64;
     WAIT_NANOS.fetch_add(nanos, Relaxed);
     WAIT_MAX_NANOS.fetch_max(nanos, Relaxed);
@@ -49,9 +52,12 @@ pub fn pump_pass(spent: Duration, answered: usize) {
     let take = |counter: &AtomicU64| counter.swap(0, Relaxed);
     let (ops, wait, wait_max) = (take(&OPS), take(&WAIT_NANOS), take(&WAIT_MAX_NANOS));
     let (frames, answered, pump) = (take(&FRAMES), take(&ANSWERED), take(&PUMP_NANOS));
+    let tick = TICK.load(Relaxed);
+    let ticks = tick.saturating_sub(TICK_AT_PRINT.swap(tick, Relaxed));
     let ms = |nanos: u64, per: u64| nanos as f64 / 1e6 / per.max(1) as f64;
     eprintln!(
-        "BRIDGECOST worker: ops/s={:.1} wait_ms_per_op={:.2} wait_ms_max={:.1} | draw: frames/s={:.1} answered_per_frame={:.2} pump_ms_per_frame={:.2}",
+        "BRIDGECOST logic_ticks/s={:.1} worker: ops/s={:.1} wait_ms_per_op={:.2} wait_ms_max={:.1} | draw: frames/s={:.1} answered_per_frame={:.2} pump_ms_per_frame={:.2}",
+        ticks as f64 / seconds,
         ops as f64 / seconds,
         ms(wait, ops),
         wait_max as f64 / 1e6,
