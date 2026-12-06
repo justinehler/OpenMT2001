@@ -1109,7 +1109,7 @@ fn real_machine_search_prints_what_it_found() {
 
 #[cfg(windows)]
 #[test]
-fn windows_folders_are_the_same_whatever_the_spelling_or_case() {
+fn windows_paths_without_an_identity_compare_by_one_spelling() {
     let spellings = [
         r"\\?\D:\Monopoly Tycoon",
         r"D:\Monopoly Tycoon",
@@ -1117,9 +1117,37 @@ fn windows_folders_are_the_same_whatever_the_spelling_or_case() {
     ];
     let keys: HashSet<_> = spellings
         .iter()
-        .map(|spelling| dedup_key(PathBuf::from(spelling)))
+        .map(|spelling| lexical_key(Path::new(spelling)))
         .collect();
     assert_eq!(keys.len(), 1, "{keys:?}");
+}
+
+/// Two folders that differ only in case are different folders on a volume
+/// that tells them apart, and the search must keep them apart. Skipped where
+/// the volume cannot hold both.
+#[test]
+fn folders_differing_only_in_case_stay_two_places_on_a_case_sensitive_volume() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let programs = root.join("pf");
+    let names = [TITLE_FOLDER.to_owned(), TITLE_FOLDER.to_ascii_lowercase()];
+    for name in &names {
+        fs::create_dir_all(programs.join(name)).unwrap();
+    }
+    if fs::read_dir(&programs).unwrap().count() < 2 {
+        return;
+    }
+    assert_ne!(
+        place_key(&programs.join(&names[0])),
+        place_key(&programs.join(&names[1]))
+    );
+    for name in &names {
+        game(&programs.join(name));
+    }
+    let mut env = Environment::empty(Os::Windows, root);
+    env.vars.insert("ProgramFiles".into(), programs);
+    let (found, _) = run(&env, &limits());
+    assert_eq!(found.len(), 2, "{found:?}");
 }
 
 /// A disc is one candidate whatever the case of its title folder, whether the

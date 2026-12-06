@@ -150,8 +150,8 @@ struct Walk<'a> {
     entries: usize,
     images: usize,
     stopped: bool,
-    seen_dirs: HashSet<PathBuf>,
-    seen_files: HashSet<PathBuf>,
+    seen_dirs: HashSet<PlaceKey>,
+    seen_files: HashSet<PlaceKey>,
     seen_prefixes: HashSet<PathBuf>,
     network: Vec<PathBuf>,
     /// Resolves a place to its real folder; `fs::canonicalize` except in
@@ -553,7 +553,7 @@ impl Walk<'_> {
                 return false;
             }
         };
-        if !self.seen_dirs.insert(dedup_key(real.clone())) {
+        if !self.seen_dirs.insert(place_key(&real)) {
             return true;
         }
         self.entries += 1;
@@ -575,9 +575,14 @@ impl Walk<'_> {
         if !has_disc_layout(&real) {
             return false;
         }
-        if let Ok((child, _)) = resolve_with(&real.content_join(TITLE_FOLDER), self.canonicalize) {
-            self.seen_dirs.insert(dedup_key(child));
-        }
+        // The disc's title folder is covered by the root's candidate, found
+        // by name in the root's own listing (in the spelling stored on disk)
+        // so a differently cased request cannot miss it.
+        let child = crate::content_path::entry(&real, TITLE_FOLDER)
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| real.content_join(TITLE_FOLDER));
+        self.seen_dirs.insert(place_key(&child));
         match DiscPlan::open(&real) {
             Ok(_) => {
                 self.publish(plain(real), Source::DiscFolder, None, Vec::new());
@@ -610,7 +615,7 @@ impl Walk<'_> {
                 return;
             }
         };
-        if !self.seen_files.insert(dedup_key(real.clone())) {
+        if !self.seen_files.insert(place_key(&real)) {
             return;
         }
         self.images += 1;
@@ -679,15 +684,36 @@ fn plain(path: PathBuf) -> PathBuf {
     path
 }
 
-/// What folders are compared by to tell that one was already looked at,
-/// whichever way it was spelled: `\\?\D:\Game`, `D:\Game` or `d:\game`. A
-/// path that could not be canonicalized keeps the case it was written in,
-/// while a listing gives the case stored on disk; Windows and macOS volumes
-/// (discs included) treat both as the same folder, so they are compared in
-/// lower case there.
-fn dedup_key(path: PathBuf) -> PathBuf {
-    let path = plain(path);
-    if cfg!(any(windows, target_os = "macos")) {
+/// What tells that a folder or image was already looked at, whichever way it
+/// was spelled (`\\?\D:\Game`, `D:\Game`, a different case on a volume that
+/// ignores case).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum PlaceKey {
+    /// The file system's own identity: volume and file number. Two spellings
+    /// of one folder share it, and two folders that differ only in case on a
+    /// case-sensitive volume do not.
+    #[cfg(unix)]
+    Identity(u64, u64),
+    /// The path itself, when the identity cannot be read.
+    Path(PathBuf),
+}
+
+fn place_key(path: &Path) -> PlaceKey {
+    #[cfg(unix)]
+    if let Ok(metadata) = fs::metadata(path) {
+        use std::os::unix::fs::MetadataExt as _;
+        return PlaceKey::Identity(metadata.dev(), metadata.ino());
+    }
+    PlaceKey::Path(lexical_key(path))
+}
+
+/// A path as a comparable spelling when there is no identity: `\\?\` taken
+/// off, and lower case on Windows, whose volumes ignore case (a path that
+/// could not be canonicalized keeps the case it was written in, while a
+/// listing gives the case stored on disk).
+fn lexical_key(path: &Path) -> PathBuf {
+    let path = plain(path.to_owned());
+    if cfg!(windows) {
         PathBuf::from(path.to_string_lossy().to_lowercase())
     } else {
         path
@@ -769,7 +795,7 @@ struct InstalledFolder {
     source: Source,
     version: Option<&'static str>,
     missing: Vec<String>,
-    covered: Vec<PathBuf>,
+    covered: Vec<PlaceKey>,
 }
 
 /// An installed game folder (or the folder holding one), judged the way setup
@@ -802,7 +828,7 @@ fn installed(
     let covered = [directory.to_owned(), child, paths.assets.clone()]
         .into_iter()
         .filter_map(|path| resolve_with(&path, canonicalize).ok())
-        .map(|(path, _)| dedup_key(path))
+        .map(|(path, _)| place_key(&path))
         .collect();
     Ok(Some(InstalledFolder {
         path: paths.assets,
