@@ -268,7 +268,10 @@ pub fn refresh(
         .categories
         .get(category as usize)
         .ok_or("property controls category outside pool")?;
-    if row[0x6c] != 0 {
+    // The city runs one auction at a time, so a request or auction pending on
+    // any block closes the offer controls of every block (the notice takes
+    // their place), not only of the block it was raised for.
+    if row[0x6c] != 0 || crate::property_status::any_locked(&world.categories[..]) {
         panel.visible = 0;
         return Ok(());
     }
@@ -530,4 +533,39 @@ fn matches_native_property_offer() {
         assert_eq!(player.bytes, player_after, "case{case} player");
     }
     assert!(r.0.is_empty());
+}
+
+#[test]
+#[ignore = "requires the original executable"]
+fn offer_controls_close_while_a_request_is_pending_on_another_block() {
+    let exe = std::fs::read(crate::fixtures::path("EXE")).unwrap();
+    let image = PeImage::parse(&exe).unwrap();
+    let mut categories = Box::new([[0; 380]; 52]);
+    // A lease request (or auction) is pending on block 9; block 4 is selected.
+    categories[9][0x6c] = 1;
+    let mut player = Player {
+        reference: 0x10020000,
+        bytes: vec![0; 548],
+        auxiliaries: vec![],
+    };
+    let mut panel = Panel {
+        visible: 1,
+        action_visible: 1,
+        ..Panel::default()
+    };
+    let mut world = World {
+        categories: &mut categories,
+        current: &mut player,
+        selected: Some(4),
+        allowance: 0,
+        affordability_override: false,
+    };
+    refresh(&mut panel, &mut world, &image, |call, _, _| {
+        panic!("a closed offer panel touched its widgets: {call:?}")
+    })
+    .unwrap();
+    assert_eq!(
+        panel.visible, 0,
+        "no Lease button while an auction is pending"
+    );
 }
