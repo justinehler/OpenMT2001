@@ -667,7 +667,9 @@ impl Options {
                 return Err("a connected run's --ticks must be a positive multiple of 200".into());
             }
         }
-        let save_start = matches!(options.start, Start::Save { .. });
+        // A fresh Skirmish can also be saved: it has no camera records, so its
+        // saves carry zeroed cameras (only input moves a camera).
+        let save_start = matches!(options.start, Start::Save { .. } | Start::Skirmish { .. });
         if connected
             && (options.write_save.is_some()
                 || options.autosave_dir.is_some()
@@ -1446,9 +1448,7 @@ fn write_save(
     path: &Path,
 ) -> Result<(), String> {
     // No camera owner runs headless; keep the cameras the session loaded with.
-    let cameras = session
-        .saved_cameras
-        .ok_or("the loaded save has no camera records to write back")?;
+    let cameras = session.saved_cameras.unwrap_or([[0; 196]; 2]);
     let mode = session.world.clock.timing[5];
     // A save during an auction also carries the Host's auction widgets, as the
     // live autosave and manual save do.
