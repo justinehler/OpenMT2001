@@ -22,6 +22,7 @@ mod lifecycle;
 use lifecycle::ManagedChild;
 const ENV: &str = "OPENMT2001_SETUP_PROGRESS_WINDOW";
 const TITLE: &str = "OPENMT2001_SETUP_PROGRESS_TITLE";
+const LABEL: &str = "OPENMT2001_SETUP_PROGRESS_LABEL";
 
 pub(crate) struct ProgressWindow {
     // Close the writer before shutting down its child.
@@ -30,13 +31,27 @@ pub(crate) struct ProgressWindow {
     last: Instant,
 }
 impl ProgressWindow {
+    /// The copy of the game files. The window cannot draw text (this helper
+    /// process has no font), so its title carries the words: what is
+    /// happening, how far it is, and how to cancel.
     pub fn open() -> Result<Self, String> {
-        Self::open_titled("Extracting game files — Escape cancels")
+        Self::open_labelled("Copying game files", "Copying game files")
     }
     pub fn open_titled(title: &str) -> Result<Self, String> {
+        Self::open_labelled(title, "")
+    }
+    /// `label` names the work; once progress arrives the title reads
+    /// "label — 40% — Esc cancels".
+    fn open_labelled(title: &str, label: &str) -> Result<Self, String> {
+        let title = if label.is_empty() {
+            title.to_owned()
+        } else {
+            progress_title(label, 0)
+        };
         let child = Command::new(std::env::current_exe().map_err(|e| e.to_string())?)
             .env(ENV, "1")
             .env(TITLE, title)
+            .env(LABEL, label)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -123,7 +138,7 @@ pub fn process() -> Option<std::process::ExitCode> {
     })
 }
 enum Update {
-    Bytes(u64, u64, String),
+    Bytes(u64, u64),
     Finished,
 }
 fn run() -> Result<(), Box<dyn std::error::Error>> {
@@ -136,11 +151,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 parts.next().and_then(|s| s.parse().ok()),
                 parts.next().and_then(|s| s.parse().ok()),
             ) {
-                let _ = proxy.send_event(Update::Bytes(
-                    done,
-                    total,
-                    parts.next().unwrap_or("").into(),
-                ));
+                let _ = proxy.send_event(Update::Bytes(done, total));
             }
         }
         let _ = proxy.send_event(Update::Finished);
@@ -149,6 +160,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         graphics: None,
         fraction: 0.,
         error: None,
+        label: std::env::var(LABEL).unwrap_or_default(),
     };
     event_loop.run_app(&mut app)?;
     if let Some(error) = app.error {
@@ -160,6 +172,8 @@ struct App {
     graphics: Option<Graphics>,
     fraction: f32,
     error: Option<String>,
+    /// What the work is called; empty for a window that only waits.
+    label: String,
 }
 impl ApplicationHandler<Update> for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
@@ -196,19 +210,17 @@ impl ApplicationHandler<Update> for App {
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: Update) {
         match event {
             Update::Finished => event_loop.exit(),
-            Update::Bytes(done, total, path) => {
+            Update::Bytes(done, total) => {
                 self.fraction = if total == 0 {
                     1.
                 } else {
                     (done as f64 / total as f64).clamp(0., 1.) as f32
                 };
                 if let Some(g) = &self.graphics {
-                    g.window.set_title(&progress_title(
-                        (self.fraction * 100.) as u32,
-                        done,
-                        total,
-                        &path,
-                    ));
+                    if !self.label.is_empty() {
+                        g.window
+                            .set_title(&progress_title(&self.label, (self.fraction * 100.) as u32));
+                    }
                     g.window.request_redraw();
                 }
             }
@@ -234,9 +246,10 @@ impl ApplicationHandler<Update> for App {
         }
     }
 }
-fn progress_title(percent: u32, done: u64, total: u64, path: &str) -> String {
-    let path = super::super::setup_report::compact_path(std::path::Path::new(path));
-    format!("{percent}% — Escape cancels — {done}/{total} bytes — {path}")
+/// Plain and short: what is happening, the percentage, how to cancel. No byte
+/// counts and no internal file names.
+fn progress_title(label: &str, percent: u32) -> String {
+    format!("{label} — {percent}% — Esc cancels")
 }
 struct Graphics {
     window: Arc<Window>,
@@ -372,10 +385,14 @@ impl Graphics {
 #[cfg(test)]
 mod title_tests {
     #[test]
-    fn cancellation_stays_visible_before_a_long_file_name() {
-        let title = super::progress_title(25, 1024, 4096, &"invented-folder/".repeat(1000));
-        assert!(title.starts_with("25% — Escape cancels"));
-        assert!(title.chars().count() < 150);
-        assert!(title.contains('…'));
+    fn the_title_says_what_is_happening_how_far_and_how_to_cancel() {
+        let title = super::progress_title("Copying game files", 40);
+        assert_eq!(title, "Copying game files — 40% — Esc cancels");
+        assert!(!title.contains("bytes") && !title.contains('/'));
+        assert!(title.chars().count() < 60);
+        assert_eq!(
+            super::progress_title("Copying game files", 100),
+            "Copying game files — 100% — Esc cancels"
+        );
     }
 }
