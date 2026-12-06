@@ -527,6 +527,39 @@ mod tests {
         assert!(validate(&good, &[1; 40], &catalog).is_ok());
     }
 
+    /// The case #1460 reports: a save whose header cannot even be listed, chosen
+    /// in the list and answered with Ok, used to do nothing visible.
+    #[test]
+    fn ok_on_a_save_the_list_could_not_read_shows_the_notice() {
+        let root = openmt2001::fixtures::unique_scratch("LOAD_LIST_DAMAGED");
+        for (what, bytes) in [
+            ("empty", Vec::new()),
+            ("zeros", vec![0u8; 200]),
+            ("short", vec![1u8, 0, 0, 0, 9, 9]),
+        ] {
+            let path = root.join("zz.sav");
+            fs::write(&path, &bytes).unwrap();
+            let mut load = load(path.clone());
+            assert!(load.entries[0].metadata.is_err(), "{what}");
+            load.chosen = Some(0);
+            load.activate(0); // Ok
+            assert!(
+                load.visible && !load.busy && load.prompt_pending(),
+                "{what}"
+            );
+            assert!(load.request.is_none(), "{what}: nothing is started");
+            let (_, body) = notice_text(&load);
+            assert!(
+                body.contains("zz") && body.contains("damaged or incomplete"),
+                "{what}: {body}"
+            );
+            load.activate(0); // dismiss
+            assert!(load.visible && !load.prompt_pending() && load.chosen == Some(0));
+            assert_eq!(fs::read(&path).unwrap(), bytes, "{what}: untouched");
+        }
+        let _ = fs::remove_dir_all(root);
+    }
+
     #[test]
     fn a_save_the_disk_will_not_give_is_a_notice_that_says_why() {
         for (detail, why) in [

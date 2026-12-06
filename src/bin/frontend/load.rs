@@ -732,7 +732,17 @@ impl Load {
                             self.request = Some(e.path.clone());
                             self.busy = true;
                         }
-                        Err(e) => self.fail(e.clone()),
+                        Err(reason) => {
+                            // The list could not read this save's header: say
+                            // so on screen (it used to reach the log only).
+                            let failure = if reason.contains("(os error ") {
+                                Failure::Unreadable(reason.clone())
+                            } else {
+                                Failure::Damaged(reason.clone())
+                            };
+                            self.request = Some(e.path.clone());
+                            self.refuse(failure);
+                        }
                     }
                 }
             }
