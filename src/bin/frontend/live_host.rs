@@ -3554,6 +3554,9 @@ impl Host {
         self.room_prompts_active = open;
         self.prompt_state.lock().cancel_press();
         if !open {
+            // The room's own prompts end with it: the finishing step hides the
+            // tertiary owner's panels (hide_active, auction_commands.cpp), and
+            // 0x4b5370 never carries them into another mode.
             self.room_prompts.lock().clear();
         }
     }
