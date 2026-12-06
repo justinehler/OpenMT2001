@@ -3461,6 +3461,10 @@ mod hud_hover_gap_tests;
 #[path = "intro/city_audio_retirement_tests.rs"]
 mod city_audio_retirement_tests;
 
+#[cfg(all(test, feature = "capture"))]
+#[path = "intro/city_frame_gate_tests.rs"]
+mod city_frame_gate_tests;
+
 #[cfg(all(test, target_os = "linux"))]
 #[path = "intro/chat_open_tests.rs"]
 mod chat_open_tests;
