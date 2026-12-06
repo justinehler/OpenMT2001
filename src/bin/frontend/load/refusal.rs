@@ -562,7 +562,7 @@ mod tests {
         fs::write(open.join("good.sav"), save(7, 1)).unwrap();
         // A saved game that is an alias to nowhere does not hide the others.
         std::os::unix::fs::symlink(root.join("nowhere.sav"), open.join("dangling.sav")).unwrap();
-        fs::set_permissions(&locked, fs::Permissions::from_mode(0)).unwrap();
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o0)).unwrap();
         let denied = fs::read_dir(&locked).is_err();
         let mut load = load(PathBuf::from("x.sav"));
         load.entries.clear();
