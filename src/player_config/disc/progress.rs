@@ -28,6 +28,7 @@ const TITLE: &str = "OPENMT2001_SETUP_PROGRESS_TITLE";
 /// Shows `text` in a window of the engine's own and waits until it is closed.
 /// For a start that can show nothing any other way; `Err` carries the reason
 /// no window could be shown.
+#[cfg(target_os = "linux")]
 pub(crate) fn show_message(text: &str) -> Result<(), String> {
     message::show(text)
 }

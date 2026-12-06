@@ -5,9 +5,10 @@
 //! and draws its letters from a small built-in table because no game file is
 //! available during setup.
 use super::message_font;
+use std::sync::Arc;
+#[cfg(target_os = "linux")]
 use std::{
     process::{Command, Stdio},
-    sync::Arc,
     time::{Duration, Instant},
 };
 use winit::{
@@ -23,6 +24,7 @@ pub(super) const ENV: &str = "OPENMT2001_SETUP_MESSAGE_WINDOW";
 const COLUMNS: usize = 64;
 const ROWS: usize = 25;
 /// How long the window stays when nobody closes it.
+#[cfg(target_os = "linux")]
 const LIMIT: Duration = Duration::from_secs(600);
 
 /// The text broken into lines of at most `columns` characters at word ends
@@ -84,6 +86,7 @@ pub(super) fn cells(lines: &[String]) -> Vec<u32> {
 
 /// Shows `text` in a window of its own and returns when it is closed. `Err`
 /// means no window could be shown, so the caller must say it some other way.
+#[cfg(target_os = "linux")]
 pub(super) fn show(text: &str) -> Result<(), String> {
     let mut child = Command::new(std::env::current_exe().map_err(|e| e.to_string())?)
         .env(ENV, text)
