@@ -2038,6 +2038,7 @@ impl State {
                         self.businesses = businesses;
                         self.enter_use_stage();
                         self.quote = None;
+                        self.held_cost = None;
                         self.reset_preview();
                         self.tutorial_activated = Some(86);
                         return true;
@@ -2202,6 +2203,7 @@ impl State {
                 self.plate_cells = PlateCells::default();
             }
             self.quote = None;
+            self.held_cost = None;
             self.reset_preview();
             // 0x4249f6..0x424a14 routes the circle, region and arrow to
             // 0x424f23: reset, enter footprint selection, then tutorial89.
@@ -2234,6 +2236,7 @@ impl State {
                         ) as i32;
                         self.quality = 0;
                         self.quote = None;
+                        self.held_cost = None;
                         self.needs_quote = false;
                         // Original424010 generates all three authoritative
                         // design choices before event88 and the stage3 switch.
@@ -2329,12 +2332,23 @@ impl State {
     }
     fn changed(&mut self) {
         self.needs_quote = true;
+        if let Some(quote) = &self.quote {
+            self.held_cost = Some(quote.total);
+        }
         self.quote = None;
         self.reset_preview();
     }
-    /// The amount on the cost line, if any.
+    /// The amount on the cost line, if any. 0x424170 quotes the edited form
+    /// in the same call that changes it, so the original line is never empty
+    /// within a plate. Here the quote comes from the worker a moment later:
+    /// until it does, keep the last amount shown instead of a blank line.
+    /// The held amount is display only; submission still waits for a quote
+    /// that matches the form (`can_submit`, `request`).
     pub fn cost_line(&self) -> Option<f32> {
-        self.quote.as_ref().map(|quote| quote.total)
+        self.quote
+            .as_ref()
+            .map(|quote| quote.total)
+            .or(self.held_cost)
     }
 }
 
