@@ -1849,7 +1849,7 @@ impl<'data> Session<'data> {
             Some(if let Some(stage) = connected {
                 stage.map.clone()
             } else {
-                crate::skirmish_maps::Catalog::discover(input.scripts)?
+                crate::skirmish_maps::Catalog::discover_for(input.scripts, input.image.release())?
                     .resolve_launch(input.scripts, &launch.map)?
             })
         } else {

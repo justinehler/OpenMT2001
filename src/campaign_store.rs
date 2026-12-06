@@ -274,13 +274,18 @@ pub fn load_catalog(image: &PeImage<'_>, scripts: &Path) -> Result<Catalog, Stri
     let catalog = script::load_sources(image, &buffers, false, |name| {
         directory_checksum(&scripts, name)
     })?;
-    if catalog.find(400002).is_none() {
+    note_missing_sandbox(&catalog, image.release());
+    Ok(catalog)
+}
+/// Level 400002 is the Sandbox hub. A game version that never shipped it is
+/// complete without it, so only a version that did ship it raises the notice.
+fn note_missing_sandbox(catalog: &Catalog, release: crate::executable::release::Release) {
+    if release.expects_sandbox() && catalog.find(400002).is_none() {
         crate::content_notice::once(
             crate::content_notice::Feature::Scenarios,
             "Sandbox is absent from this content set; installed campaign scenarios remain available.",
         );
     }
-    Ok(catalog)
 }
 /// A reversible encoding prevents profile names becoming filesystem paths.
 pub fn profile_path(root: &Path, name: &[u8]) -> PathBuf {
@@ -465,6 +470,27 @@ pub fn commit_result(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn missing_sandbox_is_noticed_only_for_a_release_that_shipped_it() {
+        use crate::executable::{notice::Report, release::Release};
+        for (release, noticed) in [
+            (Release::V1_0, false),
+            (Release::V1_2, true),
+            (Release::V1_3, true),
+            (Release::V1_4, true),
+            (Release::Unrecognized, true),
+        ] {
+            let report = Report::default();
+            let _scope = report.enter();
+            super::note_missing_sandbox(&crate::level_catalog::Catalog::default(), release);
+            let notices = report.notices();
+            assert_eq!(
+                notices.iter().any(|n| n.feature == "Optional scenarios"),
+                noticed,
+                "{release:?}: {notices:?}"
+            );
+        }
+    }
     use super::*;
     struct Fixture(PathBuf);
     impl Fixture {
