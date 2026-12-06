@@ -1,6 +1,6 @@
 # Known issues
 
-Last checked against the nightly of 2026-12-06 (built from main 860059d).
+Last checked against the nightly of 2026-12-06 (built from main b3fc217).
 
 This is the list of problems we know about in the alpha, in plain words. It is built from the project's open issues and from the project's own test runs. If you hit something that is not here, please [open a bug report](https://github.com/justinehler/OpenMT2001/issues/new/choose). For what works, see the [README](../README.md#what-works-and-what-does-not-yet). For setup and data folders, see the [alpha tester guide](ALPHA.md).
 
@@ -16,16 +16,18 @@ Contents: [Setup and first run](#setup-and-first-run) | [Gameplay](#gameplay) | 
 
 ## Gameplay
 
+- **Saved games from the original game: 1.4 saves load, 1.0 saves cannot be loaded yet.** Saves from the original 1.4 load in OpenMT2001 (well tested). A save written by the original 1.0 is missing a section the engine needs, so it does not load yet (a fix is in progress). Saves from the original 1.2 and 1.3 are expected to load but have not been tested with real files. *Workaround:* start a new game, or use a save written by OpenMT2001.
 - **In tutorials 1, 2 and 11 the information panel at the top left can be empty** while a block or building is selected, and in tutorial 11 one instruction can be skipped. Normal games show the panel as usual. Some cases were fixed; others may remain. *Affects:* all versions we tried (seen on 1.4 and 1.0). Issue [#1395](https://github.com/justinehler/OpenMT2001/issues/1395).
 - **The game can freeze for a few seconds when a building is started, appears or is completed.** It carries on by itself. Being fixed; no issue number yet.
 - **The dates in the save list are shown in UTC,** not your local time. No issue yet.
 - **Loading a save may not restore the exact view you were in when you saved.** The engine restores the city, but part of how the original switched views when loading is not reproduced yet. Issue [#20](https://github.com/justinehler/OpenMT2001/issues/20).
 
+- **The economy of a new game is easier than the original's.** In a new game started in OpenMT2001, business rents and building values start lower than in the original game (about half). Games loaded from saves made by the original are not affected. A fix is in progress.
+
 ## Game versions 1.0, 1.2 and 1.3
 
 All four versions play by the 1.4 rules. Choosing an older source does **not** give you the old rules.
 
-- **The first panel of a new city can name version 1.4 on 1.0, 1.2 and 1.3.** We do not yet know whether the original shows the same text for those installs. *Affects:* 1.0, 1.2, 1.3. Issue [#1393](https://github.com/justinehler/OpenMT2001/issues/1393).
 - **Some tutorials on older versions are not fully tested.** In our tests: all 13 tutorials finished on 1.2 and 1.4, but only 9 of 13 on 1.0 (four were not played), and the 1.3 tutorials have not been played through. On 1.2 the last tutorial showed a warning about an unsupported tutorial autosave. *Affects:* 1.0, 1.2, 1.3. No issue yet (see also #1402 and #1395 above).
 - **Fewer cities and rule sets are available on older versions.** You only see what your copy's own files provide. *Affects:* 1.0, 1.2, 1.3. See [docs/ALPHA.md](ALPHA.md#modes-and-current-limits).
 - **Some save and load cases were not tested on older versions.** Starting a city, playing a day, saving, quitting and loading worked in our tests on all four versions. Not yet tested: loading a save in a fresh start on 1.3, and saving during an active auction on 1.0, 1.2 and 1.3. No issue yet.
@@ -71,7 +73,7 @@ Rendering is close to the original but not identical. Known differences:
 
 ## Fixed recently (nightlies of 2026-12-06)
 
-These were reported earlier and are fixed in the nightlies of 6 December (main cca96c8, 1f7f77c and 860059d). If you still see one, please [report it](https://github.com/justinehler/OpenMT2001/issues/new/choose).
+These were reported earlier and are fixed in the nightlies of 6 December (main cca96c8, 1f7f77c, 860059d and b3fc217). If you still see one, please [report it](https://github.com/justinehler/OpenMT2001/issues/new/choose).
 
 - An auction room opening while you were in Strategic View ended the game ([#1454](https://github.com/justinehler/OpenMT2001/issues/1454)), and a save made while an auction room was open did not load.
 - The game ending when its window was minimised, resized or lost its surface (#1448). *Not provoked on Linux; please tell us if you see it on your computer.*
@@ -79,6 +81,7 @@ These were reported earlier and are fixed in the nightlies of 6 December (main c
 - A loaded game could end a minute later with a "retained surface layout changed" message ([#1452](https://github.com/justinehler/OpenMT2001/issues/1452), fixed; please report if you see it).
 - The tutorial that teaches the camera (tutorial 7) could not be completed, and the right-button camera drag did nothing there ([#1407](https://github.com/justinehler/OpenMT2001/issues/1407)).
 - A Skirmish map that had been deleted from disk ended the game on Start (#1453).
+- The first panel of a new city said "Version 1.4" on 1.0, 1.2 and 1.3 copies; it now names the version you are running ([#1393](https://github.com/justinehler/OpenMT2001/issues/1393)).
 - Pressing Escape (or Space, Enter or a click) while the 3D intro was still loading could close the game; it now opens the menu ([#1456](https://github.com/justinehler/OpenMT2001/issues/1456)).
 - Starting a second copy of the game on a profile that another copy already holds gave no warning and let saves overwrite each other; the second copy now refuses to start (#1486).
 - Older game versions showed false "check your files" banners; Load Game errors now name the file (#1468, #1450).

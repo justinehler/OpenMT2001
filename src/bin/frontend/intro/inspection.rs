@@ -764,9 +764,15 @@ impl Inspection {
     }
     pub(super) fn commit_camera(&mut self) {
         if let Some(producer) = &mut self.camera_producer {
-            if let Err(error) = producer.commit(self.camera, if self.strategic { 3 } else { 0 }) {
-                self.game_options.set_save_disabled(true);
-                self.save_dialog.fail(format!("Save failed: {error}"));
+            match producer.commit(self.camera, if self.strategic { 3 } else { 0 }) {
+                Ok(()) => {}
+                // One refused commit: the producer logged it and kept the
+                // previous camera. Saving and the game carry on.
+                Err(camera_producer::CommitError::Refused(_)) => {}
+                Err(camera_producer::CommitError::Broken(error)) => {
+                    self.game_options.set_save_disabled(true);
+                    self.save_dialog.fail(format!("Save failed: {error}"));
+                }
             }
         }
     }

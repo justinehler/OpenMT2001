@@ -76,9 +76,9 @@ If setup does not appear or something fails, see [docs/ALPHA.md](docs/ALPHA.md) 
 - Windows and Linux downloads are **not code-signed**.
 - Nothing has been tested by a large number of players on many computers. Expect rough edges.
 
-**A tip for your first game.** The computer players play to win. On a short race objective (for example a low empire-value or sales target on Easy) the computer can win on the first game day, and the original game does the same, so these are meant to be hard. If you are new, start with the Campaign or with the Mayor objective in Skirmish.
+**A tip for your first game.** The computer players play to win, and on a short race objective (for example a low empire-value or sales target on Easy) the computer can win on the first game day. If you are new, start with the Campaign or with the Mayor objective in Skirmish.
 
-**Good to know while you play.** Just after you load a saved game, the cash at the top right counts up to the real amount over a few seconds, as in the original. If you pause during that moment it stays partway until you resume. Clicks on the side panels are ignored while the game is paused. The smallest Skirmish targets (for example 500 sales, a $5000 daily profit or a $10000 empire value) and the rule for who wins are the original game's, so a short race against the computer is as hard as it was in the original.
+**Good to know while you play.** Just after you load a saved game, the cash at the top right counts up to the real amount over a few seconds, as in the original. If you pause during that moment it stays partway until you resume. Clicks on the side panels are ignored while the game is paused.
 
 The full list is in [**docs/KNOWN-ISSUES.md**](docs/KNOWN-ISSUES.md). The alpha tester guide is [docs/ALPHA.md](docs/ALPHA.md).
 
