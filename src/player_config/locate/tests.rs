@@ -662,6 +662,9 @@ fn the_filesystem_root_and_folders_above_home_are_never_searched() {
         seen_files: HashSet::new(),
         seen_prefixes: HashSet::new(),
         network: Vec::new(),
+        canonicalize: system_canonicalize,
+        skipped_entries: 0,
+        notes: Vec::new(),
     };
     assert_eq!(walk.open_place(Path::new("/")), None);
     assert_eq!(walk.open_place(root), None);
@@ -704,4 +707,240 @@ fn a_finished_search_is_returned_without_waiting_for_the_budget() {
     let found = find_with(None, move || env, limits());
     assert_eq!(summary(&found), [(Source::Installed, real(&installed))]);
     assert!(started.elapsed() < Duration::from_secs(30));
+}
+
+/// Stands in for a drive whose root the system will not canonicalize
+/// (Windows error 1, "Incorrect function", on some optical and virtual
+/// drives).
+fn refuses(_: &Path) -> io::Result<PathBuf> {
+    Err(io::Error::from_raw_os_error(1))
+}
+
+#[test]
+fn a_path_the_system_will_not_resolve_is_used_as_written_when_it_exists() {
+    let temp = tempfile::tempdir().unwrap();
+    let folder = temp.path().join("disc");
+    fs::create_dir_all(&folder).unwrap();
+    let (resolved, refused) = resolve_with(&folder, refuses).unwrap();
+    assert_eq!(resolved, std::path::absolute(&folder).unwrap());
+    assert_eq!(refused.unwrap().raw_os_error(), Some(1));
+    // Where the system can resolve it, nothing is said.
+    let (real, refused) = resolve_with(&folder, system_canonicalize).unwrap();
+    assert_eq!(real, fs::canonicalize(&folder).unwrap());
+    assert!(refused.is_none());
+}
+
+#[test]
+fn a_missing_link_or_dotted_path_is_not_resolved_by_the_fallback() {
+    let temp = tempfile::tempdir().unwrap();
+    let missing = resolve_with(&temp.path().join("none"), refuses).unwrap_err();
+    assert_eq!(missing.kind(), io::ErrorKind::NotFound);
+    assert!(missing.to_string().contains("os error 1"), "{missing}");
+    let dotted = temp.path().join("a/../b");
+    fs::create_dir_all(temp.path().join("a")).unwrap();
+    fs::create_dir_all(temp.path().join("b")).unwrap();
+    assert!(resolve_with(&dotted, refuses).is_err());
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(temp.path().join("b"), temp.path().join("link")).unwrap();
+        let link = resolve_with(&temp.path().join("link"), refuses).unwrap_err();
+        assert!(link.to_string().contains("link"), "{link}");
+    }
+}
+
+#[test]
+fn a_disc_whose_drive_refuses_canonicalizing_is_still_offered_and_the_log_says_so() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let mut env = Environment::empty(Os::Windows, root);
+    env.home = Some(root.join("c/Users/ann"));
+    fs::create_dir_all(env.home.as_ref().unwrap()).unwrap();
+    env.drives = vec![
+        Drive {
+            root: root.join("c"),
+            kind: DriveKind::Fixed,
+        },
+        Drive {
+            root: root.join("d"),
+            kind: DriveKind::Optical,
+        },
+    ];
+    disc(&root.join("d"));
+    image(&root.join("c/Users/ann/Downloads"), "mt.iso", root);
+    let sink = Mutex::new(Vec::new());
+    let outcome = search_with(&env, &limits(), &AtomicBool::new(false), &sink, refuses);
+    let found = ranked(&sink);
+    assert_eq!(
+        summary(&found),
+        [
+            (
+                Source::DiscFolder,
+                std::path::absolute(root.join("d")).unwrap()
+            ),
+            (
+                Source::DiscImage,
+                std::path::absolute(root.join("c/Users/ann/Downloads/mt.iso")).unwrap()
+            ),
+        ]
+    );
+    let log = outcome.notes.join("\n");
+    assert!(log.contains("drives:"), "{log}");
+    assert!(log.contains("(Optical)"), "{log}");
+    assert!(log.contains("could not be resolved"), "{log}");
+    assert!(log.contains("offering"), "{log}");
+}
+
+#[test]
+fn every_left_out_place_says_why() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let mut env = Environment::empty(Os::Windows, root);
+    env.home = Some(root.join("c/Users/ann"));
+    fs::create_dir_all(env.home.as_ref().unwrap()).unwrap();
+    env.drives = vec![
+        Drive {
+            root: root.join("d"),
+            kind: DriveKind::Optical,
+        },
+        Drive {
+            root: root.join("e"),
+            kind: DriveKind::Optical,
+        },
+    ];
+    // An optical drive with a disc that is not this game, and a missing one.
+    fs::create_dir_all(root.join("d/Other Disc")).unwrap();
+    fs::write(root.join("d/readme.txt"), b"invented").unwrap();
+    // A game folder that setup would refuse.
+    let broken = root.join("c/Custom/Anything");
+    game(&broken);
+    fs::remove_file(broken.join("max/archive.bin")).unwrap();
+    env.registry = vec![broken, root.join("c/Gone"), root.join("c")];
+    let (found, outcome) = run(&env, &limits());
+    assert!(found.is_empty());
+    let log = outcome.notes.join("\n");
+    for expected in [
+        "drives:",
+        "installed game but setup would not accept it",
+        "Gone: not present",
+        "it holds the home folder",
+        "no game or disc at the top of",
+        "e: not present",
+        "finished complete: 0 offered",
+    ] {
+        assert!(log.contains(expected), "missing {expected:?} in\n{log}");
+    }
+}
+
+#[test]
+fn the_log_is_bounded() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut env = Environment::empty(Os::Windows, temp.path());
+    env.registry = (0..MAX_NOTES * 2)
+        .map(|n| temp.path().join(format!("missing-{n}")))
+        .collect();
+    let (_, outcome) = run(&env, &limits());
+    assert_eq!(outcome.notes.len(), MAX_NOTES + 1);
+    assert_eq!(outcome.notes.last().unwrap(), "further notes left out");
+}
+
+#[test]
+fn the_top_of_the_file_system_is_too_broad_and_a_drive_root_is_not() {
+    assert!(!is_drive_root(Path::new("/")));
+    assert!(!is_drive_root(Path::new("/media/disc")));
+    #[cfg(unix)]
+    assert_eq!(
+        too_broad(Path::new("/"), None),
+        Some("it is the top of the file system")
+    );
+    assert_eq!(
+        too_broad(Path::new("/home"), Some(Path::new("/home/ann"))),
+        Some("it holds the home folder")
+    );
+    assert_eq!(
+        too_broad(Path::new("/home/ann"), Some(Path::new("/home/ann"))),
+        None
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_drive_roots_are_places_even_with_the_home_folder_on_them() {
+    for root in [r"C:\", r"D:\", r"\\?\D:\", r"\\?\C:\"] {
+        assert!(is_drive_root(Path::new(root)), "{root}");
+        assert_eq!(
+            too_broad(Path::new(root), Some(Path::new(r"C:\Users\ann"))),
+            None,
+            "{root}"
+        );
+    }
+    for folder in [
+        r"C:\Users",
+        r"\\?\C:\Users\ann",
+        r"\\server\share\",
+        r"\\?\UNC\server\share\",
+    ] {
+        assert!(!is_drive_root(Path::new(folder)), "{folder}");
+    }
+    assert_eq!(
+        too_broad(Path::new(r"C:\Users"), Some(Path::new(r"C:\Users\ann"))),
+        Some("it holds the home folder")
+    );
+    // The system drive of the machine running the test: it holds the home
+    // folder, and is still opened.
+    let system = std::env::var_os("SystemDrive").map_or_else(|| r"C:".into(), PathBuf::from);
+    let system = PathBuf::from(format!(r"{}\", system.display()));
+    let mut env = Environment::empty(Os::Windows, "");
+    env.home = std::env::var_os("USERPROFILE").map(PathBuf::from);
+    let sink = Mutex::new(Vec::new());
+    let cancel = AtomicBool::new(false);
+    let limits = limits();
+    let mut walk = Walk {
+        env: &env,
+        limits: &limits,
+        deadline: Instant::now() + Duration::from_secs(60),
+        cancel: &cancel,
+        sink: &sink,
+        entries: 0,
+        images: 0,
+        stopped: false,
+        seen_dirs: HashSet::new(),
+        seen_files: HashSet::new(),
+        seen_prefixes: HashSet::new(),
+        network: Vec::new(),
+        canonicalize: system_canonicalize,
+        skipped_entries: 0,
+        notes: Vec::new(),
+    };
+    assert!(walk.open_place(&system).is_some(), "{:?}", walk.notes);
+}
+
+#[cfg(windows)]
+#[test]
+fn canonicalizing_a_drive_root_gives_a_verbatim_path_that_is_a_drive_root() {
+    let system = std::env::var_os("SystemDrive").map_or_else(|| r"C:".into(), PathBuf::from);
+    let root = PathBuf::from(format!(r"{}\", system.display()));
+    let (real, refused) = resolve_with(&root, system_canonicalize).unwrap();
+    assert!(refused.is_none());
+    assert!(is_drive_root(&real), "{}", real.display());
+    assert_eq!(plain(real), root);
+}
+
+/// Runs the search against the machine it runs on and prints what it did.
+/// For checking a real drive by hand (`cargo test ... -- --ignored
+/// --nocapture real_machine`); it asserts nothing about what is installed.
+#[ignore]
+#[test]
+fn real_machine_search_prints_what_it_found() {
+    let env = Environment::current();
+    let (found, outcome) = run(&env, &Limits::default());
+    for line in &outcome.notes {
+        println!("note: {line}");
+    }
+    for candidate in &found {
+        println!(
+            "candidate: {:?} {}",
+            candidate.source,
+            candidate.path.display()
+        );
+    }
 }
