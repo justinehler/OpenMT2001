@@ -35,13 +35,51 @@ impl Intro {
         };
         if let (Some(text), Some(menu)) = (text, &self.menu) {
             eprintln!("[Files] {text}");
-            self.end_failure = Some(
-                menu.frontend_prompt_assets()
-                    .prepare_error(&self.renderer, &text)?,
-            );
+            self.end_failure = Some(menu.frontend_prompt_assets().prepare_request(
+                &self.renderer,
+                notice_request(&text),
+                [0., 0.],
+                None,
+            )?);
             self.notice_armed = Some(false);
         }
         Ok(())
+    }
+}
+
+/// The modal for a notice about the player's files: the engine's own title and
+/// words, one button (the one the Load Game refusals use).
+fn notice_request(text: &str) -> crate::prompt::Request {
+    let literal = |text: &str| -> std::sync::Arc<[u8]> {
+        // Percent signs would be read as format escapes.
+        text.bytes()
+            .flat_map(|byte| {
+                if byte == b'%' {
+                    vec![byte, byte]
+                } else {
+                    vec![byte]
+                }
+            })
+            .collect::<Vec<_>>()
+            .into()
+    };
+    crate::prompt::Request {
+        script: Some(crate::prompt::ScriptText {
+            title: Some(literal("Your files")),
+            body: Some(literal(text)),
+            format_value: 0,
+            timeout: false,
+        }),
+        dialog: Some(crate::human_dialog::Dialog {
+            buttons: [0x59b, 0],
+            button_count: 1,
+            timeout: false,
+            ..Default::default()
+        }),
+        title: 0,
+        body: 0,
+        dismissal_id: 0,
+        card: None,
     }
 }
 
