@@ -225,7 +225,11 @@ fn batched_overlay_frames_equal_one_submit_per_pass_and_use_fewer_submits() {
         ("mask", [255, 0, 255]),
     ] {
         assert!(
-            immediate.as_chunks::<4>().0.iter().any(|pixel| pixel[..3] == rgb),
+            immediate
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .any(|pixel| pixel[..3] == rgb),
             "{name} missing from the frame"
         );
     }
