@@ -90,6 +90,8 @@ pub struct SetupReport {
     pub effective_version: String,
     pub effective_executable_sha256: String,
     pub paths: GamePaths,
+    /// Whether the user's own patch was applied to a private copy.
+    pub patch_applied: bool,
     /// Only engine-authored findings belong here, never recovered payloads.
     pub findings: Vec<String>,
 }
@@ -103,12 +105,35 @@ impl SetupReport {
             effective_version: discovery::executable_version(&hash).into(),
             effective_executable_sha256: hash,
             paths: paths.clone(),
+            patch_applied: false,
             findings: Vec::new(),
         })
     }
-    /// The final question. The system dialog that shows it cannot scroll, so
-    /// it must stay short enough for its buttons to remain on screen.
+    /// The final question. System dialogs cannot scroll, so this stays a few
+    /// short lines; everything long is in `details`, behind "Storage details".
     pub fn description(&self) -> String {
+        let source = &self.source;
+        let mut lines = vec![format!(
+            "Found: {}, version {}, {}.",
+            source.kind,
+            source.version,
+            language_name(&source.locale)
+        )];
+        lines.push(
+            match (self.effective_version.as_str(), self.patch_applied) {
+                ("unrecognized", true) => "Will use: this copy, with your patch.".into(),
+                ("unrecognized", false) => "Will use: this copy as supplied.".into(),
+                (version, true) => format!("Will use: version {version}, with your patch."),
+                (version, false) => format!("Will use: version {version}."),
+            },
+        );
+        format!(
+            "{}\n\nSave setup and start? Cancel keeps your previous setup.",
+            lines.join("\n")
+        )
+    }
+    /// The long text: compact locations, what differs from 1.4 and the rules.
+    pub fn details(&self) -> String {
         let mut lines = vec![self.source.description()];
         if self.effective_version != self.source.version {
             lines.push(format!("Version to be used: {}.", self.effective_version));
@@ -120,7 +145,6 @@ impl SetupReport {
         lines.push(
             "Rules target version 1.4 for every copy; some features may be unavailable.".into(),
         );
-        lines.push("Save setup and start? Cancel keeps your previous setup.".into());
         lines.join("\n\n")
     }
 }
@@ -157,7 +181,7 @@ fn mounted_disc(_: &Path) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -180,34 +204,137 @@ mod tests {
         assert_eq!(language_name("usa"), "English (US)");
         assert_eq!(language_name("invented-region"), "invented-region");
     }
+    /// Every report shape the dialog can show: a disc image of each known
+    /// version with and without the user's patch, an unrecognized copy, and
+    /// the same with very long, deeply nested locations.
+    pub(crate) fn sample_reports() -> Vec<(String, SetupReport)> {
+        let segment = "a-directory-name-longer-than-sixty-characters-for-this-test-x";
+        let deep = format!("/home/invented-player/{segment}/{segment}/{segment}/{segment}");
+        let mut reports = Vec::new();
+        for (version, effective, patch) in [
+            ("1.0", "1.0", false),
+            ("1.0", "1.4", true),
+            ("1.2", "1.2", true),
+            ("1.2", "1.4", true),
+            ("1.3", "1.3", true),
+            ("1.4", "1.4", true),
+            ("unrecognized", "unrecognized", false),
+        ] {
+            for long in [false, true] {
+                let folder = if long {
+                    deep.as_str()
+                } else {
+                    "/home/invented"
+                };
+                let mut findings = Vec::new();
+                if patch {
+                    findings.push(format!(
+                        "Patch: '{}', verified in a private copy.",
+                        compact_path(&Path::new(folder).join("patch-installer.exe"))
+                    ));
+                }
+                findings.push("Unlike 1.4 or missing: 99 script files, 3 map/language files. Some fixes, text or map changes may be absent.".into());
+                reports.push((
+                    format!("{version} -> {effective}, patch {patch}, long paths {long}"),
+                    SetupReport {
+                        revision: 1,
+                        source: SourceSpec {
+                            path: Path::new(folder).join("GAME_DISC.iso"),
+                            kind: "ISO disc image".into(),
+                            version: version.into(),
+                            executable_sha256: String::new(),
+                            locale: "usa".into(),
+                        },
+                        effective_version: effective.into(),
+                        effective_executable_sha256: String::new(),
+                        paths: GamePaths::default(),
+                        patch_applied: patch,
+                        findings,
+                    },
+                ));
+            }
+        }
+        reports
+    }
+    /// Lines a text takes when wrapped greedily at `columns` characters; an
+    /// empty line counts as one. Words longer than a line are split.
+    pub(crate) fn wrapped_lines(text: &str, columns: usize) -> usize {
+        text.split('\n')
+            .map(|paragraph| {
+                let (mut lines, mut used) = (1, 0);
+                for word in paragraph.split_whitespace() {
+                    let mut length = word.chars().count();
+                    if used > 0 && used + 1 + length <= columns {
+                        used += 1 + length;
+                        continue;
+                    }
+                    if used > 0 {
+                        lines += 1;
+                    }
+                    while length > columns {
+                        lines += 1;
+                        length -= columns;
+                    }
+                    used = length;
+                }
+                lines
+            })
+            .sum()
+    }
     #[test]
-    fn the_longest_report_still_fits_a_768_line_screen() {
-        // A patched disc image with every kind of finding and long paths.
-        let folder = "C:\\Users\\A Player Name\\Downloads\\Old Games";
-        let report = SetupReport {
-            revision: 1,
-            source: SourceSpec {
-                path: format!("{folder}\\GAME_DISC.iso").into(),
-                kind: "ISO disc image".into(),
-                version: "unrecognized".into(),
-                executable_sha256: String::new(),
-                locale: "usa".into(),
-            },
-            effective_version: "1.2".into(),
-            effective_executable_sha256: String::new(),
-            paths: GamePaths::default(),
-            findings: vec![
-                format!("Patch: '{folder}\\patch.exe', verified in a private copy."),
-                "Unlike 1.4 or missing: 99 script files, 3 map/language files. Some fixes, text or map changes may be absent.".into(),
-            ],
+    fn wrapping_model_counts_words_blank_lines_and_long_words() {
+        assert_eq!(wrapped_lines("", 10), 1);
+        assert_eq!(wrapped_lines("one two three", 10), 2);
+        assert_eq!(wrapped_lines("a\n\nb", 10), 3);
+        assert_eq!(wrapped_lines(&"x".repeat(25), 10), 3);
+    }
+    /// zenity 4.2.1 on 1024x768 and 1366x768 displays wraps the report at 28
+    /// characters in its 310 pixel dialog (the model counts the same 10 and 11
+    /// lines as the measured dialogs); the model uses 26 for margin. Measured:
+    /// 11 text lines gave a 516 pixel dialog, 318 pixels of title, margins and
+    /// three buttons plus 18 per line. 14 lines is about 570 pixels, leaving
+    /// 190 for a window manager title bar and a panel on a 768 pixel screen.
+    pub(crate) const MAX_REPORT_LINES: usize = 14;
+    pub(crate) const REPORT_COLUMNS: usize = 26;
+    #[test]
+    fn the_short_report_stays_a_few_lines_for_every_version_patch_and_path_length() {
+        for (name, report) in sample_reports() {
+            let text = report.description();
+            let lines = wrapped_lines(&text, REPORT_COLUMNS);
+            assert!(lines <= MAX_REPORT_LINES, "{name}: {lines} lines:\n{text}");
+            assert!(
+                !text.contains("home/invented"),
+                "{name}: no paths in the short text"
+            );
+            assert!(text.contains("Save setup and start?"), "{name}");
+        }
+    }
+    #[test]
+    fn the_long_text_moves_to_details_and_keeps_every_finding() {
+        for (name, report) in sample_reports() {
+            let details = report.details();
+            for finding in &report.findings {
+                assert!(details.contains(finding), "{name}");
+            }
+            assert!(details.contains("Rules target version 1.4"), "{name}");
+            assert!(details.contains("GAME_DISC.iso"), "{name}");
+            assert!(!report.description().contains("Rules target"), "{name}");
+        }
+    }
+    #[test]
+    fn the_short_text_says_what_will_be_used_and_whether_a_patch_applies() {
+        let reports = sample_reports();
+        let text = |name: &str| {
+            reports
+                .iter()
+                .find(|(n, _)| n.starts_with(name))
+                .unwrap()
+                .1
+                .description()
         };
-        // The Linux dialog wraps near 40 columns at about 18 pixels a line and
-        // adds about 200 pixels of title, margins and buttons.
-        let lines: usize = report
-            .description()
-            .lines()
-            .map(|line| line.len().div_ceil(40).max(1))
-            .sum();
-        assert!(lines * 18 + 200 <= 740, "{lines} wrapped lines");
+        assert!(text("1.0 -> 1.0").contains("Will use: version 1.0.\n"));
+        assert!(text("1.2 -> 1.4").contains("Will use: version 1.4, with your patch."));
+        assert!(text("unrecognized").contains("this copy as supplied"));
+        assert!(text("1.3 -> 1.3").contains("Found: ISO disc image, version 1.3, English (US)."));
     }
 }
