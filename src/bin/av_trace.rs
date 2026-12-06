@@ -69,9 +69,9 @@ unsafe extern "system" fn handler(pointers: *mut ExceptionPointers) -> i32 {
 }
 
 extern "C" fn install() {
-    if std::env::var_os("OPENMT_AV_TRACE").is_some() {
-        unsafe { AddVectoredExceptionHandler(1, handler) };
-    }
+    // Always on in this copy (no workflow change needed); the original only
+    // installs the handler when OPENMT_AV_TRACE is set.
+    unsafe { AddVectoredExceptionHandler(1, handler) };
 }
 
 #[used]
