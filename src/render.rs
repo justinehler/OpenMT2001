@@ -1080,12 +1080,21 @@ impl Renderer {
 
     /// Upload textures and geometry once. Subsequent frames can update vertex
     /// values and camera buffers without recreating image resources or bindings.
+    #[track_caller]
     pub fn prepare(
         &self,
         draws: &[TexturedDraw<'_>],
         camera: [f32; 16],
         fog: Option<EyeFog>,
     ) -> Result<PreparedScene, String> {
+        if draws.len() > 200 && crate::frame_trace::is_enabled() {
+            eprintln!(
+                "PREPARE draws={} vertices={} at {}",
+                draws.len(),
+                draws.iter().map(|d| d.vertices.len()).sum::<usize>(),
+                std::panic::Location::caller()
+            );
+        }
         self.prepare_scene(draws, camera, fog, true)
     }
 
@@ -2552,6 +2561,81 @@ mod foliage_fog_tests {
             camera_uniform(SurfaceMode::TreeFoliage, camera, None).unwrap(),
         );
     }
+}
+
+/// Profile-only summary of a city scene in today's submit order.
+pub fn log_city_statistics(draws: &[TexturedDraw<'_>], lights: &CityLightPasses) {
+    use std::collections::{BTreeMap, HashMap, HashSet};
+    use std::hash::{Hash, Hasher};
+    let hash = |bytes: &[u8]| {
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        bytes.hash(&mut h);
+        h.finish()
+    };
+    let mut modes: BTreeMap<String, (usize, usize, usize)> = BTreeMap::new();
+    let (mut own_camera, mut zero) = (0usize, 0usize);
+    let mut textures_ptr = HashSet::new();
+    let mut textures_hash = HashSet::new();
+    let mut static_textures = HashSet::new();
+    let mut mode_texture: HashSet<(String, u64)> = HashSet::new();
+    let mut vertex_total = 0usize;
+    for d in draws {
+        let e = modes.entry(format!("{:?}", d.mode)).or_default();
+        e.0 += 1;
+        e.1 += d.vertices.len();
+        e.2 += usize::from(d.vertices.is_empty());
+        vertex_total += d.vertices.len();
+        own_camera += usize::from(d.view_projection.is_some());
+        zero += usize::from(d.vertices.is_empty());
+        let ptr = (d.rgba.as_ptr() as usize, d.rgba.len(), d.width, d.height);
+        textures_ptr.insert(ptr);
+        let h = hash(d.rgba) ^ u64::from(d.width) << 40 ^ u64::from(d.height) << 20;
+        textures_hash.insert(h);
+        let name = format!("{:?}", d.mode);
+        if matches!(name.as_str(), "StaticLit" | "StaticOpaque" | "StaticCutout" | "FacadeOpaque" | "FacadeBlend") {
+            static_textures.insert(h);
+            mode_texture.insert((name, h));
+        }
+    }
+    eprintln!(
+        "CITYSTATS draws={} vertices={} vertex_bytes_expanded={} own_camera={} shares_scene_camera={} empty={} distinct_textures_ptr={} distinct_textures_content={} distinct_static_facade_textures={} distinct_mode_texture_static_pairs={}",
+        draws.len(), vertex_total, vertex_total * 56, own_camera, draws.len() - own_camera, zero,
+        textures_ptr.len(), textures_hash.len(), static_textures.len(), mode_texture.len()
+    );
+    for (mode, (n, v, e)) in &modes {
+        eprintln!("CITYSTATS mode {mode:<18} draws={n:>5} vertices={v:>8} empty={e}");
+    }
+    // Runs of equal state in submit order.
+    let order: Vec<&TexturedDraw<'_>> = city_draw_order(draws, &[], &[], lights).collect();
+    let key = |d: &TexturedDraw<'_>| {
+        (
+            format!("{:?}", d.mode),
+            d.rgba.as_ptr() as usize,
+            d.rgba.len(),
+            d.width,
+            d.height,
+            d.secondary.map(|s| (s.rgba.as_ptr() as usize, s.rgba.len(), s.diffuse_alpha)),
+            d.view_projection.map(|m| m.map(f32::to_bits)),
+        )
+    };
+    let nonempty: Vec<_> = order.iter().filter(|d| !d.vertices.is_empty()).collect();
+    let mut runs = 0usize;
+    let mut previous = None;
+    for d in &nonempty {
+        let k = key(d);
+        if previous.as_ref() != Some(&k) {
+            runs += 1;
+        }
+        previous = Some(k);
+    }
+    let mut distinct: HashMap<_, usize> = HashMap::new();
+    for d in &nonempty {
+        *distinct.entry(key(d)).or_default() += 1;
+    }
+    eprintln!(
+        "CITYSTATS submit_order draws={} nonempty={} runs_of_equal_state={} distinct_states={}",
+        order.len(), nonempty.len(), runs, distinct.len()
+    );
 }
 
 fn expand_vertices(draw: &TexturedDraw<'_>) -> Result<Vec<[f32; 14]>, String> {

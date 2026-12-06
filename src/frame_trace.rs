@@ -192,3 +192,8 @@ pub fn frame_end(window: Duration) {
         table.since = Some(now);
     });
 }
+
+/// Whether the profile switch is on.
+pub fn is_enabled() -> bool {
+    enabled()
+}

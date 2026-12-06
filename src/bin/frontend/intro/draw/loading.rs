@@ -103,6 +103,12 @@ impl Intro {
                     let draws = scene.draws.iter().map(|d| d.borrowed()).collect::<Vec<_>>();
                     let profile_prepare = std::env::var_os("OPENMT2001_PROFILE_SNAPSHOTS")
                         .map(|_| Instant::now());
+                    if openmt2001::frame_trace::is_enabled() {
+                        static ONCE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+                        if ONCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 20 == 3 {
+                            openmt2001::render::log_city_statistics(&draws, &scene.city_light_passes());
+                        }
+                    }
                     let mut prepared = self.renderer.prepare(&draws, scene.camera, scene.fog)?;
                     if let Some(started) = profile_prepare {
                         eprintln!(
