@@ -951,10 +951,11 @@ mod tests {
         assert_eq!(RenderSettings::enhanced().render_scale, RenderScale::Native);
         let fixed = RenderSettings::parse("render_scale=fixed");
         assert_eq!(fixed.render_scale, RenderScale::Fixed);
-        assert_eq!(fixed.preset, Preset::Original);
+        // Any override of a preset value makes the settings Custom.
+        assert_eq!(fixed.preset, Preset::Custom);
         assert_eq!(
             fixed.startup_line(),
-            "Render settings: original render_scale=fixed"
+            "Render settings: custom render_scale=fixed"
         );
         // The engine settings file keeps the explicit value across a save.
         assert_eq!(RenderSettings::parse(&fixed.to_ini()), fixed);
