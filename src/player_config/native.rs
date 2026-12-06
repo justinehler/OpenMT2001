@@ -60,9 +60,9 @@ pub struct Launch {
     automation: bool,
     /// The last file or folder the person picked: the next chooser opens beside it.
     last_pick: Option<PathBuf>,
-    /// An installed game from the Minimum setup type that the search found:
-    /// it cannot be used alone, and the questions say so (#1527).
-    minimum_install: Option<PathBuf>,
+    /// An installed game the search found but setup would refuse (a Minimum
+    /// install, or one with files missing): the questions say so (#1527, #1530).
+    unusable_install: Option<crate::player_config::locate::Candidate>,
 }
 #[derive(Clone, Copy, Debug)]
 enum Console {
@@ -96,7 +96,7 @@ impl Launch {
             picker_opened: false,
             automation,
             last_pick: None,
-            minimum_install: None,
+            unusable_install: None,
         }
     }
     fn use_setup(&self, requested: bool, has_path_flags: bool) -> bool {
@@ -350,9 +350,7 @@ impl<B: Backend> Dialogs for NativeDialogs<'_, B> {
         loop {
             let chosen = match MessageDialog::new()
                 .set_title("OpenMT2001 setup")
-                .set_description(found::first_question(
-                    self.launch.minimum_install.as_deref(),
-                ))
+                .set_description(found::first_question(self.launch.unusable_install.as_ref()))
                 .set_buttons(MessageButtons::YesNoCancelCustom(
                     "Folder or disc".into(),
                     "ISO file".into(),
@@ -526,10 +524,10 @@ impl<B: Backend> Dialogs for NativeDialogs<'_, B> {
     }
 }
 impl<B: Backend> NativeDialogs<'_, B> {
-    /// What the search found, as the one question before the chooser. A
-    /// Minimum install is only remembered, for the words of the questions.
+    /// What the search found, as the one question before the chooser. An
+    /// install setup would refuse is only remembered, for the questions' words.
     fn offer_found(&mut self, found: &[crate::player_config::locate::Candidate]) -> FoundSource {
-        self.launch.minimum_install = found::minimum_install(found);
+        self.launch.unusable_install = found::unusable_install(found);
         if !found::has_usable(found) {
             return FoundSource::Chooser;
         }

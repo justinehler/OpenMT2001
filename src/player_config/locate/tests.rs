@@ -448,12 +448,93 @@ fn mount_registry_and_folder_settings_parse_as_the_systems_write_them() {
     assert_eq!(wine_path_in_prefix(prefix, "C:\\..\\..\\etc"), None);
 }
 
+#[cfg(unix)]
+#[test]
+fn installed_games_setup_would_refuse_are_recorded_but_never_offered() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let env = linux(root);
+    let home = env.home.clone().unwrap();
+    let installed =
+        home.join(".wine/drive_c/Program Files (x86)/Infogrames Interactive/Monopoly Tycoon");
+    game(&installed);
+    let only = |found: &[Candidate]| summary(found);
+
+    // Complete: offered, as before.
+    let (found, _) = run(&env, &limits());
+    assert_eq!(only(&found), [(Source::Installed, real(&installed))]);
+    assert!(found[0].missing.is_empty());
+
+    // The scene folder is gone, as the Minimum setup type leaves it.
+    fs::remove_dir_all(installed.join("max")).unwrap();
+    let (found, outcome) = run(&env, &limits());
+    assert_eq!(only(&found), [(Source::MinimumInstall, real(&installed))]);
+    assert_eq!(found[0].missing.len(), 3, "{:?}", found[0].missing);
+    let log = outcome.notes.join("\n");
+    assert!(log.contains("found a Minimum install"), "{log}");
+    assert!(!log.contains("nothing to offer"), "{log}");
+    assert!(log.contains("finished complete: 0 offered"), "{log}");
+
+    // One road texture gone: the engine cannot start, so it is not offered.
+    game(&installed);
+    let texture = content::engine_content()
+        .into_iter()
+        .map(|item| item.path)
+        .find(|path| path.contains("roadtextures/"))
+        .unwrap();
+    fs::remove_file(installed.join(texture.replacen("Standard", "gamedata", 1))).unwrap();
+    let (found, outcome) = run(&env, &limits());
+    assert_eq!(
+        only(&found),
+        [(Source::IncompleteInstall, real(&installed))]
+    );
+    assert_eq!(found[0].missing, [texture]);
+    let log = outcome.notes.join("\n");
+    assert!(log.contains("lacks 1 game files"), "{log}");
+    // Setup refuses it with the same list.
+    let refused = crate::player_config::disc::detect(&found[0].path)
+        .err()
+        .unwrap();
+    assert!(
+        refused.message.contains("missing a game file"),
+        "{}",
+        refused.message
+    );
+
+    // A scene file gone as well changes nothing about it being incomplete.
+    fs::remove_dir_all(installed.join("max")).unwrap();
+    let (found, _) = run(&env, &limits());
+    assert_eq!(found[0].source, Source::IncompleteInstall);
+    assert_eq!(found[0].missing.len(), 4);
+
+    // A disc image beside it is found, and ranks before either kind.
+    image(&home.join("Downloads"), "any-name.iso", root);
+    let (found, _) = run(&env, &limits());
+    assert_eq!(
+        only(&found),
+        [
+            (
+                Source::DiscImage,
+                real(&home.join("Downloads/any-name.iso"))
+            ),
+            (Source::IncompleteInstall, real(&installed)),
+        ]
+    );
+    assert!(crate::player_config::disc::detect(&found[0].path).is_ok());
+
+    // Not laid out like an installed game at all: nothing recorded.
+    fs::remove_file(installed.join("mc.exe")).unwrap();
+    let (found, _) = run(&env, &limits());
+    assert_eq!(found.len(), 1);
+}
+
 #[test]
 fn offer_order_prefers_installed_then_newer_versions_then_folders_over_images() {
     let make = |source, version, order| Candidate {
         path: format!("/{order}").into(),
         source,
         version,
+        missing: Vec::new(),
         order,
     };
     let mut found = [

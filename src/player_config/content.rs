@@ -170,15 +170,14 @@ pub fn only_scene_files(files: &[String]) -> bool {
         })
 }
 
-/// Whether `paths` is an installed game that lacks only the scene archive:
-/// a Minimum install (see [`only_scene_files`]).
-pub fn is_minimum_install(paths: &GamePaths) -> bool {
-    let gaps: Vec<String> = missing(paths, true)
+/// The files the engine cannot run without that are absent from `paths`
+/// (a patch may still add the language banks).
+pub fn fatal_gaps(paths: &GamePaths) -> Vec<String> {
+    missing(paths, true)
         .into_iter()
         .filter(|group| group.fatal)
         .flat_map(|group| group.files)
-        .collect();
-    only_scene_files(&gaps)
+        .collect()
 }
 
 /// Language files and whether a patch can supply them: the patch ships the
@@ -283,18 +282,18 @@ mod tests {
     }
 
     #[test]
-    fn only_a_game_lacking_just_the_scene_archive_is_a_minimum_install() {
+    fn only_a_game_lacking_just_the_scene_archive_has_only_scene_gaps() {
         let temp = tempfile::tempdir().unwrap();
         let paths = complete(temp.path());
-        assert!(!is_minimum_install(&paths));
+        assert!(!only_scene_files(&fatal_gaps(&paths)));
         // One file of the scene folder, and then no scene folder at all.
         fs::remove_file(paths.scene_root.join("archive.bin")).unwrap();
-        assert!(is_minimum_install(&paths));
+        assert!(only_scene_files(&fatal_gaps(&paths)));
         fs::remove_dir_all(&paths.scene_root).unwrap();
-        assert!(is_minimum_install(&paths));
+        assert!(only_scene_files(&fatal_gaps(&paths)));
         // Something else gone as well: not explained as a Minimum install.
         fs::remove_file(temp.path().join("parameters/parameter.prm")).unwrap();
-        assert!(!is_minimum_install(&paths));
+        assert!(!only_scene_files(&fatal_gaps(&paths)));
         assert!(only_scene_files(&["max/a".into(), "MAX\\b".into()]));
         assert!(!only_scene_files(&[]));
         assert!(!only_scene_files(&["scripts/max/a".into()]));
