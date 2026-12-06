@@ -400,8 +400,7 @@ fn welcome_caption_names_the_version_of_the_players_executable() {
     let line_for = |version: &str| {
         let mut assets = synthetic_assets();
         assets.strings = vec![Vec::new(); 1421];
-        let encode = |text: &[u8]| text.iter().map(|b| b - 32).collect::<Vec<_>>();
-        assets.strings[1419] = encode(b"Release %f, ok");
+        assets.strings[1419] = b"Release %f, ok".iter().map(|b| b - 32).collect();
         assets.welcome_version = version.into();
         let line = assets.welcome_version_line().unwrap();
         String::from_utf8(line.iter().map(|b| b + 32).collect()).unwrap()
