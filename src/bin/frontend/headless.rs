@@ -1429,6 +1429,11 @@ fn run_city(
                 );
             }
             session.repair_imported_resident_models(compatibility, metadata.is_some())?;
+            // The window checks each building's business when it prepares the
+            // loaded city; refuse the same saves here.
+            session
+                .validate_business_links()
+                .map_err(|e| format!("Load Game {}: prepare saved city: {e}", path.display()))?;
             saved_auction = metadata.and_then(|metadata| metadata.auction);
         }
     }
@@ -3024,6 +3029,21 @@ mod tests {
             .filter(|line| line.starts_with(&prefix))
             .map(|line| line.split(",\"state\"").next().unwrap().to_owned())
             .collect()
+    }
+
+    /// An original-made save with a built Hotel (kind 1 building, retail
+    /// business record) passes the city check the window runs on Load Game
+    /// (#1540). The save is private: name it with OPENMT2001_HOTEL_SAVE.
+    #[test]
+    #[ignore = "requires original assets and an original save with a Hotel"]
+    fn original_save_with_a_hotel_passes_the_load_check() {
+        let Some(path) = openmt2001::fixtures::optional("HOTEL_SAVE") else {
+            eprintln!("OPENMT2001_HOTEL_SAVE is not set; nothing to check");
+            return;
+        };
+        let options = fixture_options(Start::Save { path, seed: 0 }, 25);
+        let (end, report) = run_once(&options);
+        assert_eq!(end, End::Ticks, "{report}");
     }
 
     #[test]
