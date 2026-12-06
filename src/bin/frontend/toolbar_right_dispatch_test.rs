@@ -906,6 +906,10 @@ fn tutorial_locator_controls_dispatch_over_prompt() {
                 view._fresh_session = Some(tx);
                 let status = view.live_status.as_mut().unwrap();
                 status.tutorial_enabled_controls = (20..=27).collect();
+                // Only DisableCameraControl (0x4dba50) takes the camera away;
+                // DisableAllControls alone leaves it (#1464). Tutorial 3, the
+                // locator lesson, calls both.
+                status.tutorial_controls.camera_disabled = true;
                 let locator = view.locator.as_mut().unwrap();
                 locator.city_info = true;
                 locator.open = true;
