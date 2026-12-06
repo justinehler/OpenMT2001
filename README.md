@@ -10,13 +10,13 @@
 
 OpenMT2001 reads your copy as data. It never runs the original program, never changes your original files, and never sends your game anywhere.
 
-**Cost and legal.** OpenMT2001 is free. Its own code is under the MIT licence. It contains nothing from the original game. We cannot give legal advice about your copy of the game; that is between you and its rights holders. The project is not affiliated with them.
+**Cost and legal.** OpenMT2001 is free. Its own code is under the MIT licence. It contains none of the original game's code, text, art, sound or video; setup reads those from your own copy. We cannot give legal advice about your copy of the game; that is between you and its rights holders. The project is not affiliated with them.
 
 ---
 
 # Get it
 
-Download from the [**nightly pre-release**](https://github.com/justinehler/OpenMT2001/releases/tag/nightly). A "nightly" is a build made automatically from the newest code, and the same file names are reused each time it is rebuilt. The release page shows the date and the commit (build number) it was built from. A fix that was just made may not be in it yet. You do not need a GitHub account to download. Download `SHA256SUMS` from the same page if you want to [check your download](docs/ALPHA.md#check-your-download).
+Download from the [**nightly pre-release**](https://github.com/justinehler/OpenMT2001/releases/tag/nightly). A "nightly" is a build made automatically from the newest code, and the same file names are reused each time it is rebuilt. The release page shows the date and the commit (build number) it was built from. It is the latest build, not a tested release: it is published whatever state the code is in, so it can contain new mistakes. A fix that was just made may not be in it yet. You do not need a GitHub account to download. Download `SHA256SUMS` from the same page if you want to [check your download](docs/ALPHA.md#check-your-download).
 
 The files are about 20 to 35 MB each at the time of writing. We have not measured how much memory the game needs; "not yet tested" is the honest answer.
 
@@ -24,7 +24,7 @@ The files are about 20 to 35 MB each at the time of writing. We have not measure
 | --- | --- | --- |
 | **Windows** (64-bit) | `openmt2001-windows-x86_64-setup.exe`<br>(or the portable `openmt2001-windows-x86_64.zip`) | 1. Double-click the setup file. It installs for your user only; you do not need an administrator password.<br>2. Windows may show **"Windows protected your PC"**. This is expected. See the note below. Click **More info**, then **Run anyway**.<br>3. Finish the installer and start **OpenMT2001** from the Start menu.<br>4. The first-run setup window asks for your game. See [First start](#first-start).<br>*Zip instead:* extract the whole zip first (right-click, Extract All), then double-click `openmt2001.exe` inside the folder. |
 | **Linux** (64-bit Intel/AMD) | `openmt2001-linux-x86_64.AppImage`<br>(or `.deb`, `.rpm`, `.tar.gz`) | 1. Save the AppImage. If your file manager asks, allow it to run as a program (file Properties, Permissions). Or in a terminal: `chmod +x openmt2001-linux-x86_64.AppImage`.<br>2. Double-click it, or run `./openmt2001-linux-x86_64.AppImage`. If it does not start, or says "Cannot mount AppImage, please check your FUSE setup", your system lacks FUSE. Install it (`sudo apt install libfuse2` on Ubuntu 22.04 and Debian, `sudo apt install libfuse2t64` on Ubuntu 24.04, `sudo dnf install fuse-libs` on Fedora), or start it from a terminal with `./openmt2001-linux-x86_64.AppImage --appimage-extract-and-run`, or use the `.tar.gz`.<br>3. The first-run setup window asks for your game. See [First start](#first-start).<br>*Other formats:* `.deb` for Ubuntu, Debian and Mint, `.rpm` for Fedora and openSUSE (install with your package manager, then start OpenMT2001 from the app menu), `.tar.gz` to extract anywhere and keep its files together. |
-| **Mac with Apple silicon** (M1 or newer) | `openmt2001-macos-arm64.dmg`<br>(or `openmt2001-macos-arm64.tar.gz`) | 1. Open the `.dmg` and drag **OpenMT2001** into **Applications**.<br>2. Open it from Applications. The build system reports that the app is signed and notarized (checked by Apple's automatic scan). Nobody has opened it on a real Mac yet, so it may not work the first time. If macOS blocks it, open **System Settings**, then **Privacy & Security**, scroll to the security section and click **Open Anyway** for OpenMT2001. If macOS says the app is damaged, see [the alpha guide](docs/ALPHA.md#first-launch) and tell us.<br>3. The first-run setup window asks for your game. See [First start](#first-start).<br>*Intel Macs are not supported.* |
+| **Mac with Apple silicon** (M1 or newer) | `openmt2001-macos-arm64.dmg`<br>(or `openmt2001-macos-arm64.tar.gz`) | 1. Open the `.dmg` and drag **OpenMT2001** into **Applications**.<br>2. Open it from Applications. When the build's signing step succeeded, the build system reports that the app is signed and notarized (checked by Apple's automatic scan); otherwise the file is unsigned and macOS asks you to use **Open Anyway**. Nobody has opened it on a real Mac yet, so it may not work the first time. If macOS blocks it, open **System Settings**, then **Privacy & Security**, scroll to the security section and click **Open Anyway** for OpenMT2001. If macOS says the app is damaged, see [the alpha guide](docs/ALPHA.md#first-launch) and tell us.<br>3. The first-run setup window asks for your game. See [First start](#first-start).<br>*Intel Macs are not supported.* |
 
 **Every file on the release page**
 
@@ -45,7 +45,7 @@ The files are about 20 to 35 MB each at the time of writing. We have not measure
 **What your computer needs**
 
 - **Windows:** 64-bit Windows with a working graphics driver. Nothing else needs to be installed. We have only tried it on Windows 11 in a virtual machine so far.
-- **Linux:** 64-bit Intel/AMD with glibc 2.35 or newer (Ubuntu 22.04, Debian 12 and anything newer), a desktop with a graphics driver that supports Vulkan, and working sound (ALSA, the standard Linux sound system). The setup windows are drawn by a small helper program called `zenity`. Most desktops have it, and the `.deb` and `.rpm` packages ask your package manager to install it. **If zenity (and `kdialog`) is missing, OpenMT2001 opens a small window of its own that says so**: install zenity (`sudo apt install zenity` on Ubuntu, Debian and Mint, `sudo dnf install zenity` on Fedora, `sudo pacman -S zenity` on Arch) and start OpenMT2001 again.
+- **Linux:** 64-bit Intel/AMD with glibc 2.35 or newer (Ubuntu 22.04, Debian 12 and anything newer), a desktop with a graphics driver that supports Vulkan, working sound (ALSA, the standard Linux sound system), and xkbcommon and a file-chooser portal (xdg-desktop-portal) for the file pickers; most desktops have them. The setup windows are drawn by a small helper program called `zenity`. Most desktops have it, and the `.deb` and `.rpm` packages ask your package manager to install it. **If zenity (and `kdialog`) is missing, OpenMT2001 opens a small window of its own that says so**: install zenity (`sudo apt install zenity` on Ubuntu, Debian and Mint, `sudo dnf install zenity` on Fedora, `sudo pacman -S zenity` on Arch) and start OpenMT2001 again.
 - **Mac:** Apple silicon only.
 - **Disk space:** the download is small, but setup copies parts of your game into a private folder of its own when you use a disc or an ISO. Setup tells you how much free space it needs before it copies anything. We have not published a figure yet.
 - Your own copy of the game.
@@ -80,7 +80,7 @@ If setup does not appear or something fails, see [docs/ALPHA.md](docs/ALPHA.md) 
 **What does not work yet, or differs from the original**
 
 - Tutorials on the older versions (1.0, 1.2, 1.3) are not fully tested: not every tutorial was played to the end on those versions.
-- Some interface panels are not wired up yet, and a few look different from the original (for example the city locator and commission poll maps).
+- Some interface panels are not wired up yet, and a few look different from the original (for example some building details and bridges).
 - The picture is not identical to the original in places (for example some building details, trees and rail bridges).
 - New games start with lower business rents and building values than the original (about half). This is a known difference being fixed.
 - Multiplayer is **experimental**. It can only connect to other OpenMT2001 players with the same build, not to the original game, and it is not encrypted. Use it on a private network.
@@ -99,7 +99,7 @@ The full list is in [**docs/KNOWN-ISSUES.md**](docs/KNOWN-ISSUES.md). The alpha 
 | | Saves and profiles | Settings | Log file |
 | --- | --- | --- | --- |
 | **Windows** | `%LOCALAPPDATA%\OpenMT2001\` | `%APPDATA%\OpenMT2001\config.json` | `%LOCALAPPDATA%\OpenMT2001\openmt2001.log` |
-| **Linux** | `~/.local/share/openmt2001/` | `~/.config/OpenMT2001/config.json` | none; start from a terminal to see messages |
+| **Linux** | `~/.local/share/openmt2001/` | `~/.config/OpenMT2001/config.json` | none; start from a terminal to see messages. If setup could not open, it saves its help text to `~/.local/share/OpenMT2001/setup.log` |
 | **macOS** | `~/Library/Application Support/OpenMT2001/` | `~/Library/Application Support/OpenMT2001/config.json` | `~/Library/Logs/OpenMT2001/openmt2001.log` |
 
 To open a Windows path, paste it into the File Explorer address bar. On macOS, use **Go > Go to Folder** in Finder. On Linux the folder names are case-sensitive, and the paths follow `XDG_DATA_HOME` and `XDG_CONFIG_HOME` if you set them. The private copy that setup makes from a disc or ISO is in a `game-data` folder beside your saves (on Linux the folder is `~/.local/share/OpenMT2001/game-data/`, with a capital `O`). Keep a backup of your saves before you try a newer nightly.
@@ -108,7 +108,7 @@ To open a Windows path, paste it into the File Explorer address bar. On macOS, u
 
 OpenMT2001 never touched your original game, so removing it does not affect your game.
 
-- **Windows (installer):** open Settings, Apps, find OpenMT2001 and uninstall (or use **Uninstall OpenMT2001** in the Start menu folder). By default your saves, settings and the private game copy are kept. Tick the box in the uninstall window if you want them deleted. The zip version: delete the folder.
+- **Windows (installer):** open Settings, Apps, find OpenMT2001 and uninstall (or use **Uninstall OpenMT2001** in the Start menu folder). By default your saves, settings and the private game copy are kept. Tick the box in the uninstall window (an installer from a nightly built on 2026-12-06 or later; older ones ignore the box) if you want them deleted. The zip version: delete the folder.
 - **Linux:** AppImage or `.tar.gz`: delete the file or folder. `.deb` or `.rpm`: remove the package named `openmt2001` with your package manager. Uninstalling on Linux and macOS has not been tested by us.
 - **Mac:** drag OpenMT2001 from Applications to the Bin.
 - **Your saves and settings stay** in the folders in the table above on every system, except Windows when you tick the delete box. Delete those folders by hand if you want them gone.

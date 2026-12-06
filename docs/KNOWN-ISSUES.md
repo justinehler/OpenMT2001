@@ -1,6 +1,6 @@
 # Known issues
 
-Last checked against the nightly of 2026-12-06 (built from main 4512610).
+Last checked against the nightly of 2026-12-06 (built from main 6ee10f1).
 
 This is the list of problems we know about in the alpha, in plain words. It is built from the project's open issues and from the project's own test runs. Issue numbers link to GitHub; you need no account to read them. If you hit something that is not here, please [open a bug report](https://github.com/justinehler/OpenMT2001/issues/new/choose). For what works, see the [README](../README.md#what-works-and-what-does-not-yet). For setup and data folders, see the [alpha tester guide](ALPHA.md).
 
@@ -16,13 +16,12 @@ Contents: [Setup and first run](#setup-and-first-run) | [Gameplay](#gameplay) | 
 
 ## Gameplay
 
-- **Saved games from the original game:** saves from the original 1.0, 1.2, 1.3 and 1.4 all load and play on. The 1.2, 1.3 and 1.4 cases were tested with real saves; the 1.0 case was tested without a game window so far (a check in a window is still to do).
-- **The objective box at the start of some Campaign and Skirmish levels can show a code such as `%c3000` instead of a money amount.** The level list and the character screen show the amount correctly. The game plays normally. Seen on 1.4. Issues [#1503](https://github.com/justinehler/OpenMT2001/issues/1503) and [#1511](https://github.com/justinehler/OpenMT2001/issues/1511).
-- **Tutorial 13 can show a red "automatic saving failed" banner** if you leave its prompt open past midnight. The tutorial still finishes. Seen on 1.2; not checked on the others. Use **Save Game** yourself. Issue [#1499](https://github.com/justinehler/OpenMT2001/issues/1499).
-- **Options can fail to open if you press it just as an auction window opens.** The game stays paused with no menu; press Options again (it can take about half a minute to appear). Issues [#1502](https://github.com/justinehler/OpenMT2001/issues/1502) and [#1520](https://github.com/justinehler/OpenMT2001/issues/1520).
-- **While the game is paused (P), a click on a block does nothing.** The original still selects the block. The engine selects it again after you unpause. Issue [#1509](https://github.com/justinehler/OpenMT2001/issues/1509).
-- **The game can freeze for a few seconds when a building is started, appears or is completed.** It carries on by itself. Being fixed. Issue [#1505](https://github.com/justinehler/OpenMT2001/issues/1505) makes the pause shorter but does not remove it.
+- **Saved games from the original game:** saves from the original 1.0, 1.2, 1.3 and 1.4 all load. Real saves from each of these versions were loaded in tests; the 1.0 case was tested without a game window so far (a check in a window is still to do).
+- **Tutorial 13 can show a red banner saying that automatic saving failed** if you leave its prompt open past midnight. The tutorial still finishes. Seen on 1.2; not checked on the others. Use **Save Game** yourself. Issue [#1499](https://github.com/justinehler/OpenMT2001/issues/1499).
+- **Options can still fail to open if you press it just as an auction window opens.** The game stays paused with no menu; press Options again (it can take about half a minute to appear). Part of this was fixed ([#1502](https://github.com/justinehler/OpenMT2001/issues/1502)); another case is open ([#1520](https://github.com/justinehler/OpenMT2001/issues/1520)).
+- **A short hitch (about 0.2 to 0.8 seconds) remains when a building is started, appears or is finished, or a business changes; the hourly hitch is gone.** On a heavily loaded computer it can last up to about a second. It carries on by itself ([#1505](https://github.com/justinehler/OpenMT2001/issues/1505) and the later hourly-hitch fix).
 - **The dates in the save list are shown in UTC** (a world time standard), not your local time. No issue yet.
+- **Hotels in a game you loaded can spoil later saves.** If you build a Hotel in a game you loaded from a save, saves made afterwards cannot be loaded. *Workaround:* avoid building hotels in loaded games until the next build. A fix is being tested ([#1540](https://github.com/justinehler/OpenMT2001/issues/1540)).
 - **Loading a save may not restore the exact view you were in when you saved.** The city comes back, but you may land in a different view than the one you saved in. Issue [#20](https://github.com/justinehler/OpenMT2001/issues/20).
 - **New games start with lower business rents and building values than the original** (about half). Games loaded from saves made by the original are not affected. A fix is in progress. No issue yet.
 
@@ -36,7 +35,7 @@ All four versions play by the 1.4 rules. Choosing an older source does **not** g
 
 ## Interface
 
-- **Some hover highlights, captions and status text update less than in the original.** The original updates parts of the interface on a regular timer; the engine does not do all of that yet, so some highlights or status lines may be missing or late. Issues [#44](https://github.com/justinehler/OpenMT2001/issues/44) and [#43](https://github.com/justinehler/OpenMT2001/issues/43).
+- **Some hover highlights, captions and status text may still differ from the original.** The original updates parts of the interface on a regular timer. Hover captions and the cursor on the timer rows now follow it; one part is still being checked against the original. Issues [#44](https://github.com/justinehler/OpenMT2001/issues/44) and [#43](https://github.com/justinehler/OpenMT2001/issues/43).
 - **Some interface panels may not be wired up yet,** and we have no complete list. If a button does nothing, please report it with the name of the screen.
 
 ## Graphics
@@ -58,7 +57,7 @@ Rendering is close to the original but not identical. Known differences:
 - **"Windows protected your PC" appears when you start the installer or the game.** The build is not code-signed. Click **More info**, then **Run anyway**. See the [README](../README.md#get-it) for why.
 - **The game window can open larger than a small (1024x768) screen, and its title bar shows developer text.** Maximise it with the Windows key and the up arrow. *Affects:* Windows. No issue yet.
 - **Tested only on a virtual machine so far** (Windows 11, software graphics, so no real graphics card) and in the project's automatic tests. Please tell us what you see. No issue yet.
-- **Not tested:** installing for all users, upgrading over an older install, and the option to delete saves when uninstalling. By default uninstalling keeps your saves and settings. No issue yet.
+- **The installer was tested in a virtual machine:** a clean install, an upgrade over an older install, an install for all users, and the uninstaller with and without the "delete my saves" box. By default uninstalling keeps your saves and settings. The "delete my saves" box only works in an installer from a nightly built on 2026-12-06 or later; older installs ignore it. Installing from another Windows account than your own is untested.
 
 ### Linux
 
@@ -88,6 +87,9 @@ These were reported earlier and are fixed in the nightlies of 6 December (main c
 - In tutorials 1, 2 and 11 the information panel at the top left could be empty while a block or building was selected. We could not reproduce it when replaying those tutorials on 1.0, 1.2, 1.3 and 1.4 ([#1395](https://github.com/justinehler/OpenMT2001/issues/1395), closed). If you still see an empty panel, please tell us.
 - Saved games from the original 1.0 did not load ("Load failed"); they now load ([#1504](https://github.com/justinehler/OpenMT2001/pull/1504)).
 - The City View Locator and the Commission Poll maps lacked civic icons, block names, moving dots and building shapes, drew some buildings white, and did not flash the located block; all six differences are fixed ([#474](https://github.com/justinehler/OpenMT2001/issues/474), closed).
+- While the game was paused, a click on a block did nothing ([#1509](https://github.com/justinehler/OpenMT2001/issues/1509)); it now selects the block.
+- A money amount in the objective box of some levels showed as a raw code instead of the amount ([#1503](https://github.com/justinehler/OpenMT2001/issues/1503), [#1511](https://github.com/justinehler/OpenMT2001/issues/1511)).
+- The Welcome panel header showed more than the original's icon; it now draws only the icon ([#1495](https://github.com/justinehler/OpenMT2001/pull/1495)).
 - Pressing Escape (or Space, Enter or a click) while the 3D intro was still loading could close the game; it now opens the menu ([#1456](https://github.com/justinehler/OpenMT2001/issues/1456)).
 - Starting a second copy of the game on a profile that another copy already holds let saves overwrite each other; the second copy now refuses to start (#1486).
 - Older game versions showed false "check your files" banners; Load Game errors now name the file (#1468, #1450).

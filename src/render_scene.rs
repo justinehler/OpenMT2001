@@ -304,6 +304,12 @@ pub struct OwnedSecondary {
 }
 
 impl OwnedDraw {
+    /// How many leading vertices are submitted (`None`: all of them).
+    #[doc(hidden)]
+    pub fn active_vertex_count(&self) -> Option<usize> {
+        self.active_vertices
+    }
+
     pub(crate) fn set_visible(&mut self, visible: bool) -> bool {
         let count = if visible { self.vertices.len() } else { 0 };
         let changed = self.active_vertices != Some(count);
@@ -3367,6 +3373,62 @@ impl Scene {
         changed.dedup();
         Ok(changed)
     }
+    /// Bring a retained city to the start of game hour `hour` without
+    /// rebuilding it: the same state a fresh assembly at that hour starts from
+    /// (daylight sampled at counter 0), including the inactive fallback water
+    /// draw, which `advance_daylight` leaves alone because `update_water`
+    /// skips draws with no active vertices. Returns the draws that changed.
+    pub fn relight_for_hour(
+        &mut self,
+        hour: u32,
+        camera: crate::flyby::CameraSample,
+    ) -> Result<Vec<usize>, String> {
+        let mut changed = self.advance_daylight(hour, 0, camera)?;
+        let state = self
+            .animation
+            .as_mut()
+            .ok_or("scene was not prepared for animation")?;
+        let sun = state
+            .suncolors
+            .as_ref()
+            .ok_or("animated scene has no sun colors")?
+            .daylight
+            .sun_direction(hour, 0);
+        for (index, draw) in self.draws.iter_mut().enumerate() {
+            if draw.mode != SurfaceMode::WaterFallback || draw.active_vertices != Some(0) {
+                continue;
+            }
+            // Assembly bakes this draw with a fresh phase at tick 0.
+            let mut phase = crate::water::WaterPhase {
+                previous_tick: u32::MAX,
+                phase: 0.,
+            };
+            let mut cursor = 0;
+            for (positions, indices) in &state.water_meshes {
+                let samples = phase.fallback_vertices(positions, camera.eye, sun, 0);
+                for &i in indices {
+                    let sample = samples[usize::from(i)];
+                    let vertex = draw
+                        .vertices
+                        .get_mut(cursor)
+                        .ok_or("retained water vertex topology changed")?;
+                    for (component, shift) in [16, 8, 0].into_iter().enumerate() {
+                        vertex[3 + component] = ((sample.color >> shift) & 255) as f32 / 255.;
+                    }
+                    vertex[6..8].copy_from_slice(&sample.uv);
+                    cursor += 1;
+                }
+            }
+            if cursor != draw.vertices.len() {
+                return Err("retained water vertex count changed".into());
+            }
+            changed.push(index);
+        }
+        changed.sort_unstable();
+        changed.dedup();
+        Ok(changed)
+    }
+
     /// Advance original 822d40-driven water and cloud coordinates. Reframing
     /// the camera at the same logic tick recomputes reflection colors without
     /// advancing either phase again.

@@ -28,21 +28,25 @@ fn shown(path: &std::path::Path) -> String {
 const USE: &str = "Use this one";
 const CHOOSE: &str = "Choose another";
 
-/// The copies setup can use; a Minimum install is not one of them.
+/// An installed game that setup would refuse (a Minimum install, or one with
+/// files missing) is recorded by the search but never offered.
+fn unusable(candidate: &Candidate) -> bool {
+    matches!(
+        candidate.source,
+        Source::MinimumInstall | Source::IncompleteInstall
+    )
+}
+/// The copies setup can use.
 fn usable(found: &[Candidate]) -> impl Iterator<Item = &Candidate> {
-    found
-        .iter()
-        .filter(|candidate| candidate.source != Source::MinimumInstall)
+    found.iter().filter(|candidate| !unusable(candidate))
 }
 pub(super) fn has_usable(found: &[Candidate]) -> bool {
     usable(found).next().is_some()
 }
-/// The Minimum install the search found, if any (#1527).
-pub(super) fn minimum_install(found: &[Candidate]) -> Option<PathBuf> {
-    found
-        .iter()
-        .find(|candidate| candidate.source == Source::MinimumInstall)
-        .map(|candidate| candidate.path.clone())
+/// The installed game the search found but setup would refuse, if any
+/// (#1527, #1530): the questions say it is the reason they are asked.
+pub(super) fn unusable_install(found: &[Candidate]) -> Option<Candidate> {
+    found.iter().find(|candidate| unusable(candidate)).cloned()
 }
 
 /// A place for a few lines of a narrow dialog: both ends are kept.
@@ -57,24 +61,57 @@ fn briefly(path: &std::path::Path) -> String {
     format!("{head}…{tail}")
 }
 
-/// The sentence that says why a Minimum install is not offered itself.
-fn minimum_note(path: &std::path::Path) -> String {
-    format!(
-        "Found a Minimum install of the game at {}; it needs your disc or ISO too.",
-        briefly(path)
-    )
+/// Up to three of the missing files, by name, for a narrow dialog.
+fn some_names(files: &[String]) -> String {
+    let names: Vec<&str> = files
+        .iter()
+        .take(3)
+        .map(|file| file.rsplit(['/', '\\']).next().unwrap_or(file))
+        .collect();
+    let list = match names.as_slice() {
+        [one] => (*one).to_owned(),
+        [a, b] => format!("{a} and {b}"),
+        [a, b, c] => format!("{a}, {b} and {c}"),
+        _ => String::new(),
+    };
+    if files.len() > 3 {
+        format!("for example {list}")
+    } else {
+        list
+    }
+}
+
+/// The sentence that says why an installed game is not offered itself.
+fn install_note(install: &Candidate) -> String {
+    let at = briefly(&install.path);
+    match install.source {
+        Source::IncompleteInstall => {
+            let count = install.missing.len();
+            let (number, verb) = if count == 1 {
+                ("1 game file".to_owned(), "is")
+            } else {
+                (format!("{count} game files"), "are")
+            };
+            format!(
+                "Found an installed copy of the game at {at}, but {number} {verb} missing ({}).",
+                some_names(&install.missing)
+            )
+        }
+        _ => format!("Found a Minimum install of the game at {at}; it needs your disc or ISO too."),
+    }
 }
 
 const FIRST_QUESTION: &str = "OpenMT2001 needs your own full copy of Monopoly Tycoon. Choose its installed folder, the folder of the game disc, or an ISO file of the disc. A 1.4 patch alone is not a full game; you can add it after choosing the full copy. If you have no copy yet, close setup and find your own first. Your files stay unchanged and no installer will run.";
 
-/// The question before the chooser. When the search found a Minimum install
-/// it says that is the reason for asking, instead of the general text.
-pub(super) fn first_question(minimum: Option<&std::path::Path>) -> String {
-    match minimum {
+/// The question before the chooser. When the search found an installed game
+/// setup would refuse it says that is the reason for asking, instead of the
+/// general text.
+pub(super) fn first_question(install: Option<&Candidate>) -> String {
+    match install {
         None => FIRST_QUESTION.into(),
-        Some(path) => format!(
+        Some(install) => format!(
             "{}\n\nChoose your game disc, or an ISO file of it.\n\nYour files stay unchanged and no installer will run.",
-            minimum_note(path)
+            install_note(install)
         ),
     }
 }
@@ -91,17 +128,17 @@ pub(super) fn description(found: &[Candidate]) -> String {
         (Source::Installed, _) => "Installed game.".into(),
         (Source::DiscFolder, _) => "Game disc (folder).".into(),
         (Source::DiscImage, _) => "Game disc image.".into(),
-        (Source::MinimumInstall, _) => "Minimum install.".into(),
+        (Source::MinimumInstall | Source::IncompleteInstall, _) => "Installed game.".into(),
     };
     let more = match usable(found).count() - 1 {
         0 => String::new(),
         1 => "\n1 more was found.".into(),
         n => format!("\n{n} more were found."),
     };
-    // A disc is what a Minimum install is missing: say so beside the offer.
-    let minimum = match (best.source, minimum_install(found)) {
-        (Source::DiscFolder | Source::DiscImage, Some(path)) => {
-            format!("\n\n{}", minimum_note(&path))
+    // A disc is what such an install is missing: say so beside the offer.
+    let minimum = match (best.source, unusable_install(found)) {
+        (Source::DiscFolder | Source::DiscImage, Some(install)) => {
+            format!("\n\n{}", install_note(&install))
         }
         _ => String::new(),
     };
@@ -260,10 +297,13 @@ mod tests {
         assert!(!has_usable(&found));
         assert!(matches!(offer(&mut backend, &found), FoundSource::Chooser));
         assert!(backend.messages.is_empty());
-        assert_eq!(minimum_install(&found), Some(PathBuf::from(WINE_INSTALL)));
-        assert_eq!(minimum_install(&[]), None);
+        assert_eq!(
+            unusable_install(&found).map(|install| install.path),
+            Some(PathBuf::from(WINE_INSTALL))
+        );
+        assert!(unusable_install(&[]).is_none());
 
-        let text = first_question(Some(Path::new(WINE_INSTALL)));
+        let text = first_question(unusable_install(&found).as_ref());
         assert!(
             text.starts_with("Found a Minimum install of the game at "),
             "{text}"
@@ -280,6 +320,85 @@ mod tests {
         );
         // Without one it is the ordinary question.
         assert!(first_question(None).starts_with("OpenMT2001 needs your own full copy"));
+    }
+
+    fn incomplete(missing: &[&str]) -> Candidate {
+        let mut install = candidate(WINE_INSTALL, Source::IncompleteInstall, Some("1.0"));
+        install.missing = missing.iter().map(|name| (*name).to_owned()).collect();
+        install
+    }
+
+    #[test]
+    fn an_install_with_files_missing_names_up_to_three_and_is_never_offered() {
+        let road = |n: usize| format!("Standard/roadtextures/road_{n}_A.tga");
+        let wording = |install: &Candidate| install_note(install);
+        let one = wording(&incomplete(&[&road(1930)]));
+        assert!(
+            one.starts_with("Found an installed copy of the game at "),
+            "{one}"
+        );
+        assert!(
+            one.ends_with(", but 1 game file is missing (road_1930_A.tga)."),
+            "{one}"
+        );
+        let three = wording(&incomplete(&[&road(1), &road(2), &road(3)]));
+        assert!(
+            three.ends_with(
+                ", but 3 game files are missing (road_1_A.tga, road_2_A.tga and road_3_A.tga)."
+            ),
+            "{three}"
+        );
+        let many = wording(&incomplete(&[
+            &road(1),
+            &road(2),
+            &road(3),
+            &road(4),
+            "scripts/DEFAULT/ai.lua",
+        ]));
+        assert!(
+            many.ends_with(
+                ", but 5 game files are missing (for example road_1_A.tga, road_2_A.tga and road_3_A.tga)."
+            ),
+            "{many}"
+        );
+        assert!(!many.contains("road_4"), "{many}");
+
+        // Alone: no offer, and the one question names it and points to a disc.
+        let found = [incomplete(&[&road(1), &road(2), &road(3)])];
+        let mut backend = FakeBackend::default();
+        assert!(!has_usable(&found));
+        assert!(matches!(offer(&mut backend, &found), FoundSource::Chooser));
+        assert!(backend.messages.is_empty());
+        let text = first_question(unusable_install(&found).as_ref());
+        assert!(text.contains("Choose your game disc, or an ISO file of it."));
+        assert!(
+            crate::player_config::problem::tests_support::lines(&text, 28) <= 14,
+            "{text}"
+        );
+
+        // Beside a disc: the disc is offered, with the same sentence.
+        let found = [
+            candidate("/home/someone/d.iso", Source::DiscImage, None),
+            incomplete(&[&road(1), &road(2), &road(3)]),
+        ];
+        let text = description(&found);
+        assert!(
+            text.contains("Found an installed copy of the game at "),
+            "{text}"
+        );
+        assert!(!text.contains("more"), "{text}");
+        assert!(lines(&text) <= 12, "{} lines:\n{text}", lines(&text));
+        assert!(
+            crate::player_config::problem::tests_support::lines(&text, 28) <= 14,
+            "{}\n{text}",
+            crate::player_config::problem::tests_support::lines(&text, 28)
+        );
+        // A usable installed copy ranks first and needs no sentence.
+        let text = description(&[
+            candidate("/invented/game", Source::Installed, Some("1.4")),
+            incomplete(&[&road(1)]),
+        ]);
+        assert!(!text.contains("missing"), "{text}");
     }
 
     #[test]
