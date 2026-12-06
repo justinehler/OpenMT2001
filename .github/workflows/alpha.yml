@@ -235,6 +235,38 @@ jobs:
           EOF
           )
           gh release delete nightly --cleanup-tag --yes 2>/dev/null || true
-          gh release create nightly dist/* --prerelease --target "$GITHUB_SHA" \
-            --title "Nightly alpha $(date -u +%F) ($short)" \
-            --notes "$notes"
+          # GitHub removes the tag of a deleted release asynchronously. On 2026-12-06 the new release was
+          # detached from its tag about 95 s after it was created and turned into an untagged draft, so
+          # the public download vanished. Wait until the old release and tag are really gone first.
+          gone=0
+          for _ in $(seq 1 36); do
+            if ! gh api "repos/$GH_REPO/releases/tags/nightly" >/dev/null 2>&1 \
+               && ! gh api "repos/$GH_REPO/git/ref/tags/nightly" >/dev/null 2>&1; then gone=1; break; fi
+            sleep 5
+          done
+          [[ "$gone" == 1 ]] || { echo "The old nightly release or tag is still there after 3 minutes" >&2; exit 1; }
+          sleep 20
+          publish() {
+            gh release create nightly dist/* --prerelease --target "$GITHUB_SHA" \
+              --title "Nightly alpha $(date -u +%F) ($short)" \
+              --notes "$notes"
+          }
+          # What a stranger sees: no token, the public URLs. The release page API and one asset must answer.
+          public_ok() {
+            curl -fsS --retry 3 --retry-delay 5 -o /dev/null "https://api.github.com/repos/$GH_REPO/releases/tags/nightly" \
+              && curl -fsSL --retry 3 --retry-delay 5 -o /dev/null "https://github.com/$GH_REPO/releases/download/nightly/SHA256SUMS"
+          }
+          publish
+          # Check at once and again after the window in which the detachment happened.
+          for delay in 0 150 150; do
+            sleep "$delay"
+            if ! public_ok; then
+              echo "The nightly release is not publicly downloadable; re-creating it once" >&2
+              gh release delete nightly --cleanup-tag --yes 2>/dev/null || true
+              sleep 60
+              publish
+              sleep 30
+              public_ok || { echo "The nightly release is still not publicly downloadable" >&2; exit 1; }
+            fi
+          done
+          echo "The nightly release answered publicly at +0, +150 and +300 seconds"
