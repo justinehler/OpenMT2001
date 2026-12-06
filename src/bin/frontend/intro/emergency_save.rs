@@ -294,11 +294,15 @@ mod live_tests {
         let [primary, secondary] = save.cameras().unwrap();
         let expected = producer.capture().into_records();
         assert_eq!([*primary, *secondary], expected, "the live camera pair");
+        let root = paths[0].parent().unwrap().parent().unwrap();
+        let names: Vec<_> = crate::save_menu::list_slots(root)
+            .unwrap()
+            .into_iter()
+            .map(|slot| slot.name)
+            .collect();
         assert!(
-            crate::save_menu::list_slots(&profile)
-                .unwrap()
-                .iter()
-                .any(|slot| slot.name == "Emergency save")
+            names.iter().any(|name| name == "Emergency save"),
+            "Load Game lists it: {names:?}"
         );
 
         let (owner, result) = producer.retire();
