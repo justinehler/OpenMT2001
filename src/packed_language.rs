@@ -560,6 +560,113 @@ mod namespace_tests {
         assert_eq!(missing, expected_missing);
     }
 
+    /// Every `<group>/language/<code>` bank of a patch payload, by "group/code".
+    fn payload_banks(fixture: &str) -> Vec<(String, std::path::PathBuf)> {
+        let mut banks = Vec::new();
+        for group in ["US", "EURO1", "EURO2"] {
+            let languages = crate::fixtures::path(fixture).join(group).join("language");
+            let Ok(entries) = fs::read_dir(&languages) else {
+                continue;
+            };
+            for entry in entries {
+                let folder = entry.unwrap().path();
+                let name = format!("{group}/{}", folder.file_name().unwrap().to_string_lossy());
+                banks.push((name, folder.join("tycoon")));
+            }
+        }
+        banks.sort();
+        banks
+    }
+
+    fn load_without_notices(base: &Path) -> PackedLanguage {
+        use crate::executable::notice::Report;
+        let report = Report::default();
+        let _scope = report.enter();
+        let bank = PackedLanguage::load(base).unwrap();
+        assert!(report.notices().is_empty(), "{:?}", report.notices());
+        bank
+    }
+
+    #[test]
+    #[ignore = "requires PATCH12_PAYLOAD and PATCH13_PAYLOAD"]
+    fn every_language_of_the_v12_patch_resolves_like_its_v13_bank() {
+        use crate::executable::notice::Report;
+        let v13 = payload_banks("PATCH13_PAYLOAD");
+        let mut checked = 0;
+        for (name, base) in payload_banks("PATCH12_PAYLOAD") {
+            let bank = load_without_notices(&base);
+            let canonical = load_without_notices(&v13.iter().find(|(n, _)| *n == name).unwrap().1);
+            assert_eq!(bank.native_row_count(), 2440, "{name}");
+            assert_eq!(canonical.native_row_count(), 2449, "{name}");
+            let mut missing = Vec::new();
+            for id in 0..canonical.row_count() as u32 {
+                if bank.row_range(id).is_err() {
+                    missing.push(id);
+                    // Absent rows read as the engine's own wording, never a
+                    // row of the bank (the multiplayer caption is one of them).
+                    assert!(
+                        bank.row(id).unwrap() == bank.fallbacks.get(&id).unwrap().as_slice(),
+                        "{name} missing key {id}"
+                    );
+                } else {
+                    assert!(
+                        bank.row(id).unwrap() == canonical.row(id).unwrap(),
+                        "{name} key {id}"
+                    );
+                }
+            }
+            assert_eq!(missing, (2231..=2240).collect::<Vec<_>>(), "{name}");
+            // A board with the standard suffix length projects without the
+            // 'Board labels' notice.
+            let rows: Vec<Vec<u8>> = (0..208)
+                .map(|i| format!("board {i}").into_bytes())
+                .collect();
+            let off: Vec<u8> = rows
+                .iter()
+                .flat_map(|r| (r.len() as u16).to_le_bytes())
+                .collect();
+            let report = Report::default();
+            let _scope = report.enter();
+            let board = PackedLanguage::parse_board(&off, rows.concat()).unwrap();
+            let mut with_board = bank.clone();
+            with_board.overlay(2242, &board).unwrap();
+            assert!(
+                report.notices().is_empty(),
+                "{name}: {:?}",
+                report.notices()
+            );
+            checked += 1;
+        }
+        assert_eq!(checked, 11);
+    }
+
+    #[test]
+    #[ignore = "requires PATCH13_PAYLOAD and PATCH14_PAYLOAD"]
+    fn v13_and_v14_patch_banks_keep_their_positional_layout() {
+        let mut checked = 0;
+        for fixture in ["PATCH13_PAYLOAD", "PATCH14_PAYLOAD"] {
+            for (name, base) in payload_banks(fixture) {
+                let bank = load_without_notices(&base);
+                let bin = fs::read(base.with_extension("bin")).unwrap();
+                assert_eq!(bank.native_row_count(), 2449, "{fixture} {name}");
+                assert_eq!(bank.row_count(), 2449, "{fixture} {name}");
+                for id in 0..2449u32 {
+                    assert!(
+                        bank.row(id).unwrap() == &bin[bank.row_range(id).unwrap()],
+                        "{fixture} {name} key {id}"
+                    );
+                    assert_eq!(
+                        bank.source_namespace().native_row(TextKey(id)),
+                        Some(NativeTextRow(id)),
+                        "{fixture} {name} key {id}"
+                    );
+                }
+                checked += 1;
+            }
+        }
+        assert_eq!(checked, 11 + 12);
+    }
+
     #[test]
     #[ignore = "requires VOTING_OLD_LANGUAGE and LANGUAGE_OFF/BIN"]
     fn supplied_disc_bank_resolves_all_present_labels() {
