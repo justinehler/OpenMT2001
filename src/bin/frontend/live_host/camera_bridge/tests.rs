@@ -720,3 +720,82 @@ fn raw_capture_retirement_is_not_a_successful_save_or_fatal_camera_error() {
     );
     client.join().unwrap();
 }
+
+#[test]
+fn refused_raw_capture_is_answered_without_latching_either_endpoint() {
+    let (mut worker, mut inbox) = channel(901);
+    let client = std::thread::spawn(move || {
+        worker.request(install()).unwrap();
+        let refused = worker.request(Operation::RawCapture).unwrap_err();
+        assert_eq!(refused, RequestError::Rejected("camera cut refused".into()));
+        assert!(
+            worker.failure.is_none(),
+            "a refusal is not a latched failure"
+        );
+        assert!(worker.installed());
+        // The refused request used no sequence number: the next one is served.
+        worker.request(Operation::CurrentPose).unwrap();
+        let again = worker.request(Operation::RawCapture).unwrap();
+        assert!(again.raw_capture.is_some());
+    });
+    let wait = std::time::Duration::from_secs(5);
+    inbox
+        .wait_service(wait, |_| Ok(observation(Boundary::Install, 1)))
+        .unwrap();
+    assert_eq!(
+        inbox.wait_service(wait, |_| Err("camera cut refused".into())),
+        Ok(Service::Completed),
+        "a refused read-only request is not a bridge failure"
+    );
+    assert!(inbox.failure.is_none());
+    inbox
+        .wait_service(wait, |_| Ok(observation(Boundary::CurrentPose, 2)))
+        .unwrap();
+    inbox
+        .wait_service(wait, |_| {
+            let mut raw = observation(Boundary::RawCapture, 3);
+            raw.raw_capture = Some(SaveCapture {
+                cameras: Capture::from_records([[1; 196], [2; 196]]),
+                interface_mode: Ok(0),
+            });
+            Ok(raw)
+        })
+        .unwrap();
+    client.join().unwrap();
+}
+
+#[test]
+fn only_the_read_only_save_cut_can_be_refused() {
+    // A pose query or any mutating boundary that fails stays a latched failure.
+    let (mut worker, mut inbox) = channel(902);
+    let client = std::thread::spawn(move || {
+        worker.request(install()).unwrap();
+        let error = worker.request(Operation::CurrentPose).unwrap_err();
+        assert!(matches!(error, RequestError::Failed(_)), "{error:?}");
+        assert_eq!(worker.request(Operation::RawCapture).unwrap_err(), error);
+    });
+    let wait = std::time::Duration::from_secs(5);
+    inbox
+        .wait_service(wait, |_| Ok(observation(Boundary::Install, 1)))
+        .unwrap();
+    assert!(
+        inbox
+            .wait_service(wait, |_| Err("pose unavailable".into()))
+            .is_err()
+    );
+    assert!(inbox.failure.is_some());
+    client.join().unwrap();
+}
+
+#[test]
+fn dead_camera_event_thread_is_a_failure_for_a_save_capture_not_a_refusal() {
+    let (mut worker, inbox) = channel(903);
+    worker.installed = true;
+    drop(inbox);
+    let error = worker.request(Operation::RawCapture).unwrap_err();
+    assert!(
+        matches!(&error, RequestError::Failed(message) if message.contains("disconnected")),
+        "{error:?}"
+    );
+    assert!(!worker.retired());
+}
