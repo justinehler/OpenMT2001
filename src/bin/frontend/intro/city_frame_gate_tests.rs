@@ -242,18 +242,25 @@ impl City {
         let camera = saved_viewpoint.unwrap_or(camera);
         let mut scene = loaded.scene;
         scene.world_size = world_size;
-        scene.apply_water_options(graphics.water_effects, graphics.detail)?;
-        scene.apply_halo_options(graphics.halos, graphics.detail)?;
+        scene
+            .apply_water_options(graphics.water_effects, graphics.detail)
+            .map_err(|e| format!("water options: {e}"))?;
+        scene
+            .apply_halo_options(graphics.halos, graphics.detail)
+            .map_err(|e| format!("halo options: {e}"))?;
         scene.set_signal_distance(graphics.distance)?;
         scene.set_street_furniture_distance(graphics.distance)?;
-        let mut environment_changed = if let Some(tick) = loaded.logic_tick {
-            scene.advance_environment(tick, camera.eye)?
-        } else {
-            Vec::new()
-        };
-        if let Some((hour, counter)) = loaded.environment_time {
-            environment_changed.extend(scene.advance_daylight(hour, counter, camera)?);
-        }
+        // A preview city without a clock still needs a lit scene before the
+        // retained-detail updates below; noon is the gate's neutral start.
+        let mut environment_changed = scene
+            .advance_environment(loaded.logic_tick.unwrap_or(0), camera.eye)
+            .map_err(|e| format!("environment: {e}"))?;
+        let (hour, counter) = loaded.environment_time.unwrap_or((12, 0));
+        environment_changed.extend(
+            scene
+                .advance_daylight(hour, counter, camera)
+                .map_err(|e| format!("daylight {hour} {counter}: {e}"))?,
+        );
         if settings.draw_distance_scale != 1. {
             scene.set_draw_distance_scale(settings.draw_distance_scale)?;
             environment_changed.extend(scene.reframe(camera)?);
@@ -275,7 +282,9 @@ impl City {
             .inspection_buildings
             .get(scene.inspection_buildings.len() / 2)
             .map_or([0.; 3], |building| building.center);
-        let (labels_prepared, _) = labels.prepare(renderer, &scene)?;
+        let (labels_prepared, _) = labels
+            .prepare(renderer, &scene)
+            .map_err(|e| format!("labels: {e}"))?;
         let mut city = Self {
             scene,
             prepared,
@@ -290,7 +299,8 @@ impl City {
             saved_viewpoint,
             block_center,
         };
-        city.reframe(renderer, camera)?;
+        city.reframe(renderer, camera)
+            .map_err(|e| format!("first reframe: {e}"))?;
         Ok(city)
     }
 
@@ -299,9 +309,16 @@ impl City {
     fn reframe(&mut self, renderer: &Renderer, camera: CameraSample) -> Result<(), String> {
         let detail = self.graphics.detail;
         let distance = u32::from(self.graphics.distance);
-        let mut changed = self.scene.reframe(camera)?;
+        let mut changed = self
+            .scene
+            .reframe(camera)
+            .map_err(|e| format!("scene reframe: {e}"))?;
         if let Some(trees) = &mut self.trees {
-            changed.extend(trees.reframe(&mut self.scene, camera, detail)?);
+            changed.extend(
+                trees
+                    .reframe(&mut self.scene, camera, detail)
+                    .map_err(|e| format!("trees: {e}"))?,
+            );
         }
         changed.extend(self.detail_visibility.reframe(
             &mut self.scene,
@@ -309,16 +326,29 @@ impl City {
             self.graphics.distance,
         )?);
         if let Some(people) = &self.people {
-            changed.extend(people.reframe(&mut self.scene, camera, distance)?);
+            changed.extend(
+                people
+                    .reframe(&mut self.scene, camera, distance)
+                    .map_err(|e| format!("people: {e}"))?,
+            );
         }
         if let Some(vehicles) = &self.vehicles {
-            changed.extend(vehicles.reframe(&mut self.scene, camera, distance)?);
+            changed.extend(
+                vehicles
+                    .reframe(&mut self.scene, camera, distance)
+                    .map_err(|e| format!("vehicles: {e}"))?,
+            );
             changed.extend(self.scene.set_signal_lanes(vehicles.signal_lanes())?);
         }
         if let Some(transport) = &self.transport {
-            changed.extend(transport.reframe(&mut self.scene, camera, distance)?);
+            changed.extend(
+                transport
+                    .reframe(&mut self.scene, camera, distance)
+                    .map_err(|e| format!("transport: {e}"))?,
+            );
         }
-        let changed = normal_city_scene_updates(&mut self.scene, camera, Some(detail), changed)?;
+        let changed = normal_city_scene_updates(&mut self.scene, camera, Some(detail), changed)
+            .map_err(|e| format!("normal updates: {e}"))?;
         for index in changed {
             renderer.update_dynamic_vertices(
                 &mut self.prepared,
@@ -448,7 +478,9 @@ fn run_gate() {
     let saves = list("SAVES", "fresh,dev2010");
 
     let scratch = openmt2001::fixtures::ScratchDirectory::new("city-frame-gate");
-    let inputs = super::camera_producer_live_tests::inputs(scratch.0.join("profile"));
+    let mut inputs = super::camera_producer_live_tests::inputs(scratch.0.join("profile"));
+    // The shared test inputs run the strict v1.4 rules; the shipped game uses Modern.
+    Arc::get_mut(&mut inputs).unwrap().compatibility = crate::compatibility::Mode::Modern;
     let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
     if cfg!(windows) && std::env::var_os("WGPU_BACKEND").is_none() {
         descriptor.backends = wgpu::Backends::DX12;
