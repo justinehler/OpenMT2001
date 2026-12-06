@@ -66,6 +66,9 @@ pub enum Cause {
         files: Vec<String>,
         disc: bool,
     },
+    /// An installed game from the original installer's Minimum setup type: it
+    /// keeps the scene archive (`max`) on the disc.
+    MinimumInstall,
     Unreadable,
     Gone,
     /// A disc layout setup refuses (too many entries, doubled names).
@@ -162,6 +165,11 @@ pub fn classify(error: &io::Error) -> Cause {
     }
 }
 
+/// What a person is told about a Minimum install, and what to do about it.
+const MINIMUM_WRONG: &str =
+    "This looks like a Minimum install: the original installer left part of the game on the disc.";
+const MINIMUM_NEXT: &str = "Choose your game disc or its ISO file instead (it has everything).";
+
 const WHERE_TO_LOOK: &str = "Choose the folder where the game is installed, the folder of the game disc, or an ISO file of the disc.";
 
 /// The one failure message for a chosen source.
@@ -197,6 +205,7 @@ pub fn explain(picked: &Path, cause: &Cause, technical: String) -> Problem {
             "Copy the game or disc into a normal folder, or choose an ISO file.".into(),
         ),
         Cause::Missing { files, disc } => missing_words(files, *disc),
+        Cause::MinimumInstall => (MINIMUM_WRONG.into(), MINIMUM_NEXT.into()),
         Cause::Unreadable => (
             format!("Setup is not allowed to read this {thing}."),
             "Choose another one, or change who may open it and try again.".into(),
@@ -265,6 +274,9 @@ fn missing_words(files: &[String], disc: bool) -> (String, String) {
 
 /// A saved or copied game that fails the engine's own check.
 pub fn explain_files(missing: &[String], technical: String) -> Problem {
+    if content::only_scene_files(missing) {
+        return Problem::new(None, MINIMUM_WRONG, MINIMUM_NEXT, technical);
+    }
     let (wrong, next) = missing_words(missing, false);
     Problem::new(None, &wrong, &next, technical)
 }
@@ -473,6 +485,7 @@ mod tests {
                     .collect(),
                 disc: false,
             },
+            Cause::MinimumInstall,
             Cause::Unreadable,
             Cause::Gone,
             Cause::Unusual,
@@ -501,6 +514,44 @@ mod tests {
             );
             assert_eq!(problem.technical, "technical detail");
         }
+    }
+
+    #[test]
+    fn a_minimum_install_is_named_for_what_it_is_and_points_to_the_disc() {
+        let picked = Path::new("/invented/Games/Tycoon");
+        let chosen = explain(picked, &Cause::MinimumInstall, "detail".into()).message;
+        assert!(chosen.starts_with("You chose 'Tycoon'."), "{chosen}");
+        for part in [
+            "This looks like a Minimum install: the original installer left part of the game on the disc.",
+            "Choose your game disc or its ISO file instead (it has everything).",
+        ] {
+            assert!(chosen.contains(part), "{chosen}");
+        }
+        // Without a pick (the check after one) the words are the same.
+        let scene = [
+            "max/archive.DIR".to_owned(),
+            "max/archive.bin".to_owned(),
+            "max/BuildEditorModels/BuildFile.dat".to_owned(),
+        ];
+        for files in [&scene[..], &scene[..1]] {
+            let plain = explain_files(files, "detail".into());
+            assert!(chosen.ends_with(&plain.message), "{}", plain.message);
+            assert_eq!(plain.technical, "detail");
+            for developer in ["archive", "BuildFile", "missing"] {
+                assert!(!plain.message.contains(developer), "{}", plain.message);
+            }
+        }
+        // Anything else missing keeps the plain list of files.
+        let other = explain_files(
+            &["scripts/MAPS/intromap.lua".to_owned(), scene[0].clone()],
+            String::new(),
+        );
+        assert!(
+            other.message.contains("missing 2 game files"),
+            "{}",
+            other.message
+        );
+        assert!(!other.message.contains("Minimum"));
     }
 
     #[test]

@@ -13,7 +13,7 @@ mod tests;
 #[cfg(windows)]
 mod windows;
 
-use super::{GamePaths, disc::DiscPlan, discovery};
+use super::{GamePaths, content, disc::DiscPlan, discovery};
 use crate::{content_path::ContentPath as _, iso9660::IsoImage};
 pub use environment::{Environment, Place};
 use std::{
@@ -37,6 +37,10 @@ pub enum Source {
     DiscFolder,
     /// An ISO-style disc image file.
     DiscImage,
+    /// An installed game from the original installer's Minimum setup type: it
+    /// keeps the scene archive on the disc, so setup cannot use it alone. Never
+    /// offered as a choice; the first-run question only says it was found.
+    MinimumInstall,
 }
 
 #[derive(Clone, Debug)]
@@ -72,6 +76,7 @@ impl Candidate {
             Source::Installed => 0,
             Source::DiscFolder => 1,
             Source::DiscImage => 2,
+            Source::MinimumInstall => 3,
         };
         (source, version, self.order)
     }
@@ -593,7 +598,14 @@ impl Walk<'_> {
             return;
         }
         let order = found.len();
-        let line = format!("offering {} ({source:?})", path.display());
+        let line = if source == Source::MinimumInstall {
+            format!(
+                "found a Minimum install at {}: not offered, it needs the disc too",
+                path.display()
+            )
+        } else {
+            format!("offering {} ({source:?})", path.display())
+        };
         found.push(Candidate {
             path,
             source,
@@ -715,7 +727,13 @@ fn installed(
     // Exactly what choosing this folder does: discovery, then the checks
     // setup runs before it reports (`finish`).
     let paths: GamePaths = super::discover(directory, None)?;
-    paths.validate()?;
+    // A Minimum install fails those checks only for the scene archive it left
+    // on the disc: it is remembered, to say so, but never offered.
+    let source = match paths.validate() {
+        Ok(()) => Source::Installed,
+        Err(_) if content::is_minimum_install(&paths) => Source::MinimumInstall,
+        Err(error) => return Err(error),
+    };
     let version = discovery::digest(&paths.executable)
         .ok()
         .map(|hash| discovery::executable_version(&hash));
@@ -724,7 +742,7 @@ fn installed(
         .filter_map(|path| resolve_with(&path, canonicalize).ok())
         .map(|(path, _)| dedup_key(path))
         .collect();
-    Ok(Some(((paths.assets, Source::Installed, version), covered)))
+    Ok(Some(((paths.assets, source, version), covered)))
 }
 
 fn has_disc_layout(directory: &Path) -> bool {

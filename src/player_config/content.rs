@@ -157,6 +157,30 @@ pub fn missing(paths: &GamePaths, patch_may_repair: bool) -> Vec<Missing> {
     groups
 }
 
+/// Whether the files that are absent are all in the scene archive folder
+/// (`max`). The original installer's Minimum setup type leaves that folder on
+/// the disc, so an installed game that lacks only these files is a Minimum
+/// install and needs the disc as well.
+pub fn only_scene_files(files: &[String]) -> bool {
+    !files.is_empty()
+        && files.iter().all(|file| {
+            file.split(['/', '\\'])
+                .next()
+                .is_some_and(|area| area.eq_ignore_ascii_case("max"))
+        })
+}
+
+/// Whether `paths` is an installed game that lacks only the scene archive:
+/// a Minimum install (see [`only_scene_files`]).
+pub fn is_minimum_install(paths: &GamePaths) -> bool {
+    let gaps: Vec<String> = missing(paths, true)
+        .into_iter()
+        .filter(|group| group.fatal)
+        .flat_map(|group| group.files)
+        .collect();
+    only_scene_files(&gaps)
+}
+
 /// Language files and whether a patch can supply them: the patch ships the
 /// text banks of every language, not the loading pictures.
 pub fn language_content() -> [(&'static str, bool); 4] {
@@ -256,6 +280,24 @@ mod tests {
             ..paths
         };
         assert!(missing(&moved, false).is_empty());
+    }
+
+    #[test]
+    fn only_a_game_lacking_just_the_scene_archive_is_a_minimum_install() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = complete(temp.path());
+        assert!(!is_minimum_install(&paths));
+        // One file of the scene folder, and then no scene folder at all.
+        fs::remove_file(paths.scene_root.join("archive.bin")).unwrap();
+        assert!(is_minimum_install(&paths));
+        fs::remove_dir_all(&paths.scene_root).unwrap();
+        assert!(is_minimum_install(&paths));
+        // Something else gone as well: not explained as a Minimum install.
+        fs::remove_file(temp.path().join("parameters/parameter.prm")).unwrap();
+        assert!(!is_minimum_install(&paths));
+        assert!(only_scene_files(&["max/a".into(), "MAX\\b".into()]));
+        assert!(!only_scene_files(&[]));
+        assert!(!only_scene_files(&["scripts/max/a".into()]));
     }
 
     #[test]
