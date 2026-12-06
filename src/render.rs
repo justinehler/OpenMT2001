@@ -278,6 +278,9 @@ pub struct SecondaryTexture<'a> {
 #[derive(Default)]
 pub struct PreparedScene {
     draws: Vec<GpuDraw>,
+    /// `Renderer::settings_generation` when the draws were made: their
+    /// samplers and textures follow the settings of that moment.
+    generation: u64,
 }
 
 impl PreparedScene {
@@ -300,6 +303,7 @@ struct WindowTextureGpu {
     view: wgpu::TextureView,
 }
 
+#[derive(Clone)]
 struct GpuDraw {
     camera: wgpu::Buffer,
     camera_offset: u64,
@@ -459,6 +463,9 @@ pub struct Renderer {
     water_first_pipeline: wgpu::RenderPipeline,
     water_quality_pipeline: wgpu::RenderPipeline,
     texture_cache: RefCell<TextureCache>,
+    /// Counts the changes of settings that alter what a prepared scene
+    /// contains (texture overrides, UI filter, aspect UI, anisotropy).
+    settings_generation: u64,
     /// Images already resolved during the `prepare` call in progress.
     image_lookups: RefCell<Option<ImageLookups>>,
     texture_overrides: Option<crate::texture_override::OverrideIndex>,
@@ -476,6 +483,7 @@ impl Renderer {
     /// bindings; new uploads use this startup index. `None` skips lookup entirely.
     pub fn set_texture_overrides(&mut self, index: Option<crate::texture_override::OverrideIndex>) {
         self.texture_overrides = index;
+        self.settings_generation += 1;
         *self.texture_cache.get_mut() = TextureCache::default();
     }
 
@@ -483,12 +491,14 @@ impl Renderer {
     /// uploads always retain their original dimensions and bytes.
     pub fn set_ui_mmpx(&mut self, enabled: bool) {
         self.ui_mmpx = enabled;
+        self.settings_generation += 1;
     }
 
     /// Constrain all UI overlay passes to a centred 4:3 viewport. World
     /// submissions (including depth-preserving overlays) retain the full target.
     pub fn set_aspect_ui(&mut self, enabled: bool) {
         self.aspect_ui = enabled;
+        self.settings_generation += 1;
     }
 
     /// Whether world-anchored screen markers need a canvas matching the world.
@@ -935,6 +945,7 @@ impl Renderer {
         Self {
             submission_profile: None,
             texture_cache: RefCell::default(),
+            settings_generation: 0,
             image_lookups: RefCell::new(None),
             texture_overrides: None,
             window_texture: RefCell::default(),
@@ -955,7 +966,9 @@ impl Renderer {
                     contents: bytemuck::cast_slice(
                         &size.map(|v| (1. / f64::from(v.max(1))) as f32),
                     ),
-                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                    usage: wgpu::BufferUsages::UNIFORM
+                        | wgpu::BufferUsages::COPY_DST
+                        | wgpu::BufferUsages::COPY_SRC,
                 })
             }),
             result_particle_pipeline,
@@ -1001,6 +1014,7 @@ impl Renderer {
     /// the original sampler, including when both images share one sampler.
     pub fn set_surface_anisotropy(&mut self, anisotropy: u8) {
         let anisotropy = u16::from(anisotropy.clamp(1, 16));
+        self.settings_generation += 1;
         self.anisotropic_surface_sampler = (anisotropy > 1).then(|| {
             self.device
                 .create_sampler(&surface_sampler_descriptor(anisotropy))
@@ -1128,7 +1142,9 @@ impl Renderer {
             .create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("retained camera and fog slots"),
                 contents: &uniforms,
-                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                usage: wgpu::BufferUsages::UNIFORM
+                    | wgpu::BufferUsages::COPY_DST
+                    | wgpu::BufferUsages::COPY_SRC,
             });
         let _images = share.then(|| self.share_image_lookups());
         let arena = if share {
@@ -1146,7 +1162,10 @@ impl Renderer {
                 slot,
             )?);
         }
-        Ok(PreparedScene { draws: prepared })
+        Ok(PreparedScene {
+            draws: prepared,
+            generation: self.settings_generation,
+        })
     }
 
     pub fn draw_prepared(
@@ -1238,7 +1257,9 @@ impl Renderer {
                     .create_buffer_init(&wgpu::util::BufferInitDescriptor {
                         label: Some("retained camera and fog"),
                         contents: bytemuck::cast_slice(&values),
-                        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                        usage: wgpu::BufferUsages::UNIFORM
+                            | wgpu::BufferUsages::COPY_DST
+                            | wgpu::BufferUsages::COPY_SRC,
                     });
                 scene.draws[index] = self.upload_draw(draw, uniform, 0, None)?;
             }
@@ -1360,7 +1381,9 @@ impl Renderer {
                 .create_buffer_init(&wgpu::util::BufferInitDescriptor {
                     label: Some("rebuilt camera and fog"),
                     contents: bytemuck::cast_slice(&values),
-                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                    usage: wgpu::BufferUsages::UNIFORM
+                        | wgpu::BufferUsages::COPY_DST
+                        | wgpu::BufferUsages::COPY_SRC,
                 });
             let world_overlay = surface.world_overlay;
             let mut rebuilt = self.upload_draw(draw, uniform, 0, None)?;
@@ -1381,7 +1404,9 @@ impl Renderer {
             surface.vertices = self.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("grown retained vertices"),
                 size,
-                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                usage: wgpu::BufferUsages::VERTEX
+                    | wgpu::BufferUsages::COPY_DST
+                    | wgpu::BufferUsages::COPY_SRC,
                 mapped_at_creation: false,
             });
             surface.vertex_offset = 0;
@@ -1432,7 +1457,9 @@ impl Renderer {
             surface.vertices = self.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("live population vertices"),
                 size: bytes,
-                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                usage: wgpu::BufferUsages::VERTEX
+                    | wgpu::BufferUsages::COPY_DST
+                    | wgpu::BufferUsages::COPY_SRC,
                 mapped_at_creation: false,
             });
             surface.vertex_offset = 0;
@@ -1466,7 +1493,9 @@ impl Renderer {
             surface.vertices = self.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("live population vertices"),
                 size: bytes,
-                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                usage: wgpu::BufferUsages::VERTEX
+                    | wgpu::BufferUsages::COPY_DST
+                    | wgpu::BufferUsages::COPY_SRC,
                 mapped_at_creation: false,
             });
             surface.vertex_offset = 0;
@@ -1550,7 +1579,9 @@ impl Renderer {
                 surface.vertices = self.device.create_buffer(&wgpu::BufferDescriptor {
                     label: Some("live population vertices"),
                     size: bytes,
-                    usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                    usage: wgpu::BufferUsages::VERTEX
+                        | wgpu::BufferUsages::COPY_DST
+                        | wgpu::BufferUsages::COPY_SRC,
                     mapped_at_creation: false,
                 });
                 surface.vertex_offset = 0;
@@ -1734,7 +1765,9 @@ impl Renderer {
         let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("textured scene vertices"),
             size: total,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            usage: wgpu::BufferUsages::VERTEX
+                | wgpu::BufferUsages::COPY_DST
+                | wgpu::BufferUsages::COPY_SRC,
             mapped_at_creation: true,
         });
         {
@@ -1774,7 +1807,9 @@ impl Renderer {
                     .create_buffer_init(&wgpu::util::BufferInitDescriptor {
                         label: Some("textured scene vertices"),
                         contents: bytemuck::cast_slice(&expanded),
-                        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                        usage: wgpu::BufferUsages::VERTEX
+                            | wgpu::BufferUsages::COPY_DST
+                            | wgpu::BufferUsages::COPY_SRC,
                     });
                 let capacity = vertices.size();
                 VertexSlot {
@@ -2359,6 +2394,11 @@ mod pavement_tests;
 #[cfg(all(test, feature = "capture"))]
 #[path = "render/shared_vertex_tests.rs"]
 mod shared_vertex_tests;
+
+mod retain;
+#[cfg(all(test, feature = "capture"))]
+#[path = "render/retain_tests.rs"]
+mod retain_tests;
 
 #[cfg(test)]
 #[path = "render/facade_option_tests.rs"]
