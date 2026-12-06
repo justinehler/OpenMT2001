@@ -98,6 +98,47 @@ mod tests {
         running.join().unwrap();
     }
     #[test]
+    fn controller_waits_are_bounded_when_the_ui_draws_slowly() {
+        // A UI that takes and answers one request per slow frame (about 7
+        // frames per second): the worker owes ten ticks per second and must
+        // not spend its time waiting for them, or the timer catch-up never
+        // lets it back to its request loop.
+        let (worker, ui) = navigator_input::channel();
+        let mut host = Host::new([0.; 3]);
+        host.game_active = true;
+        host.navigator_input = Some(worker);
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let serving = {
+            let stop = stop.clone();
+            std::thread::spawn(move || {
+                let mut served = 0;
+                while !stop.load(std::sync::atomic::Ordering::SeqCst) {
+                    std::thread::sleep(std::time::Duration::from_millis(150));
+                    while let Ok(request) = ui.try_controller() {
+                        request.reply.send(Ok(())).unwrap();
+                        served += 1;
+                    }
+                }
+                served
+            })
+        };
+        let started = std::time::Instant::now();
+        for _ in 0..40 {
+            assert_eq!(host.controller_tick(1), Ok(()));
+        }
+        let elapsed = started.elapsed();
+        stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        let served = serving.join().unwrap();
+        // 40 owed ticks used to cost about 40 UI frames (6 s); the allowance
+        // is 100 ms per 250 ms.
+        assert!(
+            elapsed < std::time::Duration::from_millis(1200),
+            "40 owed controller ticks took {elapsed:?}"
+        );
+        assert!(served >= 1, "the UI never saw a tick");
+        assert!(host.failure.is_none());
+    }
+    #[test]
     fn controller_tick_survives_a_ui_that_closes_mid_wait() {
         let (mut worker, ui) = navigator_input::channel();
         worker.set_controller_wait(std::time::Duration::from_secs(30));

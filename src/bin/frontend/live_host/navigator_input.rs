@@ -8,13 +8,81 @@ use std::{
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 /// How long the simulation worker waits for the UI thread's answer to one
 /// controller tick. The tick is optional presentation: when the UI is busy,
 /// closing, in a modal state or never drains, the worker drops it and goes on.
 pub(super) const CONTROLLER_WAIT: Duration = Duration::from_millis(500);
+/// The worker also owes the controller timer one tick per 100 ms of elapsed
+/// time and the timer dispatch never drops owed time. Each tick used to wait
+/// for the UI thread's next frame, so on a UI drawing under 10 frames per
+/// second the waits alone exceeded real time: every host frame took several
+/// times the time it owed, the next frame owed more, and the worker never got
+/// back to its request loop (Status unanswered: frozen clock, ignored clicks)
+/// while the simulation still advanced inside the catch-up. Blocking in the
+/// controller is therefore limited to this much per window; ticks past it are
+/// dropped exactly like ticks for a stalled UI.
+const CONTROLLER_BUDGET: Duration = Duration::from_millis(100);
+const CONTROLLER_BUDGET_WINDOW: Duration = Duration::from_millis(250);
+/// How often the worker says that it has been skipping controller ticks.
+const CONTROLLER_REPORT_EVERY: Duration = Duration::from_secs(10);
+
+struct WaitBudget {
+    window_start: Instant,
+    spent: Duration,
+    report_start: Instant,
+    skipped: u32,
+    waited: Duration,
+}
+impl WaitBudget {
+    fn new(now: Instant) -> Self {
+        Self {
+            window_start: now,
+            spent: Duration::ZERO,
+            report_start: now,
+            skipped: 0,
+            waited: Duration::ZERO,
+        }
+    }
+    /// How long one controller tick may block now, or None when this window's
+    /// allowance is used up.
+    fn allow(&mut self, now: Instant, wait: Duration) -> Option<Duration> {
+        if now.duration_since(self.window_start) >= CONTROLLER_BUDGET_WINDOW {
+            self.window_start = now;
+            self.spent = Duration::ZERO;
+        }
+        let left = CONTROLLER_BUDGET.saturating_sub(self.spent);
+        if left.is_zero() {
+            self.skipped += 1;
+            self.report(now);
+            return None;
+        }
+        Some(wait.min(left))
+    }
+    fn waited(&mut self, now: Instant, took: Duration) {
+        self.spent += took;
+        self.waited += took;
+        self.report(now);
+    }
+    fn report(&mut self, now: Instant) {
+        if now.duration_since(self.report_start) < CONTROLLER_REPORT_EVERY {
+            return;
+        }
+        if self.skipped > 0 {
+            eprintln!(
+                "[pace] the UI answered the controller slowly: {} ticks skipped, {} ms waited in the last {} s",
+                self.skipped,
+                self.waited.as_millis(),
+                now.duration_since(self.report_start).as_secs()
+            );
+        }
+        self.report_start = now;
+        self.skipped = 0;
+        self.waited = Duration::ZERO;
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Pointer {
@@ -45,6 +113,7 @@ pub struct Worker {
     /// been taken by the UI thread, so a stalled UI never queues a backlog.
     controller_pending: Arc<AtomicBool>,
     controller_wait: Duration,
+    budget: Mutex<WaitBudget>,
 }
 pub struct Ui {
     pointer: Arc<Mutex<Samples>>,
@@ -65,6 +134,7 @@ pub fn channel() -> (Worker, Ui) {
             controller,
             controller_pending: controller_pending.clone(),
             controller_wait: CONTROLLER_WAIT,
+            budget: Mutex::new(WaitBudget::new(Instant::now())),
         },
         Ui {
             pointer,
@@ -159,6 +229,14 @@ impl Worker {
         mode: u32,
         colour: openmt2001::hover_colour::Handle,
     ) -> Result<bool, String> {
+        let started = Instant::now();
+        let wait = match self.budget.lock() {
+            Ok(mut budget) => match budget.allow(started, self.controller_wait) {
+                Some(wait) => wait,
+                None => return Ok(false),
+            },
+            Err(_) => self.controller_wait,
+        };
         if self.controller_pending.swap(true, Ordering::SeqCst) {
             // The previous request is still unanswered by a stalled UI.
             return Ok(false);
@@ -178,10 +256,11 @@ impl Worker {
             self.controller_pending.store(false, Ordering::SeqCst);
             return Ok(false);
         }
-        match answer.stall_recv_timeout(
-            self.controller_wait,
-            openmt2001::stall_site!("controller reply"),
-        ) {
+        let answered = answer.stall_recv_timeout(wait, openmt2001::stall_site!("controller reply"));
+        if let Ok(mut budget) = self.budget.lock() {
+            budget.waited(Instant::now(), started.elapsed());
+        }
+        match answered {
             Ok(Ok(())) => Ok(true),
             Ok(Err(error)) => {
                 super::controller::report_presentation_failure(&error);
