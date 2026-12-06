@@ -5289,7 +5289,6 @@ fn tutorial_nine_auction_flow(lease_only: bool) {
                           host: &mut crate::live_host::Host,
                           modal: &mut crate::prompt::State,
                           id: u32| {
-        assert_eq!(modal.request().unwrap().dismissal_id, id);
         let status = host.status(session);
         assert!(
             status.failure.is_none(),
@@ -5297,7 +5296,29 @@ fn tutorial_nine_auction_flow(lease_only: bool) {
             status.failure
         );
         let bounds = prompt_assets.button_at(status.tutorial_interaction.prompt_offset());
-        modal.cursor([(bounds[0] + bounds[2]) * 0.5, (bounds[1] + bounds[3]) * 0.5]);
+        let center = [(bounds[0] + bounds[2]) * 0.5, (bounds[1] + bounds[3]) * 0.5];
+        if status.prompt_state != *host.city_prompts() {
+            // K07 (#1465): while the auction room is open the visible modal is
+            // the room's own queue (g_auction_modal), and script messages
+            // created during the room go to it, never to `status.prompts`.
+            // Click its Continue button as the live worker-owned queue is
+            // clicked, then answer the dialog reply as the worker does.
+            let mut shared = status.prompt_state.clone();
+            assert_eq!(shared.request().unwrap().dismissal_id, id);
+            {
+                let mut room = shared.lock();
+                room.cursor(center);
+                room.dialog_mouse(true, &[bounds]);
+                room.dialog_mouse(false, &[bounds]);
+            }
+            let replies = shared.take_dialog_replies();
+            assert_eq!(replies.len(), 1, "room modal{id}: one Continue reply");
+            host.human_dialog_reply(session, &assets, replies[0])
+                .unwrap();
+            return;
+        }
+        assert_eq!(modal.request().unwrap().dismissal_id, id);
+        modal.cursor(center);
         assert_eq!(modal.left_button(true, bounds), None);
         assert_eq!(
             modal.left_button_with(false, bounds, |presenter, dismissal| {
@@ -5446,6 +5467,7 @@ fn tutorial_nine_auction_flow(lease_only: bool) {
     assert_eq!(session.hooks.forced_auction_handlers.len(), 3);
     // The native announcement/interface clock queues Start; the normal
     // auction progress consumer delivers63 inline. No tutorial injection.
+    let mut head = None;
     for _ in 0..1500 {
         host.frame(&mut session, &assets, 40);
         let status = host.status(&session);
@@ -5455,15 +5477,22 @@ fn tutorial_nine_auction_flow(lease_only: bool) {
             status.failure
         );
         modal.apply_requests(status.prompts, &status.prompt_closes);
-        if modal
-            .request()
+        // The room's introduction is created while the room is open: it is
+        // in the room's own queue (K07, #1465), the one the UI is handed.
+        head = if status.prompt_state != *host.city_prompts() {
+            status.prompt_state.request()
+        } else {
+            modal.request()
+        };
+        if head
+            .as_ref()
             .is_some_and(|request| request.dismissal_id == 8)
         {
             break;
         }
     }
     assert_eq!(
-        modal.request().map(|request| request.dismissal_id),
+        head.map(|request| request.dismissal_id),
         Some(8),
         "native63 must create original room introduction: paused={:?}, running={}, countdown={}, ticks={}, prompt={:?}",
         session.world.pause.bytes,
@@ -5481,6 +5510,7 @@ fn tutorial_nine_auction_flow(lease_only: bool) {
                       host: &mut crate::live_host::Host,
                       modal: &mut crate::prompt::State,
                       id: u32| {
+        let mut head = None;
         for _ in 0..400 {
             host.frame(session, &assets, 40);
             let status = host.status(session);
@@ -5501,15 +5531,20 @@ fn tutorial_nine_auction_flow(lease_only: bool) {
                 );
             }
             modal.apply_requests(status.prompts, &status.prompt_closes);
-            if modal
-                .request()
+            head = if status.prompt_state != *host.city_prompts() {
+                status.prompt_state.request()
+            } else {
+                modal.request()
+            };
+            if head
+                .as_ref()
                 .is_some_and(|request| request.dismissal_id == id)
             {
                 break;
             }
         }
         assert_eq!(
-            modal.request().map(|request| request.dismissal_id),
+            head.map(|request| request.dismissal_id),
             Some(id),
             "original9 waiting{id}: ticks={} pause={:?} prompt={:?} counter={:?} pending={:?} controller={:02x?}",
             host.status(session).ticks,

@@ -1055,7 +1055,7 @@ impl LinkedPair<'_, '_> {
     /// The proposer's human offers, through the property panel, for the
     /// cheapest available property, which the other human owns. The owner's
     /// peer raises the offer modal (0x48bc70) and answers with `button`.
-    fn offer(&mut self, proposer: usize, button: u32) -> u32 {
+    fn offer(&mut self, proposer: usize, button: u32) -> Option<u32> {
         let owner = 1 - proposer;
         let image = self.image;
         let categories = &self.sessions[0].world.categories;
@@ -1082,6 +1082,15 @@ impl LinkedPair<'_, '_> {
             .inspect_property_offer(category, None, self.assets)
             .unwrap()
             .panel;
+        if panel.visible == 0 {
+            // A request or auction pending on any block closes the offer
+            // controls of every block (#1490).
+            let submitted = side
+                .submit_property_offer(category, panel.minimum, self.assets, |_| Ok(()))
+                .unwrap();
+            assert!(!submitted.submitted, "a closed panel sent an offer");
+            return None;
+        }
         let submitted = side
             .submit_property_offer(category, panel.minimum, self.assets, |_| Ok(()))
             .unwrap();
@@ -1095,7 +1104,7 @@ impl LinkedPair<'_, '_> {
             );
         }
         self.reply(owner, 0x48b350, 0x23, button);
-        category
+        Some(category)
     }
 }
 
@@ -1119,12 +1128,23 @@ fn human_to_human_offers_accepted_and_rejected_match_on_both_peers() {
                         ["host->client", "client->host"][proposer],
                         if accept { "accepted" } else { "rejected" }
                     );
+                    // While a lease request or auction is pending no block shows
+                    // its Lease button (#1490): the panel offers nothing and
+                    // nothing is sent. The harness cannot play an auction out
+                    // (it builds no bidding scene), so this is the last offer.
                     let busy = pair.auctions()[0] != 0;
-                    let category = pair.offer(proposer, u32::from(!accept));
-                    // A refusal, or an admission refused while another auction
-                    // runs, is a kind-38 notice for the proposer only: one OK
-                    // button and no callback (0x48bc70).
-                    let notice = !accept || busy;
+                    let Some(category) = pair.offer(proposer, u32::from(!accept)) else {
+                        assert!(busy, "{label}: no offer was possible");
+                        for _ in 0..40 {
+                            pair.step();
+                        }
+                        assert_eq!(pair.auctions(), [1, 1], "{label}");
+                        pair.sample(&label);
+                        continue;
+                    };
+                    // A refusal is a kind-38 notice for the proposer only: one
+                    // OK button and no callback (0x48bc70).
+                    let notice = !accept;
                     let mut frames = 0;
                     loop {
                         let dialogs = pair.step();
@@ -1147,8 +1167,8 @@ fn human_to_human_offers_accepted_and_rejected_match_on_both_peers() {
                             assert_eq!(word(&player.bytes, 0x214), 0, "{label}: inbox left over");
                         }
                     }
-                    assert_eq!(pair.auctions(), [u32::from(accept || busy); 2], "{label}");
-                    if accept && !busy {
+                    assert_eq!(pair.auctions(), [u32::from(accept); 2], "{label}");
+                    if accept {
                         let record = &pair.sessions[0].world.auction.controller.record;
                         assert_eq!(word(record, 4), category);
                         assert_eq!(word(record, 0x54), proposer as u32);
@@ -1398,6 +1418,9 @@ fn options_quit(
     session: &mut crate::fresh_city::Session<'_>,
     assets: &crate::fresh_city::CommandAssets<'_, '_>,
 ) {
+    // 0x4ba313..0x4ba385: a network game ends on the session list (#1451),
+    // an offline Sandbox game on the main menu.
+    let network = session.connected.is_some();
     frame
         .options(&mut session.world.pause, &mut session.hooks.timers, true)
         .unwrap();
@@ -1413,14 +1436,17 @@ fn options_quit(
         )
         .unwrap();
     // The finish settled the network before anything else (0x4e10c0,
-    // 0x450470): no link, and this peer's city goes to the session list.
+    // 0x450470): no link, and this peer's city goes to the session list when
+    // it was a network game, else the main menu.
     assert!(session.connected.is_none(), "Options > Quit kept the link");
     assert!(!frame.policy.scheduler.network_enabled);
     assert_eq!(
         frame.status(session).result_review,
-        Some(crate::live_host::ResultReview::Menu(
+        Some(crate::live_host::ResultReview::Menu(if network {
             crate::live_host::ResultMenu::Sessions
-        ))
+        } else {
+            crate::live_host::ResultMenu::Main
+        }))
     );
 }
 

@@ -128,8 +128,12 @@ fn read_registration(path: &Path, remaining: &mut usize) -> Result<Vec<u8>, Stri
 /// Missing CUSTOM is valid. No installer or filesystem callback is exposed to Lua.
 fn registration_sources(scripts: &Path) -> Result<Vec<(String, Vec<u8>)>, String> {
     let scripts = fs::canonicalize(scripts).map_err(|e| format!("{}: {e}", scripts.display()))?;
-    let hub = original_path(&scripts, "GAMESTART/hub.lua")?
-        .ok_or("original GAMESTART/hub.lua missing")?;
+    // A missing hub is named as every other missing game file is, with the
+    // system's own cause, so the player's notice can say which file it is.
+    let hub = original_path(&scripts, "GAMESTART/hub.lua")?.ok_or_else(|| {
+        let missing = std::io::Error::from_raw_os_error(2);
+        crate::stall::name_file(&scripts.join("GAMESTART/hub.lua"), missing).to_string()
+    })?;
     let mut remaining = MAX_REGISTRATION_BYTES;
     let mut sources = vec![(
         "GAMESTART/hub.lua".into(),
