@@ -1,6 +1,6 @@
 # Known issues
 
-Last checked against nightly of 2026-12-05 (built from main f5b0c43).
+Last checked against main 84fc354 (2026-12-06; the nightly of that day is built from d3e84a4).
 
 This is the list of problems we know about in the alpha, in plain words. It is built from the project's open issues and from the project's own test runs. If you hit something that is not here, please [open a bug report](https://github.com/justinehler/OpenMT2001/issues/new/choose). For what works, see the [README](../README.md#what-works-and-what-does-not-yet). For setup and data folders, see the [alpha tester guide](ALPHA.md).
 
@@ -10,8 +10,6 @@ Contents: [Setup and first run](#setup-and-first-run) | [Gameplay](#gameplay) | 
 
 ## Setup and first run
 
-- **Linux: the last setup window can be too tall for a small screen.** The summary window at the end of setup grows with the text. On a 1024x768 screen the **Start game** and **Cancel setup** buttons can be pushed below the bottom edge, most often with a 1.2 or 1.3 copy and also with 1.4 plus a patch. *Affects:* Linux, 1.2 and 1.3 (some 1.4 with patch). *Workaround:* in our tests pressing **Return** chose **Start game**. A screen taller than 768 pixels shows all buttons. Issue [#1421](https://github.com/justinehler/OpenMT2001/issues/1421).
-- **Linux: pressing Cancel in setup can show a wrong "install zenity" message.** On systems without a desktop message bus (minimal desktops, remote sessions) a normal Cancel is treated as a failure, and the message tells you to install `zenity` even though it is already installed. *Affects:* Linux. *Workaround:* ignore the message and start OpenMT2001 again. Issue [#1422](https://github.com/justinehler/OpenMT2001/issues/1422).
 - **Setup does not look for your game.** You browse to your installed folder, disc or ISO yourself. On Linux the file chooser starts in an empty "Recent" list instead of your Downloads or home folder ([#1437](https://github.com/justinehler/OpenMT2001/issues/1437)), and a mounted disc is not found automatically. *Workaround:* browse to the folder, disc or `.iso` file. No issue yet.
 - **Windows: the setup questions use Yes, No and Cancel buttons.** The question text says what each button means (for example "Yes: Folder or disc. No: ISO file."). *Affects:* Windows. No issue yet.
 - **Windows: file paths in setup windows can look odd** (a `\\?\` at the start, or a mix of `\` and `/`). This is cosmetic. *Affects:* Windows. No issue yet.
