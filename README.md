@@ -41,7 +41,7 @@ Download from the [**nightly pre-release**](https://github.com/justinehler/OpenM
 **What your computer needs**
 
 - **Windows:** 64-bit Windows with a working graphics driver. Nothing else needs to be installed.
-- **Linux:** 64-bit Intel/AMD with glibc 2.35 or newer (Ubuntu 22.04, Debian 12 and anything newer), a desktop with a Vulkan-capable graphics driver, and working sound (ALSA). The setup window uses `zenity`. If it is missing, OpenMT2001 prints what to install (on Ubuntu and Debian: `sudo apt install zenity`).
+- **Linux:** 64-bit Intel/AMD with glibc 2.35 or newer (Ubuntu 22.04, Debian 12 and anything newer), a desktop with a Vulkan-capable graphics driver, and working sound (ALSA). The setup windows are drawn by a small helper program called `zenity`. Most desktops have it, and the `.deb` and `.rpm` packages ask your package manager to install it. **If you double-click OpenMT2001 and nothing appears, zenity is probably missing**: install it (`sudo apt install zenity` on Ubuntu, Debian and Mint, `sudo dnf install zenity` on Fedora) and start OpenMT2001 again. This is a known problem ([#1427](https://github.com/justinehler/OpenMT2001/issues/1427)); a message in the game's own window is being added.
 - **Mac:** Apple silicon only.
 - Your own copy of the game. If you set up from a disc or an ISO, setup tells you how much free disk space it needs before it copies anything.
 
