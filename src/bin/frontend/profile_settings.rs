@@ -52,7 +52,12 @@ impl Snapshot {
             Err(reason) => {
                 eprintln!("Options {} cannot be used: {reason}", path.display());
                 let kept = openmt2001::user_files::keep_or_block(path);
-                let notice = openmt2001::user_files::player_file_damaged(path, "options", &kept);
+                let notice = openmt2001::user_files::player_file_damaged(
+                    path,
+                    "options",
+                    "the standard options are used",
+                    &kept,
+                );
                 (Self::default(), Some(notice))
             }
         }
@@ -229,7 +234,10 @@ mod tests {
             let notice = notice.unwrap_or_else(|| panic!("{what}: no notice"));
             assert!(notice.contains("options file"), "{what}: {notice}");
             assert!(notice.contains(".damaged"), "{what}: {notice}");
-            assert!(notice.contains("standard choices"), "{what}: {notice}");
+            assert!(
+                notice.contains("standard options are used"),
+                "{what}: {notice}"
+            );
             assert!(notice.is_ascii() && notice.len() < 400, "{what}: {notice}");
             assert!(!path.exists(), "{what}");
             let moved = path.with_file_name(format!(

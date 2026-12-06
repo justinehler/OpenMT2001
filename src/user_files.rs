@@ -247,17 +247,17 @@ pub fn folder_cannot_be_opened(folder: &Path, what: &str) -> String {
     )
 }
 
-/// A per-player file (options, board choice, ...) cannot be used; the player
-/// carries on with the defaults for it.
-pub fn player_file_damaged(file: &Path, what: &str, kept: &Kept) -> String {
+/// A per-player file (options, board choice, ...) cannot be used; `instead`
+/// says what happens in its place, such as "the standard options are used".
+pub fn player_file_damaged(file: &Path, what: &str, instead: &str, kept: &Kept) -> String {
     match kept {
         Kept::MovedTo(_) => format!(
-            "The {what} file {} is damaged and could not be read. It was kept as {} and the standard choices are used instead. Your other files were not changed. {CONTINUE}",
+            "The {what} file {} is damaged and could not be read. It was kept as {} and {instead}. Your other files were not changed. {CONTINUE}",
             shown(file),
             kept_name(kept)
         ),
         Kept::InPlace => format!(
-            "The {what} file {} is damaged and could not be read. It was not changed, and the standard choices are used for now. Changes you make will not be saved until you move or delete that file yourself. {CONTINUE}",
+            "The {what} file {} is damaged and could not be read. It was not changed, and {instead} for now. Changes you make will not be saved until you move or delete that file yourself. {CONTINUE}",
             shown(file)
         ),
     }

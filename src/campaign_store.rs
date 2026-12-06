@@ -344,7 +344,12 @@ pub fn load_progress_or_keep(base: &Catalog, path: &Path) -> (Catalog, Option<St
         fresh.reset_progress();
         fresh.unlock_first();
     }
-    let notice = crate::user_files::player_file_damaged(path, "campaign progress", &kept);
+    let notice = crate::user_files::player_file_damaged(
+        path,
+        "campaign progress",
+        "you start again from the beginning",
+        &kept,
+    );
     (fresh, Some(notice))
 }
 pub fn save_progress(catalog: &Catalog, path: &Path) -> Result<(), String> {
