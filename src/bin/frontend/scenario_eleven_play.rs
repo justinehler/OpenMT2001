@@ -909,7 +909,12 @@ fn run_scenario_eleven(probe_shops: usize) {
                         else if category_twelve_probe && category == lease_target as u32 {
                             if deli_probe { 3100. } else { 2000. }
                         }
-                        else if owned_lot_probe { 3000. }
+                        // The category0 renewal auction opens when the lease runs out on day 5.
+                        // With the original's initial rents and values the five shops leave the
+                        // human about $3900 then (about $2000 more of costs than before the
+                        // initial buildings were priced at the level prestige), so a $3000
+                        // reserve can no longer be kept while outbidding the opponents.
+                        else if owned_lot_probe { 2000. }
                         else if built.len() == plan.len() { 200. } else { 1675. + 200. };
                     let target = (category == lease_target as u32 && lease_requested_at.is_some())
                         || (category_twelve_probe && category == 12 && category_twelve_offer_at.is_some());

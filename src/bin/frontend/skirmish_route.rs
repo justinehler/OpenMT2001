@@ -124,7 +124,7 @@ impl Route {
         token: usize,
         save_root: PathBuf,
     ) -> Result<(), String> {
-        let maps = crate::skirmish_maps::Catalog::discover_for(
+        let maps = offered_maps(
             &self.scripts,
             openmt2001::executable::release::Release::identify(&self.executable),
         )?;
@@ -322,7 +322,9 @@ impl Route {
                         // before committing to a start.
                         let map =
                             String::from_utf8(setup.map.clone()).map_err(|e| e.to_string())?;
-                        if let Err(detail) = map_still_launches(&self.scripts, &map) {
+                        let release =
+                            openmt2001::executable::release::Release::identify(&self.executable);
+                        if let Err(detail) = map_still_launches(&self.scripts, release, &map) {
                             return self.refuse_missing_map(&map, &detail);
                         }
                         self.busy = true;
@@ -479,7 +481,10 @@ impl Route {
     fn refuse_missing_map(&mut self, map: &str, detail: &str) -> Result<(), String> {
         eprintln!("Skirmish: map {map} cannot be launched: {detail}");
         let message = openmt2001::engine_wording::skirmish_map_gone_notice(map);
-        match crate::skirmish_maps::Catalog::discover(&self.scripts) {
+        match offered_maps(
+            &self.scripts,
+            openmt2001::executable::release::Release::identify(&self.executable),
+        ) {
             Ok(maps) => {
                 if let Some(setup) = self.setup.as_mut() {
                     setup.offer_maps(&maps)?;
@@ -765,14 +770,59 @@ mod pointer_tests {
 /// Engine-side Skirmish and menu failures have no original text (tycoon.bin
 /// has no row for them), so they are logged and not drawn, like the other
 /// menu routes' failures.
+/// The maps the Skirmish setup offers. A game version that never had the
+/// multiplayer map folder is complete without it and raises no notice; only a
+/// version that shipped it, or an unrecognised executable, does.
+pub(crate) fn offered_maps(
+    scripts: &Path,
+    release: openmt2001::executable::release::Release,
+) -> Result<crate::skirmish_maps::Catalog, String> {
+    crate::skirmish_maps::Catalog::discover_for(scripts, release)
+}
 /// Whether `map` is still in the game folder's map picker and can be read
 /// for launch, as the city start will need.
-fn map_still_launches(scripts: &Path, map: &str) -> Result<(), String> {
-    let maps = crate::skirmish_maps::Catalog::discover(scripts)?;
+fn map_still_launches(
+    scripts: &Path,
+    release: openmt2001::executable::release::Release,
+    map: &str,
+) -> Result<(), String> {
+    let maps = offered_maps(scripts, release)?;
     maps.resolve_launch(scripts, map).map(|_| ())
 }
 pub fn fail(error: impl std::fmt::Display) {
     eprintln!("Skirmish: {error}");
+}
+
+#[cfg(test)]
+mod maps_notice_tests {
+    use super::*;
+    use openmt2001::executable::{notice::Report, release::Release};
+    /// Content without a `Maps/Multiplayer` folder, as 1.0, 1.2 and 1.3 ship.
+    fn raised(release: Release, entry: impl Fn(&Path, Release)) -> bool {
+        let scripts = tempfile::tempdir().unwrap();
+        let report = Report::default();
+        let _scope = report.enter();
+        entry(scripts.path(), release);
+        report
+            .notices()
+            .iter()
+            .any(|n| n.feature == "Optional maps")
+    }
+    #[test]
+    fn setup_refresh_and_start_check_raise_no_maps_notice_for_older_versions() {
+        for (release, expected) in [
+            (Release::V1_0, false),
+            (Release::V1_2, false),
+            (Release::V1_3, false),
+            (Release::V1_4, true),
+            (Release::Unrecognized, true),
+        ] {
+            let setup = raised(release, |s, r| drop(offered_maps(s, r)));
+            let start = raised(release, |s, r| drop(map_still_launches(s, r, "empty.lua")));
+            assert_eq!(setup, expected, "setup and refresh {release:?}");
+            assert_eq!(start, expected, "start check {release:?}");
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1459,7 +1509,11 @@ mod missing_map_tests {
         let mut exe = vec![0u8; 0x200 + 7 * 24];
         exe[..2].copy_from_slice(b"MZ");
         let (panel, mut setup_state) = setup::held_fixture();
-        let maps = crate::skirmish_maps::Catalog::discover(scripts).unwrap();
+        let maps = crate::skirmish_maps::Catalog::discover_for(
+            scripts,
+            openmt2001::executable::release::Release::Unrecognized,
+        )
+        .unwrap();
         setup_state.offer_maps(&maps).unwrap();
         setup_state.set_map(Some(map.as_bytes().to_vec()));
         setup_state.visible = false;

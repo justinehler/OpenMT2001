@@ -190,6 +190,15 @@ pub fn places(env: &Environment) -> Vec<Place> {
     places
 }
 
+/// `base` with a `/`-separated `below` added one component at a time, so the
+/// path keeps the platform's separator throughout (a string join would leave
+/// `C:\Program Files\Steam/steamapps` on Windows).
+fn joined(base: &Path, below: &str) -> PathBuf {
+    below
+        .split('/')
+        .fold(base.to_owned(), |path, part| path.join(part))
+}
+
 fn windows_places(env: &Environment, places: &mut Vec<Place>) {
     places.extend(env.registry.iter().cloned().map(Place::Exact));
     for name in ["ProgramFiles", "ProgramW6432", "ProgramFiles(x86)"] {
@@ -199,7 +208,7 @@ fn windows_places(env: &Environment, places: &mut Vec<Place>) {
                 depth: 2,
             });
             places.push(Place::Programs {
-                path: path.join("Steam/steamapps/common"),
+                path: joined(path, "Steam/steamapps/common"),
                 depth: 1,
             });
         }
@@ -254,7 +263,7 @@ fn macos_places(env: &Environment, places: &mut Vec<Place>) {
         }
         places.push(Place::Prefixes(home.join("Games")));
         places.push(Place::Programs {
-            path: home.join("Library/Application Support/Steam/steamapps/common"),
+            path: joined(home, "Library/Application Support/Steam/steamapps/common"),
             depth: 1,
         });
     }
@@ -275,7 +284,7 @@ fn linux_places(env: &Environment, places: &mut Vec<Place>) {
             ".var/app/com.usebottles.bottles/data/bottles/bottles",
             "Games",
         ] {
-            places.push(Place::Prefixes(home.join(parent)));
+            places.push(Place::Prefixes(joined(home, parent)));
         }
         for common in [
             ".steam/steam/steamapps/common",
@@ -283,7 +292,7 @@ fn linux_places(env: &Environment, places: &mut Vec<Place>) {
             ".var/app/com.valvesoftware.Steam/.local/share/Steam/steamapps/common",
         ] {
             places.push(Place::Programs {
-                path: home.join(common),
+                path: joined(home, common),
                 depth: 1,
             });
         }

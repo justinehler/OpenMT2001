@@ -66,7 +66,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     # Measured 12-02: the Windows job takes 22 min to compile and 8 min to test,
     # 14 to 30 min over the last runs, so 30 min cancelled it on slow runners.
-    timeout-minutes: ${{ matrix.os == 'windows-2025' && 50 || 30 }}
+    # The macOS job takes 27 to 29 minutes, so 30 cancelled it on slow runners: it gets the same 50.
+    timeout-minutes: ${{ (matrix.os == 'windows-2025' || matrix.os == 'macos-15') && 50 || 30 }}
     steps:
       - uses: actions/checkout@v4
         with:
