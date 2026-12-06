@@ -4,7 +4,7 @@ use crate::pe::PeImage;
 
 /// Main facade state 6/7 selected by 004b7d90. Texture indexes refer to
 /// BuildingTextures, not the procedural BuildTextures collection.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FacadeMaterial {
     pub texture: usize,
     pub diffuse_alpha: u8,
