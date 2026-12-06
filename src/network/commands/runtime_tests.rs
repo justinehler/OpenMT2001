@@ -3109,6 +3109,8 @@ fn zero_due_keeps_immediate_auction_sentinel_and_rejects_ordinary_payloads() {
 
 mod bad_commands_tests;
 
+mod hostile_values_tests;
+
 #[cfg(test)]
 mod synthetic_economy {
     include!(concat!(
