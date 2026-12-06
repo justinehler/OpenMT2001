@@ -154,6 +154,6 @@ fn prepared_len(scene: &Scene) -> usize {
     scene
         .draws
         .iter()
-        .filter(|d| d.borrowed().vertices.len() != 0)
+        .filter(|d| !d.borrowed().vertices.is_empty())
         .count()
 }

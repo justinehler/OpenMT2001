@@ -176,7 +176,7 @@ fn spans(rng: &mut Rng, draws: usize) -> (Vec<OwnedDraw>, Vec<CityLightingSpan>)
                 2 => CityLightingInputs::ModelNormals {
                     normals,
                     matrix: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.], [3., 4., 5.]],
-                    view_specular: rng.next() % 2 == 0,
+                    view_specular: rng.next().is_multiple_of(2),
                 },
                 _ => CityLightingInputs::Constant {
                     color: 0x123456,
@@ -196,7 +196,9 @@ fn spans(rng: &mut Rng, draws: usize) -> (Vec<OwnedDraw>, Vec<CityLightingSpan>)
     (out, spans)
 }
 
-fn snapshot(draws: &[OwnedDraw]) -> Vec<(Vec<[u32; 8]>, Vec<[u32; 3]>)> {
+type Bits = (Vec<[u32; 8]>, Vec<[u32; 3]>);
+
+fn snapshot(draws: &[OwnedDraw]) -> Vec<Bits> {
     draws
         .iter()
         .map(|draw| {
@@ -301,7 +303,7 @@ fn relight_timing_probe() {
         (draws, spans)
     };
     let mut b = a.clone();
-    let mut time = |f: &mut dyn FnMut(&crate::lighting::Palette, [f32; 3])| {
+    let time = |f: &mut dyn FnMut(&crate::lighting::Palette, [f32; 3])| {
         let started = std::time::Instant::now();
         for step in 0..20 {
             let colours = crate::lighting::Palette::new(
