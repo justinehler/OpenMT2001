@@ -161,6 +161,15 @@ impl Initial {
     ) -> Result<Self, String> {
         valid_pose(fresh.camera)?;
         if let Some(capture) = imported {
+            // A follow kind has no followed actor after a load (the original's
+            // pointer is stale): continue from a city camera instead.
+            let capture = {
+                let mut rows = capture.into_records();
+                if crate::save_menu::camera_records::follow_return(&mut rows)? {
+                    eprintln!("Load Game: the saved resident-follow camera returns to a city view");
+                }
+                Capture::from_records(rows)
+            };
             let raw_kind = u32::from_le_bytes(capture.records()[0][..4].try_into().unwrap());
             let (mode, provenance) = match metadata {
                 Some(mode) => {
@@ -187,7 +196,7 @@ impl Initial {
             Ok(Self {
                 active,
                 normal_return: normal_return.ok().flatten(),
-                imported,
+                imported: Some(capture),
                 mode,
                 provenance,
                 metadata,
