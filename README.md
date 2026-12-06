@@ -78,6 +78,8 @@ If setup does not appear or something fails, see [docs/ALPHA.md](docs/ALPHA.md) 
 
 **A tip for your first game.** The computer players play to win. On a short race objective (for example a low empire-value or sales target on Easy) the computer can win on the first game day, and the original game does the same, so these are meant to be hard. If you are new, start with the Campaign or with the Mayor objective in Skirmish.
 
+**Good to know while you play.** Just after you load a saved game, the cash at the top right counts up to the real amount over a few seconds, as in the original. If you pause during that moment it stays partway until you resume. Clicks on the side panels are ignored while the game is paused.
+
 The full list is in [**docs/KNOWN-ISSUES.md**](docs/KNOWN-ISSUES.md). The alpha tester guide is [docs/ALPHA.md](docs/ALPHA.md).
 
 # Where your saves and logs are
