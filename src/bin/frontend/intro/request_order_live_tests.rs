@@ -19,7 +19,10 @@ fn options_is_acknowledged_before_queued_scene_requests() {
         character_index: 2,
         profile_name: "Request order".into(),
         catalog,
-        profile_path: crate::campaign_store::profile_path(&inputs.profile_root, "Request order"),
+        profile_path: crate::campaign_store::profile_path(
+            &inputs.profile_root,
+            "Request order".as_bytes(),
+        ),
     };
     let (camera, _) = fresh_city_camera();
     let (tx, rx) = mpsc::channel();
