@@ -99,8 +99,12 @@ impl Name {
                 let file = path.with_extension("board");
                 eprintln!("Board choice {} cannot be used: {reason}", file.display());
                 let kept = openmt2001::user_files::keep_or_block(&file);
-                let notice =
-                    openmt2001::user_files::player_file_damaged(&file, "board choice", &kept);
+                let notice = openmt2001::user_files::player_file_damaged(
+                    &file,
+                    "board choice",
+                    "the standard board is used",
+                    &kept,
+                );
                 (Self::initial(), Some(notice))
             }
         }

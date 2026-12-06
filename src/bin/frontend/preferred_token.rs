@@ -47,7 +47,12 @@ pub fn load_or_keep(path: &Path) -> (usize, Option<String>) {
                 path.display()
             );
             let kept = openmt2001::user_files::keep_or_block(path);
-            let notice = openmt2001::user_files::player_file_damaged(path, "token choice", &kept);
+            let notice = openmt2001::user_files::player_file_damaged(
+                path,
+                "token choice",
+                "the first token is used",
+                &kept,
+            );
             (0, Some(notice))
         }
     }
