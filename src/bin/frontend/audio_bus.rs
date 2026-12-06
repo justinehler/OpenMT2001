@@ -6,10 +6,15 @@ use rodio::{mixer::Mixer, source::Zero};
 use std::{
     any::Any,
     sync::mpsc::{self, Receiver, Sender, TryRecvError},
+    sync::{Arc, OnceLock},
     time::{Duration, Instant},
 };
 
 const OUTPUT_OPEN_TIMEOUT: Duration = Duration::from_secs(3);
+/// Buses queue behind each other on the device thread, so the open timeout
+/// counts from when this bus's open begins. A queue that has not reached the
+/// bus at all by now (an earlier open is hung) stops holding its cues anyway.
+const OUTPUT_QUEUE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The one thread that opens, uses and closes every host audio stream.
 ///
@@ -114,6 +119,8 @@ struct OutputProbe<T> {
     lifetime: Option<Box<dyn Any + Send>>,
     attempted: bool,
     started: Option<Instant>,
+    /// Set by the device thread when this bus's open begins.
+    open_began: Option<Arc<OnceLock<Instant>>>,
     /// Past the open timeout: cues are no longer held, but a late device still connects.
     expired: bool,
 }
@@ -124,6 +131,7 @@ impl<T> Default for OutputProbe<T> {
             lifetime: None,
             attempted: false,
             started: None,
+            open_began: None,
             expired: false,
         }
     }
@@ -131,6 +139,22 @@ impl<T> Default for OutputProbe<T> {
 impl<T> OutputProbe<T> {
     fn pending(&self) -> bool {
         self.ready.is_some() && !self.expired
+    }
+    fn open_timed_out(&self) -> bool {
+        let Some(started) = self.started else {
+            return false;
+        };
+        match &self.open_began {
+            // Queued on the device thread: the open's own clock, or a long
+            // wait in the queue behind a hung open.
+            Some(began) => {
+                began
+                    .get()
+                    .is_some_and(|began| began.elapsed() >= OUTPUT_OPEN_TIMEOUT)
+                    || started.elapsed() >= OUTPUT_QUEUE_TIMEOUT
+            }
+            None => started.elapsed() >= OUTPUT_OPEN_TIMEOUT,
+        }
     }
 }
 impl<T: Send + 'static> OutputProbe<T> {
@@ -176,7 +200,10 @@ impl<T: Send + 'static> OutputProbe<T> {
             self.attempted = true;
             let (ready_tx, ready_rx) = mpsc::channel();
             let id = device_thread::next_id();
+            let began = Arc::new(OnceLock::new());
+            let job_began = began.clone();
             let queued = device_thread::run(move || {
+                let _ = job_began.set(Instant::now());
                 let opened = {
                     let _diagnostic = openmt2001::stall::register("audio-output/probe");
                     let _stage = openmt2001::stall_stage!("audio output open");
@@ -190,6 +217,7 @@ impl<T: Send + 'static> OutputProbe<T> {
             });
             if queued {
                 self.started = Some(Instant::now());
+                self.open_began = Some(began);
                 self.ready = Some(ready_rx);
                 self.lifetime = Some(Box::new(device_thread::CloseOnDrop(id)));
             }
@@ -217,11 +245,7 @@ impl<T: Send + 'static> OutputProbe<T> {
                 Some(output)
             }
             Err(TryRecvError::Empty) => {
-                if !self.expired
-                    && self
-                        .started
-                        .is_some_and(|start| start.elapsed() >= OUTPUT_OPEN_TIMEOUT)
-                {
+                if !self.expired && self.open_timed_out() {
                     // A hung backend must not hold simulation audio replies
                     // forever. Keep the probe so a slow device still connects.
                     self.expired = true;
@@ -371,6 +395,45 @@ impl Bus {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_bus_queued_behind_a_slow_open_is_not_timed_out_while_it_waits() {
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let (blocked_tx, blocked_rx) = mpsc::channel();
+        let mut slow = OutputProbe::<()>::default();
+        slow.start_on_device_thread(move || {
+            blocked_tx.send(()).unwrap();
+            let _ = release_rx.recv_timeout(Duration::from_secs(30));
+            Some(((), ()))
+        });
+        blocked_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        let mut behind = OutputProbe::<()>::default();
+        behind.start_on_device_thread(|| Some(((), ())));
+        // Queued for longer than the open timeout, but its open has not begun.
+        behind.started = Instant::now().checked_sub(OUTPUT_OPEN_TIMEOUT * 2);
+        assert!(behind.started.is_some());
+        assert!(behind.poll().is_none());
+        assert!(
+            behind.pending(),
+            "the queue wait must not count as open time"
+        );
+        // A queue that never reaches the bus still releases its cues.
+        behind.started = Instant::now().checked_sub(OUTPUT_QUEUE_TIMEOUT);
+        assert!(behind.poll().is_none());
+        assert!(!behind.pending());
+        release_tx.send(()).unwrap();
+        slow.ready
+            .as_ref()
+            .unwrap()
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap();
+        behind
+            .ready
+            .as_ref()
+            .unwrap()
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the late open still connects");
+    }
 
     /// Stands in for a stream: records the thread that closes it.
     struct FakeStream(std::sync::mpsc::Sender<std::thread::ThreadId>);
