@@ -1694,6 +1694,10 @@ pub struct Intro {
     camera_worker: Option<camera_producer::WorkerExit>,
     camera_worker_failure: Option<String>,
     end_failure: Option<PreparedScene>,
+    /// For a notice about the player's files: whether the player has pressed
+    /// since it appeared. A release alone (the end of the click that skipped
+    /// the intro) must not dismiss it. `None` when no such notice is up.
+    notice_armed: Option<bool>,
     focus: focus::Route,
     pub(crate) process_frontend: Option<process_frontend::Owner>,
     camera_physical: camera_live::PhysicalInput,
@@ -2216,6 +2220,7 @@ impl Intro {
             camera_worker: None,
             camera_worker_failure: None,
             end_failure: None,
+            notice_armed: None,
             focus: focus::Route::default(),
             process_frontend: None,
             assets,
