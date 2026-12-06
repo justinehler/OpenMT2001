@@ -1,19 +1,47 @@
 //! Shared GPU drawing. Host window creation and capture live outside.
 //! Prepared lighting and material state are supplied by the scene caller.
-use std::{
-    cell::RefCell,
-    collections::VecDeque,
-    hash::{Hash, Hasher},
-    sync::Arc,
-};
+use std::{cell::RefCell, collections::VecDeque, sync::Arc};
 use wgpu::util::DeviceExt;
 
 // A bounded content cache also serves transient GUI scenes: their geometry can
 // change each frame while original texture pages remain identical. Keep owned
 // bytes and compare them after hashing, so recycled pointers/hash collisions
 // cannot accidentally select another image.
-const TEXTURE_CACHE_BYTES: usize = 64 * 1024 * 1024;
-const TEXTURE_CACHE_ENTRIES: usize = 1024;
+//
+// A developed city holds about 700 distinct images, counted at about 80 MB
+// (the CPU copy plus an upper bound for the GPU image and its mips; the GPU
+// share is the textures the city's draws hold anyway). Every city refresh
+// prepares all of them again. With a 64 MB budget the least recently used
+// 400 or so were evicted just before they were needed, so each refresh
+// uploaded and mipped them again: a stall about once a second. The budget
+// keeps more than twice that working set; entries beyond it are evicted
+// oldest first as before.
+const TEXTURE_CACHE_BYTES: usize = 192 * 1024 * 1024;
+const TEXTURE_CACHE_ENTRIES: usize = 2048;
+
+/// Cache key for an image's bytes. Only a lookup key (entries are confirmed by
+/// comparing the bytes), so it needs to be fast and well spread, not secure:
+/// the standard hasher spent about 25 ms per city refresh on it.
+fn content_hash(bytes: &[u8]) -> u64 {
+    const MULTIPLIER: u64 = 0x9e37_79b9_7f4a_7c15;
+    fn absorb(state: &mut [u64; 2], block: &[u8; 16]) {
+        let (low, high) = block.split_at(8);
+        for (lane, word) in state.iter_mut().zip([low, high]) {
+            let word = u64::from_le_bytes(word.try_into().expect("eight bytes"));
+            *lane = (lane.rotate_left(23) ^ word).wrapping_mul(MULTIPLIER);
+        }
+    }
+    let mut state = [bytes.len() as u64, MULTIPLIER];
+    let mut blocks = bytes.chunks_exact(16);
+    for block in blocks.by_ref() {
+        absorb(&mut state, block.try_into().expect("sixteen bytes"));
+    }
+    let mut tail = [0u8; 16];
+    tail[..blocks.remainder().len()].copy_from_slice(blocks.remainder());
+    absorb(&mut state, &tail);
+    let mixed = state[0] ^ state[1].rotate_left(32);
+    (mixed ^ (mixed >> 29)).wrapping_mul(MULTIPLIER) ^ (mixed >> 32)
+}
 struct CachedTexture {
     key: (u32, u32, bool, bool, u64),
     source_hint: usize,
@@ -2116,9 +2144,7 @@ impl Renderer {
             cache.entries.push_back(entry);
             return Ok(result);
         }
-        let mut hash = std::collections::hash_map::DefaultHasher::new();
-        rgba.hash(&mut hash);
-        let key = (width, height, mipmaps, mmpx, hash.finish());
+        let key = (width, height, mipmaps, mmpx, content_hash(rgba));
         if let Some(index) = cache
             .entries
             .iter()
@@ -3470,6 +3496,62 @@ mod depth_tests {
             assert_eq!(renderer.upload_primary(&draw(mode)).unwrap().0, original);
         }
         assert_eq!(renderer.texture_cache.borrow().entries.len(), 2);
+    }
+
+    #[test]
+    fn content_hash_follows_every_byte_and_the_length() {
+        let image: Vec<u8> = (0..1000u32).map(|i| (i * 7 + i / 13) as u8).collect();
+        assert_eq!(content_hash(&image), content_hash(&image.clone()));
+        let base = content_hash(&image);
+        // Any single changed byte (blocks and the short tail alike) changes the key.
+        for position in (0..image.len()).step_by(3).chain([997, 998, 999]) {
+            let mut changed = image.clone();
+            changed[position] ^= 1;
+            assert_ne!(content_hash(&changed), base, "byte {position}");
+        }
+        // Zero padding of the tail is not the same image as a shorter one.
+        for length in 0..40 {
+            assert_ne!(
+                content_hash(&image[..length]),
+                content_hash(&[&image[..length], &[0]].concat()),
+                "length {length}"
+            );
+        }
+    }
+
+    #[test]
+    fn texture_cache_keeps_a_developed_city_s_working_set_between_refreshes() {
+        let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+        if cfg!(windows) {
+            descriptor.backends = wgpu::Backends::DX12;
+        }
+        let renderer = pollster::block_on(Renderer::new(descriptor)).unwrap();
+        // 520 distinct mipmapped 128 x 128 images count as about 72 MB: more
+        // than the old 64 MB budget, about what a developed city prepares.
+        let images: Vec<Vec<u8>> = (0..520u32)
+            .map(|i| {
+                let mut image = vec![0; 128 * 128 * 4];
+                for (n, byte) in image.iter_mut().enumerate() {
+                    *byte = (n as u32).wrapping_mul(31).wrapping_add(i * 7) as u8;
+                }
+                // Distinct images: the pattern above repeats every 256 values of `i`.
+                image[..4].copy_from_slice(&i.to_le_bytes());
+                image
+            })
+            .collect();
+        let first: Vec<_> = images
+            .iter()
+            .map(|image| renderer.upload_texture(128, 128, image, true).unwrap().0)
+            .collect();
+        let counted = renderer.texture_cache.borrow().resident_bytes;
+        assert!(counted > 64 * 1024 * 1024, "counted {counted}");
+        // Another refresh prepares the same images from fresh copies: all hit.
+        for (image, before) in images.iter().zip(&first) {
+            let copy = image.clone();
+            let (again, _) = renderer.upload_texture(128, 128, &copy, true).unwrap();
+            assert!(again == *before, "image was uploaded again");
+        }
+        assert_eq!(renderer.texture_cache.borrow().entries.len(), 520);
     }
 
     #[test]
