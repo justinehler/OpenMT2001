@@ -959,3 +959,8 @@ fn windows_folders_are_the_same_whatever_the_spelling_or_case() {
         .collect();
     assert_eq!(keys.len(), 1, "{keys:?}");
 }
+
+// A real Mac's mount table and mounted discs; compiled on every Unix host so
+// it is type-checked everywhere, run only on macOS.
+#[cfg(unix)]
+mod macos;
