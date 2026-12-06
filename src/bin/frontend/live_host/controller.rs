@@ -8,6 +8,16 @@ pub struct Request {
     pub colour: openmt2001::hover_colour::Handle,
     pub reply: mpsc::Sender<Result<(), String>>,
 }
+/// A failed hover/caption/cursor query only drops that optional presentation;
+/// the original controller cannot fail, so it must not stop the city. Say so
+/// once, not at 10 Hz.
+pub fn report_presentation_failure(error: &str) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static REPORTED: AtomicBool = AtomicBool::new(false);
+    if !REPORTED.swap(true, Ordering::Relaxed) {
+        eprintln!("[hover] presentation query failed, skipping it: {error}");
+    }
+}
 impl Host {
     pub(super) fn controller_tick(&mut self, scene: u32) -> Result<(), String> {
         if let Some(input) = &self.navigator_input {
@@ -45,11 +55,64 @@ mod tests {
             .reply
             .send(Err("invented live query failure".into()))
             .unwrap();
-        assert_eq!(
-            answer.recv().unwrap(),
-            Err("invented live query failure".into())
-        );
+        // A failed optional query is dropped, never latched as a city failure.
+        assert_eq!(answer.recv().unwrap(), Ok(()));
         running.join().unwrap();
+    }
+    #[test]
+    fn controller_tick_never_waits_unboundedly_on_a_stalled_ui() {
+        // A UI thread that never drains (modal, loading, busy): the worker
+        // gives up after its bound and keeps simulating, and further ticks are
+        // dropped at once instead of queueing a backlog behind the stall.
+        let (mut worker, ui) = navigator_input::channel();
+        worker.set_controller_wait(std::time::Duration::from_millis(30));
+        let mut host = Host::new([0.; 3]);
+        host.game_active = true;
+        host.navigator_input = Some(worker);
+        let started = std::time::Instant::now();
+        assert_eq!(host.controller_tick(1), Ok(()));
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        let started = std::time::Instant::now();
+        for _ in 0..50 {
+            assert_eq!(host.controller_tick(1), Ok(()));
+        }
+        assert!(
+            started.elapsed() < std::time::Duration::from_millis(25),
+            "ticks behind an unanswered request must not wait"
+        );
+        assert!(host.failure.is_none());
+        // Exactly the one stale request is left for the UI.
+        assert!(ui.try_controller().is_ok());
+        assert!(matches!(
+            ui.try_controller(),
+            Err(mpsc::TryRecvError::Empty)
+        ));
+        // Once the UI has taken it, the next tick is delivered normally.
+        let (worker_again, answered) = (host.navigator_input.take().unwrap(), ui);
+        host.navigator_input = Some(worker_again);
+        let running = std::thread::spawn(move || {
+            let request = answered.controller_request();
+            request.reply.send(Ok(())).unwrap();
+        });
+        assert_eq!(host.controller_tick(1), Ok(()));
+        running.join().unwrap();
+    }
+    #[test]
+    fn controller_tick_survives_a_ui_that_closes_mid_wait() {
+        let (mut worker, ui) = navigator_input::channel();
+        worker.set_controller_wait(std::time::Duration::from_secs(30));
+        let mut host = Host::new([0.; 3]);
+        host.navigator_input = Some(worker);
+        let closing = std::thread::spawn(move || {
+            let request = ui.controller_request();
+            drop(request); // reply dropped unanswered: the city UI retired
+            drop(ui);
+        });
+        let started = std::time::Instant::now();
+        assert_eq!(host.controller_tick(1), Ok(()));
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
+        closing.join().unwrap();
+        assert!(host.failure.is_none());
     }
 }
 
