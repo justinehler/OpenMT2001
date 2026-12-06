@@ -50,7 +50,7 @@ impl State {
                     //offline Custom (option3) and Skirmish (option1) go Main.
                     ResultMenu::Custom
                 } else {
-                    ResultMenu::after_abandonment(level, option)
+                    ResultMenu::after_abandonment(level, option, false)
                 },
                 statistics_menu: ResultMenu::for_level(level),
             });

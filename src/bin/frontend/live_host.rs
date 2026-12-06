@@ -4,6 +4,8 @@
 mod auction_camera;
 #[path = "live_host/auction_map_activity.rs"]
 mod auction_map_activity;
+#[path = "live_host/autosave_flow.rs"]
+mod autosave_flow;
 #[path = "live_host/camera_bridge.rs"]
 pub mod camera_bridge;
 #[path = "live_host/camera_session_service.rs"]
@@ -149,6 +151,17 @@ pub struct TutorialControls {
     pub all_disabled: bool,
     pub picking_disabled: bool,
     pub camera_disabled: bool,
+}
+impl TutorialControls {
+    /// Whether the script has taken the player's mouse and keys away from the
+    /// camera. Only `Interface.DisableCameraControl` (0x4dba50) clears the
+    /// camera-input byte at 0x920889. `DisableAllControls` (0x4db7f0) walks the
+    /// UI control list and writes nothing there, so a tutorial that disables
+    /// all controls but not the camera (the 3D view rotation lesson) still
+    /// lets the player drag the view.
+    pub fn camera_input_disabled(self) -> bool {
+        self.camera_disabled
+    }
 }
 /// Terminal diagnostics replace the intrusive city overlay. Emit only a state,
 /// speed or hour transition; clock polling must not flood the console.
@@ -307,18 +320,22 @@ pub enum ResultMenu {
     Scenarios,
     Tutorials,
     Custom,
+    /// The multiplayer session list (0x86da48), where a network game ends.
+    Sessions,
     Main,
 }
 impl ResultMenu {
     /// Screen after an abandoned city, 4ba313..4ba385 in finish_city_runtime
     /// (4ba1d0) with completed=false. A nonzero session option word (0x8fca9c:
-    /// Skirmish 1, Custom 3) takes the main menu first. Otherwise a tutorial
-    /// opens the tutorial picker (0x88d384) and a campaign scenario the
-    /// scenario picker (0x885e7c). This shared Options/network route retains
-    /// its existing main-menu fallback for Custom and network session lists.
+    /// Skirmish 1, Sandbox 2, Custom 3) takes the main menu first. Otherwise a
+    /// tutorial opens the tutorial picker (0x88d384), a campaign scenario or
+    /// Bonus level (single-player, not Custom) the scenario picker (0x885e7c),
+    /// and a network game the session list. Everything else is the main menu.
+    /// A game loaded from a save keeps the option word it was saved with.
     fn after_abandonment(
         level: &openmt2001::level_catalog::Level,
         session_option_word: u32,
+        network: bool,
     ) -> Self {
         if session_option_word != 0 {
             Self::Main
@@ -326,6 +343,8 @@ impl ResultMenu {
             Self::Tutorials
         } else if level.single_player() && level.bytes[2] == 0 {
             Self::Scenarios
+        } else if network {
+            Self::Sessions
         } else {
             Self::Main
         }
@@ -793,7 +812,10 @@ impl Host {
             camera_bridge::RequestError::Retired => {
                 self.stop_retired_camera();
             }
-            camera_bridge::RequestError::Failed(error) => self.fail(error),
+            // Only a save's raw capture can be refused, and its callers handle
+            // that themselves; anywhere else a refusal is a broken protocol.
+            camera_bridge::RequestError::Failed(error)
+            | camera_bridge::RequestError::Rejected(error) => self.fail(error),
         }
     }
     fn camera_admission(&self, session: &Session<'_>) -> camera_bridge::Admission {
@@ -2537,7 +2559,6 @@ impl Host {
         );
         let interface_ticks = self.interface_ticks;
         let mut autosave_retired = false;
-        let mut autosave_fatal = None;
         let demolished_buildings = &mut self.demolished_buildings;
         let traded_buildings = &mut self.traded_buildings;
         let omitted = &mut self.pending_presentation;
@@ -2602,37 +2623,32 @@ impl Host {
             }
             match event {
                 Event::Autosave(request)=>{
-                    use openmt2001::save_menu::{AutosaveFailure as Failure,AutosaveStatus as Status,PreparedAutosave};
-                    let destination=autosave_root.as_ref().map(|root|root.join("saves/autosave.sav"));
-                    let attempt=(||->Result<std::path::PathBuf,Failure>{
-                        let root=autosave_root.as_deref().ok_or(Failure::MissingSelectedProfile)?;
-                        let prepared=PreparedAutosave::prepare(root).map_err(Failure::Storage)?;
-                        let mut ui_snapshot=None;
-                        let (cameras,mode)=if let Some(worker)=camera_bridge.as_mut() {
+                    use openmt2001::save_menu::{AutosaveFailure as Failure,AutosaveStatus as Status};
+                    use autosave_flow::{CaptureError,Captured,Halt};
+                    let attempt=autosave_flow::attempt(autosave_root.as_deref(),||{
+                        let (records,interface_mode,snapshot)=if let Some(worker)=camera_bridge.as_mut() {
                             // Native route retains its actual protocol and
                             // fatal owner-error/retirement behavior unchanged.
                             let observation=match worker.request(camera_bridge::Operation::RawCapture) {
                                 Ok(observation)=>observation,
-                                Err(camera_bridge::RequestError::Retired)=>{
-                                    autosave_retired=true;
-                                    return Err(Failure::UnsupportedState("Camera generation retired".into()));
-                                },
-                                Err(camera_bridge::RequestError::Failed(error))=>{
-                                    autosave_fatal=Some(error.clone());
-                                    return Err(Failure::UnsupportedState(error));
-                                },
+                                Err(camera_bridge::RequestError::Retired)=>return Err(CaptureError::Halt(Halt::Retired)),
+                                // One refused capture is this save's failure.
+                                Err(camera_bridge::RequestError::Rejected(error))=>
+                                    return Err(CaptureError::Failed(Failure::UnsupportedState(error))),
+                                Err(camera_bridge::RequestError::Failed(error))=>return Err(CaptureError::Halt(Halt::Fatal(error))),
                             };
-                            let raw=observation.raw_capture.ok_or_else(||Failure::UnsupportedState("Raw camera capture absent".into()))?;
-                            (raw.cameras,raw.interface_mode.map_err(Failure::UnsupportedState)?)
+                            let raw=observation.raw_capture.ok_or_else(||CaptureError::Failed(Failure::UnsupportedState("Raw camera capture absent".into())))?;
+                            (raw.cameras.into_records(),raw.interface_mode.map_err(|e|CaptureError::Failed(Failure::UnsupportedState(e)))?,None)
                         } else if let (None,Some((records,mode)))=(ui_camera_source,fixed_save_cameras) {
-                            (openmt2001::camera::bank::Capture::from_records(records),mode)
+                            (openmt2001::camera::bank::Capture::from_records(records).into_records(),mode,None)
                         } else {
-                            let source=ui_camera_source.as_ref().ok_or(Failure::UnsupportedCamera)?;
-                            let snapshot=source.read(ui_camera_epoch).map_err(Failure::UnsupportedState)?;
-                            let pair=(snapshot.capture(),snapshot.interface_mode());
-                            ui_snapshot=Some((source,snapshot));
-                            pair
+                            let source=ui_camera_source.as_ref().ok_or(CaptureError::Failed(Failure::UnsupportedCamera))?;
+                            let snapshot=source.read(ui_camera_epoch).map_err(|e|CaptureError::Failed(Failure::UnsupportedState(e)))?;
+                            let (records,mode)=(snapshot.capture().into_records(),snapshot.interface_mode());
+                            (records,mode,Some((source,snapshot)))
                         };
+                        Ok(Captured{records,interface_mode,snapshot})
+                    },|records,mode|{
                         let host=Some(openmt2001::session_save::AuctionHostState {
                             controls:auction.as_ref().map(|a|a.controls.clone()).unwrap_or_default(),
                             visible:auction.as_ref().is_some_and(|a|a.visible),
@@ -2643,21 +2659,23 @@ impl Host {
                                 dispatch
                             },
                         });
-                        let bytes=request.encode_once(cameras.into_records(),clock.timing[5],host,mode)
-                            .map_err(Failure::Encoding)?;
-                        match ui_snapshot {
-                            Some((source,snapshot))=>prepared.publish_from_snapshot(bytes,source,&snapshot),
-                            None=>prepared.publish(bytes),
-                        }.map_err(Failure::Storage)
-                    })();
+                        request.encode_once(records,clock.timing[5],host,mode)
+                    });
                     // A real protocol/owner failure remains fatal, independently
                     // of ordinary save/storage/unsupported-state failures.
-                    if autosave_retired {return Err("Camera generation retired during Autosave".into());}
-                    if let Some(error)=autosave_fatal.take() {return Err(error);}
-                    *autosave_status=Some(match attempt {
-                        Ok(path)=>{eprintln!("Autosave saved: {}",path.display());Status::Saved(path)},
-                        Err(error)=>{eprintln!("Autosave failed: {error:?}");Status::Failed{destination,error}},
-                    });
+                    let status=match attempt {
+                        Ok(status)=>status,
+                        Err(Halt::Retired)=>{
+                            autosave_retired=true;
+                            return Err("Camera generation retired during Autosave".into());
+                        },
+                        Err(Halt::Fatal(error))=>return Err(error),
+                    };
+                    match &status {
+                        Status::Saved(path)=>eprintln!("Autosave saved: {}",path.display()),
+                        Status::Failed{error,..}=>eprintln!("Autosave failed: {error:?}"),
+                    }
+                    *autosave_status=Some(status);
                     Ok(0)
                 }
                 Event::Command(openmt2001::live_commands::Event::Elimination(call)) => {
@@ -3210,10 +3228,12 @@ impl Host {
                 &mut session.hooks.timers,
             );
             let players = &session.roster.manager.players;
+            let network = connected.is_some();
             return self.reply_options_quit(
                 &mut session.catalog,
                 session.campaign_profile.as_deref(),
                 session.session_option_word,
+                network,
                 reply.button,
                 |policy| {
                     openmt2001::session::tick::end_connected(
@@ -3361,6 +3381,7 @@ impl Host {
         catalog: &mut openmt2001::level_catalog::Catalog,
         profile: Option<&std::path::Path>,
         session_option_word: u32,
+        network: bool,
         button: u32,
         end_network: impl FnOnce(&mut openmt2001::session::tick::Policy) -> Result<(), String>,
     ) -> Result<(), String> {
@@ -3373,7 +3394,7 @@ impl Host {
         let level = catalog
             .selected_level()
             .ok_or("Abandonment has no selected level")?;
-        let menu = ResultMenu::after_abandonment(level, session_option_word);
+        let menu = ResultMenu::after_abandonment(level, session_option_word, network);
         end_network(&mut self.policy)?;
         catalog.finish(false, 0)?;
         if let Some(path) = profile {
@@ -3439,11 +3460,13 @@ impl Host {
             .result_presentation()
             .is_some_and(|result| result.cut_scene_unhandled)
         {
+            let network = session.connected.is_some();
             session.end_connected(&mut self.policy)?;
             return self.finish_unhandled_cut_scene(
                 &mut session.catalog,
                 session.campaign_profile.as_deref(),
                 session.session_option_word,
+                network,
             );
         }
         let end_requested = session
@@ -4232,7 +4255,10 @@ impl Host {
                 tasks[i] = session.hooks.timers[*index];
             }
             match callback_result {
-                Err(camera_bridge::RequestError::Failed(error)) => return Err(error),
+                Err(
+                    camera_bridge::RequestError::Failed(error)
+                    | camera_bridge::RequestError::Rejected(error),
+                ) => return Err(error),
                 Err(camera_bridge::RequestError::Retired) => {
                     self.stop_retired_camera();
                     cancelled = true;
@@ -4651,15 +4677,22 @@ mod tests {
     fn options_quit_menu_replies_preserve_pause_or_abandon_once() {
         use crate::{game_options, human_dialog};
         use openmt2001::level_catalog::{Catalog, Labels, Registration};
-        // Abandonment returns as 4ba313..4ba385 does: campaign to scenarios,
-        // tutorial to tutorials, Custom (option word 3), Skirmish (1) and
-        // other modes to the main menu. It never increments attempts or unlocks.
-        for (id, option_word, target) in [
-            (200001, 0, ResultMenu::Scenarios),
-            (200001, 1, ResultMenu::Main),
-            (100001, 0, ResultMenu::Tutorials),
-            (900001, 0, ResultMenu::Main),
-            (500001, 3, ResultMenu::Main),
+        // Abandonment returns as 4ba313..4ba385 does: campaign and Bonus to
+        // scenarios, tutorial to tutorials, a network game to its session list,
+        // Custom (option word 3), Skirmish (1), Sandbox (2) and other modes to
+        // the main menu. It never increments attempts or unlocks.
+        for (id, option_word, network, target) in [
+            (200001, 0, false, ResultMenu::Scenarios),
+            (200001, 1, false, ResultMenu::Main),
+            (400001, 0, false, ResultMenu::Scenarios),
+            (400002, 2, false, ResultMenu::Main),
+            // A Sandbox whose option word is 0 follows the level flags.
+            (400002, 0, false, ResultMenu::Scenarios),
+            (100001, 0, false, ResultMenu::Tutorials),
+            (900001, 0, false, ResultMenu::Main),
+            (500001, 3, false, ResultMenu::Main),
+            (300001, 1, false, ResultMenu::Main),
+            (300001, 0, true, ResultMenu::Sessions),
         ] {
             for player_paused in [false, true] {
                 for button in [0, 1] {
@@ -4730,6 +4763,7 @@ mod tests {
                         &mut catalog,
                         None,
                         option_word,
+                        network,
                         replies[0].button,
                         |_| {
                             settled += 1;
@@ -4768,6 +4802,7 @@ mod tests {
                             &mut catalog,
                             Some(std::path::Path::new("")),
                             option_word,
+                            network,
                             0,
                             |_| Err("the network was already settled".into()),
                         )

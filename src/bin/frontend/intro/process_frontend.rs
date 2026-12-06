@@ -645,9 +645,7 @@ pub(crate) fn project_camera_sample(
                 && view.auction.scene.is_none()
                 && !view.stats_requested
                 && !view.live_status.as_ref().is_some_and(|s| {
-                    s.stats.is_some()
-                        || s.tutorial_controls.camera_disabled
-                        || s.tutorial_controls.all_disabled
+                    s.stats.is_some() || s.tutorial_controls.camera_input_disabled()
                 })
             {
                 for i in 0..2 {
