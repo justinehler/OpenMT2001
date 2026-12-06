@@ -2210,11 +2210,11 @@ mod pavement_tests;
 mod facade_option_tests;
 
 #[cfg(test)]
-mod anisotropy_tests;
-
-#[cfg(test)]
 #[path = "render/pixel_centre_tests.rs"]
 mod pixel_centre_tests;
+
+#[cfg(test)]
+mod anisotropy_tests;
 
 /// No viewport/scissor override outside the opt-in UI pass; its shift retains
 /// the original target-sized calculation exactly.
