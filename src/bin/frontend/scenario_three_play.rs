@@ -418,7 +418,7 @@ fn legal_scenario_five_sales_win_and_profile_reload() {
     campaign_continuation("SCENARIO5", 200005, 6, 200., 200002, 15000., 423, 2);
 }
 #[test]
-#[ignore = "known failing, issue #1516: the pinned Scenario2 result moved after #1490; requires original assets and naturally completed Scenario5 profile"]
+#[ignore = "requires original assets and naturally completed Scenario5 profile; measured Scenario2 result"]
 fn legal_scenario_two_profit_win_and_profile_reload() {
     campaign_continuation("SCENARIO2", 200002, 3, 3000., 200012, 8000., 483, 3);
 }
@@ -1072,8 +1072,13 @@ fn campaign_metric(session: &Session<'_>, image: &openmt2001::pe::PeImage<'_>, k
 fn measured_result(scenario: &str, strategy: u32) -> Option<(u32, u32)> {
     match (scenario, strategy) {
         // Six legal builds with leases: opponent slot 2 first reaches 3000
-        // daily profit, on day 4.
-        ("SCENARIO2", 0) => Some((2, 66775)),
+        // daily profit, on day 2. Renewed from (2, 66775), which was an
+        // engine-only measurement from a script that bought and sold while a
+        // request or auction was pending; the original refuses that (it shows
+        // the notice on every block's Buy/Sell page, #1490, measured against
+        // the original). Expected to move again when the fresh-game rent and
+        // value scale fix lands.
+        ("SCENARIO2", 0) => Some((2, 40825)),
         // Five ranked shops: opponent slot 3 leads the 1945 wealth rank.
         ("SCENARIO1", 0) => Some((3, 41325)),
         // Opponent slot 2 wins its third mayor election first.
