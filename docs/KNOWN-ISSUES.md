@@ -1,6 +1,6 @@
 # Known issues
 
-Last checked against the nightly of 2026-12-06 (built from main 717bee4).
+Last checked against the nightly of 2026-12-06 (built from main 09dfee4).
 
 This is a plain list of the problems we have confirmed in the alpha, and a way around each one when we know one. Issue numbers link to GitHub; you need no account to read them. If you hit something that is not here, please [open a bug report](https://github.com/justinehler/OpenMT2001/issues/new/choose).
 
@@ -17,7 +17,6 @@ Contents: [Setup and first run](#setup-and-first-run) | [Gameplay](#gameplay) | 
 - **Options can still fail to open if you press it just as an auction window opens.** The game stays paused with no menu; press Options again (it can take about half a minute to appear). Part of this was fixed ([#1502](https://github.com/justinehler/OpenMT2001/issues/1502)); another case is open ([#1520](https://github.com/justinehler/OpenMT2001/issues/1520)).
 - **A short hitch (about 0.2 to 0.8 seconds) remains when a building is started, appears or is finished, or a business changes.** On a heavily loaded computer it can last up to about a second. It carries on by itself ([#1505](https://github.com/justinehler/OpenMT2001/issues/1505) and the later hourly-hitch fix).
 - **The dates in the save list are shown in UTC** (a world time standard), not your local time. No issue yet.
-- **Hotels in a game you loaded can spoil later saves.** If you build a Hotel in a game you loaded from a save, saves made afterwards cannot be loaded. *Workaround:* avoid building hotels in loaded games until the next build. A fix is being tested ([#1540](https://github.com/justinehler/OpenMT2001/issues/1540)).
 - **Loading a save may not restore the exact view you were in when you saved.** The city comes back, but you may land in a different view than the one you saved in. Issue [#20](https://github.com/justinehler/OpenMT2001/issues/20).
 - **New games start with lower business rents and building values than the original** (about half). Games loaded from saves made by the original are not affected. A fix is in progress. No issue yet.
 

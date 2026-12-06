@@ -3,6 +3,7 @@
 use super::skirmish_route::{decode, encode, objective};
 use crate::{skirmish_roster as roster, skirmish_setup as setup};
 use openmt2001::{
+    executable::release::Release,
     game_data::interface::{MAP_TRANSFER_NOTICES, MapTransferNotices},
     level_catalog::{Catalog, Labels},
     network::{
@@ -177,6 +178,11 @@ pub struct Route {
     cancellation: Option<openmt2001::network::lobby::worker::Cancellation>,
     pub visible: bool,
     pub notice: Option<String>,
+    /// Plain-words notices (title, text) the window shows over this screen in
+    /// its notice modal, oldest first.
+    pub(crate) notices: Vec<(&'static str, String)>,
+    /// The original release this player's own files are.
+    release: Release,
     page: Page,
     browser: Browser,
     browser_input: BrowserInput,
@@ -225,9 +231,12 @@ fn notice_line(text: &[u8]) -> Vec<u8> {
         .map(|&byte| if byte < 32 { b' ' } else { byte })
         .collect()
 }
-fn session_row(name: &[u8]) -> Vec<u8> {
+/// A session's list row: its name and the host's game version, in the
+/// original's two-decimal format (1.3 shows as 1.30).
+fn session_row(name: &[u8], release: Release) -> Vec<u8> {
+    let [major, minor] = release.caption_numbers();
     let mut text = name.to_vec();
-    text.extend_from_slice(format!(" (v{:.2})", 1.4).as_bytes());
+    text.extend_from_slice(format!(" (v{major}.{minor}0)").as_bytes());
     text
 }
 fn inside(b: [f32; 4], p: [f32; 2]) -> bool {
@@ -283,6 +292,8 @@ impl Route {
             cancellation: None,
             visible: false,
             notice: None,
+            notices: Vec::new(),
+            release: Release::identify(executable),
             page: Page::Browser,
             browser: Browser::default(),
             browser_input: BrowserInput::default(),
@@ -404,6 +415,7 @@ impl Route {
                 selection,
                 name: self.name.clone(),
                 token: self.token,
+                release: self.release,
             },
             self.scripts.clone(),
         );
@@ -532,6 +544,12 @@ impl Route {
         self.busy = false;
         if let Some(error) = error {
             self.return_to_browser();
+            if openmt2001::engine_wording::is_content_mismatch(&error) {
+                self.notices.push((
+                    openmt2001::engine_wording::VERSION_MISMATCH_TITLE,
+                    openmt2001::engine_wording::game_content_differs_notice(),
+                ));
+            }
             fail(error);
         } else {
             self.visible = false;
@@ -660,6 +678,15 @@ impl Route {
                 self.page = Page::Lobby;
             }
             Update::Notice(message) => fail(message),
+            Update::Refused(message) => {
+                fail(&message);
+                // A joining player has left the session; a host stays in its lobby.
+                if !self.view.as_ref().is_some_and(|view| view.host) {
+                    self.return_to_browser();
+                }
+                self.notices
+                    .push((openmt2001::engine_wording::VERSION_MISMATCH_TITLE, message));
+            }
             Update::Removed => self.return_to_browser(),
             Update::Failed(message) => {
                 let joining = self.join_prompt == Some(JoinPrompt::Connecting);
@@ -697,7 +724,7 @@ impl Route {
             .iter()
             .map(|r| {
                 Ok(openmt2001::prompt_format::map_text_lossy(
-                    &session_row(&r.snapshot.settings.name),
+                    &session_row(&r.snapshot.settings.name, r.snapshot.settings.release),
                     &self.map,
                 ))
             })
@@ -1131,6 +1158,7 @@ impl Route {
                             difficulty: h.difficulty as u8,
                             map: h.map,
                             map_checksum: 0,
+                            release: self.release,
                         };
                         self.worker = Some(Handle::open_with_scripts(
                             Open::Host {
@@ -1631,6 +1659,7 @@ mod tests {
                     difficulty: 0,
                     map: map.to_vec(),
                     map_checksum: openmt2001::network::map_transfer::checksum(b"map"),
+                    release: openmt2001::executable::release::Release::V1_4,
                 },
                 b"Host".to_vec(),
                 0,
@@ -1769,7 +1798,12 @@ mod tests {
     }
     #[test]
     fn session_row_uses_the_original_two_decimal_version_format() {
-        assert_eq!(session_row(b"Player one"), b"Player one (v1.40)");
+        assert_eq!(
+            session_row(b"Player one", Release::V1_4),
+            b"Player one (v1.40)"
+        );
+        assert_eq!(session_row(b"Old", Release::V1_3), b"Old (v1.30)");
+        assert_eq!(session_row(b"Old", Release::V1_0), b"Old (v1.00)");
     }
     #[test]
     fn direct_ip_default_port_and_explicit_override() {
@@ -1858,6 +1892,7 @@ mod tests {
                     difficulty: 0,
                     map: b"empty.lua".to_vec(),
                     map_checksum: 0,
+                    release: openmt2001::executable::release::Release::V1_4,
                 },
                 b"Host".to_vec(),
                 0,
@@ -2036,6 +2071,57 @@ mod tests {
         assert!(route.map_prompt.is_none());
         assert!(route.browser.results.is_empty());
         assert!(route.title(999999).unwrap().is_empty());
+        assert!(route.notices.is_empty());
+    }
+    #[test]
+    fn a_start_that_fails_on_differing_game_content_says_so_on_either_side() {
+        for error in [
+            "Connected startup version/content digest mismatch",
+            "A peer could not validate connected startup content.",
+        ] {
+            let mut route = test_route();
+            route.page = Page::Waiting;
+            route.finish(Some(error.into()));
+            assert!(route.page == Page::Browser);
+            assert_eq!(
+                route.notices,
+                vec![(
+                    openmt2001::engine_wording::VERSION_MISMATCH_TITLE,
+                    openmt2001::engine_wording::game_content_differs_notice()
+                )]
+            );
+        }
+    }
+    #[test]
+    fn a_version_refusal_sends_a_joiner_back_to_the_browser_and_keeps_a_host_in_its_lobby() {
+        let text =
+            openmt2001::engine_wording::version_mismatch_for_guest(Release::V1_4, Release::V1_3);
+        let mut joiner = test_route();
+        joiner.page = Page::Waiting;
+        joiner.join_prompt = Some(JoinPrompt::Connecting);
+        joiner.apply_update(Update::Refused(text.clone()));
+        assert!(joiner.page == Page::Browser && joiner.visible);
+        // Only the notice speaks: not the generic could-not-connect prompt.
+        assert!(joiner.join_prompt.is_none());
+        assert_eq!(
+            joiner.notices,
+            vec![(openmt2001::engine_wording::VERSION_MISMATCH_TITLE, text)]
+        );
+
+        let mut host = test_route();
+        host.page = Page::Lobby;
+        host.view = Some(View {
+            snapshot: probe_selection(b"default", 2310).snapshot,
+            local_peer: 0,
+            host: true,
+            address: "127.0.0.1:2310".parse().unwrap(),
+        });
+        let told =
+            openmt2001::engine_wording::version_mismatch_for_host(Release::V1_4, Release::V1_3);
+        host.apply_update(Update::Refused(told.clone()));
+        assert!(host.page == Page::Lobby && host.view.is_some());
+        assert_eq!(host.notices.len(), 1);
+        assert_eq!(host.notices[0].1, told);
     }
     #[test]
     fn join_requires_a_selected_probe_for_the_current_address_and_capacity() {
@@ -2047,6 +2133,7 @@ mod tests {
                 difficulty: 0,
                 map: b"default".to_vec(),
                 map_checksum: 0,
+                release: openmt2001::executable::release::Release::V1_4,
             },
             b"Host".to_vec(),
             0,
@@ -2323,6 +2410,8 @@ mod tests {
             cancellation: None,
             visible: true,
             notice: None,
+            notices: Vec::new(),
+            release: Release::V1_4,
             page: Page::Browser,
             browser: Browser::default(),
             browser_input: BrowserInput::default(),
@@ -2369,6 +2458,7 @@ mod tests {
                             difficulty: 0,
                             map: b"default".to_vec(),
                             map_checksum: 0,
+                            release: openmt2001::executable::release::Release::V1_4,
                         },
                         b"Host".to_vec(),
                         1,
@@ -2638,6 +2728,7 @@ mod tests {
                     selection,
                     name: b"Guest".to_vec(),
                     token: 2,
+                    release: openmt2001::executable::release::Release::V1_4,
                 },
                 None,
             )
@@ -2712,6 +2803,7 @@ mod tests {
                     selection,
                     name: b"Guest".to_vec(),
                     token: 2,
+                    release: openmt2001::executable::release::Release::V1_4,
                 },
                 None,
             )
@@ -2793,6 +2885,7 @@ mod tests {
                     selection,
                     name: b"Guest".to_vec(),
                     token: 2,
+                    release: openmt2001::executable::release::Release::V1_4,
                 },
                 None,
             )
@@ -2869,6 +2962,7 @@ mod tests {
                         selection,
                         name: b"Guest".to_vec(),
                         token: 2,
+                        release: openmt2001::executable::release::Release::V1_4,
                     },
                     None,
                 )
@@ -2951,6 +3045,7 @@ mod tests {
                     selection,
                     name: b"Guest".to_vec(),
                     token: 3,
+                    release: openmt2001::executable::release::Release::V1_4,
                 },
                 None,
             )
