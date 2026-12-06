@@ -2630,7 +2630,7 @@ mod damaged_file_tests {
         let root = folder();
         let file = root.path().join("profiles.txt");
         fs::write(&file, valid_index(folder().path())).unwrap();
-        fs::set_permissions(&file, fs::Permissions::from_mode(0)).unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o0)).unwrap();
         if fs::read(&file).is_ok() {
             return; // running as a user that ignores permissions
         }
@@ -2692,7 +2692,7 @@ mod damaged_file_tests {
         let root = folder();
         let player = root.path().join("profiles/4162");
         fs::create_dir_all(player.join("saves")).unwrap();
-        fs::set_permissions(&player, fs::Permissions::from_mode(0)).unwrap();
+        fs::set_permissions(&player, fs::Permissions::from_mode(0o0)).unwrap();
         if fs::read_dir(&player).is_ok() {
             return;
         }
