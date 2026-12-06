@@ -827,12 +827,11 @@ fn commission_poll_flashes_the_home_group_and_every_page_whites_unlinked_buildin
 }
 
 // 0x40fa00 / 0x4120f0 draw the polled block's image from the City window
-// draw. Drive the clicks and the per-frame selection sync the live window
-// uses (intro/locator_input, intro/draw/inspection), then the marker builder
+// draw. Drive the click and the per-frame selection sync the live window
+// uses (Locator::mouse, sync_poll_selection), then the marker builder
 // that prepare_graph calls.
 #[test]
 fn poll_marker_stays_on_the_polled_block_and_pulses_with_the_command_tick() {
-    use crate::intro::locator_input::Route;
     let mut assets = Assets::routing_test_fixture();
     assets.poll_marker.width = 20;
     assets.poll_marker.height = 12;
@@ -846,16 +845,9 @@ fn poll_marker_stays_on_the_polled_block_and_pulses_with_the_command_tick() {
     locator.attach_polls(Some(std::array::from_fn(|_| Default::default())));
     locator.observe_flash_tick(0);
     assert_eq!(locator.poll_marker_category(), None);
-    let mut selected = None;
+    // intro/locator_input forwards the click to Locator::mouse.
     for down in [true, false] {
-        Route {
-            locator: &mut locator,
-            assets: &assets,
-            point: Some([32, 274]),
-            enabled: true,
-            right_held: false,
-        }
-        .button_with_selection(&scene, down, &mut selected);
+        locator.mouse(&assets, &scene, Some([32, 274]), down);
     }
     assert!(locator.poll_active());
     // Poll page open but no block clicked yet: no marker.
