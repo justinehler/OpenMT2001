@@ -138,6 +138,12 @@ fn left_panel_header_strip_gives_the_control_cursor_while_the_panel_is_open() {
     // The strip's edges follow the control cursor rule (horizontal edges out).
     at(&mut view, [180., 17.]);
     assert!(!hand(&view));
+    // A business body keeps the same header.
+    view.operations.select(Some(2));
+    assert!(view.operations.building.is_some());
+    at(&mut view, [105., 17.]);
+    assert!(hand(&view));
+    view.operations.select(None);
     // A collapsed panel has no header.
     at(&mut view, [105., 17.]);
     view.details_visible = false;

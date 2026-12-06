@@ -1642,13 +1642,11 @@ impl Inspection {
         }
         false
     }
-    /// The open left panel's header strip: the original gives it the control
-    /// cursor in the welcome and block states, with no caption. The business
-    /// and resident bodies draw their own headers.
+    /// The open left panel's header strip is the main panel's own title child
+    /// (41e1e8): the original gives it the control cursor, with no caption, in
+    /// the welcome, block and business states alike.
     fn over_header_strip(&self, menu: &crate::menu::Menu) -> bool {
         self.main_body_active()
-            && self.operations.building.is_none()
-            && self.citizen.active.is_none()
             && (!self.strategic || self.locator.as_ref().is_some_and(|l| l.header_visible()))
             && self
                 .pointer
