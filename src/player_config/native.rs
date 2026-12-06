@@ -10,15 +10,21 @@ mod cancel;
 mod command;
 mod destination;
 #[cfg(test)]
+mod failure_flow_tests;
+#[cfg(test)]
 mod feedback_tests;
 mod found;
 mod language;
+mod old_copies;
 mod planning;
 mod publication;
 #[cfg(test)]
 mod repair_tests;
 #[cfg(test)]
 mod sequence_tests;
+mod start_folder;
+#[cfg(test)]
+mod startup_files_tests;
 mod storage;
 #[cfg(test)]
 mod wording_tests;
@@ -29,7 +35,7 @@ fn retry(backend: &mut impl Backend, message: &str) -> bool {
         .set_title("OpenMT2001 setup")
         .set_level(MessageLevel::Error)
         .set_description(format!(
-            "{message}\n\nChoose OK to choose your full game folder or disc again. If you have only a patch, locate your own full copy first. Cancel closes setup."
+            "{message}\n\nChoose OK to choose again, or Cancel to close setup."
         ))
         .set_buttons(MessageButtons::OkCancel)
         .show(backend)
@@ -52,6 +58,8 @@ pub struct Launch {
     desktop: bool,
     picker_opened: bool,
     automation: bool,
+    /// The last file or folder the person picked: the next chooser opens beside it.
+    last_pick: Option<PathBuf>,
 }
 #[derive(Clone, Copy, Debug)]
 enum Console {
@@ -84,10 +92,19 @@ impl Launch {
             desktop: launched_from_desktop,
             picker_opened: false,
             automation,
+            last_pick: None,
         }
     }
     fn use_setup(&self, requested: bool, has_path_flags: bool) -> bool {
         !self.automation && !has_path_flags && (requested || self.interactive)
+    }
+    /// Whether the next launch will open setup by itself. A failed load may
+    /// promise "setup will open the next time" only then. A desktop shortcut
+    /// that passes arguments still shows error dialogs (`show_fatal_dialog`),
+    /// but its next launch skips setup unless `--setup` is given, so the
+    /// promise would repeat forever.
+    pub fn next_launch_opens_setup(&self) -> bool {
+        self.interactive
     }
     pub fn show_fatal_dialog(&self) -> bool {
         !self.automation && (self.desktop || self.picker_opened)
@@ -114,6 +131,12 @@ fn console() -> Console {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Offer {
+    Use,
+    Choose,
+    Cancel,
+}
 /// A copy about to be made: what to tell the person, and what the button that
 /// starts it says.
 struct CopyOffer<'a> {
@@ -154,8 +177,31 @@ trait Dialogs {
         Ok(true)
     }
     fn retry(&mut self, message: &str) -> bool;
+    /// The technical text behind a failure message: for the terminal and
+    /// `setup.log`, never for a dialog.
+    fn technical(&mut self, detail: &str) {
+        eprintln!("{detail}");
+    }
+    /// A rejected pick with one safe alternative beside it: use it, choose
+    /// again, or close setup. Unattended setup never takes the alternative.
+    fn offer(&mut self, message: &str, _alternative: &Path) -> Offer {
+        if self.retry(message) {
+            Offer::Choose
+        } else {
+            Offer::Cancel
+        }
+    }
     fn retry_patch(&mut self, message: &str) -> bool {
         self.retry(message)
+    }
+    /// A patch file that cannot be used. Stays on the patch step: choose
+    /// another file, skip the patch, or cancel setup.
+    fn patch_problem(&mut self, message: &str, source: &str) -> PatchChoice {
+        if self.retry_patch(message) {
+            self.pick_patch(source)
+        } else {
+            PatchChoice::Cancel
+        }
     }
     fn pick_patch(&mut self, _source: &str) -> PatchChoice {
         PatchChoice::Skip
@@ -303,14 +349,17 @@ impl<B: Backend> Dialogs for NativeDialogs<'_, B> {
         loop {
             let chosen = match MessageDialog::new()
             .set_title("OpenMT2001 setup")
-            .set_description("OpenMT2001 needs the files from your own full copy of Monopoly Tycoon. Choose its installed folder, an original or copied disc folder, or an ISO disc image. A version 1.4 patch alone is not a full game; you can add your own patch after choosing the full copy. If you do not have the original files, close setup and locate your own copy before trying again. Your files stay unchanged and no installer will run.")
+            .set_description("OpenMT2001 needs your own full copy of Monopoly Tycoon. Choose its installed folder, the folder of the game disc, or an ISO file of the disc. A 1.4 patch alone is not a full game; you can add it after choosing the full copy. If you have no copy yet, close setup and find your own first. Your files stay unchanged and no installer will run.")
             .set_buttons(MessageButtons::YesNoCancelCustom("Folder or disc".into(), "ISO file".into(), "Cancel".into()))
             .show(&mut self.backend)
             {
-                MessageDialogResult::Custom(choice) if choice == "Folder or disc" => FileDialog::new().set_title("Choose your installed game folder or the top-level folder of your disc").pick_folder(&mut self.backend),
-                MessageDialogResult::Custom(choice) if choice == "ISO file" => FileDialog::new().set_title("Choose an ISO image of your original game disc").add_filter("ISO disc image", &["iso"]).pick_file(&mut self.backend),
+                MessageDialogResult::Custom(choice) if choice == "Folder or disc" => self.chooser().set_title("Choose your installed game folder or the top-level folder of your disc").pick_folder(&mut self.backend),
+                MessageDialogResult::Custom(choice) if choice == "ISO file" => self.chooser().set_title("Choose an ISO image of your original game disc").add_filter("ISO disc image", &["iso"]).pick_file(&mut self.backend),
                 _ => return None,
             };
+            if chosen.is_some() {
+                self.launch.last_pick.clone_from(&chosen);
+            }
             if chosen.is_some() || self.backend.has_failure() {
                 return chosen;
             }
@@ -329,10 +378,38 @@ impl<B: Backend> Dialogs for NativeDialogs<'_, B> {
             .show(&mut self.backend)
             {
                 MessageDialogResult::Custom(choice) if choice == "Choose patch" => {
-                    if let Some(file) = FileDialog::new().set_title("Choose your patch file: version 1.2, 1.3 or 1.4 (it will not be run)").add_filter("Patch file (.exe)", &["exe"]).pick_file(&mut self.backend) { return PatchChoice::File(file); }
+                    if let Some(file) = self.choose_patch_file() { return PatchChoice::File(file); }
                     if self.backend.has_failure() { return PatchChoice::Cancel; }
                 }
                 MessageDialogResult::Custom(choice) if choice == "Skip patch" => return PatchChoice::Skip,
+                _ => return PatchChoice::Cancel,
+            }
+        }
+    }
+    fn patch_problem(&mut self, message: &str, _source: &str) -> PatchChoice {
+        loop {
+            match MessageDialog::new()
+                .set_title("OpenMT2001 patch")
+                .set_level(MessageLevel::Error)
+                .set_description(message)
+                .set_buttons(MessageButtons::YesNoCancelCustom(
+                    "Choose another file".into(),
+                    "Skip patch".into(),
+                    "Cancel setup".into(),
+                ))
+                .show(&mut self.backend)
+            {
+                MessageDialogResult::Custom(choice) if choice == "Choose another file" => {
+                    if let Some(file) = self.choose_patch_file() {
+                        return PatchChoice::File(file);
+                    }
+                    if self.backend.has_failure() {
+                        return PatchChoice::Cancel;
+                    }
+                }
+                MessageDialogResult::Custom(choice) if choice == "Skip patch" => {
+                    return PatchChoice::Skip;
+                }
                 _ => return PatchChoice::Cancel,
             }
         }
@@ -364,14 +441,29 @@ impl<B: Backend> Dialogs for NativeDialogs<'_, B> {
             window.update(progress)
         })
     }
-    fn retry_patch(&mut self, message: &str) -> bool {
-        MessageDialog::new().set_title("OpenMT2001 patch")
-            .set_level(MessageLevel::Error)
-            .set_description(format!("{message}\n\nChoose OK to choose another patch or skip it, or Cancel to quit setup."))
-            .set_buttons(MessageButtons::OkCancel).show(&mut self.backend) == MessageDialogResult::Ok
-    }
     fn retry(&mut self, message: &str) -> bool {
         retry(&mut self.backend, message)
+    }
+    fn technical(&mut self, detail: &str) {
+        eprintln!("{detail}");
+        self.backend.log_detail(detail);
+    }
+    fn offer(&mut self, message: &str, _alternative: &Path) -> Offer {
+        match MessageDialog::new()
+            .set_title("OpenMT2001 setup")
+            .set_level(MessageLevel::Info)
+            .set_description(message)
+            .set_buttons(MessageButtons::YesNoCancelCustom(
+                "Use this one".into(),
+                "Choose another".into(),
+                "Cancel setup".into(),
+            ))
+            .show(&mut self.backend)
+        {
+            MessageDialogResult::Custom(choice) if choice == "Use this one" => Offer::Use,
+            MessageDialogResult::Custom(choice) if choice == "Choose another" => Offer::Choose,
+            _ => Offer::Cancel,
+        }
     }
     fn continue_version(&mut self, message: &str) -> bool {
         self.final_report(message, true)
@@ -416,6 +508,43 @@ impl<B: Backend> Dialogs for NativeDialogs<'_, B> {
             .show(&mut self.backend)
             == MessageDialogResult::Ok
     }
+}
+impl<B: Backend> NativeDialogs<'_, B> {
+    /// A chooser that opens in a useful folder instead of the empty "Recent"
+    /// list: beside the last pick, else Downloads, else home.
+    fn chooser(&self) -> FileDialog {
+        match start_folder::default_start(self.launch.last_pick.as_deref()) {
+            Some(folder) => FileDialog::new().set_directory(folder),
+            None => FileDialog::new(),
+        }
+    }
+    fn choose_patch_file(&mut self) -> Option<PathBuf> {
+        self.chooser()
+            .set_title("Choose your patch file: version 1.2, 1.3 or 1.4 (it will not be run)")
+            .add_filter("Patch file (.exe)", &["exe"])
+            .pick_file(&mut self.backend)
+    }
+}
+/// The new setup is saved: the copies that earlier setups made and the saved
+/// settings no longer use are removed. A failure is logged and never fatal.
+fn remove_old_copies(dialogs: &mut impl Dialogs, data: &Path, config: &Config) {
+    let (removed, failed) = old_copies::remove_unreferenced(data, config);
+    for path in removed {
+        eprintln!("Removed the earlier game copy '{}'", path.display());
+    }
+    if !failed.is_empty() {
+        dialogs.technical(&format!(
+            "Could not remove an earlier game copy: {}",
+            failed.join("; ")
+        ));
+    }
+}
+/// Shows a failure in plain words and asks whether to choose again. The
+/// technical text goes to the log.
+fn fail(dialogs: &mut impl Dialogs, error: &str) -> bool {
+    let problem = super::problem::Problem::from_error(error);
+    dialogs.technical(&problem.technical);
+    dialogs.retry(&problem.message)
 }
 fn finish(
     mut paths: GamePaths,
@@ -526,11 +655,13 @@ fn optional_patch(
     data_directory: &impl Fn() -> Result<PathBuf, String>,
     source: SourceSpec,
 ) -> Result<Option<GamePaths>, String> {
+    // After a patch fails, the problem dialog hands back the next choice.
+    let mut next_choice: Option<PatchChoice> = None;
     loop {
-        let choice = if dialogs.offers_patch(&source.version) {
-            dialogs.pick_patch(&source.description())
-        } else {
-            PatchChoice::Skip
+        let choice = match next_choice.take() {
+            Some(choice) => choice,
+            None if dialogs.offers_patch(&source.version) => dialogs.pick_patch(&source.summary()),
+            None => PatchChoice::Skip,
         };
         match choice {
             PatchChoice::Cancel => return Ok(None),
@@ -557,10 +688,11 @@ fn optional_patch(
                     Ok(Some(plan)) => plan,
                     Ok(None) => return Ok(None),
                     Err(error) => {
-                        if dialogs.retry_patch(&error) {
-                            continue;
-                        }
-                        return Ok(None);
+                        let problem = super::problem::explain_patch(&patch, &error);
+                        dialogs.technical(&problem.technical);
+                        next_choice =
+                            Some(dialogs.patch_problem(&problem.message, &source.summary()));
+                        continue;
                     }
                 };
                 let describe = |data: &Path| {
@@ -590,10 +722,11 @@ fn optional_patch(
                         return Ok(None);
                     }
                     Err(error) => {
-                        if dialogs.retry_patch(&error) {
-                            continue;
-                        }
-                        return Ok(None);
+                        let problem = super::problem::Problem::from_error(&error);
+                        dialogs.technical(&problem.technical);
+                        next_choice =
+                            Some(dialogs.patch_problem(&problem.message, &source.summary()));
+                        continue;
                     }
                 };
                 staged.watch_publication(file);
@@ -803,13 +936,17 @@ fn resolve_workflow(
             Ok(()) => {
                 return finish(paths, config, path, false, None, dialogs);
             }
-            Err(error) if config.game.is_some() && !dialogs.retry(&error) => return Ok(None),
+            Err(error) if config.game.is_some() && !fail(dialogs, &error) => return Ok(None),
             Err(_) => {}
         }
     }
     let mut search_first = true;
+    // A pick that setup offered in place of the rejected one skips the chooser.
+    let mut offered: Option<PathBuf> = None;
     loop {
-        let found = if std::mem::take(&mut search_first) {
+        let found = if let Some(folder) = offered.take() {
+            FoundSource::Use(folder)
+        } else if std::mem::take(&mut search_first) {
             dialogs.found_source()
         } else {
             FoundSource::Chooser
@@ -827,20 +964,44 @@ fn resolve_workflow(
         let busy = dialogs.working("Checking the selected game files");
         let check_folder = folder.clone();
         let prepared = planning::run(busy, move || -> Result<_, String> {
-            let detected = super::disc::detect(&check_folder)?;
+            let detected = match super::disc::detect_with_hint(&check_folder) {
+                Ok(detected) => detected,
+                Err(rejected) => return Ok(Err(rejected)),
+            };
             let source = match &detected {
                 super::disc::Detected::Installed(paths) => {
                     Some(SourceSpec::inspect(&check_folder, paths, true)?)
                 }
                 super::disc::Detected::Disc(_) => None,
             };
-            Ok((detected, source))
+            Ok(Ok((detected, source)))
         });
         let (detected, mut source) = match prepared {
-            Ok(Some(prepared)) => prepared,
+            Ok(Some(Ok(prepared))) => prepared,
+            Ok(Some(Err(rejected))) => {
+                dialogs.technical(&rejected.problem.technical);
+                match rejected.offer {
+                    Some(alternative) => {
+                        match dialogs.offer(&rejected.problem.message, &alternative) {
+                            Offer::Use => {
+                                offered = Some(alternative);
+                                continue;
+                            }
+                            Offer::Choose => continue,
+                            Offer::Cancel => return Ok(None),
+                        }
+                    }
+                    None => {
+                        if dialogs.retry(&rejected.problem.message) {
+                            continue;
+                        }
+                        return Ok(None);
+                    }
+                }
+            }
             Ok(None) => return Ok(None),
             Err(error) => {
-                if dialogs.retry(&error) {
+                if fail(dialogs, &error) {
                     continue;
                 }
                 return Ok(None);
@@ -955,13 +1116,21 @@ fn resolve_workflow(
             continue;
         }
         match result {
-            Ok(paths) => return Ok(paths),
+            Ok(paths) => {
+                if paths.is_some()
+                    && dialogs.save_config()
+                    && let Ok(data) = data_directory()
+                {
+                    remove_old_copies(dialogs, &data, config);
+                }
+                return Ok(paths);
+            }
             Err(error) if error.starts_with(publication::UNCERTAIN) => return Err(error),
             Err(error) if error.ends_with("Extraction cancelled; configuration unchanged") => {
                 return Ok(None);
             }
             Err(error) => {
-                if !dialogs.retry(&error) {
+                if !fail(dialogs, &error) {
                     return Ok(None);
                 }
             }
@@ -1252,13 +1421,21 @@ mod tests {
             .is_none()
         );
         assert_eq!(std::fs::read(&file).unwrap(), saved);
+        assert!(
+            paths.executable.exists(),
+            "a cancelled setup keeps the previously completed overlay"
+        );
         let replacement = install(&root.join("replacement"));
         ui.cancel_patch = false;
         ui.folders.push_back(replacement.assets);
         assert!(
-            resolve_setup_with_data(true, &file, missing(root), &mut ui, || panic!(
-                "skip needs no data directory"
-            ))
+            resolve_setup_with_data(
+                true,
+                &file,
+                missing(root),
+                &mut ui,
+                || Ok(root.join("data"))
+            )
             .unwrap()
             .is_some()
         );
@@ -1269,9 +1446,10 @@ mod tests {
                 .contains_key("patch_overlay")
         );
         assert!(
-            paths.executable.exists(),
-            "previously completed overlay is preserved"
+            !paths.executable.exists(),
+            "once the replacement is saved, the copy it no longer uses is removed"
         );
+        assert!(source.executable.exists(), "the person's own files stay");
     }
     #[test]
     fn repeated_patch_setup_reports_degraded_inputs_once_without_duplicate_acknowledgments() {
@@ -1313,7 +1491,9 @@ mod tests {
         let root = &scratch.0;
         let source = install(&root.join("source"));
         // The patch cannot supply this required base file.
-        std::fs::remove_file(source.scene_root.join("archive.bin")).unwrap();
+        // An empty archive passes the file check, so the failure comes after the
+        // patched copy is made and that copy must be cleaned up.
+        std::fs::write(source.scene_root.join("archive.bin"), b"").unwrap();
         let patch = root.join("patch.exe");
         crate::patch::tests::synthetic_patch(&patch);
         let file = root.join("config/config.json");

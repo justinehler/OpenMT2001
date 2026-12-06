@@ -13,6 +13,20 @@ fn required_space(bytes: u64) -> u64 {
     // Leave room for allocation, metadata, and small concurrent engine writes.
     bytes.saturating_add((bytes / 20).max(64 * 1024 * 1024))
 }
+/// A folder that cannot be written, in plain words. The system's own error
+/// text goes to the terminal, not to the dialog.
+fn plain(error: &impl std::fmt::Display, action: &str) -> String {
+    let raw = error.to_string();
+    eprintln!("Setup cannot {action} here: {raw}");
+    let lower = raw.to_ascii_lowercase();
+    if lower.contains("permission denied") || lower.contains("read-only") {
+        format!("You are not allowed to {action} here.")
+    } else if lower.contains("no space") || lower.contains("quota") {
+        "The disk is full.".into()
+    } else {
+        format!("Setup cannot {action} here.")
+    }
+}
 pub(super) fn check(folder: &Path, bytes: u64) -> Result<u64, String> {
     crate::durable_write::source_paths::check(folder).map_err(|e| e.to_string())?;
     let ancestor = super::super::disc::existing_ancestor(folder).map_err(|e| e.to_string())?;
@@ -25,16 +39,15 @@ pub(super) fn check(folder: &Path, bytes: u64) -> Result<u64, String> {
             size(required)
         ));
     }
-    crate::durable_write::create_directories(folder)
-        .map_err(|e| format!("Setup cannot create this folder: {e}"))?;
+    crate::durable_write::create_directories(folder).map_err(|e| plain(&e, "create a folder"))?;
     let mut probe = tempfile::Builder::new()
         .prefix(".openmt-setup-check-")
         .tempfile_in(folder)
-        .map_err(|e| format!("Setup cannot write to this folder: {e}"))?;
+        .map_err(|e| plain(&e, "save files"))?;
     probe
         .write_all(b"storage check")
         .and_then(|()| probe.as_file().sync_all())
-        .map_err(|e| format!("Setup cannot save files here: {e}"))?;
+        .map_err(|e| plain(&e, "save files"))?;
     Ok(available)
 }
 /// The one question that asks where the copy goes and whether to start it:

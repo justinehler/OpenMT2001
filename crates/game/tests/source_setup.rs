@@ -43,10 +43,20 @@ fn synthetic(root: &Path) {
         "gamedata/Screens/DeepRed.tga",
         "gamedata/infogrames.mpg",
         "gamedata/sound/high/spot_any_ui_lightclick.wav",
-    ] {
-        let path = root.join(name);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, openmt2001::fixtures::setup_media::bytes(name)).unwrap();
+    ]
+    .map(String::from)
+    // Setup also needs every other file the engine reads at startup.
+    .into_iter()
+    .chain(
+        openmt2001::player_config::content::engine_content()
+            .into_iter()
+            .map(|item| item.path.replacen("Standard", "gamedata", 1)),
+    ) {
+        let path = root.join(&name);
+        if !path.exists() {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, openmt2001::fixtures::setup_media::bytes(&name)).unwrap();
+        }
     }
 }
 #[test]

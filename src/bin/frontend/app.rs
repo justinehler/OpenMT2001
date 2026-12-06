@@ -1343,13 +1343,7 @@ impl App {
             if let Some(p) = &self.presenter {
                 p.window.request_redraw();
             }
-            // A minimized or occluded window presents nothing, so acquisition
-            // does not pace the loop: wait out a frame instead of spinning.
-            event_loop.set_control_flow(if self.presenter.as_ref().is_some_and(Presenter::idle) {
-                ControlFlow::WaitUntil(now + FRAME_INTERVAL)
-            } else {
-                ControlFlow::Poll
-            });
+            event_loop.set_control_flow(ControlFlow::Poll);
             return;
         }
         if now >= self.next_redraw {
@@ -1660,7 +1654,8 @@ pub fn run(
         &intro_map,
         &language,
     )?;
-    let repair_source_on_failure = launch.show_fatal_dialog() && path_overrides.is_empty();
+    let repair_source_on_failure =
+        launch.show_fatal_dialog() && launch.next_launch_opens_setup() && path_overrides.is_empty();
     let ffmpeg = openmt2001::ffmpeg_path::resolve(ffmpeg);
     let mut assets = Assets::load(&root, &language)
         .map_err(|error| source_load_failure(error, repair_source_on_failure))?;

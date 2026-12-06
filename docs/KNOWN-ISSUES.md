@@ -10,10 +10,9 @@ Contents: [Setup and first run](#setup-and-first-run) | [Gameplay](#gameplay) | 
 
 ## Setup and first run
 
-- **If setup does not find your game by itself, you browse to it.** This nightly first looks for an installed game and for a mounted disc and offers what it finds; if you have an ISO, a copied disc folder or the game somewhere unusual, choose it yourself. On Linux the file chooser starts in an empty "Recent" list instead of your Downloads or home folder ([#1437](https://github.com/justinehler/OpenMT2001/issues/1437)). The new search has had little testing on other computers.
+- **If setup does not find your game by itself, you browse to it.** This nightly first looks for an installed game and for a mounted disc and offers what it finds; if you have an ISO, a copied disc folder or the game somewhere unusual, choose it yourself. The new search has had little testing on other computers.
 - **Windows: the setup questions use Yes, No and Cancel buttons.** The question text says what each button means (for example "Yes: Folder or disc. No: ISO file."). *Affects:* Windows. No issue yet.
-- **Setup is easy to get wrong when you choose the wrong thing.** If you pick a folder or file that is not a usable copy of the game, or a patch file that does not fit, the message is written for developers and does not say what to pick instead ([#1428](https://github.com/justinehler/OpenMT2001/issues/1428), [#1429](https://github.com/justinehler/OpenMT2001/issues/1429), [#1433](https://github.com/justinehler/OpenMT2001/issues/1433)). A game folder with files missing can be announced as found, and setup can offer **Start game** without a warning ([#1430](https://github.com/justinehler/OpenMT2001/issues/1430), [#1431](https://github.com/justinehler/OpenMT2001/issues/1431)). *Workaround:* choose the top folder of your installed game or the `.iso` file itself, and use your own complete copy.
-- **Setup wording is rough in places.** The patch question names only "1.4" without saying why a patch helps ([#1432](https://github.com/justinehler/OpenMT2001/issues/1432)); on Linux the copy window shows its words only in the title bar ([#1436](https://github.com/justinehler/OpenMT2001/issues/1436)), error windows are cut in the middle of words ([#1434](https://github.com/justinehler/OpenMT2001/issues/1434)), most setup windows are tall and narrow on a small screen ([#1438](https://github.com/justinehler/OpenMT2001/issues/1438)), and running setup a second time does not say that a game is already set up ([#1435](https://github.com/justinehler/OpenMT2001/issues/1435)).
+- **Setup wording is rough in places.** The patch question names only "1.4" without saying why a patch helps ([#1432](https://github.com/justinehler/OpenMT2001/issues/1432)), and error windows are cut in the middle of words ([#1434](https://github.com/justinehler/OpenMT2001/issues/1434)).
 
 ## Gameplay
 
@@ -87,6 +86,8 @@ These were reported earlier and are fixed in the nightly built from main cca96c8
 - The tutorial that teaches the camera (tutorial 7) could not be completed, and the right-button camera drag did nothing there ([#1407](https://github.com/justinehler/OpenMT2001/issues/1407)).
 - A Skirmish map that had been deleted from disk ended the game on Start (#1453).
 - On Linux the last setup window was too tall for a small screen, and Cancel was read as a failure (#1421, #1422).
+- Choosing the wrong folder, file or patch in setup showed text written for developers and no way forward; an incomplete game folder was announced as found and offered **Start game**; setup left every earlier prepared copy on disk; the copy window had no words in its body; file choosers opened on an empty "Recent" list; several setup windows were too tall for a small screen (#1428, #1429, #1430, #1431, #1433, #1435, #1436, #1437, #1438). Setup now says in plain words what is wrong and what to do, offers the disc image or game folder it finds beside your pick, lists missing game files before **Start game**, and removes the earlier copies it made.
+- A game folder missing `scripts/GAMESTART/hub.lua` told you setup would open next time and then never opened it (#1445).
 
 ---
 
