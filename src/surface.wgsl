@@ -9,11 +9,6 @@ struct Scene {
 @group(0) @binding(2) var surface_sampler: sampler;
 @group(0) @binding(3) var secondary_texture: texture_2d<f32>;
 
-// Added to the mip bias of the world-pass surface shaders (not the UI, halos,
-// sky or clouds). The renderer sets it per pipeline; see
-// `world_lod_bias_for_target_height`.
-override world_lod_bias: f32 = 0.0;
-
 struct VertexOutput {
     @builtin(position) clip: vec4<f32>,
     @location(0) world: vec3<f32>,
@@ -108,20 +103,20 @@ fn fragment_main(in: VertexOutput) -> @location(0) vec4<f32> {
 fn water_fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     // State 9 modulates texture by original constant ARGB 0xfffffffe.
     // Its stage0 uses the same -0.5 mip bias as the static scenery state.
-    let texel = textureSampleBias(surface_texture, surface_sampler, in.uv, -0.5 + world_lod_bias);
+    let texel = textureSampleBias(surface_texture, surface_sampler, in.uv, -0.5);
     return apply_fog(texel * vec4(1.0, 1.0, 254.0 / 255.0, 1.0), in.eye_depth);
 }
 
 
 @fragment
 fn water_fallback_fragment(in: VertexOutput) -> @location(0) vec4<f32> {
-    let texel = textureSampleBias(surface_texture, surface_sampler, in.uv, -0.5 + world_lod_bias);
+    let texel = textureSampleBias(surface_texture, surface_sampler, in.uv, -0.5);
     return apply_fog(vec4(in.color * texel.rgb, 0.0), in.eye_depth);
 }
 
 @fragment
 fn static_fragment(in: VertexOutput) -> @location(0) vec4<f32> {
-    let texel = textureSampleBias(surface_texture, surface_sampler, in.uv, -0.5 + world_lod_bias);
+    let texel = textureSampleBias(surface_texture, surface_sampler, in.uv, -0.5);
     return apply_fog(vec4(clamp(in.color * texel.rgb + in.specular, vec3(0.0), vec3(1.0)), texel.a * in.diffuse_alpha), in.eye_depth);
 }
 
@@ -129,7 +124,7 @@ override cutout_alpha_ref: f32 = 0.0;
 
 @fragment
 fn cutout_fragment(in: VertexOutput) -> @location(0) vec4<f32> {
-    let texel = textureSampleBias(surface_texture, surface_sampler, in.uv, -0.5 + world_lod_bias);
+    let texel = textureSampleBias(surface_texture, surface_sampler, in.uv, -0.5);
     let alpha = texel.a * in.diffuse_alpha;
     if alpha <= cutout_alpha_ref {
         discard;
@@ -139,8 +134,8 @@ fn cutout_fragment(in: VertexOutput) -> @location(0) vec4<f32> {
 
 @fragment
 fn facade_fragment(in: VertexOutput) -> @location(0) vec4<f32> {
-    let texel = textureSampleBias(surface_texture, surface_sampler, in.uv, -0.5 + world_lod_bias);
-    let secondary = textureSampleBias(secondary_texture, surface_sampler, in.secondary_uv, world_lod_bias);
+    let texel = textureSampleBias(surface_texture, surface_sampler, in.uv, -0.5);
+    let secondary = textureSample(secondary_texture, surface_sampler, in.secondary_uv);
     let current = clamp(in.color * texel.rgb, vec3(0.0), vec3(1.0));
     let alpha = texel.a * in.diffuse_alpha;
     // D3DTOP_BLENDCURRENTALPHA, TEXTURE / CURRENT; specular is added last.
@@ -169,7 +164,7 @@ fn star_fragment(in: VertexOutput) -> @location(0) vec4<f32> {
 // Original mode19 uses modulated texture/diffuse alpha and a -0.5 mip bias.
 @fragment
 fn smoke_fragment(in: VertexOutput) -> @location(0) vec4<f32> {
-    let texel = textureSampleBias(surface_texture, surface_sampler, in.uv, -0.5 + world_lod_bias);
+    let texel = textureSampleBias(surface_texture, surface_sampler, in.uv, -0.5);
     return apply_fog(vec4(in.color * texel.rgb, in.diffuse_alpha * texel.a), in.eye_depth);
 }
 
@@ -177,7 +172,7 @@ fn smoke_fragment(in: VertexOutput) -> @location(0) vec4<f32> {
 // city eye-depth fog. Preserve partial alpha for the ONE/ZERO output.
 @fragment
 fn tree_fragment(in: VertexOutput) -> @location(0) vec4<f32> {
-    let texel = textureSampleBias(surface_texture, surface_sampler, in.uv, -2.5 + world_lod_bias);
+    let texel = textureSampleBias(surface_texture, surface_sampler, in.uv, -2.5);
     let color = texel * vec4(in.color, in.diffuse_alpha);
     if color.a <= 64.0 / 255.0 {
         discard;
@@ -189,8 +184,8 @@ fn tree_fragment(in: VertexOutput) -> @location(0) vec4<f32> {
 fn water_multitexture_fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     // Modes 16/15: stage 0 TEXTURE * DIFFUSE, stage 1 TEXTURE * CURRENT,
     // for both RGB and alpha. Both stages use zero mip bias.
-    let first = textureSampleBias(surface_texture, surface_sampler, in.uv, world_lod_bias);
-    let second = textureSampleBias(secondary_texture, surface_sampler, in.secondary_uv, world_lod_bias);
+    let first = textureSample(surface_texture, surface_sampler, in.uv);
+    let second = textureSample(secondary_texture, surface_sampler, in.secondary_uv);
     return apply_fog(first * second * vec4(in.color, in.diffuse_alpha), in.eye_depth);
 }
 

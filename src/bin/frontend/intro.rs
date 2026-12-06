@@ -2158,23 +2158,13 @@ impl Intro {
         if !settings.fog {
             assets.scene.set_fog_enabled(false)?;
         }
-        // Only the fixed Original target is a different size from the one the
-        // original rasterised at; Native and Factor scales draw at the real
-        // window size and keep the original per-state biases.
-        let fixed_target = settings.render_scale == crate::render_settings::RenderScale::Fixed;
-        let mut renderer = Renderer::from_device_with_world_lod_bias(
+        let mut renderer = Renderer::from_device_with_scaled_stars(
             presenter.device.clone(),
             presenter.queue.clone(),
             "native surface device".into(),
-            (!fixed_target).then_some(crate::frame_target::LOGICAL_SIZE),
+            (settings.render_scale != crate::render_settings::RenderScale::Fixed)
+                .then_some(crate::frame_target::LOGICAL_SIZE),
             presenter.sample_count(),
-            if fixed_target {
-                openmt2001::render::world_lod_bias_for_target_height(
-                    crate::frame_target::LOGICAL_SIZE[1],
-                )
-            } else {
-                0.
-            },
         );
         // Original passes None, so the override directory is never listed.
         renderer.set_texture_overrides(

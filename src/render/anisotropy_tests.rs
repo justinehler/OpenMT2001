@@ -33,8 +33,8 @@ fn original_diffuse_sampling_keeps_point_mips_and_material_biases() {
     for mode in [SurfaceMode::Overlay, SurfaceMode::UiDepth] {
         assert_eq!(surface_sampler_descriptor(1), original_literal());
         assert_eq!(
-            diffuse_fragment_constants(mode, 0.322),
-            [("diffuse_mip_bias", -0.5)],
+            diffuse_fragment_constants(mode),
+            &[("diffuse_mip_bias", -0.5)],
             "{mode:?}"
         );
     }
@@ -45,57 +45,7 @@ fn original_diffuse_sampling_keeps_point_mips_and_material_biases() {
         SurfaceMode::ResultParticles,
         SurfaceMode::ResultFireworks,
     ] {
-        assert!(
-            diffuse_fragment_constants(mode, 0.322).is_empty(),
-            "{mode:?}"
-        );
-    }
-}
-
-#[test]
-fn world_lod_bias_is_derived_from_the_target_and_limited_to_world_modes() {
-    // 960 / 768 = 1.25 -> log2 = 0.3219; 768 itself needs none.
-    assert!((world_lod_bias_for_target_height(960) - 0.321_928).abs() < 1e-5);
-    assert_eq!(world_lod_bias_for_target_height(768), 0.);
-    let bias = |mode| {
-        diffuse_fragment_constants(mode, 0.5)
-            .into_iter()
-            .find(|(name, _)| *name == "world_lod_bias")
-            .map(|(_, value)| value)
-    };
-    for mode in [
-        SurfaceMode::StaticLit,
-        SurfaceMode::StaticOpaque,
-        SurfaceMode::StaticCutout,
-        SurfaceMode::FacadeOpaque,
-        SurfaceMode::FacadeBlend,
-        SurfaceMode::LandlordMedallion,
-        SurfaceMode::WaterBase,
-        SurfaceMode::WaterFallback,
-        SurfaceMode::WaterFirst,
-        SurfaceMode::WaterQuality,
-        SurfaceMode::TreeFoliage,
-        SurfaceMode::ChimneySmoke,
-    ] {
-        assert_eq!(bias(mode), Some(0.5), "{mode:?}");
-    }
-    // UI and overlays, halos and lamp glow (#832), stars, particles, sky,
-    // sun/moon, clouds and the diagnostic surface keep their own biases.
-    for mode in [
-        SurfaceMode::Overlay,
-        SurfaceMode::UiDepth,
-        SurfaceMode::LightHalos,
-        SurfaceMode::LightPoolGlow,
-        SurfaceMode::LightPoolVolume,
-        SurfaceMode::Stars,
-        SurfaceMode::ResultParticles,
-        SurfaceMode::ResultFireworks,
-        SurfaceMode::Sky,
-        SurfaceMode::Celestial,
-        SurfaceMode::Clouds,
-        SurfaceMode::Diagnostic,
-    ] {
-        assert_eq!(bias(mode), None, "{mode:?}");
+        assert!(diffuse_fragment_constants(mode).is_empty(), "{mode:?}");
     }
 }
 
@@ -212,9 +162,7 @@ fn diffuse_mip_bias_selects_native_levels_on_minified_textures() {
 /// A 32x32 lattice page seen at a 2.46 x 4.27 texels-per-pixel footprint (a
 /// steeply foreshortened rail-bridge girder in a 1024x768 target) selects
 /// level 2; the same view in a 1280x960 target has 0.8 times the footprint
-/// and selects level 1 (#501). The Original preset's world bias of
-/// log2(960 / 768) puts the 1280x960 footprints back on the 1024x768 levels.
-/// Ties are avoided: drivers round them differently.
+/// and selects level 1 (#501). Ties are avoided: drivers round them differently.
 #[cfg(feature = "capture")]
 #[test]
 fn static_point_mips_follow_the_larger_footprint_axis_and_target_resolution() {
@@ -229,6 +177,8 @@ fn static_point_mips_follow_the_larger_footprint_axis_and_target_resolution() {
         eprintln!("Skipping footprint mip capture: no GPU adapter");
         return;
     };
+    let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).unwrap();
+    let renderer = Renderer::from_device(device, queue, adapter.get_info().name);
     let rgba = [255; 4].repeat(32 * 32);
     let colors: [[u8; 4]; 6] = [
         [255, 0, 0, 255],
@@ -239,10 +189,8 @@ fn static_point_mips_follow_the_larger_footprint_axis_and_target_resolution() {
         [0, 255, 255, 255],
     ];
     // Quad size in target pixels; UVs repeat ten times along each axis, so the
-    // footprint is 320 / size texels per pixel. Expected without a bias:
-    // round(log2(max) - 0.5); with log2(960 / 768) added, round(log2(max) - 0.18).
-    let plain = [
-        (190., 190., 0),
+    // footprint is 320 / size texels per pixel. Expected: round(log2(max) - 0.5).
+    for (width, height, expected_level) in [
         (130., 130., 1),
         (130., 75., 2),
         (75., 130., 2),
@@ -250,88 +198,65 @@ fn static_point_mips_follow_the_larger_footprint_axis_and_target_resolution() {
         (94., 162., 1),
         (130., 30., 3),
         (30., 130., 3),
-    ];
-    let biased = [
-        (190., 190., 1),
-        (130., 130., 1),
-        (130., 75., 2),
-        (75., 130., 2),
-        (162., 94., 2),
-        (94., 162., 2),
-        (130., 30., 3),
-        (30., 130., 3),
-    ];
-    for (bias, cases) in [(0., plain), (world_lod_bias_for_target_height(960), biased)] {
-        let (device, queue) =
-            pollster::block_on(adapter.request_device(&Default::default())).unwrap();
-        let renderer = Renderer::from_device_with_world_lod_bias(
-            device,
-            queue,
-            adapter.get_info().name,
-            None,
-            1,
-            bias,
-        );
-        for (width, height, expected_level) in cases {
-            let (half_x, half_y) = (width / 256., height / 256.);
-            let vertex = |x: f32, y: f32, u, v| [x, y, 0.5, 1., 1., 1., u, v];
-            let vertices = [
-                vertex(-half_x, -half_y, 0., 0.),
-                vertex(half_x, -half_y, 10., 0.),
-                vertex(-half_x, half_y, 0., 10.),
-                vertex(-half_x, half_y, 0., 10.),
-                vertex(half_x, -half_y, 10., 0.),
-                vertex(half_x, half_y, 10., 10.),
-            ];
-            let scene = renderer
-                .prepare(
-                    &[TexturedDraw {
-                        view_projection: None,
-                        vertices: &vertices,
-                        specular: None,
-                        diffuse_alpha: None,
-                        mode: SurfaceMode::StaticOpaque,
-                        width: 32,
-                        height: 32,
-                        rgba: &rgba,
-                        mipmaps: true,
-                        secondary: None,
-                    }],
-                    glam::Mat4::IDENTITY.to_cols_array(),
-                    None,
-                )
-                .unwrap();
-            let texture = &scene.draws[0].texture;
-            for (level, color) in colors.iter().enumerate() {
-                let side = 32u32 >> level;
-                renderer.queue.write_texture(
-                    wgpu::TexelCopyTextureInfo {
-                        texture,
-                        mip_level: level as u32,
-                        origin: wgpu::Origin3d::ZERO,
-                        aspect: wgpu::TextureAspect::All,
-                    },
-                    &color.repeat((side * side) as usize),
-                    wgpu::TexelCopyBufferLayout {
-                        offset: 0,
-                        bytes_per_row: Some(side * 4),
-                        rows_per_image: Some(side),
-                    },
-                    wgpu::Extent3d {
-                        width: side,
-                        height: side,
-                        depth_or_array_layers: 1,
-                    },
-                );
-            }
-            let pixels = capture_scene(&renderer, &scene);
-            let center = (128 * 256 + 128) * 4;
-            assert_eq!(
-                &pixels[center..center + 3],
-                &colors[expected_level][..3],
-                "bias {bias}: {width}x{height} pixel quad should select level {expected_level}"
+    ] {
+        let (half_x, half_y) = (width / 256., height / 256.);
+        let vertex = |x: f32, y: f32, u, v| [x, y, 0.5, 1., 1., 1., u, v];
+        let vertices = [
+            vertex(-half_x, -half_y, 0., 0.),
+            vertex(half_x, -half_y, 10., 0.),
+            vertex(-half_x, half_y, 0., 10.),
+            vertex(-half_x, half_y, 0., 10.),
+            vertex(half_x, -half_y, 10., 0.),
+            vertex(half_x, half_y, 10., 10.),
+        ];
+        let scene = renderer
+            .prepare(
+                &[TexturedDraw {
+                    view_projection: None,
+                    vertices: &vertices,
+                    specular: None,
+                    diffuse_alpha: None,
+                    mode: SurfaceMode::StaticOpaque,
+                    width: 32,
+                    height: 32,
+                    rgba: &rgba,
+                    mipmaps: true,
+                    secondary: None,
+                }],
+                glam::Mat4::IDENTITY.to_cols_array(),
+                None,
+            )
+            .unwrap();
+        let texture = &scene.draws[0].texture;
+        for (level, color) in colors.iter().enumerate() {
+            let side = 32u32 >> level;
+            renderer.queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture,
+                    mip_level: level as u32,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                &color.repeat((side * side) as usize),
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(side * 4),
+                    rows_per_image: Some(side),
+                },
+                wgpu::Extent3d {
+                    width: side,
+                    height: side,
+                    depth_or_array_layers: 1,
+                },
             );
         }
+        let pixels = capture_scene(&renderer, &scene);
+        let center = (128 * 256 + 128) * 4;
+        assert_eq!(
+            &pixels[center..center + 3],
+            &colors[expected_level][..3],
+            "{width}x{height} pixel quad should select level {expected_level}"
+        );
     }
 }
 

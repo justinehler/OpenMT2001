@@ -212,61 +212,17 @@ fn retained_material_compatible(before: SurfaceMode, after: SurfaceMode) -> bool
         )
 }
 
-fn diffuse_fragment_constants(mode: SurfaceMode, world_lod_bias: f32) -> Vec<(&'static str, f64)> {
+fn diffuse_fragment_constants(mode: SurfaceMode) -> &'static [(&'static str, f64)] {
     // State1 UI uses -0.5, while state12 fireworks use zero (00458fb0).
     // These draws share their color/alpha shader, not their mip bias.
-    let mut constants = match mode {
-        SurfaceMode::Overlay | SurfaceMode::UiDepth => vec![("diffuse_mip_bias", -0.5)],
-        SurfaceMode::StaticCutout => vec![(
+    match mode {
+        SurfaceMode::Overlay | SurfaceMode::UiDepth => &[("diffuse_mip_bias", -0.5)],
+        SurfaceMode::StaticCutout => &[(
             "cutout_alpha_ref",
             crate::gameplay_values::render::DETAIL_ALPHA_REF,
         )],
-        _ => Vec::new(),
-    };
-    if world_pass_lod_bias_applies(mode) {
-        constants.push(("world_lod_bias", f64::from(world_lod_bias)));
+        _ => &[],
     }
-    constants
-}
-
-/// Height of the original's most common display mode, 1024x768.
-pub const ORIGINAL_REFERENCE_HEIGHT: f32 = 768.;
-
-/// Mip bias that makes a world rendered `target_height` pixels tall pick the
-/// mip levels the original picks in its 1024x768 mode.
-///
-/// The original rasterises at the display resolution the player chose, and
-/// Direct3D selects the point mip level from the on-screen footprint, so a
-/// lower resolution reads coarser levels. The Original preset renders the
-/// world into a fixed 1280x960 target, whose footprints are 1.25 times
-/// smaller than at 1024x768 (log2(960/768) = 0.322 levels), so surfaces near
-/// a level boundary read one level finer than the original shows them there,
-/// for example the rail-bridge girders (#501). Presets that rasterise at the
-/// real window size pass 0.
-pub fn world_lod_bias_for_target_height(target_height: u32) -> f32 {
-    (target_height.max(1) as f32 / ORIGINAL_REFERENCE_HEIGHT).log2()
-}
-
-/// Surfaces drawn in the city pass through the original's world states: the
-/// ordinary static state 1 and its cutout and facade variants, water,
-/// foliage and smoke. UI, text, halos and lamp glow (#832), stars, particles,
-/// sky, sun/moon and clouds keep their own biases.
-fn world_pass_lod_bias_applies(mode: SurfaceMode) -> bool {
-    matches!(
-        mode,
-        SurfaceMode::StaticLit
-            | SurfaceMode::StaticOpaque
-            | SurfaceMode::StaticCutout
-            | SurfaceMode::FacadeOpaque
-            | SurfaceMode::FacadeBlend
-            | SurfaceMode::LandlordMedallion
-            | SurfaceMode::WaterBase
-            | SurfaceMode::WaterFallback
-            | SurfaceMode::WaterFirst
-            | SurfaceMode::WaterQuality
-            | SurfaceMode::TreeFoliage
-            | SurfaceMode::ChimneySmoke
-    )
 }
 
 /// Vertices contain position xyz, diffuse RGB, then UV. Optional specular RGB
@@ -504,27 +460,6 @@ impl Renderer {
         Self::from_device_with_scaled_stars(device, queue, adapter_name, None, 1)
     }
 
-    /// As `from_device_with_scaled_stars`, with a mip bias added to the world
-    /// pass (see `world_lod_bias_for_target_height`). Zero keeps the shaders'
-    /// original per-state biases exactly.
-    pub fn from_device_with_world_lod_bias(
-        device: wgpu::Device,
-        queue: wgpu::Queue,
-        adapter_name: String,
-        logical_size: Option<[u32; 2]>,
-        sample_count: u32,
-        world_lod_bias: f32,
-    ) -> Self {
-        Self::build(
-            device,
-            queue,
-            adapter_name,
-            logical_size,
-            sample_count,
-            world_lod_bias,
-        )
-    }
-
     /// Expand stars to one logical pixel when rendering at a different resolution.
     /// None retains the original point pipeline, vertex uploads and draw calls.
     /// The caller clamps sample_count to the device's color/depth capabilities.
@@ -535,17 +470,6 @@ impl Renderer {
         adapter_name: String,
         logical_size: Option<[u32; 2]>,
         sample_count: u32,
-    ) -> Self {
-        Self::build(device, queue, adapter_name, logical_size, sample_count, 0.)
-    }
-
-    fn build(
-        device: wgpu::Device,
-        queue: wgpu::Queue,
-        adapter_name: String,
-        logical_size: Option<[u32; 2]>,
-        sample_count: u32,
-        world_lod_bias: f32,
     ) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("diagnostic surfaces"),
@@ -880,7 +804,7 @@ impl Renderer {
                         }
                     }),
                     compilation_options: wgpu::PipelineCompilationOptions {
-                        constants: &diffuse_fragment_constants(mode, world_lod_bias),
+                        constants: diffuse_fragment_constants(mode),
                         ..Default::default()
                     },
                     targets: &[Some(wgpu::ColorTargetState {
