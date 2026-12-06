@@ -15,10 +15,16 @@
 //! order among the others, including ticks (`LogicTick`), focus, saves, runs,
 //! edits and answers; nothing but a scene request is ever overtaken.
 //!
-//! Scene requests (pure presentation reads, each answered by a reply the
-//! window polls without waiting):
-//! - `Inspect` (scene/snapshot rebuild), `Residents`, `Vehicles`, `Transport`,
-//!   `ResidentMarkers`.
+//! Scene requests: `Inspect` (scene/snapshot rebuild), `Residents`, `Vehicles`,
+//! `Transport`, `ResidentMarkers`. They are not all pure reads: `Vehicles`
+//! runs a simulation catch-up frame (and writes road poses), `Transport` and
+//! `Inspect` advance presentation state of the transport scene. Overtaking
+//! them is still sound because simulation time is wall-clock driven: the
+//! milliseconds a skipped frame would have consumed are handed to the next
+//! frame call, so no tick is lost or doubled; only the point between two
+//! frames at which a click lands moves, by at most the time one scene request
+//! takes. Every scene request is still answered, and the window never waits
+//! for a scene reply.
 //!
 //! Everything else is served first: Options and Save, planner (Planning,
 //! Build quote and Accept, BuildDrag, ClearBuildPreview), property rights and
@@ -28,7 +34,8 @@
 //! LogicTick, subscriptions (Watch*, ReportActivity).
 //!
 //! A request already running is never interrupted: only requests still in the
-//! queue are reordered.
+//! queue are reordered. A frame runs before a served request only when at
+//! least one 16 ms period has passed since the previous one.
 use super::FreshRequest;
 use openmt2001::stall::ReceiverExt;
 use std::{
