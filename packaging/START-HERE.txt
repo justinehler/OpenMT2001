@@ -103,8 +103,9 @@ Linux capitalization matters.
 IF SOMETHING GOES WRONG
 See docs/ALPHA.md for more setup help, limitations and safe bug reporting
 (on macOS, inside OpenMT2001.app/Contents/Resources/).
-Report problems at https://github.com/justinehler/OpenMT2001/issues/new/choose with your
-OS version, what happened, steps to repeat it and the complete --version line.
+Report problems with the form at
+https://github.com/justinehler/OpenMT2001/issues/new/choose and give your OS
+version, what happened, steps to repeat it and the complete --version line.
 From a terminal in the extracted folder, run ./openmt2001 --version on Linux,
 or .\openmt2001.exe --version in Windows PowerShell. On macOS, run:
   "/path/to/OpenMT2001.app/Contents/MacOS/openmt2001" --version
