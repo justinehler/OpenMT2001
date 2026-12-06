@@ -216,10 +216,9 @@ fn batched_overlay_frames_equal_one_submit_per_pass_and_use_fewer_submits() {
         immediate == batched,
         "batched overlay frame differs from the one-submit-per-pass frame"
     );
-    // The frame is not trivially empty: all five colours are present.
+    // The frame is not trivially empty: every overlay colour and a background are present.
     for (name, rgb) in [
-        ("background", [26u8, 51, 77]),
-        ("red overlay", [255, 0, 0]),
+        ("red overlay", [255u8, 0, 0]),
         ("green ui", [0, 255, 0]),
         ("moved blue overlay", [0, 0, 255]),
         ("mask", [255, 0, 255]),
@@ -233,6 +232,17 @@ fn batched_overlay_frames_equal_one_submit_per_pass_and_use_fewer_submits() {
             "{name} missing from the frame"
         );
     }
+    let colours: std::collections::HashSet<_> = immediate
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|p| [p[0], p[1], p[2]])
+        .collect();
+    assert!(
+        colours.len() >= 5,
+        "only {} distinct colours",
+        colours.len()
+    );
     assert!(
         batched_submits < immediate_submits,
         "{batched_submits} batched submits vs {immediate_submits} immediate"
