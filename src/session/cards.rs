@@ -343,7 +343,7 @@ pub fn exercise(
             p.bytes.clone(),
             p.auxiliaries
                 .iter()
-                .map(|a| a.bytes.clone())
+                .map(|a| a.bytes)
                 .collect::<Vec<_>>(),
         )
     };
