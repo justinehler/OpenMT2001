@@ -14,6 +14,69 @@ pub fn board_directory(installer: &Path, name: &str) -> PathBuf {
         .content_join(name)
 }
 
+/// The board folder that goes with a game copy's language folder (`ger`,
+/// `f`, ...), or `None` when the language has no board of its own (Italian
+/// and anything unknown). Spanish has two boards; Madrid is the default.
+pub fn board_for_language(code: &str) -> Option<&'static str> {
+    Some(match code.to_ascii_lowercase().as_str() {
+        "dan" => "dan",
+        "f" => "f",
+        "fin" => "fin",
+        "gb" => "gb",
+        "ger" => "ger",
+        "hol" => "hol",
+        "nor" => "nor",
+        "spa" => "spa_mad",
+        "swe" => "swe",
+        "usa" => "usa",
+        _ => return None,
+    })
+}
+
+/// The board to start a copy with when nothing else says: the one for its
+/// language folder, if that board is installed. Never reads the player's
+/// choice or the registry; callers decide whether those come first.
+pub fn board_for_language_folder(installer: &Path, language: &Path) -> Option<&'static str> {
+    let board = board_for_language(language.file_name()?.to_str()?)?;
+    board_directory(installer, board)
+        .content_join("tycoon.bin")
+        .is_file()
+        .then_some(board)
+}
+
+/// The board the original installer recorded (`DefaultBoard`), when this
+/// machine has it and it is not empty. Only Windows has such a value.
+pub fn registered_default_board() -> Option<Vec<u8>> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Registry::{
+            HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RRF_SUBKEY_WOW6432KEY, RRF_ZEROONFAILURE,
+            RegGetValueA,
+        };
+        let mut value = [0u8; 128];
+        let mut length = value.len() as u32;
+        // Read-only, bounded REG_SZ query; all pointers live through the call.
+        let result = unsafe {
+            RegGetValueA(
+                HKEY_LOCAL_MACHINE,
+                c"Software\\Infogrames Interactive\\Monopoly Tycoon"
+                    .as_ptr()
+                    .cast(),
+                c"DefaultBoard".as_ptr().cast(),
+                RRF_RT_REG_SZ | RRF_ZEROONFAILURE | RRF_SUBKEY_WOW6432KEY,
+                std::ptr::null_mut(),
+                value.as_mut_ptr().cast(),
+                &mut length,
+            )
+        };
+        let end = value.iter().position(|b| *b == 0).unwrap_or(value.len());
+        if result == 0 && end > 0 {
+            return Some(value[..end].to_vec());
+        }
+    }
+    None
+}
+
 #[derive(Clone, Debug)]
 pub struct Style {
     names: [String; 12],
@@ -116,6 +179,30 @@ impl Style {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_language_folder_maps_to_one_board_and_italian_to_none() {
+        for (language, board) in [
+            ("dan", "dan"),
+            ("f", "f"),
+            ("fin", "fin"),
+            ("gb", "gb"),
+            ("ger", "ger"),
+            ("hol", "hol"),
+            ("nor", "nor"),
+            ("spa", "spa_mad"),
+            ("swe", "swe"),
+            ("usa", "usa"),
+            ("Ger", "ger"),
+        ] {
+            assert_eq!(board_for_language(language), Some(board), "{language}");
+        }
+        for language in ["ita", "", "ger/", "invented-region"] {
+            assert_eq!(board_for_language(language), None, "{language}");
+        }
+        // The default board is the US one, as before.
+        assert_eq!(board_for_language("usa"), Some(DEFAULT_BOARD));
+    }
 
     #[test]
     #[ignore = "requires original PE and native24 board-style command observations"]

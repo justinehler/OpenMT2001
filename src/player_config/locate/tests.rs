@@ -1109,7 +1109,7 @@ fn real_machine_search_prints_what_it_found() {
 
 #[cfg(windows)]
 #[test]
-fn windows_folders_are_the_same_whatever_the_spelling_or_case() {
+fn windows_paths_without_an_identity_compare_by_one_spelling() {
     let spellings = [
         r"\\?\D:\Monopoly Tycoon",
         r"D:\Monopoly Tycoon",
@@ -1117,7 +1117,81 @@ fn windows_folders_are_the_same_whatever_the_spelling_or_case() {
     ];
     let keys: HashSet<_> = spellings
         .iter()
-        .map(|spelling| dedup_key(PathBuf::from(spelling)))
+        .map(|spelling| lexical_key(Path::new(spelling)))
         .collect();
     assert_eq!(keys.len(), 1, "{keys:?}");
+}
+
+// A real Mac's mount table and mounted discs; compiled on every Unix host so
+// it is type-checked everywhere, run only on macOS.
+#[cfg(unix)]
+mod macos;
+
+/// Two folders that differ only in case are different folders on a volume
+/// that tells them apart, and the search must keep them apart. Skipped where
+/// the volume cannot hold both.
+#[test]
+fn folders_differing_only_in_case_stay_two_places_on_a_case_sensitive_volume() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let programs = root.join("pf");
+    let names = [TITLE_FOLDER.to_owned(), TITLE_FOLDER.to_ascii_lowercase()];
+    for name in &names {
+        fs::create_dir_all(programs.join(name)).unwrap();
+    }
+    if fs::read_dir(&programs).unwrap().count() < 2 {
+        return;
+    }
+    assert_ne!(
+        place_key(&programs.join(&names[0])),
+        place_key(&programs.join(&names[1]))
+    );
+    for name in &names {
+        game(&programs.join(name));
+    }
+    let mut env = Environment::empty(Os::Windows, root);
+    env.vars.insert("ProgramFiles".into(), programs);
+    let (found, _) = run(&env, &limits());
+    assert_eq!(found.len(), 2, "{found:?}");
+}
+
+/// A disc is one candidate whatever the case of its title folder, whether the
+/// system resolves the folders or refuses to. Volumes on Windows and macOS
+/// ignore case, so the folder asked for and the folder listed are one.
+#[test]
+fn a_disc_is_offered_once_whatever_the_case_of_its_title_folder() {
+    for canonicalize in [system_canonicalize, refuses] {
+        for title in ["monopoly tycoon", "MONOPOLY TYCOON", "Monopoly TYCOON"] {
+            let temp = tempfile::tempdir().unwrap();
+            let root = temp.path();
+            let mut env = Environment::empty(Os::Windows, root);
+            env.drives = vec![Drive {
+                root: root.join("d"),
+                kind: DriveKind::Optical,
+            }];
+            disc(&root.join("d"));
+            if title != "monopoly tycoon" {
+                // Through a second name: on a volume that ignores case a
+                // direct rename to another spelling may do nothing.
+                fs::rename(root.join("d/monopoly tycoon"), root.join("d/tmp-name")).unwrap();
+                fs::rename(root.join("d/tmp-name"), root.join("d").join(title)).unwrap();
+            }
+            let sink = Mutex::new(Vec::new());
+            let outcome = search_with(
+                &env,
+                &limits(),
+                &AtomicBool::new(false),
+                &sink,
+                canonicalize,
+            );
+            let found = ranked(&sink);
+            assert_eq!(
+                found.len(),
+                1,
+                "{title}: {found:?}\n{}",
+                outcome.notes.join("\n")
+            );
+            assert_eq!(found[0].source, Source::DiscFolder);
+        }
+    }
 }
