@@ -20,6 +20,7 @@ impl Intro {
                 let refreshing = self.refreshing_fresh;
                 self.refreshing_fresh = false;
                 openmt2001::frame_trace::count("refresh/receive_count", 1);
+                openmt2001::frame_trace::mark_refresh();
                 let result = result.and_then(|mut loaded| {
                     let mut _t = openmt2001::frame_trace::scope("refresh/1_scene_updates");
                     let camera_initial = if loaded.camera_publisher.is_some() {

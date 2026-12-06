@@ -376,13 +376,21 @@ impl Intro {
                         if tick != view.environment_tick
                             || view.environment_time != Some((hour, counter))
                         {
+                            openmt2001::frame_trace::count("env/ticks_applied", 1);
+                            let t_env = openmt2001::frame_trace::scope("env/advance_environment");
                             let mut changed =
                                 view.scene.advance_environment(tick, view.camera.eye)?;
-                            changed.extend(view.scene.advance_daylight(
+                            drop(t_env);
+                            let t_day = openmt2001::frame_trace::scope("env/advance_daylight");
+                            let daylight = view.scene.advance_daylight(
                                 hour,
                                 counter,
                                 view.camera,
-                            )?);
+                            )?;
+                            openmt2001::frame_trace::count("env/daylight_draws_changed", daylight.len() as u64);
+                            changed.extend(daylight);
+                            drop(t_day);
+                            let t_reframes = openmt2001::frame_trace::scope("env/actor_reframes");
                             if let Some(trees) = &mut view.trees {
                                 changed.extend(trees.reframe(
                                     &mut view.scene,
@@ -412,6 +420,8 @@ impl Intro {
                                     distance,
                                 )?);
                             }
+                            drop(t_reframes);
+                            let t_normal = openmt2001::frame_trace::scope("env/normal_city_scene_updates");
                             let star_detail = view.normal_star_detail();
                             let changed = normal_city_scene_updates(
                                 &mut view.scene,
@@ -419,6 +429,9 @@ impl Intro {
                                 star_detail,
                                 changed,
                             )?;
+                            drop(t_normal);
+                            openmt2001::frame_trace::count("env/draws_uploaded", changed.len() as u64);
+                            let t_upload = openmt2001::frame_trace::scope("env/upload_changed");
                             for index in changed {
                                 let draw = &view.scene.draws[index];
                                 self.renderer.update_dynamic_vertices(
@@ -438,6 +451,7 @@ impl Intro {
                                 &cameras,
                                 view.scene.fog,
                             )?;
+                            drop(t_upload);
                             view.environment_tick = tick;
                             view.environment_time = Some((hour, counter));
                         }
