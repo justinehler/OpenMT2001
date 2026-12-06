@@ -13,6 +13,8 @@ permissions:
 concurrency:
   group: alpha-${{ github.ref }}
   # A second dispatch must not cancel a publish that is between deleting and creating the release.
+  # So for main (and manual runs) a second run waits in this group instead; GitHub keeps only the newest waiting
+  # run, so a nightly can show as pending while a long run (for example a slow notarization) finishes.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   build:
