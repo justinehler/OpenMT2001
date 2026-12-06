@@ -891,6 +891,7 @@ mod render_settings_gpu_tests {
         if cfg!(windows) {
             descriptor.backends = wgpu::Backends::DX12;
         }
+        openmt2001::render::without_debug_utils_for_tests(&mut descriptor);
         let instance = wgpu::Instance::new(descriptor);
         let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
         let (device, queue) =
