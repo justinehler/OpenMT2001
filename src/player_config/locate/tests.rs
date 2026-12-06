@@ -4,7 +4,7 @@
 use super::{
     environment::{
         Drive, DriveKind, Mount, Os, is_network, parse_macos_mount, parse_proc_mounts,
-        parse_user_dirs, places, wine_install_path, wine_path_in_prefix,
+        parse_user_dirs, places, wine_install_path, wine_split_path,
     },
     *,
 };
@@ -126,6 +126,81 @@ fn linux_finds_lutris_style_prefix_steam_folder_and_custom_registry_folder() {
         assert!(paths.contains(&real(expected)), "missing {expected:?}");
     }
     assert_eq!(found.len(), 3);
+}
+
+/// `<prefix>/dosdevices/<letter>:` pointing at `target`, as Wine writes it.
+#[cfg(unix)]
+fn map_drive(prefix: &Path, letter: char, target: &Path) {
+    fs::create_dir_all(prefix.join("drive_c")).unwrap();
+    fs::create_dir_all(prefix.join("dosdevices")).unwrap();
+    std::os::unix::fs::symlink(target, prefix.join("dosdevices").join(format!("{letter}:")))
+        .unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn linux_finds_a_game_on_another_wine_drive() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let env = linux(root);
+    let home = env.home.clone().unwrap();
+    // `D:` is a folder inside the prefix, reached by a relative link, with no
+    // registry entry: the game sits in the drive's `Program Files`.
+    let inside = home.join(".wine");
+    map_drive(&inside, 'd', Path::new("../drive_d"));
+    let on_d = inside.join("drive_d/Program Files/Infogrames Interactive/Monopoly Tycoon");
+    game(&on_d);
+    // `E:` is a games folder elsewhere, and the registry names a folder in it
+    // that no program folder list would reach.
+    let outside = home.join(".local/share/wineprefixes/games");
+    let games_disk = root.join("data/games");
+    map_drive(&outside, 'e', &games_disk);
+    let on_e = games_disk.join("Stuff/MT Game");
+    game(&on_e);
+    fs::write(
+        outside.join("system.reg"),
+        "[Software\\Wow6432Node\\Infogrames Interactive\\Monopoly Tycoon] 1795831485\n\"PATH\"=\"E:\\\\Stuff\\\\MT Game\"\n",
+    )
+    .unwrap();
+    // A game folder placed straight in the drive's top folder.
+    let loose = root.join("data/loose");
+    let third = home.join("Games/third");
+    map_drive(&third, 'f', &loose);
+    game(&loose.join(TITLE_FOLDER));
+    // `Z:` is the whole file system: a copy under it is not searched.
+    let system = home.join(".local/share/wineprefixes/system");
+    map_drive(&system, 'z', root);
+    game(&root.join("Program Files/Monopoly Tycoon"));
+
+    let (found, outcome) = run(&env, &limits());
+    assert!(outcome.complete);
+    let paths: Vec<_> = found.iter().map(|c| c.path.clone()).collect();
+    for expected in [&on_d, &on_e, &loose.join(TITLE_FOLDER)] {
+        assert!(paths.contains(&real(expected)), "missing {expected:?}");
+    }
+    assert_eq!(found.len(), 3, "{paths:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_registry_folder_on_an_unmapped_drive_is_logged() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let env = linux(root);
+    let home = env.home.clone().unwrap();
+    let prefix = home.join(".wine");
+    fs::create_dir_all(prefix.join("drive_c")).unwrap();
+    fs::write(
+        prefix.join("system.reg"),
+        "[Software\\Infogrames Interactive\\Monopoly Tycoon] 1\n\"PATH\"=\"D:\\\\Games\\\\MT\"\n",
+    )
+    .unwrap();
+
+    let (found, outcome) = run(&env, &limits());
+    assert!(found.is_empty());
+    let log = outcome.notes.join("\n");
+    assert!(log.contains("the prefix has no drive D:"), "{log}");
+    assert!(log.contains("D:\\Games\\MT"), "{log}");
 }
 
 #[cfg(unix)]
@@ -439,13 +514,19 @@ fn mount_registry_and_folder_settings_parse_as_the_systems_write_them() {
         Some("C:\\Program Files (x86)\\Infogrames Interactive\\Monopoly Tycoon")
     );
     assert_eq!(wine_install_path(UNRELATED_SECTION), None);
-    let prefix = Path::new("/p");
     assert_eq!(
-        wine_path_in_prefix(prefix, "c:\\Games\\MT"),
-        Some(prefix.join("drive_c").join("Games").join("MT"))
+        wine_split_path("c:\\Games\\MT"),
+        Some(('c', PathBuf::from("Games").join("MT")))
     );
-    assert_eq!(wine_path_in_prefix(prefix, "D:\\Games"), None);
-    assert_eq!(wine_path_in_prefix(prefix, "C:\\..\\..\\etc"), None);
+    assert_eq!(
+        wine_split_path("D:\\Games\\MT\\"),
+        Some(('d', PathBuf::from("Games").join("MT")))
+    );
+    assert_eq!(wine_split_path("E:\\"), Some(('e', PathBuf::new())));
+    assert_eq!(wine_split_path("C:\\..\\..\\etc"), None);
+    assert_eq!(wine_split_path("C:\\a:b"), None);
+    assert_eq!(wine_split_path("\\\\server\\share"), None);
+    assert_eq!(wine_split_path("1:\\x"), None);
 }
 
 #[test]

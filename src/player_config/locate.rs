@@ -3,8 +3,9 @@
 //!
 //! The search is read-only and bounded. It reads only the short per-OS list of
 //! places in [`environment::places`] (program folders, Wine prefixes, mounted
-//! volumes, the usual download folders), never follows a symlink, never reads a
-//! network mount, and stops at a wall-clock time budget, an entry budget and a
+//! volumes, the usual download folders), never follows a symlink found while
+//! listing a folder (a Wine prefix's drive links are read on purpose), never
+//! reads a network mount, and stops at a wall-clock time budget, an entry budget and a
 //! candidate limit. A folder or disc image is offered only when it passes the
 //! same checks the chooser path applies to a selected source.
 mod environment;
@@ -485,21 +486,38 @@ impl Walk<'_> {
     }
 
     /// A Wine prefix: the folder the original installer recorded, and the
-    /// program folders of its `C:` drive.
+    /// program folders of each drive the prefix maps (`C:` is `drive_c`, the
+    /// other letters are the links in `dosdevices`).
     fn prefix(&mut self, prefix: &Path) {
         if self.out_of_budget() || !self.seen_prefixes.insert(prefix.to_owned()) {
             return;
         }
+        let drives = wine_drives(prefix);
         if let Some(text) = read_registry(&prefix.join("system.reg")) {
             self.entries += 64;
-            if let Some(path) = environment::wine_install_path(&text)
-                .and_then(|windows| environment::wine_path_in_prefix(prefix, &windows))
-            {
-                self.run(&Place::Exact(path));
+            if let Some(windows) = environment::wine_install_path(&text) {
+                match environment::wine_split_path(&windows) {
+                    Some((letter, below)) => {
+                        match drives.iter().find(|(known, _)| *known == letter) {
+                            Some((_, root)) => self.run(&Place::Exact(root.join(below))),
+                            None => self.note(format!(
+                                "left out {windows}, recorded in {}: the prefix has no drive {}:",
+                                prefix.display(),
+                                letter.to_ascii_uppercase()
+                            )),
+                        }
+                    }
+                    None => self.note(format!(
+                        "left out {windows}, recorded in {}: not a plain Windows path",
+                        prefix.display()
+                    )),
+                }
             }
         }
-        for place in environment::prefix_places(prefix) {
-            self.run(&place);
+        for (letter, root) in &drives {
+            for place in environment::wine_drive_places(root, *letter == 'c') {
+                self.run(&place);
+            }
         }
     }
 
@@ -768,6 +786,22 @@ fn is_image_name(name: &str) -> bool {
                 .iter()
                 .any(|k| ext.eq_ignore_ascii_case(k))
         })
+}
+
+/// The drives of a Wine prefix as `(lower-case letter, folder)`: `C:` is its
+/// `drive_c`, and `D:` to `Y:` are the links in `dosdevices` that point at a
+/// folder (a link that names a device, or nothing, is no drive). `Z:` is the
+/// whole file system and is never searched. The target is only named here;
+/// `open_place` still refuses the file system root and network mounts.
+fn wine_drives(prefix: &Path) -> Vec<(char, PathBuf)> {
+    let links = prefix.join("dosdevices");
+    let mut drives = vec![('c', prefix.join("drive_c"))];
+    for letter in 'd'..='y' {
+        if let Ok(target) = fs::read_link(links.join(format!("{letter}:"))) {
+            drives.push((letter, links.join(target)));
+        }
+    }
+    drives
 }
 
 fn read_registry(path: &Path) -> Option<String> {

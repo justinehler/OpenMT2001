@@ -166,15 +166,15 @@ pub enum Place {
     Volume(PathBuf),
     /// A folder whose children are mounted volumes (`/media/<user>`).
     Volumes(PathBuf),
-    /// A Wine prefix: its Program Files folders and the path the original
-    /// installer wrote to the prefix's registry.
+    /// A Wine prefix: the program folders of each drive it maps and the path
+    /// the original installer wrote to the prefix's registry.
     Prefix(PathBuf),
     /// A folder whose children can be Wine prefixes (`~/Games`, bottles) and
     /// game-named folders one level down.
     Prefixes(PathBuf),
 }
 
-/// Program folders inside a Windows or Wine `C:` drive.
+/// Program folders inside a Windows or Wine drive.
 const PROGRAM_FOLDERS: [&str; 4] = ["Program Files", "Program Files (x86)", "Games", "GOG Games"];
 
 /// The places to search, most likely first. Pure: it names folders and does
@@ -360,15 +360,24 @@ pub fn is_network(fs: &str) -> bool {
         || fs.starts_with("nfs")
 }
 
-/// The Wine prefix's program folders and the `C:` drive.
-pub fn prefix_places(prefix: &Path) -> Vec<Place> {
-    PROGRAM_FOLDERS
+/// The program folders of one Wine drive, and the drive's top folder for a
+/// game folder dropped straight into it (as the Windows search does for each
+/// drive letter). `C:` is the prefix's `drive_c`.
+pub fn wine_drive_places(drive: &Path, is_c: bool) -> Vec<Place> {
+    let mut places: Vec<Place> = PROGRAM_FOLDERS
         .iter()
         .map(|name| Place::Programs {
-            path: prefix.join("drive_c").join(name),
+            path: drive.join(name),
             depth: 2,
         })
-        .collect()
+        .collect();
+    if !is_c {
+        places.push(Place::Programs {
+            path: drive.to_owned(),
+            depth: 1,
+        });
+    }
+    places
 }
 
 /// `/proc/self/mounts`: `device point type options 0 0`, with spaces and a few
@@ -496,16 +505,20 @@ pub fn wine_install_path(registry: &str) -> Option<String> {
     None
 }
 
-/// Maps `C:\Games\Monopoly Tycoon` into `<prefix>/drive_c/Games/Monopoly
-/// Tycoon`. Only the prefix's own `C:` drive is mapped.
-pub fn wine_path_in_prefix(prefix: &Path, windows_path: &str) -> Option<PathBuf> {
-    let rest = windows_path.strip_prefix(['C', 'c'])?.strip_prefix(":\\")?;
-    let mut path = prefix.join("drive_c");
+/// Splits `D:\Games\Monopoly Tycoon` into its drive letter (lower case) and
+/// the folders below the drive root, ready to join onto that drive's folder
+/// in the prefix. Refuses a path that climbs out with `..` or carries a
+/// separator the Windows form does not have.
+pub fn wine_split_path(windows_path: &str) -> Option<(char, PathBuf)> {
+    let mut letters = windows_path.chars();
+    let letter = letters.next().filter(char::is_ascii_alphabetic)?;
+    let rest = letters.as_str().strip_prefix(":\\")?;
+    let mut below = PathBuf::new();
     for part in rest.split('\\').filter(|part| !part.is_empty()) {
         if matches!(part, "." | "..") || part.contains(['/', ':']) {
             return None;
         }
-        path.push(part);
+        below.push(part);
     }
-    Some(path)
+    Some((letter.to_ascii_lowercase(), below))
 }
