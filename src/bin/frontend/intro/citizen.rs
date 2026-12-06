@@ -12,6 +12,7 @@ pub(super) struct Query {
     pub kind: u16,
     pub binding: Option<AuxiliaryBinding>,
 }
+#[derive(Clone)]
 pub(super) struct Snapshot {
     pub query: Query,
     pub source: crate::live_host::camera_bridge::ResidentSource,
@@ -152,6 +153,8 @@ pub(super) struct State {
     >,
     panel: Option<Panel>,
     next_presses: usize,
+    /// The outstanding selection came from the G cycle, not from a pick.
+    cycling: bool,
     link_pressed: Option<openmt2001::citizen::Link>,
     pub(super) shortcut_input: super::camera_keys::ResidentInput,
 }
@@ -161,6 +164,7 @@ impl State {
         self.report_pending = None;
         self.report_activity = None;
         self.next_presses = 0;
+        self.cycling = false;
         self.link_pressed = None;
         self.shortcut_input.clear();
     }
@@ -194,6 +198,14 @@ impl State {
         self.report_activity = None;
         if let Some(active) = self.active.take() {
             self.camera_follow = Some(active);
+        }
+    }
+    /// Compass return with no strategic pick: the resident that was selected
+    /// at entry is the selection again (its follow runs only if the restored
+    /// camera kind is a follow kind).
+    pub(super) fn leave_strategic(&mut self) {
+        if self.active.is_none() {
+            self.active = self.camera_follow.take();
         }
     }
     fn close(&mut self) -> Option<Return> {
@@ -464,15 +476,20 @@ impl Inspection {
     pub(super) fn poll_citizen(&mut self) -> Result<(), String> {
         self.citizen.poll_report(self.camera_epoch)?;
         if let Some((result, select)) = self.citizen.take_reply(self.camera_epoch) {
+            let cycle = std::mem::take(&mut self.citizen.cycling);
             match result {
                 Ok(Some(snapshot)) => {
                     if let Some(first_person) = select {
-                        // 0x4c3a20 publishes only a changed descriptor/related object.
-                        if self.citizen.active.as_ref().is_some_and(|active| {
-                            active.snapshot.binding == snapshot.binding
-                                && active.snapshot.query.id == snapshot.query.id
-                                && active.snapshot.query.kind == snapshot.query.kind
-                        }) {
+                        // 0x4c3a20 publishes only a changed descriptor/related
+                        // object. The G branch (0x4ba79b) does not go through it:
+                        // it always re-follows (kind 9), even for the same household.
+                        if !cycle
+                            && self.citizen.active.as_ref().is_some_and(|active| {
+                                active.snapshot.binding == snapshot.binding
+                                    && active.snapshot.query.id == snapshot.query.id
+                                    && active.snapshot.query.kind == snapshot.query.kind
+                            })
+                        {
                             return Ok(());
                         }
                         let controls = camera_producer::Controls::read(self);
@@ -526,6 +543,7 @@ impl Inspection {
                 select: Some(false),
                 epoch,
             });
+            self.citizen.cycling = true;
             self.citizen.last_query = Some(Instant::now());
         }
         if self.citizen.pending.is_none()
@@ -556,13 +574,25 @@ impl Inspection {
         }
         Ok(())
     }
+    /// 0x4e02d0 runs only the callback of the current camera kind: 0x481a90
+    /// (9), 0x4819c0 (10) and the block orbit (12) that 0x481a90 hands an
+    /// indoor resident to. Flight (0) and every other kind leave the stored
+    /// follow target unused, whether or not the resident is still selected.
+    pub(in crate::intro) fn resident_camera_runs(&self) -> bool {
+        !self.strategic
+            && self.citizen.following().is_some()
+            && self
+                .camera_producer
+                .as_ref()
+                .is_some_and(|producer| matches!(producer.kind(), 9 | 10 | 12))
+    }
     pub(super) fn update_citizen_camera(
         &mut self,
         assets: &crate::selection::Assets,
         amount: f32,
         input: openmt2001::camera::primary::Mode12Input,
     ) -> Result<(), String> {
-        if self.strategic {
+        if !self.resident_camera_runs() {
             return Ok(());
         }
         let Some(active) = self.citizen.following() else {

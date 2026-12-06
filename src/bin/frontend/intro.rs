@@ -2852,22 +2852,11 @@ impl Intro {
         if let Some(action) = self.camera_keys.sample(sample, gates)
             && let Some(view) = &mut self.inspection
         {
-            match action {
-                // The compass transaction owns both raw records and the return pose.
-                camera_keys::Action::CityView => view.toggle_navigation(&self.assets.navigation),
-                camera_keys::Action::ParentBlock => view.focus_parent_block(&self.assets.selection),
-                camera_keys::Action::NextResident => view.citizen.queue_next(),
-                camera_keys::Action::FreeCamera => {
-                    if let Err(error) = view.queue_camera_event(
-                        camera_producer::Event::FreeCamera,
-                        None,
-                        None,
-                        false,
-                    ) {
-                        view.save_dialog.message = Some(error);
-                    }
-                }
-            }
+            view.apply_camera_action(
+                action,
+                self.assets.navigation.camera,
+                &self.assets.selection,
+            );
         }
         Ok(())
     }
@@ -2944,7 +2933,7 @@ impl Intro {
             }
             let callback_time = view.started.elapsed().as_secs_f64() * 50.;
             let tick = callback_time.floor() as usize;
-            if !view.strategic && view.citizen.following().is_some() {
+            if view.resident_camera_runs() {
                 while view.tick <= tick {
                     let disabled = camera_input_disabled(
                         view.live_status
