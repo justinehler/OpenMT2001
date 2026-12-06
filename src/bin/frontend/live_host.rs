@@ -4078,6 +4078,9 @@ impl Host {
         elapsed: i32,
         mut boundary: impl FnMut(&mut Self, &mut Session<'_>, InputPhase) -> Result<(), String>,
     ) {
+        if crate::bridge_cost::enabled() {
+            crate::bridge_cost::host_frame(elapsed);
+        }
         if self.stop_retired_camera() || self.failure.is_some() || self.result_completed {
             return;
         }

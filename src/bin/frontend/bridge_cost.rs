@@ -22,9 +22,21 @@ static OPS: AtomicU64 = AtomicU64::new(0);
 static FRAMES: AtomicU64 = AtomicU64::new(0);
 static ANSWERED: AtomicU64 = AtomicU64::new(0);
 static PUMP_NANOS: AtomicU64 = AtomicU64::new(0);
+static HOST_CALLS: AtomicU64 = AtomicU64::new(0);
+static HOST_ELAPSED: AtomicU64 = AtomicU64::new(0);
+static HOST_ELAPSED_MAX: AtomicU64 = AtomicU64::new(0);
 static TICK: AtomicU64 = AtomicU64::new(0);
 static TICK_AT_PRINT: AtomicU64 = AtomicU64::new(0);
 static LAST_PRINT: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// One `Host::frame` call with `elapsed` milliseconds of owed time to dispatch
+/// (the timer dispatch drops none of it).
+pub fn host_frame(elapsed: i32) {
+    let elapsed = u64::from(elapsed.max(0) as u32);
+    HOST_CALLS.fetch_add(1, Relaxed);
+    HOST_ELAPSED.fetch_add(elapsed, Relaxed);
+    HOST_ELAPSED_MAX.fetch_max(elapsed, Relaxed);
+}
 
 /// The worker waited `waited` for one operation's acknowledgement.
 pub fn worker_waited(waited: Duration, logic_tick: u32) {
@@ -52,11 +64,18 @@ pub fn pump_pass(spent: Duration, answered: usize) {
     let take = |counter: &AtomicU64| counter.swap(0, Relaxed);
     let (ops, wait, wait_max) = (take(&OPS), take(&WAIT_NANOS), take(&WAIT_MAX_NANOS));
     let (frames, answered, pump) = (take(&FRAMES), take(&ANSWERED), take(&PUMP_NANOS));
+    let (calls, owed, owed_max) = (
+        take(&HOST_CALLS),
+        take(&HOST_ELAPSED),
+        take(&HOST_ELAPSED_MAX),
+    );
     let tick = TICK.load(Relaxed);
     let ticks = tick.saturating_sub(TICK_AT_PRINT.swap(tick, Relaxed));
     let ms = |nanos: u64, per: u64| nanos as f64 / 1e6 / per.max(1) as f64;
     eprintln!(
-        "BRIDGECOST logic_ticks/s={:.1} worker: ops/s={:.1} wait_ms_per_op={:.2} wait_ms_max={:.1} | draw: frames/s={:.1} answered_per_frame={:.2} pump_ms_per_frame={:.2}",
+        "BRIDGECOST host.frame calls/s={:.1} owed_ms mean={:.1} max={owed_max} | logic_ticks/s={:.1} worker: ops/s={:.1} wait_ms_per_op={:.2} wait_ms_max={:.1} | draw: frames/s={:.1} answered_per_frame={:.2} pump_ms_per_frame={:.2}",
+        calls as f64 / seconds,
+        owed as f64 / calls.max(1) as f64,
         ticks as f64 / seconds,
         ops as f64 / seconds,
         ms(wait, ops),
