@@ -1017,11 +1017,14 @@ impl Host {
             return Ok(None);
         };
         let process = self.process_runtime.as_ref();
-        worker
-            .request_with_handler(operation, |call| {
-                camera_session_service::handle_with_process(session, process, call)
-            })
-            .map(Some)
+        let started = crate::bridge_cost::enabled().then(std::time::Instant::now);
+        let result = worker.request_with_handler(operation, |call| {
+            camera_session_service::handle_with_process(session, process, call)
+        });
+        if let Some(started) = started {
+            crate::bridge_cost::worker_waited(started.elapsed());
+        }
+        result.map(Some)
     }
     fn tutorial_camera_action(&mut self, session: &Session<'_>, action: TutorialCameraAction) {
         if self.camera_bridge.is_none() {

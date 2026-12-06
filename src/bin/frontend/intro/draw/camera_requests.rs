@@ -110,6 +110,9 @@ impl Intro {
                         }
                         completed += 1;
                     }
+                    if crate::bridge_cost::enabled() {
+                        crate::bridge_cost::pump_pass(started.elapsed(), completed);
+                    }
                     if completed > 1
                         && std::env::var_os("OPENMT2001_CAMERA_OWNER_NATIVE_REVIEW").is_some()
                     {

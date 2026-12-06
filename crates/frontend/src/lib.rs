@@ -31,6 +31,8 @@ pub mod block_information;
 pub mod block_sidewalk_labels;
 #[path = "../../../src/bin/frontend/board_selection.rs"]
 pub mod board_selection;
+#[path = "../../../src/bin/frontend/bridge_cost.rs"]
+pub mod bridge_cost;
 #[path = "../../../src/bin/frontend/business_adjustment.rs"]
 pub mod business_adjustment;
 #[path = "../../../src/bin/frontend/business_edit.rs"]
