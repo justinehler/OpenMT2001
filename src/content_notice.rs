@@ -124,8 +124,10 @@ pub const AUCTION_VOICES: &str =
     "The auction voice recordings could not be loaded, so auctions will be silent.";
 pub const AMBIENT_LIGHTS: &str = "The flashing city lights could not be loaded, so they are off.";
 pub const LANDING_LIGHTS: &str = "The airport landing lights could not be loaded, so they are off.";
-pub const MOVIES_AND_MUSIC: &str = "FFmpeg, the movie and music decoder, is missing or blocked, so movies and music are skipped.";
-pub const MOVIES_AND_MUSIC_REMEDY: &str = "Extract the download again; check that Windows or macOS security is not blocking it.";
+pub const MOVIES_AND_MUSIC: &str =
+    "FFmpeg, the movie and music decoder, is missing or blocked, so movies and music are skipped.";
+pub const MOVIES_AND_MUSIC_REMEDY: &str =
+    "Extract the download again; check that Windows or macOS security is not blocking it.";
 const FILES_REMEDY: &str = "Check your game files or supply a patch.";
 pub const PLAIN_ROWS: &[PlainRow] = &[
     PlainRow {
