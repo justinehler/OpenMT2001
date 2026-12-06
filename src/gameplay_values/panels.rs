@@ -263,3 +263,6 @@ pub const BUSINESS_MODE_CAPTION_IDS: [u32; 6] = [31, 60, 90, 86, 89, 61];
 pub const BUSINESS_INFORMATION_CAPTION_IDS: [u32; 2] = [1162, 1164];
 /// Catalog identity excluded from the business conversion selector (407970).
 pub const BUSINESS_CONVERSION_EXCLUDED_KIND: u32 = 43;
+/// Business group the Poll page stores as its map highlight key (0x410ee0);
+/// the same catalog identity (homes) the poll sampler counts at 0x48b030.
+pub const POLL_HIGHLIGHT_GROUP: u32 = 42;

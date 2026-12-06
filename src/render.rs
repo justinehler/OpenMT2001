@@ -108,6 +108,7 @@ pub enum SurfaceMode {
     /// Original mode19 smoke: SRCALPHA/INVSRCALPHA, LESSEQUAL, no depth writes.
     ChimneySmoke,
     /// Original tree state10: two-sided GREATER64 cutout, ONE/ZERO, depth writes and LESSEQUAL.
+    /// Hardware billboard fog factor is fully visible (004f4230).
     TreeFoliage,
     /// Original sun/moon textured quads, state1 with depth disabled.
     Celestial,
@@ -1061,7 +1062,7 @@ impl Renderer {
         }
         let mut uniforms = vec![0u8; bytes];
         for (index, draw) in draws.iter().enumerate() {
-            let values = camera_uniform(draw.view_projection.unwrap_or(camera), fog)?;
+            let values = camera_uniform(draw.mode, draw.view_projection.unwrap_or(camera), fog)?;
             uniforms[index * stride..index * stride + 96]
                 .copy_from_slice(bytemuck::cast_slice(&values));
         }
@@ -1161,7 +1162,8 @@ impl Renderer {
             {
                 updates.push((index, *draw));
             } else {
-                let values = camera_uniform(draw.view_projection.unwrap_or(camera), fog)?;
+                let values =
+                    camera_uniform(draw.mode, draw.view_projection.unwrap_or(camera), fog)?;
                 let uniform = self
                     .device
                     .create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -1248,7 +1250,7 @@ impl Renderer {
                     surface.mode, draw.mode
                 ),
             );
-            let values = camera_uniform(draw.view_projection.unwrap_or(camera), fog)?;
+            let values = camera_uniform(draw.mode, draw.view_projection.unwrap_or(camera), fog)?;
             let uniform = self
                 .device
                 .create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -1280,7 +1282,7 @@ impl Renderer {
             });
         }
         let expanded = expand_vertices(draw)?;
-        let values = camera_uniform(draw.view_projection.unwrap_or(camera), fog)?;
+        let values = camera_uniform(draw.mode, draw.view_projection.unwrap_or(camera), fog)?;
         if let Some(secondary) = self.retained_facade_image(draw)? {
             self.bind_retained_facade(surface, secondary);
         }
@@ -1492,7 +1494,7 @@ impl Renderer {
         }
         let mut bytes = vec![0u8; first.camera.size() as usize];
         for (draw, &camera) in scene.draws.iter().zip(cameras) {
-            let values = camera_uniform(camera, fog)?;
+            let values = camera_uniform(draw.mode, camera, fog)?;
             let offset = draw.camera_offset as usize;
             bytes[offset..offset + 96].copy_from_slice(bytemuck::cast_slice(&values));
         }
@@ -1508,7 +1510,7 @@ impl Renderer {
         fog: Option<EyeFog>,
     ) -> Result<(), String> {
         let surface = scene.draws.get(index).ok_or("missing retained surface")?;
-        let values = camera_uniform(camera, fog)?;
+        let values = camera_uniform(surface.mode, camera, fog)?;
         self.queue.write_buffer(
             &surface.camera,
             surface.camera_offset,
@@ -2232,13 +2234,21 @@ mod aspect_ui_viewport_tests {
 #[cfg(all(test, feature = "capture"))]
 mod ui_pixel_center_tests;
 
-fn camera_uniform(camera: [f32; 16], fog: Option<EyeFog>) -> Result<[f32; 24], String> {
+fn camera_uniform(
+    mode: SurfaceMode,
+    camera: [f32; 16],
+    fog: Option<EyeFog>,
+) -> Result<[f32; 24], String> {
     if !camera.into_iter().all(f32::is_finite) {
         return Err("non-finite draw camera".into());
     }
     let mut values = [0.; 24];
     values[..16].copy_from_slice(&camera);
-    if let Some(fog) = fog {
+    // 004f4230 supplies FF in the hardware billboard's specular fog byte.
+    // Retain that fully visible vertex-fog result for tree crowns. Applying
+    // city eye-depth fog here washes the already-lit foliage into the lawns.
+    // See COMPATIBILITY.md for the original's alternative table-fog path.
+    if let Some(fog) = fog.filter(|_| mode != SurfaceMode::TreeFoliage) {
         if !fog.start.is_finite() || !fog.end.is_finite() || fog.end <= fog.start {
             return Err("fog requires finite, increasing distances".into());
         }
@@ -2266,12 +2276,46 @@ fn fog_uniform_switch_preserves_enabled_bytes_and_disables_blending() {
     expected[..16].copy_from_slice(&camera);
     expected[16..22].copy_from_slice(&[64. / 255., 128. / 255., 192. / 255., 1., 100., 3000.]);
     assert_eq!(
-        camera_uniform(camera, Some(fog)).unwrap().map(f32::to_bits),
+        camera_uniform(SurfaceMode::StaticLit, camera, Some(fog))
+            .unwrap()
+            .map(f32::to_bits),
         expected.map(f32::to_bits)
     );
-    let off = camera_uniform(camera, None).unwrap();
+    let off = camera_uniform(SurfaceMode::StaticLit, camera, None).unwrap();
     assert_eq!(off[..16], camera);
     assert_eq!(off[16..], [0.; 8]);
+}
+
+#[cfg(test)]
+mod foliage_fog_tests {
+    use super::*;
+
+    #[test]
+    fn production_camera_uniform_preserves_tree_crowns_in_a_fogged_city() {
+        let camera =
+            crate::camera::projection(53., 40., 3000., 1024, 768, [0., 1., 0., 1.]).unwrap();
+        let fog = Some(EyeFog {
+            color: 0xff204080,
+            start: 100.,
+            end: 900.,
+        });
+        // These are the same material-specific uniforms used for initial
+        // preparation, surface refreshes and retained camera/daylight updates.
+        let leaves = camera_uniform(SurfaceMode::TreeFoliage, camera, fog).unwrap();
+        assert_eq!(&leaves[..16], &camera);
+        assert_eq!(&leaves[16..], &[0.; 8]);
+        for mode in [SurfaceMode::StaticLit, SurfaceMode::StaticOpaque] {
+            let city = camera_uniform(mode, camera, fog).unwrap();
+            assert_eq!(&city[..16], &camera);
+            assert_eq!(city[19], 1.);
+            assert_eq!(&city[20..22], &[100., 900.]);
+            assert_eq!(&city[16..19], &[32. / 255., 64. / 255., 128. / 255.]);
+        }
+        assert_eq!(
+            leaves,
+            camera_uniform(SurfaceMode::TreeFoliage, camera, None).unwrap(),
+        );
+    }
 }
 
 fn expand_vertices(draw: &TexturedDraw<'_>) -> Result<Vec<[f32; 14]>, String> {
@@ -2708,7 +2752,7 @@ mod depth_tests {
 
     #[test]
     #[ignore = "requires GPU"]
-    fn tree_cutout_replacement_depth_culling_and_fog() {
+    fn tree_cutout_replacement_depth_culling_and_fog_bypass() {
         let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
         if cfg!(windows) {
             descriptor.backends = wgpu::Backends::DX12;
@@ -2852,9 +2896,7 @@ mod depth_tests {
                 end: 2.,
             }),
         );
-        assert_eq!(fogged[0], 0);
-        assert!((127..=128).contains(&fogged[1]) && (127..=128).contains(&fogged[2]));
-        assert_eq!(fogged[3], 65);
+        assert_eq!(fogged, [0, 255, 0, 65]);
     }
 
     #[test]

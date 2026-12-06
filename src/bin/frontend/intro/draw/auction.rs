@@ -10,9 +10,14 @@ fn map_caption(focus: &mut camera_live::focus::Focus, hovered: Option<(usize, u3
 }
 
 fn map_graph_admitted(graph: Option<&camera_live::ui_graph::UiGraphState>) -> bool {
+    auction_panel_admitted(graph, 3)
+}
+
+/// The room's panels draw only while their group and panel are enabled.
+fn auction_panel_admitted(graph: Option<&camera_live::ui_graph::UiGraphState>, index: u8) -> bool {
     graph.is_none_or(|graph| {
         graph
-            .panel(camera_live::ui_graph::PanelId::Auction(3))
+            .panel(camera_live::ui_graph::PanelId::Auction(index))
             .ok()
             .is_some_and(|panel| {
                 graph.group(panel.group).enabled != 0
@@ -142,6 +147,7 @@ impl Intro {
             // 465490 runs the room in interface mode 1 (the tertiary group).
             // Options switches to mode 4 (49e860/4b5370), which keeps the room
             // drawn and disables that group.
+            let mut building_caption_shown = false;
             if !view.options_visible() {
                 if let Some(status) = &view.live_status {
                     if view.prompts.request().is_some()
@@ -243,6 +249,55 @@ impl Intro {
                             tooltip,
                         );
                     }
+                    // 415220 draws the block layout and asks the shared caption
+                    // to show the building under the pointer, immediately. The
+                    // caption itself is drawn last (see the end of the room).
+                    let pointer = view.pointer.map(|p| p.map(|v| v / 2));
+                    let hovered = menu.auction_panel_assets().hovered_layout_building(
+                        view.live_status.as_ref().and_then(|s| s.auction.as_ref()),
+                        auction_panel_admitted(view.ui_graph.as_ref(), 4),
+                        request.blocked,
+                        pointer,
+                    )?;
+                    let building = match (hovered, view.pointer) {
+                        (Some(caption), Some(point)) => {
+                            // An unlinked building shows the caption's empty text.
+                            let text = match caption {
+                                Some(caption) => view
+                                    .auction_panel
+                                    .building_caption_text(
+                                        caption,
+                                        &self.assets.ui_text.fonts().language,
+                                    )?
+                                    .to_vec(),
+                                None => Vec::new(),
+                            };
+                            Some((text, crate::tooltip::pointer_anchor(point)))
+                        }
+                        _ => {
+                            view.auction_panel.forget_building_caption();
+                            None
+                        }
+                    };
+                    if building != view.world_tooltip_state {
+                        view.world_tooltip = building
+                            .as_ref()
+                            .map(|(text, point)| {
+                                if text.is_empty() {
+                                    self.assets.tooltip.prepare_empty(&self.renderer, *point)
+                                } else {
+                                    self.assets.tooltip.prepare_glyphs(
+                                        &self.renderer,
+                                        self.assets.ui_text.fonts(),
+                                        text,
+                                        *point,
+                                    )
+                                }
+                            })
+                            .transpose()?;
+                        view.world_tooltip_state = building;
+                    }
+                    building_caption_shown = view.world_tooltip.is_some();
                 }
                 Self::draw_tutorial_visual(
                     &self.assets,
@@ -303,6 +358,15 @@ impl Intro {
                     &self.frame_target.color_view,
                     &self.frame_target.depth_view,
                     &panel,
+                );
+            }
+            // The shared caption is the last overlay of the frame, above every
+            // panel and prompt.
+            if building_caption_shown && let Some(tooltip) = &view.world_tooltip {
+                self.renderer.draw_overlay(
+                    &self.frame_target.color_view,
+                    &self.frame_target.depth_view,
+                    tooltip,
                 );
             }
 

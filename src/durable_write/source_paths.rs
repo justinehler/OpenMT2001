@@ -137,31 +137,39 @@ pub fn check(destination: &Path) -> io::Result<()> {
 /// stale engine records. Source data imported beside these folders is allowed.
 pub fn check_profile(root: &Path) -> io::Result<()> {
     check(root)?;
-    for folder in [
-        "campaign",
-        "options",
-        "tokens",
-        "saves",
-        "profiles",
-        "texture-overrides",
-    ] {
-        check(&root.join(folder))?;
+    for (folder, _) in crate::user_files::MANAGED_FOLDERS {
+        check_readable(&root.join(folder))?;
     }
+    // A folder the operating system will not let the engine look into (no
+    // permission, or a plain file where the folder belongs) cannot be a way
+    // to write into a protected source, so it is skipped here. The front end
+    // reports such a folder to the player by name (`user_files`).
     match fs::read_dir(root.join("profiles")) {
         Ok(entries) => {
             for entry in entries {
-                let entry = entry?;
-                let kind = entry.file_type()?;
+                let Ok(entry) = entry else { continue };
+                let Ok(kind) = entry.file_type() else {
+                    continue;
+                };
                 if kind.is_dir() || kind.is_symlink() {
-                    check(&entry.path())?;
-                    check(&entry.path().join("saves"))?;
+                    check_readable(&entry.path())?;
+                    check_readable(&entry.path().join("saves"))?;
                 }
             }
         }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) if error.raw_os_error().is_some() => {}
         Err(error) => return Err(error),
     }
     Ok(())
+}
+/// [`check`], except that a path the operating system refuses to resolve is
+/// skipped instead of failing.
+fn check_readable(destination: &Path) -> io::Result<()> {
+    match resolved(destination) {
+        Ok(_) => check(destination),
+        Err(error) if error.raw_os_error().is_some() => Ok(()),
+        Err(error) => Err(error),
+    }
 }
 /// Config writes also enforce the boundary when used outside the frontend.
 pub fn check_game(destination: &Path, game: &crate::player_config::GamePaths) -> io::Result<()> {

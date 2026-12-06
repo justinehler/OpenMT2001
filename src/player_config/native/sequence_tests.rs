@@ -37,6 +37,15 @@ impl Dialogs for Flow<'_> {
     fn retry_patch(&mut self, message: &str) -> bool {
         self.0.retry_patch(message)
     }
+    fn patch_problem(&mut self, message: &str, source: &str) -> PatchChoice {
+        self.0.patch_problem(message, source)
+    }
+    fn technical(&mut self, detail: &str) {
+        self.0.technical(detail)
+    }
+    fn offer(&mut self, message: &str, alternative: &Path) -> Offer {
+        self.0.offer(message, alternative)
+    }
     fn pick_patch(&mut self, source: &str) -> PatchChoice {
         self.0.pick_patch(source)
     }
@@ -486,19 +495,21 @@ fn every_way_to_say_no_at_the_error_questions_ends_setup_without_saving() {
     );
     assert!(result.unwrap().is_none());
     assert_eq!(titles.len(), 3);
-    // A file that is not a patch: the patch error question has the same buttons.
+    // A file that is not a patch: the patch error question stays on the patch
+    // step with "Choose another file / Skip patch / Cancel setup"; only Cancel
+    // ends setup (Windows' No is the second button, "Skip patch").
     let not_a_patch = scene.scratch.0.join("not-a-patch.exe");
     std::fs::write(&not_a_patch, b"invented bytes").unwrap();
-    for no in [Reply::Cancel, Reply::No] {
+    for no in [Reply::Cancel, Reply::Custom("Cancel setup".into())] {
         let (titles, result, backend) = scene.run(
             vec![SECOND, FIRST, FIRST, no.clone()],
             vec![Some(scene.iso.clone()), Some(not_a_patch.clone())],
         );
         assert!(result.unwrap().is_none(), "{no:?}");
-        assert_eq!(titles[3], "OpenMT2001 patch");
+        assert_eq!(titles[3], "OpenMT2001 patch", "{titles:?} {no:?}");
         assert!(matches!(
             backend.messages[3].buttons,
-            MessageButtons::OkCancel
+            MessageButtons::YesNoCancelCustom(..)
         ));
         assert!(!scene.residue().0);
         assert_eq!(scene.residue().1, 0, "the disc copy is removed again");
@@ -534,5 +545,54 @@ fn closing_storage_details_returns_to_the_report_and_cancel_there_saves_nothing(
             .map(|entries| entries.map(|e| e.unwrap().file_name()).collect())
             .unwrap_or_default();
         assert!(names.iter().all(|n| n != "config.json"), "{names:?}");
+    }
+}
+
+#[test]
+fn a_near_miss_is_offered_after_the_chooser_and_taking_it_continues_the_same_sequence() {
+    let scene = Scene::new("SETUP_SEQUENCE_NEAR_MISS");
+    let downloads = scene.scratch.0.join("Downloads");
+    std::fs::create_dir_all(&downloads).unwrap();
+    std::fs::copy(&scene.iso, downloads.join("game.iso")).unwrap();
+    // "Folder or disc" -> the folder holds only the disc image -> the offer ->
+    // "Use this one" -> copy -> skip the patch -> report -> start.
+    let (titles, result, backend) = scene.run(
+        vec![FIRST, FIRST, FIRST, SECOND, FIRST],
+        vec![Some(downloads.clone())],
+    );
+    result.unwrap().expect("setup finished");
+    assert_eq!(
+        titles,
+        [
+            "OpenMT2001 setup",
+            "OpenMT2001 setup",
+            "OpenMT2001 game storage",
+            "OpenMT2001 optional patch",
+            "OpenMT2001 setup report",
+        ]
+    );
+    assert!(
+        backend.messages[1]
+            .description
+            .contains("holds a game disc image")
+    );
+    assert!(matches!(
+        backend.messages[1].buttons,
+        MessageButtons::YesNoCancelCustom(..)
+    ));
+    assert_eq!(backend.pickers.len(), 1, "the chooser opened once");
+    // "Choose another" goes back to the first question; Cancel ends setup.
+    for (answer, again) in [(SECOND, 3), (Reply::Cancel, 2)] {
+        let scene = Scene::new("SETUP_SEQUENCE_NEAR_MISS_NO");
+        let downloads = scene.scratch.0.join("Downloads");
+        std::fs::create_dir_all(&downloads).unwrap();
+        std::fs::copy(&scene.iso, downloads.join("game.iso")).unwrap();
+        let (titles, result, _) = scene.run(
+            vec![FIRST, answer.clone(), Reply::Cancel],
+            vec![Some(downloads), None],
+        );
+        assert!(result.unwrap().is_none(), "{answer:?}");
+        assert_eq!(titles.len(), again.min(3), "{answer:?} {titles:?}");
+        assert!(!scene.residue().0);
     }
 }

@@ -1,6 +1,6 @@
 //! Auction block sketch (415220) and navigator map (4159a0).
 use super::*;
-use openmt2001::auction_panel::{Footprint, Maps};
+use openmt2001::auction_panel::{BuildingCaption, Footprint, Maps};
 
 impl Assets {
     pub fn map_bounds(&self) -> Result<[f32; 4], String> {
@@ -10,6 +10,38 @@ impl Assets {
             .find(|r| r.name == "AUCTION_MAP_AREA")
             .map(|r| r.bounds)
             .ok_or_else(|| "Missing auction map area".into())
+    }
+
+    /// What 415220 leaves on the shared caption this frame: `Some(caption)` for
+    /// the last building of the lot's chain under the pointer (640x480 space),
+    /// whose caption is `None` when it has no linked business (empty text).
+    /// Gated like the panel's draw: shown with its info, panel admitted, and
+    /// 4342c0's input block clear. The original's hit test has no modal check.
+    pub fn hovered_layout_building<'a>(
+        &self,
+        auction: Option<&'a openmt2001::auction_panel::Auction>,
+        admitted: bool,
+        blocked: bool,
+        pointer: Option<[i32; 2]>,
+    ) -> Result<Option<Option<&'a BuildingCaption>>, String> {
+        let Some(pointer) = pointer else {
+            return Ok(None);
+        };
+        let Some(maps) = auction
+            .filter(|a| admitted && !blocked && a.visible && a.info.is_some())
+            .and_then(|a| a.maps.as_ref())
+        else {
+            return Ok(None);
+        };
+        let layout = self
+            .layout
+            .regions
+            .iter()
+            .find(|r| r.name == "AUCTION_LAYOUT_AREA")
+            .map(|r| r.bounds)
+            .ok_or("Missing auction region AUCTION_LAYOUT_AREA")?;
+        Ok(hovered_building(layout, &maps.buildings, pointer)
+            .map(|index| maps.buildings[index].caption.as_ref()))
     }
 
     pub(super) fn bid_title(&self, surfaces: &mut Vec<Surface>, id: usize) -> Result<(), String> {
@@ -144,12 +176,8 @@ fn highlight_rectangles(origin: [f32; 2], center: [f32; 2], size: [f32; 2]) -> [
 }
 
 type ColoredRectangle = ([f32; 4], u32);
-fn sketch_rectangles(
-    bounds: [f32; 4],
-    color: u32,
-    buildings: &[Footprint],
-    palette: &[u32],
-) -> Result<Vec<ColoredRectangle>, String> {
+/// The frame rectangles of 415220 and the inner area its footprints fill.
+fn sketch_frame(bounds: [f32; 4], color: u32) -> (Vec<ColoredRectangle>, [f32; 4]) {
     // 4152f8 insets each edge sequentially by 1/16, then draws a
     // property-coloured frame one eighth of the remaining width/height.
     let [mut l, mut t, mut r, mut b] = bounds.map(f64::from);
@@ -160,7 +188,7 @@ fn sketch_rectangles(
     let dx = (r - l) * 0.125;
     let dy = (b - t) * 0.125;
     let rgb = color & 0xffffff | 0xdf000000;
-    let mut rectangles = vec![
+    let rectangles = vec![
         ([l as f32, t as f32, r as f32, (t + dy) as f32], rgb),
         ([l as f32, (b - dy) as f32, r as f32, b as f32], rgb),
         (
@@ -178,13 +206,28 @@ fn sketch_rectangles(
         (r - dx) as f32,
         (b - dy) as f32,
     ];
+    (rectangles, inner)
+}
+
+/// One building's rectangle inside the frame; grid Y increases upward.
+fn footprint_rectangle(inner: [f32; 4], footprint: &Footprint) -> [f32; 4] {
     let [l, t, r, b] = inner.map(f64::from);
     let w = f64::from((r - l) as f32);
     let h = f64::from((b - t) as f32);
+    let [x0, z0, x1, z1] = footprint.grid.map(f64::from);
+    let x = |n: f64| (l + w * 0.5 + (n - 3.5) * w / 7. * 0.9) as f32;
+    let y = |n: f64| (t + h * 0.5 - (n - 3.5) * h / 7. * 0.9) as f32;
+    [x(x0), y(z1 + 1.), x(x1 + 1.) - 1., y(z0) - 1.]
+}
+
+fn sketch_rectangles(
+    bounds: [f32; 4],
+    color: u32,
+    buildings: &[Footprint],
+    palette: &[u32],
+) -> Result<Vec<ColoredRectangle>, String> {
+    let (mut rectangles, inner) = sketch_frame(bounds, color);
     for footprint in buildings {
-        let [x0, z0, x1, z1] = footprint.grid.map(f64::from);
-        let x = |n: f64| (l + w * 0.5 + (n - 3.5) * w / 7. * 0.9) as f32;
-        let y = |n: f64| (t + h * 0.5 - (n - 3.5) * h / 7. * 0.9) as f32;
         let color = match footprint.character {
             Some(character) => {
                 *palette
@@ -195,9 +238,26 @@ fn sketch_rectangles(
             }
             None => 0xdf7f7f7f,
         };
-        rectangles.push(([x(x0), y(z1 + 1.), x(x1 + 1.) - 1., y(z0) - 1.], color));
+        rectangles.push((footprint_rectangle(inner, footprint), color));
     }
     Ok(rectangles)
+}
+
+/// 415220 asks the shared caption to show every building whose rectangle
+/// contains the pointer (4342c0: strict X edges, inclusive Y), in chain order;
+/// each show replaces the last, so the final containing building is the one
+/// the caption keeps. The pointer is in 640x480 space.
+pub(super) fn hovered_building(
+    layout: [f32; 4],
+    buildings: &[Footprint],
+    pointer: [i32; 2],
+) -> Option<usize> {
+    let (_, inner) = sketch_frame(layout, 0);
+    let [x, y] = pointer.map(|v| v as f32);
+    buildings.iter().rposition(|footprint| {
+        let [l, t, r, b] = footprint_rectangle(inner, footprint);
+        x < r && x > l && y <= b && y >= t
+    })
 }
 
 #[cfg(test)]
@@ -731,6 +791,119 @@ mod tests {
         }
     }
     #[test]
+    fn block_layout_hover_names_the_last_building_under_the_pointer() {
+        let assets = assets();
+        let caption = |name: &[u8], id| {
+            Some(BuildingCaption {
+                proprietor: Some(name.to_vec()),
+                name_text_id: id,
+            })
+        };
+        let maps = Maps {
+            buildings: vec![
+                Footprint {
+                    grid: [0, 0, 2, 3],
+                    character: Some(0),
+                    caption: caption(b"Alpha", 1),
+                },
+                // Overlaps the first building's lower rows; chain order wins.
+                Footprint {
+                    grid: [1, 0, 3, 1],
+                    character: None,
+                    caption: caption(b"Beta", 2),
+                },
+                Footprint {
+                    grid: [5, 5, 6, 6],
+                    character: None,
+                    caption: None,
+                },
+            ],
+            ..Default::default()
+        };
+        let layout = [5., 375., 105., 475.];
+        let (_, inner) = sketch_frame(layout, 0);
+        let centre = |index: usize| {
+            let [l, t, r, b] = footprint_rectangle(inner, &maps.buildings[index]);
+            [((l + r) / 2.) as i32, ((t + b) / 2.) as i32]
+        };
+        let auction = openmt2001::auction_panel::Auction {
+            visible: true,
+            info: Some(Info {
+                category: 7,
+                category_color: 0xff22bb44,
+                character: 0,
+                actor: b"Player\0".to_vec(),
+                price: 100,
+            }),
+            maps: Some(maps.clone()),
+            ..Default::default()
+        };
+        let at = |point| {
+            assets
+                .hovered_layout_building(Some(&auction), true, false, Some(point))
+                .unwrap()
+        };
+        // Near the top edge of the first building: only it contains the point.
+        let upper = {
+            let [l, t, r, _] = footprint_rectangle(inner, &maps.buildings[0]);
+            [((l + r) / 2.) as i32, t as i32 + 2]
+        };
+        assert_eq!(at(upper), Some(maps.buildings[0].caption.as_ref()));
+        // The overlap belongs to the later chain entry.
+        let overlap = {
+            let [_, _, r, b] = footprint_rectangle(inner, &maps.buildings[0]);
+            let [l1, t1, _, _] = footprint_rectangle(inner, &maps.buildings[1]);
+            [((l1 + r) / 2.) as i32, ((t1 + b) / 2.) as i32]
+        };
+        assert_eq!(at(overlap), Some(maps.buildings[1].caption.as_ref()));
+        // A building without a linked business is hovered with an empty caption.
+        assert_eq!(at(centre(2)), Some(None));
+        // The frame and anything outside the layout hover nothing.
+        assert_eq!(at([0, 0]), None);
+        assert_eq!(at([105, 475]), None);
+        assert_eq!(
+            hovered_building(layout, &maps.buildings, centre(2)),
+            Some(2)
+        );
+        // Gating: panel not admitted, input blocked (4342c0), no pointer, room
+        // panel hidden or without its title info or maps. A modal prompt does
+        // not gate it: the original's hit test never looks at one.
+        let point = centre(0);
+        assert!(
+            assets
+                .hovered_layout_building(Some(&auction), true, false, Some(point))
+                .unwrap()
+                .is_some()
+        );
+        for (auction, admitted, blocked, pointer) in [
+            (Some(&auction), false, false, Some(point)),
+            (Some(&auction), true, true, Some(point)),
+            (Some(&auction), true, false, None),
+            (None, true, false, Some(point)),
+        ] {
+            assert_eq!(
+                assets
+                    .hovered_layout_building(auction, admitted, blocked, pointer)
+                    .unwrap(),
+                None
+            );
+        }
+        let mut hidden = auction.clone();
+        hidden.visible = false;
+        let mut untitled = auction.clone();
+        untitled.info = None;
+        let mut unmapped = auction.clone();
+        unmapped.maps = None;
+        for room in [&hidden, &untitled, &unmapped] {
+            assert_eq!(
+                assets
+                    .hovered_layout_building(Some(room), true, false, Some(point))
+                    .unwrap(),
+                None
+            );
+        }
+    }
+    #[test]
     fn production_auction_hud_draws_both_maps_footprints_and_bid_labels() {
         let assets = assets();
         let info = Info {
@@ -763,10 +936,12 @@ mod tests {
                 Footprint {
                     grid: [0, 0, 2, 3],
                     character: Some(0),
+                    caption: None,
                 },
                 Footprint {
                     grid: [4, 4, 6, 6],
                     character: None,
+                    caption: None,
                 },
             ],
             tick: 15,

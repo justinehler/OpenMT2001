@@ -105,6 +105,15 @@ impl SourceSpec {
                 .into(),
         })
     }
+    /// One short line: what kind of source, which version, which language.
+    pub fn summary(&self) -> String {
+        format!(
+            "Found: {}, version {}, {}.",
+            self.kind,
+            self.version,
+            language_name(&self.locale)
+        )
+    }
     pub fn description(&self) -> String {
         format!(
             "Found: {}; version: {}; {}.\nFiles: '{}'\nOriginal files stay unchanged.",
@@ -131,6 +140,19 @@ pub struct SetupReport {
 impl SetupReport {
     pub fn inspect(source: SourceSpec, paths: &GamePaths) -> Result<Self, String> {
         paths.validate()?;
+        // Everything the engine reads must be there before "Start game" is
+        // offered; files it can start without are reported instead.
+        let mut findings = Vec::new();
+        for group in super::content::missing(paths, false) {
+            if group.fatal {
+                return Err(super::problem::explain_files(
+                    &group.files,
+                    format!("Game files missing: {}", group.files.join(", ")),
+                )
+                .into_error());
+            }
+            findings.push(super::content::optional_note(&group.files));
+        }
         let hash = discovery::digest(&paths.executable)?;
         Ok(Self {
             revision: 1,
@@ -139,7 +161,7 @@ impl SetupReport {
             effective_executable_sha256: hash,
             paths: paths.clone(),
             patch_applied: false,
-            findings: Vec::new(),
+            findings,
         })
     }
     /// The final question. System dialogs cannot scroll, so this stays a few
@@ -159,6 +181,13 @@ impl SetupReport {
                 (version, true) => format!("Will use: version {version}, with your patch."),
                 (version, false) => format!("Will use: version {version}."),
             },
+        );
+        // Files the game can start without, but a person should know are gone.
+        lines.extend(
+            self.findings
+                .iter()
+                .filter(|finding| finding.starts_with("Missing:"))
+                .cloned(),
         );
         format!(
             "{}\n\nSave setup and start? Cancel keeps your previous setup.",

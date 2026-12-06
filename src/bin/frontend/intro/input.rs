@@ -17,7 +17,18 @@ impl Intro {
     ) -> bool {
         let _scope = self.assets.inputs.capabilities.enter();
         if self.end_failure.is_some() {
-            if end_failure::dismisses(event) {
+            if let Some(armed) = &mut self.notice_armed {
+                // A notice about the player's files stands until the player
+                // answers it: a release whose press came before it appeared
+                // (the click that skipped the intro) does not count.
+                if end_failure::presses(event) {
+                    *armed = true;
+                }
+                if end_failure::dismisses(event) && (!end_failure::releases(event) || *armed) {
+                    self.end_failure = None;
+                    self.notice_armed = None;
+                }
+            } else if end_failure::dismisses(event) {
                 self.end_failure = None;
             }
             return end_failure::consumes(event);
@@ -2512,6 +2523,9 @@ impl Inspection {
 #[cfg(test)]
 #[path = "pause_gate_tests.rs"]
 mod pause_gate_tests;
+#[cfg(test)]
+#[path = "room_prompt_input_tests.rs"]
+mod room_prompt_input_tests;
 
 /// 0x409ec0 builds this report without a wheel indicator. Other overlays
 /// retain their own wheel recipient when the resident body is not active.

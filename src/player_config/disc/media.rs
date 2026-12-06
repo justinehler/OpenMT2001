@@ -53,8 +53,9 @@ impl Media {
                     super::safe_name(&name)?;
                     let metadata = fs::symlink_metadata(entry.path())?;
                     if !metadata.is_dir() && !metadata.is_file() {
-                        return Err(super::invalid(
-                            "Disc folders must not contain symlinks or special files",
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            super::problem::Link(name),
                         ));
                     }
                     entries.push(Entry {
@@ -98,14 +99,15 @@ impl Media {
             let found = found.ok_or_else(|| {
                 io::Error::new(
                     io::ErrorKind::NotFound,
-                    format!("Missing disc file: {relative}"),
+                    super::problem::MissingFiles(vec![relative.to_owned()]),
                 )
             })?;
             path = found.path();
             let metadata = fs::symlink_metadata(&path)?;
             if !metadata.is_file() && !metadata.is_dir() {
-                return Err(super::invalid(
-                    "Disc symlinks and special files are unsupported",
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    super::problem::Link(name.to_owned()),
                 ));
             }
         }

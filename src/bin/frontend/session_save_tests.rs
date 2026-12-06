@@ -217,6 +217,23 @@ fn retained_save_host_roundtrip_and_delayed_terms() {
             assert_eq!(resumed.build_random_state,session.build_random_state);
             let ext=extension::Extension::parse(&save).unwrap().unwrap();
             assert_eq!(ext.version,4);
+            // The extension is written under the tag the original's loader skips.
+            // A save from before that change holds the same section under the old
+            // tag and must restore to the same session.
+            let ext_at=save.sections.iter().find(|s|s.tag==extension::TAG).unwrap().offset;
+            assert!(!save.sections.iter().any(|s|s.tag==extension::LEGACY_TAG));
+            let mut old_tag=loaded.clone();
+            old_tag[ext_at..ext_at+4].copy_from_slice(&extension::LEGACY_TAG.to_le_bytes());
+            let old_tag_save=SaveFile::parse(&old_tag).unwrap();
+            assert_eq!(extension::Extension::parse(&old_tag_save).unwrap().unwrap().records,ext.records);
+            let mut from_old_tag=Session::load_original(inputs(),policy(),&old_tag).unwrap();
+            let old_tag_metadata=from_old_tag.restore_v2_extension(&old_tag_save, crate::compatibility::Mode::Modern).unwrap().unwrap();
+            assert_eq!(old_tag_metadata.profile_filename,metadata.profile_filename);
+            assert_eq!(from_old_tag.world.clock,resumed.world.clock);
+            assert_eq!(from_old_tag.world.ledgers.businesses,resumed.world.ledgers.businesses);
+            assert_eq!(from_old_tag.world.pending_world.to_bytes(),resumed.world.pending_world.to_bytes());
+            assert_eq!(from_old_tag.build_random_state,resumed.build_random_state);
+            assert_eq!(from_old_tag.script_random_state,resumed.script_random_state);
             // Rebuild actual legacy record sets, rather than claiming the new
             // placement stream can be derived from their other RNG records.
             for legacy_version in [1,2,3] {

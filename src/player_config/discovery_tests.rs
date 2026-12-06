@@ -32,6 +32,15 @@ pub(in crate::player_config) fn tree(root: &Path) -> GamePaths {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, super::super::validation::tests::bytes(name)).unwrap();
     }
+    // Setup also needs everything the engine reads at startup and city load.
+    for item in super::super::content::engine_content() {
+        let relative = item.path.replacen("Standard", "gamedata", 1);
+        let path = root.join(&relative);
+        if !path.exists() {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, super::super::validation::tests::bytes(&relative)).unwrap();
+        }
+    }
     discover(root, None).unwrap()
 }
 #[test]
@@ -208,9 +217,9 @@ fn source_failures_keep_diagnoses_and_explain_detected_version_support() {
     let temp = tempfile::tempdir().unwrap();
     let pieces = temp.path().join("pieces");
     fs::create_dir_all(pieces.join("Standard")).unwrap();
-    let error = super::super::disc::detect(&pieces).err().unwrap();
-    assert!(error.contains("installer or patch"), "{error}");
-    assert!(error.contains("only a patch"), "{error}");
+    let error = super::super::disc::detect(&pieces).err().unwrap().message;
+    assert!(error.contains("installer or patch pieces"), "{error}");
+    assert!(error.contains("not the whole game"), "{error}");
     let paths = tree(&temp.path().join("source"));
     let source =
         super::super::setup_report::SourceSpec::inspect(&paths.assets, &paths, true).unwrap();

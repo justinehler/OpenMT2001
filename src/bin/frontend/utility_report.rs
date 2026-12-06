@@ -303,6 +303,9 @@ impl View {
             self.property_control_hover = None;
             self.property_control_pressed = None;
             self.property_amount_repeat.cancel();
+            // 4021f8..402214 starts the Offer Price at the new block's guide
+            // price whenever the selected block changes.
+            self.property_amount_initialized = false;
             if category.is_some() {
                 self.refresh_property_offer();
             }

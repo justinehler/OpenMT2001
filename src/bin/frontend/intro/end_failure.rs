@@ -20,6 +20,66 @@ impl Intro {
     }
 }
 
+impl Intro {
+    /// Shows the next notice about the player's own files in the same modal,
+    /// one at a time, once the menu is up. Dismissing one shows the next.
+    pub(super) fn show_user_notice(&mut self) -> Result<(), String> {
+        if self.end_failure.is_some() || self.loading.is_some() || self.inspection.is_some() {
+            return Ok(());
+        }
+        let Some(menu) = &mut self.menu else {
+            return Ok(());
+        };
+        if let Some(text) = menu.take_user_notice() {
+            eprintln!("[Files] {text}");
+            self.end_failure = Some(menu.frontend_prompt_assets().prepare_request(
+                &self.renderer,
+                notice_request(&text),
+                [0., 0.],
+                None,
+            )?);
+            self.notice_armed = Some(false);
+        }
+        Ok(())
+    }
+}
+
+/// The modal for a notice about the player's files: the engine's own title and
+/// words, one button (the one the Load Game refusals use).
+fn notice_request(text: &str) -> crate::prompt::Request {
+    let literal = |text: &str| -> std::sync::Arc<[u8]> {
+        // Percent signs would be read as format escapes.
+        text.bytes()
+            .flat_map(|byte| {
+                if byte == b'%' {
+                    vec![byte, byte]
+                } else {
+                    vec![byte]
+                }
+            })
+            .collect::<Vec<_>>()
+            .into()
+    };
+    crate::prompt::Request {
+        script: Some(crate::prompt::ScriptText {
+            title: Some(literal("Your files")),
+            body: Some(literal(text)),
+            format_value: 0,
+            timeout: false,
+        }),
+        dialog: Some(crate::human_dialog::Dialog {
+            buttons: [0x59b, 0],
+            button_count: 1,
+            timeout: false,
+            ..Default::default()
+        }),
+        title: 0,
+        body: 0,
+        dismissal_id: 0,
+        card: None,
+    }
+}
+
 pub(super) fn dismisses(event: &winit::event::WindowEvent) -> bool {
     use winit::{event::*, keyboard::*};
     match event {
@@ -42,6 +102,32 @@ pub(super) fn dismisses(event: &winit::event::WindowEvent) -> bool {
         } => true,
         _ => false,
     }
+}
+
+/// A left button press.
+pub(super) fn presses(event: &winit::event::WindowEvent) -> bool {
+    use winit::event::*;
+    matches!(
+        event,
+        WindowEvent::MouseInput {
+            button: MouseButton::Left,
+            state: ElementState::Pressed,
+            ..
+        }
+    )
+}
+
+/// A left button release.
+pub(super) fn releases(event: &winit::event::WindowEvent) -> bool {
+    use winit::event::*;
+    matches!(
+        event,
+        WindowEvent::MouseInput {
+            button: MouseButton::Left,
+            state: ElementState::Released,
+            ..
+        }
+    )
 }
 
 pub(super) fn consumes(event: &winit::event::WindowEvent) -> bool {
@@ -81,5 +167,21 @@ mod tests {
             assert!(consumes(&event));
             assert_eq!(dismisses(&event), state == ElementState::Released);
         }
+    }
+
+    #[test]
+    fn a_notice_about_files_needs_a_press_before_a_release_answers_it() {
+        let mouse = |state| WindowEvent::MouseInput {
+            device_id: DeviceId::dummy(),
+            state,
+            button: MouseButton::Left,
+        };
+        assert!(presses(&mouse(ElementState::Pressed)) && !releases(&mouse(ElementState::Pressed)));
+        assert!(
+            releases(&mouse(ElementState::Released)) && !presses(&mouse(ElementState::Released))
+        );
+        // The release that ends the click which skipped the intro is still a
+        // dismissing event on its own, which is why the notice is armed first.
+        assert!(dismisses(&mouse(ElementState::Released)));
     }
 }

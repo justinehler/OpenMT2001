@@ -25,6 +25,7 @@ impl Token {
         }
     }
     pub fn save(self, path: &Path) -> Result<(), String> {
+        openmt2001::user_files::check_writable(path)?;
         openmt2001::durable_write::create_directories(
             path.parent().ok_or("Token directory missing")?,
         )
@@ -32,6 +33,28 @@ impl Token {
         let mut bytes = b"MTTOK001".to_vec();
         bytes.push(self.0);
         openmt2001::durable_write::write(path, &bytes).map_err(|e| e.to_string())
+    }
+}
+/// The player's token as the front end opens it. A token file that cannot be
+/// read is kept under another name and the first token is used; the second
+/// value is the notice that says so.
+pub fn load_or_keep(path: &Path) -> (usize, Option<String>) {
+    match Token::load(path) {
+        Ok(token) => (token.index(), None),
+        Err(reason) => {
+            eprintln!(
+                "Preferred token {} cannot be used: {reason}",
+                path.display()
+            );
+            let kept = openmt2001::user_files::keep_or_block(path);
+            let notice = openmt2001::user_files::player_file_damaged(
+                path,
+                "token choice",
+                "the first token is used",
+                &kept,
+            );
+            (0, Some(notice))
+        }
     }
 }
 pub fn path(root: &Path, name: &[u8]) -> PathBuf {
@@ -54,6 +77,27 @@ pub fn clear(root: &Path, name: &[u8]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_damaged_token_file_is_kept_and_the_first_token_used() {
+        let scratch_root = openmt2001::fixtures::ScratchDirectory::new("PREFERRED_TOKEN_DAMAGED");
+        let file = path(&scratch_root.0, b"Ann");
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        for bytes in [vec![1u8, 2, 3], Vec::new(), b"MTTOK001\x63".to_vec()] {
+            fs::write(&file, &bytes).unwrap();
+            let (token, notice) = load_or_keep(&file);
+            assert_eq!(token, 0);
+            let notice = notice.unwrap();
+            assert!(notice.contains("token choice file"), "{notice}");
+            assert!(notice.contains(".damaged"), "{notice}");
+            assert!(!file.exists());
+            let moved = file.with_extension("bin.damaged");
+            assert_eq!(fs::read(&moved).unwrap(), bytes);
+            fs::remove_file(moved).unwrap();
+        }
+        Token::new(4).unwrap().save(&file).unwrap();
+        assert_eq!(load_or_keep(&file), (4, None));
+    }
+
     #[test]
     fn persistence_isolation_cleanup_and_default() {
         let scratch_root = openmt2001::fixtures::ScratchDirectory::new("PREFERRED_TOKEN");

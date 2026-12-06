@@ -41,6 +41,7 @@ pub mod housing;
 pub mod hover_colour;
 pub mod human_dialog;
 pub mod installshield;
+pub mod instance_lock;
 pub mod iso9660;
 pub mod light_halos;
 pub mod light_pools;
@@ -174,6 +175,7 @@ pub mod font;
 pub mod render_scene;
 pub mod ui_button;
 pub mod ui_mesh;
+pub mod user_files;
 
 #[cfg(feature = "lua4")]
 pub mod map_script;

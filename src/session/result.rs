@@ -203,7 +203,7 @@ impl Session<'_> {
             .content_join(folder)
             .content_join("hub.lua");
         let source = crate::stall::read(&path, crate::stall_site!("scenario script file read"))
-            .map_err(|e| format!("{}: {e}", path.display()))?;
+            .map_err(|e| e.to_string())?;
         let medallions = self.landlord_medallion_characters()?;
         let mut presentation = ResultPresentation::new(sequence, characters);
         presentation.medallion_characters = medallions;

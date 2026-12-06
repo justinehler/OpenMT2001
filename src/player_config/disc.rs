@@ -1,5 +1,7 @@
 //! Read-only disc setup. Planning writes nothing; extraction uses a fresh private
 //! staging directory on every attempt. Only verified data can enter config.
+use super::nearby::{self, Nearby};
+use super::problem::{self, Cause, Problem};
 use super::{Config, GamePaths};
 use crate::content_path::ContentPath as _;
 use crate::installshield::{Cabinet, Selection, Source};
@@ -33,19 +35,83 @@ pub enum Detected {
     Disc(Box<DiscPlan>),
 }
 /// Detects one folder (mounted media, copied disc or installed game) or ISO.
-/// No source file is ever opened for writing or launched.
-pub fn detect(path: &Path) -> Result<Detected, String> {
+/// No source file is ever opened for writing or launched. A rejection is
+/// already in plain words; the technical text rides beside it.
+pub fn detect(path: &Path) -> Result<Detected, Problem> {
     let folder_error = if path.is_dir() {
         match super::discover(path, None) {
-            Ok(paths) => return Ok(Detected::Installed(paths)),
+            Ok(paths) => return installed(paths),
             Err(error) => Some(error),
         }
     } else {
         None
     };
-    DiscPlan::open(path).map(|p| Detected::Disc(Box::new(p))).map_err(|error| {
-        let folder = folder_error.map(|error| format!("\n\nFolder check: {error}")).unwrap_or_default();
-        format!("Cannot read complete game files from '{}'.{folder}\n\nDisc/image check: {error}\n\nChoose the installed folder containing mc.exe and gamedata, the top-level folder of your original disc, or an ISO image of that disc. If you have only a patch, locate your own full copy first.", super::setup_report::display_path(path))
+    match DiscPlan::open(path) {
+        Ok(plan) => Ok(Detected::Disc(Box::new(plan))),
+        Err(error) => {
+            let technical = format!(
+                "Cannot read game files from '{}'. Folder check: {}. Disc/image check: {error}.",
+                super::setup_report::display_path(path),
+                folder_error.as_deref().unwrap_or("not a folder")
+            );
+            let mut cause = problem::classify(&error);
+            // A folder of installer or patch pieces fails the disc check too,
+            // but that check says only "no disc here".
+            if cause == Cause::NoGame
+                && folder_error
+                    .as_deref()
+                    .is_some_and(|text| text.contains("installer or patch pieces"))
+            {
+                cause = Cause::InstallerPieces;
+            }
+            Err(problem::explain(path, &cause, technical))
+        }
+    }
+}
+/// An installed folder passes only when everything the engine reads is there
+/// (a patch may still add the language banks): the player is told before any
+/// question about a patch, not after.
+fn installed(paths: GamePaths) -> Result<Detected, Problem> {
+    let gaps = super::content::missing(&paths, true);
+    match gaps.into_iter().find(|group| group.fatal) {
+        None => Ok(Detected::Installed(paths)),
+        Some(group) => Err(problem::explain_files(
+            &group.files,
+            format!(
+                "Installed folder '{}' is missing: {}",
+                paths.assets.display(),
+                group.files.join(", ")
+            ),
+        )),
+    }
+}
+
+/// A rejected pick with what sits beside it: a message that names it, and the
+/// one choice setup can safely offer instead.
+pub struct Rejected {
+    pub problem: Problem,
+    pub offer: Option<PathBuf>,
+}
+/// `detect`, then a bounded look next to a rejected pick (#1429).
+pub fn detect_with_hint(path: &Path) -> Result<Detected, Rejected> {
+    detect(path).map_err(|problem| {
+        let found = nearby::look(path, |candidate| detect(candidate).is_ok());
+        match found {
+            Some(found) => {
+                let offer = match &found {
+                    Nearby::Use { path, .. } => Some(path.clone()),
+                    _ => None,
+                };
+                Rejected {
+                    problem: nearby::explain(path, &found, problem.technical),
+                    offer,
+                }
+            }
+            None => Rejected {
+                problem,
+                offer: None,
+            },
+        }
     })
 }
 
@@ -173,59 +239,28 @@ impl DiscPlan {
             }
         }
         // Required engine inputs are checked before allocating any data directory.
-        for required in [
-            "Standard/Screens/DeepRed.tga",
-            "Standard/infogrames.mpg",
-            "Standard/sound/high/spot_any_ui_lightclick.wav",
-            "scripts/MAPS/intromap.lua",
-            "max/archive.DIR",
-            "max/archive.bin",
-            "max/BuildEditorModels/BuildFile.dat",
-        ] {
-            if !seen.contains(&required.to_lowercase()) {
-                return Err(io::Error::new(
-                    io::ErrorKind::NotFound,
-                    format!("Incomplete disc: missing {required}"),
-                ));
-            }
+        // A disc must hold every file, including the ones an installed copy may
+        // lack: a disc without them is cut short or damaged.
+        let mut missing: Vec<String> = super::content::engine_content()
+            .into_iter()
+            .map(|item| item.path)
+            .filter(|path| !seen.contains(&path.to_lowercase()))
+            .collect();
+        match language_path(&items) {
+            Some(language) => missing.extend(
+                super::content::language_content()
+                    .iter()
+                    .map(|(name, _)| *name)
+                    .filter(|name| !seen.contains(&path_key(&language.join(name))))
+                    .map(|name| format!("language/{name}")),
+            ),
+            None => missing.push("language/usa/tycoon.bin".into()),
         }
-        let required_scripts = [
-            "ai",
-            "auctioncamera",
-            "blocksettings",
-            "buildingsettings",
-            "businesssettings",
-            "commoditysettings",
-            "default",
-            "general",
-            "hub",
-            "sound",
-        ];
-        let mut required = vec![
-            "parameters/parameter.prm".to_owned(),
-            "parameters/timetable.prm".to_owned(),
-            "scripts/FLYBY1/hub.lua".to_owned(),
-        ];
-        required.extend(
-            (1930..=2000)
-                .step_by(10)
-                .map(|year| format!("parameters/{year}.prm")),
-        );
-        required.extend(required_scripts.map(|name| format!("scripts/DEFAULT/{name}.lua")));
-        for path in required {
-            if !seen.contains(&path.to_lowercase()) {
-                return Err(io::Error::new(
-                    io::ErrorKind::NotFound,
-                    format!("Incomplete disc: missing {path}"),
-                ));
-            }
-        }
-        let language = language_path(&items)
-            .ok_or_else(|| invalid("Incomplete disc: missing language banks and loading images"))?;
-        for name in ["tycoon.off", "tycoon.bin", "Warning.tga", "loading.tga"] {
-            if !seen.contains(&path_key(&language.join(name))) {
-                return Err(invalid("Incomplete disc language files"));
-            }
+        if !missing.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                super::problem::MissingFiles(missing),
+            ));
         }
         Ok(Self {
             cabinet,

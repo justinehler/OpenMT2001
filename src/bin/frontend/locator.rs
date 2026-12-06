@@ -129,6 +129,8 @@ pub struct Assets {
     prestige_star: Surface,
     people_dot: Surface,
     rights_icon: Surface,
+    /// Generic image 92 (slot 0x68af98): the polled-block marker of 0x42b180.
+    poll_marker: Surface,
     people_palette: [u32; 3],
     text_palette: [u32; 18],
     people_arrows: [[Surface; 3]; 2],
@@ -821,6 +823,7 @@ impl Assets {
             people_selector,
             prestige_star: Surface::from_cached_texture(&generic.textures[109]),
             rights_icon: Surface::from_cached_texture(&generic.textures[91]),
+            poll_marker: Surface::from_cached_texture(&generic.textures[92]),
             text_palette: image
                 .game_data()?
                 .get(openmt2001::game_data::panels::TEXT_PALETTE)
@@ -3012,6 +3015,19 @@ impl Assets {
                 surfaces.insert(before_panel, draw);
             }
         }
+        // 0x40fa00 tab 3 / 0x4120f0 draw the polled block's pulsing image
+        // from the City window draw, after the map panel and its brackets.
+        if d_body
+            && let Some(id) = state.poll_marker_category()
+            && let Some(marker) = self.poll_marker(id, &scene.camera, canvas, state.flash_tick)
+        {
+            let before_panel = surfaces.len().saturating_sub(if state.body_open() {
+                self.base.len()
+            } else {
+                0
+            });
+            surfaces.insert(before_panel, marker);
+        }
         let mut world_surfaces = std::mem::take(&mut surfaces);
         if c_body {
             surfaces = if state.body_open() {
@@ -3665,6 +3681,36 @@ impl Assets {
             crate::player_info::period_layout(self.bounds, [texture.width, texture.height]);
         [left, right]
     }
+    /// 0x42b180: the poll-selection image centred on the polled block's
+    /// projected point, tinted white with alpha from the command tick.
+    fn poll_marker(
+        &self,
+        id: usize,
+        camera: &[f32; 16],
+        canvas: [f32; 2],
+        tick: u32,
+    ) -> Option<Surface> {
+        let [x, z] = *self.category_centers.get(id)?;
+        let clip = glam::Mat4::from_cols_array(camera) * glam::Vec4::new(x, 0., z, 1.);
+        if clip.w <= 0. || clip.z < 0. || clip.z > clip.w {
+            return None;
+        }
+        let point = world_overlay_point(clip, canvas);
+        let half = [
+            (self.poll_marker.width as i32 / 2) as f32,
+            (self.poll_marker.height as i32 / 2) as f32,
+        ];
+        let tint = poll_marker_alpha(tick) << 24 | 0x00ff_ffff;
+        let mut marker = self.poll_marker.clone();
+        let [l, t] = [point[0] - half[0], point[1] - half[1]];
+        let [r, b] = [point[0] + half[0], point[1] + half[1]];
+        marker.quad(
+            [[l, t], [l, b], [r, b], [r, t]],
+            [[0., 0.], [0., 1.], [1., 1.], [1., 0.]],
+            [tint; 4],
+        );
+        Some(marker)
+    }
     fn footprints(&self, state: &Locator, scene: &Scene) -> Result<Surface, String> {
         self.footprints_graph(state, scene, None)
     }
@@ -3679,32 +3725,45 @@ impl Assets {
         if !layers.footprints {
             return Ok(surface);
         }
-        if !layers.locate_highlight {
+        if !layers.locate_highlight && !layers.poll_highlight {
             return city_information_footprints(
                 &self.owner_palette,
                 &scene.inspection_buildings,
                 colors,
             );
         }
-        let selected = state.world_selected()?;
         let catalog = state
             .strategic_state
             .as_ref()
             .map(|s| &s.input.catalog)
             .or(state.catalog.as_ref())
             .or(scene.saved_business_catalog.as_ref());
-        let owned = state
-            .strategic_state
-            .as_ref()
-            .and_then(|s| (s.owned_index != u32::MAX).then_some(s.owned_index))
-            .or_else(|| match state.hover {
-                Some(Action::OwnedBusiness(index)) => scene
-                    .inspection_buildings
-                    .get(index)
-                    .and_then(|b| b.runtime_slot.or(b.saved_slot))
-                    .and_then(|slot| state.activity_owned_reference(slot)),
-                _ => None,
-            });
+        // The Poll page flashes the one group its page setup stores as the
+        // key; no commodity or owned-business key is live there.
+        let (selected, commodity, owned) = if layers.locate_highlight {
+            (
+                state.world_selected()?,
+                state.commodity,
+                state
+                    .strategic_state
+                    .as_ref()
+                    .and_then(|s| (s.owned_index != u32::MAX).then_some(s.owned_index))
+                    .or_else(|| match state.hover {
+                        Some(Action::OwnedBusiness(index)) => scene
+                            .inspection_buildings
+                            .get(index)
+                            .and_then(|b| b.runtime_slot.or(b.saved_slot))
+                            .and_then(|slot| state.activity_owned_reference(slot)),
+                        _ => None,
+                    }),
+            )
+        } else {
+            (
+                Some(openmt2001::gameplay_values::panels::POLL_HIGHLIGHT_GROUP),
+                false,
+                None,
+            )
+        };
         for building in &scene.inspection_buildings {
             let base = if let Some(colors) = colors {
                 let slot = building
@@ -3721,7 +3780,7 @@ impl Assets {
                 building,
                 catalog,
                 base,
-                state.commodity,
+                commodity,
                 selected,
                 owned,
                 state.flash_tick,
@@ -4103,6 +4162,8 @@ struct MapLayers {
     citizen_dots: bool,
     footprints: bool,
     locate_highlight: bool,
+    /// 0x410ee0 stores the home group as the Poll page's highlight key.
+    poll_highlight: bool,
 }
 
 impl Locator {
@@ -4121,6 +4182,7 @@ impl Locator {
             // 0x410260 clears business/commodity keys; 0x411960..0x411977
             // limits the owned-business selection to the first Locator tab.
             locate_highlight: open && !self.city_info && !self.player_info && !self.poll_info,
+            poll_highlight: open && self.poll_info && !self.city_info && !self.player_info,
         }
     }
 
@@ -4151,10 +4213,23 @@ impl Locator {
     /// Observe the session clock at an interface update, never render wall time.
     /// 4b7770 samples global822d40, including while game time is paused.
     pub fn observe_flash_tick(&mut self, tick: u32) {
-        if flash_white(tick) != flash_white(self.flash_tick) {
+        if flash_white(tick) != flash_white(self.flash_tick)
+            || (self.poll_marker_category().is_some()
+                && poll_marker_alpha(tick) != poll_marker_alpha(self.flash_tick))
+        {
             self.dirty = true;
         }
         self.flash_tick = tick;
+    }
+    /// 0x40fa00 tab 3 draws the marker while the player's poll was taken and
+    /// the page's poll guard is valid; 0x411d00 sets both for any clicked
+    /// block, and 0x48b030 takes the poll even when nobody lives there.
+    fn poll_marker_category(&self) -> Option<usize> {
+        if !(self.body_open() && self.poll_info) {
+            return None;
+        }
+        let category = self.poll_category?;
+        self.polls.as_ref()?.get(category).map(|_| category)
     }
     fn white_people(&self, report_mode: u32) -> bool {
         if let Some(state) = &self.strategic_state {
@@ -5150,6 +5225,16 @@ fn paint_locate_row(
     )
 }
 
+fn linked_record(building: &openmt2001::render_scene::InspectionBuilding) -> Option<&[u8; 0x220]> {
+    building
+        .business()
+        .map(|b| &b.record)
+        .or_else(|| building.initialized_apartment.as_ref().map(|b| &b.record))
+}
+fn linked_business(building: &openmt2001::render_scene::InspectionBuilding) -> bool {
+    linked_record(building).is_some()
+}
+
 // 4b7950 resolves apartments as well as retail/landscape businesses. Match
 // every building by business+4, offered commodity, or selected business+210.
 fn locate_footprint_color(
@@ -5161,10 +5246,7 @@ fn locate_footprint_color(
     owned: Option<u32>,
     tick: u32,
 ) -> u32 {
-    let record = building
-        .business()
-        .map(|b| &b.record)
-        .or_else(|| building.initialized_apartment.as_ref().map(|b| &b.record));
+    let record = linked_record(building);
     let Some(record) = record else {
         // 4b7a8d: scenery without a business link retains the white fallback.
         return 0xffffffff;
@@ -5188,6 +5270,11 @@ fn locate_footprint_color(
     } else {
         type_color(base, kind, selected, tick)
     }
+}
+/// 0x42b180 stores tick*10 and shifts it into the top byte, so only the low
+/// byte survives: a rising ramp that wraps every 25.6 ticks.
+fn poll_marker_alpha(tick: u32) -> u32 {
+    tick.wrapping_mul(10) & 255
 }
 // 4b77b5..4b77ce: white for 17..31, owner colour for 0..16.
 fn flash_white(tick: u32) -> bool {
@@ -5258,6 +5345,11 @@ fn city_information_footprints(
 ) -> Result<Surface, String> {
     let mut surface = Surface::solid();
     for building in buildings {
+        // 4b7a8d: every page paints a building with no linked business white.
+        if !linked_business(building) {
+            append_footprint(&mut surface, building, 0xffffffff);
+            continue;
+        }
         let color = if let Some(colors) = colors {
             let slot = building
                 .runtime_slot
@@ -5707,6 +5799,15 @@ mod tests {
         // Apartments retain their owner's colour even without a retail record.
         buildings[3].kind = 1;
         buildings[3].initialized_business = None;
+        for building in [2, 3] {
+            buildings[building].initialized_apartment =
+                Some(openmt2001::render_scene::InitializedApartmentInspection {
+                    slot: building,
+                    name_text_id: 0,
+                    record: [0; 0x220],
+                    owner_character: buildings[building].saved_owner_character,
+                });
+        }
         let surface = city_information_footprints(&palette, &buildings, None).unwrap();
         assert_eq!(surface.vertices.len(), 24);
         assert_map_rect(&surface, 0, [67., 167., 83., 193.], palette[0]);
@@ -5721,6 +5822,20 @@ mod tests {
         let surface = city_information_footprints(&palette, &buildings, None).unwrap();
         assert_eq!(surface.vertices.len(), 18);
         assert_map_rect(&surface, 0, [97., 167., 103., 183.], palette[0]);
+
+        // 4b7a8d: a building with no linked business is white on every page,
+        // whatever its owner or live colour, with or without the live colours.
+        let mut scenery = map_building([8, 0, 1, 1], Some(2), 7);
+        scenery.initialized_business = None;
+        buildings.push(scenery);
+        let surface = city_information_footprints(&palette, &buildings, None).unwrap();
+        assert_eq!(surface.vertices.len(), 24);
+        assert_map_rect(&surface, 3, [147., 167., 153., 173.], 0xffffffff);
+        let mut live = [0xff123456; 600];
+        live[7] = 0xff654321;
+        let surface = city_information_footprints(&palette, &buildings, Some(&live)).unwrap();
+        assert_map_rect(&surface, 3, [147., 167., 153., 173.], 0xffffffff);
+        buildings.pop();
 
         // The live graph's colours use pool slots, not the scene's draw order.
         let mut colors = [0; 600];
@@ -7261,6 +7376,7 @@ pub mod refresh_ui_tests {
                             citizen_dots: open,
                             footprints: open,
                             locate_highlight: open && page == Action::Toggle,
+                            poll_highlight: open && page == Action::Poll,
                         },
                         "page {page:?}, Locator tab {tab}, open {open}"
                     );
@@ -7286,6 +7402,7 @@ pub mod refresh_ui_tests {
                         citizen_dots: open,
                         footprints: open && (mode == 0 || mode == 2),
                         locate_highlight: false,
+                        poll_highlight: false,
                     },
                     "City Information mode {mode}, open {open}"
                 );
@@ -8549,6 +8666,7 @@ impl Assets {
             prestige_star: crate::ui::Surface::solid(),
             people_dot: crate::ui::Surface::solid(),
             rights_icon: crate::ui::Surface::solid(),
+            poll_marker: crate::ui::Surface::solid(),
             people_palette: std::array::from_fn(|_| Default::default()),
             text_palette: std::array::from_fn(|_| Default::default()),
             people_arrows: std::array::from_fn(|_| {

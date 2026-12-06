@@ -362,7 +362,7 @@ mod tests {
                 &file,
                 GamePaths::default(),
                 &mut ui,
-                || panic!("installed source needs no extraction"),
+                || Ok(temp.path().join("data")),
                 &mut config,
                 &[],
             )
@@ -447,7 +447,7 @@ mod tests {
         assert!(
             ui.error
                 .unwrap()
-                .contains("Cannot read complete game files")
+                .contains("does not look like Monopoly Tycoon")
         );
         assert!(!file.exists());
     }

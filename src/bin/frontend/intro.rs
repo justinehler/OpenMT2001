@@ -39,6 +39,10 @@ mod interim_load_mode;
 pub(crate) mod menu_preferences;
 #[path = "intro/opening.rs"]
 mod opening;
+/// Keys that skip the opening; the frontend also honours them while the intro is still loading.
+pub(crate) fn is_opening_skip_key(key: winit::keyboard::NamedKey) -> bool {
+    opening::skip_key(key)
+}
 #[path = "intro/options_ack.rs"]
 mod options_ack;
 #[path = "intro/pause_keys.rs"]
@@ -245,7 +249,7 @@ impl Assets {
         let _scope = capabilities.enter();
         let read = |path: PathBuf| {
             openmt2001::stall::read(&path, openmt2001::stall_site!("frontend asset file read"))
-                .map_err(|e| format!("{}: {e}", path.display()))
+                .map_err(|e| e.to_string())
         };
         let build_file = read(paths.scene.content_join("BuildEditorModels/BuildFile.dat"))?;
         let executable = read(paths.executable)?;
@@ -1695,6 +1699,10 @@ pub struct Intro {
     camera_worker: Option<camera_producer::WorkerExit>,
     camera_worker_failure: Option<String>,
     end_failure: Option<PreparedScene>,
+    /// For a notice about the player's files: whether the player has pressed
+    /// since it appeared. A release alone (the end of the click that skipped
+    /// the intro) must not dismiss it. `None` when no such notice is up.
+    notice_armed: Option<bool>,
     focus: focus::Route,
     pub(crate) process_frontend: Option<process_frontend::Owner>,
     camera_physical: camera_live::PhysicalInput,
@@ -2218,6 +2226,7 @@ impl Intro {
             camera_worker: None,
             camera_worker_failure: None,
             end_failure: None,
+            notice_armed: None,
             focus: focus::Route::default(),
             process_frontend: None,
             assets,
@@ -3334,6 +3343,7 @@ impl Intro {
             }
         }
         self.draw_engine_page()?;
+        self.show_user_notice()?;
         if let Some(error) = &self.end_failure {
             self.renderer.draw_overlay(
                 &self.frame_target.color_view,
@@ -3381,6 +3391,9 @@ mod focus_worker_tests;
 #[path = "intro/camera_producer_live_tests.rs"]
 mod camera_producer_live_tests;
 
+#[cfg(test)]
+#[path = "intro/load_missing_file_tests.rs"]
+mod load_missing_file_tests;
 #[cfg(test)]
 #[path = "intro/process_worker_tests.rs"]
 mod process_worker_tests;
