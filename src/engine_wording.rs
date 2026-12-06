@@ -78,6 +78,20 @@ pub fn incompatible_save_notice() -> Notice {
     }
 }
 
+/// Load Game refusal for a save that could not be set up for a reason other
+/// than its level or version, such as a game file that is missing. `save` is
+/// the saved game's name and `problem` says in one line what went wrong. The
+/// player is told the save is untouched and what to do next.
+pub fn load_failed_notice(save: &str, problem: &str) -> Notice {
+    Notice {
+        title: b"Load failed".to_vec(),
+        body: format!(
+            "The saved game \"{save}\" did not open.\n{problem}\nThe save itself was left as it was.\nPick another save. If this keeps\nhappening, start OpenMT2001 with\n--setup to choose your files again."
+        )
+        .into_bytes(),
+    }
+}
+
 /// Hover caption of a picked scene object, by descriptor kind. Other kinds
 /// take their captions from the language bank.
 pub fn descriptor_caption(kind: u16) -> Option<&'static [u8]> {

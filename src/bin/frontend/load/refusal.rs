@@ -24,6 +24,29 @@ impl Failure {
     }
 }
 
+impl Failure {
+    /// Shows paths under any of `roots` relative to it, the way the player
+    /// knows their game folders.
+    pub(crate) fn relative_to(self, roots: &[&std::path::Path]) -> Self {
+        match self {
+            Self::Storage(mut error) => {
+                for root in roots {
+                    let mut prefix = root.display().to_string();
+                    if prefix.is_empty() {
+                        continue;
+                    }
+                    if !prefix.ends_with(std::path::MAIN_SEPARATOR) {
+                        prefix.push(std::path::MAIN_SEPARATOR);
+                    }
+                    error = error.replace(&prefix, "");
+                }
+                Self::Storage(error)
+            }
+            other => other,
+        }
+    }
+}
+
 impl From<String> for Failure {
     fn from(error: String) -> Self {
         Self::Storage(error)
@@ -45,6 +68,67 @@ impl std::fmt::Display for Failure {
             Self::Storage(error) => f.write_str(error),
         }
     }
+}
+
+/// `text` limited to what every language alphabet can draw, and to `limit`
+/// characters.
+fn plain(text: &str, limit: usize) -> String {
+    let mut shown: String = text
+        .chars()
+        .map(|c| {
+            if c.is_ascii_graphic() || c == ' ' {
+                c
+            } else {
+                '?'
+            }
+        })
+        .take(limit + 1)
+        .collect();
+    if shown.chars().count() > limit {
+        shown.truncate(limit.saturating_sub(3));
+        shown.push_str("...");
+    }
+    shown
+}
+
+/// One line saying what went wrong, from the loader's detail text. A file
+/// problem names the file as the detail does (relative to the game folder
+/// when the loader could make it so); anything else gets a general line.
+fn problem_line(detail: &str) -> String {
+    // The text the system gives for "no such file" differs by platform; the
+    // error number does not.
+    let missing =
+        detail.contains("(os error 2)") || (cfg!(windows) && detail.contains("(os error 3)"));
+    let unreadable = detail.contains("(os error ");
+    if !missing && !unreadable {
+        return "The game could not set up this city.".into();
+    }
+    // `<operation>: <file>: <system reason> (os error N)`. A file name has no
+    // ": " in it, so the file is the last part before the reason.
+    let file = detail
+        .rsplit_once(": ")
+        .map(|(before, _)| before)
+        .and_then(|before| before.rsplit(": ").next())
+        .filter(|file| !file.is_empty());
+    match (file, missing) {
+        (Some(file), true) => format!("The game file {} is missing.", plain(&shorten(file), 120)),
+        (Some(file), false) => format!(
+            "The game file {} could not be read.",
+            plain(&shorten(file), 120)
+        ),
+        (None, true) => "A game file is missing.".into(),
+        (None, false) => "A game file could not be read.".into(),
+    }
+}
+/// Keeps the end of a long path, which is the part that tells files apart.
+fn shorten(file: &str) -> String {
+    const LIMIT: usize = 44;
+    let count = file.chars().count();
+    if count <= LIMIT {
+        return file.to_owned();
+    }
+    let tail: String = file.chars().skip(count - (LIMIT - 3)).collect();
+    format!("...{tail}")
 }
 
 /// Checks the exact bytes the world loader will consume, before adoption.
@@ -85,7 +169,8 @@ impl Messages {
             incompatible: data.get(INCOMPATIBLE_SAVE_NOTICE).ok().cloned(),
         })
     }
-    pub(super) fn prompt(&self, failure: &Failure) -> Option<crate::prompt::Request> {
+    /// `save` is the name of the saved game the player chose.
+    pub(super) fn prompt(&self, failure: &Failure, save: &str) -> Option<crate::prompt::Request> {
         let Notice { title, body } = match failure {
             // The validator at 48d990 formats one signed level identity.
             Failure::UnavailableLevel(_) => self
@@ -97,7 +182,9 @@ impl Messages {
                 .clone()
                 .unwrap_or_else(engine_wording::incompatible_save_notice),
             Failure::UnsupportedAuction => engine_wording::unsupported_auction_save_notice(),
-            Failure::Storage(_) => return None,
+            Failure::Storage(detail) => {
+                engine_wording::load_failed_notice(&plain(save, 28), &problem_line(detail))
+            }
         };
         let body = if let Failure::UnavailableLevel(id) = failure {
             let mut body = body;
@@ -334,15 +421,107 @@ mod tests {
         let failure = validate(&bytes, &[1; 40], &catalog).unwrap_err();
         assert!(matches!(failure, Failure::Storage(_)));
         load.refuse(failure);
-        assert!(load.visible && !load.busy && !load.prompt_pending());
+        // A storage failure is shown to the player too, not only logged.
+        assert!(load.visible && !load.busy && load.prompt_pending());
         assert!(
             load.message
                 .as_ref()
                 .is_some_and(|message| message.contains("truncated"))
         );
         assert!(load.request.is_none());
+        load.activate(0); // OK
+        assert!(load.visible && !load.prompt_pending());
         assert!(validate(&save(7, 1), &[1; 40], &catalog).is_ok());
         fs::remove_dir_all(root).unwrap();
+    }
+
+    fn notice_text(load: &Load) -> (String, String) {
+        let script = load.prompt_request().unwrap().script.unwrap();
+        let text = |bytes: Option<std::sync::Arc<[u8]>>| {
+            String::from_utf8(bytes.unwrap().to_vec()).unwrap()
+        };
+        (text(script.title), text(script.body))
+    }
+
+    #[test]
+    fn a_missing_game_file_is_named_in_the_notice_the_player_sees() {
+        let mut load = load(PathBuf::from("synthetic.sav"));
+        load.chosen = Some(0);
+        load.request = Some(PathBuf::from("profiles/ab.sav"));
+        let missing = std::path::Path::new("parameters/parameter.prm");
+        let io = std::io::Error::from(std::io::ErrorKind::NotFound);
+        let failure = Failure::from(format!(
+            "Load Game profiles/ab.sav: prepare saved city: {}",
+            openmt2001::stall::name_file(missing, io)
+        ));
+        load.refuse(failure);
+        assert!(load.prompt_pending() && !load.busy && load.request.is_none());
+        let (title, body) = notice_text(&load);
+        assert_eq!(title, "Load failed");
+        assert!(body.contains("\"ab\""), "{body}");
+        assert!(
+            body.contains("The game file parameters/parameter.prm is missing."),
+            "{body}"
+        );
+        assert!(body.contains("left as it was"), "{body}");
+        assert!(body.contains("--setup"), "{body}");
+        // The log keeps the whole detail.
+        assert!(
+            load.message
+                .as_deref()
+                .is_some_and(|message| message.contains("parameters/parameter.prm"))
+        );
+        // OK closes the notice and the same save can be tried again.
+        load.activate(0);
+        assert!(!load.prompt_pending() && load.chosen == Some(0));
+    }
+
+    #[test]
+    fn problem_lines_say_what_failed_in_one_sentence() {
+        let io = |kind| std::io::Error::from(kind);
+        let missing = openmt2001::stall::name_file(
+            std::path::Path::new("scripts/DEFAULT/ai.lua"),
+            io(std::io::ErrorKind::NotFound),
+        );
+        assert_eq!(
+            problem_line(&format!("Load Game a.sav: prepare saved city: {missing}")),
+            "The game file scripts/DEFAULT/ai.lua is missing."
+        );
+        let denied = openmt2001::stall::name_file(
+            std::path::Path::new("Standard/route_smalltable.bin"),
+            std::io::Error::from_raw_os_error(13),
+        );
+        assert_eq!(
+            problem_line(&format!("prepare saved city: road route table: {denied}")),
+            "The game file Standard/route_smalltable.bin could not be read."
+        );
+        assert_eq!(
+            problem_line("saved difficulty differs from selected level input"),
+            "The game could not set up this city."
+        );
+        // A long path keeps its end, and odd characters are not drawn.
+        let long = format!("{}/file\u{e9}.lua", "folder".repeat(20));
+        let line = problem_line(&format!("x: {long}: gone (os error 2)"));
+        assert!(line.contains("...folder/file?.lua"), "{line}");
+        assert!(line.len() < 80, "{line}");
+    }
+
+    #[test]
+    fn game_folders_are_shown_relative_to_themselves() {
+        let root = std::path::Path::new("/games/mt");
+        let other = std::path::Path::new("/data/Essential");
+        let failure = Failure::from(
+            "Load Game /p/ab.sav: prepare saved city: /games/mt/parameters/timetable.prm: gone (os error 2); /data/Essential/scripts/a.lua",
+        )
+        .relative_to(&[root, other]);
+        assert_eq!(
+            failure.to_string(),
+            "Load Game /p/ab.sav: prepare saved city: parameters/timetable.prm: gone (os error 2); scripts/a.lua"
+        );
+        assert_eq!(
+            Failure::Incompatible.relative_to(&[root]),
+            Failure::Incompatible
+        );
     }
 
     #[test]
@@ -384,7 +563,7 @@ mod tests {
             (Failure::UnavailableLevel(987654), 0x55a0c0, 0x541e54),
             (Failure::Incompatible, 0x545ed8, 0x545e7c),
         ] {
-            let request = messages.prompt(&failure).unwrap();
+            let request = messages.prompt(&failure, "synthetic").unwrap();
             let script = request.script.unwrap();
             let title = original_text(title_address);
             let body = original_text(body_address);
@@ -410,7 +589,7 @@ mod interim_auction_tests {
     #[test]
     fn unsupported_auction_uses_engine_worded_visible_prompt() {
         let request = Messages::default()
-            .prompt(&Failure::UnsupportedAuction)
+            .prompt(&Failure::UnsupportedAuction, "synthetic")
             .unwrap();
         let text = request.script.unwrap();
         let wording = engine_wording::unsupported_auction_save_notice();

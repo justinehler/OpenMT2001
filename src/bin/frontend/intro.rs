@@ -245,7 +245,7 @@ impl Assets {
         let _scope = capabilities.enter();
         let read = |path: PathBuf| {
             openmt2001::stall::read(&path, openmt2001::stall_site!("frontend asset file read"))
-                .map_err(|e| format!("{}: {e}", path.display()))
+                .map_err(|e| e.to_string())
         };
         let build_file = read(paths.scene.content_join("BuildEditorModels/BuildFile.dat"))?;
         let executable = read(paths.executable)?;

@@ -1975,7 +1975,7 @@ impl<'data> Session<'data> {
                 self.script_directory.content_join("DEFAULT/ai.lua"),
                 crate::stall_site!("scenario script file read"),
             )
-            .map_err(|error| format!("DEFAULT/ai.lua: {error}"))?;
+            .map_err(|error| error.to_string())?;
             let selected = self
                 .catalog
                 .selected_level()
