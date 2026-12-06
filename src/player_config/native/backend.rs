@@ -20,6 +20,14 @@ pub(super) trait Backend {
     ) -> Option<crate::player_config::disc::progress::ProgressWindow> {
         None
     }
+    /// Feedback for the optional search for an installed game. Unlike
+    /// `working`, an unavailable window is no reason to ask the player anything.
+    fn searching(
+        &mut self,
+        _message: &str,
+    ) -> Option<crate::player_config::disc::progress::ProgressWindow> {
+        None
+    }
     fn message(&mut self, request: MessageDialog) -> MessageDialogResult;
     fn pick(&mut self, request: FileDialog, folder: bool) -> Option<PathBuf>;
     fn take_failure(&mut self) -> Option<String> {
@@ -242,6 +250,16 @@ impl Backend for SystemBackend {
                 None
             }
         }
+    }
+    fn searching(
+        &mut self,
+        message: &str,
+    ) -> Option<crate::player_config::disc::progress::ProgressWindow> {
+        eprintln!("{message}");
+        crate::player_config::disc::progress::ProgressWindow::open_titled(&format!(
+            "{message} — Escape skips"
+        ))
+        .ok()
     }
     fn take_failure(&mut self) -> Option<String> {
         self.failure.take()

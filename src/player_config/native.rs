@@ -2,6 +2,7 @@
 use super::setup_report::{SetupReport, SourceSpec};
 use super::{Config, GamePaths, config_path, version_notice};
 use backend::{Backend, FileDialog, MessageDialog, SystemBackend};
+use found::FoundSource;
 use rfd::{MessageButtons, MessageDialogResult, MessageLevel};
 mod backend;
 use std::path::{Path, PathBuf};
@@ -10,6 +11,7 @@ mod command;
 mod destination;
 #[cfg(test)]
 mod feedback_tests;
+mod found;
 mod language;
 mod planning;
 mod publication;
@@ -131,6 +133,11 @@ trait Dialogs {
     fn configuration_warning(&mut self, message: &str) {
         eprintln!("{message}");
     }
+    /// Offered once, before the chooser: a copy of the game that setup found
+    /// by itself. Unattended setup never searches.
+    fn found_source(&mut self) -> FoundSource {
+        FoundSource::Chooser
+    }
     fn pick_folder(&mut self) -> Option<PathBuf>;
     fn choose_language(&mut self, _paths: &mut GamePaths) -> Result<bool, String> {
         Ok(true)
@@ -211,6 +218,15 @@ impl<B: Backend> Dialogs for NativeDialogs<'_, B> {
             .set_description(message)
             .set_buttons(MessageButtons::Ok)
             .show(&mut self.backend);
+    }
+    fn found_source(&mut self) -> FoundSource {
+        let window = self.backend.searching("Looking for your game");
+        let found = super::locate::find(window);
+        if found.is_empty() {
+            return FoundSource::Chooser;
+        }
+        self.launch.opened_picker();
+        found::offer(&mut self.backend, &found)
     }
     fn pick_folder(&mut self) -> Option<PathBuf> {
         self.launch.opened_picker();
@@ -706,9 +722,22 @@ fn resolve_workflow(
             Err(_) => {}
         }
     }
+    let mut search_first = true;
     loop {
-        let Some(folder) = dialogs.pick_folder() else {
-            return Ok(None);
+        let found = if std::mem::take(&mut search_first) {
+            dialogs.found_source()
+        } else {
+            FoundSource::Chooser
+        };
+        let folder = match found {
+            FoundSource::Use(folder) => folder,
+            FoundSource::Cancel => return Ok(None),
+            FoundSource::Chooser => {
+                let Some(folder) = dialogs.pick_folder() else {
+                    return Ok(None);
+                };
+                folder
+            }
         };
         let busy = dialogs.working("Checking the selected game files");
         let check_folder = folder.clone();
