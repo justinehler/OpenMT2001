@@ -12,6 +12,7 @@ pub(super) struct Query {
     pub kind: u16,
     pub binding: Option<AuxiliaryBinding>,
 }
+#[derive(Clone)]
 pub(super) struct Snapshot {
     pub query: Query,
     pub source: crate::live_host::camera_bridge::ResidentSource,

@@ -347,8 +347,11 @@ struct Follow {
     selection: crate::selection::Assets,
     input: Input,
     snapshot_id: usize,
+    _pool: openmt2001::resident::AuxiliaryPool,
+    base: citizen::Snapshot,
 }
 fn follow_setup() -> Follow {
+    let (pool, base) = citizen::snapshot_fixture();
     let mut view = view();
     let epoch = citizen::tests::epoch();
     let (publisher, _reader) = crate::save_menu::camera_source::channel(epoch);
@@ -366,7 +369,9 @@ fn follow_setup() -> Follow {
         requests,
         selection: crate::selection::Assets::descriptor_test_assets(vec![], [0; 116]),
         input: Input::default(),
-        snapshot_id: citizen::snapshot_fixture().1.query.id,
+        snapshot_id: base.query.id,
+        _pool: pool,
+        base,
     }
 }
 impl Follow {
@@ -393,7 +398,10 @@ impl Follow {
         assert_eq!(self.input.sample(key(code, false), self.gates()), None);
     }
     /// The worker answers every queued request; replies carry `snapshot`.
-    fn serve(&mut self, snapshot: impl Fn() -> citizen::Snapshot) -> Vec<Option<usize>> {
+    fn serve(
+        &mut self,
+        snapshot: impl Fn(&citizen::Snapshot) -> citizen::Snapshot,
+    ) -> Vec<Option<usize>> {
         let mut after = vec![];
         while let Ok(request) = self.requests.try_recv() {
             match request {
@@ -402,10 +410,10 @@ impl Follow {
                     reply,
                 } => {
                     after.push(previous);
-                    reply.send(Ok(Some(snapshot()))).unwrap();
+                    reply.send(Ok(Some(snapshot(&self.base)))).unwrap();
                 }
                 FreshRequest::Citizen { reply, .. } => {
-                    reply.send(Ok(Some(snapshot()))).unwrap();
+                    reply.send(Ok(Some(snapshot(&self.base)))).unwrap();
                 }
                 FreshRequest::CameraTurn { turn, reply } => {
                     let (payload, completed) = camera_producer::tests::selection_payload(
@@ -426,9 +434,9 @@ impl Follow {
         assert_eq!(self.press(KeyCode::KeyG), Some(Action::NextResident));
         self.release(KeyCode::KeyG);
         self.view.poll_citizen().unwrap();
-        let after = self.serve(|| citizen::snapshot_fixture().1);
+        let after = self.serve(Clone::clone);
         self.view.poll_citizen().unwrap();
-        self.serve(|| citizen::snapshot_fixture().1);
+        self.serve(Clone::clone);
         self.follow_frame();
         after
     }
@@ -446,12 +454,12 @@ impl Follow {
         self.release(KeyCode::KeyF);
         self.input
             .sample(key(KeyCode::AltLeft, false), self.gates());
-        self.serve(|| citizen::snapshot_fixture().1);
+        self.serve(Clone::clone);
     }
     fn tab(&mut self) {
         assert_eq!(self.press(KeyCode::Tab), Some(Action::CityView));
         self.release(KeyCode::Tab);
-        self.serve(|| citizen::snapshot_fixture().1);
+        self.serve(Clone::clone);
     }
     fn kind(&self) -> u32 {
         self.view.camera_producer.as_ref().unwrap().kind()
@@ -523,8 +531,8 @@ fn g_tab_tab_restores_the_follow_camera_and_clears_only_the_selection() {
     let before = run.view.camera;
     std::thread::sleep(std::time::Duration::from_millis(120));
     run.view.poll_citizen().unwrap();
-    run.serve(|| {
-        let mut moved = citizen::snapshot_fixture().1;
+    run.serve(|base| {
+        let mut moved = base.clone();
         moved.follow.position[0] += 40.;
         moved.follow.local_xz[0] += 40.;
         moved
