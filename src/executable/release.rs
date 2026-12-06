@@ -57,6 +57,15 @@ impl Release {
         }
     }
 
+    /// Whether this release's saves carry the session option word (section
+    /// 0x400000: Sandbox, custom-map and Skirmish flags). The 1.0 writer
+    /// (0x4b6bb0) has no such section and its reader (0x4b6f90) has no case
+    /// for it; 1.2 and later write and read it. An unrecognized executable is
+    /// held to the newest standard.
+    pub fn writes_session_option_word(self) -> bool {
+        self != Self::V1_0
+    }
+
     /// The Sandbox hub (level 400002) first shipped in 1.2. An unrecognized
     /// executable is held to the newest standard, so a gap is still reported.
     pub fn expects_sandbox(self) -> bool {
@@ -84,6 +93,15 @@ mod tests {
         assert_eq!(Release::identify(&[0u8; 16]), Release::Unrecognized);
         assert_eq!(Release::V1_0.label(), "1.0");
         assert_eq!(Release::V1_4.label(), "1.4");
+    }
+
+    #[test]
+    fn only_the_first_release_saves_without_the_session_option_word() {
+        use Release::*;
+        assert_eq!(
+            [V1_0, V1_2, V1_3, V1_4, Unrecognized].map(Release::writes_session_option_word),
+            [false, true, true, true, true]
+        );
     }
 
     #[test]
