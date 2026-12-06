@@ -1,9 +1,14 @@
-//! Where the game window opens: never larger than the screen's usable area,
-//! never off-screen, centred.
+//! Where the game window opens.
+//!
+//! Where the system can say which part of a monitor is usable (the Windows
+//! work area, without the taskbar) the window is fitted into it and centred.
+//! Everywhere else the window opens exactly as it always did (its wanted size,
+//! where the system puts it) unless the wanted size is larger than the monitor,
+//! when it is shrunk to fit. Nothing is guessed: no margins are invented.
 //!
 //! [`place_window`] is a pure decision (sizes in, size and position out) so it
-//! is tested on every operating system. [`fit_window`] gathers the inputs from
-//! winit (plus the Windows taskbar-excluded work area) and applies the result.
+//! is tested on every operating system. [`fit_window`] and
+//! [`shrunk_to_monitor`] gather the inputs from winit and apply the result.
 
 /// A rectangle in virtual-desktop pixels. `x` and `y` may be negative: a
 /// monitor left of or above the primary one has negative coordinates.
@@ -38,11 +43,15 @@ impl Rect {
     }
 }
 
-/// The part of one monitor the game window may use (the area without the
-/// taskbar, dock or menu bar) and that monitor's pixel scale.
+/// The part of one monitor the game window may use and that monitor's pixel
+/// scale.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Monitor {
+    /// The usable area, in virtual-desktop pixels.
     pub work_area: Rect,
+    /// True when `work_area` is the system's own answer (the area without the
+    /// taskbar); false when it is just the whole monitor.
+    pub work_area_known: bool,
     pub scale_factor: f64,
 }
 
@@ -64,17 +73,15 @@ pub const DEFAULT_WINDOW: WantedSize = WantedSize::Logical(960, 720);
 /// left corner and title bar on screen.
 pub const MIN_INNER_SIZE: (u32, u32) = (640, 480);
 
-/// The window frame (title bar and borders) to assume when the platform
-/// cannot say yet, in logical pixels: width, height.
-const FALLBACK_FRAME: (u32, u32) = (8, 36);
-
 /// Where the game window goes: the inner size to request and the outer
-/// (frame included) top-left position. `None` when no monitor was usable and
-/// the system picks.
+/// (frame included) top-left position. The position is `None` when the system
+/// picks it (no usable monitor, or no known work area).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Placement {
     pub inner_size: (u32, u32),
     pub outer_position: Option<(i32, i32)>,
+    /// The size differs from the wanted one (the wanted one did not fit).
+    pub resized: bool,
 }
 
 /// Chooses the window's size and position.
@@ -87,8 +94,9 @@ pub struct Placement {
 ///
 /// A wanted size that fits the work area is kept. One that does not is
 /// shrunk, keeping its aspect (so the default 4:3 picture stays 4:3), until it
-/// and its frame fit. The result is centred in the work area and never starts
-/// left of or above it.
+/// and its frame fit. When the work area is known the result is centred in it
+/// and never starts left of or above it; when it is not (the whole monitor is
+/// all that is known) the position is left to the system.
 pub fn place_window(
     wanted: WantedSize,
     frame: (u32, u32),
@@ -109,6 +117,7 @@ pub fn place_window(
         return Placement {
             inner_size: (width, height),
             outer_position: None,
+            resized: false,
         };
     };
 
@@ -136,7 +145,8 @@ pub fn place_window(
     };
     Placement {
         inner_size: inner,
-        outer_position: Some((
+        resized: inner != (wanted_width, wanted_height),
+        outer_position: monitor.work_area_known.then_some((
             centred(area.x, area.width, outer_width),
             centred(area.y, area.height, outer_height),
         )),
@@ -193,49 +203,12 @@ fn scaled(width: u32, height: u32, scale: f64) -> (u32, u32) {
     (apply(width), apply(height))
 }
 
-/// The frame to plan with: the measured one, or a typical title bar and
-/// borders when the platform reported none (a window not yet shown).
-pub fn effective_frame(measured: (u32, u32), scale_factor: f64) -> (u32, u32) {
-    if measured != (0, 0) {
-        return measured;
-    }
-    let scale = if scale_factor.is_finite() && scale_factor > 0. {
-        scale_factor
-    } else {
-        1.
-    };
-    scaled(FALLBACK_FRAME.0, FALLBACK_FRAME.1, scale)
-}
-
-/// A monitor's usable area when the system cannot say where its taskbar, dock
-/// or menu bar is: the monitor minus a margin that covers the common ones.
-pub fn work_area_with_safe_margin(monitor: Rect, scale_factor: f64) -> Rect {
-    let scale = if scale_factor.is_finite() && scale_factor > 0. {
-        scale_factor
-    } else {
-        1.
-    };
-    let margin = |logical: f64| (logical * scale).round() as u32;
-    let (left, right, top, bottom) = (margin(8.), margin(8.), margin(32.), margin(56.));
-    let width = monitor.width.saturating_sub(left + right);
-    let height = monitor.height.saturating_sub(top + bottom);
-    if width == 0 || height == 0 {
-        return monitor;
-    }
-    Rect::new(
-        monitor.x.saturating_add(left as i32),
-        monitor.y.saturating_add(top as i32),
-        width,
-        height,
-    )
-}
-
 #[cfg(feature = "native")]
-pub use native::fit_window;
+pub use native::{fit_window, shrunk_to_monitor};
 
 #[cfg(feature = "native")]
 mod native {
-    use super::{Monitor, Rect, WantedSize, effective_frame, place_window};
+    use super::{Monitor, Rect, WantedSize, place_window};
     use winit::{
         dpi::{PhysicalPosition, PhysicalSize},
         monitor::MonitorHandle,
@@ -254,12 +227,9 @@ mod native {
 
         let outer = window.outer_size();
         let inner = window.inner_size();
-        let frame = effective_frame(
-            (
-                outer.width.saturating_sub(inner.width),
-                outer.height.saturating_sub(inner.height),
-            ),
-            window.scale_factor(),
+        let frame = (
+            outer.width.saturating_sub(inner.width),
+            outer.height.saturating_sub(inner.height),
         );
         let anchor = window.outer_position().ok().map(|position| {
             (
@@ -280,20 +250,44 @@ mod native {
         if let Some((x, y)) = placement.outer_position {
             window.set_outer_position(PhysicalPosition::new(x, y));
         }
-        // Moving to a monitor with another scale can make the system resize
-        // the window, so the size is requested after the move.
-        let _ = window.request_inner_size(size);
+        if placement.resized || placement.outer_position.is_some() {
+            // Moving to a monitor with another scale can make the system resize
+            // the window, so the size is requested after the move.
+            let _ = window.request_inner_size(size);
+        }
+    }
+
+    /// The size to create the window with when the wanted size is larger than
+    /// `monitor`, `None` when it fits (the window is then made exactly as the
+    /// wanted size says). For systems that cannot name a work area: the window
+    /// is not moved and no margin is assumed.
+    pub fn shrunk_to_monitor(wanted: WantedSize, monitor: &MonitorHandle) -> Option<(u32, u32)> {
+        let placement = place_window(
+            wanted,
+            (0, 0),
+            &[Monitor {
+                work_area: whole(monitor),
+                work_area_known: false,
+                scale_factor: monitor.scale_factor(),
+            }],
+            None,
+        );
+        placement.resized.then_some(placement.inner_size)
+    }
+
+    fn whole(handle: &MonitorHandle) -> Rect {
+        let position = handle.position();
+        let size = handle.size();
+        Rect::new(position.x, position.y, size.width, size.height)
     }
 
     fn monitor(handle: &MonitorHandle) -> Monitor {
-        let position = handle.position();
-        let size = handle.size();
-        let full = Rect::new(position.x, position.y, size.width, size.height);
-        let scale_factor = handle.scale_factor();
+        let full = whole(handle);
+        let system = system_work_area(full);
         Monitor {
-            work_area: system_work_area(full)
-                .unwrap_or_else(|| super::work_area_with_safe_margin(full, scale_factor)),
-            scale_factor,
+            work_area: system.unwrap_or(full),
+            work_area_known: system.is_some(),
+            scale_factor: handle.scale_factor(),
         }
     }
 
@@ -348,7 +342,17 @@ mod tests {
     fn screen(x: i32, y: i32, width: u32, height: u32, scale_factor: f64) -> Monitor {
         Monitor {
             work_area: Rect::new(x, y, width, height),
+            work_area_known: true,
             scale_factor,
+        }
+    }
+
+    /// A monitor whose work area the system cannot name (Linux, macOS): all
+    /// that is known is the monitor itself.
+    fn whole_monitor(x: i32, y: i32, width: u32, height: u32, scale_factor: f64) -> Monitor {
+        Monitor {
+            work_area_known: false,
+            ..screen(x, y, width, height, scale_factor)
         }
     }
 
@@ -379,6 +383,7 @@ mod tests {
             FRAME,
             &[Monitor {
                 work_area: area,
+                work_area_known: true,
                 scale_factor: 1.,
             }],
             None,
@@ -489,6 +494,7 @@ mod tests {
             FRAME,
             &[Monitor {
                 work_area: area,
+                work_area_known: true,
                 scale_factor: 1.,
             }],
             None,
@@ -601,6 +607,7 @@ mod tests {
                                 frame,
                                 &[Monitor {
                                     work_area: area,
+                                    work_area_known: true,
                                     scale_factor: scale,
                                 }],
                                 None,
@@ -620,24 +627,82 @@ mod tests {
     }
 
     #[test]
-    fn an_unknown_frame_is_a_typical_title_bar_scaled_for_the_monitor() {
-        assert_eq!(effective_frame((16, 39), 1.), (16, 39));
-        assert_eq!(effective_frame((0, 0), 1.), (8, 36));
-        assert_eq!(effective_frame((0, 0), 2.), (16, 72));
-        assert_eq!(effective_frame((0, 0), f64::NAN), (8, 36));
-        // A frame with only one side known is believed.
-        assert_eq!(effective_frame((0, 31), 1.), (0, 31));
+    fn without_a_known_work_area_a_window_that_fits_is_left_exactly_as_wanted() {
+        // The same as before this module existed: the wanted size, the
+        // system's position (no centring, no margins).
+        for (width, height) in [
+            (1024, 768),
+            (1366, 768),
+            (1280, 720),
+            (1920, 1080),
+            (960, 720),
+        ] {
+            let placement = place_window(
+                DEFAULT_WINDOW,
+                (0, 0),
+                &[whole_monitor(0, 0, width, height, 1.)],
+                None,
+            );
+            assert_eq!(placement.inner_size, (960, 720), "{width}x{height}");
+            assert_eq!(placement.outer_position, None, "{width}x{height}");
+            assert!(!placement.resized, "{width}x{height}");
+        }
+        // A scaled monitor: 960x720 logical at 200% is 1920x1440 pixels.
+        let placement = place_window(
+            DEFAULT_WINDOW,
+            (0, 0),
+            &[whole_monitor(0, 0, 3840, 2160, 2.)],
+            None,
+        );
+        assert_eq!(placement.inner_size, (1920, 1440));
+        assert!(!placement.resized && placement.outer_position.is_none());
+        // A size the player asked for is kept too.
+        let placement = place_window(
+            WantedSize::Physical(1280, 720),
+            (0, 0),
+            &[whole_monitor(0, 0, 1366, 768, 1.)],
+            None,
+        );
+        assert_eq!(placement.inner_size, (1280, 720));
+        assert!(!placement.resized && placement.outer_position.is_none());
     }
 
     #[test]
-    fn the_safe_margin_work_area_stays_inside_the_monitor() {
-        let monitor = Rect::new(-1366, 0, 1366, 768);
-        let area = work_area_with_safe_margin(monitor, 1.);
-        assert_eq!(area, Rect::new(-1358, 32, 1350, 680));
-        let doubled = work_area_with_safe_margin(Rect::new(0, 0, 3840, 2160), 2.);
-        assert_eq!(doubled, Rect::new(16, 64, 3808, 1984));
-        // A monitor too small for the margins is used whole.
-        let tiny = Rect::new(0, 0, 60, 80);
-        assert_eq!(work_area_with_safe_margin(tiny, 1.), tiny);
+    fn without_a_known_work_area_a_monitor_smaller_than_the_window_shrinks_it() {
+        let placement = place_window(
+            DEFAULT_WINDOW,
+            (0, 0),
+            &[whole_monitor(0, 0, 800, 600, 1.)],
+            None,
+        );
+        assert_eq!(placement.inner_size, (800, 600));
+        assert!(placement.resized);
+        // Still not moved: the system places it.
+        assert_eq!(placement.outer_position, None);
+
+        let placement = place_window(
+            DEFAULT_WINDOW,
+            (0, 0),
+            &[whole_monitor(0, 0, 1280, 600, 1.)],
+            None,
+        );
+        assert_eq!(placement.inner_size, (800, 600));
+
+        let placement = place_window(
+            WantedSize::Physical(1920, 1080),
+            (0, 0),
+            &[whole_monitor(0, 0, 1366, 768, 1.)],
+            None,
+        );
+        assert_eq!(placement.inner_size, (1365, 768));
+        assert!(placement.resized);
+    }
+
+    #[test]
+    fn a_known_work_area_reports_the_window_resized_only_when_it_shrank() {
+        let kept = place_window(DEFAULT_WINDOW, FRAME, &[screen(0, 0, 1280, 760, 1.)], None);
+        assert!(!kept.resized);
+        let shrunk = place_window(DEFAULT_WINDOW, FRAME, &[screen(0, 0, 1024, 728, 1.)], None);
+        assert!(shrunk.resized);
     }
 }

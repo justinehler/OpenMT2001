@@ -1,6 +1,8 @@
 use crate::chat_panel::{InspectionKey, inspection_key_route};
 use crate::present::Presenter;
-use openmt_frontend::window_placement::{DEFAULT_WINDOW, WantedSize, fit_window};
+use openmt_frontend::window_placement::{
+    DEFAULT_WINDOW, WantedSize, fit_window, shrunk_to_monitor,
+};
 use openmt2001::content_path::ContentPath as _;
 use openmt2001::stall::SenderExt;
 use std::{
@@ -637,26 +639,41 @@ impl ApplicationHandler for App {
             Some((width, height)) => WantedSize::Physical(width, height),
             None => DEFAULT_WINDOW,
         };
-        let attributes = match wanted {
-            WantedSize::Physical(width, height) => {
+        let borderless =
+            self.render_settings.window_mode == crate::render_settings::WindowMode::Borderless;
+        // Where the system names the usable area (Windows) the window is made
+        // hidden, then fitted into that area and centred. Elsewhere it opens
+        // exactly as the wanted size says, where the system puts it, unless
+        // the monitor is smaller than that size.
+        let fit_after_creation = cfg!(windows) && !borderless;
+        let shrunk = if cfg!(windows) || borderless {
+            None
+        } else {
+            event_loop
+                .primary_monitor()
+                .or_else(|| event_loop.available_monitors().next())
+                .and_then(|monitor| shrunk_to_monitor(wanted, &monitor))
+        };
+        let attributes = match (shrunk, wanted) {
+            (Some((width, height)), _) | (None, WantedSize::Physical(width, height)) => {
                 attributes.with_inner_size(winit::dpi::PhysicalSize::new(width, height))
             }
-            WantedSize::Logical(width, height) => attributes.with_inner_size(
+            (None, WantedSize::Logical(width, height)) => attributes.with_inner_size(
                 winit::dpi::LogicalSize::new(f64::from(width), f64::from(height)),
             ),
         };
-        let borderless =
-            self.render_settings.window_mode == crate::render_settings::WindowMode::Borderless;
         let attributes = if borderless {
             attributes.with_fullscreen(Some(winit::window::Fullscreen::Borderless(None)))
-        } else {
-            // Hidden until it has been fitted to the screen's usable area and
-            // centred, so it never shows at a size that runs off the edge.
+        } else if fit_after_creation {
+            // Hidden until fitted, so it never shows at a size that runs off
+            // the edge.
             attributes.with_visible(false)
+        } else {
+            attributes
         };
         let result = (|| -> Result<Presenter, Error> {
             let window = Arc::new(event_loop.create_window(attributes)?);
-            if !borderless {
+            if fit_after_creation {
                 fit_window(&window, wanted);
                 window.set_visible(true);
             }
