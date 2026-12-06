@@ -303,15 +303,18 @@ mod tests {
             assert!(ui.final_report(&report.description(), true));
             let mut request = ui.backend.messages.pop().unwrap();
             assert!(!request.scrollable);
-            let lines = wrapped_lines(&request.description, REPORT_COLUMNS);
-            assert!(
-                lines <= MAX_REPORT_LINES,
-                "{name}: {lines} lines:\n{}",
-                request.description
-            );
-            // Windows adds "Yes: Start game. No: Storage details. Cancel: ..."; its
-            // dialogs are wider, so only a loose bound applies to the longer text.
-            request.explain_standard_buttons();
+            // Windows already added "Yes: Start game. No: Storage details. Cancel: ..."
+            // when the dialog was built; elsewhere the short text must fit unexplained.
+            if !cfg!(windows) {
+                let lines = wrapped_lines(&request.description, REPORT_COLUMNS);
+                assert!(
+                    lines <= MAX_REPORT_LINES,
+                    "{name}: {lines} lines:\n{}",
+                    request.description
+                );
+                request.explain_standard_buttons();
+            }
+            // Windows dialogs are wider, so only a loose bound applies to the longer text.
             let lines = wrapped_lines(&request.description, REPORT_COLUMNS);
             assert!(
                 lines <= MAX_REPORT_LINES + 4,
