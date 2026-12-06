@@ -3089,6 +3089,68 @@ mod tests {
         }
     }
 
+    /// Hold a numeric arrow through the real press, tick service and worker
+    /// round trip with a fake 50 Hz clock. `frame_ms` is the redraw period; the
+    /// worker answers every request before the next redraw.
+    fn held_arrow_run(frame_ms: u32, hold_ms: u32) -> (u32, u32, u32) {
+        use crate::business_edit::Action;
+        let mut assets = refresh_assets_fixture();
+        assets.regions = vec![[0.; 4]; 30];
+        assets.regions[1] = [12., 18., 180., 216.];
+        assets.regions[15] = assets.regions[1];
+        let action = Action::Price {
+            slot: 0,
+            increase: false,
+        };
+        assets.remembered_row.set(0);
+        assets.retail_numeric = vec![(action, [20., 20., 30., 30.])];
+        let mut state = retail_state_fixture();
+        let base = 1000u32;
+        state.ui_tick = base;
+        state.pointer(&assets, Some([50, 50]));
+        state.mouse(true);
+        let applied = std::cell::Cell::new(0u32);
+        let frame = |state: &mut State, now_ms: u32| {
+            state.ui_tick = base + now_ms / 20;
+            state.service_held();
+            state.poll_edits(|_, sent, reply| {
+                assert_eq!(sent, action);
+                applied.set(applied.get() + 1);
+                reply.send(Ok([0; 544])).unwrap();
+                Ok(())
+            });
+        };
+        let mut now = 0;
+        let mut last_tick = 0;
+        while now + frame_ms <= hold_ms {
+            now += frame_ms;
+            last_tick = now / 20;
+            frame(&mut state, now);
+        }
+        state.mouse(false);
+        let at_release = applied.get();
+        for _ in 0..200 {
+            now += frame_ms;
+            frame(&mut state, now);
+        }
+        (applied.get(), at_release, last_tick)
+    }
+
+    #[test]
+    fn held_numeric_arrow_steps_follow_ticks_not_frames() {
+        let pause = u32::from(openmt2001::gameplay_values::panels::BUTTON_REPEAT_PAUSE_TICKS);
+        for frame_ms in [20, 40, 100, 167, 250, 333] {
+            let (total, at_release, last_tick) = held_arrow_run(frame_ms, 3000);
+            // The press edit plus one pulse per held tick after the delay.
+            let expected = 1 + last_tick.saturating_sub(pause);
+            assert_eq!(total, expected, "{frame_ms} ms frames: steps in a 3 s hold");
+            assert!(
+                total <= at_release + 1,
+                "{frame_ms} ms frames: {at_release} steps before release, {total} after settling"
+            );
+        }
+    }
+
     #[test]
     fn opening_refresh_preserves_the_numeric_tutorial_producer_until_its_reply() {
         use crate::business_edit::Action;
