@@ -3065,6 +3065,69 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// A new campaign city prices its first businesses with the default Block
+    /// prestige, as the original does (its descriptor table already holds it
+    /// when the world reset copies prestige into the live blocks). Rent and
+    /// building value at the first midnight equal the original's, field by field.
+    #[test]
+    #[ignore = "requires original assets and the original's day-1 save of campaign level 0"]
+    fn fresh_campaign_start_prices_businesses_as_the_original() {
+        let scratch = openmt2001::fixtures::ScratchDirectory::new("HEADLESS_FRESH_PRICES");
+        let mut options = fixture_options(
+            Start::Scenario {
+                token: "SCENARIO3".into(),
+                difficulty: 0,
+                character: 4,
+                seed: 0,
+            },
+            u32::MAX,
+        );
+        options.every = None;
+        options.autosave_dir = Some(scratch.0.join("autosaves"));
+        options.autosaves = Some(1);
+        let (end, report) = run_once(&options);
+        assert_eq!(end, End::Autosaves { count: 1 }, "{report}");
+        let engine = std::fs::read(scratch.0.join("autosaves/autosave-1.sav")).unwrap();
+        let original = std::fs::read(openmt2001::fixtures::path(
+            "CAMPAIGN_STARTING_OUT_EASY_DAY1",
+        ))
+        .unwrap();
+        let section = |bytes: &[u8], tag: u32| {
+            openmt2001::save::SaveFile::parse(bytes)
+                .unwrap()
+                .sections
+                .iter()
+                .find(|s| s.tag == tag)
+                .unwrap()
+                .payload
+                .to_vec()
+        };
+        let (businesses, original_businesses) = (section(&engine, 0x20), section(&original, 0x20));
+        let mut priced = 0;
+        for slot in 0..businesses.len() / 0x220 {
+            let (a, b) = (
+                &businesses[slot * 0x220..(slot + 1) * 0x220],
+                &original_businesses[slot * 0x220..(slot + 1) * 0x220],
+            );
+            assert_eq!(a[0x21c], b[0x21c], "business {slot} active");
+            if b[0x21c] != 0 {
+                assert_eq!(a[0x18..0x1a], b[0x18..0x1a], "business {slot} rent");
+                priced += 1;
+            }
+        }
+        assert_eq!(priced, 9);
+        // The building records (0x40 bytes each, 600 before the property rows).
+        let (buildings, original_buildings) = (section(&engine, 4), section(&original, 4));
+        for slot in 0..600 {
+            let at = slot * 0x40 + 0x38;
+            assert_eq!(
+                buildings[at..at + 4],
+                original_buildings[at..at + 4],
+                "building {slot} value"
+            );
+        }
+    }
+
     #[test]
     #[ignore = "requires original assets and the in-progress original save"]
     fn original_save_advances_deterministically() {
