@@ -106,8 +106,8 @@ fn child(parent: &Path, logical: &str, directory: bool) -> Result<PathBuf, Strin
 fn find(parent: &Path, logical: &str) -> Result<Option<PathBuf>, String> {
     metadata(parent, true)?;
     let mut found = None;
-    for entry in fs::read_dir(parent).map_err(|e| e.to_string())? {
-        let entry = entry.map_err(|e| e.to_string())?;
+    for entry in fs::read_dir(parent).map_err(|e| crate::stall::name_file(parent, e).to_string())? {
+        let entry = entry.map_err(|e| crate::stall::name_file(parent, e).to_string())?;
         if entry
             .file_name()
             .to_str()
@@ -123,11 +123,13 @@ fn find(parent: &Path, logical: &str) -> Result<Option<PathBuf>, String> {
 }
 fn maps_root(scripts: &Path) -> Result<PathBuf, String> {
     metadata(scripts, true)?;
-    let root = scripts.canonicalize().map_err(|e| e.to_string())?;
+    let root = scripts
+        .canonicalize()
+        .map_err(|e| crate::stall::name_file(scripts, e).to_string())?;
     let maps = child(&root, "MAPS", true)?;
     if !maps
         .canonicalize()
-        .map_err(|e| e.to_string())?
+        .map_err(|e| crate::stall::name_file(&maps, e).to_string())?
         .starts_with(&root)
     {
         return Err("map directory escapes supplied scripts root".into());
@@ -148,19 +150,28 @@ fn same_file(a: &Metadata, b: &Metadata) -> bool {
 fn read_launch(maps: &Path, name: &str) -> Result<Vec<u8>, String> {
     let path = child(maps, name, false)?;
     let before = metadata(&path, false)?;
-    let maps_canonical = maps.canonicalize().map_err(|e| e.to_string())?;
-    if path.canonicalize().map_err(|e| e.to_string())?.parent() != Some(maps_canonical.as_path()) {
+    let maps_canonical = maps
+        .canonicalize()
+        .map_err(|e| crate::stall::name_file(maps, e).to_string())?;
+    if path
+        .canonicalize()
+        .map_err(|e| crate::stall::name_file(&path, e).to_string())?
+        .parent()
+        != Some(maps_canonical.as_path())
+    {
         return Err("map launch source escapes MAPS".into());
     }
-    let file = File::open(&path).map_err(|e| e.to_string())?;
-    let opened = file.metadata().map_err(|e| e.to_string())?;
+    let file = File::open(&path).map_err(|e| crate::stall::name_file(&path, e).to_string())?;
+    let opened = file
+        .metadata()
+        .map_err(|e| crate::stall::name_file(&path, e).to_string())?;
     if !opened.is_file() || !same_file(&before, &opened) {
         return Err("map source changed during open".into());
     }
     let mut bytes = Vec::new();
     file.take(u64::from(MAX_SOURCE_LEN) + 1)
         .read_to_end(&mut bytes)
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| crate::stall::name_file(&path, e).to_string())?;
     let after = metadata(&path, false)?;
     if bytes.len() > MAX_SOURCE_LEN as usize
         || !same_file(&before, &after)
@@ -176,7 +187,9 @@ fn read_launch(maps: &Path, name: &str) -> Result<Vec<u8>, String> {
 /// none: their network hubs choose the city's map themselves.
 fn picker_folder(scripts: &Path) -> Result<Option<PathBuf>, String> {
     metadata(scripts, true)?;
-    let root = scripts.canonicalize().map_err(|e| e.to_string())?;
+    let root = scripts
+        .canonicalize()
+        .map_err(|e| crate::stall::name_file(scripts, e).to_string())?;
     let Some(maps) = find(&root, "MAPS")? else {
         return Ok(None);
     };
@@ -273,8 +286,10 @@ impl Catalog {
         };
         let maps = maps_root(scripts)?;
         let mut names = Vec::<String>::new();
-        for entry in fs::read_dir(&picker).map_err(|e| e.to_string())? {
-            let entry = entry.map_err(|e| e.to_string())?;
+        for entry in
+            fs::read_dir(&picker).map_err(|e| crate::stall::name_file(&picker, e).to_string())?
+        {
+            let entry = entry.map_err(|e| crate::stall::name_file(&picker, e).to_string())?;
             let name = entry
                 .file_name()
                 .into_string()
@@ -283,7 +298,8 @@ impl Catalog {
             if !name.to_ascii_lowercase().ends_with(".lua") {
                 continue;
             }
-            let meta = fs::symlink_metadata(entry.path()).map_err(|e| e.to_string())?;
+            let meta = fs::symlink_metadata(entry.path())
+                .map_err(|e| crate::stall::name_file(&entry.path(), e).to_string())?;
             if meta.file_type().is_symlink() {
                 return Err("symlink in map catalog".into());
             }
