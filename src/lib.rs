@@ -41,6 +41,7 @@ pub mod housing;
 pub mod hover_colour;
 pub mod human_dialog;
 pub mod installshield;
+pub mod instance_lock;
 pub mod iso9660;
 pub mod light_halos;
 pub mod light_pools;

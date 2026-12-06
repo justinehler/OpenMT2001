@@ -1,5 +1,5 @@
 //! Optional storage details before the player commits a setup attempt.
-use super::super::setup_report::compact_path;
+use super::super::setup_report::{compact_path, display_path};
 use super::{
     Config, GamePaths, MessageButtons, MessageDialogResult, MessageLevel, SourceSpec,
     backend::{Backend, MessageDialog},
@@ -13,6 +13,8 @@ pub(super) struct StorageInfo {
     profiles: PathBuf,
     patch: Option<PathBuf>,
     in_place: bool,
+    /// What the report found and will use, kept off the short report dialog.
+    report: String,
 }
 impl StorageInfo {
     pub fn new(file: &Path, paths: &GamePaths, source: &SourceSpec, config: &Config) -> Self {
@@ -28,7 +30,12 @@ impl StorageInfo {
                 .and_then(|value| value.as_str())
                 .map(PathBuf::from),
             in_place: source.kind == "Installed folder" && paths.assets.starts_with(&source.path),
+            report: String::new(),
         }
+    }
+    pub fn with_report(mut self, details: String) -> Self {
+        self.report = details;
+        self
     }
     pub fn note(&self) -> &'static str {
         if self.in_place {
@@ -42,17 +49,26 @@ impl StorageInfo {
     }
     fn full_text(&self) -> String {
         let mut text = format!(
-            "OpenMT2001 setup preview. These locations belong to the setup attempt whose Storage details you opened. Settings are saved only after Start game.\n\nGame files:\n{}\n\nOriginal copy:\n{}\n\nEngine settings:\n{}\n\nDefault profiles and saves:\n{}\n\n{}\nOlder completed copies stay on disk when you set up another copy.\n",
-            self.game.display(),
-            self.original.display(),
-            self.config.display(),
-            self.profiles.display(),
+            "{}OpenMT2001 setup preview. These locations belong to the setup attempt whose Storage details you opened. Settings are saved only after Start game.\n\nGame files:\n{}\n\nOriginal copy:\n{}\n\nEngine settings:\n{}\n\nDefault profiles and saves:\n{}\n\n{}\nOlder completed copies stay on disk when you set up another copy.\n",
+            self.report_block(),
+            display_path(&self.game),
+            display_path(&self.original),
+            display_path(&self.config),
+            display_path(&self.profiles),
             self.note()
         );
         if let Some(patch) = &self.patch {
-            text.push_str(&format!("\nPatch file:\n{}\n", patch.display()));
+            text.push_str(&format!("\nPatch file:\n{}\n", display_path(patch)));
         }
         text
+    }
+    /// The report's own text, followed by a blank line when there is any.
+    fn report_block(&self) -> String {
+        if self.report.is_empty() {
+            String::new()
+        } else {
+            format!("{}\n\n", self.report)
+        }
     }
     fn display_text(&self, saved: bool) -> String {
         let location = if saved {
@@ -64,7 +80,8 @@ impl StorageInfo {
             "Could not save the details file. Check that the engine settings folder can be written to.".into()
         };
         format!(
-            "Game files:\n{}\n\nEngine settings:\n{}\n\nDefault profiles and saves:\n{}\n\n{}\n\n{location}",
+            "{}Game files:\n{}\n\nEngine settings:\n{}\n\nDefault profiles and saves:\n{}\n\n{}\n\n{location}",
+            self.report_block(),
             compact_path(&self.game),
             compact_path(&self.config),
             compact_path(&self.profiles),
@@ -84,6 +101,7 @@ impl StorageInfo {
             let folder = match MessageDialog::new()
                 .set_title("OpenMT2001 storage details")
                 .set_description(self.display_text(saved))
+                .set_scrollable(true)
                 .set_buttons(MessageButtons::YesNoCancelCustom(
                     "Open game files".into(),
                     "Open settings folder".into(),
@@ -166,7 +184,7 @@ mod tests {
         assert_eq!(backend.messages.len(), 3);
         assert!(!file.exists(), "viewing details must not save settings");
         let text = std::fs::read_to_string(info.details_file()).unwrap();
-        assert!(text.contains(&source.path.display().to_string()));
+        assert!(text.contains(&display_path(&source.path)));
         assert!(text.contains("Default profiles and saves"));
         assert!(text.contains("only after Start game"));
     }
@@ -193,7 +211,7 @@ mod tests {
         assert!(
             std::fs::read_to_string(info.details_file())
                 .unwrap()
-                .contains(&source.path.display().to_string())
+                .contains(&display_path(&source.path))
         );
     }
     #[test]
@@ -237,6 +255,11 @@ mod tests {
         assert!(
             ui.backend.messages[0]
                 .description
+                .contains("Storage details")
+        );
+        assert!(
+            ui.backend.messages[1]
+                .description
                 .contains("original game folder")
         );
         assert!(
@@ -245,42 +268,90 @@ mod tests {
                 .contains("Default profiles and saves")
         );
     }
+    /// The dialog text is what the real report dialog builds, including the
+    /// Windows and macOS button explanation, so a longer caption or hint fails here.
     #[test]
-    fn final_summary_with_windows_button_help_has_a_bounded_text_budget() {
-        use super::super::super::setup_report::SetupReport;
-        let temp = tempfile::tempdir().unwrap();
-        let source = source(
-            temp.path()
-                .join("invented-long-folder/".repeat(200))
-                .join("game"),
-        );
-        let paths = GamePaths {
-            assets: source.path.clone(),
-            ..GamePaths::default()
+    fn the_report_dialog_text_stays_short_for_every_case_with_button_help() {
+        use super::super::super::setup_report::tests::{
+            MAX_REPORT_LINES, REPORT_COLUMNS, sample_reports, wrapped_lines,
         };
+        use super::super::{Console, Dialogs, Launch, NativeDialogs};
+        let temp = tempfile::tempdir().unwrap();
+        for (name, report) in sample_reports() {
+            let mut launch = Launch::new(
+                false,
+                false,
+                Console::Other {
+                    stderr_is_terminal: false,
+                },
+            );
+            let mut ui = NativeDialogs {
+                launch: &mut launch,
+                selected_data: None,
+                storage: None,
+                backend: FakeBackend {
+                    replies: [MessageDialogResult::Yes].into(),
+                    ..Default::default()
+                },
+            };
+            ui.storage_info(
+                &temp.path().join("engine/config.json"),
+                &report.paths,
+                &report,
+                &Config::default(),
+            );
+            assert!(ui.final_report(&report.description(), true));
+            let mut request = ui.backend.messages.pop().unwrap();
+            assert!(!request.scrollable);
+            // Windows already added "Yes: Start game. No: Storage details. Cancel: ..."
+            // when the dialog was built; elsewhere the short text must fit unexplained.
+            if !cfg!(windows) {
+                let lines = wrapped_lines(&request.description, REPORT_COLUMNS);
+                assert!(
+                    lines <= MAX_REPORT_LINES,
+                    "{name}: {lines} lines:\n{}",
+                    request.description
+                );
+                request.explain_standard_buttons();
+            }
+            // Windows dialogs are wider, so only a loose bound applies to the longer text.
+            let lines = wrapped_lines(&request.description, REPORT_COLUMNS);
+            assert!(
+                lines <= MAX_REPORT_LINES + 4,
+                "{name}: {lines} lines with button help"
+            );
+        }
+    }
+    #[test]
+    fn storage_details_scroll_and_hold_the_whole_report() {
+        use super::super::super::setup_report::tests::sample_reports;
+        let temp = tempfile::tempdir().unwrap();
+        let (_, report) = sample_reports()
+            .into_iter()
+            .find(|(_, report)| report.patch_applied)
+            .unwrap();
         let info = StorageInfo::new(
             &temp.path().join("engine/config.json"),
-            &paths,
-            &source,
+            &report.paths,
+            &report.source,
             &Config::default(),
+        )
+        .with_report(report.details());
+        let mut backend = FakeBackend {
+            replies: [MessageDialogResult::Cancel].into(),
+            ..Default::default()
+        };
+        info.show(&mut backend);
+        let request = &backend.messages[0];
+        assert!(
+            request.scrollable,
+            "long text must not push buttons off screen"
         );
-        let report = SetupReport { revision: 1, source, paths, effective_version: "1.2".into(), effective_executable_sha256: String::new(), findings: vec![
-            format!("Patch: '{}', verified in a private copy.", compact_path(&temp.path().join("invented-long-folder/".repeat(200)).join("patch.exe"))),
-            "Unlike 1.4 or missing: 17 script files, 23 map/language files. Some fixes, text or map changes may be absent.".into(),
-        ] };
-        let mut request = MessageDialog::new()
-            .set_description(format!("{}\n\n{}", report.description(), info.note()))
-            .set_buttons(MessageButtons::YesNoCancelCustom(
-                "Start game".into(),
-                "Storage details".into(),
-                "Cancel setup".into(),
-            ));
-        request.explain_standard_buttons();
-        let lines: usize = request
-            .description
-            .lines()
-            .map(|line| line.chars().count().div_ceil(40).max(1))
-            .sum();
-        assert!(lines * 18 + 200 <= 740, "{lines} wrapped lines");
+        assert!(request.description.contains("Rules target version 1.4"));
+        assert!(request.description.contains("Patch:"));
+        assert!(
+            backend.recorded_details.is_empty(),
+            "a scrollable dialog is not cut short"
+        );
     }
 }

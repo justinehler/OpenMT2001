@@ -22,12 +22,26 @@ Download from the [**nightly pre-release**](https://github.com/justinehler/OpenM
 | **Linux** (64-bit Intel/AMD) | `openmt2001-linux-x86_64.AppImage`<br>(or `.deb`, `.rpm`, `.tar.gz`) | 1. Save the AppImage. If your file manager asks, allow it to run as a program (file Properties, Permissions). Or in a terminal: `chmod +x openmt2001-linux-x86_64.AppImage`.<br>2. Double-click it, or run `./openmt2001-linux-x86_64.AppImage`.<br>3. The first-run setup window asks for your game. See [First start](#first-start).<br>*Other formats:* `.deb` for Ubuntu, Debian and Mint, `.rpm` for Fedora and openSUSE (install with your package manager, then start OpenMT2001 from the app menu), `.tar.gz` to extract anywhere. |
 | **Mac with Apple silicon** (M1 or newer) | `openmt2001-macos-arm64.dmg`<br>(or `openmt2001-macos-arm64.tar.gz`) | 1. Open the `.dmg` and drag **OpenMT2001** into **Applications**.<br>2. Open it from Applications. The app is signed and notarized by the developer. (This has been checked by the build system, but not yet by someone opening it on a real Mac.)<br>3. The first-run setup window asks for your game. See [First start](#first-start).<br>*Intel Macs are not supported.* |
 
+**Every file on the release page**
+
+| File | What it is |
+| --- | --- |
+| `openmt2001-windows-x86_64-setup.exe` | Windows installer (per user) |
+| `openmt2001-windows-x86_64.zip` | Windows portable folder |
+| `openmt2001-linux-x86_64.AppImage` | Linux, no install needed |
+| `openmt2001-linux-x86_64.deb` | Linux package for Ubuntu, Debian and Mint |
+| `openmt2001-linux-x86_64.rpm` | Linux package for Fedora and openSUSE |
+| `openmt2001-linux-x86_64.tar.gz` | Linux portable folder |
+| `openmt2001-macos-arm64.dmg` | Mac disk image (Apple silicon) |
+| `openmt2001-macos-arm64.tar.gz` | Mac app in an archive (Apple silicon) |
+| `SHA256SUMS` | Checksums for all of the above |
+
 **Why Windows warns you.** The Windows download is not code-signed yet. Code signing costs money and the project does not have a Windows certificate. So Windows SmartScreen does not know the file and shows "Windows protected your PC". The warning is about the missing signature, not about a problem found in the file. Check your download against `SHA256SUMS` if you want to be sure it is the one we published. The Linux downloads are not signed either.
 
 **What your computer needs**
 
 - **Windows:** 64-bit Windows with a working graphics driver. Nothing else needs to be installed.
-- **Linux:** 64-bit Intel/AMD with glibc 2.35 or newer (Ubuntu 22.04, Debian 12 and anything newer), a desktop with a Vulkan-capable graphics driver, and working sound (ALSA). The setup window uses `zenity`. If it is missing, OpenMT2001 prints what to install (on Ubuntu and Debian: `sudo apt install zenity`).
+- **Linux:** 64-bit Intel/AMD with glibc 2.35 or newer (Ubuntu 22.04, Debian 12 and anything newer), a desktop with a Vulkan-capable graphics driver, and working sound (ALSA). The setup windows are drawn by a small helper program called `zenity`. Most desktops have it, and the `.deb` and `.rpm` packages ask your package manager to install it. **If you double-click OpenMT2001 and nothing appears, zenity is probably missing**: install it (`sudo apt install zenity` on Ubuntu, Debian and Mint, `sudo dnf install zenity` on Fedora) and start OpenMT2001 again. This is a known problem ([#1427](https://github.com/justinehler/OpenMT2001/issues/1427)); a message in the game's own window is being added.
 - **Mac:** Apple silicon only.
 - Your own copy of the game. If you set up from a disc or an ISO, setup tells you how much free disk space it needs before it copies anything.
 

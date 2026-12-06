@@ -40,8 +40,12 @@ fn contained(root: &Path, name: &str) -> Result<Option<PathBuf>, String> {
     let Some(path) = crate::campaign_store::original_path(root, name)? else {
         return Ok(None);
     };
-    let canonical_root = root.canonicalize().map_err(|e| e.to_string())?;
-    let canonical = path.canonicalize().map_err(|e| e.to_string())?;
+    let canonical_root = root
+        .canonicalize()
+        .map_err(|e| crate::stall::name_file(root, e).to_string())?;
+    let canonical = path
+        .canonicalize()
+        .map_err(|e| crate::stall::name_file(&path, e).to_string())?;
     if !canonical.starts_with(&canonical_root) {
         return Err("custom script leaves the supplied scripts directory".into());
     }
@@ -52,7 +56,7 @@ pub fn read_optional(root: &Path, relative: &str) -> Result<Option<Vec<u8>>, Str
     contained(root, relative)?
         .map(|p| {
             crate::stall::read(&p, crate::stall_site!("scenario script file read"))
-                .map_err(|e| format!("{}: {e}", p.display()))
+                .map_err(|e| e.to_string())
         })
         .transpose()
 }
@@ -66,14 +70,16 @@ pub fn read(root: &Path, relative: &str) -> Result<Vec<u8>, String> {
 /// still resolves only buffers, including calls made by later hourly events.
 /// Stable filename order is a modern portability policy, not Windows order.
 pub fn register_sources(runtime: &mut Runtime, root: &Path, directory: &str) -> Result<(), String> {
-    let canonical_root = root.canonicalize().map_err(|e| e.to_string())?;
+    let canonical_root = root
+        .canonicalize()
+        .map_err(|e| crate::stall::name_file(root, e).to_string())?;
     let root = canonical_root.as_path();
     let selected = contained(root, directory)?.ok_or("custom scenario directory missing")?;
     let maps = contained(root, "MAPS")?.ok_or("supplied map library missing")?;
     let mut total = 0usize;
     for (folder, maximum) in [(selected, 64usize), (maps, 256usize)] {
         let mut entries = fs::read_dir(&folder)
-            .map_err(|e| e.to_string())?
+            .map_err(|e| crate::stall::name_file(&folder, e).to_string())?
             .map(|e| e.map(|e| e.path()).map_err(|e| e.to_string()))
             .collect::<Result<Vec<_>, _>>()?;
         entries.retain(|p| p.extension().is_some_and(|s| s.eq_ignore_ascii_case("lua")));
@@ -106,7 +112,9 @@ pub fn register_sources(runtime: &mut Runtime, root: &Path, directory: &str) -> 
             if !checked.is_file() {
                 return Err("custom script entry is not a file".into());
             }
-            let size = fs::metadata(&checked).map_err(|e| e.to_string())?.len();
+            let size = fs::metadata(&checked)
+                .map_err(|e| crate::stall::name_file(&checked, e).to_string())?
+                .len();
             if size > 2 * 1024 * 1024 {
                 return Err("custom script exceeds source bound".into());
             }

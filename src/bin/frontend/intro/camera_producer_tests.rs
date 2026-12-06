@@ -41,6 +41,42 @@ pub(super) fn fresh() -> Controls {
     }
 }
 #[test]
+fn an_auction_room_save_attaches_once_its_room_camera_has_a_city_return() {
+    use openmt2001::save_menu::camera_records::{fresh_city, room_return};
+    let city = fresh_city().unwrap()[0];
+    let mut room = city;
+    room[..4].copy_from_slice(&16u32.to_le_bytes());
+    let eye = |row: &RawRecord| {
+        std::array::from_fn(|axis| {
+            f32::from_le_bytes(row[0x4c + 4 * axis..0x50 + 4 * axis].try_into().unwrap())
+        })
+    };
+    for prior in [0, 3] {
+        let mut rows = [room, city];
+        assert!(Initial::prepare(Some(Capture::from_records(rows)), Some(prior), fresh()).is_err());
+        assert!(room_return(&mut rows, prior, None).unwrap());
+        let initial =
+            Initial::prepare(Some(Capture::from_records(rows)), Some(prior), fresh()).unwrap();
+        assert_eq!(initial.strategic(), prior == 3);
+        assert_eq!(initial.provenance, Attachment::Explicit(prior));
+        if prior == 0 {
+            assert_eq!(initial.active.camera.eye, eye(&city));
+        }
+        // The retained city record is what the room hands back at its end.
+        let (publisher, _reader) = crate::save_menu::camera_source::routing_test_fixture();
+        let mut parked = Some(new_process_owner().unwrap());
+        let mut producer = Producer::attach(&mut parked, publisher, &initial).unwrap();
+        let attached = producer.capture();
+        let mut camera = initial.active.camera;
+        producer.activate_auction(&mut camera).unwrap();
+        producer.commit(camera, prior).unwrap();
+        producer.restore_auction(&mut camera).unwrap();
+        assert_eq!(producer.capture(), attached);
+        assert_eq!(producer.kind(), if prior == 3 { 4 } else { 6 });
+        producer.retire().1.unwrap();
+    }
+}
+#[test]
 fn primary_projection_validates_all_operands_and_changes_only_literal_nine_words() {
     let before = pair();
     let mut core = core(before);
@@ -833,22 +869,25 @@ fn camera_control_gate_tracks_the_independent_tutorial_camera_flags() {
     use crate::live_host::TutorialControls;
     assert!(!camera_input_disabled(None));
     assert!(!camera_input_disabled(Some(TutorialControls::default())));
+    assert!(camera_input_disabled(Some(TutorialControls {
+        camera_disabled: true,
+        ..Default::default()
+    })));
+    // DisableAllControls (0x4db7f0) only walks the UI control list; the lesson
+    // that asks the player to drag the 3D view runs under it with the camera
+    // byte (0x920889) still set.
     for controls in [
-        TutorialControls {
-            camera_disabled: true,
-            ..Default::default()
-        },
         TutorialControls {
             all_disabled: true,
             ..Default::default()
         },
+        TutorialControls {
+            picking_disabled: true,
+            ..Default::default()
+        },
     ] {
-        assert!(camera_input_disabled(Some(controls)));
+        assert!(!camera_input_disabled(Some(controls)));
     }
-    assert!(!camera_input_disabled(Some(TutorialControls {
-        picking_disabled: true,
-        ..Default::default()
-    })));
 }
 
 #[test]

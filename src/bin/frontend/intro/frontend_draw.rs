@@ -28,7 +28,11 @@ mod tests {
             layers(Some(ResultReview::Statistics)),
             &[Layer::Background, Layer::Statistics],
         );
-        for target in [ResultMenu::Scenarios, ResultMenu::Main] {
+        for target in [
+            ResultMenu::Scenarios,
+            ResultMenu::Sessions,
+            ResultMenu::Main,
+        ] {
             assert_eq!(
                 layers(Some(ResultReview::Menu(target))),
                 &[Layer::Background, Layer::Menu],
