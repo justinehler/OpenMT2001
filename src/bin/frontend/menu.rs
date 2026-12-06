@@ -800,6 +800,27 @@ impl Menu {
         self.dirty = true;
         Ok(())
     }
+    /// The Multi-Player entry: the session list for the selected profile, or
+    /// the profile chooser when no profile is selected yet.
+    fn open_multiplayer(&mut self) {
+        if let Some(name) = self.profile.store.current_code_page() {
+            let name = name.as_slice();
+            match preferred_token::Token::load(&preferred_token::path(
+                &self.assets.profile_root,
+                name,
+            )) {
+                Ok(token) => self.multiplayer.open(
+                    self.assets.catalog.clone(),
+                    name,
+                    token.index(),
+                    crate::save_menu::selected_profile_root(&self.assets.profile_root, name),
+                ),
+                Err(error) => eprintln!("Multi-Player token lookup failed: {error}"),
+            }
+        } else {
+            self.profile.open_selection();
+        }
+    }
     ///49e630 returns the stopped graph to scenarios or the main menu; an
     /// abandoned tutorial reopens the tutorial picker (4ba334).
     pub fn finish_result(&mut self, target: crate::live_host::ResultMenu) -> Result<(), String> {
@@ -835,6 +856,10 @@ impl Menu {
                 self.single.open(false, name, catalog, path);
             }
             self.single_mode = true;
+        }
+        if target == ResultMenu::Sessions {
+            // 4ba313..4ba385: a network game ends on the session list (0x86da48).
+            self.open_multiplayer();
         }
         self.dirty = true;
         Ok(())
@@ -1623,23 +1648,7 @@ impl Menu {
             return;
         }
         if self.selected == Some(3) {
-            if let Some(name) = self.profile.store.current_code_page() {
-                let name = name.as_slice();
-                match preferred_token::Token::load(&preferred_token::path(
-                    &self.assets.profile_root,
-                    name,
-                )) {
-                    Ok(token) => self.multiplayer.open(
-                        self.assets.catalog.clone(),
-                        name,
-                        token.index(),
-                        crate::save_menu::selected_profile_root(&self.assets.profile_root, name),
-                    ),
-                    Err(error) => eprintln!("Multi-Player token lookup failed: {error}"),
-                }
-            } else {
-                self.profile.open_selection();
-            }
+            self.open_multiplayer();
             self.selected = None;
             self.dirty = true;
             return;
@@ -2795,6 +2804,23 @@ mod frontend_key_tests {
                 menu.desktop_quit_active(),
             ),
         )
+    }
+
+    #[test]
+    fn a_finished_network_game_returns_to_the_session_list() {
+        let scratch = tempfile::tempdir().unwrap();
+        let mut menu = Menu::routing_test_fixture(scratch.path());
+        assert!(!menu.multiplayer.visible);
+        menu.finish_result(crate::live_host::ResultMenu::Sessions)
+            .unwrap();
+        // The same screen the Multi-Player button opens; nothing else is up.
+        assert!(menu.multiplayer.visible);
+        assert!(!menu.load.visible && !menu.single.visible && !menu.skirmish.visible());
+        // The main menu target leaves the session list closed.
+        let mut menu = Menu::routing_test_fixture(scratch.path());
+        menu.finish_result(crate::live_host::ResultMenu::Main)
+            .unwrap();
+        assert!(!menu.multiplayer.visible);
     }
 
     fn press_stray_keys(menu: &mut Menu, editing: bool) {
