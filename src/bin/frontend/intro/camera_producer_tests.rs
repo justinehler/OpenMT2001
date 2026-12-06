@@ -83,6 +83,27 @@ fn an_auction_room_save_attaches_once_its_room_camera_has_a_city_return() {
     }
 }
 #[test]
+fn follow_kinds_never_become_the_loaded_camera() {
+    use openmt2001::save_menu::camera_records::fresh_city;
+    let city = fresh_city().unwrap()[0];
+    for kind in [9u32, 10] {
+        let mut follow = city;
+        follow[..4].copy_from_slice(&kind.to_le_bytes());
+        // A follow pose looking at the sky (the target high above the eye).
+        follow[0x58 + 4..0x58 + 8].copy_from_slice(&900f32.to_le_bytes());
+        let capture = Capture::from_records([follow, city]);
+        let initial = Initial::prepare(Some(capture), Some(0), fresh()).unwrap();
+        let rows = initial.imported.unwrap().into_records();
+        assert_eq!(rows[0], city, "kind {kind}");
+        let (publisher, _reader) = crate::save_menu::camera_source::routing_test_fixture();
+        let mut parked = Some(new_process_owner().unwrap());
+        let producer = Producer::attach(&mut parked, publisher, &initial).unwrap();
+        assert_eq!(producer.kind(), 6);
+        assert!(initial.active.same_pose(&city));
+        producer.retire().1.unwrap();
+    }
+}
+#[test]
 fn primary_projection_validates_all_operands_and_changes_only_literal_nine_words() {
     let before = pair();
     let mut core = core(before);
@@ -1011,7 +1032,7 @@ fn city_view_notice_click_leaves_city_view_for_the_hidden_rows_block() {
 }
 
 #[test]
-fn citizen_save_during_follow_loads_both_raw_camera_kinds_without_normalization() {
+fn citizen_save_during_follow_keeps_follow_kinds_in_the_file_and_loads_a_city_camera() {
     use openmt2001::save::{SaveFile, writer};
     let (_pool, snapshot) = super::super::citizen::snapshot_fixture();
     for first_person in [false, true] {
@@ -1052,11 +1073,17 @@ fn citizen_save_during_follow_loads_both_raw_camera_kinds_without_normalization(
         let save = SaveFile::parse(&bytes).unwrap();
         let restored = Capture::from_records(save.cameras().unwrap().map(|row| *row));
         assert_eq!(restored, capture);
+        // The followed actor is a pointer inside the original's record, stale
+        // after a load, so the load continues from a city camera (the saved
+        // secondary is unusable here: never entered strategic view).
+        let city = openmt2001::save_menu::camera_records::fresh_city().unwrap();
         for metadata in [None, Some(0)] {
             let initial = Initial::prepare(Some(restored), metadata, fresh()).unwrap();
-            assert_eq!(initial.imported, Some(capture));
+            let imported = initial.imported.unwrap();
+            assert_eq!(imported.records()[0], city[0]);
+            assert_eq!(imported.records()[1], capture.records()[1]);
             assert!(!initial.strategic());
-            assert!(initial.active.same_pose(&capture.records()[0]));
+            assert!(initial.active.same_pose(&city[0]));
         }
     }
 }
