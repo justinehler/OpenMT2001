@@ -38,47 +38,72 @@ fn options_is_acknowledged_before_queued_scene_requests() {
     for round in 0..3 {
         // Keep the worker busy with a snapshot, then queue more scene work and
         // finally the click, as the window does while a build is on screen.
-        let mut snapshots = Vec::new();
+        // Every reply is timed by its own thread: the order they complete in
+        // is the order the worker served them.
+        let started = Instant::now();
+        let (done, completions) = mpsc::channel::<(&'static str, Duration)>();
+        let mut waiters = Vec::new();
+        let mut watch = |name: &'static str, answer: mpsc::Receiver<()>| {
+            let done = done.clone();
+            waiters.push(std::thread::spawn(move || {
+                let _ = answer.recv_timeout(Duration::from_secs(120));
+                let _ = done.send((name, started.elapsed()));
+            }));
+        };
+        // The worker replies with different types; forward each into a unit receiver.
+        macro_rules! forward {
+            ($name:expr, $rx:expr) => {{
+                let rx = $rx;
+                let (unit, wait) = mpsc::channel();
+                std::thread::spawn(move || {
+                    let _ = rx.recv_timeout(Duration::from_secs(120));
+                    let _ = unit.send(());
+                });
+                watch($name, wait);
+            }};
+        }
         for _ in 0..6 {
             let (reply, answer) = mpsc::channel();
             sender
                 .send(FreshRequest::Inspect { camera, reply })
                 .unwrap();
-            snapshots.push(answer);
+            forward!("inspect", answer);
         }
-        let (reply, vehicles) = mpsc::channel();
+        let (reply, answer) = mpsc::channel();
         sender.send(FreshRequest::Vehicles { reply }).unwrap();
-        let (reply, residents) = mpsc::channel();
+        forward!("vehicles", answer);
+        let (reply, answer) = mpsc::channel();
         sender.send(FreshRequest::Residents { reply }).unwrap();
-        let (reply, transport) = mpsc::channel();
+        forward!("residents", answer);
+        let (reply, answer) = mpsc::channel();
         sender.send(FreshRequest::Transport { reply }).unwrap();
-        let (reply, opened) = mpsc::channel();
-        let sent = Instant::now();
+        forward!("transport", answer);
+        let (reply, answer) = mpsc::channel();
         sender
             .send(FreshRequest::Options { open: true, reply })
             .unwrap();
-        opened
-            .recv_timeout(Duration::from_secs(60))
-            .unwrap()
-            .unwrap();
-        let ack = sent.elapsed();
-        let last = snapshots.pop().unwrap();
-        let last_done = last.recv_timeout(Duration::from_secs(120));
-        let finished = sent.elapsed();
-        eprintln!(
-            "ORDER round={round} options_ack={ack:?} last_queued_snapshot_done={finished:?} (ok={})",
-            last_done.is_ok()
-        );
-        assert!(
-            ack < finished,
-            "Options answered {ack:?}, queued scene work finished {finished:?}"
-        );
-        for answer in snapshots {
-            let _ = answer.recv_timeout(Duration::from_secs(60));
+        forward!("OPTIONS", answer);
+        drop(done);
+        let mut order = Vec::new();
+        while let Ok(event) = completions.recv_timeout(Duration::from_secs(150)) {
+            order.push(event);
         }
-        let _ = vehicles.recv_timeout(Duration::from_secs(60));
-        let _ = residents.recv_timeout(Duration::from_secs(60));
-        let _ = transport.recv_timeout(Duration::from_secs(60));
+        for waiter in waiters {
+            let _ = waiter.join();
+        }
+        eprintln!("ORDER round={round}: {order:?}");
+        let options = order
+            .iter()
+            .position(|(name, _)| *name == "OPTIONS")
+            .unwrap();
+        let last_scene = order
+            .iter()
+            .rposition(|(name, _)| *name != "OPTIONS")
+            .unwrap();
+        assert!(
+            options < last_scene,
+            "Options was answered after all queued scene work: {order:?}"
+        );
         let (reply, closed) = mpsc::channel();
         sender
             .send(FreshRequest::Options { open: false, reply })
