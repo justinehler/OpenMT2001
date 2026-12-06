@@ -2,7 +2,7 @@
 
 **[DRAFT: not yet published]**
 
-This is a draft of the release notes for the first alpha. Details such as the build commit and the date are filled in when it is published. The lists below follow [docs/KNOWN-ISSUES.md](KNOWN-ISSUES.md) as checked against the nightly of 2026-12-06; recheck them before publishing.
+This is a draft of the release notes for the first alpha. Details such as the build commit and the date are filled in when it is published. The lists below follow [docs/KNOWN-ISSUES.md](KNOWN-ISSUES.md) as checked against the nightly of 2026-12-06 (build 4512610); recheck them before publishing.
 
 ## What this is
 
@@ -61,14 +61,13 @@ Setup copies what it needs into a private folder and never changes your original
 - Intro, player profiles, and new cities in Sandbox, Campaign and Skirmish.
 - The tutorials (see below for the ones with problems).
 - Building, buying, auctions, rival players, winning and losing.
-- Saving and loading. Saves from the original 1.2, 1.3 and 1.4 load. Saves written by a current build of OpenMT2001 loaded in the original 1.4 in one test under Wine; this is not widely tested.
+- Saving and loading. Saves from the original 1.0, 1.2, 1.3 and 1.4 load (the 1.0 case was tested without a game window so far). Saves written by a current build of OpenMT2001 loaded in the original 1.4 in one test under Wine; this is not widely tested.
 - Sound, movies and compressed music through the decoder that comes with the download.
 
 These were checked by the project's own testing on all four game versions. Not yet verified by many outside players and computers.
 
 ## What does not work yet
 
-- Saves from the original 1.0, 1.2, 1.3 and 1.4 load. The 1.0 case was tested without a game window so far.
 - Tutorials on 1.0, 1.2 and 1.3 are not fully tested. All 13 finished on 1.2 and 1.4 in our tests, 9 of 13 on 1.0, and the 1.3 tutorials have not been played through.
 - Some interface panels are not wired up yet, and a few look different from the original (the city locator and commission poll maps are incomplete).
 - The picture differs from the original in places (some building details, trees, bridges).
@@ -77,6 +76,18 @@ These were checked by the project's own testing on all four game versions. Not y
 - No Intel Macs.
 - Windows and Linux downloads are not code-signed.
 - Real disc drives, digital-store copies, Wayland on Linux and a real Mac are not yet tested.
+
+## What is not proven
+
+We would rather say this plainly than let you find out. All of it is about what was **not** checked, not about things known to be broken.
+
+- **No real Mac.** The build system shows that the Mac app is signed, notarized and accepted by Gatekeeper. Nobody has double-clicked it on a physical Mac. Intel Macs are not built at all.
+- **Windows only in a virtual machine.** Every Windows test ran in a Windows 11 virtual machine with software graphics, not on a real graphics card. The installer (current user and all users), the uninstaller, setup from a disc and an ISO, saving and loading all worked there. Performance and graphics on real hardware are unknown.
+- **Linux only in tests, not on a real desktop.** Setup, a game, a save and a load were tested on a real graphics card with the portable `.tar.gz`. The AppImage, `.deb` and `.rpm` were tested in containers and by installing, not by double-clicking them in a file manager or opening them from an application menu. Wayland and a Linux machine without `zenity` on a full desktop are untested.
+- **No physical disc drive, no 1.4 disc, no digital-store copy.** A 1.0 disc and ISO were tested. Other copies are recognised from their files but have not been run.
+- **Multiplayer is experimental.** It is for OpenMT2001 players on the same build on a private network, is not encrypted and was only lightly tested.
+- **The economy of a new game is easier than the original's** until its fix is in a nightly (see above).
+- **Few outside players.** Everything here was checked by the project itself.
 
 ## Known issues
 
