@@ -1232,6 +1232,23 @@ impl<'data> Session<'data> {
         animated: bool,
         style: Option<&crate::board_style::Style>,
     ) -> Result<crate::render_scene::Scene, String> {
+        self.scene_with_style_data(build_file, original, suncols, camera, animated, style, None)
+    }
+
+    /// `scene_with_style` reusing the host's retained game-data store for the
+    /// assembler's PE images (same output, see `assemble_with_style_data`).
+    #[allow(clippy::too_many_arguments)]
+    #[cfg(feature = "graphics")]
+    pub fn scene_with_style_data(
+        &self,
+        build_file: &[u8],
+        original: crate::render_scene::OriginalAssets<'_>,
+        suncols: &[u8],
+        camera: Option<crate::flyby::CameraSample>,
+        animated: bool,
+        style: Option<&crate::board_style::Style>,
+        game_data: Option<&crate::game_data::GameDataStore>,
+    ) -> Result<crate::render_scene::Scene, String> {
         let request = crate::render_scene::Request {
             build_file,
             source: crate::render_scene::Source::RuntimeBuildings {
@@ -1246,7 +1263,7 @@ impl<'data> Session<'data> {
             height: 960,
             animated,
         };
-        let mut scene = crate::render_scene::assemble_with_style(request, style)?;
+        let mut scene = crate::render_scene::assemble_with_style_data(request, style, game_data)?;
         scene.set_street_furniture_era(self.world.clock.calendar[2])?;
         self.refresh_scene_records(&mut scene)?;
         if let Some(image) = self.window_texture.current() {
