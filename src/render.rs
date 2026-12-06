@@ -300,9 +300,22 @@ struct WindowTextureGpu {
     view: wgpu::TextureView,
 }
 
+const NO_PIXEL_CENTRE: u64 = u64::MAX;
+
+impl GpuDraw {
+    /// A whole-slot camera write puts zeros where the pixel-centre shift lives.
+    fn forget_pixel_centre(&self) {
+        self.pixel_centre
+            .store(NO_PIXEL_CENTRE, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 struct GpuDraw {
     camera: wgpu::Buffer,
     camera_offset: u64,
+    /// The UI pixel-centre shift last written into this draw's camera slot
+    /// (`u64::MAX`: none). Any write of the whole slot resets it to zeros.
+    pixel_centre: std::sync::atomic::AtomicU64,
     mode: SurfaceMode,
     world_overlay: bool,
     vertices: wgpu::Buffer,
@@ -1327,6 +1340,7 @@ impl Renderer {
             surface.camera_offset,
             bytemuck::cast_slice(&values),
         );
+        surface.forget_pixel_centre();
         if !expanded.is_empty() {
             self.queue
                 .write_buffer(&surface.vertices, 0, bytemuck::cast_slice(&expanded));
@@ -1534,6 +1548,9 @@ impl Renderer {
             bytes[offset..offset + 96].copy_from_slice(bytemuck::cast_slice(&values));
         }
         self.queue.write_buffer(&first.camera, 0, &bytes);
+        for draw in &scene.draws {
+            draw.forget_pixel_centre();
+        }
         Ok(())
     }
 
@@ -1551,6 +1568,7 @@ impl Renderer {
             surface.camera_offset,
             bytemuck::cast_slice(&values),
         );
+        surface.forget_pixel_centre();
         Ok(())
     }
 
@@ -1699,6 +1717,7 @@ impl Renderer {
         Ok(GpuDraw {
             camera,
             camera_offset,
+            pixel_centre: std::sync::atomic::AtomicU64::new(NO_PIXEL_CENTRE),
             mode: draw.mode,
             world_overlay: false,
             vertices,
@@ -2047,11 +2066,21 @@ impl Renderer {
             if target.texture().sample_count() == 1
                 && matches!(draw.mode, SurfaceMode::Overlay | SurfaceMode::UiDepth)
             {
-                self.queue.write_buffer(
-                    &draw.camera,
-                    draw.camera_offset + 88,
-                    bytemuck::cast_slice(&pixel_center),
-                );
+                // The shift only changes with the target (or layout), so skip
+                // the staging write when this slot already holds it.
+                let bits = (u64::from(pixel_center[0].to_bits()) << 32)
+                    | u64::from(pixel_center[1].to_bits());
+                if draw
+                    .pixel_centre
+                    .swap(bits, std::sync::atomic::Ordering::Relaxed)
+                    != bits
+                {
+                    self.queue.write_buffer(
+                        &draw.camera,
+                        draw.camera_offset + 88,
+                        bytemuck::cast_slice(&pixel_center),
+                    );
+                }
             }
         }
         let mut encoder = self
@@ -2182,6 +2211,10 @@ mod facade_option_tests;
 
 #[cfg(test)]
 mod anisotropy_tests;
+
+#[cfg(test)]
+#[path = "render/pixel_centre_tests.rs"]
+mod pixel_centre_tests;
 
 /// No viewport/scissor override outside the opt-in UI pass; its shift retains
 /// the original target-sized calculation exactly.
