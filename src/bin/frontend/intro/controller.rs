@@ -823,4 +823,51 @@ mod tests {
         answer(&reply, Ok(()));
         assert_eq!(answer_rx.try_recv(), Ok(Ok(())));
     }
+
+    /// A right press dismisses a panel/toolbar caption (E03, 43c8e0) and the
+    /// registered controller must not bring it back while the button is held:
+    /// over the panel it is locked out, and over the city the same world pick
+    /// leaves the (already hidden) child slot alone.
+    #[test]
+    fn controller_ticks_do_not_revive_a_caption_dismissed_by_right_press() {
+        let mut focus = camera_live::focus::Focus::default();
+        let mut state = selection::hover_colour::State::default();
+        let property = Some(target(7, None));
+        update(&mut focus, &mut state, input(), || sample(property), text).unwrap();
+        // A toolbar caption takes the slot, ripens, then the right press clears it.
+        focus
+            .show_child(camera_live::focus::ChildKey::Toolbar(3), 731, true)
+            .unwrap();
+        assert_eq!(focus.caption(), Some(731));
+        focus.clear_child();
+        assert_eq!(focus.caption(), None);
+        let held = Input {
+            right_held: true,
+            ..input()
+        };
+        let cursor = state.cursor;
+        for tick in 0..60 {
+            // Pointer on the panel: the UI lock returns before any caption work.
+            let locked = Input {
+                activity: true,
+                ..held
+            };
+            update(
+                &mut focus,
+                &mut state,
+                locked,
+                || panic!("locked"),
+                |_| panic!("locked"),
+            )
+            .unwrap();
+            // Pointer back on the same property: same target, no re-show.
+            update(&mut focus, &mut state, held, || sample(property), text).unwrap();
+            focus.advance();
+            assert_eq!(focus.caption(), None, "tick {tick}");
+            assert_eq!(
+                state.cursor, cursor,
+                "the right-hold cursor stays the camera's"
+            );
+        }
+    }
 }
