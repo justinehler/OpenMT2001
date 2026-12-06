@@ -1122,6 +1122,11 @@ fn windows_paths_without_an_identity_compare_by_one_spelling() {
     assert_eq!(keys.len(), 1, "{keys:?}");
 }
 
+// A real Mac's mount table and mounted discs; compiled on every Unix host so
+// it is type-checked everywhere, run only on macOS.
+#[cfg(unix)]
+mod macos;
+
 /// Two folders that differ only in case are different folders on a volume
 /// that tells them apart, and the search must keep them apart. Skipped where
 /// the volume cannot hold both.
