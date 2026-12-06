@@ -98,7 +98,7 @@ fn publish_hover(
     assets: &crate::selection::Assets,
     language: &PackedLanguage,
 ) -> crate::ui::Surface {
-    let hovered = view.pick_inspection_hover(assets, false);
+    let hovered = view.pick_inspection_hover(assets, false).unwrap();
     view.camera_focus
         .update_world(
             0,
@@ -140,7 +140,7 @@ fn neighbouring_business_hover_is_property_only_then_building_after_parent_selec
         // The same pointer really hits the business when no property is committed.
         view.selected = None;
         assert_eq!(
-            view.pick_inspection_hover(&assets, false),
+            view.pick_inspection_hover(&assets, false).unwrap(),
             Some(Hit {
                 category: 1,
                 building: Some(0)
@@ -219,7 +219,10 @@ fn disabled_hover_retains_previous_target_and_empty_ground_retires_hover_only() 
     view.live_status = Some(status);
     view.pointer = Some([0, 0]);
     view.world_pointer = view.pointer;
-    assert_eq!(view.pick_inspection_hover(&assets, false), previous);
+    assert_eq!(
+        view.pick_inspection_hover(&assets, false).unwrap(),
+        previous
+    );
     view.live_status = None;
     let committed = view.selected;
     publish_hover(&mut view, &assets, &language);

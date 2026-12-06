@@ -12,6 +12,11 @@ impl Intro {
         if let Some(view) = &mut self.inspection {
             let _scope = self.assets.inputs.capabilities.enter();
             camera_producer::script::service(view, &self.assets)?;
+            view.service_controller(
+                &self.assets,
+                self.menu.as_ref(),
+                self.camera_physical.left_shift(),
+            )?;
             camera_live::audio::service_with_music_poll(
                 view,
                 self.focus.sent() == self.focus.completed(),
@@ -23,6 +28,11 @@ impl Intro {
     pub(super) fn service_camera_requests(&mut self) -> Result<(), String> {
         if let Some(view) = &mut self.inspection {
             camera_producer::script::service(view, &self.assets)?;
+            view.service_controller(
+                &self.assets,
+                self.menu.as_ref(),
+                self.camera_physical.left_shift(),
+            )?;
             if let Some(receiver) = &view.camera_ready {
                 match receiver.try_recv() {
                     Ok(Ok(())) => {

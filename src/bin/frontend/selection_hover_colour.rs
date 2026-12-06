@@ -5,6 +5,8 @@ use openmt2001::render_scene::Scene;
 #[derive(Default, Debug)]
 pub struct State {
     pub clock: openmt2001::hover_colour::Handle,
+    pub target: Option<crate::tooltip::world::Target>,
+    pub cursor: usize,
     uploaded: Vec<usize>,
 }
 impl State {

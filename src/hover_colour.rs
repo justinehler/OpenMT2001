@@ -48,24 +48,26 @@ impl State {
         ui: bool,
         selected: Option<DescriptorId>,
     ) {
+        if self.begin(sequence, enabled, mode) && !ui {
+            self.finish(self.candidate, selected);
+        }
+    }
+    fn begin(&mut self, sequence: bool, enabled: bool, mode: i32) -> bool {
         // 4ba4d0 / 4c2baa–4c2bbb skip even restoration.
         if sequence || !enabled || mode == 4 {
-            return;
+            return false;
         }
         self.output = None;
         if self.previous.is_none() {
             self.counter = 255;
         }
-        // 4c2bc1–4c2bed restores +3c from +40 before this return, preserving
-        // the previous reference and counter while a UI widget is occupied.
-        if ui {
-            return;
-        }
-        self.output = self
-            .candidate
+        true
+    }
+    fn finish(&mut self, candidate: Option<DescriptorId>, selected: Option<DescriptorId>) {
+        self.output = candidate
             .filter(|id| Some(*id) != selected)
             .map(|id| (id, factor(self.counter)));
-        self.previous = self.candidate;
+        self.previous = candidate;
         self.counter = self.counter.wrapping_add(40);
     }
 }
@@ -104,6 +106,33 @@ impl Handle {
         let mut shared = self.0.lock().map_err(|_| "Hover colour state poisoned")?;
         let (mode, ui, selected) = (shared.mode, shared.ui, shared.selected);
         shared.state.tick(sequence, enabled, mode, ui, selected);
+        Ok(())
+    }
+    /// Restore before UI occupancy or a fallible live descriptor query.
+    pub fn begin_controller(
+        &self,
+        sequence: bool,
+        enabled: bool,
+        mode: i32,
+    ) -> Result<bool, String> {
+        Ok(self
+            .0
+            .lock()
+            .map_err(|_| "Hover colour state poisoned")?
+            .state
+            .begin(sequence, enabled, mode))
+    }
+    /// Complete only the admitted controller's scan/footer, never a render.
+    pub fn finish_controller(
+        &self,
+        candidate: Option<DescriptorId>,
+        selected: Option<DescriptorId>,
+    ) -> Result<(), String> {
+        self.0
+            .lock()
+            .map_err(|_| "Hover colour state poisoned")?
+            .state
+            .finish(candidate, selected);
         Ok(())
     }
     pub fn property_colours(&self, base: [u32; 52]) -> Result<[u32; 52], String> {
