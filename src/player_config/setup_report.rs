@@ -182,6 +182,7 @@ impl SetupReport {
                 (version, false) => format!("Will use: version {version}."),
             },
         );
+        lines.extend(self.board_line());
         // Files the game can start without, but a person should know are gone.
         lines.extend(
             self.findings
@@ -194,9 +195,40 @@ impl SetupReport {
             lines.join("\n")
         )
     }
+    /// The board a new profile starts with, when it follows the copy's
+    /// language, named by that language (never by original text) and, as the
+    /// copy's own language is already on the line above, without more words:
+    /// the dialog has no room. `None` for the standard board, for a language
+    /// with no board of its own, and on a machine whose installer recorded a
+    /// board, which then decides.
+    fn board_language(&self) -> Option<&str> {
+        if crate::board_style::registered_default_board().is_some() {
+            return None;
+        }
+        let board = crate::board_style::board_for_language_folder(
+            &self.paths.assets,
+            &self.paths.language,
+        )?;
+        if board == crate::board_style::DEFAULT_BOARD {
+            return None;
+        }
+        Some(language_name(self.paths.language.file_name()?.to_str()?))
+    }
+    /// The short line for the final question.
+    pub fn board_line(&self) -> Option<String> {
+        Some(format!("Board: {}.", self.board_language()?))
+    }
+    /// The same fact with its reason and where to change it, for the details.
+    fn board_details(&self) -> Option<String> {
+        Some(format!(
+            "Board: {}, to match your game's language. You can change it under Settings > Board.",
+            self.board_language()?
+        ))
+    }
     /// The long text: compact locations, what differs from 1.4 and the rules.
     pub fn details(&self) -> String {
         let mut lines = vec![self.source.description()];
+        lines.extend(self.board_details());
         if self.effective_version != self.source.version {
             lines.push(format!("Version to be used: {}.", self.effective_version));
         }
@@ -372,6 +404,37 @@ pub(crate) mod tests {
         }
         reports
     }
+    /// A copy folder with the board folders of every language and the given
+    /// language folder, for reports that follow the copy's language.
+    pub(crate) fn copy_in_language(root: &Path, language: &str) -> GamePaths {
+        let assets = root.join(format!("copy-{language}"));
+        for board in [
+            "dan", "f", "fin", "gb", "ger", "hol", "nor", "spa_bar", "spa_mad", "swe", "usa",
+        ] {
+            let directory = assets.join("Standard/fonts/board").join(board);
+            std::fs::create_dir_all(&directory).unwrap();
+            std::fs::write(directory.join("tycoon.bin"), b"x").unwrap();
+        }
+        let language = assets.join("language").join(language);
+        std::fs::create_dir_all(&language).unwrap();
+        GamePaths {
+            assets,
+            language,
+            ..GamePaths::default()
+        }
+    }
+    /// Every sample report, as if its copy were in the given language.
+    pub(crate) fn sample_reports_in(root: &Path, language: &str) -> Vec<(String, SetupReport)> {
+        let paths = copy_in_language(root, language);
+        sample_reports()
+            .into_iter()
+            .map(|(name, mut report)| {
+                report.source.locale = language.into();
+                report.paths = paths.clone();
+                (format!("{name}, language {language}"), report)
+            })
+            .collect()
+    }
     /// Lines a text takes when wrapped greedily at `columns` characters; an
     /// empty line counts as one. Words longer than a line are split.
     pub(crate) fn wrapped_lines(text: &str, columns: usize) -> usize {
@@ -452,5 +515,89 @@ pub(crate) mod tests {
         assert!(text("1.2 -> 1.4").contains("Will use: version 1.4, with your patch."));
         assert!(text("unrecognized").contains("this copy as supplied"));
         assert!(text("1.3 -> 1.3").contains("Found: ISO disc image, version 1.3, English (US)."));
+    }
+    #[test]
+    fn the_report_names_the_board_that_matches_the_copys_language() {
+        let scratch = crate::fixtures::ScratchDirectory::new("SETUP_REPORT_BOARD");
+        for (language, name) in [
+            ("dan", "Danish"),
+            ("f", "French"),
+            ("fin", "Finnish"),
+            ("gb", "English (UK)"),
+            ("ger", "German"),
+            ("hol", "Dutch"),
+            ("nor", "Norwegian"),
+            ("spa", "Spanish"),
+            ("swe", "Swedish"),
+        ] {
+            for (case, report) in sample_reports_in(&scratch.0, language) {
+                // A recorded installer board (Windows) decides instead.
+                if crate::board_style::registered_default_board().is_some() {
+                    continue;
+                }
+                let line = format!("Board: {name}.");
+                assert_eq!(
+                    report.board_line().as_deref(),
+                    Some(line.as_str()),
+                    "{case}"
+                );
+                assert!(report.description().contains(&line), "{case}");
+                // The details give the reason and where to change it.
+                let details = report.details();
+                assert!(
+                    details.contains(&format!("Board: {name}, to match your game's language.")),
+                    "{case}"
+                );
+                assert!(details.contains("Settings > Board"), "{case}");
+                // One line of the story, placed with the other facts.
+                let text = report.description();
+                assert!(text.find("Will use:") < text.find(&line), "{case}");
+                assert!(text.find(&line) < text.find("Save setup"), "{case}");
+                assert!(
+                    !text.contains("spa_mad") && !text.contains("ger/"),
+                    "{case}"
+                );
+            }
+        }
+    }
+    #[test]
+    fn the_report_stays_silent_when_the_standard_board_or_no_board_applies() {
+        let scratch = crate::fixtures::ScratchDirectory::new("SETUP_REPORT_NO_BOARD");
+        // The standard board is what everyone had before; Italian has no board.
+        for language in ["usa", "ita", "invented-region"] {
+            for (case, report) in sample_reports_in(&scratch.0, language) {
+                assert_eq!(report.board_line(), None, "{case}");
+                assert!(!report.description().contains("Board:"), "{case}");
+                assert!(!report.details().contains("Board:"), "{case}");
+            }
+        }
+        // A copy without the language's board folder keeps the standard board.
+        let mut report = sample_reports_in(&scratch.0, "ger").remove(0).1;
+        std::fs::remove_file(
+            report
+                .paths
+                .assets
+                .join("Standard/fonts/board/ger/tycoon.bin"),
+        )
+        .unwrap();
+        assert_eq!(report.board_line(), None);
+        // The default copy of the samples has no board folders at all.
+        report.paths = GamePaths::default();
+        assert_eq!(report.board_line(), None);
+    }
+    #[test]
+    fn the_short_report_with_a_board_line_stays_within_the_dialog() {
+        let scratch = crate::fixtures::ScratchDirectory::new("SETUP_REPORT_BOARD_LINES");
+        // The longest language names, with the worst findings.
+        for language in ["gb", "ger", "spa"] {
+            for (name, mut report) in sample_reports_in(&scratch.0, language) {
+                report.findings.push(super::super::content::optional_note(&[
+                    "Standard/infogrames.mpg".into(),
+                ]));
+                let text = report.description();
+                let lines = wrapped_lines(&text, REPORT_COLUMNS);
+                assert!(lines <= MAX_REPORT_LINES, "{name}: {lines} lines:\n{text}");
+            }
+        }
     }
 }

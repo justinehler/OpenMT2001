@@ -267,6 +267,9 @@ impl Assets {
         )?);
         let (process_runtime, activity) =
             crate::live_host::process_runtime::startup_from_data(&game_data, source_options)?;
+        // Before any profile is opened: a profile that has not chosen a board
+        // starts with the one that matches this copy's language.
+        crate::board_selection::use_language_default(&paths.installer, &paths.language);
         let style = crate::block_sidewalk_labels::load_style(
             &openmt2001::pe::PeImage::parse(&executable)?,
             &paths.installer,
