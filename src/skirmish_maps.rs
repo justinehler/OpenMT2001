@@ -230,7 +230,9 @@ pub fn local_checksum(scripts: &Path, name: &str) -> Result<Option<u32>, String>
     if find(&picker, name)?.is_none() || find(&maps, name)?.is_none() {
         return Ok(None);
     }
-    let catalog = Catalog::discover(scripts)?;
+    // The picker is present here, so no absent-folder notice can arise.
+    let catalog =
+        Catalog::discover_for(scripts, crate::executable::release::Release::Unrecognized)?;
     let Some(local_name) = catalog
         .names()
         .iter()
@@ -262,8 +264,11 @@ pub fn transfer_source(scripts: &Path, name: &str) -> Result<(Vec<u8>, bool), St
 impl Catalog {
     /// Dedicated flat class only. Portable ASCII case-folded sort + raw tie-break
     /// is a modern deterministic choice, not original FindFirstFile order.
-    /// The executable's release is unknown here, so an absent picker is noticed.
-    pub fn discover(scripts: &Path) -> Result<Self, String> {
+    /// Tests only: the release is unknown, so an absent picker is noticed.
+    /// Game code must say which release it runs (`discover_for`), or an older
+    /// version that never had the folder would raise a banner.
+    #[cfg(test)]
+    pub(crate) fn discover(scripts: &Path) -> Result<Self, String> {
         Self::discover_for(scripts, crate::executable::release::Release::Unrecognized)
     }
     /// A game version that never shipped the picker folder is complete without

@@ -29,6 +29,7 @@ pub fn snapshot() -> lobby::Snapshot {
             difficulty: 0,
             map: b"Map marker".to_vec(),
             map_checksum: 0,
+            release: crate::executable::release::Release::V1_4,
         },
         b"Player marker".to_vec(),
         0,

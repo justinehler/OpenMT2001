@@ -121,6 +121,7 @@ fn open_pair_with_host_scripts(
             selection,
             name: b"Client".to_vec(),
             token: 3,
+            release: crate::executable::release::Release::V1_4,
         },
         WAIT,
         Some(client_scripts.0.clone()),
