@@ -3768,6 +3768,16 @@ fn original_construction_lifecycle_body() {
                 !session.world.available.contains(&linked),
                 "special Hotel keeps its original catalog availability class"
             );
+            // The built Hotel is a retail record in a residential building;
+            // the saved-city consistency check must accept what construction
+            // writes (#1540).
+            assert_eq!(row[..4], [0; 4]);
+            assert!(openmt2001::session::initialized_business_agrees(
+                session.world.buildings[slot][0x24],
+                43,
+                row,
+                session.world.catalog.info.row(43).unwrap(),
+            ));
         }
         if kind == 0 {
             assert!(

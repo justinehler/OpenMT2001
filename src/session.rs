@@ -253,6 +253,32 @@ fn accept_live(category_locked: bool, placement_allowed: bool, has_preview: bool
 fn refused_for_cash(submitted: bool, acceptable: bool, affordable: bool) -> bool {
     !submitted && acceptable && !affordable
 }
+
+/// Catalog row of the special whole-group Hotel.
+pub const HOTEL_BUSINESS_TYPE: u32 = 43;
+
+/// Whether a retail or landscape business record (discriminator 0 or 2) agrees
+/// with the building it is linked to and with its catalog row. The allocator
+/// (4634c0) copies the discriminator from the catalog row's word at +0xc.
+///
+/// The Hotel (catalog row 43) is the exception to "the building kind equals
+/// the discriminator": the planner only offers it under Residential and 4229f0
+/// admits it as a kind 1 building (see `inspect_build`), while its catalog row
+/// carries the retail word 0, so every Hotel record is a retail record inside
+/// a residential building.
+pub fn initialized_business_agrees(
+    building_kind: u8,
+    business_type: u32,
+    business: &[u8],
+    info: &[u8],
+) -> bool {
+    let expected_kind = if business_type == HOTEL_BUSINESS_TYPE {
+        1
+    } else {
+        business[0]
+    };
+    building_kind == expected_kind && info[0xc..0x10] == business[..4]
+}
 impl<'data> Session<'data> {
     /// Native 4b3230 asks 445ca0 for each category's landlord account and
     /// reads that player's +150 character kind to pick its corner medallion.
@@ -1371,7 +1397,7 @@ impl<'data> Session<'data> {
                     .info
                     .row(kind as usize)
                     .ok_or("initialized business leaves catalog")?;
-                if building.kind != business[0] || info[0xc..0x10] != business[..4] {
+                if !initialized_business_agrees(building.kind, kind, business, info) {
                     return Err("initialized business discriminator disagrees".into());
                 }
                 building.initialized_business =
@@ -2832,6 +2858,72 @@ mod build_acceptance_tests {
         assert!(!refused_for_cash(true, true, true));
         assert!(!refused_for_cash(false, true, true));
         assert!(!refused_for_cash(false, false, false));
+    }
+}
+
+#[cfg(test)]
+mod business_agreement_tests {
+    use super::{HOTEL_BUSINESS_TYPE, initialized_business_agrees};
+
+    /// Synthetic business record and catalog row: only the words the check reads.
+    fn record(discriminator: u32, business_type: u32) -> ([u8; 8], [u8; 0x74]) {
+        let mut business = [0; 8];
+        business[..4].copy_from_slice(&discriminator.to_le_bytes());
+        business[4..].copy_from_slice(&business_type.to_le_bytes());
+        let mut info = [0; 0x74];
+        info[0xc..0x10].copy_from_slice(&discriminator.to_le_bytes());
+        (business, info)
+    }
+
+    #[test]
+    fn ordinary_retail_and_landscape_match_their_building_kind() {
+        for (building_kind, discriminator) in [(0u8, 0u32), (2, 2)] {
+            let (business, info) = record(discriminator, 5);
+            assert!(initialized_business_agrees(
+                building_kind,
+                5,
+                &business,
+                &info
+            ));
+        }
+        let (business, info) = record(0, 5);
+        assert!(!initialized_business_agrees(1, 5, &business, &info));
+        assert!(!initialized_business_agrees(2, 5, &business, &info));
+        let (business, mut info) = record(0, 5);
+        info[0xc] = 2;
+        assert!(!initialized_business_agrees(0, 5, &business, &info));
+    }
+
+    /// The Hotel is planned as a residential building (kind 1) but its catalog
+    /// row carries the retail discriminator, so the record the allocator
+    /// writes for it reads 0 in a kind 1 building.
+    #[test]
+    fn hotel_is_a_retail_record_in_a_residential_building() {
+        let (business, info) = record(0, HOTEL_BUSINESS_TYPE);
+        assert!(initialized_business_agrees(
+            1,
+            HOTEL_BUSINESS_TYPE,
+            &business,
+            &info
+        ));
+        // Any other building kind is still a mismatch for the Hotel.
+        for building_kind in [0, 2, 3] {
+            assert!(!initialized_business_agrees(
+                building_kind,
+                HOTEL_BUSINESS_TYPE,
+                &business,
+                &info
+            ));
+        }
+        // A catalog row that disagrees with the record is still refused.
+        let (business, mut info) = record(0, HOTEL_BUSINESS_TYPE);
+        info[0xc] = 2;
+        assert!(!initialized_business_agrees(
+            1,
+            HOTEL_BUSINESS_TYPE,
+            &business,
+            &info
+        ));
     }
 }
 
