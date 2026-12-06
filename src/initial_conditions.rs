@@ -22,6 +22,46 @@ impl Definitions {
         }
         Ok(Self { rows })
     }
+    /// The descriptor table a city starts from. The original keeps it for the
+    /// whole process: `DEFAULT/hub.lua` runs `DEFAULT/blocksettings.lua` just
+    /// before each level script, so after the first city of the process (the
+    /// intro city, which every menu start follows) the table holds the default
+    /// Block values. A later world reset (0x447bf0) copies descriptor prestige
+    /// into the live blocks from that table before any level script runs, so
+    /// the first business of a new city is priced with the default prestige.
+    /// No level script sets `prestige`. A table built from the image alone
+    /// holds zero there.
+    pub fn after_default_settings(
+        image: &crate::pe::PeImage<'_>,
+        blocksettings: &[u8],
+    ) -> Result<Self, String> {
+        let mut definitions = Self::from_v14(image)?;
+        let mut runtime = Runtime::new()?;
+        Bindings::register_block_constants(&mut runtime, image)?;
+        let bindings = Bindings::register(&mut runtime, 0)?;
+        // The script also sets live-block properties (ownable, rights); the
+        // city's own scripts set those again, so this table is thrown away.
+        let mut categories = [[0u8; 0x17c]; 52];
+        let (mut num_cars, mut player_money) = (0, 0.);
+        let mut state = State {
+            num_cars: &mut num_cars,
+            categories: &mut categories,
+            player_money: &mut player_money,
+            definitions: &mut definitions,
+        };
+        runtime.execute(
+            "DEFAULT/blocksettings.lua",
+            blocksettings,
+            &mut |id, args| {
+                if bindings.contains(id) {
+                    bindings.handle(id, args, &mut state)
+                } else {
+                    Err("unexpected callback in DEFAULT/blocksettings.lua".into())
+                }
+            },
+        )?;
+        Ok(definitions)
+    }
     pub fn reset_values(&self) -> [u32; 52] {
         self.rows
             .map(|row| u32::from_le_bytes(row[0x54..0x58].try_into().unwrap()))
@@ -414,6 +454,68 @@ mod tests {
             // The misspelling is the actual registered identifier.
             assert_eq!(runtime.number("PENSYLVANIA_RAILROAD").unwrap(), Some(43.));
         }
+    }
+    /// A prestige assigned in the descriptor table before the world reset
+    /// reaches the live block (the reset copies descriptor +0x54 to +0x84).
+    #[test]
+    fn descriptor_prestige_reaches_the_live_block_at_reset() {
+        let mut runtime = Runtime::new().unwrap();
+        let bindings = Bindings::register(&mut runtime, 100).unwrap();
+        let mut definitions = Definitions {
+            rows: [[0; 0x58]; 52],
+        };
+        let mut categories = [[0u8; 0x17c]; 52];
+        let mut cash = 0.;
+        runtime
+            .execute(
+                "prestige",
+                "Block[1].prestige = 2.5; Block[3].prestige = 4;".as_bytes(),
+                &mut |id, args| {
+                    bindings.handle(
+                        id,
+                        args,
+                        &mut State {
+                            num_cars: &mut 0,
+                            categories: &mut categories,
+                            player_money: &mut cash,
+                            definitions: &mut definitions,
+                        },
+                    )
+                },
+            )
+            .unwrap();
+        // Before the reset nothing is live; the reset takes the descriptor values.
+        assert!(categories.iter().all(|row| row[0x84..0x88] == [0; 4]));
+        crate::category_reset::reset_after_lists_removed(
+            &mut categories,
+            &definitions.reset_values(),
+        );
+        let live = |i: usize| f32::from_le_bytes(categories[i][0x84..0x88].try_into().unwrap());
+        assert_eq!([live(0), live(1), live(2), live(3)], [0., 2.5, 0., 4.]);
+    }
+
+    /// The table the original's process holds when a city starts is the image
+    /// plus `DEFAULT/blocksettings.lua`; its prestige column is what the first
+    /// business is priced with.
+    #[test]
+    #[ignore = "requires original assets"]
+    fn default_settings_fill_the_descriptor_prestige_before_the_first_city() {
+        let bytes = std::fs::read(crate::fixtures::path("NATIVE_BLOCK_SETTINGS")).unwrap();
+        let after = 16 + 52 * 0x58;
+        let exe = std::fs::read(crate::fixtures::path("EXE")).unwrap();
+        let image = crate::pe::PeImage::parse(&exe).unwrap();
+        let defaults = crate::fixtures::path("DEFAULT_SETTINGS");
+        let script = std::fs::read(defaults.parent().unwrap().join("blocksettings.lua")).unwrap();
+        let definitions = Definitions::after_default_settings(&image, &script).unwrap();
+        for (i, value) in definitions.reset_values().into_iter().enumerate() {
+            let native = u32::from_le_bytes(
+                bytes[after + i * 0x58 + 0x54..after + i * 0x58 + 0x58]
+                    .try_into()
+                    .unwrap(),
+            );
+            assert_eq!(value, native, "descriptor {i} prestige");
+        }
+        assert!(definitions.reset_values().iter().any(|&v| v != 0));
     }
     #[test]
     fn property_writes_preserve_raw_neighbors_and_native_read_types() {
