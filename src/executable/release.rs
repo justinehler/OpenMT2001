@@ -57,6 +57,17 @@ impl Release {
         }
     }
 
+    /// The (major, minor) its welcome caption names. A release that is not
+    /// recognized shows 1.4, the version the engine targets.
+    pub fn caption_numbers(self) -> [i32; 2] {
+        match self {
+            Self::V1_0 => [1, 0],
+            Self::V1_2 => [1, 2],
+            Self::V1_3 => [1, 3],
+            Self::V1_4 | Self::Unrecognized => [1, 4],
+        }
+    }
+
     /// Whether this release's saves carry the session option word (section
     /// 0x400000: Sandbox, custom-map and Skirmish flags). The 1.0 writer
     /// (0x4b6bb0) has no such section and its reader (0x4b6f90) has no case
@@ -93,6 +104,27 @@ mod tests {
         assert_eq!(Release::identify(&[0u8; 16]), Release::Unrecognized);
         assert_eq!(Release::V1_0.label(), "1.0");
         assert_eq!(Release::V1_4.label(), "1.4");
+    }
+
+    #[test]
+    fn caption_numbers_follow_the_release_and_default_to_the_newest() {
+        use Release::*;
+        assert_eq!(
+            [V1_0, V1_2, V1_3, V1_4, Unrecognized].map(Release::caption_numbers),
+            [[1, 0], [1, 2], [1, 3], [1, 4], [1, 4]]
+        );
+        for release in [V1_0, V1_2, V1_3, V1_4] {
+            let [major, minor] = release.caption_numbers();
+            assert_eq!(format!("{major}.{minor}"), release.label());
+        }
+    }
+
+    #[test]
+    #[ignore = "requires the supplied 1.4 executable"]
+    fn supplied_executable_captions_its_label() {
+        let exe = std::fs::read(crate::fixtures::path("EXE")).unwrap();
+        let [major, minor] = Release::identify(&exe).caption_numbers();
+        assert_eq!(format!("{major}.{minor}"), "1.4");
     }
 
     #[test]

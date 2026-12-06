@@ -740,8 +740,11 @@ impl Assets {
             base,
             property_base,
             welcome_body_bounds,
-            welcome_version: openmt2001::executable::product_version::caption_version(exe)
-                .unwrap_or_else(|| "1.4".into()),
+            welcome_version: {
+                let [major, minor] =
+                    openmt2001::executable::release::Release::identify(exe).caption_numbers();
+                format!("{major}.{minor}")
+            },
             property_title_bounds,
             property_title_action_bounds,
             property_title_text_bounds,
@@ -1376,8 +1379,7 @@ impl Assets {
         ))
     }
     /// The packed version caption supplies the localized label and token; the
-    /// number is the one the player's own executable prints (see
-    /// `executable::product_version`).
+    /// number is the one of the player's own release (`Release::caption_numbers`).
     fn welcome_version_line(&self) -> Result<Vec<u8>, String> {
         let version = &self.strings[1419];
         let token = [b'%' - 32, b'f' - 32];
