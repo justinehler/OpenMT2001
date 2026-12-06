@@ -3785,6 +3785,34 @@ fn original_construction_lifecycle_body() {
                 "daytime retail opens with stock"
             );
         }
+        if case == 3 {
+            // Save Game, then Load Game in a fresh session: the Hotel's
+            // record must come back linked to its building and still pass
+            // the city consistency check (#1540).
+            let camera = openmt2001::flyby::CameraSample {
+                eye: [100., 120., 100.],
+                target: [0.; 3],
+                up: [0., 1., 0.],
+                vertical_fov: 0.7,
+            };
+            let cameras = crate::save_menu::cameras(None, camera).unwrap();
+            let bytes = session.save_v2(&image, cameras, 1).unwrap();
+            let save = openmt2001::save::SaveFile::parse(&bytes).unwrap();
+            let mut cold = Session::load_original(inputs(), policy(), &bytes).unwrap();
+            cold.restore_v2_extension(&save, crate::compatibility::Mode::Modern)
+                .unwrap();
+            let cold_linked =
+                u32::from_le_bytes(cold.world.buildings[slot][0x1c..0x20].try_into().unwrap())
+                    as usize;
+            let cold_row = &cold.world.ledgers.businesses[cold_linked];
+            assert_eq!(u32::from_le_bytes(cold_row[4..8].try_into().unwrap()), 43);
+            assert!(openmt2001::session::initialized_business_agrees(
+                cold.world.buildings[slot][0x24],
+                43,
+                cold_row,
+                cold.world.catalog.info.row(43).unwrap(),
+            ));
+        }
         assert!(
             session.population.shopping.nodes[category]
                 .iter()
