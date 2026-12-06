@@ -3376,6 +3376,7 @@ mod particle_fog_tests;
 #[path = "intro/marker_growth_tests.rs"]
 mod marker_growth_tests;
 
+#[cfg(test)]
 #[path = "intro/scene_rebuild_tests.rs"]
 mod scene_rebuild_tests;
 #[cfg(test)]
