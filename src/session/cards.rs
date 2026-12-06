@@ -341,10 +341,7 @@ pub fn exercise(
         let p = &session.roster.manager.players[slot];
         (
             p.bytes.clone(),
-            p.auxiliaries
-                .iter()
-                .map(|a| a.bytes)
-                .collect::<Vec<_>>(),
+            p.auxiliaries.iter().map(|a| a.bytes).collect::<Vec<_>>(),
         )
     };
     let before = snapshot(session);
