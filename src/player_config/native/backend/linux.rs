@@ -9,8 +9,16 @@ pub(super) struct Reply {
 }
 pub(super) trait Runtime {
     fn run(&mut self, program: &str, args: &[OsString]) -> Result<Reply, String>;
+    /// Like `run`, with `input` written to the helper's standard input.
+    fn run_with_input(
+        &mut self,
+        program: &str,
+        args: &[OsString],
+        input: &str,
+    ) -> Result<Reply, String>;
     fn read_line(&mut self, prompt: &str) -> Result<Option<String>, String>;
-    fn report(&mut self, message: &str);
+    /// Shows `message` and saves it, with `log_only`, to the setup log.
+    fn report(&mut self, message: &str, log_only: &str);
 }
 
 #[cfg(target_os = "linux")]
@@ -25,6 +33,32 @@ impl Runtime for SystemRuntime {
             .args(args)
             .output()
             .map_err(|e| e.to_string())?;
+        Ok(Reply {
+            code: output.status.code(),
+            output: String::from_utf8(output.stdout).map_err(|e| e.to_string())?,
+            error: String::from_utf8_lossy(&output.stderr).into(),
+        })
+    }
+    fn run_with_input(
+        &mut self,
+        program: &str,
+        args: &[OsString],
+        input: &str,
+    ) -> Result<Reply, String> {
+        use std::io::Write;
+        use std::process::Stdio;
+        let mut child = std::process::Command::new(program)
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        // The helper may exit before reading everything; its status matters, not this write.
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = stdin.write_all(input.as_bytes());
+        }
+        let output = child.wait_with_output().map_err(|e| e.to_string())?;
         Ok(Reply {
             code: output.status.code(),
             output: String::from_utf8(output.stdout).map_err(|e| e.to_string())?,
@@ -48,9 +82,10 @@ impl Runtime for SystemRuntime {
         }
         Ok(Some(line.trim_end_matches(['\r', '\n']).into()))
     }
-    fn report(&mut self, message: &str) {
+    fn report(&mut self, message: &str, log_only: &str) {
         self.failure = Some(message.into());
         eprintln!("{message}");
+        let message = &format!("{message}{log_only}");
         match super::super::super::disc::data_directory().and_then(|data| {
             let path = data
                 .parent()
@@ -69,11 +104,63 @@ fn write_log(path: &Path, message: &str) -> std::io::Result<()> {
     crate::durable_write::write(path, text.as_bytes())
 }
 const HELP: &str = "OpenMT2001 could not open a setup window. On Ubuntu or Debian, install the dialog helper with: sudo apt install zenity\nThen open OpenMT2001 again. From the extracted engine folder, you can also select your files from a terminal: ./openmt2001 --setup --source \"/path/to/your/game-folder-or-disc.iso\"";
+/// Words for a helper's exit status in a failure message.
+fn status_text(code: Option<i32>) -> String {
+    match code {
+        Some(code) => format!("status {code}"),
+        None => "stopped without a status".into(),
+    }
+}
+/// zenity and kdialog write toolkit warnings to stderr even when they work
+/// (GTK says "Unable to acquire session bus" whenever there is no D-Bus
+/// session), so stderr never decides between "cancelled" and "failed". The one
+/// message that does is a display that could not be opened: the helper then
+/// exits with status 1, the same as a cancel, without showing any window.
+fn display_unavailable(error: &str) -> bool {
+    let error = error.to_ascii_lowercase();
+    [
+        "failed to open display",
+        "cannot open display",
+        "could not connect to display",
+        "cannot connect to x server",
+        "unable to init server",
+    ]
+    .iter()
+    .any(|text| error.contains(text))
+}
+/// A failure's first line is for the user; the helper's own stderr follows it
+/// and is kept for the setup log only.
+fn helper_error(summary: &str, reply: &Reply) -> String {
+    let note = if display_unavailable(&reply.error) {
+        "; no display could be opened"
+    } else {
+        ""
+    };
+    format!(
+        "{summary} ({}{note})\n{}",
+        status_text(reply.code),
+        reply.error.trim()
+    )
+}
 fn unavailable(runtime: &mut impl Runtime, context: &str, errors: &[String]) {
-    runtime.report(&format!(
-        "{HELP}\n\n{context}\n\nDetails: {}",
-        errors.join("; ")
-    ));
+    let shown: Vec<&str> = errors
+        .iter()
+        .map(|error| error.lines().next().unwrap_or(""))
+        .collect();
+    let raw: Vec<&str> = errors
+        .iter()
+        .flat_map(|error| error.lines().skip(1))
+        .filter(|line| !line.trim().is_empty())
+        .collect();
+    let log_only = if raw.is_empty() {
+        String::new()
+    } else {
+        format!("\n\nHelper output:\n{}", raw.join("\n"))
+    };
+    runtime.report(
+        &format!("{HELP}\n\n{context}\n\nDetails: {}", shown.join("; ")),
+        &log_only,
+    );
 }
 fn choices(buttons: &MessageButtons) -> Vec<(String, MessageDialogResult)> {
     use MessageDialogResult as R;
@@ -100,15 +187,31 @@ fn zenity_message(
     let Some((first, result)) = options.first() else {
         return Err("Unsupported setup question".into());
     };
-    let mut command = args(&[
-        "--no-markup",
-        "--title",
-        &request.title,
-        "--text",
-        &request.description,
-        "--ok-label",
-        first,
-    ]);
+    let scrolling = request.scrollable && options.len() > 1;
+    let mut command = if scrolling {
+        // A text area that scrolls keeps the buttons on screen however long the text is.
+        args(&[
+            "--text-info",
+            "--title",
+            &request.title,
+            "--width",
+            "640",
+            "--height",
+            "560",
+            "--ok-label",
+            first,
+        ])
+    } else {
+        args(&[
+            "--no-markup",
+            "--title",
+            &request.title,
+            "--text",
+            &request.description,
+            "--ok-label",
+            first,
+        ])
+    };
     if options.len() == 1 {
         command.push(
             match request.level {
@@ -119,30 +222,28 @@ fn zenity_message(
             .into(),
         );
     } else {
-        command.extend(args(&[
-            "--question",
-            "--cancel-label",
-            &options.last().unwrap().0,
-        ]));
+        if !scrolling {
+            command.push("--question".into());
+        }
+        command.extend(args(&["--cancel-label", &options.last().unwrap().0]));
         if options.len() == 3 {
             command.extend(args(&["--extra-button", &options[1].0]));
         }
     }
-    let reply = runtime.run("zenity", &command)?;
+    let reply = if scrolling {
+        runtime.run_with_input("zenity", &command, &request.description)?
+    } else {
+        runtime.run("zenity", &command)?
+    };
     let output = reply.output.trim_end_matches(['\r', '\n']);
-    if options.len() == 3 && output == options[1].0 && matches!(reply.code, Some(0 | 1)) {
+    let cancelled = reply.code == Some(1) && !display_unavailable(&reply.error);
+    if options.len() == 3 && output == options[1].0 && (reply.code == Some(0) || cancelled) {
         return Ok(options[1].1.clone());
     }
     match reply.code {
         Some(0) if output.is_empty() => Ok(result.clone()),
-        Some(1) if output.is_empty() && reply.error.trim().is_empty() => {
-            Ok(MessageDialogResult::Cancel)
-        }
-        _ => Err(format!(
-            "zenity failed (status {:?}): {}",
-            reply.code,
-            reply.error.trim()
-        )),
+        _ if cancelled && output.is_empty() => Ok(MessageDialogResult::Cancel),
+        _ => Err(helper_error("zenity failed", &reply)),
     }
 }
 fn kdialog_message(
@@ -184,17 +285,12 @@ fn kdialog_message(
         ])),
     }
     let reply = runtime.run("kdialog", &command)?;
+    let displayed = !display_unavailable(&reply.error);
     match reply.code {
         Some(0) => Ok(options[0].1.clone()),
-        Some(1) if reply.error.trim().is_empty() && options.len() > 1 => Ok(options[1].1.clone()),
-        Some(2) if reply.error.trim().is_empty() && options.len() == 3 => {
-            Ok(MessageDialogResult::Cancel)
-        }
-        _ => Err(format!(
-            "kdialog failed (status {:?}): {}",
-            reply.code,
-            reply.error.trim()
-        )),
+        Some(1) if displayed && options.len() > 1 => Ok(options[1].1.clone()),
+        Some(2) if displayed && options.len() == 3 => Ok(MessageDialogResult::Cancel),
+        _ => Err(helper_error("kdialog failed", &reply)),
     }
 }
 fn plain_kdialog_text(text: &str) -> String {
@@ -328,11 +424,10 @@ fn pick_result(reply: Reply, helper: &str) -> Result<Option<std::path::PathBuf>,
     let path = reply.output.trim_end_matches(['\r', '\n']);
     match reply.code {
         Some(0) if !path.is_empty() => Ok(Some(path.into())),
-        Some(1) if path.is_empty() && reply.error.trim().is_empty() => Ok(None),
-        _ => Err(format!(
-            "{helper} could not open the file chooser (status {:?}): {}",
-            reply.code,
-            reply.error.trim()
+        Some(1) if path.is_empty() && !display_unavailable(&reply.error) => Ok(None),
+        _ => Err(helper_error(
+            &format!("{helper} could not open the file chooser"),
+            &reply,
         )),
     }
 }
@@ -377,18 +472,30 @@ mod tests {
         commands: Vec<(String, Vec<OsString>)>,
         prompts: Vec<String>,
         reports: Vec<String>,
+        log_only: Vec<String>,
+        inputs: Vec<String>,
     }
     impl Runtime for FakeRuntime {
         fn run(&mut self, program: &str, args: &[OsString]) -> Result<Reply, String> {
             self.commands.push((program.into(), args.into()));
             self.replies.pop_front().expect("unexpected command")
         }
+        fn run_with_input(
+            &mut self,
+            program: &str,
+            args: &[OsString],
+            input: &str,
+        ) -> Result<Reply, String> {
+            self.inputs.push(input.into());
+            self.run(program, args)
+        }
         fn read_line(&mut self, prompt: &str) -> Result<Option<String>, String> {
             self.prompts.push(prompt.into());
             self.lines.pop_front().unwrap_or(Err("No terminal".into()))
         }
-        fn report(&mut self, message: &str) {
+        fn report(&mut self, message: &str, log_only: &str) {
             self.reports.push(message.into());
+            self.log_only.push(log_only.into());
         }
     }
     fn question() -> MessageDialog {
@@ -574,5 +681,137 @@ mod tests {
         assert_eq!(pick(&request, false, &mut runtime), None);
         assert!(runtime.reports[0].contains("Choose your disc"));
         assert!(runtime.reports[0].contains("--source"));
+    }
+    const SESSION_BUS_WARNING: &str = "(zenity:4242): Gtk-WARNING **: 10:00:00.000: Unable to acquire session bus: Could not connect: No such file or directory";
+    #[test]
+    fn zenity_cancel_is_a_cancel_even_with_gtk_warnings_on_stderr() {
+        let mut runtime = FakeRuntime {
+            replies: [reply(1, "", SESSION_BUS_WARNING)].into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            message(&question(), &mut runtime),
+            MessageDialogResult::Cancel
+        );
+        assert_eq!(runtime.commands.len(), 1, "no other helper may be tried");
+        assert!(runtime.reports.is_empty());
+        assert!(runtime.prompts.is_empty());
+    }
+    #[test]
+    fn extra_button_and_pickers_ignore_gtk_warnings_too() {
+        let mut runtime = FakeRuntime {
+            replies: [reply(1, "ISO\n", SESSION_BUS_WARNING)].into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            message(&question(), &mut runtime),
+            MessageDialogResult::Custom("ISO".into())
+        );
+        let request = super::super::FileDialog::new().set_title("Choose a folder");
+        let mut runtime = FakeRuntime {
+            replies: [reply(1, "", SESSION_BUS_WARNING)].into(),
+            ..Default::default()
+        };
+        assert_eq!(pick(&request, true, &mut runtime), None);
+        assert_eq!(runtime.commands.len(), 1);
+        assert!(runtime.reports.is_empty());
+    }
+    #[test]
+    fn kdialog_cancel_ignores_stderr_text() {
+        let mut runtime = FakeRuntime {
+            replies: [
+                Err("zenity missing".into()),
+                reply(2, "", "qt.qpa.xcb: warning"),
+            ]
+            .into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            message(&question(), &mut runtime),
+            MessageDialogResult::Cancel
+        );
+        assert!(runtime.reports.is_empty());
+    }
+    #[test]
+    fn zenity_timeout_status_is_a_helper_failure_without_gtk_text_on_screen() {
+        let mut runtime = FakeRuntime {
+            replies: [
+                reply(5, "", SESSION_BUS_WARNING),
+                reply(5, "", "Qt: warning"),
+            ]
+            .into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            message(&question(), &mut runtime),
+            MessageDialogResult::Cancel
+        );
+        assert_eq!(runtime.commands.len(), 2, "kdialog is tried next");
+        let shown = &runtime.reports[0];
+        assert!(shown.contains("sudo apt install zenity"));
+        assert!(shown.contains("zenity failed (status 5)"));
+        assert!(!shown.contains("Gtk-WARNING"));
+        assert!(!shown.contains("session bus"));
+        assert!(runtime.log_only[0].contains("Unable to acquire session bus"));
+    }
+    #[test]
+    fn missing_zenity_and_kdialog_still_show_the_install_help() {
+        let mut runtime = FakeRuntime {
+            replies: [
+                Err("No such file or directory (os error 2)".into()),
+                Err("No such file or directory (os error 2)".into()),
+            ]
+            .into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            message(&question(), &mut runtime),
+            MessageDialogResult::Cancel
+        );
+        assert!(runtime.reports[0].contains("sudo apt install zenity"));
+        assert!(runtime.reports[0].contains("No such file or directory"));
+    }
+    #[test]
+    fn a_display_that_cannot_open_is_a_failure_not_a_cancel() {
+        let mut runtime = FakeRuntime {
+            replies: [
+                reply(1, "", "(zenity:1): Gtk-WARNING **: Failed to open display"),
+                Err("kdialog missing".into()),
+            ]
+            .into(),
+            ..Default::default()
+        };
+        message(&question(), &mut runtime);
+        assert_eq!(runtime.commands.len(), 2);
+        assert!(runtime.reports[0].contains("no display could be opened"));
+        assert!(!runtime.reports[0].contains("Gtk-WARNING"));
+    }
+    #[test]
+    fn scrollable_text_is_sent_to_zenity_on_standard_input_with_all_buttons() {
+        let mut request = question();
+        request.scrollable = true;
+        request.description = "Line one\nLine two".into();
+        let mut runtime = FakeRuntime {
+            replies: [reply(1, "ISO\n", SESSION_BUS_WARNING)].into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            message(&request, &mut runtime),
+            MessageDialogResult::Custom("ISO".into())
+        );
+        let command: Vec<_> = runtime.commands[0]
+            .1
+            .iter()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(command[0], "--text-info");
+        assert!(!command.contains(&"--text".to_string()));
+        assert!(command.windows(2).any(|w| w == ["--extra-button", "ISO"]));
+        assert!(
+            command
+                .windows(2)
+                .any(|w| w == ["--cancel-label", "Cancel setup"])
+        );
+        assert_eq!(runtime.inputs, ["Line one\nLine two"]);
     }
 }
