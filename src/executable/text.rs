@@ -249,4 +249,82 @@ mod tests {
                 .is_err()
         );
     }
+
+    /// An invented bank with `rows` rows whose first row has `map_length` bytes
+    /// and whose row `i` reads "row-i".
+    fn invented_bank(rows: usize, map_length: usize) -> (Vec<u8>, Vec<u8>) {
+        let mut bank = vec![vec![b'm'; map_length]];
+        bank.extend((1..rows).map(|i| format!("row-{i}").into_bytes()));
+        let off = bank
+            .iter()
+            .flat_map(|r| (r.len() as u16).to_le_bytes())
+            .collect();
+        (off, bank.concat())
+    }
+
+    fn native_rows(namespace: &TextNamespace) -> Vec<Option<u32>> {
+        (0..namespace.key_count() as u32)
+            .map(|key| namespace.native_row(TextKey(key)).map(|row| row.0))
+            .collect()
+    }
+
+    #[test]
+    fn a_bank_shaped_like_1_2_is_read_with_the_1_2_shift_in_any_language() {
+        use crate::executable::notice::Report;
+        let report = Report::default();
+        let _scope = report.enter();
+        let (off, bin) = invented_bank(2440, 224);
+        let namespace = TextNamespace::for_bank(&off, &bin, 2440);
+        let rows = native_rows(&namespace);
+        assert_eq!(rows.len(), UI_TEXT_KEYS);
+        let expected = |key: usize| match key {
+            0..2226 => Some(key as u32),
+            2226..2231 => Some(key as u32 + 1),
+            // Nothing of the bank stands in for the ten engine-worded rows.
+            2231..2241 => None,
+            _ => Some(key as u32 - 9),
+        };
+        for (key, row) in rows.iter().enumerate() {
+            assert_eq!(*row, expected(key), "key {key}");
+        }
+        assert!(report.notices().is_empty(), "{:?}", report.notices());
+    }
+
+    #[test]
+    fn banks_not_shaped_like_1_2_keep_their_supplied_order_and_say_so() {
+        use crate::executable::notice::Report;
+        // One row short, one row long, and a 1.2-sized bank without a
+        // 224-byte character map: none is the 1.2 layout.
+        for (rows, map_length) in [(2439, 224), (2441, 224), (2440, 223)] {
+            let report = Report::default();
+            let _scope = report.enter();
+            let (off, bin) = invented_bank(rows, map_length);
+            let namespace = TextNamespace::for_bank(&off, &bin, rows);
+            assert_eq!(namespace.key_count(), rows);
+            for key in 0..rows {
+                assert_eq!(
+                    namespace.native_row(TextKey(key as u32)).unwrap().0,
+                    key as u32
+                );
+            }
+            assert_eq!(report.notices().len(), 1, "{rows} rows, map {map_length}");
+            assert_eq!(report.notices()[0].feature, "Labels");
+        }
+    }
+
+    #[test]
+    fn a_bank_with_the_1_3_row_count_stays_positional_without_a_notice() {
+        use crate::executable::notice::Report;
+        let report = Report::default();
+        let _scope = report.enter();
+        let (off, bin) = invented_bank(UI_TEXT_KEYS, 224);
+        let namespace = TextNamespace::for_bank(&off, &bin, UI_TEXT_KEYS);
+        assert!(
+            native_rows(&namespace)
+                .iter()
+                .enumerate()
+                .all(|(key, row)| *row == Some(key as u32))
+        );
+        assert!(report.notices().is_empty(), "{:?}", report.notices());
+    }
 }
