@@ -530,15 +530,17 @@ impl Intro {
                                 .collect();
                             let mut vertices = 0;
                             let draws = changed.len() + recoloured.len();
-                            for &index in &recoloured {
-                                let draw = &view.scene.draws[index];
-                                vertices += draw.vertices.len();
-                                self.renderer.update_colours(
-                                    &mut view.prepared,
-                                    index,
-                                    &draw.borrowed(),
-                                )?;
-                            }
+                            let updates = recoloured
+                                .iter()
+                                .map(|&index| {
+                                    let draw = &view.scene.draws[index];
+                                    vertices += draw.vertices.len();
+                                    (index, draw.borrowed())
+                                })
+                                .collect::<Vec<_>>();
+                            self.renderer
+                                .update_colours_batch(&mut view.prepared, &updates)?;
+                            drop(updates);
                             for index in changed {
                                 let draw = &view.scene.draws[index];
                                 vertices += draw.vertices.len();

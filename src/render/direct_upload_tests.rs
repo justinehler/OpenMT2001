@@ -263,3 +263,62 @@ fn colour_only_updates_match_a_fresh_prepare() {
         );
     }
 }
+
+#[test]
+fn batched_colour_updates_match_fresh_prepares() {
+    let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+    if cfg!(windows) {
+        descriptor.backends = wgpu::Backends::DX12;
+    }
+    let renderer = pollster::block_on(Renderer::new(descriptor)).unwrap();
+    let identity = [
+        1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.,
+    ];
+    let white = [250, 240, 230, 255];
+    let (one, two) = (geometry(1), geometry(2));
+    let recoloured = |g: &Geometry, from: &Geometry| Geometry {
+        vertices: g
+            .vertices
+            .iter()
+            .zip(&from.vertices)
+            .map(|(old, new)| {
+                let mut vertex = *old;
+                vertex[3..6].copy_from_slice(&new[3..6]);
+                vertex
+            })
+            .collect(),
+        specular: from.specular.clone(),
+        alpha: g.alpha.clone(),
+    };
+    let (new_one, new_two) = (recoloured(&one, &two), recoloured(&two, &one));
+    let modes = [SurfaceMode::Diagnostic, SurfaceMode::StaticLit];
+    let fresh = renderer
+        .prepare(
+            &[
+                draw(&new_one, modes[0], &white),
+                draw(&new_two, modes[1], &white),
+            ],
+            identity,
+            None,
+        )
+        .unwrap();
+    let expected = picture(&renderer, &fresh);
+    let mut scene = renderer
+        .prepare(
+            &[draw(&one, modes[0], &white), draw(&two, modes[1], &white)],
+            identity,
+            None,
+        )
+        .unwrap();
+    assert!(picture(&renderer, &scene) != expected, "premise");
+    renderer
+        .update_colours_batch(
+            &mut scene,
+            &[
+                (0, draw(&new_one, modes[0], &white)),
+                (1, draw(&new_two, modes[1], &white)),
+            ],
+        )
+        .unwrap();
+    assert!(picture(&renderer, &scene) == expected, "batched colours");
+}

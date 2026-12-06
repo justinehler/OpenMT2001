@@ -1429,6 +1429,67 @@ impl Renderer {
         Ok(())
     }
 
+    /// `update_colours` for many draws at once: one mapped upload buffer holds
+    /// every draw's colours and one encoder copies them into place, instead of
+    /// a staging allocation per draw. Draws that are not colour-only
+    /// (different material or vertex count) take the full update.
+    pub fn update_colours_batch(
+        &self,
+        scene: &mut PreparedScene,
+        updates: &[(usize, TexturedDraw<'_>)],
+    ) -> Result<(), String> {
+        let mut eligible = Vec::with_capacity(updates.len());
+        let mut bytes = 0u64;
+        for (index, draw) in updates {
+            let surface = scene.draws.get(*index).ok_or("missing retained surface")?;
+            if surface.mode != draw.mode || surface.count as usize != draw.vertices.len() {
+                self.update_dynamic_vertices(scene, *index, draw)?;
+                continue;
+            }
+            validate_expansion(draw)?;
+            let size = draw.vertices.len() as u64 * COLOUR_STRIDE;
+            if size != 0 {
+                eligible.push((*index, draw, bytes, size));
+                bytes += size;
+            }
+        }
+        if eligible.is_empty() {
+            return Ok(());
+        }
+        if bytes > self.device.limits().max_buffer_size {
+            for (index, draw, _, _) in eligible {
+                self.update_colours(scene, index, draw)?;
+            }
+            return Ok(());
+        }
+        let upload = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("batched colour upload"),
+            size: bytes,
+            usage: wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: true,
+        });
+        {
+            let mut range = upload
+                .get_mapped_range_mut(..)
+                .map_err(|error| format!("map colour upload: {error:?}"))?;
+            for &(_, draw, offset, size) in &eligible {
+                write_colours(draw, range.slice(offset as usize..(offset + size) as usize));
+            }
+        }
+        upload.unmap();
+        let encode_started = self.profile_encode_started();
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("batched colour copies"),
+            });
+        for &(index, _, offset, size) in &eligible {
+            encoder.copy_buffer_to_buffer(&upload, offset, &scene.draws[index].colours, 0, size);
+        }
+        self.submit_encoder(encoder, encode_started);
+        Ok(())
+    }
+
     fn vertex_stream(&self, label: &'static str, size: u64) -> wgpu::Buffer {
         self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some(label),
