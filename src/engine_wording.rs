@@ -87,7 +87,7 @@ pub fn skirmish_map_gone_notice(map: &str) -> String {
         .take(40)
         .collect();
     format!(
-        "The map {map} is no longer in the game folder. The map list is up to date again: pick a map and press Ok."
+        "The map {map} is no longer in the game folder. The map list has been updated: please pick another map."
     )
 }
 
