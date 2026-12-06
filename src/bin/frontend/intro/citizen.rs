@@ -153,6 +153,8 @@ pub(super) struct State {
     >,
     panel: Option<Panel>,
     next_presses: usize,
+    /// The outstanding selection came from the G cycle, not from a pick.
+    cycling: bool,
     link_pressed: Option<openmt2001::citizen::Link>,
     pub(super) shortcut_input: super::camera_keys::ResidentInput,
 }
@@ -162,6 +164,7 @@ impl State {
         self.report_pending = None;
         self.report_activity = None;
         self.next_presses = 0;
+        self.cycling = false;
         self.link_pressed = None;
         self.shortcut_input.clear();
     }
@@ -465,15 +468,20 @@ impl Inspection {
     pub(super) fn poll_citizen(&mut self) -> Result<(), String> {
         self.citizen.poll_report(self.camera_epoch)?;
         if let Some((result, select)) = self.citizen.take_reply(self.camera_epoch) {
+            let cycle = std::mem::take(&mut self.citizen.cycling);
             match result {
                 Ok(Some(snapshot)) => {
                     if let Some(first_person) = select {
-                        // 0x4c3a20 publishes only a changed descriptor/related object.
-                        if self.citizen.active.as_ref().is_some_and(|active| {
-                            active.snapshot.binding == snapshot.binding
-                                && active.snapshot.query.id == snapshot.query.id
-                                && active.snapshot.query.kind == snapshot.query.kind
-                        }) {
+                        // 0x4c3a20 publishes only a changed descriptor/related
+                        // object. The G branch (0x4ba79b) does not go through it:
+                        // it always re-follows (kind 9), even for the same household.
+                        if !cycle
+                            && self.citizen.active.as_ref().is_some_and(|active| {
+                                active.snapshot.binding == snapshot.binding
+                                    && active.snapshot.query.id == snapshot.query.id
+                                    && active.snapshot.query.kind == snapshot.query.kind
+                            })
+                        {
                             return Ok(());
                         }
                         let controls = camera_producer::Controls::read(self);
@@ -527,6 +535,7 @@ impl Inspection {
                 select: Some(false),
                 epoch,
             });
+            self.citizen.cycling = true;
             self.citizen.last_query = Some(Instant::now());
         }
         if self.citizen.pending.is_none()
