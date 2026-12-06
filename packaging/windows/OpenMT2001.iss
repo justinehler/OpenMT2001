@@ -135,12 +135,24 @@ begin
   end;
 end;
 
+// Removes one per-user data folder. The path is always the expanded constant {userappdata} or
+// {localappdata} plus the fixed name OpenMT2001, never a value read from a config file or the registry,
+// and the call refuses an empty path or one that does not end in \OpenMT2001.
+procedure RemoveUserDataFolder(Folder: String);
+begin
+  if (Length(Folder) > Length('\OpenMT2001')) and
+     (CompareText(Copy(Folder, Length(Folder) - Length('\OpenMT2001') + 1, Length('\OpenMT2001')), '\OpenMT2001') = 0) and
+     DirExists(Folder) then
+    DelTree(Folder, True, True, True);
+end;
+
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
-  // Only this Windows user's default data folders, only after the interactive opt-in checkbox.
+  // Only the uninstalling Windows user's data, only after the interactive opt-in checkbox.
+  // An all-users uninstall therefore never touches other users' folders.
   if (CurUninstallStep = usPostUninstall) and ShouldRemoveUserData then
   begin
-    DelTree(ExpandConstant('{userappdata}\OpenMT2001'), True, True, True);
-    DelTree(ExpandConstant('{localappdata}\OpenMT2001'), True, True, True);
+    RemoveUserDataFolder(ExpandConstant('{userappdata}\OpenMT2001'));
+    RemoveUserDataFolder(ExpandConstant('{localappdata}\OpenMT2001'));
   end;
 end;
