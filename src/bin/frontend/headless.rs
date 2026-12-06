@@ -65,6 +65,11 @@ start (exactly one):
                         multiplayer level directory or id (net0 is Daily
                         Profit); the lobby starts once every human is ready
   --join ADDRESS:PORT   join the connected game hosted there
+  --skirmish LEVEL      offline Skirmish through the windowed game's start: one
+                        human and --ai N computers (default 1), multiplayer
+                        level directory or id (net1), --map NAME, --target N,
+                        --difficulty 0|1|2 (game difficulty; default 1),
+                        --character N (the human's token), --seed N
 
 connected options (--host only):
   --players N           humans, host included, to wait for (default 2)
@@ -138,6 +143,8 @@ run:
   --autosaves N         stop after the Nth autosave (needs --autosave-dir)
   --checkpoint-saves DIR  save starts: also write a V2 save at every checkpoint
                         to DIR/checkpoint-<tick>.sav
+  --player-stats        also print one line per checkpoint with each player's
+                        cash and sales counters (comparison panel values)
   --rng                 print the live RNG stream states, keyed by original
                         registry address, at the start, at each checkpoint,
                         at each autosave and at the end
@@ -169,6 +176,17 @@ pub enum Start {
     },
     Save {
         path: PathBuf,
+        seed: u32,
+    },
+    /// Offline Skirmish with one human and `ai` computers: the launch the
+    /// windowed game builds from its setup and roster screens.
+    Skirmish {
+        level: String,
+        map: String,
+        target: Option<u32>,
+        difficulty: i32,
+        character: usize,
+        ai: usize,
         seed: u32,
     },
     /// Host a connected game. The lobby worker mints the seed, as the original.
@@ -231,6 +249,8 @@ pub struct Options {
     pub hold_result: Option<PathBuf>,
     /// Timed actions for the local human (`--actions`).
     pub actions: Option<actions::Script>,
+    /// One extra line per checkpoint with each player's sales counters.
+    pub player_stats: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -366,6 +386,7 @@ impl Options {
         let (mut host, mut join) = (None, None);
         let (mut players, mut ai, mut map, mut target) = (None, None, None, None);
         let mut seeded = false;
+        let mut skirmish = None;
         let mut options = Self {
             start: Start::Save {
                 path: PathBuf::new(),
@@ -397,11 +418,14 @@ impl Options {
             starting_cash: Vec::new(),
             hold_result: None,
             actions: None,
+            player_stats: false,
         };
         while let Some(arg) = args.next() {
             let mut value = || args.next().ok_or(format!("{arg} requires a value"));
             match arg.as_str() {
                 "--scenario" => scenario = Some(value()?),
+                "--skirmish" => skirmish = Some(value()?),
+                "--player-stats" => options.player_stats = true,
                 "--save" => save = Some(PathBuf::from(value()?)),
                 "--fixtures" => fixtures = true,
                 "--assets" => installer = Some(PathBuf::from(value()?)),
@@ -529,8 +553,34 @@ impl Options {
                 other => return Err(format!("unknown option {other}\n{USAGE}")),
             }
         }
-        let host_only = players.is_some() || ai.is_some() || map.is_some() || target.is_some();
+        if let Some(level) = skirmish {
+            if scenario.is_some() || save.is_some() || host.is_some() || join.is_some() {
+                return Err(format!(
+                    "--skirmish is a start of its own: no --scenario, --save, --host or --join\n{USAGE}"
+                ));
+            }
+            if players.is_some() {
+                return Err("--skirmish has one human; --players needs --host".into());
+            }
+            let ai = ai.unwrap_or(1);
+            if !(1..=5).contains(&ai) {
+                return Err("--skirmish --ai must be 1 to 5".into());
+            }
+            options.start = Start::Skirmish {
+                level,
+                map: map.take().unwrap_or_else(|| "empty.lua".into()),
+                target,
+                difficulty,
+                character,
+                ai,
+                seed,
+            };
+        }
+        let skirmish_start = matches!(options.start, Start::Skirmish { .. });
+        let host_only = !skirmish_start
+            && (players.is_some() || ai.is_some() || map.is_some() || target.is_some());
         options.start = match (scenario, save, host, join) {
+            _ if skirmish_start => options.start.clone(),
             (Some(token), None, None, None) if !host_only => Start::Scenario {
                 token,
                 difficulty,
@@ -765,6 +815,35 @@ pub fn digest(session: &crate::fresh_city::Session<'_>) -> String {
     )
 }
 
+/// Each player's cash and sales counters as the comparison panel reads them:
+/// `sold` is the sales count (record +1b4), `native` the word at record +14c
+/// and `quantity` the +1ac/+1a8 total.
+pub fn player_stats(session: &crate::fresh_city::Session<'_>) -> String {
+    let word = |bytes: &[u8], at: usize| i32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+    let rows: Vec<String> = session
+        .world
+        .ledgers
+        .players
+        .iter()
+        .zip(&session.roster.manager.players)
+        .map(|(account, player)| {
+            let bytes = &player.bytes;
+            format!(
+                "{{\"cash\":{},\"sold\":{},\"native\":{},\"quantity\":{}}}",
+                account.cash,
+                account.retail_counters[1],
+                word(bytes, 0x14c),
+                account.retail_counters[0].wrapping_add(account.housing_counter)
+            )
+        })
+        .collect();
+    format!(
+        "{{\"tick\":{},\"players\":[{}]}}",
+        session.world.clock.timing[0],
+        rows.join(",")
+    )
+}
+
 /// Live RNG stream states keyed by the original registry node that owns them
 /// (`0x93c818` is the registry's master stream).
 pub fn rng_report(session: &crate::fresh_city::Session<'_>, tick: u32) -> String {
@@ -839,6 +918,92 @@ pub(crate) fn auction_stand_in(
     })
 }
 
+/// The windowed game's Skirmish start without its screens: the selected
+/// multiplayer level, the default objective of that level (`--target` may
+/// change its number), `ai` computers on the first unused tokens in slot
+/// order, and every participant's retained difficulty word 0, as the roster
+/// screen leaves them. Returns the catalog, the launch and the script
+/// directory's spelling on disk.
+fn skirmish_launch(
+    image: &openmt2001::pe::PeImage<'_>,
+    scripts: &Path,
+    names: &[Vec<u8>; 10],
+    (level, map, target, difficulty, character, ai): (&str, &str, Option<u32>, i32, usize, usize),
+) -> Result<(openmt2001::level_catalog::Catalog, crate::fresh_city::SkirmishLaunch, String), String> {
+    use openmt2001::skirmish::roster::{Kind, Participant};
+    let catalog = crate::campaign_store::load_catalog(image, scripts)?;
+    let id = number(level).ok();
+    let selected = catalog
+        .levels
+        .iter()
+        .filter(|l| !l.single_player() && (300000..=300006).contains(&l.id()))
+        .find(|l| Some(l.id()) == id || l.directory().eq_ignore_ascii_case(level.as_bytes()))
+        .ok_or(format!("--skirmish {level}: not a multiplayer level"))?;
+    let directory = std::str::from_utf8(selected.directory())
+        .map_err(|_| "level directory is not UTF-8")?
+        .to_owned();
+    let hub = crate::campaign_store::original_path(scripts, &format!("{directory}/hub.lua"))?
+        .ok_or(format!("{directory}/hub.lua is missing"))?;
+    let on_disk = hub
+        .parent()
+        .and_then(|p| p.file_name())
+        .and_then(|s| s.to_str())
+        .ok_or("level directory is not text")?
+        .to_owned();
+    let hub = std::fs::read(&hub).map_err(|e| format!("{}: {e}", hub.display()))?;
+    let kind =
+        openmt2001::level_script::objective_selection::evaluate_setup(image, selected, &hub)?.kind;
+    let options = openmt2001::skirmish::Options::from_pe(image)?;
+    let rule = options
+        .rules()
+        .iter()
+        .find(|r| r.kind == kind)
+        .ok_or("level objective has no option")?;
+    let target = match target {
+        Some(t) if !(rule.minimum..=rule.maximum).contains(&t) => {
+            return Err(format!(
+                "--target must be {} to {} for this objective",
+                rule.minimum, rule.maximum
+            ));
+        }
+        Some(t) => t,
+        None => rule.initial.clamp(rule.minimum, rule.maximum),
+    };
+    if character >= 10 {
+        return Err("--character must be 0 to 9".into());
+    }
+    let mut participants = vec![Participant {
+        kind: Kind::Human,
+        token: Some(character),
+        name: b"Headless".to_vec(),
+        ready: true,
+        difficulty: 0,
+    }];
+    for _ in 0..ai {
+        let token = (0..10)
+            .find(|t| !participants.iter().any(|p| p.token == Some(*t)))
+            .ok_or("no unused participant token")?;
+        participants.push(Participant {
+            kind: Kind::Ai,
+            token: Some(token),
+            name: names[token].clone(),
+            ready: true,
+            difficulty: 0,
+        });
+    }
+    let launch = crate::fresh_city::SkirmishLaunch {
+        level_id: selected.id(),
+        directory,
+        map: map.into(),
+        objective_kind: kind,
+        target: target as f32,
+        difficulty,
+        participants,
+    };
+    launch.validate()?;
+    Ok((catalog, launch, on_disk))
+}
+
 /// Borrowed asset tables shared by both start routes.
 struct Tables<'a, 'data> {
     files: &'data Files,
@@ -857,6 +1022,19 @@ impl<'a, 'data> Tables<'a, 'data> {
         selected_character: usize,
         profile_name: &'a [u8],
     ) -> Result<crate::fresh_city::Inputs<'a, 'data>, String> {
+        self.inputs_for(scenario, difficulty, selected_character, profile_name)
+    }
+    /// The same tables for a scenario and profile name that outlive only this call's caller.
+    fn inputs_for<'s>(
+        &self,
+        scenario: &'s str,
+        difficulty: i32,
+        selected_character: usize,
+        profile_name: &'s [u8],
+    ) -> Result<crate::fresh_city::Inputs<'s, 'data>, String>
+    where
+        'a: 's,
+    {
         let (image, index, archive) = (self.image, self.index, &self.files.archive[..]);
         Ok(crate::fresh_city::Inputs {
             tree_locators: Some(openmt2001::trees::ambient_locators(image, index, archive)?),
@@ -1055,6 +1233,67 @@ fn run_city(
                 task[12..16].copy_from_slice(&0f32.to_le_bytes());
             }
         }
+        Start::Skirmish {
+            level,
+            map,
+            target,
+            difficulty,
+            character,
+            ai,
+            seed,
+        } => {
+            process.source_fresh_world().map_err(|e| e.to_string())?;
+            let (catalog, launch, directory) = skirmish_launch(
+                &image,
+                &paths.scripts,
+                &names,
+                (level, map, *target, *difficulty, *character, *ai),
+            )?;
+            eprintln!(
+                "skirmish: {} map {} objective {} target {} difficulty {} players {}",
+                launch.directory,
+                launch.map,
+                launch.objective_kind,
+                launch.target,
+                launch.difficulty,
+                launch
+                    .participants
+                    .iter()
+                    .map(|p| format!(
+                        "{}(token {})",
+                        String::from_utf8_lossy(&p.name),
+                        p.token.unwrap_or(99)
+                    ))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+            let profile_name = launch.participants[0].name.clone();
+            let selected = launch.participants[0].token.ok_or("human token missing")?;
+            let skirmish_difficulty = launch.difficulty;
+            session = crate::fresh_city::Session::initialize_joined(
+                tables.inputs_for(
+                    &directory,
+                    skirmish_difficulty,
+                    selected,
+                    &profile_name,
+                )?,
+                crate::fresh_city::Policy {
+                    seed: *seed,
+                    auxiliary_prior_bytes: [0; 0x11c],
+                },
+                Some(catalog),
+                None,
+                false,
+                Some(&style),
+                crate::compatibility::Mode::StrictV14,
+                Some(launch),
+                Some(process.clone()),
+                Some(dispatch),
+            )?;
+            for task in &mut session.hooks.timers {
+                task[12..16].copy_from_slice(&0f32.to_le_bytes());
+            }
+        }
         Start::Host { .. } | Start::Join { .. } => {
             let prepared = connected_start
                 .take()
@@ -1233,6 +1472,9 @@ fn report_checkpoint(
 ) -> Result<(), String> {
     let tick = session.world.clock.timing[0];
     line(out, &digest(session))?;
+    if options.player_stats {
+        line(out, &player_stats(session))?;
+    }
     if options.rng {
         line(out, &rng_report(session, tick))?;
     }
@@ -2390,6 +2632,7 @@ mod tests {
             starting_cash: Vec::new(),
             hold_result: None,
             actions: None,
+            player_stats: false,
         }
     }
 
