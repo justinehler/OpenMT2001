@@ -2313,6 +2313,11 @@ impl Intro {
         })
     }
     pub fn resize(&mut self, presenter: &Presenter, window: [u32; 2]) {
+        // A minimised window reports 0x0, which Presenter::resize also ignores.
+        // Keep the current target, projection and star size until it is restored.
+        if window.contains(&0) {
+            return;
+        }
         self.frame_target.resize(
             presenter,
             &self.renderer,
@@ -2828,15 +2833,9 @@ impl Intro {
                 && (view.ui_graph.is_none() || view.graph_input(camera_live::ui_graph::PanelId::E));
             // 0x4ba7c9 requires ordinary frame mode0; camera sequences and
             // media suppression bypass central keyboard dispatch entirely.
-            gates.resident_cycle = view._fresh_session.is_some()
-                && view.camera_producer.is_some()
+            gates.resident_cycle = camera_live::flight::resident_cycle_view_gate(view)
                 && !self.engine_page.visible()
-                && !view.strategic
                 && resident_busy == Some(0)
-                && view
-                    .camera_navigation
-                    .as_ref()
-                    .is_none_or(|n| n.mode() == 0)
                 && pause_keys::suppressed(&self.assets.process_runtime)
                     .is_ok_and(|blocked| !blocked);
             if resident_busy.is_some() {
@@ -3422,9 +3421,13 @@ mod camera_producer_live_tests;
 #[cfg(test)]
 #[path = "intro/load_missing_file_tests.rs"]
 mod load_missing_file_tests;
+
 #[cfg(test)]
 #[path = "intro/process_worker_tests.rs"]
 mod process_worker_tests;
+#[cfg(test)]
+#[path = "intro/resident_hand_off_tests.rs"]
+mod resident_hand_off_tests;
 
 #[cfg(test)]
 #[path = "intro/process_review_tests.rs"]
