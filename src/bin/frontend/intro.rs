@@ -2313,6 +2313,11 @@ impl Intro {
         })
     }
     pub fn resize(&mut self, presenter: &Presenter, window: [u32; 2]) {
+        // A minimised window reports 0x0, which Presenter::resize also ignores.
+        // Keep the current target, projection and star size until it is restored.
+        if window.contains(&0) {
+            return;
+        }
         self.frame_target.resize(
             presenter,
             &self.renderer,

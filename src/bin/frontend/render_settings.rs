@@ -2,7 +2,9 @@
 //!
 //! Values use lowercase names: `preset = original|enhanced|custom`,
 //! `frame_layout = stretch|pillarbox|aspect` (Original and Enhanced default to stretch),
-//! `render_scale = fixed|native|0.5..=2.0`, `msaa = 1|2|4|8`,
+//! `render_scale = native|fixed|0.5..=2.0` (Original and Enhanced default to native: the world is
+//! rasterised at the window's own size like the original; `fixed` is the engine's 1280x960 target),
+//! `msaa = 1|2|4|8`,
 //! `post_aa = off|fxaa`, `anisotropy = 1|2|4|8|16` (integer bounds clamp to 1..=16),
 //! `present_filter = linear|nearest|sharp-bilinear`, `ui_filter = original|mmpx2x`,
 //! `draw_distance_scale = 1.0..=2.0`, `texture_overrides = true|false`, `fog = true|false`.
@@ -86,7 +88,7 @@ impl RenderSettings {
             preset: Preset::Original,
             window_size: None,
             window_mode: WindowMode::Windowed,
-            render_scale: RenderScale::Fixed,
+            render_scale: RenderScale::Native,
             frame_layout: FrameLayout::Stretch,
             msaa: 1,
             post_aa: PostAa::Off,
@@ -101,7 +103,6 @@ impl RenderSettings {
     pub fn enhanced() -> Self {
         Self {
             preset: Preset::Enhanced,
-            render_scale: RenderScale::Native,
             msaa: 4,
             anisotropy: 16,
             present_filter: PresentFilter::SharpBilinear,
@@ -939,8 +940,28 @@ mod tests {
         assert!(!enhanced.texture_overrides);
         assert_eq!(
             enhanced.startup_line(),
-            "Render settings: enhanced render_scale=native msaa=4 anisotropy=16 present_filter=sharp-bilinear ui_filter=mmpx2x"
+            "Render settings: enhanced msaa=4 anisotropy=16 present_filter=sharp-bilinear ui_filter=mmpx2x"
         );
         assert_eq!(RenderSettings::parse("msaa=2\npreset=enhanced").msaa, 2);
+    }
+    #[test]
+    fn original_draws_the_world_at_the_window_size_and_fixed_stays_selectable() {
+        assert_eq!(RenderSettings::original().render_scale, RenderScale::Native);
+        assert_eq!(RenderSettings::default().render_scale, RenderScale::Native);
+        assert_eq!(RenderSettings::enhanced().render_scale, RenderScale::Native);
+        let fixed = RenderSettings::parse("render_scale=fixed");
+        assert_eq!(fixed.render_scale, RenderScale::Fixed);
+        // Any override of a preset value makes the settings Custom.
+        assert_eq!(fixed.preset, Preset::Custom);
+        assert_eq!(
+            fixed.startup_line(),
+            "Render settings: custom render_scale=fixed"
+        );
+        // The engine settings file keeps the explicit value across a save.
+        assert_eq!(RenderSettings::parse(&fixed.to_ini()), fixed);
+        let mut cli = RenderSettings::original();
+        cli.apply_cli(None, &["render_scale=fixed".into()]);
+        assert_eq!(cli.render_scale, RenderScale::Fixed);
+        assert_eq!(RenderSettings::original().to_ini(), "");
     }
 }
