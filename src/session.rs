@@ -109,7 +109,7 @@ pub fn load_era_styles(directory: &Path) -> Result<[crate::building_styles::Styl
                 .apply_parameters(&text)
                 .map_err(|error| format!("{}: {error}", path.display()))?,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
-            Err(error) => return Err(format!("{}: {error}", path.display())),
+            Err(error) => return Err(error.to_string()),
         }
         banks.push(current.clone());
     }
@@ -1913,7 +1913,7 @@ impl<'data> Session<'data> {
                     input.scripts.content_join(relative),
                     crate::stall_site!("scenario/audio file read"),
                 )
-                .map_err(|e| format!("{relative}: {e}"))
+                .map_err(|e| e.to_string())
             }
         };
         // Explicit original nested sources. Runtime normalizes their original
