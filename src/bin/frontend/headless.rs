@@ -157,6 +157,8 @@ run:
   --player-stats        also print a line after every digest line (start,
                         checkpoints, end) with each player's cash and sales
                         counters (comparison panel values; local runs only)
+  --profile-ticks       print the logic tick's wall time per scheduler stage
+                        (LOGICCOST lines on stderr every two seconds)
   --rng                 print the live RNG stream states, keyed by original
                         registry address, at the start, at each checkpoint,
                         at each autosave and at the end
@@ -438,6 +440,7 @@ impl Options {
                 "--scenario" => scenario = Some(value()?),
                 "--skirmish" => skirmish = Some(value()?),
                 "--player-stats" => options.player_stats = true,
+                "--profile-ticks" => openmt2001::tick_profile::force_on(),
                 "--save" => save = Some(PathBuf::from(value()?)),
                 "--fixtures" => fixtures = true,
                 "--assets" => installer = Some(PathBuf::from(value()?)),

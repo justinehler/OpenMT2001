@@ -5,14 +5,26 @@
 //! two-second windows and prints one `LOGICCOST` line per window.
 use std::{
     collections::BTreeMap,
-    sync::{Mutex, OnceLock},
+    sync::{
+        Mutex, OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
-/// Whether the profile is on (read once).
+static FORCED: AtomicBool = AtomicBool::new(false);
+
+/// Switch the profile on without the environment variable (headless
+/// `--profile-ticks`).
+pub fn force_on() {
+    FORCED.store(true, Ordering::Relaxed);
+}
+
+/// Whether the profile is on.
 pub fn enabled() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
-    *ENABLED.get_or_init(|| std::env::var_os("OPENMT2001_PROFILE_PACE").is_some())
+    FORCED.load(Ordering::Relaxed)
+        || *ENABLED.get_or_init(|| std::env::var_os("OPENMT2001_PROFILE_PACE").is_some())
 }
 
 #[derive(Default)]
