@@ -89,7 +89,8 @@ fn validate(capture: Capture, mode: u32) -> Result<(), String> {
     let kind = u32::from_le_bytes(capture.records()[0][..4].try_into().unwrap());
     // CityView changes interface mode to0 without a raw camera setter/copy.
     // Consequently normal interface mode with raw kind4 is a valid native cut.
-    if mode == 3 && kind != 4 {
+    // The auction room (kind 16) keeps the retained interface mode as host mode.
+    if mode == 3 && !matches!(kind, 4 | 16) {
         return Err("UI camera raw kind disagrees with host strategic mode".into());
     }
     Ok(())

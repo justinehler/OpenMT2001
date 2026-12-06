@@ -108,6 +108,11 @@ fn missing_mismatched_and_retired_sources_never_supply_an_old_fallback() {
     );
     assert!(publisher.publish(pair(9, 4), 2).is_err());
     publisher.publish(pair(9, 4), 3).unwrap();
+    // Strategic view retained under the auction room (raw kind 16) is the same
+    // cut; any other kind under strategic mode still disagrees.
+    publisher.publish(pair(9, 16), 3).unwrap();
+    assert!(publisher.publish(pair(9, 6), 3).is_err());
+    publisher.publish(pair(9, 4), 3).unwrap();
     publisher.invalidate().unwrap();
     assert!(reader.read_serial(17).is_err());
     publisher.publish(pair(11, 6), 0).unwrap();
