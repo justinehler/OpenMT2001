@@ -604,9 +604,10 @@ pub struct View {
     /// The last engine-side failure. The original has no failure text for
     /// saving or deleting, so it is logged rather than drawn.
     pub message: Option<String>,
-    /// What the player is told when a save, a delete or the list fails (see
-    /// `user_files`); the window shows each once.
-    pub notices: Vec<String>,
+    /// The last failed save, delete or listing, kept until the dialog closes
+    /// or one of those succeeds. The original shows no text for it, so the
+    /// engine draws a banner (`save_failure_notice`) and the game goes on.
+    pub failure: Option<String>,
 }
 impl View {
     /// The pointer group drops selection while Right is held (0x43c8e0).
@@ -621,6 +622,7 @@ impl View {
     }
     pub fn fail(&mut self, error: String) {
         eprintln!("Save Game: {error}");
+        self.failure = Some(error.clone());
         self.message = Some(error);
     }
     pub fn generic_prompt(&self) -> Option<(crate::human_dialog::Dialog, Option<usize>)> {
@@ -733,6 +735,7 @@ impl View {
         self.modal_pressed = None;
         self.name.clear();
         self.message = None;
+        self.failure = None;
         match crate::save_menu::list_slots(profile_root) {
             Ok(slots) => {
                 self.slots = slots;
@@ -747,6 +750,7 @@ impl View {
     }
     pub fn close(&mut self) {
         self.visible = false;
+        self.failure = None;
         self.modal = None;
         self.busy = false;
         self.held = false;
@@ -1222,13 +1226,7 @@ impl View {
         self.busy = false;
         match result {
             Ok(_) => self.refresh_rows(profile_root),
-            Err(error) => {
-                self.notices.push(openmt2001::user_files::save_failed(
-                    &profile_root.join("saves"),
-                    &error,
-                ));
-                self.fail(format!("Save failed: {error}"))
-            }
+            Err(error) => self.fail(format!("Save failed: {error}")),
         }
     }
     /// A finished Delete. Like a write, it rebuilds the rows, clears the
@@ -1238,13 +1236,7 @@ impl View {
         self.busy = false;
         match result {
             Ok(()) => self.refresh_rows(profile_root),
-            Err(error) => {
-                self.notices.push(openmt2001::user_files::delete_failed(
-                    &profile_root.join("saves"),
-                    &error,
-                ));
-                self.fail(format!("Delete failed: {error}"))
-            }
+            Err(error) => self.fail(format!("Delete failed: {error}")),
         }
     }
     /// Re-enumerates the profile's saves with no row selected (0x497660).
@@ -1252,6 +1244,7 @@ impl View {
         self.selected = None;
         self.info_first = 0;
         self.message = None;
+        self.failure = None;
         match crate::save_menu::list_slots(profile_root) {
             Ok(slots) => self.slots = slots,
             Err(error) => {
@@ -1278,51 +1271,79 @@ mod save_scroll_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn native_save(cash: u32) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        for value in [0x2000u32, 16, 7, 12, cash, 3, u32::MAX, 0] {
+            bytes.extend_from_slice(&value.to_le_bytes());
+        }
+        bytes
+    }
+    /// A save that fails (the folder cannot be written) is kept for the banner
+    /// and the dialog stays usable; the next save to a good folder clears it.
+    #[test]
+    fn failed_save_is_kept_for_the_banner_and_a_retry_clears_it() {
+        let scratch = openmt2001::fixtures::ScratchDirectory::new("SAVE_DIALOG_FAILURE");
+        let root = scratch.0.join("profile");
+        // A regular file where the saves folder belongs: nothing can be written.
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("saves"), b"x").unwrap();
+        let target = crate::save_menu::Target::NewName("Manual".into());
+        let mut view = View {
+            visible: true,
+            busy: true,
+            ..View::default()
+        };
+        let failed = crate::save_menu::write_target(&root, &target, &native_save(1));
+        let error = failed
+            .clone()
+            .expect_err("the blocked folder refuses the save");
+        view.saved(failed, &root);
+        assert!(!view.busy, "the dialog is released, not stuck");
+        assert!(view.visible, "the dialog stays open for a retry");
+        let shown = view.failure.as_deref().expect("the failure is kept");
+        assert_eq!(shown, format!("Save failed: {error}"));
+
+        // Fix the folder: the retry saves and the banner goes.
+        std::fs::remove_file(root.join("saves")).unwrap();
+        view.busy = true;
+        let saved = crate::save_menu::write_target(&root, &target, &native_save(2));
+        assert!(saved.is_ok(), "{saved:?}");
+        view.saved(saved, &root);
+        assert!(view.failure.is_none());
+        assert_eq!(view.slots.len(), 1);
+
+        // A failure disappears with the dialog, and a new opening starts clean.
+        view.fail("Delete failed: permission denied".into());
+        assert!(view.failure.is_some());
+        view.close();
+        assert!(view.failure.is_none());
+        view.fail("Save failed: x".into());
+        view.open(&root);
+        assert!(view.failure.is_none());
+    }
+    #[test]
+    fn failed_delete_is_reported_the_same_way() {
+        let scratch = openmt2001::fixtures::ScratchDirectory::new("SAVE_DIALOG_DELETE_FAILURE");
+        let root = scratch.0.join("profile");
+        std::fs::create_dir_all(&root).unwrap();
+        let mut view = View {
+            visible: true,
+            busy: true,
+            ..View::default()
+        };
+        view.deleted(Err("permission denied".into()), &root);
+        assert!(!view.busy);
+        assert_eq!(
+            view.failure.as_deref(),
+            Some("Delete failed: permission denied")
+        );
+        view.deleted(Ok(()), &root);
+        assert!(view.failure.is_none());
+    }
     fn held_pass(view: &mut View, assets: &Assets, point: Option<[f32; 2]>) -> bool {
         view.ui_tick = view.ui_tick.wrapping_add(1);
         view.service_held(assets, point)
     }
-    #[test]
-    fn a_failed_save_or_delete_tells_the_player_which_folder_and_why() {
-        let root = std::path::Path::new("profiles/ab");
-        let mut view = View::default();
-        view.saved(
-            Err("Create V2 save: Permission denied (os error 13)".into()),
-            root,
-        );
-        view.deleted(
-            Err("Delete V2 save: Read-only file system (os error 30)".into()),
-            root,
-        );
-        assert_eq!(view.notices.len(), 2);
-        assert!(
-            view.notices[0].contains("could not be saved"),
-            "{}",
-            view.notices[0]
-        );
-        assert!(view.notices[0].contains("ab/saves"), "{}", view.notices[0]);
-        assert!(
-            view.notices[0].contains("permission"),
-            "{}",
-            view.notices[0]
-        );
-        assert!(
-            view.notices[0].contains("still running"),
-            "{}",
-            view.notices[0]
-        );
-        assert!(
-            view.notices[1].contains("could not be deleted"),
-            "{}",
-            view.notices[1]
-        );
-        assert!(view.notices[1].contains("read-only"), "{}", view.notices[1]);
-        assert!(!view.busy);
-        for notice in &view.notices {
-            assert!(notice.is_ascii() && notice.len() < 400, "{notice}");
-        }
-    }
-
     #[test]
     fn both_scrollbars_follow_held_pointer_and_keep_the_last_sample_on_release() {
         let tab = ui::synthetic_text_font(6, 10);

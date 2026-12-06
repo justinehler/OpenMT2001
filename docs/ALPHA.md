@@ -136,6 +136,15 @@ If it does not start:
 - **Linux:** confirm the dependencies above are installed and `ffmpeg` remains
   beside `openmt2001`. Run `./openmt2001 --setup` in a terminal to see errors.
 
+Before it asks you to choose a source, setup looks for your game in the usual
+places (program folders, Wine and CrossOver prefixes, mounted discs, and disc
+images in Downloads, Desktop, Documents and your home folder) and, if it finds
+one that passes the same checks, offers it: **Use this one** continues as if
+you had chosen it, **Choose another** opens the normal choice below. The search
+only reads, stays within a few seconds, skips network drives and links, and is
+skipped with `--source`, `--non-interactive` and the path
+options (`--assets` and the like). Closing its small status window skips it.
+
 Choose a folder/disc source or the ISO-file choice. Confirm the extraction space
 request when shown. Select a detected language if offered, then choose your own
 patch or skip it to test the supplied version. Review the final report: it

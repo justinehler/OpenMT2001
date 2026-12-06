@@ -221,24 +221,6 @@ pub fn why(error: &str) -> &'static str {
     }
 }
 
-/// The game could not be saved into `folder`.
-pub fn save_failed(folder: &Path, error: &str) -> String {
-    format!(
-        "The game could not be saved. The folder {} cannot be written to because {}. Nothing was overwritten and the game is still running. Fix the folder and use Save Game again. {CONTINUE}",
-        shown(folder),
-        why(error)
-    )
-}
-
-/// A saved game could not be deleted from `folder`.
-pub fn delete_failed(folder: &Path, error: &str) -> String {
-    format!(
-        "The saved game could not be deleted from {} because {}. Nothing was changed. {CONTINUE}",
-        shown(folder),
-        why(error)
-    )
-}
-
 /// The list of saves in `folder` could not be read, so the Load list is
 /// empty or incomplete.
 pub fn saves_cannot_be_listed(folder: &Path, error: &str) -> String {
@@ -354,11 +336,10 @@ mod tests {
         assert!(scenario_failed("x\u{e9}: y").is_ascii());
         assert!(why("whatever").contains("disk reported"));
         let folder = Path::new("a/saves");
-        for text in [
-            save_failed(folder, "Permission denied (os error 13)"),
-            delete_failed(folder, "Permission denied (os error 13)"),
-            saves_cannot_be_listed(folder, "Permission denied (os error 13)"),
-        ] {
+        for text in [saves_cannot_be_listed(
+            folder,
+            "Permission denied (os error 13)",
+        )] {
             assert!(text.contains("a/saves"), "{text}");
             assert!(text.is_ascii() && text.len() < 400, "{text}");
             assert!(!text.contains("os error"), "{text}");

@@ -20,6 +20,14 @@ pub(super) trait Backend {
     ) -> Option<crate::player_config::disc::progress::ProgressWindow> {
         None
     }
+    /// Feedback for the optional search for an installed game. Unlike
+    /// `working`, an unavailable window is no reason to ask the player anything.
+    fn searching(
+        &mut self,
+        _message: &str,
+    ) -> Option<crate::player_config::disc::progress::ProgressWindow> {
+        None
+    }
     fn message(&mut self, request: MessageDialog) -> MessageDialogResult;
     fn pick(&mut self, request: FileDialog, folder: bool) -> Option<PathBuf>;
     fn take_failure(&mut self) -> Option<String> {
@@ -106,30 +114,52 @@ impl MessageDialog {
     }
 }
 
-fn shortened_description(text: &str) -> Option<String> {
-    let mut lines = Vec::new();
-    for line in text.split('\n') {
-        let mut chars = line.chars().peekable();
-        loop {
-            lines.push(chars.by_ref().take(40).collect::<String>());
-            if lines.len() > 26 {
-                // Keep the final recovery paragraph as well as the diagnosis.
-                let ending = text.rsplit("\n\n").next().unwrap_or("");
-                let ending_lines: usize = ending
-                    .lines()
-                    .map(|line| line.chars().count().div_ceil(40).max(1))
-                    .sum();
-                if ending != text && ending_lines <= 5 {
-                    return Some(format!("{}\n…\n{ending}", lines[..14].join("\n")));
+/// Where each line of `text` starts (a byte offset) when it is wrapped at 40
+/// columns the way the dialogs wrap it: words stay whole, only a word longer
+/// than a line is split, and an empty line is a line.
+fn line_starts(text: &str) -> Vec<usize> {
+    let mut starts = Vec::new();
+    let mut offset = 0;
+    for paragraph in text.split('\n') {
+        starts.push(offset);
+        let mut column = 0;
+        for word in paragraph.split_whitespace() {
+            let at = offset + word.as_ptr() as usize - paragraph.as_ptr() as usize;
+            let length = word.chars().count();
+            if column > 0 && column + 1 + length <= 40 {
+                column += 1 + length;
+                continue;
+            }
+            if column > 0 {
+                starts.push(at);
+            }
+            let mut remaining = length;
+            let mut line = 1;
+            while remaining > 40 {
+                if let Some((split, _)) = word.char_indices().nth(40 * line) {
+                    starts.push(at + split);
                 }
-                return Some(lines[..20].join("\n"));
+                line += 1;
+                remaining -= 40;
             }
-            if chars.peek().is_none() {
-                break;
-            }
+            column = remaining;
         }
+        offset += paragraph.len() + 1;
     }
-    None
+    starts
+}
+/// A long message cut between words, never inside one; the final recovery
+/// paragraph is kept after the cut when it is short.
+fn shortened_description(text: &str) -> Option<String> {
+    let starts = line_starts(text);
+    if starts.len() <= 26 {
+        return None;
+    }
+    let ending = text.rsplit("\n\n").next().unwrap_or("");
+    if ending != text && line_starts(ending).len() <= 5 {
+        return Some(format!("{}\n…\n{ending}", text[..starts[14]].trim_end()));
+    }
+    Some(text[..starts[20]].trim_end().to_owned())
 }
 fn save_message_details(directory: &Path, title: &str, text: &str) -> std::io::Result<PathBuf> {
     let file = directory.join("setup-message.txt");
@@ -243,12 +273,27 @@ impl Backend for SystemBackend {
             }
         }
     }
+    fn searching(
+        &mut self,
+        message: &str,
+    ) -> Option<crate::player_config::disc::progress::ProgressWindow> {
+        eprintln!("{message}");
+        crate::player_config::disc::progress::ProgressWindow::open_titled(&format!(
+            "{message} — Escape skips"
+        ))
+        .ok()
+    }
     fn take_failure(&mut self) -> Option<String> {
         self.failure.take()
     }
     fn message(&mut self, request: MessageDialog) -> MessageDialogResult {
         #[cfg(target_os = "linux")]
         {
+            // After a helper failure no other dialog can be shown either, and
+            // the failure has been explained once: end the setup quietly.
+            if self.failure.is_some() {
+                return MessageDialogResult::Cancel;
+            }
             let mut runtime = linux::SystemRuntime::default();
             let result = linux::message(&request, &mut runtime);
             if let Some(error) = runtime.failure {
@@ -270,6 +315,9 @@ impl Backend for SystemBackend {
     fn pick(&mut self, request: FileDialog, folder: bool) -> Option<PathBuf> {
         #[cfg(target_os = "linux")]
         {
+            if self.failure.is_some() {
+                return None;
+            }
             let mut runtime = linux::SystemRuntime::default();
             let result = linux::pick(&request, folder, &mut runtime);
             if let Some(error) = runtime.failure {
@@ -365,12 +413,13 @@ pub(super) mod tests {
             MessageDialogResult::Custom("Choose other files".into())
         );
         assert_eq!(backend.recorded_details[0].1, original);
+        // Twenty lines of 40 characters when a single word is that long.
         assert_eq!(
             shortened_description(&"x".repeat(2000))
                 .unwrap()
-                .lines()
+                .chars()
                 .count(),
-            20
+            800
         );
         let mut request = backend.messages.pop().unwrap();
         assert!(request.description.contains("message was shortened"));
@@ -390,6 +439,28 @@ pub(super) mod tests {
             .map(|line| line.chars().count().div_ceil(40).max(1))
             .sum();
         assert!(lines <= 30, "{lines} wrapped lines");
+    }
+    #[test]
+    fn a_long_message_is_cut_between_words_and_keeps_its_own_line_breaks() {
+        let sentence = "OpenMT2001 could not open a setup window. On Ubuntu or Debian, install the dialog helper with: sudo apt install zenity";
+        let text = format!(
+            "{}\n\nFolder check: nothing found at '/invented/folder'.\n\nChoose another folder, or cancel setup.",
+            [sentence; 12].join(" ")
+        );
+        let shown = shortened_description(&text).unwrap();
+        assert!(shown.ends_with("\n…\nChoose another folder, or cancel setup."));
+        let kept: Vec<&str> = shown.split_whitespace().collect();
+        // Only whole words of the original: no word was cut in two.
+        let original: std::collections::HashSet<&str> = text.split_whitespace().collect();
+        assert!(
+            kept.iter().all(|w| original.contains(w) || *w == "…"),
+            "{shown}"
+        );
+        let starts = line_starts(&shown);
+        assert!(starts.len() <= 20, "{} lines", starts.len());
+        assert!(shortened_description("short").is_none());
+        assert!(shortened_description(&["word"; 26].join("\n")).is_none());
+        assert!(shortened_description(&["word"; 27].join("\n")).is_some());
     }
     #[test]
     fn message_logs_are_bounded_and_leave_other_files_unchanged() {

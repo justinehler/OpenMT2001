@@ -2570,7 +2570,7 @@ mod damaged_file_tests {
             ("truncated", lines[..3].concat()),
             (
                 "checksum",
-                [&sample[..sample.len() - 3], &[b'a', b'b', b'\n'][..]].concat(),
+                [&sample[..sample.len() - 3], &b"ab\n"[..]].concat(),
             ),
             (
                 "old header",

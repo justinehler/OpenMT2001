@@ -22,18 +22,15 @@ impl Intro {
 
 impl Intro {
     /// Shows the next notice about the player's own files in the same modal,
-    /// one at a time. Dismissing one shows the next. In a city the notices
-    /// are about saving; in the menus, about the files read at start.
+    /// one at a time, once the menu is up. Dismissing one shows the next.
     pub(super) fn show_user_notice(&mut self) -> Result<(), String> {
-        if self.end_failure.is_some() || self.loading.is_some() {
+        if self.end_failure.is_some() || self.loading.is_some() || self.inspection.is_some() {
             return Ok(());
         }
-        let text = if let Some(view) = &mut self.inspection {
-            (!view.save_dialog.notices.is_empty()).then(|| view.save_dialog.notices.remove(0))
-        } else {
-            self.menu.as_mut().and_then(|menu| menu.take_user_notice())
+        let Some(menu) = &mut self.menu else {
+            return Ok(());
         };
-        if let (Some(text), Some(menu)) = (text, &self.menu) {
+        if let Some(text) = menu.take_user_notice() {
             eprintln!("[Files] {text}");
             self.end_failure = Some(menu.frontend_prompt_assets().prepare_request(
                 &self.renderer,
