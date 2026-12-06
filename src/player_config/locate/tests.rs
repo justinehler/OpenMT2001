@@ -235,7 +235,13 @@ fn windows_layout_covers_other_drives_the_registry_folder_discs_and_downloads() 
     for expected in [&on_c, &on_d, &games_d] {
         assert!(installed.contains(&real(expected)));
     }
-    assert_eq!(found[4].path, real(&root.join("e")));
+    // Disc folders are returned the way the chooser returns them: without
+    // the `\\?\` form Windows gives canonical paths.
+    assert_eq!(found[4].path, plain(real(&root.join("e"))));
+    assert_eq!(
+        found[5].path,
+        plain(real(&profile.join("Downloads").join("mt.iso")))
+    );
 }
 
 #[cfg(unix)]
@@ -409,16 +415,23 @@ fn mount_registry_and_folder_settings_parse_as_the_systems_write_them() {
     assert!(is_network("smbfs") && is_network("nfs4") && is_network("fuse.sshfs"));
     assert!(!is_network("ext4") && !is_network("iso9660") && !is_network("exfat"));
 
-    let home = Path::new("/home/ann");
+    // Absolute on the host running the test, whichever separator it uses.
+    let (home, outside) = if cfg!(windows) {
+        (Path::new("C:\\home\\ann"), "C:\\etc")
+    } else {
+        (Path::new("/home/ann"), "/etc")
+    };
     let dirs = parse_user_dirs(
-        "# comment\nXDG_DOWNLOAD_DIR=\"$HOME/Téléchargements\"\nXDG_DESKTOP_DIR=\"/etc\"\nXDG_DOCUMENTS_DIR=\"$HOME/../x\"\n",
+        &format!(
+            "# comment\nXDG_DOWNLOAD_DIR=\"$HOME/Téléchargements\"\nXDG_DESKTOP_DIR=\"{outside}\"\nXDG_DOCUMENTS_DIR=\"$HOME/../x\"\n"
+        ),
         home,
     );
     assert_eq!(dirs[0], home.join("Téléchargements"));
     // Folders outside the home folder or climbing out of it are ignored; the
     // usual names stand in for them.
     assert!(dirs.contains(&home.join("Desktop")) && dirs.contains(&home.join("Documents")));
-    assert!(!dirs.iter().any(|d| d.starts_with("/etc")));
+    assert!(!dirs.iter().any(|d| d.starts_with(outside)));
 
     let registry = "[Software\\\\Microsoft\\\\Other] 1\n\"PATH\"=\"C:\\\\no\"\n\n[Software\\\\Wow6432Node\\\\Infogrames Interactive\\\\Monopoly Tycoon] 2\n#time=1\n\"LANGUAGE\"=\"usa\"\n\"Path\"=\"C:\\\\Program Files (x86)\\\\Infogrames Interactive\\\\Monopoly Tycoon\"\n\n[Software\\\\Wow6432Node\\\\Infogrames Interactive\\\\Monopoly Tycoon\\\\1.00.000] 3\n\"PATH\"=\"C:\\\\wrong\"\n";
     assert_eq!(
@@ -429,7 +442,7 @@ fn mount_registry_and_folder_settings_parse_as_the_systems_write_them() {
     let prefix = Path::new("/p");
     assert_eq!(
         wine_path_in_prefix(prefix, "c:\\Games\\MT"),
-        Some("/p/drive_c/Games/MT".into())
+        Some(prefix.join("drive_c").join("Games").join("MT"))
     );
     assert_eq!(wine_path_in_prefix(prefix, "D:\\Games"), None);
     assert_eq!(wine_path_in_prefix(prefix, "C:\\..\\..\\etc"), None);
