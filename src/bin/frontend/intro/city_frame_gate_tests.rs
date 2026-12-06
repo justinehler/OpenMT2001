@@ -436,10 +436,13 @@ fn city_frame_gate() {
 }
 
 fn run_gate() {
-    let out = PathBuf::from(
-        std::env::var("OPENMT2001_GATE_OUT")
-            .expect("OPENMT2001_GATE_OUT names the output directory"),
-    );
+    // Part of the full original-backed suites, which run every ignored test:
+    // without an output directory there is nothing to render for, so do
+    // nothing. `campaign/perf/city-gate` always sets the variable.
+    let Some(out) = std::env::var_os("OPENMT2001_GATE_OUT").map(PathBuf::from) else {
+        eprintln!("city_frame_gate: OPENMT2001_GATE_OUT is not set; nothing to do");
+        return;
+    };
     fs::create_dir_all(&out).unwrap();
     let png = match list("PNG", "all").first().map(String::as_str) {
         Some("none") => PngMode::None,
