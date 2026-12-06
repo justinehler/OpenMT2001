@@ -21,6 +21,12 @@ pub(super) trait Runtime {
     fn has_display(&self) -> bool {
         true
     }
+    /// Shows `text` in a window of the engine's own, waiting until it is
+    /// closed, for a start with no helper program and no terminal. Returns
+    /// whether a window was shown.
+    fn show_window(&mut self, _text: &str) -> bool {
+        false
+    }
     /// Shows `message` and saves it, with `log_only`, to the setup log.
     fn report(&mut self, message: &str, log_only: &str);
 }
@@ -86,6 +92,13 @@ impl Runtime for SystemRuntime {
         }
         Ok(Some(line.trim_end_matches(['\r', '\n']).into()))
     }
+    fn show_window(&mut self, text: &str) -> bool {
+        if std::env::var_os("CI").is_some() || SHOWN.swap(true, std::sync::atomic::Ordering::SeqCst)
+        {
+            return false;
+        }
+        super::super::super::disc::progress::show_message(text).is_ok()
+    }
     fn has_display(&self) -> bool {
         ["DISPLAY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET"]
             .iter()
@@ -114,6 +127,8 @@ impl Runtime for SystemRuntime {
 }
 #[cfg(target_os = "linux")]
 static REPORTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+#[cfg(target_os = "linux")]
+static SHOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// A helper that is not installed is named, not described by the system's code.
 #[cfg(target_os = "linux")]
 fn spawn_error(program: &str, error: &std::io::Error) -> String {
@@ -206,7 +221,15 @@ fn unavailable(runtime: &mut impl Runtime, context: &str, errors: &[String]) {
             format!("\n\nHelper output:\n{}", raw.join("\n"))
         }
     );
-    runtime.report(&help_text(desktop, installed), &log_only);
+    let help = help_text(desktop, installed);
+    runtime.report(&help, &log_only);
+    // A double-click shows no terminal and the helper is what was missing: the
+    // engine says it in a window of its own. With no display there is none.
+    if !desktop {
+        runtime.show_window(&format!(
+            "{help}\n\nClose this window with Enter or Escape."
+        ));
+    }
 }
 fn choices(buttons: &MessageButtons) -> Vec<(String, MessageDialogResult)> {
     use MessageDialogResult as R;
@@ -521,6 +544,8 @@ mod tests {
         log_only: Vec<String>,
         inputs: Vec<String>,
         no_display: bool,
+        windows: Vec<String>,
+        window_fails: bool,
     }
     impl Runtime for FakeRuntime {
         fn run(&mut self, program: &str, args: &[OsString]) -> Result<Reply, String> {
@@ -542,6 +567,10 @@ mod tests {
         }
         fn has_display(&self) -> bool {
             !self.no_display
+        }
+        fn show_window(&mut self, text: &str) -> bool {
+            self.windows.push(text.into());
+            !self.window_fails
         }
         fn report(&mut self, message: &str, log_only: &str) {
             self.reports.push(message.into());
@@ -1133,5 +1162,90 @@ mod tests {
             MessageDialogResult::Custom("ISO".into())
         );
         assert!(runtime.reports.is_empty());
+    }
+    #[test]
+    fn no_helper_and_no_terminal_still_shows_one_plain_window() {
+        let mut runtime = FakeRuntime {
+            replies: [
+                Err("zenity is not installed".into()),
+                Err("kdialog is not installed".into()),
+            ]
+            .into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            message(&question(), &mut runtime),
+            MessageDialogResult::Cancel
+        );
+        assert_eq!(runtime.windows.len(), 1, "shown once");
+        let shown = &runtime.windows[0];
+        for line in [
+            "zenity, and it is not installed.",
+            "Ubuntu or Debian: sudo apt install zenity",
+            "Fedora: sudo dnf install zenity",
+            "Arch: sudo pacman -S zenity",
+            "--setup --source",
+            "Close this window with Enter or Escape.",
+        ] {
+            assert!(shown.contains(line), "{line}");
+        }
+        assert!(!shown.contains("os error") && !shown.contains("Details"));
+        assert!(
+            shown.starts_with(&runtime.reports[0]),
+            "the window says what stderr says"
+        );
+    }
+    #[test]
+    fn the_window_is_not_tried_with_a_terminal_without_a_display_or_after_a_cancel() {
+        // A terminal answers the question: no help text, no window.
+        let mut runtime = FakeRuntime {
+            replies: [
+                Err("zenity is not installed".into()),
+                Err("kdialog is not installed".into()),
+            ]
+            .into(),
+            lines: [Ok(Some("3".into()))].into(),
+            ..Default::default()
+        };
+        message(&question(), &mut runtime);
+        assert!(runtime.windows.is_empty());
+        // No display: there is nowhere to open a window.
+        let mut runtime = FakeRuntime {
+            replies: [
+                Err("zenity is not installed".into()),
+                Err("kdialog is not installed".into()),
+            ]
+            .into(),
+            no_display: true,
+            ..Default::default()
+        };
+        message(&question(), &mut runtime);
+        assert!(runtime.windows.is_empty());
+        assert!(runtime.reports[0].starts_with("OpenMT2001 needs a desktop session"));
+        // A cancel in a helper is not a failure.
+        let mut runtime = FakeRuntime {
+            replies: [reply(1, "", "")].into(),
+            ..Default::default()
+        };
+        message(&question(), &mut runtime);
+        assert!(runtime.windows.is_empty());
+    }
+    #[test]
+    fn a_window_that_cannot_open_leaves_the_text_for_standard_error_once() {
+        let mut runtime = FakeRuntime {
+            replies: [
+                Err("zenity is not installed".into()),
+                Err("kdialog is not installed".into()),
+            ]
+            .into(),
+            window_fails: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            message(&question(), &mut runtime),
+            MessageDialogResult::Cancel
+        );
+        assert_eq!(runtime.reports.len(), 1);
+        assert_eq!(runtime.windows.len(), 1);
     }
 }
