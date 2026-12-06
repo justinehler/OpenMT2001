@@ -245,7 +245,7 @@ impl Assets {
         let _scope = capabilities.enter();
         let read = |path: PathBuf| {
             openmt2001::stall::read(&path, openmt2001::stall_site!("frontend asset file read"))
-                .map_err(|e| format!("{}: {e}", path.display()))
+                .map_err(|e| e.to_string())
         };
         let build_file = read(paths.scene.content_join("BuildEditorModels/BuildFile.dat"))?;
         let executable = read(paths.executable)?;
@@ -3381,6 +3381,9 @@ mod focus_worker_tests;
 #[path = "intro/camera_producer_live_tests.rs"]
 mod camera_producer_live_tests;
 
+#[cfg(test)]
+#[path = "intro/load_missing_file_tests.rs"]
+mod load_missing_file_tests;
 #[cfg(test)]
 #[path = "intro/process_worker_tests.rs"]
 mod process_worker_tests;

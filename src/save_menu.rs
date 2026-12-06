@@ -61,9 +61,18 @@ pub fn matching_legacy_paths(
     reject_reference(app_root)?;
     let directory = app_root.join("saves");
     if directory.exists() {
-        let root = fs::canonicalize(app_root).map_err(|e| format!("Legacy profile root: {e}"))?;
-        let actual =
-            fs::canonicalize(&directory).map_err(|e| format!("Legacy save directory: {e}"))?;
+        let root = fs::canonicalize(app_root).map_err(|e| {
+            format!(
+                "Legacy profile root: {}",
+                crate::stall::name_file(app_root, e)
+            )
+        })?;
+        let actual = fs::canonicalize(&directory).map_err(|e| {
+            format!(
+                "Legacy save directory: {}",
+                crate::stall::name_file(&directory, e)
+            )
+        })?;
         reject_reference(&actual)?;
         if !actual.starts_with(root) {
             return Err("Legacy V2 save directory escapes its profile root".into());
@@ -75,7 +84,12 @@ pub fn matching_legacy_paths(
     let entries = match fs::read_dir(&directory) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => return Err(format!("List legacy V2 saves: {error}")),
+        Err(error) => {
+            return Err(format!(
+                "List legacy V2 saves: {}",
+                crate::stall::name_file(&directory, error)
+            ));
+        }
     };
     let mut paths = Vec::new();
     for entry in entries {
@@ -269,13 +283,19 @@ pub fn list_slots(profile_root: &Path) -> Result<Vec<Slot>, String> {
     if !profile_root.exists() {
         return Ok(Vec::new());
     }
-    let root = fs::canonicalize(profile_root).map_err(|e| format!("Save profile root: {e}"))?;
+    let root = fs::canonicalize(profile_root).map_err(|e| {
+        format!(
+            "Save profile root: {}",
+            crate::stall::name_file(profile_root, e)
+        )
+    })?;
     reject_reference(&root)?;
     let directory = root.join("saves");
     if !directory.exists() {
         return Ok(Vec::new());
     }
-    let canonical = fs::canonicalize(directory).map_err(|e| format!("Save directory: {e}"))?;
+    let canonical = fs::canonicalize(&directory)
+        .map_err(|e| format!("Save directory: {}", crate::stall::name_file(&directory, e)))?;
     reject_reference(&canonical)?;
     if !canonical.starts_with(&root) {
         return Err("V2 save directory escapes its profile root".into());
@@ -284,8 +304,11 @@ pub fn list_slots(profile_root: &Path) -> Result<Vec<Slot>, String> {
     // A busy or unwritable directory must remain readable; cleanup is optional.
     let _ = crate::durable_write::cleanup_stale_staging(&canonical);
     let mut slots = Vec::new();
-    for entry in fs::read_dir(&canonical).map_err(|e| format!("List V2 saves: {e}"))? {
-        let entry = entry.map_err(|e| format!("List V2 saves: {e}"))?;
+    for entry in fs::read_dir(&canonical)
+        .map_err(|e| format!("List V2 saves: {}", crate::stall::name_file(&canonical, e)))?
+    {
+        let entry = entry
+            .map_err(|e| format!("List V2 saves: {}", crate::stall::name_file(&canonical, e)))?;
         // Refuse links and subdirectories, including links into original inputs.
         if !entry.file_type().map_err(|e| e.to_string())?.is_file() {
             continue;
@@ -315,7 +338,8 @@ pub fn list_slots(profile_root: &Path) -> Result<Vec<Slot>, String> {
             .ok()
             .and_then(|metadata| metadata.modified().ok());
         let metadata = (|| {
-            let bytes = fs::read(&path).map_err(|e| format!("Read saved game: {e}"))?;
+            let bytes = fs::read(&path)
+                .map_err(|e| format!("Read saved game: {}", crate::stall::name_file(&path, e)))?;
             crate::save::read_level_metadata(&bytes)
         })();
         slots.push(Slot {
