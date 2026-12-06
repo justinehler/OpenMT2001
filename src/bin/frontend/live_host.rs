@@ -4213,6 +4213,7 @@ impl Host {
             for (i, index) in indices.iter().enumerate() {
                 session.hooks.timers[*index] = tasks[i];
             }
+            let _timer = openmt2001::tick_profile::span(|| format!("timer.{address:x}"));
             let callback_result = if self.stop_retired_camera() {
                 Err(camera_bridge::RequestError::Retired)
             } else {
@@ -4229,11 +4230,17 @@ impl Host {
                         .map_err(camera_bridge::RequestError::Failed),
                     // All successful UI early returns converge here. One tail
                     // per actual central callback, never scheduler.iterations.
-                    0x4ba580 => self
-                        .interface_tick(session, assets)
-                        .and_then(|()| boundary(self, session, InputPhase::Interface))
-                        .map_err(camera_bridge::RequestError::Failed)
-                        .and_then(|()| self.camera_central_tail(session)),
+                    0x4ba580 => {
+                        let interface =
+                            openmt2001::tick_profile::span(|| "central.interface_tick".into());
+                        let result = self
+                            .interface_tick(session, assets)
+                            .and_then(|()| boundary(self, session, InputPhase::Interface))
+                            .map_err(camera_bridge::RequestError::Failed);
+                        drop(interface);
+                        let _tail = openmt2001::tick_profile::span(|| "central.camera_tail".into());
+                        result.and_then(|()| self.camera_central_tail(session))
+                    }
                     0x450410 => self
                         .pump_connected_synchronization(session, assets)
                         .map(|closed| {

@@ -961,6 +961,9 @@ impl SceneInputs {
                                 ));
                             }
                             FreshRequest::Residents { reply } => {
+                                let _span = openmt2001::tick_profile::span(|| {
+                                    "worker.request.Residents".into()
+                                });
                                 let result = crate::people_scene::Layer::from_resources(
                                     &session,
                                     &self.suncols,
@@ -1025,6 +1028,9 @@ impl SceneInputs {
                                     .stall_send(result, openmt2001::stall_site!("channel send"));
                             }
                             FreshRequest::Transport { reply } => {
+                                let _span = openmt2001::tick_profile::span(|| {
+                                    "worker.request.Transport".into()
+                                });
                                 let mut auxiliaries = Vec::new();
                                 let result = session
                                     .advance_transport_frame(|auxiliary| {
@@ -1212,6 +1218,9 @@ impl SceneInputs {
                                 session.window_texture.published(revision);
                             }
                             FreshRequest::Status { camera, reply } => {
+                                let _span = openmt2001::tick_profile::span(|| {
+                                    "worker.request.Status".into()
+                                });
                                 host.observe_presentation_camera(camera);
                                 let _ = reply.stall_send(
                                     host.status(&session),
@@ -1316,6 +1325,9 @@ impl SceneInputs {
                                     .stall_send(result, openmt2001::stall_site!("channel send"));
                             }
                             FreshRequest::Inspect { camera, reply } => {
+                                let _span = openmt2001::tick_profile::span(|| {
+                                    "worker.request.Inspect".into()
+                                });
                                 let _ = reply.stall_send(
                                     self.inspect_fresh(&mut session, camera, &mut cache)
                                         .map_err(Into::into),
