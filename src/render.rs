@@ -32,12 +32,12 @@ fn content_hash(bytes: &[u8]) -> u64 {
         }
     }
     let mut state = [bytes.len() as u64, MULTIPLIER];
-    let mut blocks = bytes.chunks_exact(16);
-    for block in blocks.by_ref() {
-        absorb(&mut state, block.try_into().expect("sixteen bytes"));
+    let (blocks, remainder) = bytes.as_chunks::<16>();
+    for block in blocks {
+        absorb(&mut state, block);
     }
     let mut tail = [0u8; 16];
-    tail[..blocks.remainder().len()].copy_from_slice(blocks.remainder());
+    tail[..remainder.len()].copy_from_slice(remainder);
     absorb(&mut state, &tail);
     let mixed = state[0] ^ state[1].rotate_left(32);
     (mixed ^ (mixed >> 29)).wrapping_mul(MULTIPLIER) ^ (mixed >> 32)
