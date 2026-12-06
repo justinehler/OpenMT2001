@@ -215,11 +215,11 @@ impl Profiles {
     fn save_and_hold(&self) -> Result<fs::File, String> {
         use sha2::{Digest, Sha256};
         let mut stage =
-            openmt2001::durable_write::PreparedWrite::new(&self.path).map_err(|e| e.to_string())?;
+            openmt2001::durable_write::PreparedWrite::new(&self.path).map_err(unwritable)?;
         let latest = match fs::read(stage.destination()) {
             Ok(bytes) => Some(bytes),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-            Err(error) => return Err(error.to_string()),
+            Err(error) => return Err(unwritable(error)),
         };
         if latest.is_some() && self.observed.borrow().is_none() {
             // The list on disk was never read successfully (it could not be
@@ -254,13 +254,18 @@ impl Profiles {
         let checksum = format!("sha256:{:x}\n", Sha256::digest(raw.as_bytes()));
         raw.push_str(&checksum);
         let bytes = raw.into_bytes();
-        stage.write_and_sync(&bytes).map_err(|e| e.to_string())?;
+        stage.write_and_sync(&bytes).map_err(unwritable)?;
         stage
             .publish_and_hold(true, || {
                 self.observed.replace(Some(bytes));
             })
-            .map_err(|e| e.to_string())
+            .map_err(unwritable)
     }
+}
+/// The one line Registration has room for when the player list cannot be
+/// written (the folder is read-only, or no permission, or the disk is full).
+fn unwritable(error: impl std::fmt::Display) -> String {
+    openmt2001::user_files::write_failed_line("Player list", &error.to_string(), 60)
 }
 /// A stored or entered profile name: printable Windows-1252 text within the
 /// editor's 128-byte hard cap. Width and the filename filter are input rules
@@ -2704,6 +2709,36 @@ mod damaged_file_tests {
         assert!(notices[0].contains("profiles/4162"), "{}", notices[0]);
         assert!(notices[0].contains("Nothing was changed"), "{}", notices[0]);
         assert!(player.join("saves").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_player_list_that_cannot_be_written_says_so_in_one_line() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = folder();
+        let mut profile = open(root.path());
+        fs::set_permissions(root.path(), fs::Permissions::from_mode(0o500)).unwrap();
+        let writable = fs::write(root.path().join("probe"), b"x").is_ok();
+        profile.input("Alice");
+        profile.activate(0);
+        fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        if !writable {
+            let line = profile.error.clone().expect("a message");
+            assert!(line.contains("not saved"), "{line}");
+            assert!(
+                line.contains("permission") || line.contains("read-only"),
+                "{line}"
+            );
+            assert!(
+                line.len() <= 60,
+                "{line}: it must fit the line Registration draws"
+            );
+            assert!(
+                profile.visible && profile.first_registration,
+                "registration stays open"
+            );
+            assert!(!root.path().join("profiles.txt").exists());
+        }
     }
 
     #[test]

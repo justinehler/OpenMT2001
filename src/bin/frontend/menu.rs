@@ -992,6 +992,10 @@ impl Menu {
         if !self.single.notices.is_empty() {
             return Some(self.single.notices.remove(0));
         }
+        // Single Player logs its failures and draws nothing: say them.
+        if let Some(detail) = self.single.message.take() {
+            return Some(openmt2001::user_files::scenario_failed(&detail));
+        }
         if !self.load.notices.is_empty() {
             return Some(self.load.notices.remove(0));
         }

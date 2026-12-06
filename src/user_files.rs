@@ -212,7 +212,9 @@ pub fn why(error: &str) -> &'static str {
         "it is read-only"
     } else if has(28) || has(112) || error.to_ascii_lowercase().contains("no space") {
         "the disk is full"
-    } else if has(20) || has(21) {
+    } else if has(21) {
+        "a folder is in its place"
+    } else if has(20) {
         "a file is in its place"
     } else {
         "the disk reported a problem"
@@ -252,6 +254,26 @@ pub fn saves_cannot_be_listed(folder: &Path, error: &str) -> String {
 pub fn write_failed_line(what: &str, error: &str, limit: usize) -> String {
     let line = format!("{what} not saved: {}.", why(error));
     line.chars().take(limit).collect()
+}
+
+/// Single Player could not start or open a scenario, tutorial or custom
+/// scenario. `detail` is the engine's own text; it is cleaned for the font
+/// and shortened.
+pub fn scenario_failed(detail: &str) -> String {
+    let detail: String = detail
+        .chars()
+        .map(|c| {
+            if c.is_ascii_graphic() || c == ' ' {
+                c
+            } else {
+                '?'
+            }
+        })
+        .take(130)
+        .collect();
+    format!(
+        "Single Player could not open this scenario: {detail}. Nothing was changed. Pick another scenario or go back. {CONTINUE}"
+    )
 }
 
 const CONTINUE: &str = "Click or press Enter to go on.";
@@ -328,7 +350,8 @@ mod tests {
         assert!(why("x: Permission denied (os error 13)").contains("permission"));
         assert!(why("Read-only file system (os error 30)").contains("read-only"));
         assert!(why("No space left on device (os error 28)").contains("full"));
-        assert!(why("Not a directory (os error 20)").contains("in its place"));
+        assert!(why("Not a directory (os error 20)").contains("a file is in its place"));
+        assert!(scenario_failed("x\u{e9}: y").is_ascii());
         assert!(why("whatever").contains("disk reported"));
         let folder = Path::new("a/saves");
         for text in [
