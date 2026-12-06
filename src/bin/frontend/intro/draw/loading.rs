@@ -19,7 +19,9 @@ impl Intro {
                 self.loading = None;
                 let refreshing = self.refreshing_fresh;
                 self.refreshing_fresh = false;
+                openmt2001::frame_trace::count("refresh/receive_count", 1);
                 let result = result.and_then(|mut loaded| {
+                    let mut _t = openmt2001::frame_trace::scope("refresh/1_scene_updates");
                     let camera_initial = if loaded.camera_publisher.is_some() {
                         Some(camera_producer::Initial::from_loaded(&loaded, camera_producer::Controls {
                                 camera: inspection_camera, controls: inspection_controls,
@@ -95,6 +97,8 @@ impl Intro {
                         scene.draws.push(crate::chimney_smoke_scene::empty(&self.assets.dust));
                         index
                     });
+                    drop(_t);
+                    let mut _t = openmt2001::frame_trace::scope("refresh/2_renderer_prepare");
                     let draws = scene.draws.iter().map(|d| d.borrowed()).collect::<Vec<_>>();
                     let profile_prepare = std::env::var_os("OPENMT2001_PROFILE_SNAPSHOTS")
                         .map(|_| Instant::now());
@@ -106,6 +110,8 @@ impl Intro {
                             true, draws.len(), started.elapsed(),
                         );
                     }
+                    drop(_t);
+                    let mut _t = openmt2001::frame_trace::scope("refresh/3_dynamic_updates");
                     if refreshing && loaded.reuse_city {
                         for index in environment_changed {
                             let draw = &scene.draws[index];
@@ -187,6 +193,8 @@ impl Intro {
                             )?;
                         }
                     }
+                    drop(_t);
+                    let mut _t = openmt2001::frame_trace::scope("refresh/4_markers_locator_audio");
                     let capacity = self.assets.selection.marker_surface(
                         Some(crate::selection::Hit {
                             category: 0,
@@ -258,6 +266,8 @@ impl Intro {
                     let camera_inbox = loaded.camera_inbox;
                     let imported_cameras = loaded.imported_cameras;
                     let pending_music_era=loaded.music_era;
+                    drop(_t);
+                    let mut _t = openmt2001::frame_trace::scope("refresh/5_inspection_struct_ui_prepare");
                     let mut view = Inspection {
                         navigator_input: loaded.navigator_input,
         citizen: Default::default(),
@@ -417,6 +427,8 @@ impl Intro {
                         started: Instant::now(),
                         tick: 0,
                     };
+                    drop(_t);
+                    let mut _t = openmt2001::frame_trace::scope("refresh/6_rest");
                     let needs_ui = camera_inbox.is_some() || (refreshing && self.inspection.as_ref()
                         .is_some_and(|old| old.camera_endpoint.is_some() && old.camera_ui.is_none()));
                     if needs_ui {
@@ -496,6 +508,7 @@ impl Intro {
                     }
                     Ok((view, plan, camera_inbox, property_install,pending_music_era))
                 });
+                let _t_commit = openmt2001::frame_trace::scope("refresh/7_commit_and_install");
                 if let Some(menu) = &mut self.menu {
                     match result {
                         Ok((mut view, plan, camera_inbox, property_install, pending_music_era)) => {

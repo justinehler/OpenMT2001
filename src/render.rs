@@ -1073,6 +1073,12 @@ impl Renderer {
                 contents: &uniforms,
                 usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             });
+        let _t = crate::frame_trace::scope("render/prepare/upload_all");
+        crate::frame_trace::count("render/prepare/draws", draws.len() as u64);
+        crate::frame_trace::count(
+            "render/prepare/vertex_bytes",
+            draws.iter().map(|d| d.vertices.len() as u64 * 56).sum(),
+        );
         let mut prepared = Vec::with_capacity(draws.len());
         for (index, draw) in draws.iter().enumerate() {
             prepared.push(self.upload_draw(draw, uniform.clone(), (index * stride) as u64)?);
@@ -1619,7 +1625,10 @@ impl Renderer {
         camera: wgpu::Buffer,
         camera_offset: u64,
     ) -> Result<GpuDraw, String> {
+        let t_expand = crate::frame_trace::scope("render/upload_draw/expand_vertices");
         let expanded = expand_vertices(draw)?;
+        drop(t_expand);
+        let t_buffer = crate::frame_trace::scope("render/upload_draw/vertex_buffer");
         let vertices = self
             .device
             .create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -1627,7 +1636,11 @@ impl Renderer {
                 contents: bytemuck::cast_slice(&expanded),
                 usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             });
+        drop(t_buffer);
+        let t_texture = crate::frame_trace::scope("render/upload_draw/texture_lookup");
         let (texture, texture_view) = self.upload_primary(draw)?;
+        drop(t_texture);
+        let _t_bind = crate::frame_trace::scope("render/upload_draw/sampler_bind_group");
         let secondary = draw
             .secondary
             .as_ref()
