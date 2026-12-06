@@ -22,10 +22,10 @@ pub(super) trait Runtime {
         true
     }
     /// Shows `text` in a window of the engine's own, waiting until it is
-    /// closed, for a start with no helper program and no terminal. Returns
-    /// whether a window was shown.
-    fn show_window(&mut self, _text: &str) -> bool {
-        false
+    /// closed, for a start with no helper program and no terminal. `Err`
+    /// carries the plain reason no window could be shown (empty if unknown).
+    fn show_window(&mut self, _text: &str) -> Result<(), String> {
+        Err(String::new())
     }
     /// Shows `message` and saves it, with `log_only`, to the setup log.
     fn report(&mut self, message: &str, log_only: &str);
@@ -92,12 +92,12 @@ impl Runtime for SystemRuntime {
         }
         Ok(Some(line.trim_end_matches(['\r', '\n']).into()))
     }
-    fn show_window(&mut self, text: &str) -> bool {
+    fn show_window(&mut self, text: &str) -> Result<(), String> {
         if std::env::var_os("CI").is_some() || SHOWN.swap(true, std::sync::atomic::Ordering::SeqCst)
         {
-            return false;
+            return Err(String::new());
         }
-        super::super::super::disc::progress::show_message(text).is_ok()
+        super::super::super::disc::progress::show_message(text)
     }
     fn has_display(&self) -> bool {
         ["DISPLAY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET"]
@@ -196,6 +196,11 @@ fn helper_error(summary: &str, reply: &Reply) -> String {
         reply.error.trim()
     )
 }
+fn in_window(runtime: &mut impl Runtime, text: &str) -> Result<(), String> {
+    runtime.show_window(&format!(
+        "{text}\n\nClose this window with Enter or Escape."
+    ))
+}
 /// `fatal` is the text of an error box that could not be shown: the person
 /// needs that error, not the advice about the helper, in the window.
 fn unavailable(runtime: &mut impl Runtime, context: &str, fatal: Option<&str>, errors: &[String]) {
@@ -223,16 +228,25 @@ fn unavailable(runtime: &mut impl Runtime, context: &str, fatal: Option<&str>, e
             format!("\n\nHelper output:\n{}", raw.join("\n"))
         }
     );
-    let help = help_text(desktop, installed);
-    runtime.report(&help, &log_only);
+    let mut help = help_text(desktop, installed);
     // A double-click shows no terminal and the helper is what was missing: the
     // engine says it in a window of its own. With no display there is none.
-    if !desktop {
-        runtime.show_window(&format!(
-            "{}\n\nClose this window with Enter or Escape.",
-            fatal.unwrap_or(&help)
-        ));
+    if let Some(error) = fatal {
+        // An error box that could not be shown: its text is on standard error
+        // already, so say it in the window if there is one and add nothing
+        // about the helper.
+        if !desktop {
+            let _ = in_window(runtime, error);
+        }
+        return;
     }
+    if !desktop && let Err(reason) = in_window(runtime, &help) {
+        // No window either: the likely reason (no graphics driver) joins the text.
+        if !reason.is_empty() {
+            help = format!("{help}\n\n{reason}");
+        }
+    }
+    runtime.report(&help, &log_only);
 }
 fn choices(buttons: &MessageButtons) -> Vec<(String, MessageDialogResult)> {
     use MessageDialogResult as R;
@@ -550,7 +564,7 @@ mod tests {
         inputs: Vec<String>,
         no_display: bool,
         windows: Vec<String>,
-        window_fails: bool,
+        window_error: Option<String>,
     }
     impl Runtime for FakeRuntime {
         fn run(&mut self, program: &str, args: &[OsString]) -> Result<Reply, String> {
@@ -573,9 +587,9 @@ mod tests {
         fn has_display(&self) -> bool {
             !self.no_display
         }
-        fn show_window(&mut self, text: &str) -> bool {
+        fn show_window(&mut self, text: &str) -> Result<(), String> {
             self.windows.push(text.into());
-            !self.window_fails
+            self.window_error.clone().map_or(Ok(()), Err)
         }
         fn report(&mut self, message: &str, log_only: &str) {
             self.reports.push(message.into());
@@ -1243,7 +1257,7 @@ mod tests {
                 Err("kdialog is not installed".into()),
             ]
             .into(),
-            window_fails: true,
+            window_error: Some(String::new()),
             ..Default::default()
         };
         assert_eq!(
@@ -1252,6 +1266,32 @@ mod tests {
         );
         assert_eq!(runtime.reports.len(), 1);
         assert_eq!(runtime.windows.len(), 1);
+        assert!(
+            !runtime.reports[0].contains("\n\n"),
+            "no empty reason is added"
+        );
+    }
+    #[test]
+    fn no_helper_and_no_graphics_driver_name_the_driver_once() {
+        let mut runtime = FakeRuntime {
+            replies: [
+                Err("zenity is not installed".into()),
+                Err("kdialog is not installed".into()),
+            ]
+            .into(),
+            window_error: Some(
+                "OpenMT2001 could not find a graphics driver it can use. It needs a graphics card or driver that supports Vulkan."
+                    .into(),
+            ),
+            ..Default::default()
+        };
+        message(&question(), &mut runtime);
+        assert_eq!(runtime.reports.len(), 1);
+        let text = &runtime.reports[0];
+        assert!(text.starts_with("OpenMT2001 shows its setup questions"));
+        assert!(text.contains("sudo apt install zenity"));
+        assert!(text.ends_with("supports Vulkan."), "{text}");
+        assert_eq!(text.matches("graphics driver").count(), 1);
     }
     #[test]
     fn an_error_box_that_cannot_be_shown_is_what_the_window_says() {
@@ -1271,7 +1311,8 @@ mod tests {
         assert_eq!(runtime.windows.len(), 1);
         assert!(runtime.windows[0].starts_with("OpenMT2001 could not find a graphics driver"));
         assert!(!runtime.windows[0].contains("zenity"));
-        // The advice about the helper stays in the log for the one who looks.
-        assert!(runtime.reports[0].contains("sudo apt install zenity"));
+        // The error is already on standard error and the helper is not the
+        // problem: no helper advice and no "setup help was saved" note.
+        assert!(runtime.reports.is_empty());
     }
 }
