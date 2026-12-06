@@ -449,7 +449,8 @@ mod tests {
         load.chosen = Some(0);
         load.request = Some(PathBuf::from("profiles/ab.sav"));
         let missing = std::path::Path::new("parameters/parameter.prm");
-        let io = std::io::Error::from(std::io::ErrorKind::NotFound);
+        // The operating system's own "not found" error, as a real read gives.
+        let io = std::io::Error::from_raw_os_error(2);
         let failure = Failure::from(format!(
             "Load Game profiles/ab.sav: prepare saved city: {}",
             openmt2001::stall::name_file(missing, io)
@@ -478,10 +479,9 @@ mod tests {
 
     #[test]
     fn problem_lines_say_what_failed_in_one_sentence() {
-        let io = |kind| std::io::Error::from(kind);
         let missing = openmt2001::stall::name_file(
             std::path::Path::new("scripts/DEFAULT/ai.lua"),
-            io(std::io::ErrorKind::NotFound),
+            std::io::Error::from_raw_os_error(2),
         );
         assert_eq!(
             problem_line(&format!("Load Game a.sav: prepare saved city: {missing}")),
@@ -502,7 +502,8 @@ mod tests {
         // A long path keeps its end, and odd characters are not drawn.
         let long = format!("{}/file\u{e9}.lua", "folder".repeat(20));
         let line = problem_line(&format!("x: {long}: gone (os error 2)"));
-        assert!(line.contains("...folder/file?.lua"), "{line}");
+        assert!(line.starts_with("The game file ..."), "{line}");
+        assert!(line.contains("folder/file?.lua is missing."), "{line}");
         assert!(line.len() < 80, "{line}");
     }
 
