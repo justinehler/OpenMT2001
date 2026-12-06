@@ -335,7 +335,7 @@ mod tests {
                 &file,
                 GamePaths::default(),
                 &mut ui,
-                || panic!("installed source needs no extraction"),
+                || Ok(temp.path().join("data")),
                 &mut config,
                 &[],
             )

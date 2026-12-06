@@ -13,6 +13,7 @@ mod failure_flow_tests;
 #[cfg(test)]
 mod feedback_tests;
 mod language;
+mod old_copies;
 mod planning;
 mod publication;
 #[cfg(test)]
@@ -411,6 +412,20 @@ impl<B: Backend> NativeDialogs<'_, B> {
             .set_title("Choose your version 1.4 patch file (it will not be run)")
             .add_filter("Patch file (.exe)", &["exe"])
             .pick_file(&mut self.backend)
+    }
+}
+/// The new setup is saved: the copies that earlier setups made and the saved
+/// settings no longer use are removed. A failure is logged and never fatal.
+fn remove_old_copies(dialogs: &mut impl Dialogs, data: &Path, config: &Config) {
+    let (removed, failed) = old_copies::remove_unreferenced(data, config);
+    for path in removed {
+        eprintln!("Removed the earlier game copy '{}'", path.display());
+    }
+    if !failed.is_empty() {
+        dialogs.technical(&format!(
+            "Could not remove an earlier game copy: {}",
+            failed.join("; ")
+        ));
     }
 }
 /// Shows a failure in plain words and asks whether to choose again. The
@@ -972,7 +987,15 @@ fn resolve_workflow(
             continue;
         }
         match result {
-            Ok(paths) => return Ok(paths),
+            Ok(paths) => {
+                if paths.is_some()
+                    && dialogs.save_config()
+                    && let Ok(data) = data_directory()
+                {
+                    remove_old_copies(dialogs, &data, config);
+                }
+                return Ok(paths);
+            }
             Err(error) if error.starts_with(publication::UNCERTAIN) => return Err(error),
             Err(error) if error.ends_with("Extraction cancelled; configuration unchanged") => {
                 return Ok(None);
@@ -1269,6 +1292,10 @@ mod tests {
             .is_none()
         );
         assert_eq!(std::fs::read(&file).unwrap(), saved);
+        assert!(
+            paths.executable.exists(),
+            "a cancelled setup keeps the previously completed overlay"
+        );
         let replacement = install(&root.join("replacement"));
         ui.cancel_patch = false;
         ui.folders.push_back(replacement.assets);
@@ -1290,9 +1317,10 @@ mod tests {
                 .contains_key("patch_overlay")
         );
         assert!(
-            paths.executable.exists(),
-            "previously completed overlay is preserved"
+            !paths.executable.exists(),
+            "once the replacement is saved, the copy it no longer uses is removed"
         );
+        assert!(source.executable.exists(), "the person's own files stay");
     }
     #[test]
     fn repeated_patch_setup_reports_degraded_inputs_once_without_duplicate_acknowledgments() {

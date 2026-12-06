@@ -380,3 +380,61 @@ fn a_wrong_patch_stays_on_the_patch_step_and_can_be_skipped() {
     );
     assert!(flow.retries.is_empty());
 }
+
+#[test]
+fn a_second_full_setup_removes_the_first_copy_and_leaves_the_persons_files() {
+    let temp = tempfile::tempdir().unwrap();
+    let disc = temp.path().join("disc");
+    synthetic(&disc);
+    let installed = discovery::tests::tree(&temp.path().join("My Games/disc-mine"));
+    let data = temp.path().join("data");
+    let first = run(&mut Flow::picking(&[&disc]), temp.path()).unwrap();
+    assert!(inside(&first.assets, &data));
+    let copies = |data: &Path| -> Vec<String> {
+        let mut names: Vec<_> = fs::read_dir(data)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    };
+    assert_eq!(copies(&data).len(), 1);
+    // Second setup of another disc copy: the first copy goes, the new one stays.
+    let second = run(&mut Flow::picking(&[&disc]), temp.path()).unwrap();
+    let names = copies(&data);
+    assert_eq!(names.len(), 1, "{names:?}");
+    assert!(inside(&second.assets, &data.join(&names[0])));
+    assert!(!first.assets.exists(), "the first copy was removed");
+    assert!(
+        disc.join("monopoly tycoon/data1.hdr").is_file(),
+        "the disc is untouched"
+    );
+    // Setup of the person's own installed folder (named like a copy): the
+    // engine copy goes, the person's folder never does.
+    let third = run(&mut Flow::picking(&[&installed.assets]), temp.path()).unwrap();
+    assert!(!inside(&third.assets, &data));
+    assert!(copies(&data).is_empty(), "{:?}", copies(&data));
+    assert!(installed.assets.join("mc.exe").is_file());
+    // A cancelled setup removes nothing.
+    let fourth = run(&mut Flow::picking(&[&disc]), temp.path()).unwrap();
+    let kept = copies(&data);
+    let mut cancelling = Flow::picking(&[&disc]);
+    cancelling.patches = [PatchChoice::Cancel].into();
+    assert!(run(&mut cancelling, temp.path()).is_none());
+    assert_eq!(copies(&data), kept);
+    assert!(fourth.assets.exists());
+}
+
+#[test]
+fn a_failed_removal_does_not_fail_setup() {
+    // The data folder holds a lookalike that cannot be listed as a copy; the
+    // setup still succeeds and the folder stays.
+    let temp = tempfile::tempdir().unwrap();
+    let disc = temp.path().join("disc");
+    synthetic(&disc);
+    let data = temp.path().join("data");
+    fs::create_dir_all(data.join("disc-hollow/notes")).unwrap();
+    fs::write(data.join("disc-hollow/notes/mine.txt"), b"mine").unwrap();
+    assert!(run(&mut Flow::picking(&[&disc]), temp.path()).is_some());
+    assert!(data.join("disc-hollow/notes/mine.txt").is_file());
+}
