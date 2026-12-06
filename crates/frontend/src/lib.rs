@@ -5,6 +5,7 @@
 pub mod build_info;
 #[cfg(test)]
 mod gpu_test;
+pub mod window_placement;
 // Library modules these sources still name as crate::<module> (#99).
 use openmt2001::{
     auction_controls, campaign_store, compatibility, human_dialog, save_menu,

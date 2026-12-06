@@ -3172,7 +3172,6 @@ impl Intro {
         review: Option<crate::live_host::ResultReview>,
     ) -> Result<(), String> {
         if self.menu.is_some() && self.last_sample.is_none() {
-            presenter.set_title("OpenMT2001 - main menu / screens in development");
             eprintln!("Main menu: original mode15 orbit and seven original buttons");
         }
         // Original startup registers camera callback4ba580 at50Hz; presentation
@@ -3291,7 +3290,6 @@ impl Intro {
             self.ended = true;
             self.open_menu();
             eprintln!("FlybyEnded: main menu");
-            presenter.set_title("OpenMT2001 - main menu");
         }
         let submit_started = presenter.profile_menu_prepare(prepare_started);
         for layer in frontend_draw::layers(review) {
