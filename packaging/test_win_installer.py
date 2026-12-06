@@ -140,13 +140,13 @@ class WindowsInstallerTests(unittest.TestCase):
 
     def test_data_deletion_requires_default_off_interactive_checkbox(self):
         script = Path(__file__).with_name("windows").joinpath("OpenMT2001.iss").read_text(encoding="utf-8")
-        deletes = script.split("[UninstallDelete]", 1)[1].split("[Code]", 1)[0]
-        entries = [line for line in deletes.splitlines() if line.startswith("Type:")]
-        self.assertEqual(entries, [
-            'Type: filesandordirs; Name: "{userappdata}\\OpenMT2001"; Check: ShouldRemoveUserData',
-            'Type: filesandordirs; Name: "{localappdata}\\OpenMT2001"; Check: ShouldRemoveUserData'])
+        # Inno evaluates an [UninstallDelete] Check at install time, so the opt-in must not use one.
+        self.assertNotIn("[UninstallDelete]", script)
         self.assertNotIn("[InstallDelete]", script)
-        self.assertNotIn("DelTree(", script)
+        self.assertEqual(script.count("DelTree("), 2)
+        self.assertIn("(CurUninstallStep = usPostUninstall) and ShouldRemoveUserData", script)
+        self.assertIn("DelTree(ExpandConstant('{userappdata}\\OpenMT2001'), True, True, True);", script)
+        self.assertIn("DelTree(ExpandConstant('{localappdata}\\OpenMT2001'), True, True, True);", script)
         self.assertIn("Result := RemoveUserData and not UninstallSilent;", script)
         self.assertIn("RemoveUserData := False;", script)
         self.assertIn("if UninstallSilent then\n    Exit;", script)
