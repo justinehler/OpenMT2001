@@ -1335,12 +1335,12 @@ impl Renderer {
             self.bind_retained_facade(surface, secondary);
         }
         surface.mode = draw.mode;
+        surface.forget_pixel_centre();
         self.queue.write_buffer(
             &surface.camera,
             surface.camera_offset,
             bytemuck::cast_slice(&values),
         );
-        surface.forget_pixel_centre();
         if !expanded.is_empty() {
             self.queue
                 .write_buffer(&surface.vertices, 0, bytemuck::cast_slice(&expanded));
