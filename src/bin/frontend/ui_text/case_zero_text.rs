@@ -1025,6 +1025,9 @@ impl Text {
 #[derive(Clone, Debug)]
 pub struct Literals {
     pub version: Vec<u8>,
+    /// Major and minor integers the executable passes with `version` (0x40a850
+    /// passes its own release's pair); 1.4's for an unrecognized executable.
+    pub version_numbers: [i32; 2],
     pub space: Vec<u8>,
     pub colors: [u32; 4],
 }
@@ -1036,6 +1039,7 @@ impl Literals {
             .map_err(|error| error.to_string())?;
         Ok(Self {
             version: openmt2001::engine_wording::version_label(&literals.version).to_vec(),
+            version_numbers: pe.release().caption_numbers(),
             space: literals.space.clone(),
             colors: literals.colors,
         })

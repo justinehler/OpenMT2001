@@ -436,39 +436,60 @@ pub fn same_file_name(a: &str, b: &str) -> bool {
         .eq(b.chars().flat_map(char::to_lowercase))
 }
 
+/// Every refusal of a typed save name begins with this, so a screen that shows
+/// the refusal can tell it from a failed write: the first says what to change
+/// in the name, the second to free disk space or check the folder.
+const NAME_REFUSAL: &str = "That name ";
+/// Whether `error` (as returned by `write_target`, with or without the
+/// "Save failed: " lead) is a refusal of the typed name, not a write failure.
+pub fn is_name_refusal(error: &str) -> bool {
+    error
+        .strip_prefix("Save failed: ")
+        .unwrap_or(error)
+        .starts_with(NAME_REFUSAL)
+}
+
 /// `new_name` is a typed name, which must be Windows-1252 text like the
 /// field's. An existing slot's stem is already a real file (an imported V2
 /// save may have any Unicode name), so only its length is checked.
 fn validate_stem(name: &str, new_name: bool) -> Result<(), String> {
+    if name.is_empty() {
+        return Err("That name is empty. Type a name for the save.".into());
+    }
+    if name == "." || name == ".." {
+        return Err("That name is only dots, which file names cannot be.".into());
+    }
+    // 4965c0 appends the extension before writing, so a trailing dot or space
+    // in the typed stem is inside the final filename and is allowed.
+    let filename = format!("{name}.sav");
+    if filename
+        .chars()
+        .any(|c| c.is_control() || "\\/:*?\"<>|".contains(c))
+    {
+        return Err("That name has a character file names cannot hold: < > : \" / \\ | ? *".into());
+    }
     if new_name
         && name
             .chars()
             .any(|c| crate::code_page::windows_1252(c).is_none())
     {
-        return Err("Save name has characters outside Windows-1252".into());
+        return Err(
+            "That name has a letter the game cannot store. Use Western European letters.".into(),
+        );
     }
     // One code-page byte per character; an unmapped character in an
     // imported stem stands for its `?` byte.
     if name.chars().count() > NAME_CAP {
-        return Err(format!("Save name is longer than {NAME_CAP} characters"));
+        return Err(format!(
+            "That name is too long. Use at most {NAME_CAP} characters."
+        ));
     }
     // Most file systems allow 255 bytes per name, counted in UTF-8 on
     // Linux and macOS: 128 accented letters need 256.
-    let filename = format!("{name}.sav");
     if filename.len() > 255 {
-        return Err("Save name is too long for the file system".into());
+        return Err("That name is too long for the file system. Use a shorter one.".into());
     }
-    if name.is_empty()
-        || name == "."
-        || name == ".."
-        // 4965c0 appends the extension before writing, so a trailing dot
-        // or space in the typed stem is inside the final filename.
-        || filename
-            .chars()
-            .any(|c| c.is_control() || "\\/:*?\"<>|".contains(c))
-    {
-        return Err("Save name contains unsupported filename characters".into());
-    }
+    // The same on every system, so a save can move between machines.
     let device = name.split('.').next().unwrap_or(name).trim_end_matches(' ');
     let device_bytes = device.as_bytes();
     if ["CON", "PRN", "AUX", "NUL"]
@@ -480,7 +501,9 @@ fn validate_stem(name: &str, new_name: bool) -> Result<(), String> {
             && device_bytes[3].is_ascii_digit()
             && device_bytes[3] != b'0')
     {
-        return Err("Save name is reserved by the operating system".into());
+        return Err(
+            "That name is reserved by Windows (CON, PRN, AUX, NUL, COM1, LPT1 ...).".into(),
+        );
     }
     Ok(())
 }
@@ -524,7 +547,7 @@ fn write_target_inner(
     let destination_id = match target {
         Target::NewName(_) => {
             if existing.iter().any(|slot| same_file_name(&slot.name, name)) {
-                return Err("A saved game with this name already exists".into());
+                return Err("That name is already used by another saved game.".into());
             }
             format!("{name}.sav")
         }
@@ -1010,7 +1033,7 @@ mod tests {
                 &revised
             )
             .unwrap_err()
-            .contains("already exists")
+            .contains("already used")
         );
         assert_eq!(fs::read(&path).unwrap(), first);
         assert!(
@@ -1026,12 +1049,12 @@ mod tests {
         assert!(
             write_target(&root, &Target::NewName("x".repeat(129)), &revised)
                 .unwrap_err()
-                .contains("longer than 128")
+                .contains("too long. Use at most 128")
         );
         assert!(
             write_target(&root, &Target::NewName("\u{4e2d}".into()), &revised)
                 .unwrap_err()
-                .contains("Windows-1252")
+                .contains("Western European")
         );
         // 126 accented letters are 252 UTF-8 bytes: with `.sav`, past the
         // 255 bytes Linux and macOS allow in one name.
@@ -1067,7 +1090,7 @@ mod tests {
         assert!(
             write_target(&root, &Target::NewName("CAF\u{c9}".into()), &revised)
                 .unwrap_err()
-                .contains("already exists")
+                .contains("already used")
         );
         // An imported save's Unicode stem is already a file: it may be
         // rewritten though a typed name could not use it.
@@ -1086,3 +1109,5 @@ mod tests {
 
 #[cfg(test)]
 mod autosave_writer_tests;
+#[cfg(test)]
+mod name_refusal_tests;

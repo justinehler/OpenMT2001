@@ -29,6 +29,7 @@ pub(crate) use crate::ui_text::case_zero_text::fixtures::{fonts, text};
 pub(crate) fn literals() -> Literals {
     Literals {
         version: b"%i.%i".to_vec(),
+        version_numbers: [1, 4],
         space: b" ".to_vec(),
         colors: [1, 2, 3, 4],
     }

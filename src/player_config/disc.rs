@@ -40,7 +40,7 @@ pub enum Detected {
 pub fn detect(path: &Path) -> Result<Detected, Problem> {
     let folder_error = if path.is_dir() {
         match super::discover(path, None) {
-            Ok(paths) => return installed(paths),
+            Ok(paths) => return installed(path, paths),
             Err(error) => Some(error),
         }
     } else {
@@ -71,18 +71,28 @@ pub fn detect(path: &Path) -> Result<Detected, Problem> {
 /// An installed folder passes only when everything the engine reads is there
 /// (a patch may still add the language banks): the player is told before any
 /// question about a patch, not after.
-fn installed(paths: GamePaths) -> Result<Detected, Problem> {
+fn installed(picked: &Path, paths: GamePaths) -> Result<Detected, Problem> {
     let gaps = super::content::missing(&paths, true);
     match gaps.into_iter().find(|group| group.fatal) {
         None => Ok(Detected::Installed(paths)),
-        Some(group) => Err(problem::explain_files(
-            &group.files,
-            format!(
+        Some(group) => {
+            let technical = format!(
                 "Installed folder '{}' is missing: {}",
                 paths.assets.display(),
                 group.files.join(", ")
-            ),
-        )),
+            );
+            // The original installer's Minimum setup type keeps the scene
+            // archive on the disc: name that, not the three files (#1527).
+            Err(if super::content::only_scene_files(&group.files) {
+                problem::explain(
+                    picked,
+                    &Cause::MinimumInstall,
+                    format!("{technical} (a Minimum install keeps its scene files on the disc)"),
+                )
+            } else {
+                problem::explain_files(&group.files, technical)
+            })
+        }
     }
 }
 
@@ -274,8 +284,12 @@ impl DiscPlan {
     }
     pub fn description(&self, data: &Path) -> String {
         format!(
-            "Setup will copy the game from '{}' ({} files, about {}) into a new folder in:\n{}\nThen it checks the copied files. Your original files stay unchanged and no installer will run.{}",
-            super::setup_report::compact_path(&self.source),
+            "Setup will copy the game from {} ({} files, about {}) into a new folder in:\n{}\nYour original files stay unchanged.{}",
+            // The file's own name says which disc; the folder it is in is not needed here.
+            self.source.file_name().map_or_else(
+                || super::setup_report::compact_path(&self.source),
+                |name| name.to_string_lossy().into_owned()
+            ),
             self.file_count(),
             display_size(self.total_bytes),
             super::setup_report::compact_path(data),

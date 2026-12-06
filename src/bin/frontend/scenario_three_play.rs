@@ -1072,22 +1072,31 @@ fn campaign_metric(session: &Session<'_>, image: &openmt2001::pe::PeImage<'_>, k
 fn measured_result(scenario: &str, strategy: u32) -> Option<(u32, u32)> {
     match (scenario, strategy) {
         // Six legal builds with leases: opponent slot 2 first reaches 3000
-        // daily profit, on day 4.
-        ("SCENARIO2", 0) => Some((2, 66775)),
-        // Five ranked shops: opponent slot 3 leads the 1945 wealth rank.
-        ("SCENARIO1", 0) => Some((3, 41325)),
-        // Opponent slot 2 wins its third mayor election first.
-        ("SCENARIO6", 0) => Some((2, 68345)),
+        // daily profit, on day 2. Renewed from (2, 66775), which was an
+        // engine-only measurement from a script that bought and sold while a
+        // request or auction was pending; the original refuses that (it shows
+        // the notice on every block's Buy/Sell page, #1490, measured against
+        // the original). Renewed again when the initial buildings were priced
+        // at the level prestige, as in the original (was 40825).
+        ("SCENARIO2", 0) => Some((2, 42275)),
+        // Five ranked shops: opponent slot 2 leads the 1945 wealth rank (slot 3
+        // before the initial buildings were priced at the level prestige).
+        ("SCENARIO1", 0) => Some((2, 42675)),
+        // Opponent slot 1 wins its third mayor election first (slot 2 at 68345
+        // before the initial buildings were priced at the level prestige).
+        ("SCENARIO6", 0) => Some((1, 132567)),
         // Five shops on distinct blocks plus the category0 lease: opponent
         // slot 2 reaches 3000 sales.
-        ("SCENARIO11", 0) => Some((2, 104375)),
+        ("SCENARIO11", 0) => Some((2, 100025)),
         // The staged shop (7) and kind6 (9) never pass their cash reserve
         // gate, so both runs are the five-shop plan on category0, and
-        // opponent slot 4 reaches 3000 sales.
-        ("SCENARIO11", 7 | 9) => Some((4, 120775)),
+        // opponent slot 4 reaches 3000 sales. The category0 renewal reserve of the
+        // owned-lot strategies is $2000 now (was $3000, 120775 before the initial
+        // buildings were priced at the level prestige, 137425 with the old reserve).
+        ("SCENARIO11", 7 | 9) => Some((4, 137375)),
         // Without a player-owned complete color group no Hotel is offered;
         // opponent slot 1 reaches 20000 wealth.
-        ("SCENARIO12", 0) => Some((1, 41175)),
+        ("SCENARIO12", 0) => Some((1, 39625)),
         _ => None,
     }
 }

@@ -110,6 +110,19 @@ pub fn prepare_engine(cameras: &mut [RawRecord; 2], engine_written: bool) -> Res
     Ok(repaired)
 }
 
+/// The eye a strategic record holds once sampled: 0x4b5509 supplies the overview
+/// eye with its Z moved by the process eye offset, which also keeps the view
+/// direction non-degenerate for the loader.
+pub fn strategic_sampled_eye() -> [f32; 3] {
+    use crate::gameplay_values::{camera::STRATEGIC_VIEW_EYE, process::STRATEGIC_CAMERA};
+    let [x, y, z] = STRATEGIC_VIEW_EYE;
+    [
+        x,
+        y,
+        (f64::from(z) - f64::from(STRATEGIC_CAMERA.eye_offset)) as f32,
+    ]
+}
+
 /// Raw kind of the auction room camera (selected by 0x464b22 -> 0x4e06c0).
 const AUCTION_ROOM_KIND: u32 = 16;
 
@@ -160,8 +173,54 @@ pub fn room_return(
     let mut bank = Bank::from_capture(crate::camera::bank::Capture::from_records([city, city]));
     if prior_mode == 3 {
         bank.strategic_after_ui_clear(&mut 0);
+        // The transition sets the wanted strategic words; the sampled pose the
+        // loader reads (0x4c eye, 0x58 look-at) still holds the city view, which
+        // would show strategic mode at block zoom. Seat the overview there too.
+        use crate::gameplay_values::camera as camera_values;
+        bank.try_update_primary::<_, ()>(|row| {
+            for (at, values) in [
+                (0x4c, strategic_sampled_eye()),
+                (0x58, camera_values::STRATEGIC_VIEW_TARGET),
+            ] {
+                for (axis, value) in values.into_iter().enumerate() {
+                    row[at + axis * 4..at + axis * 4 + 4].copy_from_slice(&value.to_le_bytes());
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
     }
     *cameras = bank.capture().into_records();
+    Ok(true)
+}
+
+/// Raw kinds that follow a resident: 0x481a90 (kind 9) and 0x4819c0 (kind 10).
+const FOLLOW_KINDS: [u32; 2] = [9, 10];
+
+/// A save made while following a resident holds a follow kind as primary. The
+/// followed target is a pointer inside the original's camera record, which the
+/// original copies back raw (0x483dd0) without a valid actor behind it, so no
+/// follow resumes. Give the load a city camera instead: the saved secondary
+/// when it is a usable city view, else the start overview. Any other primary
+/// is left untouched.
+pub fn follow_return(cameras: &mut [RawRecord; 2]) -> Result<bool, String> {
+    let kind = |row: &RawRecord| u32::from_le_bytes(row[..4].try_into().unwrap());
+    if !FOLLOW_KINDS.contains(&kind(&cameras[0])) {
+        return Ok(false);
+    }
+    let word = |row: &RawRecord, at: usize| f32::from_le_bytes(row[at..at + 4].try_into().unwrap());
+    let secondary = &cameras[1];
+    let usable = matches!(kind(secondary), 6 | 11 | 12)
+        && (0x4c..0x70)
+            .step_by(4)
+            .all(|at| word(secondary, at).is_finite())
+        && (word(secondary, 0x4c) - word(secondary, 0x58))
+            .hypot(word(secondary, 0x54) - word(secondary, 0x60))
+            > 0.001
+        && [0x64, 0x68, 0x6c]
+            .iter()
+            .any(|at| word(secondary, *at) != 0.);
+    cameras[0] = if usable { cameras[1] } else { fresh_city()?[0] };
     Ok(true)
 }
 
@@ -418,7 +477,25 @@ mod tests {
         let mut expected =
             Bank::from_capture(crate::camera::bank::Capture::from_records([city; 2]));
         expected.strategic_after_ui_clear(&mut 0);
-        assert_eq!(rows, expected.capture().into_records());
+        let mut expected = expected.capture().into_records();
+        // Strategic mode must not keep the city's block-zoom sampled pose.
+        use crate::gameplay_values::camera as camera_values;
+        for (at, values) in [
+            (0x4c, strategic_sampled_eye()),
+            (0x58, camera_values::STRATEGIC_VIEW_TARGET),
+        ] {
+            for (axis, value) in values.into_iter().enumerate() {
+                expected[0][at + axis * 4..at + axis * 4 + 4].copy_from_slice(&value.to_le_bytes());
+            }
+        }
+        assert_eq!(rows, expected);
+        let pose = |row: &RawRecord, at: usize| -> [f32; 3] {
+            std::array::from_fn(|axis| {
+                f32::from_le_bytes(row[at + 4 * axis..at + 4 * axis + 4].try_into().unwrap())
+            })
+        };
+        assert_eq!(pose(&rows[0], 0x4c), strategic_sampled_eye());
+        assert_ne!(pose(&city, 0x4c), strategic_sampled_eye());
 
         let mut rows = [room, city];
         assert!(room_return(&mut rows, 1, None).is_err());
@@ -448,6 +525,41 @@ mod tests {
             let mut fallback = [room, city];
             room_return(&mut fallback, prior, None).unwrap();
             assert_eq!(rows, fallback, "prior {prior}");
+        }
+    }
+
+    #[test]
+    fn a_save_made_while_following_a_resident_loads_a_city_camera() {
+        let mut city = fresh_city().unwrap()[0];
+        city[..4].copy_from_slice(&12u32.to_le_bytes());
+        city[0x4c..0x50].copy_from_slice(&90f32.to_le_bytes());
+        let mut follow = fresh_city().unwrap()[0];
+        let kind_of = |row: &RawRecord| u32::from_le_bytes(row[..4].try_into().unwrap());
+        for kind in [9u32, 10] {
+            follow[..4].copy_from_slice(&kind.to_le_bytes());
+            // Usable secondary becomes the primary; the secondary stays.
+            let mut rows = [follow, city];
+            assert!(follow_return(&mut rows).unwrap());
+            assert_eq!(rows, [city, city]);
+            // Never entered strategic view (zero secondary): start overview.
+            let mut rows = [follow, [0; 196]];
+            assert!(follow_return(&mut rows).unwrap());
+            assert_eq!((rows[0], rows[1]), (fresh_city().unwrap()[0], [0; 196]));
+            assert_eq!(kind_of(&rows[0]), 6);
+            // A secondary that is not a city view is not trusted either.
+            let mut strategic = city;
+            strategic[..4].copy_from_slice(&4u32.to_le_bytes());
+            let mut rows = [follow, strategic];
+            assert!(follow_return(&mut rows).unwrap());
+            assert_eq!(rows[0], fresh_city().unwrap()[0]);
+        }
+        // Flight, block and building cameras are never rewritten.
+        for kind in [0u32, 6, 11, 12, 13] {
+            let mut row = follow;
+            row[..4].copy_from_slice(&kind.to_le_bytes());
+            let mut rows = [row, city];
+            assert!(!follow_return(&mut rows).unwrap());
+            assert_eq!(rows, [row, city]);
         }
     }
 }

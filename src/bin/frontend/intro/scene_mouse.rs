@@ -128,9 +128,14 @@ pub(super) fn mouse(
             view.double_click.clear();
             return;
         }
+        // 0x4ba580 gates the picked-object action (0x4c3b80 family) behind the
+        // player pause but not the selection hand-off: a double click selects
+        // while paused and opens nothing further.
+        let action_admitted = view.interface_input_enabled();
         let double = view
             .cursor
-            .is_some_and(|point| view.double_click.press(view.started.elapsed(), point));
+            .is_some_and(|point| view.double_click.press(view.started.elapsed(), point))
+            && action_admitted;
         let selected = if view.strategic {
             picked.map(|hit| crate::selection::Hit {
                 category: hit.category,

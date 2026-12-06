@@ -3,7 +3,7 @@
 use super::*;
 use winit::event::MouseButton;
 
-fn with_intro(test: impl FnOnce(&mut Intro) + Send + 'static) {
+pub(super) fn with_intro(test: impl FnOnce(&mut Intro) + Send + 'static) {
     std::thread::Builder::new()
         .stack_size(32 * 1024 * 1024)
         .spawn(move || {

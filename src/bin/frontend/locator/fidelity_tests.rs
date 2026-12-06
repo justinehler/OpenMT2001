@@ -755,3 +755,148 @@ fn poll_ranked_rows_use_body_geometry_and_keep_full_size_counts() {
         expected[0].vertices.len() + assets.strings[26].len() * 6
     );
 }
+
+fn footprint_colors(surface: &Surface) -> Vec<(u32, u8)> {
+    surface
+        .vertices
+        .as_chunks::<6>()
+        .0
+        .iter()
+        .zip(surface.alpha.as_chunks::<6>().0)
+        .map(|(vertices, alpha)| {
+            let [r, g, b] = [3, 4, 5].map(|i| (vertices[0][i] * 255.).round() as u32);
+            (r << 16 | g << 8 | b, alpha[0])
+        })
+        .collect()
+}
+
+#[test]
+fn commission_poll_flashes_the_home_group_and_every_page_whites_unlinked_buildings() {
+    let mut assets = Assets::routing_test_fixture();
+    assets.owner_palette = [0xff102030; 10];
+    let mut scene = Scene::routing_test_fixture();
+    let mut unlinked = building(5, 3, false);
+    unlinked.initialized_business = None;
+    scene.inspection_buildings = vec![
+        // A city-owned home, a player's retail building, a home that is a
+        // retail-style record, and scenery with no linked business.
+        building(
+            openmt2001::gameplay_values::panels::POLL_HIGHLIGHT_GROUP,
+            0,
+            true,
+        ),
+        building(5, 1, false),
+        building(
+            openmt2001::gameplay_values::panels::POLL_HIGHLIGHT_GROUP,
+            2,
+            false,
+        ),
+        unlinked,
+    ];
+    for tick in 0..96 {
+        let on = tick % 32 >= 17;
+        let mut poll = refresh_ui_tests::fresh();
+        poll.open = true;
+        poll.poll_info = true;
+        poll.observe_flash_tick(tick);
+        let seen = footprint_colors(&assets.footprints(&poll, &scene).unwrap());
+        let [home, retail, homelike, scenery] = [0, 1, 2, 3].map(|i| seen[i]);
+        assert_eq!(
+            home,
+            if on { (0xffffff, 255) } else { (0x808080, 255) },
+            "tick {tick}"
+        );
+        assert_eq!(retail, (0x102030, 255), "tick {tick}");
+        assert_eq!(homelike, if on { (0xffffff, 255) } else { (0x102030, 255) });
+        assert_eq!(scenery, (0xffffff, 255));
+        // Other pages never flash the group; City Information (and Player
+        // Info) still show owner colours with white only for unlinked scenery.
+        for (city, player) in [(true, false), (false, true)] {
+            let mut page = refresh_ui_tests::fresh();
+            page.open = true;
+            page.city_info = city;
+            page.player_info = player;
+            page.observe_flash_tick(tick);
+            let seen = footprint_colors(&assets.footprints(&page, &scene).unwrap());
+            assert_eq!(seen[0], (0x808080, 255));
+            assert_eq!(seen[1], (0x102030, 255));
+            assert_eq!(seen[2], (0x102030, 255));
+            assert_eq!(seen[3], (0xffffff, 255));
+        }
+    }
+}
+
+// 0x40fa00 / 0x4120f0 draw the polled block's image from the City window
+// draw. Drive the click and the per-frame selection sync the live window
+// uses (Locator::mouse, sync_poll_selection), then the marker builder
+// that prepare_graph calls.
+#[test]
+fn poll_marker_stays_on_the_polled_block_and_pulses_with_the_command_tick() {
+    let mut assets = Assets::routing_test_fixture();
+    assets.poll_marker.width = 20;
+    assets.poll_marker.height = 12;
+    assets.category_centers[7] = [0.5, 0.5];
+    // Identity camera: the centre projects to (480, 240) on the 640x480 canvas.
+    let camera: [f32; 16] = glam::Mat4::IDENTITY.to_cols_array();
+    let canvas = [640., 480.];
+    let scene = Scene::routing_test_fixture();
+    let mut locator = refresh_ui_tests::fresh();
+    // Zero citizens everywhere: the original takes the poll anyway (0x48b030).
+    locator.attach_polls(Some(std::array::from_fn(|_| Default::default())));
+    locator.observe_flash_tick(0);
+    assert_eq!(locator.poll_marker_category(), None);
+    // intro/locator_input forwards the click to Locator::mouse.
+    for down in [true, false] {
+        locator.mouse(&assets, &scene, Some([32, 274]), down);
+    }
+    assert!(locator.poll_active());
+    // Poll page open but no block clicked yet: no marker.
+    locator.sync_poll_selection(None);
+    assert_eq!(locator.poll_marker_category(), None);
+    // The click selects block 7; the per-frame sync publishes it.
+    locator.sync_poll_selection(Some(7));
+    // The pointer then leaves the map and the panel.
+    locator.pointer(&assets, None);
+    locator.sync_poll_selection(Some(7));
+    assert_eq!(locator.poll_marker_category(), Some(7));
+    for tick in 0..60u32 {
+        locator.dirty = false;
+        locator.observe_flash_tick(tick);
+        let marker = assets
+            .poll_marker(7, &camera, canvas, locator.flash_tick)
+            .expect("polled block marker");
+        let alpha = (tick * 10 % 256) as u8;
+        assert_eq!(marker.alpha, vec![alpha; 6], "tick {tick}");
+        assert!(marker.vertices.iter().all(|v| v[3..6] == [1.; 3]));
+        let bounds = extent(&[marker]);
+        assert_eq!(bounds, [470., 234., 490., 246.]);
+        // The pulse changes every tick, so every tick repaints (the flash
+        // phase alone would only flip twice per 32 ticks).
+        if tick > 0 {
+            assert!(locator.dirty, "tick {tick}");
+        }
+    }
+    // Leaving the page, closing the panel or losing the polls hides it.
+    locator.poll_info = false;
+    assert_eq!(locator.poll_marker_category(), None);
+    locator.dirty = false;
+    locator.observe_flash_tick(61);
+    assert!(!locator.dirty);
+    locator.poll_info = true;
+    locator.open = false;
+    assert_eq!(locator.poll_marker_category(), None);
+    locator.open = true;
+    locator.attach_polls(None);
+    assert_eq!(locator.poll_marker_category(), None);
+    // A block behind the camera has no marker.
+    assert!(
+        assets
+            .poll_marker(
+                7,
+                &glam::Mat4::from_translation(glam::Vec3::Z * -2.).to_cols_array(),
+                canvas,
+                0
+            )
+            .is_none()
+    );
+}

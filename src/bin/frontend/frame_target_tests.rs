@@ -1570,3 +1570,173 @@ fn result_letterbox_covers_window_and_preserves_original_pixels() {
         }
     }
 }
+
+/// UI layout is a 640x480 logical canvas projected onto whatever the frame
+/// target is. At 1280x960 the native (window-sized) target must be byte for
+/// byte the fixed target; at other 4:3 windows the same UI lands on the same
+/// presented pixels to within one pixel (the fixed target is resampled by the
+/// presenter, the native one is rasterised at the window's size).
+#[test]
+fn native_target_draws_the_same_ui_as_the_fixed_target() {
+    let _gpu = crate::gpu_test::guard();
+    let renderer = renderer(&_gpu);
+    let presenter = OffscreenPresenter {
+        renderer: &renderer,
+        blit: Blit::new(&renderer.device, COLOR_FORMAT),
+        format: COLOR_FORMAT,
+    };
+    // 640x480 UI units to clip space, as the frontend's UI camera does.
+    let camera = [
+        2. / 640.,
+        0.,
+        0.,
+        0.,
+        0.,
+        -2. / 480.,
+        0.,
+        0.,
+        0.,
+        0.,
+        1.,
+        0.,
+        -1.,
+        1.,
+        0.,
+        1.,
+    ];
+    let (left, top, right, bottom) = (100., 50., 300., 200.);
+    let corner = |x: f32, y: f32| [x, y, 0.5, 1., 1., 1., 0., 0.];
+    let vertices = [
+        corner(left, top),
+        corner(right, top),
+        corner(right, bottom),
+        corner(left, top),
+        corner(right, bottom),
+        corner(left, bottom),
+    ];
+    let draw = TexturedDraw {
+        view_projection: Some(camera),
+        vertices: &vertices,
+        specular: None,
+        diffuse_alpha: None,
+        mode: SurfaceMode::Overlay,
+        width: 1,
+        height: 1,
+        rgba: &[255; 4],
+        mipmaps: false,
+        secondary: None,
+    };
+    let prepared = renderer.prepare(&[draw], camera, None).unwrap();
+    let layout = crate::render_settings::FrameLayout::Stretch;
+    let ui_frame = |scale, window: [u32; 2]| {
+        let frame = FrameTarget::for_scale(&presenter, &renderer, scale, layout, window);
+        renderer.draw_overlay(&frame.color_view, &frame.depth_view, &prepared);
+        let shown = presenter
+            .blit
+            .capture(
+                &renderer.device,
+                &renderer.queue,
+                &frame.binding,
+                window[0],
+                window[1],
+            )
+            .unwrap();
+        (readback(&renderer, &frame.color), shown)
+    };
+    let bounds = |shown: &crate::present::Capture| {
+        let mut found = [u32::MAX, u32::MAX, 0, 0];
+        for (i, pixel) in shown.rgba.as_chunks::<4>().0.iter().enumerate() {
+            if pixel[0] >= 128 {
+                let [x, y] = [i as u32 % shown.width, i as u32 / shown.width];
+                found = [
+                    found[0].min(x),
+                    found[1].min(y),
+                    found[2].max(x),
+                    found[3].max(y),
+                ];
+            }
+        }
+        found
+    };
+
+    let window = [1280, 960];
+    let (fixed_frame, fixed_shown) = ui_frame(RenderScale::Fixed, window);
+    let (native_frame, native_shown) = ui_frame(RenderScale::Native, window);
+    assert_eq!(fixed_frame, native_frame, "frame attachment bytes");
+    assert_eq!(fixed_shown.rgba, native_shown.rgba, "presented bytes");
+    assert_eq!(bounds(&native_shown), [200, 100, 599, 399]);
+
+    for window in [[1024, 768], [960, 720], [640, 480]] {
+        let (_, fixed_shown) = ui_frame(RenderScale::Fixed, window);
+        let (native_frame, native_shown) = ui_frame(RenderScale::Native, window);
+        assert_eq!(native_frame.len(), (window[0] * window[1] * 4) as usize);
+        let scale = window[0] as f32 / 640.;
+        let expected = [left, top, right, bottom].map(|v| v * scale);
+        for shown in [&fixed_shown, &native_shown] {
+            let [x0, y0, x1, y1] = bounds(shown);
+            for (found, want) in [x0, y0, x1 + 1, y1 + 1].into_iter().zip(expected) {
+                assert!(
+                    (found as f32 - want).abs() <= 1.01,
+                    "{window:?}: edge at {found}, expected {want}"
+                );
+            }
+        }
+        let total: u64 = fixed_shown
+            .rgba
+            .iter()
+            .zip(&native_shown.rgba)
+            .map(|(a, b)| u64::from(a.abs_diff(*b)))
+            .sum();
+        eprintln!(
+            "UI {window:?}: mean abs difference fixed-vs-native presented frame {:.4}",
+            total as f64 / fixed_shown.rgba.len() as f64
+        );
+    }
+}
+
+/// Native follows the window for every size the Original preset meets:
+/// 4:3 and wide windows, a window beyond the device's texture limit (scaled
+/// to fit with its aspect kept) and a tiny or empty one (never zero).
+#[test]
+fn native_target_size_follows_the_window_for_every_layout() {
+    use crate::render_settings::FrameLayout::{Aspect, Pillarbox, Stretch};
+    let limit = 8192;
+    for window in [
+        [960, 720],
+        [1024, 768],
+        [1280, 960],
+        [1920, 1080],
+        [1000, 700],
+    ] {
+        assert_eq!(
+            physical_size(RenderScale::Native, Stretch, window, limit),
+            window
+        );
+        assert_eq!(
+            physical_size(RenderScale::Native, Aspect, window, limit),
+            window
+        );
+    }
+    // Pillarbox keeps the 4:3 rectangle of the window.
+    assert_eq!(
+        physical_size(RenderScale::Native, Pillarbox, [1920, 1080], limit),
+        [1440, 1080]
+    );
+    // Beyond the texture limit the frame shrinks and keeps its aspect.
+    assert_eq!(
+        physical_size(RenderScale::Native, Stretch, [16384, 9216], limit),
+        [8192, 4608]
+    );
+    // Tiny and empty windows never give a zero-sized attachment.
+    for window in [[1, 1], [3, 2], [0, 0], [0, 700]] {
+        let size = physical_size(RenderScale::Native, Stretch, window, limit);
+        assert!(size.into_iter().all(|v| v >= 1), "{window:?} -> {size:?}");
+    }
+    // World projection inputs follow the window aspect only, never the
+    // render scale, and are exactly 1280x960 at 4:3 and for pillarbox.
+    for window in [[960, 720], [1024, 768], [1280, 960], [4, 3]] {
+        assert_eq!(world_logical_size(window, Stretch), [1280., 960.]);
+    }
+    assert_eq!(world_logical_size([1920, 1080], Pillarbox), [1280., 960.]);
+    assert_eq!(world_logical_size([1920, 1080], Stretch), [1706.6666, 960.]);
+}

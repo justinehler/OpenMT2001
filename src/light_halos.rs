@@ -204,6 +204,7 @@ impl Layer {
         threshold: u8,
         camera: crate::flyby::CameraSample,
         viewport: [u32; 2],
+        game_data: Option<&crate::game_data::GameDataStore>,
     ) -> Result<Self, String> {
         use crate::{
             archive::ArchiveIndex, pe::PeImage, render::SurfaceMode, render_scene::OwnedDraw,
@@ -220,7 +221,10 @@ impl Layer {
                 .get(e.offset as usize..(e.offset + e.length) as usize)
                 .ok_or("halo asset outside archive".to_string())
         };
-        let image = PeImage::parse(original.executable)?;
+        let image = match game_data {
+            Some(data) => PeImage::with_game_data(original.executable, data)?,
+            None => PeImage::parse(original.executable)?,
+        };
         let data = image.game_data()?;
         let mut roads = Vec::new();
         if let Ok(halos) = data.get(crate::game_data::presentation::LIGHT_HALOS) {

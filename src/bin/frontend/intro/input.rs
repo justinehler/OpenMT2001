@@ -571,10 +571,6 @@ impl Intro {
                     .live_status
                     .as_ref()
                     .is_some_and(|status| status.tutorial_controls.camera_input_disabled())
-                && !view
-                    .live_status
-                    .as_ref()
-                    .is_some_and(|s| s.market_share.is_some())
                 && view.mouse_buttons[1]
                 && self.process_frontend.is_none()
                 && let Some(previous) = view.cursor
@@ -597,10 +593,7 @@ impl Intro {
             } else {
                 None
             };
-            let time_input = !view
-                .live_status
-                .as_ref()
-                .is_some_and(|s| s.market_share.is_some())
+            let time_input = !view.market_share_captures_pointer()
                 && !view.stats_requested
                 && !view
                     .live_status
@@ -987,9 +980,19 @@ impl Intro {
             }
             // 0x4ba580 suspends the interface traversal while player-paused.
             // Keep the outer refresh and the independent resume-key path alive.
+            // The world pick is not part of that traversal: 0x4ba580 still
+            // hands a picked block, building or resident to 0x4c3a20.
             if !view.interface_input_enabled() {
                 view.mouse_buttons = [false; 2];
                 view.drag = [0; 2];
+                view.paused_mouse(
+                    &self.assets.selection,
+                    &self.camera_physical,
+                    &self.assets.time_panel,
+                    self.menu.as_ref(),
+                    button,
+                    pressed,
+                );
                 return;
             }
             // Mode4 captures input before any primary-group hit test, including
@@ -1003,34 +1006,44 @@ impl Intro {
                 return;
             }
 
-            if view
+            // 0x43c8e0: the open panel owns the left button only while the
+            // pointer is inside its frame (or a press it took is waiting for
+            // its release). Everything else, and the right button, reaches
+            // the city and the other panels as usual.
+            if let Some(menu) = &self.menu {
+                // The cached hit follows the pointer, a right release and a
+                // newly opened panel only when refreshed, so refresh it here.
+                view.market_share_pointer_feedback(menu);
+            }
+            let vote_open = view
                 .live_status
                 .as_ref()
-                .is_some_and(|s| s.market_share.is_some())
+                .is_some_and(|s| s.market_share.is_some());
+            // A release is the panel's own when its press was (even off the
+            // frame); a release inside the frame of a press made elsewhere is not.
+            let vote_edge = button == winit::event::MouseButton::Left
+                && vote_open
                 && !view.prompts.blocks_controls()
-                && let Some(menu) = &self.menu
-            {
-                if button == winit::event::MouseButton::Left {
-                    if view.market_share_mouse(menu.market_share_assets(), pressed)
-                        && let Some(sender) = &view._fresh_session
-                    {
-                        let _ = sender.stall_send(
-                            FreshRequest::DismissMarketShare,
-                            openmt2001::stall_site!("channel send"),
-                        );
-                        view.last_status_query = Instant::now() - std::time::Duration::from_secs(1);
-                    }
-                    view.mouse_buttons[0] = pressed;
+                && ((pressed && view.market_share_captures_pointer())
+                    || (!pressed && view.market_share_panel.holds_press()));
+            if button == winit::event::MouseButton::Left && vote_open && pressed && !vote_edge {
+                // A new press elsewhere ends any interrupted confirm click.
+                view.market_share_panel.abandon_press();
+            }
+            if vote_edge && let Some(menu) = &self.menu {
+                if view.market_share_mouse(menu.market_share_assets(), pressed)
+                    && let Some(sender) = &view._fresh_session
+                {
+                    let _ = sender.stall_send(
+                        FreshRequest::DismissMarketShare,
+                        openmt2001::stall_site!("channel send"),
+                    );
+                    view.last_status_query = Instant::now() - std::time::Duration::from_secs(1);
                 }
-                if button == winit::event::MouseButton::Right {
-                    view.mouse_buttons[1] = pressed;
-                    view.toolbar_right_held = pressed;
-                    view.toolbar_input.cancel();
-                }
+                view.mouse_buttons[0] = pressed;
                 view.time_panel.cancel_input();
                 view.time_pressed = None;
                 view.auction_panel.cancel_press();
-                view.drag = [0; 2];
                 return;
             }
             if view.ui_graph.is_some() && button == winit::event::MouseButton::Left {
@@ -2338,21 +2351,60 @@ impl Inspection {
         let enabled = reason3 <= 0 && !suppressed;
         if let Some(status) = &mut self.live_status {
             status.interface_input_enabled = enabled;
+            status.input_suppressed = suppressed;
         }
         // Keep every effect from an older queued status, but do not let its
         // admission overwrite the reason already delivered by the pause prefix.
-        self.pending_input_admission = self.status_pending.as_ref().map(|_| enabled);
+        self.pending_input_admission = self.status_pending.as_ref().map(|_| (enabled, suppressed));
         self.last_status_query = Instant::now() - std::time::Duration::from_secs(1);
     }
     pub(super) fn apply_pending_input_admission(&mut self, status: &mut crate::live_host::Status) {
-        if let Some(enabled) = self.pending_input_admission.take() {
+        if let Some((enabled, suppressed)) = self.pending_input_admission.take() {
             status.interface_input_enabled = enabled;
+            status.input_suppressed = suppressed;
         }
     }
     pub(super) fn pause_blocks_options(&self) -> bool {
         self.live_status
             .as_ref()
             .is_some_and(|status| status.script_paused || !status.interface_input_enabled)
+    }
+    /// The only mouse input the player pause leaves live. Everything else was
+    /// cleared by the caller; no camera drag or held button survives it.
+    pub(super) fn paused_mouse(
+        &mut self,
+        selection: &crate::selection::Assets,
+        physical: &camera_live::PhysicalInput,
+        time: &crate::time_panel::Assets,
+        menu: Option<&crate::menu::Menu>,
+        button: winit::event::MouseButton,
+        pressed: bool,
+    ) {
+        if button == winit::event::MouseButton::Left && self.paused_world_click_admitted(time, menu)
+        {
+            scene_mouse::mouse(self, selection, physical, menu, button, pressed);
+            self.mouse_buttons = [false; 2];
+            self.drag = [0; 2];
+        }
+    }
+    /// While the player pause freezes the widget traversal (0x4ba580), a click
+    /// on the bare world still reaches the selection hand-off. Only the world
+    /// pointer that the hover caption uses qualifies, so a click on any panel,
+    /// icon, tab, speed button, minimap or open prompt stays inert.
+    pub(super) fn paused_world_click_admitted(
+        &self,
+        time: &crate::time_panel::Assets,
+        menu: Option<&crate::menu::Menu>,
+    ) -> bool {
+        self.live_status.as_ref().is_some_and(|status| {
+            !status.interface_input_enabled
+                && !status.input_suppressed
+                && !status.tutorial_controls.all_disabled
+                && status.result_request.is_none()
+                && status.result_review.is_none()
+        }) && self.result.is_none()
+            && self.result_pending.is_none()
+            && self.world_caption_pointer(time, menu).is_some()
     }
     pub(super) fn interface_input_enabled(&self) -> bool {
         self.live_status
@@ -2523,6 +2575,9 @@ impl Inspection {
 #[cfg(test)]
 #[path = "pause_gate_tests.rs"]
 mod pause_gate_tests;
+#[cfg(test)]
+#[path = "room_prompt_input_tests.rs"]
+mod room_prompt_input_tests;
 
 /// 0x409ec0 builds this report without a wheel indicator. Other overlays
 /// retain their own wheel recipient when the resident body is not active.

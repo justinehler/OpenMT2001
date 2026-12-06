@@ -167,7 +167,28 @@ impl World {
         board: &crate::board::Board,
         configuration: crate::resident::Configuration,
         creation: crate::economy::ResidentCreationState,
+        objective: crate::scenario_objective::State,
+    ) -> Result<Self, String> {
+        let definitions = crate::initial_conditions::Definitions::from_v14(image)?;
+        Self::fresh_with_definitions(
+            image,
+            board,
+            configuration,
+            creation,
+            objective,
+            definitions,
+        )
+    }
+
+    /// As `fresh_with_objective`, with the process-owned Block descriptor table
+    /// the world reset reads (see `Definitions::after_default_settings`).
+    pub fn fresh_with_definitions(
+        image: &crate::pe::PeImage<'_>,
+        board: &crate::board::Board,
+        configuration: crate::resident::Configuration,
+        creation: crate::economy::ResidentCreationState,
         mut objective: crate::scenario_objective::State,
+        definitions: crate::initial_conditions::Definitions,
     ) -> Result<Self, String> {
         objective.reset();
         let mut clock = crate::clock::Clock {
@@ -177,7 +198,6 @@ impl World {
         clock.reset_world_clock();
         let mut residents = crate::economy::ResidentAccounts::new_pool();
         residents.reset_account_pool()?;
-        let definitions = crate::initial_conditions::Definitions::from_v14(image)?;
         let mut buildings = vec![[0; 0x394]; 600];
         crate::building_pool::reset(&mut buildings, &mut [0; 0x394])?;
         let mut businesses = vec![[0; 0x220]; 600];

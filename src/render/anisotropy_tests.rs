@@ -157,6 +157,110 @@ fn diffuse_mip_bias_selects_native_levels_on_minified_textures() {
     }
 }
 
+/// Point mip selection in the static pass follows the larger footprint axis
+/// (not the mean) and rounds log2 plus the -0.5 bias to the nearest level, so
+/// the same surface can change level with the render target's resolution.
+/// A 32x32 lattice page seen at a 2.46 x 4.27 texels-per-pixel footprint (a
+/// steeply foreshortened rail-bridge girder in a 1024x768 target) selects
+/// level 2; the same view in a 1280x960 target has 0.8 times the footprint
+/// and selects level 1 (#501). Ties are avoided: drivers round them differently.
+#[cfg(feature = "capture")]
+#[test]
+fn static_point_mips_follow_the_larger_footprint_axis_and_target_resolution() {
+    let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+    if cfg!(windows) {
+        descriptor.backends = wgpu::Backends::DX12;
+    } else if cfg!(target_os = "linux") {
+        descriptor.backends = wgpu::Backends::VULKAN;
+    }
+    let instance = wgpu::Instance::new(descriptor);
+    let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
+        eprintln!("Skipping footprint mip capture: no GPU adapter");
+        return;
+    };
+    let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).unwrap();
+    let renderer = Renderer::from_device(device, queue, adapter.get_info().name);
+    let rgba = [255; 4].repeat(32 * 32);
+    let colors: [[u8; 4]; 6] = [
+        [255, 0, 0, 255],
+        [0, 255, 0, 255],
+        [0, 0, 255, 255],
+        [255, 255, 0, 255],
+        [255, 0, 255, 255],
+        [0, 255, 255, 255],
+    ];
+    // Quad size in target pixels; UVs repeat ten times along each axis, so the
+    // footprint is 320 / size texels per pixel. Expected: round(log2(max) - 0.5).
+    for (width, height, expected_level) in [
+        (130., 130., 1),
+        (130., 75., 2),
+        (75., 130., 2),
+        (162., 94., 1),
+        (94., 162., 1),
+        (130., 30., 3),
+        (30., 130., 3),
+    ] {
+        let (half_x, half_y) = (width / 256., height / 256.);
+        let vertex = |x: f32, y: f32, u, v| [x, y, 0.5, 1., 1., 1., u, v];
+        let vertices = [
+            vertex(-half_x, -half_y, 0., 0.),
+            vertex(half_x, -half_y, 10., 0.),
+            vertex(-half_x, half_y, 0., 10.),
+            vertex(-half_x, half_y, 0., 10.),
+            vertex(half_x, -half_y, 10., 0.),
+            vertex(half_x, half_y, 10., 10.),
+        ];
+        let scene = renderer
+            .prepare(
+                &[TexturedDraw {
+                    view_projection: None,
+                    vertices: &vertices,
+                    specular: None,
+                    diffuse_alpha: None,
+                    mode: SurfaceMode::StaticOpaque,
+                    width: 32,
+                    height: 32,
+                    rgba: &rgba,
+                    mipmaps: true,
+                    secondary: None,
+                }],
+                glam::Mat4::IDENTITY.to_cols_array(),
+                None,
+            )
+            .unwrap();
+        let texture = &scene.draws[0].texture;
+        for (level, color) in colors.iter().enumerate() {
+            let side = 32u32 >> level;
+            renderer.queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture,
+                    mip_level: level as u32,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                &color.repeat((side * side) as usize),
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(side * 4),
+                    rows_per_image: Some(side),
+                },
+                wgpu::Extent3d {
+                    width: side,
+                    height: side,
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
+        let pixels = capture_scene(&renderer, &scene);
+        let center = (128 * 256 + 128) * 4;
+        assert_eq!(
+            &pixels[center..center + 3],
+            &colors[expected_level][..3],
+            "{width}x{height} pixel quad should select level {expected_level}"
+        );
+    }
+}
+
 #[cfg(feature = "capture")]
 #[test]
 fn angled_checkerboard_capture_preserves_original_and_changes_far_ground() {

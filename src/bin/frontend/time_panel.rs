@@ -570,6 +570,32 @@ impl Assets {
         )
     }
 
+    /// Invented bounds for CPU routing tests; no original surface is read.
+    #[cfg(test)]
+    pub(crate) fn routing_test_fixture() -> Self {
+        Self {
+            regions: [[500., 430., 640., 480.]; 14],
+            auction_regions: [[500., 430., 640., 480.]; 14],
+            auction_frame: vec![],
+            manager_bounds: [570., 450., 590., 470.],
+            speed_bounds: [600., 450., 620., 470.],
+            options_button: Surface::solid(),
+            generic: vec![],
+            font: vec![],
+            tab: vec![],
+            button_font: vec![],
+            button_tab: vec![],
+            am_pm: [vec![], vec![]],
+            name_map: vec![],
+            options: vec![],
+            currency: vec![],
+            currency_left: true,
+            palettes: [0; 18],
+            character_colors: [0; 10],
+            backing_color: 0,
+        }
+    }
+
     pub fn contains(&self, pointer: [f32; 2]) -> bool {
         self.contains_in_mode(pointer, false)
     }

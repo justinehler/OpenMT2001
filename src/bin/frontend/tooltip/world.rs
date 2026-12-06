@@ -91,10 +91,8 @@ pub fn caption(
         return Ok(None);
     };
     let owner = record[0xa];
-    let mapped_name;
-    let (template, arguments) = if owner == 0 {
-        // 43e231: packed row8 with The City (1116) and the business-name ID.
-        (8, [Argument::Word(1116), Argument::Word(name_id)])
+    let proprietor = if owner == 0 {
+        None
     } else {
         let Some(player) = players.get(usize::from(owner - 1)) else {
             return Ok(None);
@@ -103,9 +101,26 @@ pub fn caption(
         // reads runtime player+158, hence prefix+154 (not prefix+158).
         let name = &player[0x154..];
         let end = name.iter().position(|&b| b == 0).unwrap_or(name.len());
-        // 43e255: row9 maps a literal player name, then copies the type row.
-        mapped_name = prompt_format::map_text_lossy(&name[..end], language.row(0)?);
-        (9, [Argument::Glyphs(&mapped_name), Argument::Word(name_id)])
+        Some(&name[..end])
+    };
+    business_caption(proprietor, name_id, language).map(Some)
+}
+
+/// 43e0a0's related-building text: a business without a proprietor reads
+/// packed row8 with The City (1116) and the business-name ID (43e231); with
+/// one, row9 maps the literal player name and copies the type row (43e255).
+pub fn business_caption(
+    proprietor: Option<&[u8]>,
+    name_id: u32,
+    language: &PackedLanguage,
+) -> Result<Vec<u8>, String> {
+    let mapped_name;
+    let (template, arguments) = match proprietor {
+        None => (8, [Argument::Word(1116), Argument::Word(name_id)]),
+        Some(name) => {
+            mapped_name = prompt_format::map_text_lossy(name, language.row(0)?);
+            (9, [Argument::Glyphs(&mapped_name), Argument::Word(name_id)])
+        }
     };
     let rows = language
         .rows()
@@ -116,7 +131,7 @@ pub fn caption(
     if !output.complete {
         return Err("hover caption formatting incomplete".into());
     }
-    Ok(Some(output.glyphs))
+    Ok(output.glyphs)
 }
 
 /// The actual NoticeVisual emitter supplies wrapping at width150 and measures
@@ -320,6 +335,19 @@ mod tests {
         assert_eq!(
             caption(Some(hit.into()), &blocks, &[b], &[], None, &language).unwrap(),
             None
+        );
+    }
+    #[test]
+    fn business_caption_names_the_proprietor_or_the_city() {
+        let language = language();
+        let decode = |bytes: Vec<u8>| bytes.into_iter().map(|b| b + 32).collect::<Vec<_>>();
+        assert_eq!(
+            decode(business_caption(Some(b"Ivy Marlow"), 101, &language).unwrap()),
+            b"Ivy Marlow - Rope yard"
+        );
+        assert_eq!(
+            decode(business_caption(None, 100, &language).unwrap()),
+            b"The Guild / Kite stall"
         );
     }
     #[test]

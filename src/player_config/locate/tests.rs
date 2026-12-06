@@ -4,7 +4,7 @@
 use super::{
     environment::{
         Drive, DriveKind, Mount, Os, is_network, parse_macos_mount, parse_proc_mounts,
-        parse_user_dirs, places, wine_install_path, wine_path_in_prefix,
+        parse_user_dirs, places, wine_install_path, wine_split_path,
     },
     *,
 };
@@ -74,7 +74,7 @@ fn linux_finds_wine_prefix_disc_and_image_and_ranks_them() {
     fs::write(home.join("Downloads/notes.iso"), vec![7u8; 5000]).unwrap();
     let broken = home.join("Documents/Monopoly Tycoon");
     game(&broken);
-    fs::remove_file(broken.join("max/archive.bin")).unwrap();
+    fs::remove_file(broken.join("language/usa/tycoon.bin")).unwrap();
     fs::create_dir_all(home.join("Desktop/Monopoly Tycoon Notes")).unwrap();
 
     let (found, outcome) = run(&env, &limits());
@@ -126,6 +126,81 @@ fn linux_finds_lutris_style_prefix_steam_folder_and_custom_registry_folder() {
         assert!(paths.contains(&real(expected)), "missing {expected:?}");
     }
     assert_eq!(found.len(), 3);
+}
+
+/// `<prefix>/dosdevices/<letter>:` pointing at `target`, as Wine writes it.
+#[cfg(unix)]
+fn map_drive(prefix: &Path, letter: char, target: &Path) {
+    fs::create_dir_all(prefix.join("drive_c")).unwrap();
+    fs::create_dir_all(prefix.join("dosdevices")).unwrap();
+    std::os::unix::fs::symlink(target, prefix.join("dosdevices").join(format!("{letter}:")))
+        .unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn linux_finds_a_game_on_another_wine_drive() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let env = linux(root);
+    let home = env.home.clone().unwrap();
+    // `D:` is a folder inside the prefix, reached by a relative link, with no
+    // registry entry: the game sits in the drive's `Program Files`.
+    let inside = home.join(".wine");
+    map_drive(&inside, 'd', Path::new("../drive_d"));
+    let on_d = inside.join("drive_d/Program Files/Infogrames Interactive/Monopoly Tycoon");
+    game(&on_d);
+    // `E:` is a games folder elsewhere, and the registry names a folder in it
+    // that no program folder list would reach.
+    let outside = home.join(".local/share/wineprefixes/games");
+    let games_disk = root.join("data/games");
+    map_drive(&outside, 'e', &games_disk);
+    let on_e = games_disk.join("Stuff/MT Game");
+    game(&on_e);
+    fs::write(
+        outside.join("system.reg"),
+        "[Software\\Wow6432Node\\Infogrames Interactive\\Monopoly Tycoon] 1795831485\n\"PATH\"=\"E:\\\\Stuff\\\\MT Game\"\n",
+    )
+    .unwrap();
+    // A game folder placed straight in the drive's top folder.
+    let loose = root.join("data/loose");
+    let third = home.join("Games/third");
+    map_drive(&third, 'f', &loose);
+    game(&loose.join(TITLE_FOLDER));
+    // `Z:` is the whole file system: a copy under it is not searched.
+    let system = home.join(".local/share/wineprefixes/system");
+    map_drive(&system, 'z', root);
+    game(&root.join("Program Files/Monopoly Tycoon"));
+
+    let (found, outcome) = run(&env, &limits());
+    assert!(outcome.complete);
+    let paths: Vec<_> = found.iter().map(|c| c.path.clone()).collect();
+    for expected in [&on_d, &on_e, &loose.join(TITLE_FOLDER)] {
+        assert!(paths.contains(&real(expected)), "missing {expected:?}");
+    }
+    assert_eq!(found.len(), 3, "{paths:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_registry_folder_on_an_unmapped_drive_is_logged() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let env = linux(root);
+    let home = env.home.clone().unwrap();
+    let prefix = home.join(".wine");
+    fs::create_dir_all(prefix.join("drive_c")).unwrap();
+    fs::write(
+        prefix.join("system.reg"),
+        "[Software\\Infogrames Interactive\\Monopoly Tycoon] 1\n\"PATH\"=\"D:\\\\Games\\\\MT\"\n",
+    )
+    .unwrap();
+
+    let (found, outcome) = run(&env, &limits());
+    assert!(found.is_empty());
+    let log = outcome.notes.join("\n");
+    assert!(log.contains("the prefix has no drive D:"), "{log}");
+    assert!(log.contains("D:\\Games\\MT"), "{log}");
 }
 
 #[cfg(unix)]
@@ -439,13 +514,99 @@ fn mount_registry_and_folder_settings_parse_as_the_systems_write_them() {
         Some("C:\\Program Files (x86)\\Infogrames Interactive\\Monopoly Tycoon")
     );
     assert_eq!(wine_install_path(UNRELATED_SECTION), None);
-    let prefix = Path::new("/p");
     assert_eq!(
-        wine_path_in_prefix(prefix, "c:\\Games\\MT"),
-        Some(prefix.join("drive_c").join("Games").join("MT"))
+        wine_split_path("c:\\Games\\MT"),
+        Some(('c', PathBuf::from("Games").join("MT")))
     );
-    assert_eq!(wine_path_in_prefix(prefix, "D:\\Games"), None);
-    assert_eq!(wine_path_in_prefix(prefix, "C:\\..\\..\\etc"), None);
+    assert_eq!(
+        wine_split_path("D:\\Games\\MT\\"),
+        Some(('d', PathBuf::from("Games").join("MT")))
+    );
+    assert_eq!(wine_split_path("E:\\"), Some(('e', PathBuf::new())));
+    assert_eq!(wine_split_path("C:\\..\\..\\etc"), None);
+    assert_eq!(wine_split_path("C:\\a:b"), None);
+    assert_eq!(wine_split_path("\\\\server\\share"), None);
+    assert_eq!(wine_split_path("1:\\x"), None);
+}
+
+#[cfg(unix)]
+#[test]
+fn installed_games_setup_would_refuse_are_recorded_but_never_offered() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let env = linux(root);
+    let home = env.home.clone().unwrap();
+    let installed =
+        home.join(".wine/drive_c/Program Files (x86)/Infogrames Interactive/Monopoly Tycoon");
+    game(&installed);
+    let only = |found: &[Candidate]| summary(found);
+
+    // Complete: offered, as before.
+    let (found, _) = run(&env, &limits());
+    assert_eq!(only(&found), [(Source::Installed, real(&installed))]);
+    assert!(found[0].missing.is_empty());
+
+    // The scene folder is gone, as the Minimum setup type leaves it.
+    fs::remove_dir_all(installed.join("max")).unwrap();
+    let (found, outcome) = run(&env, &limits());
+    assert_eq!(only(&found), [(Source::MinimumInstall, real(&installed))]);
+    assert_eq!(found[0].missing.len(), 3, "{:?}", found[0].missing);
+    let log = outcome.notes.join("\n");
+    assert!(log.contains("found a Minimum install"), "{log}");
+    assert!(!log.contains("nothing to offer"), "{log}");
+    assert!(log.contains("finished complete: 0 offered"), "{log}");
+
+    // One road texture gone: the engine cannot start, so it is not offered.
+    game(&installed);
+    let texture = content::engine_content()
+        .into_iter()
+        .map(|item| item.path)
+        .find(|path| path.contains("roadtextures/"))
+        .unwrap();
+    fs::remove_file(installed.join(texture.replacen("Standard", "gamedata", 1))).unwrap();
+    let (found, outcome) = run(&env, &limits());
+    assert_eq!(
+        only(&found),
+        [(Source::IncompleteInstall, real(&installed))]
+    );
+    assert_eq!(found[0].missing, [texture]);
+    let log = outcome.notes.join("\n");
+    assert!(log.contains("lacks 1 game files"), "{log}");
+    // Setup refuses it with the same list.
+    let refused = crate::player_config::disc::detect(&found[0].path)
+        .err()
+        .unwrap();
+    assert!(
+        refused.message.contains("missing a game file"),
+        "{}",
+        refused.message
+    );
+
+    // A scene file gone as well changes nothing about it being incomplete.
+    fs::remove_dir_all(installed.join("max")).unwrap();
+    let (found, _) = run(&env, &limits());
+    assert_eq!(found[0].source, Source::IncompleteInstall);
+    assert_eq!(found[0].missing.len(), 4);
+
+    // A disc image beside it is found, and ranks before either kind.
+    image(&home.join("Downloads"), "any-name.iso", root);
+    let (found, _) = run(&env, &limits());
+    assert_eq!(
+        only(&found),
+        [
+            (
+                Source::DiscImage,
+                real(&home.join("Downloads/any-name.iso"))
+            ),
+            (Source::IncompleteInstall, real(&installed)),
+        ]
+    );
+    assert!(crate::player_config::disc::detect(&found[0].path).is_ok());
+
+    // Not laid out like an installed game at all: nothing recorded.
+    fs::remove_file(installed.join("mc.exe")).unwrap();
+    let (found, _) = run(&env, &limits());
+    assert_eq!(found.len(), 1);
 }
 
 #[test]
@@ -454,6 +615,7 @@ fn offer_order_prefers_installed_then_newer_versions_then_folders_over_images() 
         path: format!("/{order}").into(),
         source,
         version,
+        missing: Vec::new(),
         order,
     };
     let mut found = [
@@ -662,6 +824,9 @@ fn the_filesystem_root_and_folders_above_home_are_never_searched() {
         seen_files: HashSet::new(),
         seen_prefixes: HashSet::new(),
         network: Vec::new(),
+        canonicalize: system_canonicalize,
+        skipped_entries: 0,
+        notes: Vec::new(),
     };
     assert_eq!(walk.open_place(Path::new("/")), None);
     assert_eq!(walk.open_place(root), None);
@@ -704,4 +869,329 @@ fn a_finished_search_is_returned_without_waiting_for_the_budget() {
     let found = find_with(None, move || env, limits());
     assert_eq!(summary(&found), [(Source::Installed, real(&installed))]);
     assert!(started.elapsed() < Duration::from_secs(30));
+}
+
+/// Stands in for a drive whose root the system will not canonicalize
+/// (Windows error 1, "Incorrect function", on some optical and virtual
+/// drives).
+fn refuses(_: &Path) -> io::Result<PathBuf> {
+    Err(io::Error::from_raw_os_error(1))
+}
+
+#[test]
+fn a_path_the_system_will_not_resolve_is_used_as_written_when_it_exists() {
+    let temp = tempfile::tempdir().unwrap();
+    let folder = temp.path().join("disc");
+    fs::create_dir_all(&folder).unwrap();
+    let (resolved, refused) = resolve_with(&folder, refuses).unwrap();
+    assert_eq!(resolved, std::path::absolute(&folder).unwrap());
+    assert_eq!(refused.unwrap().raw_os_error(), Some(1));
+    // Where the system can resolve it, nothing is said.
+    let (real, refused) = resolve_with(&folder, system_canonicalize).unwrap();
+    assert_eq!(real, fs::canonicalize(&folder).unwrap());
+    assert!(refused.is_none());
+}
+
+#[test]
+fn a_missing_link_or_dotted_path_is_not_resolved_by_the_fallback() {
+    let temp = tempfile::tempdir().unwrap();
+    let missing = resolve_with(&temp.path().join("none"), refuses).unwrap_err();
+    assert_eq!(missing.kind(), io::ErrorKind::NotFound);
+    assert!(missing.to_string().contains("os error 1"), "{missing}");
+    let dotted = temp.path().join("a/../b");
+    fs::create_dir_all(temp.path().join("a")).unwrap();
+    fs::create_dir_all(temp.path().join("b")).unwrap();
+    assert!(resolve_with(&dotted, refuses).is_err());
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(temp.path().join("b"), temp.path().join("link")).unwrap();
+        let link = resolve_with(&temp.path().join("link"), refuses).unwrap_err();
+        assert!(link.to_string().contains("link"), "{link}");
+    }
+}
+
+#[test]
+fn a_disc_whose_drive_refuses_canonicalizing_is_still_offered_and_the_log_says_so() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let mut env = Environment::empty(Os::Windows, root);
+    env.home = Some(root.join("c/Users/ann"));
+    fs::create_dir_all(env.home.as_ref().unwrap()).unwrap();
+    env.drives = vec![
+        Drive {
+            root: root.join("c"),
+            kind: DriveKind::Fixed,
+        },
+        Drive {
+            root: root.join("d"),
+            kind: DriveKind::Optical,
+        },
+    ];
+    disc(&root.join("d"));
+    image(&root.join("c/Users/ann/Downloads"), "mt.iso", root);
+    let sink = Mutex::new(Vec::new());
+    let outcome = search_with(&env, &limits(), &AtomicBool::new(false), &sink, refuses);
+    let found = ranked(&sink);
+    assert_eq!(
+        summary(&found),
+        [
+            (
+                Source::DiscFolder,
+                std::path::absolute(root.join("d")).unwrap()
+            ),
+            (
+                Source::DiscImage,
+                std::path::absolute(root.join("c/Users/ann/Downloads/mt.iso")).unwrap()
+            ),
+        ]
+    );
+    let log = outcome.notes.join("\n");
+    assert!(log.contains("drives:"), "{log}");
+    assert!(log.contains("(Optical)"), "{log}");
+    assert!(log.contains("could not be resolved"), "{log}");
+    assert!(log.contains("offering"), "{log}");
+}
+
+#[test]
+fn every_left_out_place_says_why() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let mut env = Environment::empty(Os::Windows, root);
+    env.home = Some(root.join("c/Users/ann"));
+    fs::create_dir_all(env.home.as_ref().unwrap()).unwrap();
+    env.drives = vec![
+        Drive {
+            root: root.join("d"),
+            kind: DriveKind::Optical,
+        },
+        Drive {
+            root: root.join("e"),
+            kind: DriveKind::Optical,
+        },
+    ];
+    // An optical drive with a disc that is not this game, and a missing one.
+    fs::create_dir_all(root.join("d/Other Disc")).unwrap();
+    fs::write(root.join("d/readme.txt"), b"invented").unwrap();
+    // A game folder that setup would refuse.
+    let broken = root.join("c/Custom/Anything");
+    game(&broken);
+    fs::remove_file(broken.join("language/usa/tycoon.bin")).unwrap();
+    env.registry = vec![broken, root.join("c/Gone"), root.join("c")];
+    let (found, outcome) = run(&env, &limits());
+    assert!(found.is_empty());
+    let log = outcome.notes.join("\n");
+    for expected in [
+        "drives:",
+        "installed game but setup would not accept it",
+        "Gone: not present",
+        "it holds the home folder",
+        "no game or disc at the top of",
+        "e: not present",
+        "finished complete: 0 offered",
+    ] {
+        assert!(log.contains(expected), "missing {expected:?} in\n{log}");
+    }
+}
+
+#[test]
+fn the_log_is_bounded() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut env = Environment::empty(Os::Windows, temp.path());
+    env.registry = (0..MAX_NOTES * 2)
+        .map(|n| temp.path().join(format!("missing-{n}")))
+        .collect();
+    let (_, outcome) = run(&env, &limits());
+    assert_eq!(outcome.notes.len(), MAX_NOTES + 1);
+    assert_eq!(outcome.notes.last().unwrap(), "further notes left out");
+}
+
+#[test]
+fn the_top_of_the_file_system_is_too_broad_and_a_drive_root_is_not() {
+    assert!(!is_drive_root(Path::new("/")));
+    assert!(!is_drive_root(Path::new("/media/disc")));
+    #[cfg(unix)]
+    assert_eq!(
+        too_broad(Path::new("/"), None),
+        Some("it is the top of the file system")
+    );
+    assert_eq!(
+        too_broad(Path::new("/home"), Some(Path::new("/home/ann"))),
+        Some("it holds the home folder")
+    );
+    assert_eq!(
+        too_broad(Path::new("/home/ann"), Some(Path::new("/home/ann"))),
+        None
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_drive_roots_are_places_even_with_the_home_folder_on_them() {
+    for root in [r"C:\", r"D:\", r"\\?\D:\", r"\\?\C:\"] {
+        assert!(is_drive_root(Path::new(root)), "{root}");
+        assert_eq!(
+            too_broad(Path::new(root), Some(Path::new(r"C:\Users\ann"))),
+            None,
+            "{root}"
+        );
+    }
+    for folder in [
+        r"C:\Users",
+        r"\\?\C:\Users\ann",
+        r"\\server\share\",
+        r"\\?\UNC\server\share\",
+    ] {
+        assert!(!is_drive_root(Path::new(folder)), "{folder}");
+    }
+    assert_eq!(
+        too_broad(Path::new(r"C:\Users"), Some(Path::new(r"C:\Users\ann"))),
+        Some("it holds the home folder")
+    );
+    // The system drive of the machine running the test: it holds the home
+    // folder, and is still opened.
+    let system = std::env::var_os("SystemDrive").map_or_else(|| r"C:".into(), PathBuf::from);
+    let system = PathBuf::from(format!(r"{}\", system.display()));
+    let mut env = Environment::empty(Os::Windows, "");
+    env.home = std::env::var_os("USERPROFILE").map(PathBuf::from);
+    let sink = Mutex::new(Vec::new());
+    let cancel = AtomicBool::new(false);
+    let limits = limits();
+    let mut walk = Walk {
+        env: &env,
+        limits: &limits,
+        deadline: Instant::now() + Duration::from_secs(60),
+        cancel: &cancel,
+        sink: &sink,
+        entries: 0,
+        images: 0,
+        stopped: false,
+        seen_dirs: HashSet::new(),
+        seen_files: HashSet::new(),
+        seen_prefixes: HashSet::new(),
+        network: Vec::new(),
+        canonicalize: system_canonicalize,
+        skipped_entries: 0,
+        notes: Vec::new(),
+    };
+    assert!(walk.open_place(&system).is_some(), "{:?}", walk.notes);
+}
+
+#[cfg(windows)]
+#[test]
+fn canonicalizing_a_drive_root_gives_a_verbatim_path_that_is_a_drive_root() {
+    let system = std::env::var_os("SystemDrive").map_or_else(|| r"C:".into(), PathBuf::from);
+    let root = PathBuf::from(format!(r"{}\", system.display()));
+    let (real, refused) = resolve_with(&root, system_canonicalize).unwrap();
+    assert!(refused.is_none());
+    assert!(is_drive_root(&real), "{}", real.display());
+    assert_eq!(plain(real), root);
+}
+
+/// Runs the search against the machine it runs on and prints what it did.
+/// For checking a real drive by hand (`cargo test ... -- --ignored
+/// --nocapture real_machine`); it asserts nothing about what is installed.
+#[ignore]
+#[test]
+fn real_machine_search_prints_what_it_found() {
+    let env = Environment::current();
+    let (found, outcome) = run(&env, &Limits::default());
+    for line in &outcome.notes {
+        println!("note: {line}");
+    }
+    for candidate in &found {
+        println!(
+            "candidate: {:?} {}",
+            candidate.source,
+            candidate.path.display()
+        );
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_paths_without_an_identity_compare_by_one_spelling() {
+    let spellings = [
+        r"\\?\D:\Monopoly Tycoon",
+        r"D:\Monopoly Tycoon",
+        r"d:\monopoly tycoon",
+    ];
+    let keys: HashSet<_> = spellings
+        .iter()
+        .map(|spelling| lexical_key(Path::new(spelling)))
+        .collect();
+    assert_eq!(keys.len(), 1, "{keys:?}");
+}
+
+// A real Mac's mount table and mounted discs; compiled on every Unix host so
+// it is type-checked everywhere, run only on macOS.
+#[cfg(unix)]
+mod macos;
+
+/// Two folders that differ only in case are different folders on a volume
+/// that tells them apart, and the search must keep them apart. Skipped where
+/// the volume cannot hold both.
+#[test]
+fn folders_differing_only_in_case_stay_two_places_on_a_case_sensitive_volume() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let programs = root.join("pf");
+    let names = [TITLE_FOLDER.to_owned(), TITLE_FOLDER.to_ascii_lowercase()];
+    for name in &names {
+        fs::create_dir_all(programs.join(name)).unwrap();
+    }
+    if fs::read_dir(&programs).unwrap().count() < 2 {
+        return;
+    }
+    assert_ne!(
+        place_key(&programs.join(&names[0])),
+        place_key(&programs.join(&names[1]))
+    );
+    for name in &names {
+        game(&programs.join(name));
+    }
+    let mut env = Environment::empty(Os::Windows, root);
+    env.vars.insert("ProgramFiles".into(), programs);
+    let (found, _) = run(&env, &limits());
+    assert_eq!(found.len(), 2, "{found:?}");
+}
+
+/// A disc is one candidate whatever the case of its title folder, whether the
+/// system resolves the folders or refuses to. Volumes on Windows and macOS
+/// ignore case, so the folder asked for and the folder listed are one.
+#[test]
+fn a_disc_is_offered_once_whatever_the_case_of_its_title_folder() {
+    for canonicalize in [system_canonicalize, refuses] {
+        for title in ["monopoly tycoon", "MONOPOLY TYCOON", "Monopoly TYCOON"] {
+            let temp = tempfile::tempdir().unwrap();
+            let root = temp.path();
+            let mut env = Environment::empty(Os::Windows, root);
+            env.drives = vec![Drive {
+                root: root.join("d"),
+                kind: DriveKind::Optical,
+            }];
+            disc(&root.join("d"));
+            if title != "monopoly tycoon" {
+                // Through a second name: on a volume that ignores case a
+                // direct rename to another spelling may do nothing.
+                fs::rename(root.join("d/monopoly tycoon"), root.join("d/tmp-name")).unwrap();
+                fs::rename(root.join("d/tmp-name"), root.join("d").join(title)).unwrap();
+            }
+            let sink = Mutex::new(Vec::new());
+            let outcome = search_with(
+                &env,
+                &limits(),
+                &AtomicBool::new(false),
+                &sink,
+                canonicalize,
+            );
+            let found = ranked(&sink);
+            assert_eq!(
+                found.len(),
+                1,
+                "{title}: {found:?}\n{}",
+                outcome.notes.join("\n")
+            );
+            assert_eq!(found[0].source, Source::DiscFolder);
+        }
+    }
 }

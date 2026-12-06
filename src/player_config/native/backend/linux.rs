@@ -21,6 +21,12 @@ pub(super) trait Runtime {
     fn has_display(&self) -> bool {
         true
     }
+    /// Shows `text` in a window of the engine's own, waiting until it is
+    /// closed, for a start with no helper program and no terminal. `Err`
+    /// carries the plain reason no window could be shown (empty if unknown).
+    fn show_window(&mut self, _text: &str) -> Result<(), String> {
+        Err(String::new())
+    }
     /// Shows `message` and saves it, with `log_only`, to the setup log.
     fn report(&mut self, message: &str, log_only: &str);
 }
@@ -86,6 +92,13 @@ impl Runtime for SystemRuntime {
         }
         Ok(Some(line.trim_end_matches(['\r', '\n']).into()))
     }
+    fn show_window(&mut self, text: &str) -> Result<(), String> {
+        if std::env::var_os("CI").is_some() || SHOWN.swap(true, std::sync::atomic::Ordering::SeqCst)
+        {
+            return Err(String::new());
+        }
+        super::super::super::disc::progress::show_message(text)
+    }
     fn has_display(&self) -> bool {
         ["DISPLAY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET"]
             .iter()
@@ -114,6 +127,8 @@ impl Runtime for SystemRuntime {
 }
 #[cfg(target_os = "linux")]
 static REPORTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+#[cfg(target_os = "linux")]
+static SHOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// A helper that is not installed is named, not described by the system's code.
 #[cfg(target_os = "linux")]
 fn spawn_error(program: &str, error: &std::io::Error) -> String {
@@ -181,7 +196,14 @@ fn helper_error(summary: &str, reply: &Reply) -> String {
         reply.error.trim()
     )
 }
-fn unavailable(runtime: &mut impl Runtime, context: &str, errors: &[String]) {
+fn in_window(runtime: &mut impl Runtime, text: &str) -> Result<(), String> {
+    runtime.show_window(&format!(
+        "{text}\n\nClose this window with Enter or Escape."
+    ))
+}
+/// `fatal` is the text of an error box that could not be shown: the person
+/// needs that error, not the advice about the helper, in the window.
+fn unavailable(runtime: &mut impl Runtime, context: &str, fatal: Option<&str>, errors: &[String]) {
     let shown: Vec<&str> = errors
         .iter()
         .map(|error| error.lines().next().unwrap_or(""))
@@ -206,7 +228,25 @@ fn unavailable(runtime: &mut impl Runtime, context: &str, errors: &[String]) {
             format!("\n\nHelper output:\n{}", raw.join("\n"))
         }
     );
-    runtime.report(&help_text(desktop, installed), &log_only);
+    let mut help = help_text(desktop, installed);
+    // A double-click shows no terminal and the helper is what was missing: the
+    // engine says it in a window of its own. With no display there is none.
+    if let Some(error) = fatal {
+        // An error box that could not be shown: its text is on standard error
+        // already, so say it in the window if there is one and add nothing
+        // about the helper.
+        if !desktop {
+            let _ = in_window(runtime, error);
+        }
+        return;
+    }
+    if !desktop && let Err(reason) = in_window(runtime, &help) {
+        // No window either: the likely reason (no graphics driver) joins the text.
+        if !reason.is_empty() {
+            help = format!("{help}\n\n{reason}");
+        }
+    }
+    runtime.report(&help, &log_only);
 }
 fn choices(buttons: &MessageButtons) -> Vec<(String, MessageDialogResult)> {
     use MessageDialogResult as R;
@@ -384,6 +424,8 @@ pub(super) fn message(request: &MessageDialog, runtime: &mut impl Runtime) -> Me
                 unavailable(
                     runtime,
                     &format!("{}: {}", request.title, request.description),
+                    (matches!(request.level, super::MessageLevel::Error) && options.len() == 1)
+                        .then_some(request.description.as_str()),
                     &errors,
                 );
                 return MessageDialogResult::Cancel;
@@ -501,7 +543,7 @@ pub(super) fn pick(
         Ok(_) => None,
         Err(error) => {
             errors.push(error);
-            unavailable(runtime, &request.title, &errors);
+            unavailable(runtime, &request.title, None, &errors);
             None
         }
     }
@@ -521,6 +563,8 @@ mod tests {
         log_only: Vec<String>,
         inputs: Vec<String>,
         no_display: bool,
+        windows: Vec<String>,
+        window_error: Option<String>,
     }
     impl Runtime for FakeRuntime {
         fn run(&mut self, program: &str, args: &[OsString]) -> Result<Reply, String> {
@@ -542,6 +586,10 @@ mod tests {
         }
         fn has_display(&self) -> bool {
             !self.no_display
+        }
+        fn show_window(&mut self, text: &str) -> Result<(), String> {
+            self.windows.push(text.into());
+            self.window_error.clone().map_or(Ok(()), Err)
         }
         fn report(&mut self, message: &str, log_only: &str) {
             self.reports.push(message.into());
@@ -1132,6 +1180,139 @@ mod tests {
             message(&question(), &mut runtime),
             MessageDialogResult::Custom("ISO".into())
         );
+        assert!(runtime.reports.is_empty());
+    }
+    #[test]
+    fn no_helper_and_no_terminal_still_shows_one_plain_window() {
+        let mut runtime = FakeRuntime {
+            replies: [
+                Err("zenity is not installed".into()),
+                Err("kdialog is not installed".into()),
+            ]
+            .into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            message(&question(), &mut runtime),
+            MessageDialogResult::Cancel
+        );
+        assert_eq!(runtime.windows.len(), 1, "shown once");
+        let shown = &runtime.windows[0];
+        for line in [
+            "zenity, and it is not installed.",
+            "Ubuntu or Debian: sudo apt install zenity",
+            "Fedora: sudo dnf install zenity",
+            "Arch: sudo pacman -S zenity",
+            "--setup --source",
+            "Close this window with Enter or Escape.",
+        ] {
+            assert!(shown.contains(line), "{line}");
+        }
+        assert!(!shown.contains("os error") && !shown.contains("Details"));
+        assert!(
+            shown.starts_with(&runtime.reports[0]),
+            "the window says what stderr says"
+        );
+    }
+    #[test]
+    fn the_window_is_not_tried_with_a_terminal_without_a_display_or_after_a_cancel() {
+        // A terminal answers the question: no help text, no window.
+        let mut runtime = FakeRuntime {
+            replies: [
+                Err("zenity is not installed".into()),
+                Err("kdialog is not installed".into()),
+            ]
+            .into(),
+            lines: [Ok(Some("3".into()))].into(),
+            ..Default::default()
+        };
+        message(&question(), &mut runtime);
+        assert!(runtime.windows.is_empty());
+        // No display: there is nowhere to open a window.
+        let mut runtime = FakeRuntime {
+            replies: [
+                Err("zenity is not installed".into()),
+                Err("kdialog is not installed".into()),
+            ]
+            .into(),
+            no_display: true,
+            ..Default::default()
+        };
+        message(&question(), &mut runtime);
+        assert!(runtime.windows.is_empty());
+        assert!(runtime.reports[0].starts_with("OpenMT2001 needs a desktop session"));
+        // A cancel in a helper is not a failure.
+        let mut runtime = FakeRuntime {
+            replies: [reply(1, "", "")].into(),
+            ..Default::default()
+        };
+        message(&question(), &mut runtime);
+        assert!(runtime.windows.is_empty());
+    }
+    #[test]
+    fn a_window_that_cannot_open_leaves_the_text_for_standard_error_once() {
+        let mut runtime = FakeRuntime {
+            replies: [
+                Err("zenity is not installed".into()),
+                Err("kdialog is not installed".into()),
+            ]
+            .into(),
+            window_error: Some(String::new()),
+            ..Default::default()
+        };
+        assert_eq!(
+            message(&question(), &mut runtime),
+            MessageDialogResult::Cancel
+        );
+        assert_eq!(runtime.reports.len(), 1);
+        assert_eq!(runtime.windows.len(), 1);
+        assert!(
+            !runtime.reports[0].contains("\n\n"),
+            "no empty reason is added"
+        );
+    }
+    #[test]
+    fn no_helper_and_no_graphics_driver_name_the_driver_once() {
+        let mut runtime = FakeRuntime {
+            replies: [
+                Err("zenity is not installed".into()),
+                Err("kdialog is not installed".into()),
+            ]
+            .into(),
+            window_error: Some(
+                "OpenMT2001 could not find a graphics driver it can use. It needs a graphics card or driver that supports Vulkan."
+                    .into(),
+            ),
+            ..Default::default()
+        };
+        message(&question(), &mut runtime);
+        assert_eq!(runtime.reports.len(), 1);
+        let text = &runtime.reports[0];
+        assert!(text.starts_with("OpenMT2001 shows its setup questions"));
+        assert!(text.contains("sudo apt install zenity"));
+        assert!(text.ends_with("supports Vulkan."), "{text}");
+        assert_eq!(text.matches("graphics driver").count(), 1);
+    }
+    #[test]
+    fn an_error_box_that_cannot_be_shown_is_what_the_window_says() {
+        let mut runtime = FakeRuntime {
+            replies: [
+                Err("zenity is not installed".into()),
+                Err("kdialog is not installed".into()),
+            ]
+            .into(),
+            ..Default::default()
+        };
+        let error = MessageDialog::new()
+            .set_title("OpenMT2001")
+            .set_level(super::super::MessageLevel::Error)
+            .set_description("OpenMT2001 could not find a graphics driver it can use.");
+        message(&error, &mut runtime);
+        assert_eq!(runtime.windows.len(), 1);
+        assert!(runtime.windows[0].starts_with("OpenMT2001 could not find a graphics driver"));
+        assert!(!runtime.windows[0].contains("zenity"));
+        // The error is already on standard error and the helper is not the
+        // problem: no helper advice and no "setup help was saved" note.
         assert!(runtime.reports.is_empty());
     }
 }

@@ -85,6 +85,11 @@ pub(super) fn target(
     if !entry.enabled || entry.mode != 2 {
         return Ok(Outcome::Refused("card is not selecting a target".into()));
     }
+    if !openmt2001::session::cards::card_target_resolves(assets, category as i32) {
+        return Ok(Outcome::Refused(format!(
+            "category {category} owns no board block to target"
+        )));
+    }
     session.human_card(
         Action::Select {
             category: category as i32,

@@ -19,10 +19,20 @@ use winit::{
     window::{Window, WindowId},
 };
 mod lifecycle;
+mod message;
+mod message_font;
 use lifecycle::ManagedChild;
 const ENV: &str = "OPENMT2001_SETUP_PROGRESS_WINDOW";
 const TITLE: &str = "OPENMT2001_SETUP_PROGRESS_TITLE";
 const LABEL: &str = "OPENMT2001_SETUP_PROGRESS_LABEL";
+
+/// Shows `text` in a window of the engine's own and waits until it is closed.
+/// For a start that can show nothing any other way; `Err` carries the reason
+/// no window could be shown.
+#[cfg(target_os = "linux")]
+pub(crate) fn show_message(text: &str) -> Result<(), String> {
+    message::show(text)
+}
 
 pub(crate) struct ProgressWindow {
     // Close the writer before shutting down its child.
@@ -147,11 +157,24 @@ impl ProgressWindow {
 /// Called before ordinary game startup. CI and argument-driven launches cannot
 /// enter this internal UI helper. It reads stdin, writes no config/game data.
 pub fn process() -> Option<std::process::ExitCode> {
-    if cfg!(test)
-        || std::env::var_os("CI").is_some()
-        || std::env::args_os().nth(1).is_some()
-        || std::env::var_os(ENV).as_deref() != Some(std::ffi::OsStr::new("1"))
-    {
+    if cfg!(test) || std::env::var_os("CI").is_some() || std::env::args_os().nth(1).is_some() {
+        return None;
+    }
+    if let Some(text) = std::env::var_os(message::ENV) {
+        let result = message::run(&text.to_string_lossy());
+        if let Err(error) = &result {
+            eprintln!(
+                "{}",
+                crate::player_config::plain_error::plain(&error.to_string())
+            );
+        }
+        return Some(if result.is_ok() {
+            std::process::ExitCode::SUCCESS
+        } else {
+            std::process::ExitCode::FAILURE
+        });
+    }
+    if std::env::var_os(ENV).as_deref() != Some(std::ffi::OsStr::new("1")) {
         return None;
     }
     let result = run();

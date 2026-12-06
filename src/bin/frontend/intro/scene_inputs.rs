@@ -807,6 +807,28 @@ impl SceneInputs {
                                 let _ = reply
                                     .stall_send(result, openmt2001::stall_site!("channel send"));
                             }
+                            FreshRequest::EmergencySave {
+                                camera,
+                                game_mode,
+                                interface_mode,
+                                reply,
+                            } => {
+                                let result = save_profile_root
+                                    .as_deref()
+                                    .ok_or("Save Game requires a selected V2 profile".to_owned())
+                                    .and_then(|root| {
+                                        host.emergency_save(
+                                            &mut session,
+                                            &image,
+                                            root,
+                                            camera,
+                                            game_mode,
+                                            interface_mode,
+                                        )
+                                    });
+                                let _ = reply
+                                    .stall_send(result, openmt2001::stall_site!("channel send"));
+                            }
                             FreshRequest::DeleteSave { id, reply } => {
                                 let result = save_profile_root
                                     .as_deref()
@@ -1604,6 +1626,7 @@ impl SceneInputs {
         let catalog = crate::campaign_store::load_catalog(&image, scripts)?;
         let (save, index, [id, _, _, difficulty]) =
             crate::load::refusal::validate(&bytes, &image.session_save_compatibility()?, &catalog)?;
+        crate::load::refusal::check_session_options(&save, image.release())?;
         interim_load_mode::validate_save(&save)?;
         if let Some(process) = &self.process_runtime {
             process.source_load_unjoined().map_err(|e| e.to_string())?;
@@ -2347,10 +2370,18 @@ impl SceneInputs {
         let mut assembly_elapsed = std::time::Duration::ZERO;
         let mut appearance_elapsed = std::time::Duration::ZERO;
         let mut retained = None;
-        if cache.hour == hour
-            && cache.appearance_business_states == business_states
+        // A new game hour no longer forces a rebuild: the retained city is relit
+        // to it (`Scene::relight_for_hour`), which gives the draws a cold
+        // assembly at that hour starts from. Building and business changes
+        // still rebuild.
+        if cache.appearance_business_states == business_states
             && let Some(mut city) = cache.city.take()
         {
+            let relit = if cache.hour != hour {
+                city.relight_for_hour(hour, camera)?
+            } else {
+                Vec::new()
+            };
             if cache.buildings.as_slice() == session.world.buildings.as_slice() {
                 reuse_city = true;
             } else if let Some(draws) =
@@ -2361,6 +2392,8 @@ impl SceneInputs {
                 cache.buildings = session.world.buildings.to_vec();
             }
             if reuse_city {
+                cache.hour = hour;
+                updated_city_draws.extend(relit);
                 // Move the base out while patching: a pose/metadata error can
                 // leave partial writes, and must discard that base. Successful
                 // snapshots clone only once for their actor layers.
@@ -2392,7 +2425,13 @@ impl SceneInputs {
             #[cfg(test)]
             cache.fixed_detail_spans.clear();
             let assembly_started = Instant::now();
-            let mut scene = session.scene_with_style(
+            // The retained game-data store spares every PE image the assembler
+            // opens its own extraction of the executable's data (~0.23 s each).
+            #[cfg(test)]
+            let retained_data = (!cache.cold_extraction).then(|| &*self.game_data);
+            #[cfg(not(test))]
+            let retained_data = Some(&*self.game_data);
+            let mut scene = session.scene_with_style_data(
                 &self.build_file,
                 OriginalAssets {
                     executable: &self.executable,
@@ -2403,6 +2442,7 @@ impl SceneInputs {
                 Some(camera),
                 true,
                 Some(&self.style),
+                retained_data,
             )?;
             // A new scene holds roads.tm's built-in pages until its first draw.
             self.set_road_era(

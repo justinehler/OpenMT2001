@@ -137,7 +137,7 @@ impl Inspection {
         );
         result.map(|()| true)
     }
-    fn apply_navigator_input(
+    pub(super) fn apply_navigator_input(
         &mut self,
         category_id: u32,
         controls: crate::live_host::TutorialControls,
@@ -156,6 +156,11 @@ impl Inspection {
             .iter()
             .position(|b| b.id as u32 == category_id)
             .ok_or("Navigator category no longer presented")?;
+        // 43d130 hands the minimap pick to the selection hand-off (0x4c3a20):
+        // the block replaces a selected resident, whose follow and panel end
+        // here exactly as they do for a click in the city (the other camera
+        // routes retire it in queue_camera_event_with_picks).
+        self.close_citizen()?;
         let mut state = camera_producer::View::read(self);
         self.camera_producer
             .as_mut()

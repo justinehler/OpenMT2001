@@ -85,6 +85,14 @@ fn save_failure_lines(failure: Option<&str>) -> Option<[String; 3]> {
     } else {
         "Save failed. The game was not saved."
     };
+    // A refused name is not a storage problem: say what to change in the name.
+    if openmt2001::save_menu::is_name_refusal(reason) {
+        return Some([
+            what.into(),
+            reason.into(),
+            "The game goes on. Type another name and save again.".into(),
+        ]);
+    }
     Some([
         what.into(),
         format!("Reason: {reason}"),
@@ -145,6 +153,26 @@ mod tests {
         assert_eq!(delete[0], "Delete failed. The save was not removed.");
         assert_eq!(delete[1], "Reason: permission denied");
         assert!(save_failure_lines(None).is_none());
+    }
+    #[test]
+    fn a_refused_name_says_what_to_change_not_to_free_disk_space() {
+        let lines = save_failure_lines(Some(
+            "Save failed: That name is reserved by Windows (CON, PRN, AUX, NUL, COM1, LPT1 ...).",
+        ))
+        .unwrap();
+        assert_eq!(lines[0], "Save failed. The game was not saved.");
+        assert!(lines[1].starts_with("That name is reserved by Windows"));
+        assert!(lines[2].contains("another name"));
+        for line in &lines {
+            assert!(
+                !line.contains("disk space") && !line.contains("check the folder"),
+                "{line}"
+            );
+        }
+        // A write that failed still gets the storage advice.
+        let write =
+            save_failure_lines(Some("Save failed: Publish V2 save: Permission denied")).unwrap();
+        assert!(write[2].contains("Free some disk space"));
     }
     #[test]
     fn every_recoverable_failure_has_an_engine_authored_notice() {

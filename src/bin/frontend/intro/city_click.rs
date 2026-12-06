@@ -88,12 +88,7 @@ impl Inspection {
         {
             return None;
         }
-        if self
-            .live_status
-            .as_ref()
-            .is_some_and(|s| s.market_share.is_some())
-            && !self.prompts.blocks_controls()
-        {
+        if self.market_share_captures_pointer() && !self.prompts.blocks_controls() {
             return point
                 .filter(|p| menu.market_share_assets().button_at(*p))
                 .map(|_| Target::MarketShare);

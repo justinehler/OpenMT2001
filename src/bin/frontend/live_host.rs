@@ -1,5 +1,7 @@
 //! Host controls for the retained session. A failed simulation boundary latches
 //! a stop: resuming must never replay a partially completed original tick.
+#[path = "live_host/activity.rs"]
+mod activity;
 #[path = "live_host/auction_camera.rs"]
 mod auction_camera;
 #[path = "live_host/auction_map_activity.rs"]
@@ -10,8 +12,12 @@ mod autosave_flow;
 pub mod camera_bridge;
 #[path = "live_host/camera_session_service.rs"]
 pub mod camera_session_service;
+#[path = "live_host/controller.rs"]
+pub mod controller;
 #[path = "live_host/direct_end.rs"]
 mod direct_end;
+#[path = "live_host/emergency_save.rs"]
+mod emergency_save;
 #[path = "live_host/hover_colour_timer.rs"]
 mod hover_colour_timer;
 #[path = "live_host/planner_activity.rs"]
@@ -124,6 +130,9 @@ pub struct Status {
     pub script_paused: bool,
     /// 0x4ba580 admits panel traversal independently of other pause reasons.
     pub interface_input_enabled: bool,
+    /// 0x8b0700 cuts the whole 0x4ba580 branch, including the world pick; a
+    /// player pause alone only freezes the widget traversal.
+    pub input_suppressed: bool,
     /// Text identifier of the 4bad40 pause banner, while the session is active.
     pub pause_banner: Option<u32>,
     pub ticks: u32,
@@ -453,7 +462,12 @@ pub struct Host {
     pending_prompts: Vec<prompt_queue::Request>,
     prompt_promotions_seen: usize,
     prompt_closes_seen: usize,
+    /// The city's own modal queue (Primary group, 0x575d98).
     prompt_state: prompt_queue::SharedState,
+    /// The room's modal queue (`g_auction_modal`, Tertiary group): see
+    /// `active_prompts`.
+    room_prompts: prompt_queue::SharedState,
+    room_prompts_active: bool,
     announcement_dispatch: openmt2001::ai_messages::offers::auction::announcement::Dispatch,
     interface_ticks: u64,
     prompt_updates: u64,
@@ -732,6 +746,8 @@ impl Host {
             prompt_promotions_seen: 0,
             prompt_closes_seen: 0,
             prompt_state: prompt_queue::SharedState::for_worker(),
+            room_prompts: prompt_queue::SharedState::for_worker(),
+            room_prompts_active: false,
             announcement_dispatch: Default::default(),
             interface_ticks: 0,
             navigator_input: None,
@@ -1476,11 +1492,20 @@ impl Host {
     /// Original428dc0 child1 ->428b30. This informational prompt changes
     /// neither GUI/camera mode nor any pause owner;429b50 selects offline1x.
     pub fn scenario_reminder(&mut self, level: &openmt2001::level_catalog::Level, objective: i32) {
-        self.pending_prompts.push(prompt_queue::scenario_reminder(
+        self.sync_prompt_owner();
+        let request = prompt_queue::scenario_reminder(
             level,
             self.policy.scheduler.network_enabled,
             objective,
-        ));
+        );
+        if self.room_prompts_active {
+            // 0x428b30 presents g_auction_modal while an auction runs: the
+            // room's own owner and four-slot queue (429b50 allocates in the
+            // panel's own queue), never the city's.
+            self.submit_room_prompt(request);
+        } else {
+            self.pending_prompts.push(request);
+        }
         if !self.policy.scheduler.network_enabled {
             self.policy.scheduler.iterations = 1;
         }
@@ -1693,7 +1718,7 @@ impl Host {
     }
     pub fn status(&mut self, session: &Session<'_>) -> Status {
         self.collect_script_prompts(session);
-        self.collect_prompt_promotions();
+        let prompt_state = self.publish_prompts();
         let prompts = std::mem::take(&mut self.pending_prompts);
         self.prompt_promotions_seen = 0;
         self.prompt_closes_seen = 0;
@@ -1874,6 +1899,7 @@ impl Host {
             network_enabled: self.policy.scheduler.network_enabled,
             script_paused: session.world.pause.has_reason(),
             interface_input_enabled: self.interface_input_enabled(&session.world.pause),
+            input_suppressed: self.policy.calendar.suppress_rollover_query,
             pause_banner: self
                 .game_active
                 .then(|| session.world.pause.banner_caption())
@@ -1881,7 +1907,7 @@ impl Host {
             ticks: session.world.clock.timing[0],
             interface_ticks: self.interface_ticks,
             prompt_updates: self.prompt_updates,
-            prompt_state: self.prompt_state.clone(),
+            prompt_state,
             year: 1930 + session.world.clock.calendar[2] * 10 + session.world.clock.calendar[1],
             hour: session.world.clock.hour(),
             hour_fraction: session.world.clock.timing[2],
@@ -2247,8 +2273,18 @@ impl Host {
             .get(self.script_closes_seen)
             == Some(&boundary)
         {
-            self.pending_prompt_closes.push(self.pending_prompts.len());
+            self.route_script_close();
             self.script_closes_seen += 1;
+        }
+    }
+    /// ui_dismiss_prompt (lua/bridge/scripter_window.cpp) closes the room's modal
+    /// while auction_camera_changed == 2, else the city modal.
+    fn route_script_close(&mut self) {
+        self.sync_prompt_owner();
+        if self.room_prompts_active {
+            self.room_prompts.lock().dismiss_with(|_, _| {});
+        } else {
+            self.pending_prompt_closes.push(self.pending_prompts.len());
         }
     }
     pub fn collect_script_prompts(&mut self, session: &Session<'_>) {
@@ -2291,7 +2327,7 @@ impl Host {
                     match request {
                         Ok(request) => {
                             self.tutorial_arrows.clear();
-                            self.admit_script_prompt(request);
+                            self.admit_script_message(request);
                         }
                         Err(error) => self.fail(error),
                     }
@@ -3503,6 +3539,24 @@ impl Host {
         self.stats = Some(stats);
         Ok(sequence)
     }
+    /// ui_create_message/ui_create_prompt (0x4db4b0..0x4db5c2) choose the
+    /// room's modal [0x565bac] while auction_camera_changed (0x822d30) is 2,
+    /// else the city modal [0x57e780]: a script message that arrives during a
+    /// room is shown over the room, not parked with the city's queue.
+    fn admit_script_message(&mut self, request: prompt_queue::Request) {
+        self.sync_prompt_owner();
+        if self.room_prompts_active {
+            self.policy.scheduler.modal_activated();
+            self.submit_room_prompt(request);
+        } else {
+            self.admit_script_prompt(request);
+        }
+    }
+    fn submit_room_prompt(&mut self, request: prompt_queue::Request) {
+        let mut room = self.room_prompts.lock();
+        room.submit(request);
+        room.take_promotion();
+    }
     fn admit_script_prompt(&mut self, request: prompt_queue::Request) {
         self.policy.scheduler.modal_activated();
         self.pending_prompts.push(request);
@@ -3517,6 +3571,53 @@ impl Host {
             dispatch.show_message();
         }
         dispatch
+    }
+    /// The modal queue the player can see and answer. Interface mode 1 (the
+    /// auction room, change_ui_mode 0x4b5370) disables and resets the Primary
+    /// group that owns the city's queue and enables the Tertiary group, whose
+    /// own modal (`g_auction_modal`) has its own four-slot queue. So while a
+    /// room is open the city's queue is neither drawn, answered nor aged, and
+    /// keeps its entries for the return to the city.
+    pub fn active_prompts(&self) -> &prompt_queue::SharedState {
+        if self.room_prompts_active {
+            &self.room_prompts
+        } else {
+            &self.prompt_state
+        }
+    }
+    /// The city's own queue, parked while a room is open.
+    pub fn city_prompts(&self) -> &prompt_queue::SharedState {
+        &self.prompt_state
+    }
+    /// Admit everything queued so far, then hand the UI the queue it may show.
+    pub fn publish_prompts(&mut self) -> prompt_queue::SharedState {
+        self.collect_prompt_promotions();
+        self.sync_prompt_owner();
+        self.active_prompts().clone()
+    }
+    /// One interface-tick timeout step of the visible queue only: a hidden
+    /// city queue does not age in a room (43c8e0 skips a disabled group).
+    fn tick_active_prompt(&mut self) -> Option<prompt_queue::TimeoutEvent> {
+        self.sync_prompt_owner();
+        self.active_prompts().lock().timeout_event()
+    }
+    /// Switch the visible queue when a room opens or closes. Everything queued
+    /// before the switch is admitted to the city queue first; the room's queue
+    /// is dropped with the room (AuctionState::finish hides the group).
+    fn sync_prompt_owner(&mut self) {
+        let open = self.auction.is_some();
+        if open == self.room_prompts_active {
+            return;
+        }
+        self.collect_prompt_promotions();
+        self.room_prompts_active = open;
+        self.prompt_state.lock().cancel_press();
+        if !open {
+            // The room's own prompts end with it: the finishing step hides the
+            // tertiary owner's panels (hide_active, auction_commands.cpp), and
+            // 0x4b5370 never carries them into another mode.
+            self.room_prompts.lock().clear();
+        }
     }
     fn collect_prompt_promotions(&mut self) {
         let mut state = self.prompt_state.lock();
@@ -3537,8 +3638,11 @@ impl Host {
     /// messages while the old allocation is still active (429d50).
     pub fn finish_prompt_callback(&mut self, session: &Session<'_>) {
         self.collect_script_prompts(session);
+        self.finish_active_prompt();
+    }
+    fn finish_active_prompt(&mut self) {
         self.collect_prompt_promotions();
-        self.prompt_state.lock().finish_dismiss(vec![]);
+        self.active_prompts().lock().finish_dismiss(vec![]);
         self.collect_prompt_promotions();
     }
 
@@ -3547,7 +3651,7 @@ impl Host {
         session: &mut Session<'_>,
         assets: &CommandAssets<'_, '_>,
     ) -> Result<(), String> {
-        let event = self.prompt_state.lock().timeout_event();
+        let event = self.tick_active_prompt();
         match event {
             Some(prompt_queue::TimeoutEvent::Dismiss(id)) => {
                 session.dispatch_session_event(
@@ -4115,22 +4219,13 @@ impl Host {
                 match address {
                     // 4ba4d0 updates the retained descriptor colour and the
                     // strategic hover category; one registration serves both.
-                    0x4ba4d0 => {
-                        if let Some(process) = &self.process_runtime {
-                            hover_colour_timer::tick(&self.hover_colour, |cell| process.byte(cell));
-                        }
-                        self.strategic_controller();
-                        Ok(())
-                    }
+                    0x4ba4d0 => self
+                        .controller_tick(session.world.clock.timing[5])
+                        .map_err(camera_bridge::RequestError::Failed),
                     // 4baa10 delivers event11 every two seconds, independent
                     // of logic speed, rendering, and asynchronous status polls.
                     0x4baa10 => self
-                        .refresh_reports(session, assets)
-                        .and_then(|()| self.refresh_primary_reports(session, assets))
-                        .and_then(|()| self.refresh_comparison(session, assets))
-                        .and_then(|()| self.refresh_planner(session, assets))
-                        .and_then(|()| self.refresh_auction_map(session))
-                        .and_then(|()| self.refresh_strategic(session, assets))
+                        .refresh_activity(session, assets)
                         .map_err(camera_bridge::RequestError::Failed),
                     // All successful UI early returns converge here. One tail
                     // per actual central callback, never scheduler.iterations.
@@ -5644,6 +5739,7 @@ impl Status {
             synchronization: Default::default(),
             script_paused: Default::default(),
             interface_input_enabled: true,
+            input_suppressed: false,
             pause_banner: Default::default(),
             ticks: Default::default(),
             interface_ticks: Default::default(),
@@ -5675,3 +5771,6 @@ fn dismiss_network_auction_options(network: bool, options_resume: &mut Option<bo
 #[cfg(test)]
 #[path = "live_host/navigator_tutorial_tests.rs"]
 mod navigator_tutorial_tests;
+#[cfg(test)]
+#[path = "live_host/room_prompt_tests.rs"]
+mod room_prompt_tests;

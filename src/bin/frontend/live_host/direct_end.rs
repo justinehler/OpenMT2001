@@ -279,6 +279,7 @@ impl Host {
                 self.prompt_promotions_seen = 0;
                 self.prompt_closes_seen = 0;
                 self.prompt_state.lock().clear();
+                self.room_prompts.lock().clear();
                 session.hooks.end_prompts();
                 self.event_list_visible = false;
                 self.event_list_opening = false;

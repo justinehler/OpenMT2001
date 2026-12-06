@@ -12,6 +12,11 @@ impl Intro {
         if let Some(view) = &mut self.inspection {
             let _scope = self.assets.inputs.capabilities.enter();
             camera_producer::script::service(view, &self.assets)?;
+            view.service_controller(
+                &self.assets,
+                self.menu.as_ref(),
+                self.camera_physical.left_shift(),
+            )?;
             camera_live::audio::service_with_music_poll(
                 view,
                 self.focus.sent() == self.focus.completed(),
@@ -23,6 +28,11 @@ impl Intro {
     pub(super) fn service_camera_requests(&mut self) -> Result<(), String> {
         if let Some(view) = &mut self.inspection {
             camera_producer::script::service(view, &self.assets)?;
+            view.service_controller(
+                &self.assets,
+                self.menu.as_ref(),
+                self.camera_physical.left_shift(),
+            )?;
             if let Some(receiver) = &view.camera_ready {
                 match receiver.try_recv() {
                     Ok(Ok(())) => {
@@ -184,6 +194,16 @@ fn present_auction_operation(
     )?;
     if prepare {
         // 0x465490 hides the active secondary panel and remembers its base mode.
+        // Options also holds the simulation on the worker (0x49e860), and the
+        // worker takes that hold when it reads the click's request, after the
+        // frame that is preparing this room. Hiding the menu here without a
+        // matching close left a paused game with no menu to resume it (#1502).
+        // The close queues behind the open, so the hold ends either way.
+        let secondary_open =
+            view.game_options.open || view.settings_menu.page.is_some() || view.save_dialog.visible;
+        if secondary_open && let Err(error) = view.close_options() {
+            eprintln!("[Options] {error}");
+        }
         view.game_options.close();
         view.settings_menu.cancel_input();
         view.settings_menu.page = None;
@@ -204,6 +224,62 @@ fn present_auction_operation(
 #[cfg(test)]
 mod auction_menu_handoff_tests {
     use super::*;
+
+    /// #1502: the Options click reaches the worker as a queued request, and
+    /// the worker takes its hold after the frame that prepares the room. The
+    /// room hides the menu on the UI side; the hold must end with it.
+    #[test]
+    fn options_clicked_as_the_room_opens_leaves_no_hold_behind() {
+        for network in [false, true] {
+            let mut view = camera_live::host_primary_containing_tests::inspection_products(
+                openmt2001::render_scene::Scene::routing_test_fixture(),
+                [0.; 4],
+                [0.; 4],
+                [0.; 4],
+                crate::auction_audio::Assets::routing_test_fixture(),
+                crate::transport_audio::Assets::routing_test_fixture(),
+                crate::era_audio::Assets::routing_test_fixture(),
+                crate::gameplay_sound::Assets::default(),
+            );
+            let (requests, queued) = mpsc::channel();
+            view._fresh_session = Some(requests);
+            // The real click: press and release on the Options button.
+            view.time_mouse(Some(crate::time_panel::Button::Options), true);
+            view.time_mouse(Some(crate::time_panel::Button::Options), false);
+            assert!(view.game_options.open);
+            // The room's Prepare reaches the UI before the worker has read it.
+            let (_, events) = mpsc::channel();
+            present_auction_operation(
+                &mut view,
+                crate::auction_bridge::Operation::Prepare {
+                    characters: vec![0],
+                    actor_events: events,
+                },
+                |_, _, mode| Ok(mode),
+            )
+            .unwrap();
+            assert!(!view.options_visible());
+            // The worker now reads what the UI queued, in order.
+            let mut host = crate::live_host::Host::new([0.; 3]);
+            host.policy.scheduler.network_enabled = network;
+            host.set_running(true);
+            let mut pause = openmt2001::pause::State::default();
+            let mut timers = openmt2001::timers::startup_tasks([0; 20]);
+            let mut seen = 0;
+            while let Ok(request) = queued.try_recv() {
+                if let FreshRequest::Options { open, reply } = request {
+                    seen += 1;
+                    let _ = reply.send(host.options(&mut pause, &mut timers, open));
+                }
+            }
+            assert!(seen >= 2, "network={network}: open then close, got {seen}");
+            assert!(
+                !pause.has_reason(),
+                "network={network}: the game is paused with no menu"
+            );
+            assert!(host.running, "network={network}");
+        }
+    }
     #[test]
     fn prepare_hides_each_secondary_page_and_returns_its_city_mode() {
         for strategic in [false, true] {
@@ -323,5 +399,77 @@ mod auction_menu_handoff_tests {
             strategic_cut.capture()
         );
         producer.retire().1.unwrap();
+    }
+
+    /// Intro::inspection_update ends every frame with `commit_camera` (intro.rs),
+    /// whatever the player does. Opening the room over Strategic View and then
+    /// leaving the machine alone must keep committing, frame after frame, until
+    /// the room closes.
+    #[test]
+    fn auction_room_over_strategic_view_survives_every_frame_without_input() {
+        let mut view = camera_live::host_primary_containing_tests::inspection_products(
+            openmt2001::render_scene::Scene::routing_test_fixture(),
+            [0.; 4],
+            [0.; 4],
+            [0.; 4],
+            crate::auction_audio::Assets::routing_test_fixture(),
+            crate::transport_audio::Assets::routing_test_fixture(),
+            crate::era_audio::Assets::routing_test_fixture(),
+            crate::gameplay_sound::Assets::default(),
+        );
+        let initial = camera_producer::Initial::prepare(
+            None,
+            Some(0),
+            camera_producer::Controls::read(&view),
+        )
+        .unwrap();
+        let (publisher, reader) = crate::save_menu::camera_source::routing_test_fixture();
+        let mut parked = Some(camera_producer::new_process_owner().unwrap());
+        let mut producer =
+            camera_producer::Producer::attach(&mut parked, publisher, &initial).unwrap();
+        let entered = producer
+            .navigate(
+                initial.active,
+                None,
+                crate::navigation::strategic_camera(0.),
+            )
+            .unwrap();
+        entered.active.put(&mut view);
+        view.strategic = entered.strategic;
+        view.camera_producer = Some(producer);
+        view.commit_camera();
+
+        let (_, events) = mpsc::channel();
+        for operation in [
+            crate::auction_bridge::Operation::Prepare {
+                characters: vec![0],
+                actor_events: events,
+            },
+            crate::auction_bridge::Operation::Activate,
+        ] {
+            present_auction_operation(&mut view, operation, |_, _, mode| Ok(mode)).unwrap();
+        }
+        // No key, no click: only the per-frame commit.
+        for frame in 0..200 {
+            view.commit_camera();
+            let producer = view.camera_producer.as_ref().unwrap();
+            assert!(
+                producer.error().is_none(),
+                "frame {frame}: {:?}",
+                producer.error()
+            );
+        }
+        assert_eq!(reader.read_serial(0).unwrap().interface_mode(), 3);
+        present_auction_operation(
+            &mut view,
+            crate::auction_bridge::Operation::Restore,
+            |_, _, mode| Ok(mode),
+        )
+        .unwrap();
+        for _ in 0..10 {
+            view.commit_camera();
+        }
+        assert!(view.camera_producer.as_ref().unwrap().error().is_none());
+        view.camera_producer.take().unwrap().retire().1.unwrap();
     }
 }
