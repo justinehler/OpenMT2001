@@ -30,6 +30,9 @@ const CONTROLLER_BUDGET_WINDOW: Duration = Duration::from_millis(250);
 const CONTROLLER_REPORT_EVERY: Duration = Duration::from_secs(10);
 
 struct WaitBudget {
+    /// The blocking allowed per window. Unit tests that script a UI thread
+    /// by hand run without a limit unless they ask for one.
+    limit: Duration,
     window_start: Instant,
     spent: Duration,
     report_start: Instant,
@@ -39,6 +42,11 @@ struct WaitBudget {
 impl WaitBudget {
     fn new(now: Instant) -> Self {
         Self {
+            limit: if cfg!(test) {
+                Duration::from_secs(3600)
+            } else {
+                CONTROLLER_BUDGET
+            },
             window_start: now,
             spent: Duration::ZERO,
             report_start: now,
@@ -53,7 +61,7 @@ impl WaitBudget {
             self.window_start = now;
             self.spent = Duration::ZERO;
         }
-        let left = CONTROLLER_BUDGET.saturating_sub(self.spent);
+        let left = self.limit.saturating_sub(self.spent);
         if left.is_zero() {
             self.skipped += 1;
             self.report(now);
@@ -218,6 +226,12 @@ impl Worker {
     #[cfg(test)]
     pub(super) fn set_controller_wait(&mut self, wait: Duration) {
         self.controller_wait = wait;
+    }
+    #[cfg(test)]
+    pub(super) fn limit_controller_waits(&mut self) {
+        if let Ok(budget) = self.budget.get_mut() {
+            budget.limit = CONTROLLER_BUDGET;
+        }
     }
     /// Hand one controller tick to the UI thread and wait for its answer, for
     /// at most `controller_wait`. Returns whether the UI ran it. A tick the UI

@@ -103,7 +103,8 @@ mod tests {
         // frames per second): the worker owes ten ticks per second and must
         // not spend its time waiting for them, or the timer catch-up never
         // lets it back to its request loop.
-        let (worker, ui) = navigator_input::channel();
+        let (mut worker, ui) = navigator_input::channel();
+        worker.limit_controller_waits();
         let mut host = Host::new([0.; 3]);
         host.game_active = true;
         host.navigator_input = Some(worker);
