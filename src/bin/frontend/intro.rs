@@ -1338,6 +1338,8 @@ enum FreshRequest {
     EditBusiness {
         target: crate::business_edit::Target,
         action: crate::business_edit::Action,
+        /// Identical repeat pulses of a held arrow, applied in one round trip.
+        steps: u32,
         reply: mpsc::Sender<Result<[u8; 544], String>>,
     },
     ReportActivity(openmt2001::business_report::activity::Subscription),

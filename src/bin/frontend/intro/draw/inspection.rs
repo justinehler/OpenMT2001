@@ -424,7 +424,12 @@ impl Intro {
                         report,
                         category,
                     );
-                    view.utility_report.held_update();
+                    view.utility_report.ui_tick = self
+                        .assets
+                        .process_runtime
+                        .count822d38()
+                        .map_err(|error| error.to_string())?;
+                    view.utility_report.service_held();
                 } else if interface_input {
                     view.utility_report.cancel_amount_press();
                 }

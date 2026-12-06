@@ -4171,6 +4171,7 @@ fn fresh_preview_worker_retains_session_until_inspection_closes_body() {
             .send(FreshRequest::EditBusiness {
                 target,
                 action,
+                steps: 1,
                 reply,
             })
             .unwrap();

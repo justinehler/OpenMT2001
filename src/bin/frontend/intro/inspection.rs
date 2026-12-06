@@ -1806,12 +1806,13 @@ impl Inspection {
     pub(super) fn poll_retiring_adjustments(&mut self) {
         let sender = self._fresh_session.as_ref();
         self.retiring_adjustments.retain_mut(|state| {
-            !state.poll_edits(|target, action, reply| {
+            !state.poll_edits(|target, action, steps, reply| {
                 sender
                     .ok_or("Business session unavailable")?
                     .send(FreshRequest::EditBusiness {
                         target,
                         action,
+                        steps,
                         reply,
                     })
                     .map_err(|e| e.to_string())
