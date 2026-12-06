@@ -62,7 +62,9 @@ If zenity is missing, OpenMT2001 opens a small window that says so and
 how to install it; do that and start again.
 @@ setup
 FIRST START
-A setup window asks you to pick your installed game folder, disc or ISO.
+A setup window first looks for your game in the usual places and, if it
+finds one, says "Found your game": choose "Use this one". Otherwise it asks
+you to pick your installed game folder, disc or ISO.
 Choose "Folder or disc" for a folder/CD, or "ISO file" for an ISO image.
 Choose a language if asked, then select your own patch or choose "Skip patch".
 Read the final report before continuing. Imported disc data and patch copies
