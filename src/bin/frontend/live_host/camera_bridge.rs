@@ -812,6 +812,11 @@ impl Worker {
         handle: &mut impl FnMut(SessionCall) -> Result<SessionReply, RequestError>,
     ) -> Result<Observation, RequestError> {
         let boundary = operation.boundary();
+        let _wait = openmt2001::tick_profile::span(|| {
+            let name = format!("{operation:?}");
+            let end = name.find([' ', '(', '{']).unwrap_or(name.len());
+            format!("camera_wait.{}", &name[..end])
+        });
         if self.installed == matches!(boundary, Boundary::Install) {
             return Err("Camera protocol requires exactly one initial Install".into());
         }

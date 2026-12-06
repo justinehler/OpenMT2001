@@ -1395,6 +1395,7 @@ impl Renderer {
             });
         }
         if !expanded.is_empty() {
+            crate::tick_profile::count("write_buffer_vertices", 1);
             self.queue
                 .write_buffer(&surface.vertices, 0, bytemuck::cast_slice(&expanded));
         }
@@ -1521,6 +1522,7 @@ impl Renderer {
         let Some(first) = scene.draws.first() else {
             return Ok(());
         };
+        crate::tick_profile::count("update_cameras_calls", 1);
         if scene.draws.iter().any(|draw| draw.camera != first.camera) {
             for (index, &camera) in cameras.iter().enumerate() {
                 self.update_camera(scene, index, camera, fog)?;
@@ -1546,6 +1548,7 @@ impl Renderer {
     ) -> Result<(), String> {
         let surface = scene.draws.get(index).ok_or("missing retained surface")?;
         let values = camera_uniform(surface.mode, camera, fog)?;
+        crate::tick_profile::count("write_buffer_cameras", 1);
         self.queue.write_buffer(
             &surface.camera,
             surface.camera_offset,

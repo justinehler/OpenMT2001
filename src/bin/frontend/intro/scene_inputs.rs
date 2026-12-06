@@ -551,6 +551,7 @@ impl SceneInputs {
                     }
                     timing.start_city();
                     let mut last_tick = Instant::now();
+                    let mut last_frame_total = session.world.clock.timing[0];
                     let mut end_requests = end_requests::EndRequests::default();
                     loop {
                         cache.construction_source.publish(
@@ -576,6 +577,7 @@ impl SceneInputs {
                         // Poll original interface/logic timers from monotonic host
                         // milliseconds. Rendering and worker requests are separate.
                         let period = std::time::Duration::from_millis(16);
+                        let idle = openmt2001::tick_profile::span(|| "worker.idle_recv".into());
                         let request = match released.stall_recv_timeout(
                             period.saturating_sub(last_tick.elapsed()),
                             openmt2001::stall_site!("FreshRequest recv_timeout"),
@@ -584,6 +586,7 @@ impl SceneInputs {
                             Err(mpsc::RecvTimeoutError::Timeout) => None,
                             Err(mpsc::RecvTimeoutError::Disconnected) => break,
                         };
+                        drop(idle);
                         if host.camera_retired()
                             || ui_camera_reader.as_ref().is_some_and(|reader| {
                                 reader.read(session.world.topology.epoch()).is_err()
@@ -688,6 +691,9 @@ impl SceneInputs {
                                 let _host_profile =
                                     frame_profile.as_ref().map(|profile| profile.host());
                                 let _stage = openmt2001::stall_stage!("Host frame");
+                                let _span = openmt2001::tick_profile::span(|| {
+                                    "worker.host_frame(timer)".into()
+                                });
                                 host.frame(&mut session, &assets, elapsed);
                             }
                             if std::mem::take(&mut host.synchronize_time) {
@@ -969,6 +975,9 @@ impl SceneInputs {
                                     let _host_profile =
                                         frame_profile.as_ref().map(|profile| profile.host());
                                     let _stage = openmt2001::stall_stage!("Host frame");
+                                    let _span = openmt2001::tick_profile::span(|| {
+                                        "worker.host_frame(vehicles request)".into()
+                                    });
                                     host.frame(&mut session, &assets, elapsed);
                                 }
                                 if std::mem::take(&mut host.synchronize_time) {
@@ -978,6 +987,25 @@ impl SceneInputs {
                                     break;
                                 }
                                 last_tick = Instant::now();
+                                // Logic ticks run since the previous rendered
+                                // frame asked for road poses.
+                                let total = session.world.clock.timing[0];
+                                openmt2001::tick_profile::count(
+                                    match total.wrapping_sub(last_frame_total) {
+                                        0 => "frame_ticks_0",
+                                        1 => "frame_ticks_1",
+                                        2 => "frame_ticks_2",
+                                        3 => "frame_ticks_3",
+                                        4 => "frame_ticks_4",
+                                        5..=8 => "frame_ticks_5to8",
+                                        _ => "frame_ticks_9plus",
+                                    },
+                                    1,
+                                );
+                                last_frame_total = total;
+                                let _layer = openmt2001::tick_profile::span(|| {
+                                    "worker.vehicles_layer".into()
+                                });
                                 let result = session.project_road_traffic().and_then(|()| {
                                     crate::vehicle_scene::Layer::from_resources(
                                         &session,

@@ -57,15 +57,21 @@ mod tick_cost {
                 return;
             };
             let now = Instant::now();
+            let spent = now.saturating_duration_since(last.get());
+            openmt2001::tick_profile::record(format!("scene.{}", NAMES[stage]), spent);
             if let Ok(mut window) = WINDOW.lock() {
-                window.spent[stage] += now.saturating_duration_since(last.get());
+                window.spent[stage] += spent;
             }
             last.set(now);
         }
-        pub fn finish(&self, draws: usize, vertices: usize) {
+        pub fn finish(&self, draws: usize, vertices: usize, ticks_advanced: u32) {
             if self.0.is_none() {
                 return;
             }
+            openmt2001::tick_profile::count("scene_updates", 1);
+            openmt2001::tick_profile::count("scene_ticks_advanced", u64::from(ticks_advanced));
+            openmt2001::tick_profile::count("scene_draws_uploaded", draws as u64);
+            openmt2001::tick_profile::count("scene_vertices_uploaded", vertices as u64);
             let Ok(mut window) = WINDOW.lock() else {
                 return;
             };
@@ -547,7 +553,7 @@ impl Intro {
                                 view.scene.fog,
                             )?;
                             timer.stage(tick_cost::CAMERAS);
-                            timer.finish(draws, vertices);
+                            timer.finish(draws, vertices, tick.wrapping_sub(view.environment_tick));
                             view.environment_tick = tick;
                             view.environment_time = Some((hour, counter));
                         }

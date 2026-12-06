@@ -659,34 +659,72 @@ impl<M: crate::traffic::road::runtime::VehicleModels> Dispatch<'_, M> {
             &mut Self,
         ) -> Result<u32, String>,
     ) -> Result<(), String> {
-        crate::scheduler::advance(&mut world.clock, controls, |event, clock, controls| {
-            let mut postings = Vec::new();
-            let result = self.event(event, clock, &mut world.city, &mut postings);
-            // A later resident failure does not undo preceding account posts.
-            for posting in postings {
-                boundary(
-                    Event::AccountPosted(posting),
-                    clock,
-                    &mut world.city,
-                    controls,
-                    self,
-                )?;
-            }
-            if result? {
-                if matches!(event, crate::scheduler::Event::Animations) {
-                    animations()?;
+        let _batch = crate::tick_profile::span(|| "batch.total".into());
+        crate::tick_profile::count("batches", 1);
+        let batch_start = world.clock.timing[0];
+        let advanced =
+            crate::scheduler::advance(&mut world.clock, controls, |event, clock, controls| {
+                if matches!(event, crate::scheduler::Event::Helper(0x4ed6e0)) {
+                    crate::tick_profile::count("ticks", 1);
                 }
-                Ok(0)
-            } else {
-                boundary(
-                    Event::Scheduled(event),
-                    clock,
-                    &mut world.city,
-                    controls,
-                    self,
-                )
-            }
-        })
+                let mut postings = Vec::new();
+                let _population =
+                    crate::tick_profile::span(|| format!("pop.{}", profile_name(event)));
+                let result = self.event(event, clock, &mut world.city, &mut postings);
+                drop(_population);
+                // A later resident failure does not undo preceding account posts.
+                for posting in postings {
+                    boundary(
+                        Event::AccountPosted(posting),
+                        clock,
+                        &mut world.city,
+                        controls,
+                        self,
+                    )?;
+                }
+                if result? {
+                    if matches!(event, crate::scheduler::Event::Animations) {
+                        animations()?;
+                    }
+                    Ok(0)
+                } else {
+                    let _host =
+                        crate::tick_profile::span(|| format!("host.{}", profile_name(event)));
+                    boundary(
+                        Event::Scheduled(event),
+                        clock,
+                        &mut world.city,
+                        controls,
+                        self,
+                    )
+                }
+            });
+        drop(_batch);
+        if crate::tick_profile::enabled() {
+            crate::tick_profile::count(
+                match world.clock.timing[0].wrapping_sub(batch_start) {
+                    0 => "batch_ticks_0",
+                    1 => "batch_ticks_1",
+                    2 => "batch_ticks_2",
+                    3 => "batch_ticks_3",
+                    4 => "batch_ticks_4",
+                    _ => "batch_ticks_5plus",
+                },
+                1,
+            );
+            let residents = &world.city.ledgers.residents;
+            crate::tick_profile::count(
+                "residents_active_sum",
+                residents
+                    .nodes
+                    .iter()
+                    .filter(|node| node.is_active())
+                    .count() as u64,
+            );
+            crate::tick_profile::count("residents_active_count", u64::from(residents.active_count));
+        }
+        crate::tick_profile::report_if_due();
+        advanced
     }
 
     /// Dispatch elapsed host time against the same live timer registrations.
@@ -778,5 +816,15 @@ impl<M: crate::traffic::road::runtime::VehicleModels> Dispatch<'_, M> {
             _ => return Ok(false),
         }
         Ok(true)
+    }
+}
+
+/// Label of a scheduler stage for the optional tick profile.
+fn profile_name(event: crate::scheduler::Event) -> String {
+    use crate::scheduler::Event;
+    match event {
+        Event::Helper(address) => format!("{address:x}"),
+        Event::Deadline { .. } => "Deadline".into(),
+        other => format!("{other:?}"),
     }
 }

@@ -93,6 +93,7 @@ pub mod texture;
 pub mod texture_override;
 #[cfg(feature = "texture-upscale")]
 pub mod texture_upscale;
+pub mod tick_profile;
 pub mod time_panel;
 pub mod timers;
 pub mod traffic;
