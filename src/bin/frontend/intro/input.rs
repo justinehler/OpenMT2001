@@ -571,10 +571,6 @@ impl Intro {
                     .live_status
                     .as_ref()
                     .is_some_and(|status| status.tutorial_controls.camera_input_disabled())
-                && !view
-                    .live_status
-                    .as_ref()
-                    .is_some_and(|s| s.market_share.is_some())
                 && view.mouse_buttons[1]
                 && self.process_frontend.is_none()
                 && let Some(previous) = view.cursor
@@ -597,10 +593,7 @@ impl Intro {
             } else {
                 None
             };
-            let time_input = !view
-                .live_status
-                .as_ref()
-                .is_some_and(|s| s.market_share.is_some())
+            let time_input = !view.market_share_captures_pointer()
                 && !view.stats_requested
                 && !view
                     .live_status
@@ -1003,34 +996,32 @@ impl Intro {
                 return;
             }
 
-            if view
-                .live_status
-                .as_ref()
-                .is_some_and(|s| s.market_share.is_some())
+            // 0x43c8e0: the open panel owns the left button only while the
+            // pointer is inside its frame (or a press it took is waiting for
+            // its release). Everything else, and the right button, reaches
+            // the city and the other panels as usual.
+            if button == winit::event::MouseButton::Left
+                && view
+                    .live_status
+                    .as_ref()
+                    .is_some_and(|s| s.market_share.is_some())
+                && (view.market_share_captures_pointer() || view.market_share_panel.holds_press())
                 && !view.prompts.blocks_controls()
                 && let Some(menu) = &self.menu
             {
-                if button == winit::event::MouseButton::Left {
-                    if view.market_share_mouse(menu.market_share_assets(), pressed)
-                        && let Some(sender) = &view._fresh_session
-                    {
-                        let _ = sender.stall_send(
-                            FreshRequest::DismissMarketShare,
-                            openmt2001::stall_site!("channel send"),
-                        );
-                        view.last_status_query = Instant::now() - std::time::Duration::from_secs(1);
-                    }
-                    view.mouse_buttons[0] = pressed;
+                if view.market_share_mouse(menu.market_share_assets(), pressed)
+                    && let Some(sender) = &view._fresh_session
+                {
+                    let _ = sender.stall_send(
+                        FreshRequest::DismissMarketShare,
+                        openmt2001::stall_site!("channel send"),
+                    );
+                    view.last_status_query = Instant::now() - std::time::Duration::from_secs(1);
                 }
-                if button == winit::event::MouseButton::Right {
-                    view.mouse_buttons[1] = pressed;
-                    view.toolbar_right_held = pressed;
-                    view.toolbar_input.cancel();
-                }
+                view.mouse_buttons[0] = pressed;
                 view.time_panel.cancel_input();
                 view.time_pressed = None;
                 view.auction_panel.cancel_press();
-                view.drag = [0; 2];
                 return;
             }
             if view.ui_graph.is_some() && button == winit::event::MouseButton::Left {

@@ -43,6 +43,9 @@ pub struct Assets {
     colors: Vec<u32>,
     tokens: Vec<usize>,
     body: u32,
+    /// 43b5f0: bounds of every vertex of the model's last frame. 0x43c8e0
+    /// lets the open panel capture the pointer only inside this rectangle.
+    frame: [f32; 4],
 }
 impl Assets {
     pub fn apply_board(
@@ -70,6 +73,7 @@ impl Assets {
         let mesh = CachedMesh::parse(payload(PANEL)?)?;
         let frame = mesh.frames.checked_sub(1).ok_or("Empty voting model")?;
         let regions = openmt2001::ui_mesh::regions(&mesh, frame)?;
+        let frame_bounds = openmt2001::ui_mesh::parent_bounds(&mesh, frame)?;
         // The border is visible artwork. Other named parts are reverse-facing
         // placement geometry, replaced by the runtime fills and controls.
         let border = regions
@@ -126,6 +130,7 @@ impl Assets {
             colors: characters.rows.map(|row| row.color).to_vec(),
             tokens: characters.rows.map(|row| row.token as usize).to_vec(),
             body,
+            frame: frame_bounds,
         })
     }
     fn region(&self, name: &str) -> Result<[f32; 4], String> {
@@ -139,6 +144,12 @@ impl Assets {
         self.region("VOTING_OK_BUTTON").is_ok_and(|b| {
             point[0] >= b[0] && point[0] <= b[2] && point[1] >= b[1] && point[1] <= b[3]
         })
+    }
+    /// 0x43c8e0 hit-tests the open panel by its frame bounds (0x4342c0: strict
+    /// horizontal edges, inclusive vertical edges); its confirm child lies
+    /// inside. Nothing outside the frame is captured and nothing pauses.
+    pub fn captures(&self, point: [f32; 2]) -> bool {
+        openmt2001::ui_mesh::parent_hit(self.frame, point, [0., 0.]) || self.button_at(point)
     }
     fn encode(&self, raw: &[u8]) -> Result<Vec<u8>, String> {
         let alphabet = self.strings.first().ok_or("Voting alphabet absent")?;
@@ -326,13 +337,25 @@ pub struct View {
     armed: bool,
     down: bool,
     dirty: bool,
+    captured: bool,
 }
 impl View {
+    /// Whether the pointer was inside the open panel's frame at the last
+    /// pointer update. Only then does the panel own the pointer; the rest of
+    /// the interface and the city keep working around it.
+    pub fn captures_pointer(&self) -> bool {
+        self.captured
+    }
+    /// A left press the panel took is still waiting for its release.
+    pub fn holds_press(&self) -> bool {
+        self.down || self.armed
+    }
     pub fn leave_pointer(&mut self) {
         self.dirty |= self.pressed || self.hovered;
         self.pressed = false;
         self.hovered = false;
         self.down = false;
+        self.captured = false;
     }
     pub fn update(
         &mut self,
@@ -351,6 +374,7 @@ impl View {
                 self.hovered = false;
                 self.armed = false;
                 self.down = false;
+                self.captured = false;
             }
         }
         Ok(())
@@ -369,6 +393,7 @@ impl View {
         let hovered = point.is_some_and(|p| assets.button_at(p));
         self.dirty |= hovered != self.hovered;
         self.hovered = hovered;
+        self.captured = point.is_some_and(|p| assets.captures(p));
     }
     pub fn pointer(&mut self, assets: &Assets, point: Option<[f32; 2]>, down: bool) -> bool {
         self.move_pointer(assets, point);
@@ -403,6 +428,7 @@ mod tests {
             colors: vec![],
             tokens: vec![],
             body: 0,
+            frame: [0., 0., 100., 100.],
         };
         assert!(assets.button_at([15., 15.]));
         assert!(!assets.button_at([30., 30.]));
@@ -614,6 +640,7 @@ impl Assets {
     pub fn mouse_admission_test_fixture() -> Self {
         let mut assets = Self::routing_test_fixture();
         assets.regions = vec![("VOTING_OK_BUTTON".into(), [10., 10., 20., 20.])];
+        assets.frame = [0., 0., 100., 100.];
         assets
     }
     pub fn routing_test_fixture() -> Self {
@@ -627,6 +654,7 @@ impl Assets {
             colors: Default::default(),
             tokens: Default::default(),
             body: Default::default(),
+            frame: Default::default(),
         }
     }
 }

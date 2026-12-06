@@ -3442,6 +3442,10 @@ mod input_followup_tests;
 mod panel_feedback_tests;
 
 #[cfg(test)]
+#[path = "intro/vote_modality_tests.rs"]
+mod vote_modality_tests;
+
+#[cfg(test)]
 #[path = "intro/rereview_live_tests.rs"]
 mod rereview_live_tests;
 

@@ -167,6 +167,18 @@ impl Inspection {
 }
 
 impl Inspection {
+    /// 0x43c8e0 gives the open vote panel the pointer only inside its frame
+    /// (it never sets always-hit, nothing pauses): a pointer elsewhere, any
+    /// key and a held right button all pass to the city and the other panels.
+    pub(in crate::intro) fn market_share_captures_pointer(&self) -> bool {
+        self.live_status
+            .as_ref()
+            .is_some_and(|s| s.market_share.is_some())
+            && self.market_share_panel.captures_pointer()
+    }
+}
+
+impl Inspection {
     pub(super) fn tutorial_control_allowed(&self, id: u32) -> bool {
         self.live_status.as_ref().is_none_or(|s| {
             !(s.tutorial_session || s.tutorial_controls.all_disabled)
