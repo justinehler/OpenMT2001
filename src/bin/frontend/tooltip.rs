@@ -227,6 +227,15 @@ impl Tooltip {
         let rows = rows.iter().map(Vec::as_slice).collect::<Vec<_>>();
         self.prepare_rows(renderer, &rows, size, point)
     }
+    /// A caption whose text is empty still draws its 20x4 backing (43e3c0 pads
+    /// the measured extent of no rows): 415220 shows an unlinked building so.
+    pub fn prepare_empty(
+        &self,
+        renderer: &Renderer,
+        point: [i32; 2],
+    ) -> Result<PreparedScene, String> {
+        self.prepare_rows(renderer, &[], [0., 0.], point)
+    }
     fn prepare_rows(
         &self,
         renderer: &Renderer,
@@ -438,6 +447,13 @@ pub fn localized_strings(installer: &Path, base: &[&[u8]]) -> Result<Vec<Vec<u8>
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_empty_caption_backing_is_twenty_by_four_below_the_pointer() {
+        // 43e3c0 pads the measured extent of no rows by 20 and 4, 33 below.
+        let b = super::rectangle([320, 200], [0., 0.]);
+        assert_eq!([b[2] - b[0], b[3] - b[1], b[1]], [20., 4., 233.]);
+        assert_eq!(b[0], 310.);
+    }
     #[test]
     fn comparison_caption_replaces_retained_navigator_after_its_own_dwell() {
         let primary = Some((401, [520, 360]));

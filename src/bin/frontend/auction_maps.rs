@@ -12,14 +12,27 @@ impl Assets {
             .ok_or_else(|| "Missing auction map area".into())
     }
 
-    /// The caption 415220 leaves on the shared caption: that of the last
-    /// building of the lot's chain under the pointer (640x480 space), if it
-    /// has a linked business.
-    pub fn hovered_building_caption<'a>(
+    /// What 415220 leaves on the shared caption this frame: `Some(caption)` for
+    /// the last building of the lot's chain under the pointer (640x480 space),
+    /// whose caption is `None` when it has no linked business (empty text).
+    /// Gated like the panel's draw: shown with its info, panel admitted, and
+    /// 4342c0's input block clear. The original's hit test has no modal check.
+    pub fn hovered_layout_building<'a>(
         &self,
-        maps: &'a Maps,
-        pointer: [i32; 2],
-    ) -> Result<Option<&'a BuildingCaption>, String> {
+        auction: Option<&'a openmt2001::auction_panel::Auction>,
+        admitted: bool,
+        blocked: bool,
+        pointer: Option<[i32; 2]>,
+    ) -> Result<Option<Option<&'a BuildingCaption>>, String> {
+        let Some(pointer) = pointer else {
+            return Ok(None);
+        };
+        let Some(maps) = auction
+            .filter(|a| admitted && !blocked && a.visible && a.info.is_some())
+            .and_then(|a| a.maps.as_ref())
+        else {
+            return Ok(None);
+        };
         let layout = self
             .layout
             .regions
@@ -28,7 +41,7 @@ impl Assets {
             .map(|r| r.bounds)
             .ok_or("Missing auction region AUCTION_LAYOUT_AREA")?;
         Ok(hovered_building(layout, &maps.buildings, pointer)
-            .and_then(|index| maps.buildings[index].caption.as_ref()))
+            .map(|index| maps.buildings[index].caption.as_ref()))
     }
 
     pub(super) fn bid_title(&self, surfaces: &mut Vec<Surface>, id: usize) -> Result<(), String> {
@@ -813,29 +826,82 @@ mod tests {
             let [l, t, r, b] = footprint_rectangle(inner, &maps.buildings[index]);
             [((l + r) / 2.) as i32, ((t + b) / 2.) as i32]
         };
-        let at = |point| assets.hovered_building_caption(&maps, point).unwrap();
+        let auction = openmt2001::auction_panel::Auction {
+            visible: true,
+            info: Some(Info {
+                category: 7,
+                category_color: 0xff22bb44,
+                character: 0,
+                actor: b"Player\0".to_vec(),
+                price: 100,
+            }),
+            maps: Some(maps.clone()),
+            ..Default::default()
+        };
+        let at = |point| {
+            assets
+                .hovered_layout_building(Some(&auction), true, false, Some(point))
+                .unwrap()
+        };
         // Near the top edge of the first building: only it contains the point.
         let upper = {
             let [l, t, r, _] = footprint_rectangle(inner, &maps.buildings[0]);
             [((l + r) / 2.) as i32, t as i32 + 2]
         };
-        assert_eq!(at(upper), maps.buildings[0].caption.as_ref());
+        assert_eq!(at(upper), Some(maps.buildings[0].caption.as_ref()));
         // The overlap belongs to the later chain entry.
         let overlap = {
             let [_, _, r, b] = footprint_rectangle(inner, &maps.buildings[0]);
             let [l1, t1, _, _] = footprint_rectangle(inner, &maps.buildings[1]);
             [((l1 + r) / 2.) as i32, ((t1 + b) / 2.) as i32]
         };
-        assert_eq!(at(overlap), maps.buildings[1].caption.as_ref());
-        // A building without a linked business names nothing, and so does the
-        // frame or anything outside the layout.
-        assert_eq!(at(centre(2)), None);
+        assert_eq!(at(overlap), Some(maps.buildings[1].caption.as_ref()));
+        // A building without a linked business is hovered with an empty caption.
+        assert_eq!(at(centre(2)), Some(None));
+        // The frame and anything outside the layout hover nothing.
         assert_eq!(at([0, 0]), None);
         assert_eq!(at([105, 475]), None);
         assert_eq!(
             hovered_building(layout, &maps.buildings, centre(2)),
             Some(2)
         );
+        // Gating: panel not admitted, input blocked (4342c0), no pointer, room
+        // panel hidden or without its title info or maps. A modal prompt does
+        // not gate it: the original's hit test never looks at one.
+        let point = centre(0);
+        assert!(
+            assets
+                .hovered_layout_building(Some(&auction), true, false, Some(point))
+                .unwrap()
+                .is_some()
+        );
+        for (auction, admitted, blocked, pointer) in [
+            (Some(&auction), false, false, Some(point)),
+            (Some(&auction), true, true, Some(point)),
+            (Some(&auction), true, false, None),
+            (None, true, false, Some(point)),
+        ] {
+            assert_eq!(
+                assets
+                    .hovered_layout_building(auction, admitted, blocked, pointer)
+                    .unwrap(),
+                None
+            );
+        }
+        let mut hidden = auction.clone();
+        hidden.visible = false;
+        let mut untitled = auction.clone();
+        untitled.info = None;
+        let mut unmapped = auction.clone();
+        unmapped.maps = None;
+        for room in [&hidden, &untitled, &unmapped] {
+            assert_eq!(
+                assets
+                    .hovered_layout_building(Some(room), true, false, Some(point))
+                    .unwrap(),
+                None
+            );
+        }
     }
     #[test]
     fn production_auction_hud_draws_both_maps_footprints_and_bid_labels() {
