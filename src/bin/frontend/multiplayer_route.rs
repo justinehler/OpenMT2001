@@ -684,6 +684,12 @@ impl Route {
                 self.notices
                     .push((openmt2001::engine_wording::VERSION_MISMATCH_TITLE, message));
             }
+            Update::Unreachable(message) => {
+                fail(&message);
+                self.return_to_browser();
+                self.notices
+                    .push((openmt2001::engine_wording::UNREACHABLE_TITLE, message));
+            }
             Update::Removed => self.return_to_browser(),
             Update::Failed(message) => {
                 let joining = self.join_prompt == Some(JoinPrompt::Connecting);
@@ -2053,6 +2059,23 @@ mod tests {
                 )]
             );
         }
+    }
+    #[test]
+    fn an_unreachable_address_returns_to_the_browser_with_a_notice() {
+        let text = openmt2001::engine_wording::unreachable_notice(
+            "192.0.2.7:2310".parse().unwrap(),
+            openmt2001::engine_wording::Unreachable::NoAnswer,
+            3,
+        );
+        let mut route = test_route();
+        route.visible = false;
+        route.page = Page::Waiting;
+        route.apply_update(Update::Unreachable(text.clone()));
+        assert!(route.page == Page::Browser && route.visible);
+        assert_eq!(
+            route.notices,
+            vec![(openmt2001::engine_wording::UNREACHABLE_TITLE, text)]
+        );
     }
     #[test]
     fn a_version_refusal_sends_a_joiner_back_to_the_browser_and_keeps_a_host_in_its_lobby() {

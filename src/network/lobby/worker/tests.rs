@@ -1186,6 +1186,60 @@ fn startup_drops_a_silent_connected_peer_and_commits_the_others() {
     drop(frozen);
 }
 
+/// The host is told which player stopped answering, so the screen can say why
+/// that player is gone; a player who simply leaves is not recorded.
+#[test]
+fn a_dropped_silent_client_is_recorded_for_the_hosts_notice() {
+    let (host, mut clients, content) = preparing_peers(2);
+    let (silent, _) = clients.pop().unwrap();
+    assert!(host.silent_peer().is_none());
+    host.owner.silence_limit(Duration::from_secs(5));
+    let frozen = silent.owner.lock().unwrap();
+    host.prepared(Ok(content)).unwrap();
+    for (client, _) in &clients {
+        wait(client, |u| matches!(u, Update::Prepare(_)));
+        client.prepared(Ok(content)).unwrap();
+    }
+    let deadline = Instant::now() + WAIT;
+    let lost = loop {
+        if let Some(lost) = host.silent_peer() {
+            break lost;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the silent peer was not recorded"
+        );
+        thread::sleep(Duration::from_millis(20));
+    };
+    assert!(!lost.was_host);
+    drop(frozen);
+}
+
+/// A client whose host stops answering records the host, by name.
+#[test]
+fn a_silent_host_is_recorded_for_the_clients_notice() {
+    let (host, clients) = playing_peers(1);
+    let (client, _) = &clients[0];
+    client.owner.silence_limit(Duration::from_secs(4));
+    host.bind_world(1).unwrap();
+    client.bind_world(2).unwrap();
+    let frozen = host.owner.lock().unwrap();
+    let deadline = Instant::now() + WAIT;
+    let lost = loop {
+        if let Some(lost) = client.silent_peer() {
+            break lost;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the silent host was not recorded"
+        );
+        thread::sleep(Duration::from_millis(20));
+    };
+    assert!(lost.was_host);
+    assert_eq!(lost.name, b"Host");
+    drop(frozen);
+}
+
 #[test]
 fn slow_content_staging_keeps_answering_the_other_players() {
     let (host, clients, content) = preparing_peers(1);
@@ -3159,4 +3213,93 @@ fn a_copy_that_is_not_recognized_is_not_refused_on_version_alone() {
     };
     let guest = join_as(probe_session(initial.address), Release::Unrecognized);
     wait(&guest, |u| matches!(u, Update::Lobby(_)));
+}
+
+fn probe_outcome(address: SocketAddr, timeout: Duration) -> Update {
+    let probe = Handle::spawn_with_timeout(owner(), Open::Probe(address), timeout, None).unwrap();
+    wait(&probe, |u| {
+        matches!(u, Update::Unreachable(_) | Update::Probed(_))
+    })
+}
+
+#[test]
+fn every_connection_error_gets_a_reason_a_player_can_act_on() {
+    use crate::engine_wording::Unreachable;
+    use crate::network::transport::Error;
+    use std::io::ErrorKind;
+    for (error, reason) in [
+        (Error::Timeout, Unreachable::NoAnswer),
+        (Error::Io(ErrorKind::TimedOut), Unreachable::NoAnswer),
+        (
+            Error::Io(ErrorKind::ConnectionRefused),
+            Unreachable::Refused,
+        ),
+        (Error::Io(ErrorKind::HostUnreachable), Unreachable::NoRoute),
+        (
+            Error::Io(ErrorKind::NetworkUnreachable),
+            Unreachable::NoRoute,
+        ),
+        (Error::Handshake, Unreachable::NotThisGame),
+        (
+            Error::Protocol(network::Error::Version),
+            Unreachable::NotThisGame,
+        ),
+        (Error::Closed, Unreachable::NotThisGame),
+        (Error::Io(ErrorKind::PermissionDenied), Unreachable::Other),
+    ] {
+        assert_eq!(unreachable_reason(error), reason, "{error:?}");
+    }
+}
+
+#[test]
+fn probing_an_address_nobody_listens_on_says_so() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    drop(listener);
+    let Update::Unreachable(text) = probe_outcome(address, Duration::from_secs(3)) else {
+        panic!("a closed port must not look like a session")
+    };
+    assert_eq!(
+        text,
+        engine_wording::unreachable_notice(address, engine_wording::Unreachable::Refused, 3)
+    );
+    assert!(text.contains(&format!("port {}", address.port())), "{text}");
+}
+
+#[test]
+fn probing_an_address_that_never_answers_gives_up_after_the_wait_and_says_how_long() {
+    // The connection is accepted by the system but nothing ever replies.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let started = Instant::now();
+    let Update::Unreachable(text) = probe_outcome(address, Duration::from_secs(1)) else {
+        panic!("a silent port must not look like a session")
+    };
+    assert!(started.elapsed() >= Duration::from_secs(1));
+    assert_eq!(
+        text,
+        engine_wording::unreachable_notice(address, engine_wording::Unreachable::NoAnswer, 1)
+    );
+    assert!(text.contains("no answer within 1 second."), "{text}");
+    drop(listener);
+}
+
+#[test]
+fn probing_something_that_is_not_a_game_host_says_so() {
+    use std::io::Write;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        socket.write_all(&[b'x'; 64]).unwrap();
+        thread::sleep(Duration::from_millis(500));
+    });
+    let Update::Unreachable(text) = probe_outcome(address, Duration::from_secs(3)) else {
+        panic!("another service must not look like a session")
+    };
+    assert_eq!(
+        text,
+        engine_wording::unreachable_notice(address, engine_wording::Unreachable::NotThisGame, 3)
+    );
+    server.join().unwrap();
 }

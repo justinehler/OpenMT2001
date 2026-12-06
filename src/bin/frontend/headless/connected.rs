@@ -276,6 +276,7 @@ fn host_lobby(worker: &Handle, players: usize, ai: usize) -> Result<Option<Ticke
                 Update::Map(status) => eprintln!("lobby: map {status:?}"),
                 Update::Failed(error) => return Err(error),
                 Update::Probed(_) | Update::Validated => (),
+                Update::Unreachable(reason) => return Err(reason),
             }
         }
         if Instant::now() > deadline {
@@ -293,7 +294,7 @@ fn probe(address: SocketAddr) -> Result<openmt2001::network::lobby::worker::Sele
         let result = loop {
             match probe.poll() {
                 Some(Update::Probed(selection)) => break Ok(selection),
-                Some(Update::Failed(error)) => break Err(error),
+                Some(Update::Failed(error) | Update::Unreachable(error)) => break Err(error),
                 Some(_) => (),
                 None => std::thread::sleep(Duration::from_millis(10)),
             }
@@ -339,6 +340,7 @@ fn client_lobby(worker: &Handle) -> Result<Option<Ticket>, String> {
                 Update::Map(status) => eprintln!("lobby: map {status:?}"),
                 Update::Failed(error) => return Err(error),
                 Update::Probed(_) | Update::Validated => (),
+                Update::Unreachable(reason) => return Err(reason),
             }
         }
         // Drain terminal updates before acting on a queued older lobby view.
