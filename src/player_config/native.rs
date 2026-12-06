@@ -2,6 +2,7 @@
 use super::setup_report::{SetupReport, SourceSpec};
 use super::{Config, GamePaths, config_path, version_notice};
 use backend::{Backend, FileDialog, MessageDialog, SystemBackend};
+use found::FoundSource;
 use rfd::{MessageButtons, MessageDialogResult, MessageLevel};
 mod backend;
 use std::path::{Path, PathBuf};
@@ -10,6 +11,7 @@ mod command;
 mod destination;
 #[cfg(test)]
 mod feedback_tests;
+mod found;
 mod language;
 mod planning;
 mod publication;
@@ -120,7 +122,7 @@ trait Dialogs {
         &mut self,
         _file: &Path,
         _paths: &GamePaths,
-        _source: &SourceSpec,
+        _report: &SetupReport,
         _config: &Config,
     ) {
     }
@@ -130,6 +132,11 @@ trait Dialogs {
     }
     fn configuration_warning(&mut self, message: &str) {
         eprintln!("{message}");
+    }
+    /// Offered once, before the chooser: a copy of the game that setup found
+    /// by itself. Unattended setup never searches.
+    fn found_source(&mut self) -> FoundSource {
+        FoundSource::Chooser
     }
     fn pick_folder(&mut self) -> Option<PathBuf>;
     fn choose_language(&mut self, _paths: &mut GamePaths) -> Result<bool, String> {
@@ -184,10 +191,13 @@ impl<B: Backend> Dialogs for NativeDialogs<'_, B> {
         &mut self,
         file: &Path,
         paths: &GamePaths,
-        source: &SourceSpec,
+        report: &SetupReport,
         config: &Config,
     ) {
-        self.storage = Some(storage::StorageInfo::new(file, paths, source, config));
+        self.storage = Some(
+            storage::StorageInfo::new(file, paths, &report.source, config)
+                .with_report(report.details()),
+        );
     }
     fn working(&mut self, message: &str) -> Option<super::disc::progress::ProgressWindow> {
         self.backend.working(message)
@@ -208,6 +218,15 @@ impl<B: Backend> Dialogs for NativeDialogs<'_, B> {
             .set_description(message)
             .set_buttons(MessageButtons::Ok)
             .show(&mut self.backend);
+    }
+    fn found_source(&mut self) -> FoundSource {
+        let window = self.backend.searching("Looking for your game");
+        let found = super::locate::find(window);
+        if found.is_empty() {
+            return FoundSource::Chooser;
+        }
+        self.launch.opened_picker();
+        found::offer(&mut self.backend, &found)
     }
     fn pick_folder(&mut self) -> Option<PathBuf> {
         self.launch.opened_picker();
@@ -297,7 +316,9 @@ impl<B: Backend> Dialogs for NativeDialogs<'_, B> {
                     } else {
                         MessageLevel::Info
                     })
-                    .set_description(format!("{message}\n\n{}", storage.note()))
+                    .set_description(format!(
+                        "{message}\n\nStorage details has the full file locations and any differences from 1.4."
+                    ))
                     .set_buttons(MessageButtons::YesNoCancelCustom(
                         "Start game".into(),
                         "Storage details".into(),
@@ -358,12 +379,12 @@ fn finish(
             })
     });
     if let Some(report) = &mut report {
-        dialogs.storage_info(file, &paths, &report.source, config);
         report.findings.extend(
             notice
                 .as_ref()
                 .and_then(|notice| notice.content_differences.clone()),
         );
+        dialogs.storage_info(file, &paths, report, config);
         if !dialogs.final_report(&report.description(), notice.is_some()) {
             return Ok(None);
         }
@@ -503,6 +524,7 @@ fn optional_patch(
                     return Ok(None);
                 };
                 report.findings.push(staged.report());
+                report.patch_applied = true;
                 let result = finish(
                     staged.paths.clone(),
                     &mut updated,
@@ -700,9 +722,22 @@ fn resolve_workflow(
             Err(_) => {}
         }
     }
+    let mut search_first = true;
     loop {
-        let Some(folder) = dialogs.pick_folder() else {
-            return Ok(None);
+        let found = if std::mem::take(&mut search_first) {
+            dialogs.found_source()
+        } else {
+            FoundSource::Chooser
+        };
+        let folder = match found {
+            FoundSource::Use(folder) => folder,
+            FoundSource::Cancel => return Ok(None),
+            FoundSource::Chooser => {
+                let Some(folder) = dialogs.pick_folder() else {
+                    return Ok(None);
+                };
+                folder
+            }
         };
         let busy = dialogs.working("Checking the selected game files");
         let check_folder = folder.clone();
@@ -871,6 +906,8 @@ mod tests {
         patch: Option<PathBuf>,
         patch_picks: usize,
         reports: Vec<String>,
+        /// The long report text that "Storage details" shows.
+        details: Vec<String>,
         cancel_patch: bool,
     }
     impl Ui {
@@ -884,11 +921,15 @@ mod tests {
                 patch: None,
                 patch_picks: 0,
                 reports: Vec::new(),
+                details: Vec::new(),
                 cancel_patch: false,
             }
         }
     }
     impl Dialogs for Ui {
+        fn storage_info(&mut self, _: &Path, _: &GamePaths, report: &SetupReport, _: &Config) {
+            self.details.push(report.details());
+        }
         fn configuration_warning(&mut self, message: &str) {
             self.errors.push(message.into());
         }
@@ -1095,8 +1136,9 @@ mod tests {
             "patch result and version notice share one report"
         );
         assert_eq!(ui.warnings, 1, "no separate patch confirmation");
-        assert!(ui.reports[0].contains("verified in a private copy"));
-        assert!(ui.reports[0].contains("version: unrecognized"));
+        assert!(ui.reports[0].contains("with your patch"));
+        assert!(ui.details[0].contains("verified in a private copy"));
+        assert!(ui.details[0].contains("version: unrecognized"));
         let config = Config::load(&file).unwrap();
         assert_eq!(config.game, Some(paths.clone()));
         assert_eq!(
@@ -1170,8 +1212,9 @@ mod tests {
                 .is_some()
             );
             assert_eq!(ui.reports.len(), count);
-            assert!(ui.reports[count - 1].contains("verified in a private copy"));
-            assert!(ui.reports[count - 1].contains("Rules target version 1.4 for every copy"));
+            assert!(ui.reports[count - 1].contains("with your patch"));
+            assert!(ui.details[count - 1].contains("verified in a private copy"));
+            assert!(ui.details[count - 1].contains("Rules target version 1.4 for every copy"));
             assert_eq!(
                 Config::load(&file).unwrap().extensions["acknowledged_inputs"]
                     .as_array()
@@ -1545,7 +1588,7 @@ mod tests {
                 .is_some()
             );
             assert_eq!(ui.reports.len(), 1);
-            assert!(ui.reports[0].contains(&format!("version: {label}")));
+            assert!(ui.reports[0].contains(&format!("version {label}")));
         }
     }
     #[test]

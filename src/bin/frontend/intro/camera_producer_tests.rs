@@ -833,22 +833,25 @@ fn camera_control_gate_tracks_the_independent_tutorial_camera_flags() {
     use crate::live_host::TutorialControls;
     assert!(!camera_input_disabled(None));
     assert!(!camera_input_disabled(Some(TutorialControls::default())));
+    assert!(camera_input_disabled(Some(TutorialControls {
+        camera_disabled: true,
+        ..Default::default()
+    })));
+    // DisableAllControls (0x4db7f0) only walks the UI control list; the lesson
+    // that asks the player to drag the 3D view runs under it with the camera
+    // byte (0x920889) still set.
     for controls in [
-        TutorialControls {
-            camera_disabled: true,
-            ..Default::default()
-        },
         TutorialControls {
             all_disabled: true,
             ..Default::default()
         },
+        TutorialControls {
+            picking_disabled: true,
+            ..Default::default()
+        },
     ] {
-        assert!(camera_input_disabled(Some(controls)));
+        assert!(!camera_input_disabled(Some(controls)));
     }
-    assert!(!camera_input_disabled(Some(TutorialControls {
-        picking_disabled: true,
-        ..Default::default()
-    })));
 }
 
 #[test]

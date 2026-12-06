@@ -77,6 +77,7 @@ fn diffuse_mip_bias_selects_native_levels_on_minified_textures() {
     } else if cfg!(target_os = "linux") {
         descriptor.backends = wgpu::Backends::VULKAN;
     }
+    super::without_debug_utils_for_tests(&mut descriptor);
     let instance = wgpu::Instance::new(descriptor);
     let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
         eprintln!("Skipping mip-bias capture: no GPU adapter");

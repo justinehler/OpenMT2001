@@ -1,0 +1,22 @@
+name: Docs check
+# A README or docs edit can break packaging/test_release_files.py (it requires every release file name in
+# README.md, docs/ALPHA.md and the start guide), which only the package build runs. This runs just that test
+# for pull requests that touch those documents. No secrets, no environment.
+on:
+  pull_request:
+    paths: ["README.md", "docs/**", "packaging/START-HERE.txt", "packaging/test_release_files.py"]
+permissions:
+  contents: read
+concurrency:
+  group: docs-check-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  release-file-names:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Documented release file names match the inventory
+        run: python3 -m unittest discover -s packaging -p 'test_release_files.py' -v
+      - name: No unresolved start-guide markers
+        run: python3 -m unittest discover -s packaging -p 'test_package.py' -k start_guide_template -v

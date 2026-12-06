@@ -23,6 +23,8 @@ pub use validation::validate_profile_textures;
 #[cfg(feature = "native")]
 mod asset_view;
 #[cfg(feature = "native")]
+mod locate;
+#[cfg(feature = "native")]
 pub mod native;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

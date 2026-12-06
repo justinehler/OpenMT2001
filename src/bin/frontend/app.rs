@@ -1327,7 +1327,13 @@ impl App {
             if let Some(p) = &self.presenter {
                 p.window.request_redraw();
             }
-            event_loop.set_control_flow(ControlFlow::Poll);
+            // A minimized or occluded window presents nothing, so acquisition
+            // does not pace the loop: wait out a frame instead of spinning.
+            event_loop.set_control_flow(if self.presenter.as_ref().is_some_and(Presenter::idle) {
+                ControlFlow::WaitUntil(now + FRAME_INTERVAL)
+            } else {
+                ControlFlow::Poll
+            });
             return;
         }
         if now >= self.next_redraw {
