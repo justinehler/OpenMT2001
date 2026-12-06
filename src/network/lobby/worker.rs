@@ -55,6 +55,9 @@ pub enum Update {
     /// game versions differ). The player is told in a notice; the host's lobby
     /// stays as it was and a joining player's worker has ended.
     Refused(String),
+    /// A probed address could not be reached: the sentence to tell the player.
+    /// The probe has ended.
+    Unreachable(String),
     /// A step of the map download before a connected start (0x49f1e0).
     Map(MapStatus),
     Failed(String),
@@ -129,6 +132,14 @@ impl Cancellation {
         retire(self.owner, self.attempt);
     }
 }
+/// A peer the transport dropped because it stopped answering, as opposed to one
+/// that left or whose link closed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SilentPeer {
+    pub name: Vec<u8>,
+    /// It was the host (the authority) of the shared game.
+    pub was_host: bool,
+}
 pub struct Handle {
     chat: std::sync::Arc<std::sync::Mutex<network::chat::Display>>,
     owner: &'static Owner,
@@ -140,6 +151,7 @@ pub struct Handle {
     gameplay: ingress::Receiver<network::commands::Gameplay>,
     synchronization: ingress::Receiver<network::synchronization::Ingress>,
     host_lost: std::sync::Arc<AtomicBool>,
+    silent: std::sync::Arc<std::sync::Mutex<Option<SilentPeer>>>,
     failure: std::sync::Arc<std::sync::Mutex<Option<String>>>,
 }
 impl Handle {
@@ -203,6 +215,8 @@ impl Handle {
         let stopped = cancel.clone();
         let host_lost = std::sync::Arc::new(AtomicBool::new(false));
         let worker_host_lost = host_lost.clone();
+        let silent = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let worker_silent = silent.clone();
         let failure = std::sync::Arc::new(std::sync::Mutex::new(None));
         let worker_failure = failure.clone();
         let (commands, actions) = mpsc::sync_channel(32);
@@ -225,6 +239,7 @@ impl Handle {
                         synchronization: &synchronization_tx,
                         chat: &worker_chat,
                         host_lost: &worker_host_lost,
+                        silent: &worker_silent,
                     },
                     &stopped,
                     Local {
@@ -260,11 +275,17 @@ impl Handle {
             gameplay,
             synchronization,
             host_lost,
+            silent,
             failure,
         })
     }
     /// The playing transport ended through an explicit leave or unrecoverable
     /// authority loss. A successful promotion or resume keeps the city connected.
+    /// The latest peer dropped for silence, if any: the player was not told by
+    /// the game itself why they are gone.
+    pub fn silent_peer(&self) -> Option<SilentPeer> {
+        self.silent.lock().ok().and_then(|silent| silent.clone())
+    }
     pub fn host_lost(&self) -> bool {
         self.host_lost.load(Ordering::Relaxed)
     }
@@ -584,6 +605,7 @@ struct Publications<'a> {
     synchronization: &'a ingress::Sender<network::synchronization::Ingress>,
     chat: &'a std::sync::Mutex<network::chat::Display>,
     host_lost: &'a AtomicBool,
+    silent: &'a std::sync::Mutex<Option<SilentPeer>>,
 }
 /// This peer's own limits and files.
 struct Local<'a> {
@@ -622,6 +644,7 @@ fn run(
         synchronization,
         chat,
         host_lost,
+        silent,
     } = publications;
     let Local {
         network_timeout,
@@ -629,11 +652,30 @@ fn run(
         discovery,
     } = local;
     if let Open::Probe(address) = &open {
-        let selection = probe_selection(*address, network_timeout)?;
-        if !cancel.load(Ordering::Relaxed) {
-            publish
-                .try_send(Update::Probed(selection))
-                .map_err(|_| "Probe receiver closed".to_string())?;
+        match network::transport::probe(*address, network_timeout) {
+            Ok((session, snapshot)) => {
+                if !cancel.load(Ordering::Relaxed) {
+                    publish
+                        .try_send(Update::Probed(Selection {
+                            address: *address,
+                            session,
+                            snapshot,
+                        }))
+                        .map_err(|_| "Probe receiver closed".to_string())?;
+                }
+            }
+            Err(error) => {
+                eprintln!("Probe of {address} failed: {error}");
+                deliver(
+                    publish,
+                    cancel,
+                    Update::Unreachable(engine_wording::unreachable_notice(
+                        *address,
+                        unreachable_reason(error),
+                        network_timeout.as_secs(),
+                    )),
+                );
+            }
         }
         return Ok(());
     }
@@ -1183,6 +1225,21 @@ fn run(
                         "Multiplayer peer {:?} disconnected: {error}",
                         connection.map(|peer| peer.slot())
                     );
+                    if error == network::transport::Error::Timeout
+                        && let Some(lost) = connection
+                        && let Ok(mut silent) = silent.lock()
+                    {
+                        *silent = Some(SilentPeer {
+                            name: snapshot
+                                .as_ref()
+                                .and_then(|roster| {
+                                    let row = roster.local_row(lost.slot())?;
+                                    Some(roster.rows[row].player.name.clone())
+                                })
+                                .unwrap_or_default(),
+                            was_host: lost.slot() == authority,
+                        });
+                    }
                     // During play, 0x451ba0 precedes 0x450670: the sole remaining
                     // human becomes authority before handling the old host's loss.
                     // Before commit, only the host can enter this loss path.
@@ -1871,6 +1928,26 @@ fn send_chat(
 /// Send an optional answer or relay to one peer. A full queue drops it. A link
 /// that the current receive pass already ended has no one left to hear it; its
 /// own failure event handles the departure.
+/// What a failed connection attempt means to the player.
+fn unreachable_reason(error: network::transport::Error) -> engine_wording::Unreachable {
+    use engine_wording::Unreachable;
+    use network::transport::Error;
+    use std::io::ErrorKind;
+    match error {
+        Error::Timeout | Error::Io(ErrorKind::TimedOut | ErrorKind::WouldBlock) => {
+            Unreachable::NoAnswer
+        }
+        Error::Io(ErrorKind::ConnectionRefused) => Unreachable::Refused,
+        Error::Io(ErrorKind::HostUnreachable | ErrorKind::NetworkUnreachable) => {
+            Unreachable::NoRoute
+        }
+        Error::Protocol(_) | Error::Handshake | Error::Truncated | Error::Closed => {
+            Unreachable::NotThisGame
+        }
+        Error::Io(_) | Error::QueueFull | Error::Unavailable => Unreachable::Other,
+    }
+}
+
 /// Hand one update to the UI, waiting briefly for room, unless cancelled.
 fn deliver(publish: &SyncSender<Update>, cancel: &AtomicBool, update: Update) {
     let mut update = update;
