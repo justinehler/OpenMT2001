@@ -286,7 +286,9 @@ mod tests {
             );
             let text = &backend.messages[0].description;
             let lines = crate::player_config::setup_report::tests::wrapped_lines(text, 25);
-            assert!(lines <= 16, "{what}: {lines} lines:\n{text}");
+            // Windows also appends "Yes: ... No: ... Cancel: ..." to the text.
+            let limit = if cfg!(windows) { 20 } else { 16 };
+            assert!(lines <= limit, "{what}: {lines} lines:\n{text}");
         }
     }
 }
