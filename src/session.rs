@@ -254,6 +254,23 @@ fn refused_for_cash(submitted: bool, acceptable: bool, affordable: bool) -> bool
     !submitted && acceptable && !affordable
 }
 
+/// A building's linked business, as [`Session::linked_business`] validated it.
+pub enum LinkedBusiness<'a> {
+    Apartment {
+        business_slot: usize,
+        name_text_id: u32,
+        record: &'a [u8; 0x220],
+        owner_character: Option<u32>,
+    },
+    Business {
+        business_slot: usize,
+        business_type: u32,
+        name_text_id: u32,
+        record: &'a [u8; 0x220],
+        owner_character: Option<u32>,
+    },
+}
+
 /// Catalog row of the special whole-group Hotel.
 pub const HOTEL_BUSINESS_TYPE: u32 = 43;
 
@@ -1298,6 +1315,104 @@ impl<'data> Session<'data> {
         Ok(scene)
     }
 
+    /// The business a building links to (building+0x1c), checked against its
+    /// pool record, owner, catalog row and discriminator. `building_kind` is
+    /// the building's kind word (building+0x24).
+    ///
+    /// The window runs this for every building when it refreshes the scene's
+    /// records ([`Self::refresh_scene_records`]); `game headless --save` runs
+    /// it through [`Self::validate_business_links`] after loading. Both
+    /// therefore refuse the same cities.
+    pub fn linked_business(
+        &self,
+        building_slot: usize,
+        building_kind: u8,
+    ) -> Result<Option<LinkedBusiness<'_>>, String> {
+        let record = &self.world.buildings[building_slot];
+        let business_slot = i32::from_le_bytes(record[0x1c..0x20].try_into().unwrap());
+        if business_slot == -1 {
+            return Ok(None);
+        }
+        let business_slot =
+            usize::try_from(business_slot).map_err(|_| "negative initialized business slot")?;
+        let business = self
+            .world
+            .ledgers
+            .businesses
+            .get(business_slot)
+            .ok_or("initialized business leaves pool")?;
+        if business[0x21c] == 0
+            || usize::from(u16::from_le_bytes(business[8..10].try_into().unwrap())) != building_slot
+        {
+            return Err("initialized business/building linkage disagrees".into());
+        }
+        // 40c5ae/418ff3 color the adjustment title from business+0xa,
+        // which may differ from the building+0x2d land proprietor.
+        let owner_character = if business[0xa] == 0 {
+            None
+        } else {
+            let player = self
+                .roster
+                .manager
+                .players
+                .get(usize::from(business[0xa]) - 1)
+                .ok_or("initialized business owner leaves roster")?;
+            let character = u32::from_le_bytes(player.bytes[0x150..0x154].try_into().unwrap());
+            if character >= 10 {
+                return Err("initialized business owner character leaves palette".into());
+            }
+            Some(character)
+        };
+        let kind = u32::from_le_bytes(business[4..8].try_into().unwrap());
+        if business[..4] == [1, 0, 0, 0] {
+            let info = self
+                .world
+                .catalog
+                .info
+                .row(kind as usize)
+                .ok_or("initialized apartment leaves catalog")?;
+            if building_kind != 1 || info[0xc..0x10] != [1, 0, 0, 0] {
+                return Err("initialized apartment discriminator disagrees".into());
+            }
+            Ok(Some(LinkedBusiness::Apartment {
+                business_slot,
+                name_text_id: u32::from_le_bytes(info[4..8].try_into().unwrap()),
+                record: business,
+                owner_character,
+            }))
+        } else if business[..4] == [0; 4] || business[..4] == [2, 0, 0, 0] {
+            let info = self
+                .world
+                .catalog
+                .info
+                .row(kind as usize)
+                .ok_or("initialized business leaves catalog")?;
+            if !initialized_business_agrees(building_kind, kind, business, info) {
+                return Err("initialized business discriminator disagrees".into());
+            }
+            Ok(Some(LinkedBusiness::Business {
+                business_slot,
+                business_type: kind,
+                name_text_id: u32::from_le_bytes(info[4..8].try_into().unwrap()),
+                record: business,
+                owner_character,
+            }))
+        } else {
+            Ok(None)
+        }
+    }
+
+    /// Check every live building's business link the way the window does when
+    /// it prepares a loaded city, without building a scene.
+    pub fn validate_business_links(&self) -> Result<(), String> {
+        for (slot, record) in self.world.buildings.iter().enumerate() {
+            if record[0x3f] != 0 {
+                self.linked_business(slot, record[0x24])?;
+            }
+        }
+        Ok(())
+    }
+
     /// Refresh current business/player metadata without rebuilding unchanged meshes.
     #[cfg(feature = "graphics")]
     pub fn refresh_scene_records(
@@ -1337,80 +1452,41 @@ impl<'data> Session<'data> {
                 }
                 building.saved_owner_character = Some(character);
             }
-            let business_slot = i32::from_le_bytes(record[0x1c..0x20].try_into().unwrap());
-            if business_slot == -1 {
-                continue;
-            }
-            let business_slot =
-                usize::try_from(business_slot).map_err(|_| "negative initialized business slot")?;
-            let business = self
-                .world
-                .ledgers
-                .businesses
-                .get(business_slot)
-                .ok_or("initialized business leaves pool")?;
-            if business[0x21c] == 0
-                || usize::from(u16::from_le_bytes(business[8..10].try_into().unwrap())) != slot
-            {
-                return Err("initialized business/building linkage disagrees".into());
-            }
-            // 40c5ae/418ff3 color the adjustment title from business+0xa,
-            // which may differ from the building+0x2d land proprietor.
-            let owner_character = if business[0xa] == 0 {
-                None
-            } else {
-                let player = self
-                    .roster
-                    .manager
-                    .players
-                    .get(usize::from(business[0xa]) - 1)
-                    .ok_or("initialized business owner leaves roster")?;
-                let character = u32::from_le_bytes(player.bytes[0x150..0x154].try_into().unwrap());
-                if character >= 10 {
-                    return Err("initialized business owner character leaves palette".into());
+            match self.linked_business(slot, building.kind)? {
+                None => {}
+                Some(LinkedBusiness::Apartment {
+                    business_slot,
+                    name_text_id,
+                    record,
+                    owner_character,
+                }) => {
+                    building.initialized_apartment =
+                        Some(crate::render_scene::InitializedApartmentInspection {
+                            slot: business_slot,
+                            name_text_id,
+                            record: *record,
+                            owner_character,
+                        });
                 }
-                Some(character)
-            };
-            if business[..4] == [1, 0, 0, 0] {
-                let kind = u32::from_le_bytes(business[4..8].try_into().unwrap()) as usize;
-                let info = self
-                    .world
-                    .catalog
-                    .info
-                    .row(kind)
-                    .ok_or("initialized apartment leaves catalog")?;
-                if building.kind != 1 || info[0xc..0x10] != [1, 0, 0, 0] {
-                    return Err("initialized apartment discriminator disagrees".into());
+                Some(LinkedBusiness::Business {
+                    business_slot,
+                    business_type,
+                    name_text_id,
+                    record,
+                    owner_character,
+                }) => {
+                    building.initialized_business =
+                        Some(crate::render_scene::SavedBusinessInspection {
+                            slot: business_slot,
+                            record: *record,
+                            owner_character,
+                            business_type,
+                            name_text_id,
+                            account: crate::economy::BusinessAccount::from_saved(
+                                &crate::save::SavedBusiness { bytes: record },
+                            ),
+                        });
                 }
-                building.initialized_apartment =
-                    Some(crate::render_scene::InitializedApartmentInspection {
-                        slot: business_slot,
-                        name_text_id: u32::from_le_bytes(info[4..8].try_into().unwrap()),
-                        record: *business,
-                        owner_character,
-                    });
-            } else if business[..4] == [0; 4] || business[..4] == [2, 0, 0, 0] {
-                let kind = u32::from_le_bytes(business[4..8].try_into().unwrap());
-                let info = self
-                    .world
-                    .catalog
-                    .info
-                    .row(kind as usize)
-                    .ok_or("initialized business leaves catalog")?;
-                if !initialized_business_agrees(building.kind, kind, business, info) {
-                    return Err("initialized business discriminator disagrees".into());
-                }
-                building.initialized_business =
-                    Some(crate::render_scene::SavedBusinessInspection {
-                        slot: business_slot,
-                        record: *business,
-                        owner_character,
-                        business_type: kind,
-                        name_text_id: u32::from_le_bytes(info[4..8].try_into().unwrap()),
-                        account: crate::economy::BusinessAccount::from_saved(
-                            &crate::save::SavedBusiness { bytes: business },
-                        ),
-                    });
             }
         }
         Ok(())

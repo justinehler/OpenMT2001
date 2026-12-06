@@ -3812,6 +3812,9 @@ fn original_construction_lifecycle_body() {
                 cold_row,
                 cold.world.catalog.info.row(43).unwrap(),
             ));
+            // The check the window runs on a loaded city and `headless --save`
+            // runs after loading, for the whole city.
+            cold.validate_business_links().unwrap();
         }
         assert!(
             session.population.shopping.nodes[category]
