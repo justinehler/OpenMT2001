@@ -82,6 +82,8 @@ pub struct Load {
     pub visible: bool,
     pub busy: bool,
     pub request: Option<PathBuf>,
+    /// Notices about the player's saves folders, for the window to show.
+    pub notices: Vec<String>,
     /// The last engine-side failure. The original has no status line on this
     /// panel, so it is logged rather than drawn.
     pub message: Option<String>,
@@ -219,6 +221,7 @@ impl Load {
             visible: false,
             busy: false,
             request: None,
+            notices: Vec::new(),
             message: None,
             delete_confirmation: None,
             refusal_messages: refusal::Messages::from_original(image)?,
@@ -284,6 +287,7 @@ impl Load {
         self.delete_confirmation = None;
         self.refusal_prompt = None;
         self.prompt_keys = Default::default();
+        self.notices.clear();
         self.entries.clear();
         self.first = 0;
         self.description_first = 0;
@@ -299,10 +303,17 @@ impl Load {
                 .unwrap_or_default()
                 .into_iter()
                 .collect::<std::collections::BTreeSet<_>>();
-            let writable_ids = crate::save_menu::list_slots(&self.profile_root)?
-                .into_iter()
-                .map(|slot| slot.id)
-                .collect::<std::collections::BTreeSet<_>>();
+            let writable_ids = match crate::save_menu::list_slots(&self.profile_root) {
+                Ok(slots) => slots.into_iter().map(|slot| slot.id).collect(),
+                Err(error) => {
+                    self.notices
+                        .push(openmt2001::user_files::saves_cannot_be_listed(
+                            &writable_directory,
+                            &error,
+                        ));
+                    std::collections::BTreeSet::new()
+                }
+            };
             for directory in &self.directories {
                 if !self.directory_visible(directory) {
                     continue;
@@ -310,11 +321,22 @@ impl Load {
                 let files = match fs::read_dir(directory) {
                     Ok(f) => f,
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-                    Err(e) => return Err(e.to_string()),
+                    Err(e) => {
+                        eprintln!("Load Game: {}: {e}", directory.display());
+                        self.notices
+                            .push(openmt2001::user_files::saves_cannot_be_listed(
+                                directory,
+                                &e.to_string(),
+                            ));
+                        continue;
+                    }
                 };
                 for file in files {
-                    let file = file.map_err(|e| e.to_string())?;
-                    let regular = file.file_type().map_err(|e| e.to_string())?.is_file();
+                    // One entry the system will not describe never hides the
+                    // others.
+                    let Ok(file) = file else { continue };
+                    let Ok(kind) = file.file_type() else { continue };
+                    let regular = kind.is_file();
                     let path = file.path();
                     if directory == &legacy_directory
                         && directory != &writable_directory
@@ -329,7 +351,7 @@ impl Load {
                     {
                         continue;
                     }
-                    let canonical = fs::canonicalize(&path).map_err(|e| e.to_string())?;
+                    let canonical = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
                     if !seen.insert(canonical) {
                         continue;
                     }
@@ -440,7 +462,12 @@ impl Load {
         // The full detail always goes to the log; the player gets the notice.
         // A refusal whose notice this version of the game does not carry still
         // has the log line.
-        if self.refusal_prompt.is_none() || matches!(failure, Failure::Storage(_)) {
+        if self.refusal_prompt.is_none()
+            || matches!(
+                failure,
+                Failure::Storage(_) | Failure::Damaged(_) | Failure::Unreadable(_)
+            )
+        {
             self.fail(failure.to_string());
         }
     }
@@ -705,7 +732,17 @@ impl Load {
                             self.request = Some(e.path.clone());
                             self.busy = true;
                         }
-                        Err(e) => self.fail(e.clone()),
+                        Err(reason) => {
+                            // The list could not read this save's header: say
+                            // so on screen (it used to reach the log only).
+                            let failure = if reason.contains("(os error ") {
+                                Failure::Unreadable(reason.clone())
+                            } else {
+                                Failure::Damaged(reason.clone())
+                            };
+                            self.request = Some(e.path.clone());
+                            self.refuse(failure);
+                        }
                     }
                 }
             }
@@ -1248,6 +1285,7 @@ mod tests {
             visible: false,
             busy: false,
             request: None,
+            notices: Vec::new(),
             message: None,
             delete_confirmation: None,
             refusal_messages: refusal::Messages::default(),
@@ -1669,6 +1707,7 @@ impl Load {
             visible: Default::default(),
             busy: Default::default(),
             request: Default::default(),
+            notices: Vec::new(),
             message: Default::default(),
             delete_confirmation: Default::default(),
             refusal_messages: Default::default(),

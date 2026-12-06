@@ -43,7 +43,13 @@ impl Cells<'_> {
         *self.gameplay = snapshot.gameplay;
         if let Some(menu) = menu {
             let board = match self.profile.as_ref() {
-                Some(path) => crate::board_selection::Name::load(path)?,
+                Some(path) => {
+                    let (board, notice) = crate::board_selection::Name::load_or_keep(path);
+                    if let Some(text) = notice {
+                        menu.post_user_notice(text);
+                    }
+                    board
+                }
                 None => crate::board_selection::Name::initial(),
             };
             menu.settings.set_board(board);

@@ -327,6 +327,36 @@ pub fn load_progress(catalog: &mut Catalog, path: &Path) -> Result<(), String> {
         Some(progress_snapshot(catalog, path, existed)?);
     Ok(())
 }
+/// The player's progress as the front end opens it. Progress that cannot be
+/// read is kept under another name (never deleted or written over) and the
+/// player starts again from the base catalog; the second value is the
+/// notice that says so.
+pub fn load_progress_or_keep(base: &Catalog, path: &Path) -> (Catalog, Option<String>) {
+    let mut catalog = base.clone();
+    let Err(reason) = load_progress(&mut catalog, path) else {
+        return (catalog, None);
+    };
+    eprintln!(
+        "Campaign progress {} cannot be used: {reason}",
+        path.display()
+    );
+    let kept = crate::user_files::keep_or_block(path);
+    let mut fresh = base.clone();
+    if load_progress(&mut fresh, path).is_err() {
+        // Still in place and unreadable: progress for this run only, and the
+        // file stays blocked from writes.
+        fresh = base.clone();
+        fresh.reset_progress();
+        fresh.unlock_first();
+    }
+    let notice = crate::user_files::player_file_damaged(
+        path,
+        "campaign progress",
+        "you start again from the beginning",
+        &kept,
+    );
+    (fresh, Some(notice))
+}
 pub fn save_progress(catalog: &Catalog, path: &Path) -> Result<(), String> {
     let mut stage = crate::durable_write::PreparedWrite::new(path).map_err(|e| e.to_string())?;
     let local = progress_snapshot(catalog, path, true)?;
@@ -492,6 +522,35 @@ mod tests {
         }
     }
     use super::*;
+
+    #[test]
+    fn damaged_progress_is_kept_and_the_player_starts_again() {
+        let scratch = crate::fixtures::unique_scratch("PROGRESS_DAMAGED");
+        let path = scratch.join("campaign/ab.lua");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let base = Catalog::default();
+        for bytes in [
+            vec![0u8, 255, 254, 9],
+            "SetLevelInfo(".as_bytes().to_vec(),
+            "SetLevelInfo(1, 2)\n".as_bytes().to_vec(),
+            "SetLevelInfo(1, DEPRECATED, x, 0, 0, 0)\n"
+                .as_bytes()
+                .to_vec(),
+        ] {
+            fs::write(&path, &bytes).unwrap();
+            let (_, notice) = load_progress_or_keep(&base, &path);
+            let notice = notice.expect("a notice");
+            assert!(notice.contains("campaign progress file"), "{notice}");
+            assert!(notice.contains("ab.lua"), "{notice}");
+            assert!(notice.contains("kept as ab.lua.damaged"), "{notice}");
+            assert!(!path.exists());
+            assert_eq!(fs::read(path.with_extension("lua.damaged")).unwrap(), bytes);
+            fs::remove_file(path.with_extension("lua.damaged")).unwrap();
+        }
+        // No file: nothing to say.
+        assert!(load_progress_or_keep(&base, &path).1.is_none());
+        let _ = fs::remove_dir_all(scratch);
+    }
 
     #[test]
     fn a_missing_scripts_folder_is_named_by_every_reader() {

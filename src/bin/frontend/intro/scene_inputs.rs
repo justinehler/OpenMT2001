@@ -1596,7 +1596,9 @@ impl SceneInputs {
     ) -> Result<(LoadedInspection, crate::fresh_city::Session<'_>), crate::load::Failure> {
         let bytes =
             openmt2001::stall::read(path, openmt2001::stall_site!("scenario/audio file read"))
-                .map_err(|e| e.to_string())?;
+                .map_err(|e| {
+                    crate::load::Failure::Unreadable(format!("{}: {e}", path.display()))
+                })?;
         let image = self.image()?;
         let scripts = self.maps.parent().ok_or("script directory missing")?;
         let catalog = crate::campaign_store::load_catalog(&image, scripts)?;
