@@ -388,16 +388,54 @@ macro_rules! stall_site {
     }};
 }
 
+/// An I/O failure that names the file it concerned. It keeps the original
+/// error kind, so callers that test for `NotFound` still see it, but its
+/// message reads `<path>: <cause>`: a bare "No such file or directory" tells
+/// the player nothing about what is missing.
+#[derive(Debug)]
+struct NamedFile {
+    path: std::path::PathBuf,
+    source: std::io::Error,
+}
+impl std::fmt::Display for NamedFile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.path.display(), self.source)
+    }
+}
+impl std::error::Error for NamedFile {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.source)
+    }
+}
+/// Attach the file to an I/O error, once: an error that already names a file
+/// is returned as it is.
+pub fn name_file(path: &std::path::Path, error: std::io::Error) -> std::io::Error {
+    if error.get_ref().is_some_and(|inner| inner.is::<NamedFile>()) {
+        return error;
+    }
+    std::io::Error::new(
+        error.kind(),
+        NamedFile {
+            path: path.to_path_buf(),
+            source: error,
+        },
+    )
+}
+
+/// Reads a whole file. The error names `path`.
 pub fn read(path: impl AsRef<std::path::Path>, site: &'static Site) -> std::io::Result<Vec<u8>> {
     let _stage = enter(site);
-    std::fs::read(path)
+    let path = path.as_ref();
+    std::fs::read(path).map_err(|error| name_file(path, error))
 }
+/// Reads a whole text file. The error names `path`.
 pub fn read_to_string(
     path: impl AsRef<std::path::Path>,
     site: &'static Site,
 ) -> std::io::Result<String> {
     let _stage = enter(site);
-    std::fs::read_to_string(path)
+    let path = path.as_ref();
+    std::fs::read_to_string(path).map_err(|error| name_file(path, error))
 }
 
 #[cfg(test)]
@@ -509,5 +547,24 @@ mod tests {
         w.poll(&s, 0);
         t.live.store(false, Ordering::Release);
         assert!(w.poll(&s, 10_000).is_none());
+    }
+    #[test]
+    fn read_errors_name_the_file_and_keep_their_kind() {
+        let directory = std::env::temp_dir().join(format!("stall-read-{}", std::process::id()));
+        let missing = directory.join("absent.prm");
+        for error in [
+            read(&missing, crate::stall_site!("test read")).unwrap_err(),
+            read_to_string(&missing, crate::stall_site!("test read")).unwrap_err(),
+        ] {
+            assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
+            let text = error.to_string();
+            assert!(text.starts_with(&missing.display().to_string()), "{text}");
+            assert!(
+                text.contains("No such file") || text.contains("cannot find"),
+                "{text}"
+            );
+            // Naming it again changes nothing.
+            assert_eq!(name_file(&missing, error).to_string(), text);
+        }
     }
 }
