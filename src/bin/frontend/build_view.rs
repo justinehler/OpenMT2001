@@ -5855,7 +5855,10 @@ mod confirmation_handoff_tests {
         assert!(!click(&mut state, ACCEPT_POINT));
         assert!(!state.submit);
         let _ = state.take_build_request().unwrap().unwrap();
-        // The reply of an older form does not count: still no Accept.
+        // The request is out and unanswered (the planner stores the receiver
+        // right after sending): still no Accept.
+        let (_reply, receiver) = mpsc::channel();
+        state.pending = Some(receiver);
         assert!(!state.can_confirm());
     }
 }
