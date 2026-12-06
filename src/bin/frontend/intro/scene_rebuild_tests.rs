@@ -185,9 +185,12 @@ fn snapshot_rebuild_timing_by_trigger() {
                     "AFTER (retained store)"
                 };
                 session.world.clock.calendar[0] = (session.world.clock.calendar[0] + 1) % 24;
-                // Since the hour relight, an hour change alone reuses the city; the
-                // old rebuild is measured through the cold-extraction switch only.
-                time(&format!("{mode} hour change"), &mut session, &mut cache);
+                // Since the hour relight, an hour change alone reuses the city.
+                assert!(time(
+                    &format!("{mode} hour change (relight)"),
+                    &mut session,
+                    &mut cache
+                ));
                 session.world.buildings[slot][0x2d] ^= 1;
                 assert!(!time(
                     &format!("{mode} building record change"),
@@ -344,9 +347,7 @@ fn hour_relight_matches_cold_rebuild_through_a_day() {
                     previous = relit;
                 }
                 eprintln!("HOUR {label}: base identical {base_equal}/24, as shown identical {shown_equal}/48");
-                if !moved {
-                    assert_eq!(shown_equal, 48, "{label}: window-visible draws differ");
-                }
+                assert_eq!(shown_equal, 48, "{label}: window-visible draws differ");
                 if !moved {
                     assert_eq!(base_equal, 24, "{label}: retained base differs from a cold build");
                 }
