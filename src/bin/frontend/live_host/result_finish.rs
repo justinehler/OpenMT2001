@@ -9,6 +9,7 @@ impl Host {
         catalog: &mut Catalog,
         profile: Option<&Path>,
         session_option_word: u32,
+        network: bool,
     ) -> Result<Sequence, String> {
         if self.result_completed || self.failure.is_some() {
             return Err("Stopped cutscene cannot finish again".into());
@@ -19,6 +20,7 @@ impl Host {
                 .selected_level()
                 .ok_or("Cutscene has no selected level")?,
             session_option_word,
+            network,
         );
         // Like Options abandonment, this neither awards completion nor opens
         // final statistics. The sequence's network has already been settled.
@@ -76,7 +78,7 @@ mod tests {
                 music_address: 0x541d0c,
             });
             assert_eq!(
-                host.finish_unhandled_cut_scene(&mut catalog, None, option)
+                host.finish_unhandled_cut_scene(&mut catalog, None, option, false)
                     .unwrap(),
                 Sequence::Win
             );
@@ -85,7 +87,7 @@ mod tests {
             assert!(host.stats.is_none());
             assert_eq!(host.abandoned_menu, Some(menu));
             assert!(
-                host.finish_unhandled_cut_scene(&mut catalog, None, option)
+                host.finish_unhandled_cut_scene(&mut catalog, None, option, false)
                     .is_err()
             );
         }

@@ -27,7 +27,7 @@ fn plain(error: &impl std::fmt::Display, action: &str) -> String {
         format!("Setup cannot {action} here.")
     }
 }
-fn check(folder: &Path, bytes: u64) -> Result<u64, String> {
+pub(super) fn check(folder: &Path, bytes: u64) -> Result<u64, String> {
     crate::durable_write::source_paths::check(folder).map_err(|e| e.to_string())?;
     let ancestor = super::super::disc::existing_ancestor(folder).map_err(|e| e.to_string())?;
     let available = super::super::disc::available_space(&ancestor).map_err(|e| e.to_string())?;
@@ -50,6 +50,24 @@ fn check(folder: &Path, bytes: u64) -> Result<u64, String> {
         .map_err(|e| plain(&e, "save files"))?;
     Ok(available)
 }
+/// The one question that asks where the copy goes and whether to start it:
+/// what will be copied comes from the caller, the disk numbers from here.
+pub(super) struct Offer<'a> {
+    /// What setup will do, given the folder that is currently selected.
+    pub describe: &'a dyn Fn(&Path) -> String,
+    /// The button that starts the copy.
+    pub accept: &'a str,
+}
+pub(super) fn offer(
+    backend: &mut impl Backend,
+    selected: &mut Option<PathBuf>,
+    default: &Path,
+    bytes: u64,
+    offer: &Offer,
+) -> Option<PathBuf> {
+    offer_with(backend, selected, default, bytes, offer, check)
+}
+/// Storage alone, for a copy that setup confirms elsewhere.
 pub(super) fn choose(
     backend: &mut impl Backend,
     selected: &mut Option<PathBuf>,
@@ -63,6 +81,26 @@ fn choose_with(
     selected: &mut Option<PathBuf>,
     default: &Path,
     bytes: u64,
+    inspect: impl FnMut(&Path, u64) -> Result<u64, String>,
+) -> Option<PathBuf> {
+    let describe = |folder: &Path| {
+        format!(
+            "Setup will copy the game files into a new folder in:\n{}",
+            super::super::setup_report::compact_path(folder)
+        )
+    };
+    let offer = Offer {
+        describe: &describe,
+        accept: "Use this folder",
+    };
+    offer_with(backend, selected, default, bytes, &offer, inspect)
+}
+fn offer_with(
+    backend: &mut impl Backend,
+    selected: &mut Option<PathBuf>,
+    default: &Path,
+    bytes: u64,
+    offer: &Offer,
     mut inspect: impl FnMut(&Path, u64) -> Result<u64, String>,
 ) -> Option<PathBuf> {
     let mut folder = selected.clone().unwrap_or_else(|| default.into());
@@ -70,34 +108,32 @@ fn choose_with(
         let status = inspect(&folder, bytes);
         let description = match &status {
             Ok(available) => format!(
-                "Setup will copy the game files into a new folder here:\n{}\n\nAbout {} needed, including extra working space; {} free. Your original files stay unchanged. Choose another folder to use a different disk.",
-                super::super::setup_report::compact_path(&folder),
+                "{}\n\nAbout {} needed, including extra working space; {} free. Your original files stay unchanged. Choose another folder to use a different disk. Escape or closing the progress window cancels the copy.",
+                (offer.describe)(&folder),
                 size(required_space(bytes)),
                 size(*available)
             ),
             Err(error) => format!(
                 "This folder cannot be used:\n{}\n\n{error}\n\nChoose another folder on a disk with enough free space, or try this folder again after fixing the problem.",
-                super::super::setup_report::compact_path(&folder)
+                super::super::setup_report::display_path(&folder)
             ),
+        };
+        let accept = if status.is_ok() {
+            offer.accept
+        } else {
+            "Try this folder again"
         };
         match MessageDialog::new()
             .set_title("OpenMT2001 game storage")
             .set_description(description)
             .set_buttons(MessageButtons::YesNoCancelCustom(
-                if status.is_ok() {
-                    "Use this folder"
-                } else {
-                    "Try this folder again"
-                }
-                .into(),
+                accept.into(),
                 "Choose another folder".into(),
                 "Cancel setup".into(),
             ))
             .show(backend)
         {
-            MessageDialogResult::Custom(answer)
-                if answer == "Use this folder" && status.is_ok() =>
-            {
+            MessageDialogResult::Custom(answer) if answer == offer.accept && status.is_ok() => {
                 *selected = Some(folder.clone());
                 return Some(folder);
             }

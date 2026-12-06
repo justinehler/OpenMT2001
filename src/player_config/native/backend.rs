@@ -22,6 +22,14 @@ pub(super) trait Backend {
     ) -> Option<crate::player_config::disc::progress::ProgressWindow> {
         None
     }
+    /// Feedback for the optional search for an installed game. Unlike
+    /// `working`, an unavailable window is no reason to ask the player anything.
+    fn searching(
+        &mut self,
+        _message: &str,
+    ) -> Option<crate::player_config::disc::progress::ProgressWindow> {
+        None
+    }
     fn message(&mut self, request: MessageDialog) -> MessageDialogResult;
     fn pick(&mut self, request: FileDialog, folder: bool) -> Option<PathBuf>;
     fn take_failure(&mut self) -> Option<String> {
@@ -131,89 +139,96 @@ impl MessageDialog {
 /// which leaves room for a title bar and a panel on a 768 pixel screen.
 pub(super) const NARROW_COLUMNS: usize = 28;
 pub(super) const MAX_SHORT_LINES: usize = 14;
-/// Lines a text takes when wrapped greedily at `columns` characters; an empty
-/// line counts as one and a word longer than a line is split.
+/// Lines a text takes when wrapped at `columns` characters.
 pub(super) fn wrapped_lines(text: &str, columns: usize) -> usize {
-    text.split('\n')
-        .map(|paragraph| {
-            let (mut lines, mut used) = (1, 0);
-            for word in paragraph.split_whitespace() {
-                let mut length = word.chars().count();
-                if used > 0 && used + 1 + length <= columns {
-                    used += 1 + length;
-                    continue;
-                }
-                if used > 0 {
-                    lines += 1;
-                }
-                while length > columns {
-                    lines += 1;
-                    length -= columns;
-                }
-                used = length;
-            }
-            lines
-        })
-        .sum()
+    line_starts(text, columns).len()
 }
-/// The first `limit` lines of `text` when wrapped at `columns`, flattened.
-fn first_lines(text: &str, columns: usize, limit: usize) -> String {
-    let mut lines: Vec<String> = vec![String::new()];
-    for word in text.split_whitespace() {
-        let last = lines.last_mut().expect("a line");
-        if last.is_empty() || last.chars().count() + 1 + word.chars().count() <= columns {
-            if !last.is_empty() {
-                last.push(' ');
+/// Where each line of `text` starts (a byte offset) when it is wrapped at
+/// `columns` the way the dialogs wrap it: words stay whole, only a word longer
+/// than a line is split, and an empty line is a line.
+fn line_starts(text: &str, columns: usize) -> Vec<usize> {
+    let mut starts = Vec::new();
+    let mut offset = 0;
+    for paragraph in text.split('\n') {
+        starts.push(offset);
+        let mut column = 0;
+        for word in paragraph.split_whitespace() {
+            let at = offset + word.as_ptr() as usize - paragraph.as_ptr() as usize;
+            let length = word.chars().count();
+            if column > 0 && column + 1 + length <= columns {
+                column += 1 + length;
+                continue;
             }
-            last.push_str(word);
-        } else if lines.len() < limit {
-            lines.push(word.to_owned());
-        } else {
-            break;
+            if column > 0 {
+                starts.push(at);
+            }
+            let mut remaining = length;
+            let mut line = 1;
+            while remaining > columns {
+                if let Some((split, _)) = word.char_indices().nth(columns * line) {
+                    starts.push(at + split);
+                }
+                line += 1;
+                remaining -= columns;
+            }
+            column = remaining;
         }
+        offset += paragraph.len() + 1;
     }
-    lines.join("\n")
+    starts
 }
-/// A message that does not fit a narrow dialog, cut to a few lines of its
-/// beginning and its closing paragraph (usually what to do next).
-fn shortened_narrow(text: &str) -> Option<String> {
-    if wrapped_lines(text, NARROW_COLUMNS) <= MAX_SHORT_LINES {
+/// How a long message is cut: the wrap width, the line count above which it
+/// is cut, and how many lines are kept (with or without its closing paragraph).
+struct Cut {
+    columns: usize,
+    limit: usize,
+    kept_with_ending: usize,
+    ending_lines: usize,
+    kept: usize,
+}
+/// A long message cut between words, never inside one; the final recovery
+/// paragraph is kept after the cut when it is short.
+fn cut(text: &str, how: &Cut) -> Option<String> {
+    let starts = line_starts(text, how.columns);
+    if starts.len() <= how.limit {
         return None;
     }
-    let head = first_lines(text, NARROW_COLUMNS, 4);
     let ending = text.rsplit("\n\n").next().unwrap_or("");
-    Some(
-        if ending != text && wrapped_lines(ending, NARROW_COLUMNS) <= 3 {
-            format!("{head}…\n\n{ending}")
-        } else {
-            format!("{head}…")
+    if ending != text && line_starts(ending, how.columns).len() <= how.ending_lines {
+        return Some(format!(
+            "{}\n…\n{ending}",
+            text[..starts[how.kept_with_ending]].trim_end()
+        ));
+    }
+    Some(text[..starts[how.kept]].trim_end().to_owned())
+}
+/// Wide dialogs (Windows, macOS): 26 lines of 40 columns before the cut.
+fn shortened_description(text: &str) -> Option<String> {
+    cut(
+        text,
+        &Cut {
+            columns: 40,
+            limit: 26,
+            kept_with_ending: 14,
+            ending_lines: 5,
+            kept: 20,
         },
     )
 }
-fn shortened_description(text: &str) -> Option<String> {
-    let mut lines = Vec::new();
-    for line in text.split('\n') {
-        let mut chars = line.chars().peekable();
-        loop {
-            lines.push(chars.by_ref().take(40).collect::<String>());
-            if lines.len() > 26 {
-                // Keep the final recovery paragraph as well as the diagnosis.
-                let ending = text.rsplit("\n\n").next().unwrap_or("");
-                let ending_lines: usize = ending
-                    .lines()
-                    .map(|line| line.chars().count().div_ceil(40).max(1))
-                    .sum();
-                if ending != text && ending_lines <= 5 {
-                    return Some(format!("{}\n…\n{ending}", lines[..14].join("\n")));
-                }
-                return Some(lines[..20].join("\n"));
-            }
-            if chars.peek().is_none() {
-                break;
-            }
-        }
-    }
-    None
+/// Linux helpers wrap near 28 columns: a one-button message (which cannot
+/// scroll) is cut to about 14 lines, and a question with several buttons
+/// scrolls instead (`MessageDialog::needs_scrolling`).
+fn shortened_narrow(text: &str) -> Option<String> {
+    cut(
+        text,
+        &Cut {
+            columns: NARROW_COLUMNS,
+            limit: MAX_SHORT_LINES,
+            kept_with_ending: 4,
+            ending_lines: 3,
+            kept: 7,
+        },
+    )
 }
 /// Adds one entry to the setup log. The log is bounded: past 64 KiB it starts
 /// over, so a long session cannot fill the disk.
@@ -354,12 +369,27 @@ impl Backend for SystemBackend {
             }
         }
     }
+    fn searching(
+        &mut self,
+        message: &str,
+    ) -> Option<crate::player_config::disc::progress::ProgressWindow> {
+        eprintln!("{message}");
+        crate::player_config::disc::progress::ProgressWindow::open_titled(&format!(
+            "{message} — Escape skips"
+        ))
+        .ok()
+    }
     fn take_failure(&mut self) -> Option<String> {
         self.failure.take()
     }
     fn message(&mut self, request: MessageDialog) -> MessageDialogResult {
         #[cfg(target_os = "linux")]
         {
+            // After a helper failure no other dialog can be shown either, and
+            // the failure has been explained once: end the setup quietly.
+            if self.failure.is_some() {
+                return MessageDialogResult::Cancel;
+            }
             let mut runtime = linux::SystemRuntime::default();
             let result = linux::message(&request, &mut runtime);
             if let Some(error) = runtime.failure {
@@ -381,6 +411,9 @@ impl Backend for SystemBackend {
     fn pick(&mut self, request: FileDialog, folder: bool) -> Option<PathBuf> {
         #[cfg(target_os = "linux")]
         {
+            if self.failure.is_some() {
+                return None;
+            }
             let mut runtime = linux::SystemRuntime::default();
             let result = linux::pick(&request, folder, &mut runtime);
             if let Some(error) = runtime.failure {
@@ -488,12 +521,13 @@ pub(super) mod tests {
             return;
         }
         assert_eq!(backend.recorded_details[0].1, original);
+        // Twenty lines of 40 characters when a single word is that long.
         assert_eq!(
             shortened_description(&"x".repeat(2000))
                 .unwrap()
-                .lines()
+                .chars()
                 .count(),
-            20
+            800
         );
         assert!(request.description.contains("message was shortened"));
         assert!(
@@ -542,6 +576,28 @@ pub(super) mod tests {
         assert!(!single.needs_scrolling());
     }
     #[test]
+    fn a_long_message_is_cut_between_words_and_keeps_its_own_line_breaks() {
+        let sentence = "OpenMT2001 could not open a setup window. On Ubuntu or Debian, install the dialog helper with: sudo apt install zenity";
+        let text = format!(
+            "{}\n\nFolder check: nothing found at '/invented/folder'.\n\nChoose another folder, or cancel setup.",
+            [sentence; 12].join(" ")
+        );
+        let shown = shortened_description(&text).unwrap();
+        assert!(shown.ends_with("\n…\nChoose another folder, or cancel setup."));
+        let kept: Vec<&str> = shown.split_whitespace().collect();
+        // Only whole words of the original: no word was cut in two.
+        let original: std::collections::HashSet<&str> = text.split_whitespace().collect();
+        assert!(
+            kept.iter().all(|w| original.contains(w) || *w == "…"),
+            "{shown}"
+        );
+        let starts = line_starts(&shown, 40);
+        assert!(starts.len() <= 20, "{} lines", starts.len());
+        assert!(shortened_description("short").is_none());
+        assert!(shortened_description(&["word"; 26].join("\n")).is_none());
+        assert!(shortened_description(&["word"; 27].join("\n")).is_some());
+    }
+    #[test]
     fn a_long_one_button_message_is_cut_to_fit_a_narrow_dialog_and_keeps_what_to_do_next() {
         let long = format!(
             "Something failed: {}\n\nChoose another folder and try again.",
@@ -550,6 +606,8 @@ pub(super) mod tests {
         let cut = shortened_narrow(&long).expect("cut");
         assert!(cut.starts_with("Something failed:"));
         assert!(cut.ends_with("Choose another folder and try again."));
+        assert!(wrapped_lines(&cut, NARROW_COLUMNS) <= 9, "{cut}");
+        assert_eq!(shortened_narrow("A short message."), None);
         let mut backend = FakeBackend::default();
         let mut request = MessageDialog::new().set_description(&long);
         request.shorten_if_needed(&mut backend);
@@ -557,7 +615,6 @@ pub(super) mod tests {
             let lines = wrapped_lines(&request.description, NARROW_COLUMNS);
             assert!(lines <= 16, "{lines} lines:\n{}", request.description);
         }
-        assert_eq!(shortened_narrow("A short message."), None);
         assert_eq!(wrapped_lines(&"x".repeat(60), 28), 3);
     }
     #[test]

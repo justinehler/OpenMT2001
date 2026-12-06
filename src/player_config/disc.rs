@@ -51,7 +51,7 @@ pub fn detect(path: &Path) -> Result<Detected, Problem> {
         Err(error) => {
             let technical = format!(
                 "Cannot read game files from '{}'. Folder check: {}. Disc/image check: {error}.",
-                path.display(),
+                super::setup_report::display_path(path),
                 folder_error.as_deref().unwrap_or("not a folder")
             );
             let mut cause = problem::classify(&error);
@@ -274,11 +274,11 @@ impl DiscPlan {
     }
     pub fn description(&self, data: &Path) -> String {
         format!(
-            "Setup will copy {} files from '{}' into a new engine folder under '{}', then check the copied files. They use about {}. Your original files stay unchanged and no installer will run.\n\nYou can add your own version 1.4 patch next, or use the files as supplied.{}",
-            self.file_count(),
+            "Setup will copy the game from '{}' ({} files, about {}) into a new folder in:\n{}\nThen it checks the copied files. Your original files stay unchanged and no installer will run.{}",
             super::setup_report::compact_path(&self.source),
-            super::setup_report::compact_path(data),
+            self.file_count(),
             display_size(self.total_bytes),
+            super::setup_report::compact_path(data),
             if interrupted(data) {
                 "\n\nA previous copy was interrupted. Setup will start again in a new folder; partial files will not be used. Old partial files still take disk space."
             } else {

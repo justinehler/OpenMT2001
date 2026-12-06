@@ -2,6 +2,7 @@
 use super::setup_report::{SetupReport, SourceSpec};
 use super::{Config, GamePaths, config_path, version_notice};
 use backend::{Backend, FileDialog, MessageDialog, SystemBackend};
+use found::FoundSource;
 use rfd::{MessageButtons, MessageDialogResult, MessageLevel};
 mod backend;
 use std::path::{Path, PathBuf};
@@ -12,12 +13,15 @@ mod destination;
 mod failure_flow_tests;
 #[cfg(test)]
 mod feedback_tests;
+mod found;
 mod language;
 mod old_copies;
 mod planning;
 mod publication;
 #[cfg(test)]
 mod repair_tests;
+#[cfg(test)]
+mod sequence_tests;
 mod start_folder;
 #[cfg(test)]
 mod startup_files_tests;
@@ -133,6 +137,15 @@ enum Offer {
     Choose,
     Cancel,
 }
+/// A copy about to be made: what to tell the person, and what the button that
+/// starts it says.
+struct CopyOffer<'a> {
+    describe: &'a dyn Fn(&Path) -> String,
+    accept: &'a str,
+    /// A copy made after the game was already copied: the folder chosen for
+    /// the first copy is used again and only the size is confirmed.
+    patch: bool,
+}
 enum PatchChoice {
     Skip,
     File(PathBuf),
@@ -153,6 +166,11 @@ trait Dialogs {
     }
     fn configuration_warning(&mut self, message: &str) {
         eprintln!("{message}");
+    }
+    /// Offered once, before the chooser: a copy of the game that setup found
+    /// by itself. Unattended setup never searches.
+    fn found_source(&mut self) -> FoundSource {
+        FoundSource::Chooser
     }
     fn pick_folder(&mut self) -> Option<PathBuf>;
     fn choose_language(&mut self, _paths: &mut GamePaths) -> Result<bool, String> {
@@ -212,6 +230,33 @@ trait Dialogs {
     fn data_destination(&mut self, default: &Path, _bytes: u64) -> Result<Option<PathBuf>, String> {
         Ok(Some(default.into()))
     }
+    /// Whether the person is asked about a patch for a copy of this version.
+    fn offers_patch(&self, _version: &str) -> bool {
+        true
+    }
+    /// Where a copy goes and whether it starts, as one question: the answer is
+    /// the folder, or `None` when the person cancels.
+    fn copy_place(
+        &mut self,
+        default: &Path,
+        bytes: u64,
+        copy: &CopyOffer,
+    ) -> Result<Option<PathBuf>, String> {
+        let Some(data) = self.data_destination(default, bytes)? else {
+            return Ok(None);
+        };
+        let available = super::disc::available_space(
+            &super::disc::existing_ancestor(&data).map_err(|e| e.to_string())?,
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(self
+            .confirm_disc(&format!(
+                "{}\n\n{} free. Continue? Escape or closing the progress window cancels the copy.",
+                (copy.describe)(&data),
+                super::disc::display_size(available)
+            ))
+            .then_some(data))
+    }
     fn publish_config(&mut self, config: &Config, file: &Path) -> Result<(), String> {
         config.save(file)
     }
@@ -249,6 +294,38 @@ impl<B: Backend> Dialogs for NativeDialogs<'_, B> {
             bytes,
         ))
     }
+    fn offers_patch(&self, version: &str) -> bool {
+        // Nothing a patch brings is missing from a copy that is already 1.4.
+        version != "1.4"
+    }
+    fn copy_place(
+        &mut self,
+        default: &Path,
+        bytes: u64,
+        copy: &CopyOffer,
+    ) -> Result<Option<PathBuf>, String> {
+        if copy.patch
+            && let Some(folder) = self.selected_data.clone()
+            && let Ok(available) = destination::check(&folder, bytes)
+        {
+            let text = format!(
+                "{}\n\n{} free. Escape or closing the progress window cancels the copy.",
+                (copy.describe)(&folder),
+                super::disc::display_size(available)
+            );
+            return Ok(self.confirm_disc(&text).then_some(folder));
+        }
+        Ok(destination::offer(
+            &mut self.backend,
+            &mut self.selected_data,
+            default,
+            bytes,
+            &destination::Offer {
+                describe: copy.describe,
+                accept: copy.accept,
+            },
+        ))
+    }
     fn configuration_warning(&mut self, message: &str) {
         eprintln!("{message}");
         MessageDialog::new()
@@ -257,6 +334,15 @@ impl<B: Backend> Dialogs for NativeDialogs<'_, B> {
             .set_description(message)
             .set_buttons(MessageButtons::Ok)
             .show(&mut self.backend);
+    }
+    fn found_source(&mut self) -> FoundSource {
+        let window = self.backend.searching("Looking for your game");
+        let found = super::locate::find(window);
+        if found.is_empty() {
+            return FoundSource::Chooser;
+        }
+        self.launch.opened_picker();
+        found::offer(&mut self.backend, &found)
     }
     fn pick_folder(&mut self) -> Option<PathBuf> {
         self.launch.opened_picker();
@@ -287,7 +373,7 @@ impl<B: Backend> Dialogs for NativeDialogs<'_, B> {
         loop {
             match MessageDialog::new()
             .set_title("OpenMT2001 optional patch")
-            .set_description(format!("{_source}\n\nOptional: add your own version 1.4 patch (.exe). Setup copies the game into a separate engine folder and applies it there, without running it. Your files stay unchanged. Choose Skip patch to use your current copy."))
+            .set_description(format!("{_source}\n\nOptional: add your own patch for Monopoly Tycoon, the .exe installer for version 1.2, 1.3 or 1.4. A patch fixes problems and adds later content; most people can skip it. Setup reads the patch without running it and makes a separate patched copy; your files stay unchanged. Choose Skip patch to use your current copy."))
             .set_buttons(MessageButtons::YesNoCancelCustom("Choose patch".into(), "Skip patch".into(), "Cancel setup".into()))
             .show(&mut self.backend)
             {
@@ -434,7 +520,7 @@ impl<B: Backend> NativeDialogs<'_, B> {
     }
     fn choose_patch_file(&mut self) -> Option<PathBuf> {
         self.chooser()
-            .set_title("Choose your version 1.4 patch file (it will not be run)")
+            .set_title("Choose your patch file: version 1.2, 1.3 or 1.4 (it will not be run)")
             .add_filter("Patch file (.exe)", &["exe"])
             .pick_file(&mut self.backend)
     }
@@ -574,7 +660,8 @@ fn optional_patch(
     loop {
         let choice = match next_choice.take() {
             Some(choice) => choice,
-            None => dialogs.pick_patch(&source.summary()),
+            None if dialogs.offers_patch(&source.version) => dialogs.pick_patch(&source.summary()),
+            None => PatchChoice::Skip,
         };
         match choice {
             PatchChoice::Cancel => return Ok(None),
@@ -608,15 +695,25 @@ fn optional_patch(
                         continue;
                     }
                 };
-                let Some(data) = dialogs.data_destination(&data_directory()?, plan.total_bytes)?
+                let describe = |data: &Path| {
+                    format!(
+                        "Setup will make a separate patched copy of the game in a new folder in:\n{}\nIt needs about {}. Your game files and the patch stay unchanged.",
+                        super::setup_report::compact_path(data),
+                        super::disc::display_size(plan.total_bytes)
+                    )
+                };
+                let Some(data) = dialogs.copy_place(
+                    &data_directory()?,
+                    plan.total_bytes,
+                    &CopyOffer {
+                        describe: &describe,
+                        accept: "Make patched copy",
+                        patch: true,
+                    },
+                )?
                 else {
                     return Ok(None);
                 };
-                let available = super::disc::available_space(
-                    &super::disc::existing_ancestor(&data).map_err(|e| e.to_string())?,
-                )
-                .map_err(|e| e.to_string())?;
-                if !dialogs.confirm_disc(&format!("Setup needs about {} to prepare a separate patched copy under '{}'; {} free. Your original files and patch stay unchanged. Continue? Escape or closing the progress window cancels the copy.", super::disc::display_size(plan.total_bytes), super::setup_report::compact_path(&data), super::disc::display_size(available))) { return Ok(None); }
                 let mut staged = match dialogs.extract_patch(&plan, &data) {
                     Ok(staged) => staged,
                     Err(error)
@@ -843,12 +940,21 @@ fn resolve_workflow(
             Err(_) => {}
         }
     }
+    let mut search_first = true;
     // A pick that setup offered in place of the rejected one skips the chooser.
     let mut offered: Option<PathBuf> = None;
     loop {
-        let folder = match offered.take() {
-            Some(folder) => folder,
-            None => {
+        let found = if let Some(folder) = offered.take() {
+            FoundSource::Use(folder)
+        } else if std::mem::take(&mut search_first) {
+            dialogs.found_source()
+        } else {
+            FoundSource::Chooser
+        };
+        let folder = match found {
+            FoundSource::Use(folder) => folder,
+            FoundSource::Cancel => return Ok(None),
+            FoundSource::Chooser => {
                 let Some(folder) = dialogs.pick_folder() else {
                     return Ok(None);
                 };
@@ -932,21 +1038,19 @@ fn resolve_workflow(
             }
             super::disc::Detected::Disc(plan) => {
                 let mut import = || -> Result<Option<GamePaths>, String> {
-                    let Some(data) =
-                        dialogs.data_destination(&data_directory()?, plan.total_bytes)?
+                    let describe = |data: &Path| plan.description(data);
+                    let Some(data) = dialogs.copy_place(
+                        &data_directory()?,
+                        plan.total_bytes,
+                        &CopyOffer {
+                            describe: &describe,
+                            accept: "Copy game files",
+                            patch: false,
+                        },
+                    )?
                     else {
                         return Ok(None);
                     };
-                    let available = super::disc::available_space(
-                        &super::disc::existing_ancestor(&data).map_err(|e| e.to_string())?,
-                    )
-                    .map_err(|e| e.to_string())?;
-                    if !dialogs.confirm_disc(&format!(
-                        "{}\n\n{} free. Continue? Escape or closing the progress window cancels the copy.",
-                        plan.description(&data), super::disc::display_size(available)
-                    )) {
-                        return Ok(None);
-                    }
                     let mut staged = dialogs.extract_disc(&plan, &data)?;
                     staged.watch_publication(path);
                     let busy = dialogs.working("Checking the copied game files");

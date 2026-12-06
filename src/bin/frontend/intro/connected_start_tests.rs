@@ -1413,13 +1413,13 @@ fn options_quit(
         )
         .unwrap();
     // The finish settled the network before anything else (0x4e10c0,
-    // 0x450470): no link, and this peer's city goes to the menu.
+    // 0x450470): no link, and this peer's city goes to the session list.
     assert!(session.connected.is_none(), "Options > Quit kept the link");
     assert!(!frame.policy.scheduler.network_enabled);
     assert_eq!(
         frame.status(session).result_review,
         Some(crate::live_host::ResultReview::Menu(
-            crate::live_host::ResultMenu::Main
+            crate::live_host::ResultMenu::Sessions
         ))
     );
 }

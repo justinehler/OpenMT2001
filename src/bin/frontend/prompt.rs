@@ -425,6 +425,42 @@ impl Assets {
         state.literal_body = Some(error_glyphs(&self.strings, message)?);
         self.prepare(renderer, &state)
     }
+    /// A notice with the engine's own title and text (plain ASCII), for the
+    /// front end's failures that no language row describes. Like
+    /// `prepare_notice` it has one button and no timeout.
+    pub fn prepare_titled_notice(
+        &self,
+        renderer: &Renderer,
+        title: &str,
+        message: &str,
+    ) -> Result<PreparedScene, String> {
+        // Literal prompt text consumes `%` escapes: a map name may hold one.
+        let literal = |text: &str| -> std::sync::Arc<[u8]> {
+            let mut bytes = Vec::with_capacity(text.len());
+            for byte in text.bytes() {
+                bytes.push(byte);
+                if byte == b'%' {
+                    bytes.push(byte);
+                }
+            }
+            bytes.into()
+        };
+        let mut state = State::default();
+        state.submit(Request {
+            script: Some(ScriptText {
+                title: Some(literal(title)),
+                body: Some(literal(message)),
+                format_value: 0,
+                timeout: false,
+            }),
+            dialog: None,
+            title: 0,
+            body: 0,
+            dismissal_id: 0,
+            card: None,
+        });
+        self.prepare(renderer, &state)
+    }
     pub fn prepare_dialog(
         &self,
         renderer: &Renderer,

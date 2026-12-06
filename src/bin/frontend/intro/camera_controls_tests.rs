@@ -193,6 +193,68 @@ fn prompt_keeps_physical_camera_keys_and_drag_with_independent_tutorial_gate() {
     }
 }
 
+/// The 3D view rotation lesson calls `Interface.DisableAllControls` and
+/// `Interface.DisableAll3DPicking` but not `Interface.DisableCameraControl`, so
+/// the player's right-button drag must still reach the camera.
+#[test]
+fn disable_all_controls_leaves_the_right_button_drag_for_the_camera() {
+    for (all_disabled, camera_disabled) in [(false, false), (true, false), (true, true)] {
+        let mut view = inspection();
+        view.camera_ui = None;
+        let mut status = crate::live_host::Status::routing_test_fixture();
+        status.tutorial_session = true;
+        status.tutorial_controls.all_disabled = all_disabled;
+        status.tutorial_controls.picking_disabled = all_disabled;
+        status.tutorial_controls.camera_disabled = camera_disabled;
+        view.live_status = Some(status);
+        let mut physical = camera_live::PhysicalInput::default();
+        for sample in [
+            PhysicalSample::Button {
+                button: MouseButton::Right,
+                down: true,
+            },
+            PhysicalSample::Motion([9., -7.]),
+        ] {
+            project_camera_sample(&mut physical, Some(&mut view), sample).unwrap();
+        }
+        assert_eq!(
+            view.drag == [9, -7],
+            !camera_disabled,
+            "all_disabled={all_disabled} camera_disabled={camera_disabled}"
+        );
+        let disabled =
+            camera_input_disabled(view.live_status.as_ref().map(|s| s.tutorial_controls));
+        assert_eq!(disabled, camera_disabled);
+        let mut controls = controls();
+        let before = controls;
+        let mut building_angle = controls.angle;
+        let mut inertia = openmt2001::camera::BlockCameraInertia::new([0.; 3], [0.; 3]);
+        legacy_camera_callback(
+            LegacyCamera {
+                controls: &mut controls,
+                building_angle: &mut building_angle,
+                building_camera: false,
+                build_visible: false,
+                saved_camera: false,
+                inertia: &mut inertia,
+            },
+            CameraCallbackInput {
+                keys: view.keys,
+                drag: view.drag,
+                buttons: physical.snapshot().unwrap().1,
+            }
+            .gated(disabled),
+            43,
+            false,
+            false,
+        )
+        .unwrap();
+        // Right button alone rotates and tilts the block camera.
+        assert_eq!(controls.angle == before.angle, camera_disabled);
+        assert_eq!(controls.height == before.height, camera_disabled);
+    }
+}
+
 #[test]
 fn flight_keeps_physical_controls_through_chat_text_focus_and_modals_but_ctrl_stops_it() {
     for ui in 0..5 {
