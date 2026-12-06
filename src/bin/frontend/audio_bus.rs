@@ -4,18 +4,114 @@
 //! until combined preference/source gain and application timing are implemented.
 use rodio::{mixer::Mixer, source::Zero};
 use std::{
+    any::Any,
     sync::mpsc::{self, Receiver, Sender, TryRecvError},
     time::{Duration, Instant},
 };
 
 const OUTPUT_OPEN_TIMEOUT: Duration = Duration::from_secs(3);
 
+/// The one thread that opens, uses and closes every host audio stream.
+///
+/// Buses used to start a thread each, and those threads opened and closed
+/// WASAPI streams at the same moment, and exited (running COM's per-thread
+/// shutdown) while another bus's thread was in the middle of an open. On
+/// Windows that crashed the process inside already unloaded audio DLLs and the
+/// COM RPC client (STATUS_ACCESS_VIOLATION, #1449). Here every open and every
+/// close runs one after another on a single thread that never exits, so COM
+/// stays initialised for the whole process. Each bus still owns its own
+/// stream and closes it when it is dropped, so a player who unplugs
+/// headphones or switches output gets a fresh stream from the next bus that
+/// starts. A backend that hangs on open holds up later opens (those buses go
+/// silent after the open timeout), as one hung worker held up its own bus.
+mod device_thread {
+    use std::{
+        any::Any,
+        cell::RefCell,
+        collections::HashMap,
+        sync::{
+            OnceLock,
+            atomic::{AtomicU64, Ordering},
+            mpsc::{self, Sender},
+        },
+    };
+
+    type Job = Box<dyn FnOnce() + Send>;
+    enum Command {
+        Run(Job),
+        Close(u64),
+    }
+
+    thread_local! {
+        // Streams cannot move between threads on every platform, so they stay
+        // where they were opened.
+        static STREAMS: RefCell<HashMap<u64, Box<dyn Any>>> = RefCell::new(HashMap::new());
+    }
+
+    fn sender() -> Option<&'static Sender<Command>> {
+        static SENDER: OnceLock<Option<Sender<Command>>> = OnceLock::new();
+        SENDER
+            .get_or_init(|| {
+                let (commands, receiver) = mpsc::channel::<Command>();
+                std::thread::Builder::new()
+                    .name("audio-output".into())
+                    .spawn(move || {
+                        for command in receiver {
+                            match command {
+                                Command::Run(job) => {
+                                    // A failed open must not end the thread
+                                    // every later bus depends on.
+                                    let _ =
+                                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
+                                }
+                                Command::Close(id) => {
+                                    let stream = STREAMS.with(|s| s.borrow_mut().remove(&id));
+                                    drop(stream);
+                                }
+                            }
+                        }
+                    })
+                    .ok()
+                    .map(|_| commands)
+            })
+            .as_ref()
+    }
+
+    /// Queue `job` on the device thread. False if that thread cannot run.
+    pub(super) fn run(job: impl FnOnce() + Send + 'static) -> bool {
+        sender().is_some_and(|commands| commands.send(Command::Run(Box::new(job))).is_ok())
+    }
+
+    pub(super) fn next_id() -> u64 {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    }
+
+    /// Called from a job: keep `stream` open until its bus closes it.
+    pub(super) fn keep(id: u64, stream: Box<dyn Any>) {
+        STREAMS.with(|s| s.borrow_mut().insert(id, stream));
+    }
+
+    /// Closes the stream with this id on the device thread when dropped.
+    pub(super) struct CloseOnDrop(pub(super) u64);
+    impl Drop for CloseOnDrop {
+        fn drop(&mut self) {
+            if let Some(commands) = sender() {
+                let _ = commands.send(Command::Close(self.0));
+            }
+        }
+    }
+}
+
 /// Device backends can block while probing or closing an unavailable output.
-/// Keep both operations on the worker, including on platforms whose stream
-/// handles cannot move between threads. Dropping a bus never joins the worker.
+/// Keep both operations off the cue thread, and on the thread that opened the
+/// stream, including on platforms whose stream handles cannot move between
+/// threads. Dropping a bus never joins the worker.
 struct OutputProbe<T> {
     ready: Option<Receiver<T>>,
-    lifetime: Option<Sender<()>>,
+    /// Dropping this closes the stream: it ends the private worker of
+    /// `start_with`, or queues the close on the device thread.
+    lifetime: Option<Box<dyn Any + Send>>,
     attempted: bool,
     started: Option<Instant>,
     /// Past the open timeout: cues are no longer held, but a late device still connects.
@@ -38,6 +134,9 @@ impl<T> OutputProbe<T> {
     }
 }
 impl<T: Send + 'static> OutputProbe<T> {
+    /// Open on a worker of this probe's own: for tests that stand in for a
+    /// device. The real host device goes through `start_on_device_thread`.
+    #[cfg(test)]
     fn start_with<K>(&mut self, open: impl FnOnce() -> Option<(T, K)> + Send + 'static) {
         if !self.attempted {
             // Cache failure for this bus's lifetime, as before. Repeated cues
@@ -64,15 +163,54 @@ impl<T: Send + 'static> OutputProbe<T> {
             {
                 self.started = Some(Instant::now());
                 self.ready = Some(ready_rx);
-                self.lifetime = Some(lifetime_tx);
+                self.lifetime = Some(Box::new(lifetime_tx));
             }
         }
     }
+    /// Open on the process-wide device thread, one open or close at a time.
+    fn start_on_device_thread<K: 'static>(
+        &mut self,
+        open: impl FnOnce() -> Option<(T, K)> + Send + 'static,
+    ) {
+        if !self.attempted {
+            self.attempted = true;
+            let (ready_tx, ready_rx) = mpsc::channel();
+            let id = device_thread::next_id();
+            let queued = device_thread::run(move || {
+                let opened = {
+                    let _diagnostic = openmt2001::stall::register("audio-output/probe");
+                    let _stage = openmt2001::stall_stage!("audio output open");
+                    open()
+                };
+                if let Some((output, stream)) = opened {
+                    device_thread::keep(id, Box::new(stream));
+                    // A bus dropped meanwhile has its close queued behind us.
+                    let _ = ready_tx.send(output);
+                }
+            });
+            if queued {
+                self.started = Some(Instant::now());
+                self.ready = Some(ready_rx);
+                self.lifetime = Some(Box::new(device_thread::CloseOnDrop(id)));
+            }
+        }
+    }
+    #[cfg(test)]
     fn poll_with<K>(
         &mut self,
         open: impl FnOnce() -> Option<(T, K)> + Send + 'static,
     ) -> Option<T> {
         self.start_with(open);
+        self.poll()
+    }
+    fn poll_on_device_thread<K: 'static>(
+        &mut self,
+        open: impl FnOnce() -> Option<(T, K)> + Send + 'static,
+    ) -> Option<T> {
+        self.start_on_device_thread(open);
+        self.poll()
+    }
+    fn poll(&mut self) -> Option<T> {
         match self.ready.as_ref()?.try_recv() {
             Ok(output) => {
                 self.ready = None;
@@ -155,7 +293,7 @@ impl Bus {
     }
     pub fn mixer(&mut self) -> Option<&Mixer> {
         if self.mixer.is_none()
-            && let Some(output) = self.output.poll_with(|| {
+            && let Some(output) = self.output.poll_on_device_thread(|| {
                 let stream = rodio::OutputStreamBuilder::open_default_stream().ok()?;
                 let output = OpenedOutput {
                     mixer: stream.mixer().clone(),
@@ -233,6 +371,115 @@ impl Bus {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Stands in for a stream: records the thread that closes it.
+    struct FakeStream(std::sync::mpsc::Sender<std::thread::ThreadId>);
+    impl Drop for FakeStream {
+        fn drop(&mut self) {
+            let _ = self.0.send(std::thread::current().id());
+        }
+    }
+
+    #[test]
+    fn every_open_and_close_runs_alone_on_the_one_device_thread() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+        let inside = Arc::new(AtomicUsize::new(0));
+        let overlaps = Arc::new(AtomicUsize::new(0));
+        let (open_threads_tx, open_threads) = mpsc::channel();
+        let (close_threads_tx, close_threads) = mpsc::channel();
+        let mut probes = Vec::new();
+        for _ in 0..8 {
+            let mut probe = OutputProbe::<()>::default();
+            let (inside, overlaps) = (inside.clone(), overlaps.clone());
+            let (open_threads_tx, close_threads_tx) =
+                (open_threads_tx.clone(), close_threads_tx.clone());
+            probe.start_on_device_thread(move || {
+                if inside.fetch_add(1, Ordering::SeqCst) != 0 {
+                    overlaps.fetch_add(1, Ordering::SeqCst);
+                }
+                open_threads_tx.send(std::thread::current().id()).unwrap();
+                std::thread::sleep(Duration::from_millis(3));
+                inside.fetch_sub(1, Ordering::SeqCst);
+                Some(((), FakeStream(close_threads_tx)))
+            });
+            probes.push(probe);
+        }
+        for probe in &probes {
+            probe
+                .ready
+                .as_ref()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(10))
+                .unwrap();
+        }
+        // Closing every bus at once queues eight closes behind each other.
+        drop(probes);
+        drop(close_threads_tx);
+        let closed: Vec<_> = close_threads.iter().collect();
+        assert_eq!(closed.len(), 8);
+        let opened: Vec<_> = open_threads.try_iter().collect();
+        assert!(opened.iter().chain(&closed).all(|t| *t == opened[0]));
+        assert_eq!(overlaps.load(Ordering::SeqCst), 0, "two opens overlapped");
+    }
+
+    #[test]
+    fn a_failing_open_does_not_end_the_device_thread() {
+        let mut broken = OutputProbe::<()>::default();
+        broken.start_on_device_thread(|| -> Option<((), ())> { panic!("simulated open failure") });
+        assert!(matches!(
+            broken
+                .ready
+                .as_ref()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(10)),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        ));
+        let mut next = OutputProbe::<()>::default();
+        next.start_on_device_thread(|| Some(((), ())));
+        next.ready
+            .as_ref()
+            .unwrap()
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the device thread ended after a failed open");
+    }
+
+    /// Opens the real default device from six buses at once, the way the game
+    /// does at start-up: each bus opens, plays a short silent buffer and is
+    /// dropped at a different moment, so streams are used while others open
+    /// and close. A runner without an audio device must report it unavailable
+    /// to every bus rather than crash the process.
+    #[test]
+    fn buses_opening_using_and_closing_the_host_device_together_do_not_crash() {
+        if !cfg!(windows) {
+            return;
+        }
+        use rodio::Source;
+        let buses: Vec<_> = (0..6u64)
+            .map(|index| {
+                std::thread::spawn(move || {
+                    let mut bus = Bus::new();
+                    let deadline = Instant::now() + Duration::from_secs(10);
+                    while bus.output_pending() && Instant::now() < deadline {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    let available = bus.mixer().is_some();
+                    if let Some(mixer) = bus.mixer() {
+                        let sink = rodio::Sink::connect_new(mixer);
+                        sink.append(Zero::new(2, 44100).take_duration(Duration::from_millis(200)));
+                        std::thread::sleep(Duration::from_millis(30 * index));
+                        drop(bus);
+                        drop(sink);
+                    }
+                    available
+                })
+            })
+            .collect();
+        let results: Vec<bool> = buses.into_iter().map(|b| b.join().unwrap()).collect();
+        assert_eq!(results.len(), 6);
+    }
     #[test]
     fn unavailable_output_is_probed_once_across_repeated_cues() {
         use std::sync::{
@@ -366,7 +613,7 @@ mod tests {
     fn already_completed_output_connects_before_releasing_first_cue() {
         let (output, mut source) = rodio::mixer::mixer(1, 22_050);
         let (ready_tx, ready_rx) = mpsc::channel();
-        let (lifetime_tx, _lifetime_rx) = mpsc::channel();
+        let (lifetime_tx, _lifetime_rx) = mpsc::channel::<()>();
         assert!(
             ready_tx
                 .send(OpenedOutput {
@@ -381,7 +628,7 @@ mod tests {
         let mut bus = Bus::new();
         bus.output = OutputProbe {
             ready: Some(ready_rx),
-            lifetime: Some(lifetime_tx),
+            lifetime: Some(Box::new(lifetime_tx)),
             attempted: true,
             ..OutputProbe::default()
         };
