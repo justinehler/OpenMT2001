@@ -787,3 +787,239 @@ fn business_world_click_keeps_retained_selector_through_permission_reply() {
         }
     }
 }
+
+// ---- Player pause (#1509): 0x4ba580 freezes the widget traversal, not the world pick.
+
+fn paused_fixture() -> (
+    Inspection,
+    crate::selection::Assets,
+    crate::time_panel::Assets,
+) {
+    let (mut view, assets) = fixture();
+    let mut status = crate::live_host::Status::routing_test_fixture();
+    status.interface_input_enabled = false;
+    view.live_status = Some(status);
+    view.selected = None;
+    view.hovered = None;
+    view.operations.building = None;
+    view.world_pointer = Some([640, 480]);
+    (
+        view,
+        assets,
+        crate::time_panel::Assets::routing_test_fixture(),
+    )
+}
+
+fn paused_click(
+    view: &mut Inspection,
+    assets: &crate::selection::Assets,
+    time: &crate::time_panel::Assets,
+) {
+    let physical = camera_live::PhysicalInput::default();
+    for pressed in [true, false] {
+        view.paused_mouse(assets, &physical, time, None, MouseButton::Left, pressed);
+    }
+}
+
+fn attach_camera(view: &mut Inspection) -> mpsc::Receiver<FreshRequest> {
+    let epoch = crate::intro::citizen::tests::epoch();
+    let (sender, requests) = mpsc::channel();
+    view._fresh_session = Some(sender);
+    let (publisher, _reader) = crate::save_menu::camera_source::channel(epoch);
+    let initial =
+        camera_producer::Initial::prepare(None, None, camera_producer::Controls::read(view))
+            .unwrap();
+    let mut parked = Some(camera_producer::new_process_owner().unwrap());
+    view.camera_producer =
+        Some(camera_producer::Producer::attach(&mut parked, publisher, &initial).unwrap());
+    view.camera_epoch = Some(epoch);
+    requests
+}
+
+/// The status fixture carries tutorial pick state, so the turn may travel as
+/// a picked turn; both are the selection's camera/UI suffix.
+fn camera_request(
+    requests: &mpsc::Receiver<FreshRequest>,
+) -> Option<(
+    camera_producer::Turn,
+    mpsc::Sender<Result<camera_producer::Payload, String>>,
+)> {
+    match requests.try_recv().ok()? {
+        FreshRequest::CameraTurn { turn, reply }
+        | FreshRequest::PickedCameraTurn { turn, reply, .. } => Some((turn, reply)),
+        _ => None,
+    }
+}
+
+#[test]
+fn paused_click_on_a_block_selects_it_and_produces_the_camera_event() {
+    let (mut view, assets, time) = paused_fixture();
+    // Pavement only: the click picks the block, not a building in it.
+    view.scene.inspection_buildings.clear();
+    let requests = attach_camera(&mut view);
+    assert!(!view.interface_input_enabled());
+    paused_click(&mut view, &assets, &time);
+    let (turn, reply) =
+        camera_request(&requests).expect("a paused block click queues its camera turn");
+    let (payload, completed) =
+        camera_producer::tests::selection_payload(turn, camera_producer::Resolved::Local);
+    reply.send(Ok(payload)).unwrap();
+    view.service_camera_turns(&assets, None);
+    assert_eq!(completed.try_recv().unwrap(), Ok(vec![]));
+    assert_eq!(
+        view.selected,
+        Some(Hit {
+            category: 0,
+            building: None
+        })
+    );
+    assert!(view.camera_turns.is_empty());
+    assert!(view.save_dialog.message.is_none());
+    assert!(!view.interface_input_enabled(), "the clock stays stopped");
+    assert_eq!(
+        view.mouse_buttons, [false; 2],
+        "no drag survives a paused click"
+    );
+}
+
+#[test]
+fn paused_click_on_a_block_selects_without_a_camera_producer_too() {
+    for strategic in [false, true] {
+        let (mut view, assets, time) = paused_fixture();
+        view.strategic = strategic;
+        paused_click(&mut view, &assets, &time);
+        assert_eq!(
+            view.selected,
+            Some(Hit {
+                category: 0,
+                building: (!strategic).then_some(0)
+            })
+        );
+    }
+}
+
+#[test]
+fn paused_second_click_selects_another_block() {
+    let (mut view, assets, time) = paused_fixture();
+    view.scene.inspection_buildings.clear();
+    let mut blocks = assets.blocks.clone();
+    blocks.push(openmt2001::board::Block {
+        id: 1,
+        name: "Beta Street".into(),
+        center: [300., 0.],
+        ..blocks[0].clone()
+    });
+    let assets = crate::selection::Assets::descriptor_test_assets(blocks, [0; 116]);
+    paused_click(&mut view, &assets, &time);
+    assert_eq!(view.selected.map(|hit| hit.category), Some(0));
+    view.camera = CameraSample {
+        eye: [300., 5., -100.],
+        target: [300., 5., 0.],
+        up: [0., 1., 0.],
+        vertical_fov: 45.,
+    };
+    view.double_click.clear();
+    paused_click(&mut view, &assets, &time);
+    assert_eq!(view.selected.map(|hit| hit.category), Some(1));
+}
+
+#[test]
+fn paused_double_click_selects_but_does_not_run_the_pick_action() {
+    let (mut view, assets, time) = paused_fixture();
+    let started = Instant::now();
+    view.started = started;
+    view.cursor = Some([640., 480.]);
+    paused_click(&mut view, &assets, &time);
+    paused_click(&mut view, &assets, &time);
+    assert!(view.selected.is_some());
+    assert!(
+        view.adjustment.is_none(),
+        "0x4ba580 gates the picked-object action while paused"
+    );
+}
+
+#[test]
+fn paused_clicks_on_panels_icons_tabs_speed_and_minimap_stay_inert() {
+    let (mut view, assets, time) = paused_fixture();
+    let requests = attach_camera(&mut view);
+    view.scene.inspection_buildings.clear();
+    view.live_status.as_mut().unwrap().time_display.visible = true;
+    view.live_status.as_mut().unwrap().player_panels[0] = true;
+    view.navigator_bounds = [20., 20., 100., 100.];
+    view.detail_bounds = [200., 20., 240., 60.];
+    view.toolbar_regions = [Some([300., 20., 340., 60.]), None, None];
+    let cases = [
+        ("speed button", [1210, 910]),
+        ("clock panel", [1100, 900]),
+        ("minimap", [100, 100]),
+        ("block panel tab", [440, 80]),
+        ("side icon", [640, 80]),
+    ];
+    for (name, point) in cases {
+        view.pointer = Some(point);
+        paused_click(&mut view, &assets, &time);
+        assert_eq!(
+            view.selected, None,
+            "{name} must not select the block behind it"
+        );
+        assert!(requests.try_recv().is_err(), "{name} queued a request");
+    }
+    // The same press on bare ground still selects: the gate is the occupancy.
+    view.pointer = Some([640, 480]);
+    paused_click(&mut view, &assets, &time);
+    assert!(camera_request(&requests).is_some());
+}
+
+#[test]
+fn paused_click_is_refused_when_input_is_suppressed_not_player_paused() {
+    let (mut view, assets, time) = paused_fixture();
+    view.live_status.as_mut().unwrap().input_suppressed = true;
+    paused_click(&mut view, &assets, &time);
+    assert_eq!(view.selected, None, "0x8b0700 cuts the whole branch");
+    view.live_status.as_mut().unwrap().input_suppressed = false;
+    paused_click(&mut view, &assets, &time);
+    assert!(view.selected.is_some());
+}
+
+#[test]
+fn paused_click_with_all_tutorial_controls_disabled_selects_nothing() {
+    let (mut view, assets, time) = paused_fixture();
+    view.live_status
+        .as_mut()
+        .unwrap()
+        .tutorial_controls
+        .all_disabled = true;
+    paused_click(&mut view, &assets, &time);
+    assert_eq!(view.selected, None);
+}
+
+#[test]
+fn paused_shift_click_on_a_resident_selects_it() {
+    std::thread::Builder::new()
+        .stack_size(16 * 1024 * 1024)
+        .spawn(|| {
+            let (mut view, requests) = resident_input_view();
+            let mut status = crate::live_host::Status::routing_test_fixture();
+            status.interface_input_enabled = false;
+            view.live_status = Some(status);
+            let (_pool, snapshot) = citizen::snapshot_fixture();
+            let mut physical = camera_live::PhysicalInput::default();
+            physical.key(
+                winit::keyboard::PhysicalKey::Code(winit::keyboard::KeyCode::ShiftLeft),
+                true,
+            );
+            view.pointer = None;
+            view.world_pointer = Some([640, 480]);
+            let assets = crate::selection::Assets::descriptor_test_assets(vec![], [0; 116]);
+            let time = crate::time_panel::Assets::routing_test_fixture();
+            for down in [true, false] {
+                view.paused_mouse(&assets, &physical, &time, None, MouseButton::Left, down);
+            }
+            reply_resident(&mut view, &requests, snapshot);
+            assert!(view.citizen.active.is_some());
+            assert!(!view.interface_input_enabled(), "the clock stays stopped");
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
