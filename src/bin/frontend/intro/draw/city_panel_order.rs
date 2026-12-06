@@ -9,6 +9,26 @@ use super::camera_live::{
 
 const AUCTION_NOTICE: PanelId = PanelId::OtherPrimary(8);
 
+/// Which part of the one retained locator scene a primary panel paints.
+/// 0x574488 (D, the sun projection panel) owns the map markers: block
+/// footprints, civic icons and short labels, resident dots, selection corners.
+/// 0x58e8d0 (C, the city window) owns the locator body. They are separate
+/// panels in the primary list, D registered first (drawn first, under every
+/// popup) and C near the end, so the retained scene is drawn in two parts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum LocatorPart {
+    MapMarkers,
+    Body,
+}
+
+pub(super) fn locator_part(id: PanelId) -> Option<LocatorPart> {
+    match id {
+        PanelId::D => Some(LocatorPart::MapMarkers),
+        PanelId::C => Some(LocatorPart::Body),
+        _ => None,
+    }
+}
+
 pub(super) fn tail(graph: Option<&UiGraphState>, auction_visible: bool) -> Option<PanelId> {
     if let Some(graph) = graph {
         let group = graph.group(Group::Primary);
@@ -56,6 +76,35 @@ mod tests {
             at = previous(graph, auction, id).unwrap();
         }
         out
+    }
+
+    #[test]
+    fn map_markers_paint_below_the_prompt_and_the_locator_body_above_it() {
+        // 0x43cb40 paints tail to head; prompt 0x575d98 is OtherPrimary(9).
+        let prompt = PanelId::OtherPrimary(9);
+        for auction in [false, true] {
+            let order = draw_list(None, auction);
+            let at = |wanted| {
+                order
+                    .iter()
+                    .position(|&id| locator_part(id) == Some(wanted))
+                    .unwrap()
+            };
+            let prompt_at = order.iter().position(|&id| id == prompt).unwrap();
+            assert!(at(LocatorPart::MapMarkers) < prompt_at);
+            assert!(prompt_at < at(LocatorPart::Body));
+        }
+        let mut graph = ui_graph::refresh_fixture([0; 600]);
+        let group = graph.group_mut(Group::Primary);
+        group.enabled = 1;
+        group.links = Links::synthetic_draw_order(&PRIMARY.map(|entry| entry.id));
+        let order = draw_list(Some(&graph), false);
+        let prompt_at = order.iter().position(|&id| id == prompt).unwrap();
+        let markers = order
+            .iter()
+            .position(|&id| locator_part(id) == Some(LocatorPart::MapMarkers))
+            .unwrap();
+        assert!(markers < prompt_at);
     }
 
     #[test]
