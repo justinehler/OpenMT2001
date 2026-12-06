@@ -49,13 +49,17 @@ manager; for Fedora/openSUSE, use openmt2001-linux-x86_64.rpm. Then launch
 OpenMT2001 from your app menu. Portable: extract
 openmt2001-linux-x86_64.tar.gz and keep its files together.
 Use a recent distribution.
-[[LINUX-MIN-DISTRO]]
-[[LINUX-LAUNCHER]]
+This build needs glibc 2.35 or newer: Ubuntu 22.04, Debian 12, Fedora 36,
+Linux Mint 21 and anything newer. You also need a graphics driver with Vulkan.
+The portable archive includes OpenMT2001.desktop; if your file manager asks,
+allow it to launch, and it starts the game from its own folder.
 You can also run ./openmt2001 in a terminal. On first start from a terminal,
 use ./openmt2001 --setup to open setup; without it, missing game paths produce
 text explaining how to run setup. Later terminal launches use saved paths.
 Linux needs ALSA, xkbcommon, an XDG Desktop Portal backend for file pickers,
 and zenity for setup messages. Install them with your package manager.
+If you double-click OpenMT2001 and nothing appears, zenity is probably
+missing: install it and start again.
 @@ setup
 FIRST START
 A setup window asks you to pick your installed game folder, disc or ISO.
@@ -109,7 +113,10 @@ Finder launch logs are in ~/Library/Logs/OpenMT2001/openmt2001.log
 (previous log: openmt2001.previous.log). In Finder, use Go > Go to Folder
 and enter ~/Library/Logs/OpenMT2001 to find them.
 @@ windows-log
-[[WINDOWS-LOG]]
+Windows keeps a log of every start in
+%LOCALAPPDATA%\OpenMT2001\openmt2001.log
+(paste this into the File Explorer address bar). Start-up errors are also
+shown in a message box.
 @@ linux-log
 Linux has no automatic launcher log file. Run from a terminal to read startup
 errors; add --setup if you need the setup window.

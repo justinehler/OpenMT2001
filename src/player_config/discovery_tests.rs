@@ -215,8 +215,8 @@ fn source_failures_keep_diagnoses_and_explain_detected_version_support() {
     let source =
         super::super::setup_report::SourceSpec::inspect(&paths.assets, &paths, true).unwrap();
     let report = super::super::setup_report::SetupReport::inspect(source, &paths).unwrap();
-    assert!(report.description().contains("unverified"));
-    assert!(report.description().contains("1.0, 1.2, 1.3, 1.4"));
+    assert!(report.details().contains("unverified"));
+    assert!(report.details().contains("1.0, 1.2, 1.3, 1.4"));
     fs::write(&paths.executable, []).unwrap();
     let error = paths.validate().unwrap_err();
     assert!(error.contains("Game version: unrecognized"), "{error}");

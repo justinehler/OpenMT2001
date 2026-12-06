@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Known issues (check here first)
+    url: https://github.com/justinehler/OpenMT2001/blob/main/docs/KNOWN-ISSUES.md
+    about: The list of problems we already know about in the alpha, in plain words.
+  - name: Support and what to expect
+    url: https://github.com/justinehler/OpenMT2001/blob/main/SUPPORT.md
+    about: What the project can and cannot help with. There is no guaranteed reply time.

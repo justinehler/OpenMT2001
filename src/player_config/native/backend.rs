@@ -32,6 +32,9 @@ pub(super) struct MessageDialog {
     pub description: String,
     pub level: MessageLevel,
     pub buttons: MessageButtons,
+    /// Long text that a helper may show in a scrolling area, so its buttons
+    /// stay on screen. It is not cut short.
+    pub scrollable: bool,
 }
 impl MessageDialog {
     pub fn new() -> Self {
@@ -40,7 +43,12 @@ impl MessageDialog {
             description: String::new(),
             level: MessageLevel::Info,
             buttons: MessageButtons::Ok,
+            scrollable: false,
         }
+    }
+    pub fn set_scrollable(mut self, scrollable: bool) -> Self {
+        self.scrollable = scrollable;
+        self
     }
     pub fn set_title(mut self, title: impl Into<String>) -> Self {
         self.title = title.into();
@@ -59,7 +67,9 @@ impl MessageDialog {
         self
     }
     pub fn show(mut self, backend: &mut impl Backend) -> MessageDialogResult {
-        self.shorten_if_needed(backend);
+        if !self.scrollable {
+            self.shorten_if_needed(backend);
+        }
         if cfg!(windows) {
             self.explain_standard_buttons();
         }

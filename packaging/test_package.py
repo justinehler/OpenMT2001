@@ -130,11 +130,9 @@ class PackagingTests(unittest.TestCase):
                         package.archive(root, target)
                     guide.write_bytes(contents)
 
-    def test_list_unresolved_start_guide_markers(self):
-        # Informational until the release lead resolves these; do not gate CI.
-        template = Path(package.__file__).with_name("START-HERE.txt")
-        markers = sorted(set(re.findall(r"\[\[[^\]\r\n]+\]\]", template.read_text())))
-        print("Start guide markers remaining: " + (", ".join(markers) or "none"))
+    def test_start_guide_template_has_no_unresolved_markers(self):
+        # A stranger reads this file: no [[TODO]] marker may ship in any archive.
+        package.check_no_markers(Path(package.__file__).with_name("START-HERE.txt"))
 
     def test_release_marker_gate_rejects_unresolved_and_accepts_finished_text(self):
         with tempfile.TemporaryDirectory() as directory:
