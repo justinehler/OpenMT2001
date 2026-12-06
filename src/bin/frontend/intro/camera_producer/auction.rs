@@ -142,4 +142,44 @@ mod tests {
         assert_eq!(camera.up, city.up);
         Ok(())
     }
+
+    /// A player in Strategic View when an auction room opens keeps a coherent
+    /// camera publication: the original leaves the interface in the room mode
+    /// (0x465330) and restores the retained mode at the end (0x464e30 path),
+    /// while the raw primary is the room camera, kind 16, in between.
+    #[test]
+    fn strategic_view_survives_auction_entry_and_return_without_poisoning_the_producer()
+    -> Result<(), String> {
+        let (publisher, reader) = crate::save_menu::camera_source::routing_test_fixture();
+        let initial = Initial::prepare(None, Some(0), super::super::tests::fresh())?;
+        let mut parked = Some(new_process_owner()?);
+        let mut producer = Producer::attach(&mut parked, publisher, &initial)?;
+        let strategic = crate::navigation::strategic_camera(0.);
+        let entered = producer.navigate(initial.active, None, strategic)?;
+        assert!(entered.strategic);
+        producer.commit(entered.active.camera, 3)?;
+        let before = reader.read_serial(0)?;
+        assert_eq!((before.interface_mode(), producer.kind()), (3, 4));
+
+        let mut camera = entered.active.camera;
+        assert_eq!(producer.activate_auction(&mut camera)?, 0);
+        assert_eq!(producer.kind(), 16);
+        // Every ordinary UI pass (key, click, Finance icon) re-publishes the
+        // view with the interface mode that will be restored.
+        producer.commit(camera, 3)?;
+        assert!(producer.error().is_none());
+        let room = reader.read_serial(0)?;
+        assert_eq!(room.interface_mode(), 3);
+        assert_eq!(
+            u32::from_le_bytes(room.capture().records()[0][..4].try_into().unwrap()),
+            16
+        );
+
+        producer.restore_auction(&mut camera)?;
+        producer.commit(camera, 3)?;
+        assert_eq!(producer.kind(), 4);
+        assert!(producer.error().is_none());
+        assert_eq!(reader.read_serial(0)?.capture(), before.capture());
+        producer.retire().1
+    }
 }
