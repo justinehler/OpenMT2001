@@ -353,10 +353,12 @@ fn original_auction_panel_resources() {
                     openmt2001::auction_panel::Footprint {
                         grid: [0, 0, 2, 3],
                         character: Some(2),
+                        caption: None,
                     },
                     openmt2001::auction_panel::Footprint {
                         grid: [4, 1, 6, 6],
                         character: None,
+                        caption: None,
                     },
                 ],
                 ..maps
@@ -413,8 +415,34 @@ pub struct View {
     key: Option<(openmt2001::auction_panel::Auction, Option<usize>, bool)>,
     pub prepared: Option<PreparedScene>,
     projection: Projection,
+    /// The formatted caption of the building last hovered in the block layout.
+    building_caption: Option<(openmt2001::auction_panel::BuildingCaption, Vec<u8>)>,
 }
 impl View {
+    /// The text for a hovered building, formatted once while it stays hovered.
+    pub fn building_caption_text(
+        &mut self,
+        caption: &openmt2001::auction_panel::BuildingCaption,
+        language: &openmt2001::packed_language::PackedLanguage,
+    ) -> Result<&[u8], String> {
+        if self
+            .building_caption
+            .as_ref()
+            .is_none_or(|(cached, _)| cached != caption)
+        {
+            let text = crate::tooltip::world::business_caption(
+                caption.proprietor.as_deref(),
+                caption.name_text_id,
+                language,
+            )?;
+            self.building_caption = Some((caption.clone(), text));
+        }
+        Ok(&self.building_caption.as_ref().unwrap().1)
+    }
+    pub fn forget_building_caption(&mut self) {
+        self.building_caption = None;
+    }
+
     pub fn watch_map(
         &mut self,
     ) -> Option<std::sync::Weak<std::sync::Mutex<openmt2001::auction_panel::map_hover::Activity>>>
@@ -1806,5 +1834,51 @@ impl Assets {
             timer_labels: std::array::from_fn(|_| Default::default()),
             participant_tokens: std::array::from_fn(|_| Vec::new()),
         }
+    }
+}
+
+#[cfg(test)]
+mod building_caption_tests {
+    use super::*;
+    use openmt2001::auction_panel::BuildingCaption;
+    use openmt2001::packed_language::PackedLanguage;
+
+    fn language(city_row: &[u8]) -> PackedLanguage {
+        let packed = |s: &[u8]| s.iter().map(|b| b - 32).collect::<Vec<_>>();
+        let mut rows = vec![vec![]; 1200];
+        rows[0] = (0..224).map(|n| n as u8).collect();
+        rows[8] = packed(b"%i / %i");
+        rows[9] = packed(b"%s - %i");
+        rows[100] = packed(b"Kite stall");
+        rows[1116] = packed(city_row);
+        PackedLanguage::test_rows(rows)
+    }
+
+    #[test]
+    fn hovered_building_text_is_formatted_once_per_building_until_forgotten() {
+        let decode = |bytes: &[u8]| bytes.iter().map(|b| b + 32).collect::<Vec<_>>();
+        let mut view = View::default();
+        let owned = BuildingCaption {
+            proprietor: Some(b"Ivy Marlow".to_vec()),
+            name_text_id: 100,
+        };
+        let city = BuildingCaption {
+            proprietor: None,
+            name_text_id: 100,
+        };
+        let first = language(b"The Guild");
+        let text = view.building_caption_text(&owned, &first).unwrap();
+        assert_eq!(decode(text), b"Ivy Marlow - Kite stall");
+        // The same building reuses its text even if the rows were replaced.
+        let second = language(b"The Guild Two");
+        let text = view.building_caption_text(&owned, &second).unwrap();
+        assert_eq!(decode(text), b"Ivy Marlow - Kite stall");
+        // Another building is formatted afresh, and so is one after the
+        // pointer left the plan.
+        let text = view.building_caption_text(&city, &second).unwrap();
+        assert_eq!(decode(text), b"The Guild Two / Kite stall");
+        view.forget_building_caption();
+        let text = view.building_caption_text(&city, &first).unwrap();
+        assert_eq!(decode(text), b"The Guild / Kite stall");
     }
 }

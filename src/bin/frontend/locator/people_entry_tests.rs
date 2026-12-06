@@ -5,6 +5,7 @@ pub(super) fn synthetic_assets() -> Assets {
         base: Vec::new(),
         property_base: Vec::new(),
         welcome_body_bounds: std::array::from_fn(|_| 0.),
+        welcome_version: "1.4".into(),
         property_title_bounds: std::array::from_fn(|_| 0.),
         property_title_action_bounds: std::array::from_fn(|_| 0.),
         property_title_text_bounds: std::array::from_fn(|_| 0.),
@@ -68,6 +69,7 @@ pub(super) fn synthetic_assets() -> Assets {
         prestige_star: Surface::solid(),
         people_dot: Surface::solid(),
         rights_icon: Surface::solid(),
+        poll_marker: Surface::solid(),
         people_palette: std::array::from_fn(|_| 0),
         text_palette: std::array::from_fn(|_| 0),
         people_arrows: std::array::from_fn(|_| std::array::from_fn(|_| Surface::solid())),
@@ -428,6 +430,23 @@ fn welcome_header_draws_the_icon_and_no_title_text() {
             );
         }
     }
+}
+
+#[test]
+fn welcome_caption_names_the_version_of_the_players_executable() {
+    let line_for = |version: &str| {
+        let mut assets = synthetic_assets();
+        assets.strings = vec![Vec::new(); 1421];
+        assets.strings[1419] = b"Release %f, ok".iter().map(|b| b - 32).collect();
+        assets.welcome_version = version.into();
+        let line = assets.welcome_version_line().unwrap();
+        String::from_utf8(line.iter().map(|b| b + 32).collect()).unwrap()
+    };
+    assert_eq!(line_for("1.0"), "Release 1.0, ok");
+    assert_eq!(line_for("1.2"), "Release 1.2, ok");
+    assert_eq!(line_for("1.3"), "Release 1.3, ok");
+    assert_eq!(line_for("1.4"), "Release 1.4, ok");
+    assert_eq!(line_for("2.10"), "Release 2.10, ok");
 }
 
 #[test]

@@ -48,6 +48,39 @@ fn mapped_text<'a>(text: &'a [u8], row: &'a [u8]) -> impl Iterator<Item = Option
         })
 }
 
+/// Expand the argument-less `%c<digits>` money directive of a language row
+/// (the 0x4e7fe0 `%c` branch) in a template that is substituted afterwards, as
+/// briefing text is. The symbol and placement come from rows 2243/2244; with a
+/// left symbol the digits stay after it, otherwise they precede it. A table
+/// without those rows leaves the text unchanged.
+pub fn expand_currency(text: &[u8], strings: &[Vec<u8>]) -> Vec<u8> {
+    let (Some(symbol), Some(layout)) = (strings.get(2243), strings.get(2244)) else {
+        return text.to_vec();
+    };
+    let left = layout.first() == Some(&b'L');
+    let mut out = Vec::with_capacity(text.len());
+    let mut at = 0;
+    while at < text.len() {
+        if text[at..].starts_with(&[b'%' - 32, b'c' - 32]) {
+            at += 2;
+            if !left {
+                while let Some(&glyph) = text
+                    .get(at)
+                    .filter(|g| (b'0' - 32..=b'9' - 32).contains(*g))
+                {
+                    out.push(glyph);
+                    at += 1;
+                }
+            }
+            out.extend_from_slice(symbol);
+        } else {
+            out.push(text[at]);
+            at += 1;
+        }
+    }
+    out
+}
+
 /// Expand one packed row using the font manager's startup configuration:
 /// currency symbol/layout 2243/2244, board labels rooted at 2245.
 /// Unknown directives retain their percent and resume at the following byte.

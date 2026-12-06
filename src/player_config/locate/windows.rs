@@ -40,7 +40,12 @@ pub fn drives() -> Vec<Drive> {
                 DRIVE_FIXED => DriveKind::Fixed,
                 DRIVE_REMOVABLE => DriveKind::Removable,
                 DRIVE_CDROM => DriveKind::Optical,
-                _ => return None,
+                other => {
+                    // Network, RAM and unknown drives are never searched; say
+                    // so, so a missing drive can be told from a skipped one.
+                    eprintln!("setup search: drive {root} has type {other}, not searched");
+                    return None;
+                }
             };
             Some(Drive {
                 root: PathBuf::from(root),

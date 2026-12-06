@@ -17,6 +17,7 @@ pub mod notice;
 mod panels;
 pub mod presentation;
 pub mod process;
+pub mod product_version;
 pub mod raw_pe;
 pub mod registrations;
 pub mod release;

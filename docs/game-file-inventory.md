@@ -139,8 +139,8 @@ when config save succeeds; original media is never written or executed.
 Setup admits every executable version, 1.0, 1.2, 1.3, 1.4 and unrecognized
 builds alike. The version is reported as provenance and never selects rules; no
 patch installer is opened or run. Admission is not a claim that every copy
-starts or that every city and feature works: the 1.0 disc executable still fails
-later at startup (#1286). Path-flag launches continue to use the existing
+starts or that every city and feature works (an unpatched 1.0 disc copy was
+checked to reach the main menu and run a city in a window, #1286). Path-flag launches continue to use the existing
 non-modal, read-only path, and CI/test launches cannot open setup even with
 `--setup`. The native file picker has an explicit ISO-file choice.
 

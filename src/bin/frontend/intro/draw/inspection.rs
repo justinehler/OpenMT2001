@@ -1214,16 +1214,28 @@ impl Intro {
                                 );
                             }
                         }
-                        C => {
+                        // The retained locator scene holds D's map markers first and
+                        // C's body after them. D is registered first, so a popup
+                        // (prompt, auction notice, cards) is painted over the markers.
+                        D | C => {
                             if view.strategic
                                 && let Some(panel) =
                                     view.locator.as_ref().and_then(|l| l.prepared.as_ref())
                             {
-                                self.renderer.draw_overlay(
-                                    &self.frame_target.color_view,
-                                    &self.frame_target.depth_view,
-                                    panel,
-                                );
+                                match super::city_panel_order::locator_part(id) {
+                                    Some(super::city_panel_order::LocatorPart::MapMarkers) => {
+                                        self.renderer.draw_overlay_world(
+                                            &self.frame_target.color_view,
+                                            &self.frame_target.depth_view,
+                                            panel,
+                                        )
+                                    }
+                                    _ => self.renderer.draw_overlay_hud(
+                                        &self.frame_target.color_view,
+                                        &self.frame_target.depth_view,
+                                        panel,
+                                    ),
+                                }
                             }
                         }
                         Comparison => {
@@ -1487,7 +1499,7 @@ impl Inspection {
     /// 0x43d0f0 reads current logic eye/yaw even while a resident owns the
     /// camera. The ordinary block inertia is retained only for returning.
     pub(in crate::intro) fn navigator_arrow_pose(&self) -> Result<([f32; 2], f32), String> {
-        if !self.strategic && self.citizen.following().is_some() {
+        if self.resident_camera_runs() {
             return self
                 .camera_producer
                 .as_ref()

@@ -282,6 +282,59 @@ mod planner_widget_tests {
     }
 
     #[test]
+    fn enabled_slider_tracks_request_the_hand_and_zero_range_tracks_do_not() {
+        for (slider, bounds) in [FLOOR_SLIDER, STYLE_SLIDER].into_iter().enumerate() {
+            let mut state = design_planner(true, 3);
+            let track = point(slider_track(bounds));
+            state.pointer(track);
+            assert!(state.enabled_cursor_hover(), "slider {slider} track hovers");
+            // The track press is silent and the drag keeps the hand off-track.
+            state.input_mouse(track, true);
+            assert!(!state.pointer_click_cue());
+            state.pointer(Some([900, 700]));
+            assert!(state.enabled_cursor_hover(), "drag retains the hand");
+            state.pointer(None);
+            assert!(state.enabled_cursor_hover());
+            state.input_mouse(None, false);
+            assert!(!state.enabled_cursor_hover());
+            state.pointer(track);
+            state.message = Some(7);
+            assert!(!state.enabled_cursor_hover());
+        }
+        // A one-choice style bank leaves its slider disabled while the floor
+        // slider (range present) stays enabled.
+        let mut state = design_planner(true, 1);
+        state.pointer(point(slider_track(STYLE_SLIDER)));
+        assert!(!state.enabled_cursor_hover());
+        state.pointer(point(slider_track(FLOOR_SLIDER)));
+        assert!(state.enabled_cursor_hover());
+    }
+
+    #[test]
+    fn use_list_scrollbar_track_requests_the_hand_only_when_it_can_scroll() {
+        let track = point(ui::slider_track(BUSINESS_SCROLL, true));
+        let mut state = planner();
+        state.step = 1;
+        state.display_rows = (0..24).map(BusinessRow::Business).collect();
+        state.pointer(track);
+        assert!(state.enabled_cursor_hover());
+        state.input_mouse(track, true);
+        assert!(!state.pointer_click_cue());
+        state.pointer(Some([900, 700]));
+        assert!(state.enabled_cursor_hover(), "drag retains the hand");
+        state.input_mouse(None, false);
+        assert!(!state.enabled_cursor_hover());
+        // A list that fits has zero extent: the scrollbar is disabled.
+        state.display_rows = (0..2).map(BusinessRow::Business).collect();
+        state.pointer(track);
+        assert!(!state.enabled_cursor_hover());
+        // Other steps have no such scrollbar.
+        state.display_rows = (0..24).map(BusinessRow::Business).collect();
+        state.step = 0;
+        assert!(!state.enabled_cursor_hover());
+    }
+
+    #[test]
     fn use_arrow_capture_counts_outside_and_repeats_in_its_original_direction() {
         let arrows = [BUSINESS_UP, BUSINESS_DOWN];
         for (index, delta) in [(0, -1isize), (1, 1)] {

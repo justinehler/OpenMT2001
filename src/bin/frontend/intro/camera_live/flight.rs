@@ -14,9 +14,10 @@ pub(in super::super) fn modal(view: &Inspection) -> bool {
         || view.adjustment.is_some()
         || view.planning.is_some()
         || view.planning_pending.is_some()
-        || view.live_status.as_ref().is_some_and(|s| {
-            s.stats.is_some() || s.result_request.is_some() || s.market_share.is_some()
-        })
+        || view
+            .live_status
+            .as_ref()
+            .is_some_and(|s| s.stats.is_some() || s.result_request.is_some())
 }
 /// 0x4dfd20 reads physical controls independently of chat, UI trees and the
 /// script-owned orbit gate. Ctrl is tested inside the raw flight callback.
