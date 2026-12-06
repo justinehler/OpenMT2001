@@ -478,11 +478,10 @@ impl Intro {
                             let mut changed =
                                 view.scene.advance_environment(tick, view.camera.eye)?;
                             timer.stage(tick_cost::ENVIRONMENT);
-                            changed.extend(view.scene.advance_daylight(
-                                hour,
-                                counter,
-                                view.camera,
-                            )?);
+                            let daylight =
+                                view.scene
+                                    .advance_daylight_split(hour, counter, view.camera)?;
+                            changed.extend(daylight.geometry);
                             timer.stage(tick_cost::DAYLIGHT);
                             if let Some(trees) = &mut view.trees {
                                 changed.extend(trees.reframe(
@@ -523,8 +522,23 @@ impl Intro {
                                 changed,
                             )?;
                             timer.stage(tick_cost::NORMAL);
+                            // Draws a relight only recoloured need just their colours.
+                            let recoloured: Vec<usize> = daylight
+                                .colours
+                                .into_iter()
+                                .filter(|index| !changed.contains(index))
+                                .collect();
                             let mut vertices = 0;
-                            let draws = changed.len();
+                            let draws = changed.len() + recoloured.len();
+                            for &index in &recoloured {
+                                let draw = &view.scene.draws[index];
+                                vertices += draw.vertices.len();
+                                self.renderer.update_colours(
+                                    &mut view.prepared,
+                                    index,
+                                    &draw.borrowed(),
+                                )?;
+                            }
                             for index in changed {
                                 let draw = &view.scene.draws[index];
                                 vertices += draw.vertices.len();

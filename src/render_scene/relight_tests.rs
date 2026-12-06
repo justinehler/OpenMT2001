@@ -430,3 +430,78 @@ fn unchanged_facades_are_neither_rewritten_nor_reported() {
         assert_eq!(facade_bits(&fast), a);
     }
 }
+
+#[test]
+fn daylight_split_reports_recoloured_draws_apart_and_leaves_their_geometry_alone() {
+    let camera = crate::flyby::CameraSample {
+        eye: [0., 10., 0.],
+        target: [0., 10., -1.],
+        up: [0., 1., 0.],
+        vertical_fov: 53.,
+    };
+    let mut rng = Rng(21);
+    let mut scene = super::draw_distance_tests::scene();
+    let mut spans = Vec::new();
+    for _ in 0..3 {
+        let draw_index = scene.draws.len();
+        let mut draw = OwnedDraw::texture_page(SurfaceMode::StaticLit, 1, 1, Arc::from([200; 4]));
+        draw.vertices = (0..24)
+            .map(|i| [i as f32, 2., 3., 0.1, 0.2, 0.3, i as f32 / 24., 0.5])
+            .collect();
+        draw.specular = Some(vec![[0.; 3]; 24]);
+        scene.draws.push(draw);
+        spans.push(CityLightingSpan {
+            key: (0, 0),
+            draw: draw_index,
+            start: 0,
+            inputs: CityLightingInputs::Normals((0..24).map(|_| rng.normal()).collect()),
+            runtime: None,
+        });
+    }
+    scene.animation.as_mut().unwrap().lighting = spans;
+    let mut reference = scene.clone();
+    let static_part = |scene: &Scene| -> Vec<Vec<[u32; 5]>> {
+        scene
+            .draws
+            .iter()
+            .map(|draw| {
+                draw.vertices
+                    .iter()
+                    .map(|v| [v[0], v[1], v[2], v[6], v[7]].map(f32::to_bits))
+                    .collect()
+            })
+            .collect()
+    };
+    let mut recoloured_at_least_once = false;
+    for (phase, counter) in [
+        (2, 0),
+        (2, 40),
+        (9, 100),
+        (9, 101),
+        (9, 400),
+        (13, 5),
+        (21, 0),
+        (21, 37),
+    ] {
+        let before = static_part(&scene);
+        let split = scene
+            .advance_daylight_split(phase, counter, camera)
+            .unwrap();
+        let union = reference.advance_daylight(phase, counter, camera).unwrap();
+        let mut both = split.geometry.clone();
+        both.extend(&split.colours);
+        both.sort_unstable();
+        assert_eq!(both, union, "phase {phase} counter {counter}");
+        assert!(split.colours.iter().all(|i| !split.geometry.contains(i)));
+        for &index in &split.colours {
+            assert_eq!(
+                static_part(&scene)[index],
+                before[index],
+                "draw {index} recoloured only"
+            );
+        }
+        recoloured_at_least_once |= !split.colours.is_empty();
+        assert!(snapshot(&scene.draws) == snapshot(&reference.draws));
+    }
+    assert!(recoloured_at_least_once);
+}

@@ -2491,6 +2491,15 @@ enum Shading {
     Ramp(std::ops::Range<usize>),
 }
 
+/// What a daylight step changed in the retained draws.
+#[derive(Default)]
+pub struct DaylightChanges {
+    /// Draws whose geometry, material or anything beyond vertex colours changed.
+    pub geometry: Vec<usize>,
+    /// Draws whose only change is the diffuse and specular vertex colours.
+    pub colours: Vec<usize>,
+}
+
 fn relight_city<'a>(
     draws: &mut [OwnedDraw],
     spans: impl IntoIterator<Item = &'a CityLightingSpan>,
@@ -3317,12 +3326,30 @@ impl Scene {
         counter: u32,
         camera: crate::flyby::CameraSample,
     ) -> Result<Vec<usize>, String> {
+        let DaylightChanges {
+            mut geometry,
+            colours,
+        } = self.advance_daylight_split(phase, counter, camera)?;
+        geometry.extend(colours);
+        geometry.sort_unstable();
+        geometry.dedup();
+        Ok(geometry)
+    }
+
+    /// `advance_daylight`, with the draws whose only change is their vertex
+    /// colours (a relight) kept apart from those that changed otherwise.
+    pub fn advance_daylight_split(
+        &mut self,
+        phase: u32,
+        counter: u32,
+        camera: crate::flyby::CameraSample,
+    ) -> Result<DaylightChanges, String> {
         let state = self
             .animation
             .as_mut()
             .ok_or("scene was not prepared for animation")?;
         if state.daylight_time == Some((phase, counter)) {
-            return Ok(Vec::new());
+            return Ok(DaylightChanges::default());
         }
         let colors = state
             .suncolors
@@ -3337,8 +3364,9 @@ impl Scene {
             0,
             light.scale,
         );
-        let mut changed =
+        let mut colours =
             relight_city(&mut self.draws, &state.lighting, &palette, sun, camera.eye)?;
+        let mut changed = Vec::new();
         if let Some(layer) = &mut self.halos {
             layer.threshold = light.night_threshold;
             layer.camera = camera;
@@ -3454,7 +3482,11 @@ impl Scene {
         }
         changed.sort_unstable();
         changed.dedup();
-        Ok(changed)
+        colours.retain(|index| changed.binary_search(index).is_err());
+        Ok(DaylightChanges {
+            geometry: changed,
+            colours,
+        })
     }
     /// Bring a retained city to the start of game hour `hour` without
     /// rebuilding it: the same state a fresh assembly at that hour starts from

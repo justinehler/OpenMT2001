@@ -1414,10 +1414,7 @@ impl Renderer {
         draw: &TexturedDraw<'_>,
     ) -> Result<(), String> {
         let surface = scene.draws.get(index).ok_or("missing retained surface")?;
-        if surface.mode != draw.mode
-            || surface.count as usize != draw.vertices.len()
-            || draw.secondary.is_some()
-        {
+        if surface.mode != draw.mode || surface.count as usize != draw.vertices.len() {
             return self.update_dynamic_vertices(scene, index, draw);
         }
         validate_expansion(draw)?;
