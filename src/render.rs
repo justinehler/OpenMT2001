@@ -1316,7 +1316,7 @@ impl Renderer {
                 mapped_at_creation: false,
             });
         }
-        let expanded = expand_vertices(draw)?;
+        validate_expansion(draw)?;
         let values = camera_uniform(draw.mode, draw.view_projection.unwrap_or(camera), fog)?;
         if let Some(secondary) = self.retained_facade_image(draw)? {
             self.bind_retained_facade(surface, secondary);
@@ -1327,10 +1327,7 @@ impl Renderer {
             surface.camera_offset,
             bytemuck::cast_slice(&values),
         );
-        if !expanded.is_empty() {
-            self.queue
-                .write_buffer(&surface.vertices, 0, bytemuck::cast_slice(&expanded));
-        }
+        self.write_vertices(&surface.vertices, draw);
         surface.count = draw.vertices.len() as u32;
         Ok(())
     }
@@ -1380,7 +1377,7 @@ impl Renderer {
         if !retained_material_compatible(surface.mode, draw.mode) {
             return Err("dynamic surface material changed".into());
         }
-        let expanded = expand_vertices(draw)?;
+        validate_expansion(draw)?;
         if let Some(secondary) = self.retained_facade_image(draw)? {
             self.bind_retained_facade(surface, secondary);
         }
@@ -1394,12 +1391,30 @@ impl Renderer {
                 mapped_at_creation: false,
             });
         }
-        if !expanded.is_empty() {
-            self.queue
-                .write_buffer(&surface.vertices, 0, bytemuck::cast_slice(&expanded));
-        }
+        self.write_vertices(&surface.vertices, draw);
         surface.count = draw.vertices.len() as u32;
         Ok(())
+    }
+
+    /// Write a validated draw's expanded vertices at the start of `buffer`,
+    /// straight into the queue's staging memory rather than through a
+    /// temporary `Vec` that `write_buffer` would copy again.
+    fn write_vertices(&self, buffer: &wgpu::Buffer, draw: &TexturedDraw<'_>) {
+        let Some(size) = wgpu::BufferSize::new(draw.vertices.len() as u64 * 56) else {
+            return;
+        };
+        let mut view = self
+            .queue
+            .write_buffer_with(buffer, 0, size)
+            .expect("vertex buffer holds the draw (checked by the caller)");
+        for ((vertex, out), i) in draw
+            .vertices
+            .iter()
+            .zip(view.as_chunks_mut::<56>().0)
+            .zip(0..)
+        {
+            out.copy_from_slice(bytemuck::cast_slice(&expand_vertex(draw, i, vertex)));
+        }
     }
 
     /// Copy camera-dependent geometry with one temporary upload allocation.
@@ -2183,6 +2198,10 @@ mod facade_option_tests;
 #[cfg(test)]
 mod anisotropy_tests;
 
+#[cfg(test)]
+#[path = "render/direct_upload_tests.rs"]
+mod direct_upload_tests;
+
 /// No viewport/scissor override outside the opt-in UI pass; its shift retains
 /// the original target-sized calculation exactly.
 fn ui_render_geometry(
@@ -2353,7 +2372,8 @@ mod foliage_fog_tests {
     }
 }
 
-fn expand_vertices(draw: &TexturedDraw<'_>) -> Result<Vec<[f32; 14]>, String> {
+/// The consistency checks `expand_vertices` makes before building any bytes.
+fn validate_expansion(draw: &TexturedDraw<'_>) -> Result<(), String> {
     if draw
         .specular
         .is_some_and(|s| s.len() != draw.vertices.len())
@@ -2384,32 +2404,40 @@ fn expand_vertices(draw: &TexturedDraw<'_>) -> Result<Vec<[f32; 14]>, String> {
     {
         return Err("diffuse alpha and vertex counts differ".into());
     }
-    let expanded: Vec<[f32; 14]> = draw
+    Ok(())
+}
+
+/// One expanded vertex: the eight scene floats, then specular, secondary UV
+/// and the diffuse alpha, in the layout the vertex shader reads.
+fn expand_vertex(draw: &TexturedDraw<'_>, i: usize, v: &[f32; 8]) -> [f32; 14] {
+    let mut out = [0.; 14];
+    out[..8].copy_from_slice(v);
+    // Absence of a per-vertex override means opaque diffuse color.
+    // Zero silently hides alpha-blended original material pages.
+    out[13] = 1.;
+    if let Some(specular) = draw.specular {
+        out[8..11].copy_from_slice(&specular[i]);
+    }
+    if let Some(secondary) = &draw.secondary {
+        out[11..13].copy_from_slice(&secondary.uv[i]);
+        if draw.mode != SurfaceMode::FacadeOpaque {
+            out[13] = f32::from(secondary.diffuse_alpha) / 255.;
+        }
+    }
+    if let Some(alpha) = draw.diffuse_alpha {
+        out[13] = f32::from(alpha[i]) / 255.;
+    }
+    out
+}
+
+fn expand_vertices(draw: &TexturedDraw<'_>) -> Result<Vec<[f32; 14]>, String> {
+    validate_expansion(draw)?;
+    Ok(draw
         .vertices
         .iter()
         .enumerate()
-        .map(|(i, v)| {
-            let mut out = [0.; 14];
-            out[..8].copy_from_slice(v);
-            // Absence of a per-vertex override means opaque diffuse color.
-            // Zero silently hides alpha-blended original material pages.
-            out[13] = 1.;
-            if let Some(specular) = draw.specular {
-                out[8..11].copy_from_slice(&specular[i]);
-            }
-            if let Some(secondary) = &draw.secondary {
-                out[11..13].copy_from_slice(&secondary.uv[i]);
-                if draw.mode != SurfaceMode::FacadeOpaque {
-                    out[13] = f32::from(secondary.diffuse_alpha) / 255.;
-                }
-            }
-            if let Some(alpha) = draw.diffuse_alpha {
-                out[13] = f32::from(alpha[i]) / 255.;
-            }
-            out
-        })
-        .collect();
-    Ok(expanded)
+        .map(|(i, v)| expand_vertex(draw, i, v))
+        .collect())
 }
 
 #[cfg(all(test, feature = "capture"))]
