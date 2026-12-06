@@ -143,7 +143,8 @@ fn city_prompts_do_not_age_in_the_room_and_keep_their_order() {
         assert_eq!(before.request, after.request);
     }
 
-    // A city-owned message produced during the room joins the city queue.
+    // A city-owned message (notice, card, offer result) produced during the
+    // room joins the city queue.
     host.pending_prompts.push(timed(33, 30));
     assert!(!shown(&mut host).visible());
 
@@ -220,4 +221,51 @@ fn reminder_opened_in_the_room_uses_its_own_four_slot_queue_and_is_dropped() {
     // A later room starts with an empty queue.
     host.auction = Some(open_room());
     assert!(!shown(&mut host).visible());
+}
+
+fn script_message() -> prompt_queue::Request {
+    script_request(
+        &[
+            openmt2001::lua4::Value::Number(1.),
+            openmt2001::lua4::Value::Number(2.),
+        ],
+        false,
+        true,
+    )
+    .unwrap()
+}
+
+#[test]
+fn script_messages_arriving_in_a_room_belong_to_the_rooms_modal() {
+    // ui_create_message / ui_create_prompt pick g_auction_modal while
+    // auction_camera_changed == 2 (0x4db4b0), the city modal otherwise.
+    let mut host = Host::new([0.; 3]);
+    host.game_active = true;
+    host.admit_script_message(script_message());
+    assert_eq!(host.pending_prompts.len(), 1, "outside a room: the city's");
+    assert!(shown(&mut host).visible());
+    host.policy.scheduler.iterations = 4;
+
+    host.auction = Some(open_room());
+    assert!(!shown(&mut host).visible(), "the parked city message");
+    host.admit_script_message(script_message());
+    let room = shown(&mut host);
+    assert_eq!(host.pending_prompts.len(), 1, "not queued for the city");
+    assert!(room.visible(), "shown over the room");
+    assert_eq!(host.policy.scheduler.iterations, 1, "modal admission");
+    assert_eq!(contexts(host.city_prompts()).len(), 1);
+
+    // ui_dismiss_prompt closes the room's modal, not the parked city one.
+    host.route_script_close();
+    assert!(shown(&mut host).request().is_none());
+    assert_eq!(contexts(host.city_prompts()).len(), 1);
+
+    // The room's script message ends with the room; the city's is back.
+    host.admit_script_message(script_message());
+    host.auction = None;
+    let city = shown(&mut host);
+    assert!(city.visible());
+    assert_eq!(contexts(&city).len(), 1);
+    host.route_script_close();
+    assert_eq!(host.pending_prompt_closes, vec![1]);
 }

@@ -1493,9 +1493,7 @@ impl Host {
             // 0x428b30 presents g_auction_modal while an auction runs: the
             // room's own owner and four-slot queue (429b50 allocates in the
             // panel's own queue), never the city's.
-            let mut room = self.room_prompts.lock();
-            room.submit(request);
-            room.take_promotion();
+            self.submit_room_prompt(request);
         } else {
             self.pending_prompts.push(request);
         }
@@ -2265,8 +2263,18 @@ impl Host {
             .get(self.script_closes_seen)
             == Some(&boundary)
         {
-            self.pending_prompt_closes.push(self.pending_prompts.len());
+            self.route_script_close();
             self.script_closes_seen += 1;
+        }
+    }
+    /// ui_dismiss_prompt (lua/bridge/scripter_window.cpp) closes the room's modal
+    /// while auction_camera_changed == 2, else the city modal.
+    fn route_script_close(&mut self) {
+        self.sync_prompt_owner();
+        if self.room_prompts_active {
+            self.room_prompts.lock().dismiss_with(|_, _| {});
+        } else {
+            self.pending_prompt_closes.push(self.pending_prompts.len());
         }
     }
     pub fn collect_script_prompts(&mut self, session: &Session<'_>) {
@@ -2309,7 +2317,7 @@ impl Host {
                     match request {
                         Ok(request) => {
                             self.tutorial_arrows.clear();
-                            self.admit_script_prompt(request);
+                            self.admit_script_message(request);
                         }
                         Err(error) => self.fail(error),
                     }
@@ -3520,6 +3528,24 @@ impl Host {
         self.running = false;
         self.stats = Some(stats);
         Ok(sequence)
+    }
+    /// ui_create_message/ui_create_prompt (0x4db4b0..0x4db5c2) choose the
+    /// room's modal [0x565bac] while auction_camera_changed (0x822d30) is 2,
+    /// else the city modal [0x57e780]: a script message that arrives during a
+    /// room is shown over the room, not parked with the city's queue.
+    fn admit_script_message(&mut self, request: prompt_queue::Request) {
+        self.sync_prompt_owner();
+        if self.room_prompts_active {
+            self.policy.scheduler.modal_activated();
+            self.submit_room_prompt(request);
+        } else {
+            self.admit_script_prompt(request);
+        }
+    }
+    fn submit_room_prompt(&mut self, request: prompt_queue::Request) {
+        let mut room = self.room_prompts.lock();
+        room.submit(request);
+        room.take_promotion();
     }
     fn admit_script_prompt(&mut self, request: prompt_queue::Request) {
         self.policy.scheduler.modal_activated();
