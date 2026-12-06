@@ -1,0 +1,142 @@
+name: Bug report
+description: Something does not work, crashes, or setup does not finish.
+title: "[Bug] "
+labels: []
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for trying OpenMT2001. This is an alpha, so bugs are expected, and a clear report helps a lot.
+
+        Please look at the [known issues](https://github.com/justinehler/OpenMT2001/blob/main/docs/KNOWN-ISSUES.md) first.
+
+        **Never attach your game files, installers, patches or saves.** A saved game can contain personal data such as your player name. Describe problems in your own words. Take personal names and folder paths out of anything you paste.
+  - type: textarea
+    id: did
+    attributes:
+      label: What did you do?
+      description: The steps, in order, so someone else can repeat them.
+      placeholder: "1. I started setup and chose my ISO file. 2. ..."
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect to happen?
+    validations:
+      required: true
+  - type: textarea
+    id: happened
+    attributes:
+      label: What happened instead?
+      description: Say what you saw. Copy any message shown on screen in your own words, or by typing it out.
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options:
+        - Windows 11
+        - Windows 10
+        - Linux
+        - macOS (Apple silicon)
+        - Other (say which below)
+    validations:
+      required: true
+  - type: input
+    id: os_version
+    attributes:
+      label: Operating system version and graphics card
+      description: For example "Ubuntu 24.04, NVIDIA RTX 3060" or "Windows 11 23H2, Intel integrated graphics".
+    validations:
+      required: true
+  - type: dropdown
+    id: download
+    attributes:
+      label: Which download file did you use?
+      options:
+        - Windows setup.exe (openmt2001-windows-x86_64-setup.exe)
+        - Windows zip (openmt2001-windows-x86_64.zip)
+        - Linux AppImage
+        - Linux .deb
+        - Linux .rpm
+        - Linux .tar.gz
+        - macOS .dmg
+        - macOS .tar.gz
+        - Built from source
+    validations:
+      required: true
+  - type: dropdown
+    id: game_version
+    attributes:
+      label: Which game version are you using?
+      options:
+        - "1.4"
+        - "1.3"
+        - "1.2"
+        - "1.0"
+        - Not sure
+    validations:
+      required: true
+  - type: dropdown
+    id: game_source
+    attributes:
+      label: Where does your game come from?
+      options:
+        - Installed game folder
+        - Disc (or a copy of its folders)
+        - ISO image
+        - Not sure
+    validations:
+      required: true
+  - type: dropdown
+    id: patch
+    attributes:
+      label: Did you give setup your own patch file?
+      options:
+        - "No"
+        - "Yes, for 1.2"
+        - "Yes, for 1.3"
+        - "Yes, for 1.4"
+    validations:
+      required: true
+  - type: input
+    id: commit
+    attributes:
+      label: Build (commit)
+      description: |
+        The game window title shows it, for example "OpenMT2001 0.1.0 (81c9388)". Or run `openmt2001 --version` in a terminal (on Windows: `.\openmt2001.exe --version` in PowerShell). Paste the whole line. If you do not know, write the date you downloaded the nightly.
+      placeholder: "OpenMT2001 0.1.0 (81c9388)"
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Log (last 50 lines only)
+      description: |
+        Where to find the log:
+        - **Windows:** `%LOCALAPPDATA%\OpenMT2001\openmt2001.log`
+        - **macOS:** `~/Library/Logs/OpenMT2001/openmt2001.log`
+        - **Linux:** there is no automatic log file. If you can, start the game from a terminal and copy the last messages.
+
+        Paste only the **last 50 lines**. Read them first and remove personal names and folder paths. Do not paste text from the game.
+      render: text
+    validations:
+      required: false
+  - type: textarea
+    id: screenshots
+    attributes:
+      label: Screenshots
+      description: Drag a screenshot of the problem into this box. Please do not attach videos or sound taken from the game, and never the game's own files.
+    validations:
+      required: false
+  - type: checkboxes
+    id: terms
+    attributes:
+      label: Before you send
+      options:
+        - label: I did not attach any original game files, and I understand screenshots of the game are fine but the game's files are not.
+          required: true
+        - label: I removed personal data (my name, my user folder name, anything private) from what I pasted.
+          required: false

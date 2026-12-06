@@ -1,0 +1,66 @@
+name: It differs from the original game
+description: Something looks or behaves differently from the original Monopoly Tycoon, or you would like a change.
+title: "[Differs] "
+labels: []
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use this form when OpenMT2001 does not look or behave like the original game, and nothing is broken as such. For crashes and setup problems, use the Bug report form instead.
+
+        Please look at the [known issues](https://github.com/justinehler/OpenMT2001/blob/main/docs/KNOWN-ISSUES.md) first.
+
+        **Never attach your game files, installers, patches or saves.** Saves can contain personal data. Describe things in your own words and do not paste text or copy art from the game.
+  - type: input
+    id: screen
+    attributes:
+      label: Which screen or situation?
+      description: Where in the game are you? For example "main menu", "city view at night", "tutorial 3".
+    validations:
+      required: true
+  - type: textarea
+    id: saw
+    attributes:
+      label: What did you see in OpenMT2001?
+    validations:
+      required: true
+  - type: textarea
+    id: original
+    attributes:
+      label: What do you remember or see in the original game?
+      description: Say how sure you are, and which version of the original you compare with.
+    validations:
+      required: true
+  - type: dropdown
+    id: game_version
+    attributes:
+      label: Which game version are you using in OpenMT2001?
+      options:
+        - "1.4"
+        - "1.3"
+        - "1.2"
+        - "1.0"
+        - Not sure
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: Operating system, download file and build
+      description: For example "Linux AppImage, build 81c9388" (the commit is in the window title or in `--version`).
+    validations:
+      required: true
+  - type: textarea
+    id: screenshots
+    attributes:
+      label: Screenshots
+      description: Screenshots of the difference are fine. Please do not attach videos or sound taken from the game, and never the game's own files.
+    validations:
+      required: false
+  - type: checkboxes
+    id: terms
+    attributes:
+      label: Before you send
+      options:
+        - label: I did not attach any original game files, and I understand screenshots of the game are fine but the game's files are not.
+          required: true
