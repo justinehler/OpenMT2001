@@ -295,6 +295,8 @@ struct App {
     cursors: Option<crate::cursor::Cursors>,
     cursor_mode: Option<crate::cursor::Presentation>,
     menu_onload: bool,
+    /// Skip keys and buttons held before the 3D intro exists (see `boot_input`).
+    held_skip: boot_input::HeldSkipInputs,
     multiplayer_launch: Option<crate::multiplayer_launch::Options>,
     modifiers: ModifiersState,
     assets: Assets,
@@ -587,17 +589,6 @@ impl App {
             }
         }
         false
-    }
-    /// A skip key or click while the 3D intro is still loading: the menu opens
-    /// the moment the intro is ready, as it does after an unavailable movie
-    /// decoder. The process keeps running.
-    fn skip_intro_loading(&mut self) {
-        if !self.menu_onload {
-            eprintln!(
-                "Skip requested while the original 3D intro loads; opening the menu when it is ready"
-            );
-        }
-        self.menu_onload = true;
     }
     fn advance(&mut self, event: boot_input::Event) {
         let next = boot_input::next(self.stage, event);
@@ -946,11 +937,17 @@ impl App {
                 }
             }
             WindowEvent::Focused(false) => {
+                self.held_skip.clear();
                 if let Some(menu) = self.intro.as_mut().and_then(|intro| intro.menu.as_mut()) {
                     menu.cancel_input();
                 }
             }
             WindowEvent::ModifiersChanged(modifiers) => self.modifiers = modifiers.state(),
+            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Released => {
+                if let Key::Named(key) = event.logical_key {
+                    self.held_skip.key(key, false);
+                }
+            }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
                 // An authentic quit ignores logical menu navigation/text.
                 // Its physical edges are consumed on the next UI event1 tick.
@@ -968,20 +965,20 @@ impl App {
                     && let Some(menu) = self.intro.as_mut().and_then(|intro| intro.menu.as_mut())
                 {
                     menu.key(&event.logical_key, control, event.repeat);
-                } else if !event.repeat {
-                    if let Key::Named(key) = event.logical_key {
-                        match boot_input::route_key(self.stage, self.intro.is_some(), key) {
-                            boot_input::KeyRoute::IntroSkip => {
-                                if let Some(intro) = &mut self.intro {
-                                    intro.skip_opening(key);
-                                }
+                } else if !event.repeat
+                    && let Key::Named(key) = event.logical_key
+                {
+                    if self.intro.is_none() {
+                        self.held_skip.key(key, true);
+                    }
+                    match boot_input::route_key(self.stage, self.intro.is_some(), key) {
+                        boot_input::KeyRoute::IntroSkip => {
+                            if let Some(intro) = &mut self.intro {
+                                intro.skip_opening(key);
                             }
-                            boot_input::KeyRoute::MenuWhenLoaded => self.skip_intro_loading(),
-                            boot_input::KeyRoute::Advance => {
-                                self.advance(boot_input::Event::Key(key))
-                            }
-                            boot_input::KeyRoute::Ignore => (),
                         }
+                        boot_input::KeyRoute::Advance => self.advance(boot_input::Event::Key(key)),
+                        boot_input::KeyRoute::Ignore => (),
                     }
                 }
             }
@@ -1024,13 +1021,21 @@ impl App {
                     } else if state == ElementState::Pressed {
                         intro.skip_opening(NamedKey::Enter);
                     }
-                } else if self.stage == 3 && state == ElementState::Pressed {
-                    self.skip_intro_loading();
+                } else {
+                    self.held_skip
+                        .button(MouseButton::Left, state == ElementState::Pressed);
                 }
                 if light_click {
                     self.menu_click_pending = true;
                 }
             }
+            WindowEvent::MouseInput {
+                state,
+                button: MouseButton::Right,
+                ..
+            } if self.intro.is_none() => self
+                .held_skip
+                .button(MouseButton::Right, state == ElementState::Pressed),
             WindowEvent::MouseWheel { delta, .. } => {
                 if let Some(intro) = &mut self.intro
                     && let Some(menu) = &mut intro.menu
@@ -1083,9 +1088,13 @@ impl App {
                                 );
                                 match result {
                                     Ok(mut intro) => {
-                                        if self.menu_onload {
+                                        // A skip key or button still held now skips the
+                                        // intro, as in the original; taps made while it
+                                        // loaded are gone.
+                                        if self.menu_onload || self.held_skip.any() {
                                             intro.open_menu();
                                         }
+                                        self.held_skip.clear();
                                         if let Some(options) = self.multiplayer_launch.take() {
                                             intro.launch_multiplayer(options);
                                         }
@@ -1728,6 +1737,7 @@ pub fn run(
         cursors: None,
         cursor_mode: None,
         menu_onload,
+        held_skip: Default::default(),
         multiplayer_launch: Some(multiplayer_launch),
         modifiers: ModifiersState::default(),
         assets,
