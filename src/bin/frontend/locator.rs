@@ -1392,16 +1392,11 @@ impl Assets {
     }
     fn welcome_surfaces(&self) -> Result<Vec<Surface>, String> {
         let mut surfaces = self.base.clone();
-        // Mode0 shows the same block icon as mode1 beside its title (41edb0).
+        // Mode0 shows the same block icon as mode1 beside the title area
+        // (41edb0). 40a850 queues a title string into that area, but the
+        // original v1.4 under Wine draws nothing there for this mode (icon
+        // only), so no title text is drawn.
         surfaces.push(self.property_title_icon.clone());
-        let mut title = self.property_title_fonts.clone();
-        ui::text_widget_style4(
-            &mut title,
-            &self.property_title_tab,
-            &self.strings[1417],
-            self.property_title_text_bounds,
-            self.text_palette[0],
-        )?;
         let mut body = self.fonts.clone();
         let version_text = self.welcome_version_line()?;
         let [l, mut y, r, b] = self.welcome_body_bounds;
@@ -1434,7 +1429,6 @@ impl Assets {
                 y += report_text::ROW_PITCH;
             }
         }
-        surfaces.extend(title);
         surfaces.extend(body);
         Ok(surfaces)
     }
