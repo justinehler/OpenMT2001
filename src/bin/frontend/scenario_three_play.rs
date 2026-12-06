@@ -418,7 +418,7 @@ fn legal_scenario_five_sales_win_and_profile_reload() {
     campaign_continuation("SCENARIO5", 200005, 6, 200., 200002, 15000., 423, 2);
 }
 #[test]
-#[ignore = "requires original assets and naturally completed Scenario5 profile; measured Scenario2 result"]
+#[ignore = "known failing, issue #1516: the pinned Scenario2 result moved after #1490; requires original assets and naturally completed Scenario5 profile"]
 fn legal_scenario_two_profit_win_and_profile_reload() {
     campaign_continuation("SCENARIO2", 200002, 3, 3000., 200012, 8000., 483, 3);
 }
