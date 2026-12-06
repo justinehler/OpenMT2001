@@ -23,6 +23,15 @@ fn fingerprint(scene: &Scene) -> Vec<u64> {
             [draw.width, draw.height].hash(&mut hasher);
             draw.rgba.hash(&mut hasher);
             draw.mipmaps.hash(&mut hasher);
+            draw.active_vertex_count().hash(&mut hasher);
+            if let Some(secondary) = &draw.secondary {
+                for uv in &secondary.uv {
+                    uv.map(f32::to_bits).hash(&mut hasher);
+                }
+                (secondary.diffuse_alpha, secondary.width, secondary.height).hash(&mut hasher);
+                secondary.rgba.hash(&mut hasher);
+                secondary.mipmaps.hash(&mut hasher);
+            }
             hasher.finish()
         })
         .collect()
@@ -165,11 +174,9 @@ fn snapshot_rebuild_timing_by_trigger() {
                     "AFTER (retained store)"
                 };
                 session.world.clock.calendar[0] = (session.world.clock.calendar[0] + 1) % 24;
-                assert!(!time(
-                    &format!("{mode} hour change"),
-                    &mut session,
-                    &mut cache
-                ));
+                // Since the hour relight, an hour change alone reuses the city; the
+                // old rebuild is measured through the cold-extraction switch only.
+                time(&format!("{mode} hour change"), &mut session, &mut cache);
                 session.world.buildings[slot][0x2d] ^= 1;
                 assert!(!time(
                     &format!("{mode} building record change"),
@@ -184,6 +191,129 @@ fn snapshot_rebuild_timing_by_trigger() {
                     &mut cache
                 ));
                 session.world.ledgers.businesses[linked][0x6c] ^= 1;
+            }
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+/// What the window does with a freshly loaded snapshot scene (loading.rs):
+/// keep the previous scene's water/cloud motion, advance the environment and
+/// the daylight to the snapshot's clock, then reframe to the camera.
+fn as_window_shows(
+    mut scene: Scene,
+    previous: &Scene,
+    hour: u32,
+    counter: u32,
+    tick: u32,
+    camera: CameraSample,
+) -> Vec<u64> {
+    scene.retain_environment(previous).unwrap();
+    scene.advance_environment(tick, camera.eye).unwrap();
+    scene.advance_daylight(hour, counter, camera).unwrap();
+    scene.reframe(camera).unwrap();
+    fingerprint(&scene)
+}
+
+fn differing(a: &[u64], b: &[u64]) -> Vec<usize> {
+    assert_eq!(a.len(), b.len(), "draw count");
+    (0..a.len()).filter(|&i| a[i] != b[i]).collect()
+}
+
+/// Hour N reached by relighting the retained city must draw exactly what a
+/// cold full rebuild at hour N draws, for every hour of the day in order
+/// (dusk, night, dawn included), in a fresh city and in the developed save.
+#[test]
+#[ignore = "requires original fresh scenario, developed save and graphics assets"]
+fn hour_relight_matches_cold_rebuild_through_a_day() {
+    std::thread::Builder::new()
+        .stack_size(64 * 1024 * 1024)
+        .spawn(|| {
+            let scratch = openmt2001::fixtures::ScratchDirectory::new("HOUR_RELIGHT");
+            let inputs = camera_producer_live_tests::inputs(scratch.0.join("profiles"));
+            let camera = CameraSample {
+                eye: [0., 180., 220.],
+                target: [0.; 3],
+                up: [0., 1., 0.],
+                vertical_fov: 45.,
+            };
+            let path = scratch.0.join("developed.sav");
+            fs::copy(openmt2001::fixtures::path("DEVELOPED_2010_SAVE"), &path).unwrap();
+            for label in ["fresh", "developed"] {
+                let mut warm_cache = SnapshotCache::default();
+                let mut session = if label == "fresh" {
+                    inputs
+                        .fresh_preview(
+                            camera_producer_live_tests::setup(&inputs),
+                            camera,
+                            &mut warm_cache,
+                        )
+                        .unwrap()
+                        .1
+                } else {
+                    inputs.saved_preview(&path, camera, &mut warm_cache).unwrap().1
+                };
+                // The first build may have used another camera (saved view);
+                // start the retained city from this test's camera.
+                warm_cache.city = None;
+                inputs.inspect_fresh(&mut session, camera, &mut warm_cache).unwrap();
+                let first = session.world.clock.hour();
+                let mut previous = warm_cache.city.clone().unwrap();
+                let (mut base_equal, mut shown_equal) = (0, 0);
+                for step in 1..=24u32 {
+                    let hour = (first + step) % 24;
+                    session.world.clock.calendar[0] = hour;
+                    let loaded = inputs
+                        .inspect_fresh(&mut session, camera, &mut warm_cache)
+                        .unwrap();
+                    assert!(loaded.reuse_city, "{label} hour {hour} must reuse the city");
+                    let relit = warm_cache.city.clone().unwrap();
+                    let mut cold_cache = SnapshotCache::default();
+                    inputs
+                        .inspect_fresh(&mut session, camera, &mut cold_cache)
+                        .unwrap();
+                    let cold = cold_cache.city.clone().unwrap();
+                    let counter = 137;
+                    let tick = 77 + step;
+                    let mut why = Vec::new();
+                    let base = differing(&fingerprint(&relit), &fingerprint(&cold));
+                    if base.is_empty() {
+                        base_equal += 1;
+                    } else {
+                        why.push(format!("base differs in draws {base:?}"));
+                    }
+                    for frame in 0..2 {
+                        let shown = differing(
+                            &as_window_shows(
+                                relit.clone(),
+                                &previous,
+                                hour,
+                                counter + frame,
+                                tick + frame,
+                                camera,
+                            ),
+                            &as_window_shows(
+                                cold.clone(),
+                                &previous,
+                                hour,
+                                counter + frame,
+                                tick + frame,
+                                camera,
+                            ),
+                        );
+                        if shown.is_empty() {
+                            shown_equal += 1;
+                        } else {
+                            why.push(format!("shown frame {frame} differs in draws {shown:?}"));
+                        }
+                    }
+                    eprintln!("HOUR {label} hour {hour}: {}", if why.is_empty() { "identical".into() } else { why.join("; ") });
+                    previous = relit;
+                }
+                eprintln!("HOUR {label}: base identical {base_equal}/24, as shown identical {shown_equal}/48");
+                assert_eq!(shown_equal, 48, "{label}: window-visible draws differ");
+                assert_eq!(base_equal, 24, "{label}: retained base differs from a cold build");
             }
         })
         .unwrap()
