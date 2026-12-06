@@ -19,6 +19,7 @@ pub mod presentation;
 pub mod process;
 pub mod raw_pe;
 pub mod registrations;
+pub mod release;
 mod render_scenes;
 #[cfg(any(test, feature = "test-support"))]
 pub mod resident_testing;
@@ -44,6 +45,7 @@ pub struct ExecutableData {
     raw: RawPe<'static>,
     resolution: Resolution,
     text_namespace: Option<text::TextNamespace>,
+    release: release::Release,
     pub(crate) names: registrations::names::Names,
     registrations: std::sync::OnceLock<Result<registrations::Registrations, String>>,
 }
@@ -51,6 +53,7 @@ pub struct ExecutableData {
 impl ExecutableData {
     pub fn resolve(bytes: Vec<u8>, resolution: Resolution) -> Result<Self, ResolveError> {
         let text_namespace = text::TextNamespace::for_executable(&bytes);
+        let release = release::Release::identify(&bytes);
         let raw = RawPe::parse_owned(bytes).map_err(ResolveError::Malformed)?;
         resolution.validate_sources(&raw)?;
         notice::Report::current().include_resolution(&resolution);
@@ -59,6 +62,7 @@ impl ExecutableData {
             raw,
             resolution,
             text_namespace,
+            release,
             names: Default::default(),
             registrations: std::sync::OnceLock::new(),
         })
@@ -66,6 +70,10 @@ impl ExecutableData {
 
     pub(crate) fn source_text_namespace(&self) -> Option<&text::TextNamespace> {
         self.text_namespace.as_ref()
+    }
+
+    pub fn release(&self) -> release::Release {
+        self.release
     }
 
     pub fn raw(&self) -> &RawPe<'_> {

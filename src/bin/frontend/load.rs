@@ -37,7 +37,8 @@ impl Entry {
         writable_id: Option<String>,
     ) -> Self {
         let metadata = (|| {
-            let bytes = fs::read(&path).map_err(|e| e.to_string())?;
+            let bytes =
+                fs::read(&path).map_err(|e| openmt2001::stall::name_file(&path, e).to_string())?;
             openmt2001::save::read_level_metadata(&bytes)
         })();
         Self {
@@ -419,15 +420,27 @@ impl Load {
     }
     pub fn refuse(&mut self, failure: Failure) {
         self.busy = false;
-        self.request = None;
-        self.refusal_prompt = self.refusal_messages.prompt(&failure);
+        let requested = self.request.take();
+        // The name the list shows for the save the player picked.
+        let save = requested
+            .as_deref()
+            .and_then(|path| path.file_stem())
+            .map(|stem| stem.to_string_lossy().into_owned())
+            .or_else(|| {
+                self.chosen
+                    .and_then(|row| self.entries.get(row))
+                    .map(|entry| entry.name.clone())
+            })
+            .unwrap_or_default();
+        self.refusal_prompt = self.refusal_messages.prompt(&failure, &save);
         if self.refusal_prompt.is_some() {
             self.prompt_keys.open(self.pointer_position);
         }
         self.message = None;
-        // Storage errors have no notice, and neither does a refusal whose
-        // notice this version of the game does not carry.
-        if self.refusal_prompt.is_none() {
+        // The full detail always goes to the log; the player gets the notice.
+        // A refusal whose notice this version of the game does not carry still
+        // has the log line.
+        if self.refusal_prompt.is_none() || matches!(failure, Failure::Storage(_)) {
             self.fail(failure.to_string());
         }
     }
@@ -1016,6 +1029,14 @@ mod load_list_order_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_save_that_cannot_be_read_names_its_file() {
+        let path = PathBuf::from("profiles/selected/saves/vanished.sav");
+        let entry = Entry::read(path.clone(), "vanished".into(), None, None);
+        let error = entry.metadata.unwrap_err();
+        assert!(error.starts_with(&path.display().to_string()), "{error}");
+    }
 
     fn register_text(
         catalog: &mut openmt2001::level_catalog::Catalog,

@@ -1572,7 +1572,17 @@ impl SceneInputs {
     ) -> Result<(LoadedInspection, crate::fresh_city::Session<'_>), crate::load::Failure> {
         self.prepare_saved_preview(path, camera, cache, selected_root, dispatch)
             .map_err(|error| {
-                error.context(&format!("Load Game {}: prepare saved city", path.display()))
+                error
+                    .context(&format!("Load Game {}: prepare saved city", path.display()))
+                    // Game files read from the game folder are named from it.
+                    .relative_to(&[
+                        &self.installer,
+                        // `scripts/...` is how the game folder names them.
+                        self.maps
+                            .parent()
+                            .and_then(|scripts| scripts.parent())
+                            .unwrap_or(&self.installer),
+                    ])
             })
     }
 
@@ -1586,7 +1596,7 @@ impl SceneInputs {
     ) -> Result<(LoadedInspection, crate::fresh_city::Session<'_>), crate::load::Failure> {
         let bytes =
             openmt2001::stall::read(path, openmt2001::stall_site!("scenario/audio file read"))
-                .map_err(|e| format!("{}: {e}", path.display()))?;
+                .map_err(|e| e.to_string())?;
         let image = self.image()?;
         let scripts = self.maps.parent().ok_or("script directory missing")?;
         let catalog = crate::campaign_store::load_catalog(&image, scripts)?;
@@ -2720,7 +2730,7 @@ impl SceneInputs {
                     &path,
                     openmt2001::stall_site!("scenario file read"),
                 )
-                .map_err(|e| format!("{}: {e}", path.display()))?
+                .map_err(|e| e.to_string())?
             }
             crate::singleplayer::Preview::Sandbox => String::new(),
         };
