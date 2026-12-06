@@ -45,7 +45,7 @@ pub fn detect(path: &Path) -> Result<Detected, String> {
     };
     DiscPlan::open(path).map(|p| Detected::Disc(Box::new(p))).map_err(|error| {
         let folder = folder_error.map(|error| format!("\n\nFolder check: {error}")).unwrap_or_default();
-        format!("Cannot read complete game files from '{}'.{folder}\n\nDisc/image check: {error}\n\nChoose the installed folder containing mc.exe and gamedata, the top-level folder of your original disc, or an ISO image of that disc. If you have only a patch, locate your own full copy first.", path.display())
+        format!("Cannot read complete game files from '{}'.{folder}\n\nDisc/image check: {error}\n\nChoose the installed folder containing mc.exe and gamedata, the top-level folder of your original disc, or an ISO image of that disc. If you have only a patch, locate your own full copy first.", super::setup_report::display_path(path))
     })
 }
 
@@ -239,11 +239,11 @@ impl DiscPlan {
     }
     pub fn description(&self, data: &Path) -> String {
         format!(
-            "Setup will copy {} files from '{}' into a new engine folder under '{}', then check the copied files. They use about {}. Your original files stay unchanged and no installer will run.\n\nYou can add your own version 1.4 patch next, or use the files as supplied.{}",
-            self.file_count(),
+            "Setup will copy the game from '{}' ({} files, about {}) into a new folder in:\n{}\nThen it checks the copied files. Your original files stay unchanged and no installer will run.{}",
             super::setup_report::compact_path(&self.source),
-            super::setup_report::compact_path(data),
+            self.file_count(),
             display_size(self.total_bytes),
+            super::setup_report::compact_path(data),
             if interrupted(data) {
                 "\n\nA previous copy was interrupted. Setup will start again in a new folder; partial files will not be used. Old partial files still take disk space."
             } else {

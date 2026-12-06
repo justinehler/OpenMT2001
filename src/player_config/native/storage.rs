@@ -1,5 +1,5 @@
 //! Optional storage details before the player commits a setup attempt.
-use super::super::setup_report::compact_path;
+use super::super::setup_report::{compact_path, display_path};
 use super::{
     Config, GamePaths, MessageButtons, MessageDialogResult, MessageLevel, SourceSpec,
     backend::{Backend, MessageDialog},
@@ -51,14 +51,14 @@ impl StorageInfo {
         let mut text = format!(
             "{}OpenMT2001 setup preview. These locations belong to the setup attempt whose Storage details you opened. Settings are saved only after Start game.\n\nGame files:\n{}\n\nOriginal copy:\n{}\n\nEngine settings:\n{}\n\nDefault profiles and saves:\n{}\n\n{}\nOlder completed copies stay on disk when you set up another copy.\n",
             self.report_block(),
-            self.game.display(),
-            self.original.display(),
-            self.config.display(),
-            self.profiles.display(),
+            display_path(&self.game),
+            display_path(&self.original),
+            display_path(&self.config),
+            display_path(&self.profiles),
             self.note()
         );
         if let Some(patch) = &self.patch {
-            text.push_str(&format!("\nPatch file:\n{}\n", patch.display()));
+            text.push_str(&format!("\nPatch file:\n{}\n", display_path(patch)));
         }
         text
     }
@@ -184,7 +184,7 @@ mod tests {
         assert_eq!(backend.messages.len(), 3);
         assert!(!file.exists(), "viewing details must not save settings");
         let text = std::fs::read_to_string(info.details_file()).unwrap();
-        assert!(text.contains(&source.path.display().to_string()));
+        assert!(text.contains(&display_path(&source.path)));
         assert!(text.contains("Default profiles and saves"));
         assert!(text.contains("only after Start game"));
     }
@@ -211,7 +211,7 @@ mod tests {
         assert!(
             std::fs::read_to_string(info.details_file())
                 .unwrap()
-                .contains(&source.path.display().to_string())
+                .contains(&display_path(&source.path))
         );
     }
     #[test]
