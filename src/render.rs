@@ -347,6 +347,23 @@ mod ui_mmpx_upload_tests {
     }
 }
 
+/// Test processes create many independent Vulkan instances on parallel
+/// threads. With `VK_EXT_debug_utils` on (wgpu's default in debug-assertion
+/// builds), every labelled object calls `vkSetDebugUtilsObjectNameEXT` through
+/// the Vulkan loader, which looks the device's instance up in loader-global
+/// state without synchronising against another thread's instance creation,
+/// adapter enumeration or ICD unload. The race segfaults inside `libvulkan.so.1`
+/// (issues #844 and #1415), and no test can hold a lock around every thread's
+/// GPU calls. So on Linux, test instances do not request the extension: object
+/// names and the debug messenger are the only things lost, and validation
+/// still runs. Release players never enable the flag.
+#[cfg(any(test, feature = "test-support"))]
+pub fn without_debug_utils_for_tests(descriptor: &mut wgpu::InstanceDescriptor) {
+    if cfg!(target_os = "linux") {
+        descriptor.flags.remove(wgpu::InstanceFlags::DEBUG);
+    }
+}
+
 pub struct Renderer {
     pub submission_profile: Option<SubmissionProfile>,
     pub device: wgpu::Device,
@@ -434,7 +451,9 @@ impl Renderer {
         self.bypass_texture_cache.set(bypass);
     }
 
-    pub async fn new(descriptor: wgpu::InstanceDescriptor) -> Result<Self, String> {
+    pub async fn new(mut descriptor: wgpu::InstanceDescriptor) -> Result<Self, String> {
+        #[cfg(any(test, feature = "test-support"))]
+        without_debug_utils_for_tests(&mut descriptor);
         let instance = wgpu::Instance::new(descriptor);
         let adapter = instance
             .request_adapter(&wgpu::RequestAdapterOptions::default())
