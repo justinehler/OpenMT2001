@@ -124,7 +124,10 @@ impl Route {
         token: usize,
         save_root: PathBuf,
     ) -> Result<(), String> {
-        let maps = crate::skirmish_maps::Catalog::discover(&self.scripts)?;
+        let maps = crate::skirmish_maps::Catalog::discover_for(
+            &self.scripts,
+            openmt2001::executable::release::Release::identify(&self.executable),
+        )?;
         // 4a3c10 fills from the profile session buffer, which 4a4630
         // updates on input commit/confirmation and 4c2250 persists.
         let session_name = if save_root.as_os_str().is_empty() {

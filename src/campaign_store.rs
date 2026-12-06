@@ -127,7 +127,7 @@ fn read_registration(path: &Path, remaining: &mut usize) -> Result<Vec<u8>, Stri
 /// GAMESTART first, then CUSTOM descendants before each directory's register.
 /// Missing CUSTOM is valid. No installer or filesystem callback is exposed to Lua.
 fn registration_sources(scripts: &Path) -> Result<Vec<(String, Vec<u8>)>, String> {
-    let scripts = fs::canonicalize(scripts).map_err(|e| e.to_string())?;
+    let scripts = fs::canonicalize(scripts).map_err(|e| format!("{}: {e}", scripts.display()))?;
     let hub = original_path(&scripts, "GAMESTART/hub.lua")?
         .ok_or("original GAMESTART/hub.lua missing")?;
     let mut remaining = MAX_REGISTRATION_BYTES;
@@ -265,7 +265,7 @@ fn directory_checksum(scripts: &Path, name: &[u8]) -> Result<Option<i32>, String
 }
 
 pub fn load_catalog(image: &PeImage<'_>, scripts: &Path) -> Result<Catalog, String> {
-    let scripts = fs::canonicalize(scripts).map_err(|e| e.to_string())?;
+    let scripts = fs::canonicalize(scripts).map_err(|e| format!("{}: {e}", scripts.display()))?;
     let sources = registration_sources(&scripts)?;
     let buffers: Vec<_> = sources
         .iter()
@@ -274,13 +274,18 @@ pub fn load_catalog(image: &PeImage<'_>, scripts: &Path) -> Result<Catalog, Stri
     let catalog = script::load_sources(image, &buffers, false, |name| {
         directory_checksum(&scripts, name)
     })?;
-    if catalog.find(400002).is_none() {
+    note_missing_sandbox(&catalog, image.release());
+    Ok(catalog)
+}
+/// Level 400002 is the Sandbox hub. A game version that never shipped it is
+/// complete without it, so only a version that did ship it raises the notice.
+fn note_missing_sandbox(catalog: &Catalog, release: crate::executable::release::Release) {
+    if release.expects_sandbox() && catalog.find(400002).is_none() {
         crate::content_notice::once(
             crate::content_notice::Feature::Scenarios,
             "Sandbox is absent from this content set; installed campaign scenarios remain available.",
         );
     }
-    Ok(catalog)
 }
 /// A reversible encoding prevents profile names becoming filesystem paths.
 pub fn profile_path(root: &Path, name: &[u8]) -> PathBuf {
@@ -297,7 +302,7 @@ fn progress_snapshot(
         attempts.entry(level.id()).or_insert(level.attempts());
     }
     Ok(crate::level_catalog::ProgressSnapshot {
-        path: std::path::absolute(path).map_err(|e| e.to_string())?,
+        path: std::path::absolute(path).map_err(|e| format!("{}: {e}", path.display()))?,
         attempts,
         existed,
     })
@@ -465,7 +470,48 @@ pub fn commit_result(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn missing_sandbox_is_noticed_only_for_a_release_that_shipped_it() {
+        use crate::executable::{notice::Report, release::Release};
+        for (release, noticed) in [
+            (Release::V1_0, false),
+            (Release::V1_2, true),
+            (Release::V1_3, true),
+            (Release::V1_4, true),
+            (Release::Unrecognized, true),
+        ] {
+            let report = Report::default();
+            let _scope = report.enter();
+            super::note_missing_sandbox(&crate::level_catalog::Catalog::default(), release);
+            let notices = report.notices();
+            assert_eq!(
+                notices.iter().any(|n| n.feature == "Optional scenarios"),
+                noticed,
+                "{release:?}: {notices:?}"
+            );
+        }
+    }
     use super::*;
+
+    #[test]
+    fn a_missing_scripts_folder_is_named_by_every_reader() {
+        let scratch = crate::fixtures::unique_scratch("SCRIPTS_MISSING");
+        let missing = scratch.join("scripts");
+        let shown = missing.display().to_string();
+        for error in [
+            registration_sources(&missing).unwrap_err(),
+            original_path(&missing, "DEFAULT/ai.lua").unwrap_err(),
+            original_relative(&missing, "DEFAULT").unwrap_err(),
+        ] {
+            assert!(error.contains(&shown), "{error}");
+        }
+        // The profile read names the file when it cannot be read at all; a
+        // profile that does not exist yet is the normal first run.
+        let mut catalog = Catalog::default();
+        assert!(load_progress(&mut catalog, &scratch.join("none.lua")).is_ok());
+        let _ = fs::remove_dir_all(scratch);
+    }
+
     struct Fixture(PathBuf);
     impl Fixture {
         fn new() -> Self {
