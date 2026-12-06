@@ -39,6 +39,10 @@ mod interim_load_mode;
 pub(crate) mod menu_preferences;
 #[path = "intro/opening.rs"]
 mod opening;
+/// Keys that skip the opening; the frontend also honours them while the intro is still loading.
+pub(crate) fn is_opening_skip_key(key: winit::keyboard::NamedKey) -> bool {
+    opening::skip_key(key)
+}
 #[path = "intro/options_ack.rs"]
 mod options_ack;
 #[path = "intro/pause_keys.rs"]
