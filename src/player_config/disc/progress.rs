@@ -39,6 +39,7 @@ impl ProgressWindow {
             .env(TITLE, title)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
             .spawn()
             .map_err(|e| format!("Setup could not open its progress window: {e}. No files were copied. Try setup again."))?;
         let mut child = ManagedChild(Some(child));
@@ -50,7 +51,33 @@ impl ProgressWindow {
             let read = io::BufReader::new(std::io::Read::take(stdout, 64)).read_line(&mut line);
             let _ = sender.send(read.is_ok() && line.trim() == "ready");
         });
-        lifecycle::ready(&receiver, Duration::from_secs(15))?;
+        // The helper's own complaint is not for the screen as it is: it is read
+        // here and shown only in plain words, once, if the window never opens.
+        let reason = process.stderr.take().map(|stderr| {
+            let (sender, reason) = channel();
+            std::thread::spawn(move || {
+                let mut text = String::new();
+                let _ = std::io::Read::read_to_string(
+                    &mut std::io::Read::take(stderr, 4096),
+                    &mut text,
+                );
+                let _ = sender.send(text);
+            });
+            reason
+        });
+        if let Err(error) = lifecycle::ready(&receiver, Duration::from_secs(15)) {
+            let reason = reason
+                .and_then(|reason| reason.recv_timeout(Duration::from_millis(500)).ok())
+                .map(|text| text.trim().to_owned())
+                .filter(|text| !text.is_empty());
+            return Err(match reason {
+                Some(reason) => format!(
+                    "{error}\n\n{}",
+                    crate::player_config::plain_error::plain(&reason)
+                ),
+                None => error,
+            });
+        }
         let mut input = process.stdin.take().ok_or("Missing progress input")?;
         let (sender, receiver) = sync_channel::<lifecycle::Update>(1);
         std::thread::spawn(move || {
@@ -114,7 +141,10 @@ pub fn process() -> Option<std::process::ExitCode> {
     }
     let result = run();
     if let Err(error) = &result {
-        eprintln!("Setup progress: {error}");
+        eprintln!(
+            "{}",
+            crate::player_config::plain_error::plain(&error.to_string())
+        );
     }
     Some(if result.is_ok() {
         std::process::ExitCode::SUCCESS

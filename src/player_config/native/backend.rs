@@ -249,6 +249,11 @@ impl Backend for SystemBackend {
     fn message(&mut self, request: MessageDialog) -> MessageDialogResult {
         #[cfg(target_os = "linux")]
         {
+            // After a helper failure no other dialog can be shown either, and
+            // the failure has been explained once: end the setup quietly.
+            if self.failure.is_some() {
+                return MessageDialogResult::Cancel;
+            }
             let mut runtime = linux::SystemRuntime::default();
             let result = linux::message(&request, &mut runtime);
             if let Some(error) = runtime.failure {
@@ -270,6 +275,9 @@ impl Backend for SystemBackend {
     fn pick(&mut self, request: FileDialog, folder: bool) -> Option<PathBuf> {
         #[cfg(target_os = "linux")]
         {
+            if self.failure.is_some() {
+                return None;
+            }
             let mut runtime = linux::SystemRuntime::default();
             let result = linux::pick(&request, folder, &mut runtime);
             if let Some(error) = runtime.failure {

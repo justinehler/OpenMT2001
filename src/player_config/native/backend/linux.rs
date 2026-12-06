@@ -17,6 +17,10 @@ pub(super) trait Runtime {
         input: &str,
     ) -> Result<Reply, String>;
     fn read_line(&mut self, prompt: &str) -> Result<Option<String>, String>;
+    /// Whether this session has a display to open a window on.
+    fn has_display(&self) -> bool {
+        true
+    }
     /// Shows `message` and saves it, with `log_only`, to the setup log.
     fn report(&mut self, message: &str, log_only: &str);
 }
@@ -32,7 +36,7 @@ impl Runtime for SystemRuntime {
         let output = std::process::Command::new(program)
             .args(args)
             .output()
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| spawn_error(program, &e))?;
         Ok(Reply {
             code: output.status.code(),
             output: String::from_utf8(output.stdout).map_err(|e| e.to_string())?,
@@ -53,7 +57,7 @@ impl Runtime for SystemRuntime {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| spawn_error(program, &e))?;
         // The helper may exit before reading everything; its status matters, not this write.
         if let Some(mut stdin) = child.stdin.take() {
             let _ = stdin.write_all(input.as_bytes());
@@ -82,9 +86,18 @@ impl Runtime for SystemRuntime {
         }
         Ok(Some(line.trim_end_matches(['\r', '\n']).into()))
     }
+    fn has_display(&self) -> bool {
+        ["DISPLAY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET"]
+            .iter()
+            .any(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty()))
+    }
     fn report(&mut self, message: &str, log_only: &str) {
         self.failure = Some(message.into());
-        eprintln!("{message}");
+        // Every later dialog in the same run fails the same way; the message
+        // is shown and saved once. The caller prints the failure it returns.
+        if REPORTED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
         let message = &format!("{message}{log_only}");
         match super::super::super::disc::data_directory().and_then(|data| {
             let path = data
@@ -99,11 +112,37 @@ impl Runtime for SystemRuntime {
         }
     }
 }
+#[cfg(target_os = "linux")]
+static REPORTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// A helper that is not installed is named, not described by the system's code.
+#[cfg(target_os = "linux")]
+fn spawn_error(program: &str, error: &std::io::Error) -> String {
+    if error.kind() == std::io::ErrorKind::NotFound {
+        format!("{program} is not installed")
+    } else {
+        format!("{program} could not be started: {error}")
+    }
+}
 fn write_log(path: &Path, message: &str) -> std::io::Result<()> {
     let text: String = message.chars().take(4096).collect();
     crate::durable_write::write(path, text.as_bytes())
 }
-const HELP: &str = "OpenMT2001 could not open a setup window. On Ubuntu or Debian, install the dialog helper with: sudo apt install zenity\nThen open OpenMT2001 again. From the extracted engine folder, you can also select your files from a terminal: ./openmt2001 --setup --source \"/path/to/your/game-folder-or-disc.iso\"";
+const TERMINAL_ROUTE: &str = "Or set up from a terminal: ./openmt2001 --setup --source \"/path/to/your/game-folder-or-disc.iso\"";
+/// Why no setup window could be shown, in words for a person, for the person
+/// who double-clicked the game and has no terminal.
+fn help_text(desktop: bool, installed: bool) -> String {
+    if desktop {
+        return super::super::super::plain_error::NO_DESKTOP.into();
+    }
+    format!(
+        "OpenMT2001 shows its setup questions in windows made by a helper program, zenity, and {}\nInstall it, then open OpenMT2001 again:\n  Ubuntu or Debian: sudo apt install zenity\n  Fedora: sudo dnf install zenity\n  Arch: sudo pacman -S zenity\n{TERMINAL_ROUTE}",
+        if installed {
+            "it did not work here."
+        } else {
+            "it is not installed."
+        }
+    )
+}
 /// Words for a helper's exit status in a failure message.
 fn status_text(code: Option<i32>) -> String {
     match code {
@@ -152,15 +191,22 @@ fn unavailable(runtime: &mut impl Runtime, context: &str, errors: &[String]) {
         .flat_map(|error| error.lines().skip(1))
         .filter(|line| !line.trim().is_empty())
         .collect();
-    let log_only = if raw.is_empty() {
-        String::new()
-    } else {
-        format!("\n\nHelper output:\n{}", raw.join("\n"))
-    };
-    runtime.report(
-        &format!("{HELP}\n\n{context}\n\nDetails: {}", shown.join("; ")),
-        &log_only,
+    let desktop = !runtime.has_display() || shown.iter().any(|line| line.contains("no display"));
+    let installed = !shown
+        .iter()
+        .filter(|line| line.starts_with("zenity"))
+        .all(|line| line.ends_with("is not installed"));
+    // The question that could not be shown belongs to the log, not the message.
+    let log_only = format!(
+        "\n\nQuestion: {context}\n\nDetails: {}{}",
+        shown.join("; "),
+        if raw.is_empty() {
+            String::new()
+        } else {
+            format!("\n\nHelper output:\n{}", raw.join("\n"))
+        }
     );
+    runtime.report(&help_text(desktop, installed), &log_only);
 }
 fn choices(buttons: &MessageButtons) -> Vec<(String, MessageDialogResult)> {
     use MessageDialogResult as R;
@@ -474,6 +520,7 @@ mod tests {
         reports: Vec<String>,
         log_only: Vec<String>,
         inputs: Vec<String>,
+        no_display: bool,
     }
     impl Runtime for FakeRuntime {
         fn run(&mut self, program: &str, args: &[OsString]) -> Result<Reply, String> {
@@ -492,6 +539,9 @@ mod tests {
         fn read_line(&mut self, prompt: &str) -> Result<Option<String>, String> {
             self.prompts.push(prompt.into());
             self.lines.pop_front().unwrap_or(Err("No terminal".into()))
+        }
+        fn has_display(&self) -> bool {
+            !self.no_display
         }
         fn report(&mut self, message: &str, log_only: &str) {
             self.reports.push(message.into());
@@ -589,9 +639,11 @@ mod tests {
         let text = &runtime.reports[0];
         assert!(text.contains("sudo apt install zenity"));
         assert!(text.contains("--setup --source"));
-        assert!(text.contains("Choose your files."));
+        assert!(!text.contains("Choose your files."), "the question is for the log");
+        assert!(runtime.log_only[0].contains("Choose your files."));
         let temp = tempfile::tempdir().unwrap();
         let log = temp.path().join("engine/setup.log");
+        let text = &format!("{text}{}", runtime.log_only[0]);
         write_log(&log, text).unwrap();
         assert_eq!(std::fs::read_to_string(&log).unwrap(), *text);
         write_log(&log, &"x".repeat(10_000)).unwrap();
@@ -679,7 +731,7 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(pick(&request, false, &mut runtime), None);
-        assert!(runtime.reports[0].contains("Choose your disc"));
+        assert!(runtime.log_only[0].contains("Choose your disc"));
         assert!(runtime.reports[0].contains("--source"));
     }
     const SESSION_BUS_WARNING: &str = "(zenity:4242): Gtk-WARNING **: 10:00:00.000: Unable to acquire session bus: Could not connect: No such file or directory";
@@ -749,17 +801,18 @@ mod tests {
         assert_eq!(runtime.commands.len(), 2, "kdialog is tried next");
         let shown = &runtime.reports[0];
         assert!(shown.contains("sudo apt install zenity"));
-        assert!(shown.contains("zenity failed (status 5)"));
+        assert!(shown.contains("did not work here"));
         assert!(!shown.contains("Gtk-WARNING"));
         assert!(!shown.contains("session bus"));
+        assert!(runtime.log_only[0].contains("zenity failed (status 5)"));
         assert!(runtime.log_only[0].contains("Unable to acquire session bus"));
     }
     #[test]
     fn missing_zenity_and_kdialog_still_show_the_install_help() {
         let mut runtime = FakeRuntime {
             replies: [
-                Err("No such file or directory (os error 2)".into()),
-                Err("No such file or directory (os error 2)".into()),
+                Err("zenity is not installed".into()),
+                Err("kdialog is not installed".into()),
             ]
             .into(),
             ..Default::default()
@@ -768,8 +821,19 @@ mod tests {
             message(&question(), &mut runtime),
             MessageDialogResult::Cancel
         );
-        assert!(runtime.reports[0].contains("sudo apt install zenity"));
-        assert!(runtime.reports[0].contains("No such file or directory"));
+        let shown = &runtime.reports[0];
+        assert!(shown.starts_with("OpenMT2001 shows its setup questions"));
+        assert!(shown.contains("zenity, and it is not installed."));
+        for line in [
+            "Ubuntu or Debian: sudo apt install zenity",
+            "Fedora: sudo dnf install zenity",
+            "Arch: sudo pacman -S zenity",
+            "--setup --source",
+        ] {
+            assert!(shown.contains(line), "{line}");
+        }
+        assert!(!shown.contains("os error") && !shown.contains("Details"));
+        assert_eq!(runtime.reports.len(), 1, "said once");
     }
     #[test]
     fn a_display_that_cannot_open_is_a_failure_not_a_cancel() {
@@ -783,8 +847,25 @@ mod tests {
         };
         message(&question(), &mut runtime);
         assert_eq!(runtime.commands.len(), 2);
-        assert!(runtime.reports[0].contains("no display could be opened"));
+        assert!(runtime.reports[0].starts_with("OpenMT2001 needs a desktop session"));
+        assert!(runtime.log_only[0].contains("no display could be opened"));
         assert!(!runtime.reports[0].contains("Gtk-WARNING"));
+        assert!(!runtime.reports[0].contains("install"), "zenity is not the cause");
+    }
+    #[test]
+    fn a_session_without_a_display_names_the_desktop_not_the_helper() {
+        let mut runtime = FakeRuntime {
+            replies: [
+                Err("zenity is not installed".into()),
+                Err("kdialog is not installed".into()),
+            ]
+            .into(),
+            no_display: true,
+            ..Default::default()
+        };
+        message(&question(), &mut runtime);
+        assert!(runtime.reports[0].starts_with("OpenMT2001 needs a desktop session"));
+        assert!(runtime.reports[0].contains("--setup --source"));
     }
     #[test]
     fn scrollable_text_is_sent_to_zenity_on_standard_input_with_all_buttons() {

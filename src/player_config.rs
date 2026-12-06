@@ -15,6 +15,7 @@ use std::{
 pub mod disc;
 mod discovery;
 pub mod patch_overlay;
+pub mod plain_error;
 pub mod setup_report;
 mod staging;
 pub(crate) mod validation;
