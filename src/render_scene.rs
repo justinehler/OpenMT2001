@@ -2483,6 +2483,13 @@ fn model_light_direction(matrix: &[[f32; 3]; 4], direction: [f32; 3]) -> [f32; 3
     })
 }
 
+/// A span's computed colours, held until every span has been validated.
+enum Shading {
+    Colors(Vec<[u32; 2]>),
+    /// Indices into `ramp_indices` for vertices lit through the static ramp.
+    Ramp(std::ops::Range<usize>),
+}
+
 fn relight_city<'a>(
     draws: &mut [OwnedDraw],
     spans: impl IntoIterator<Item = &'a CityLightingSpan>,
@@ -2491,6 +2498,10 @@ fn relight_city<'a>(
     eye: [f32; 3],
 ) -> Result<Vec<usize>, String> {
     let unpack = |color: u32| [16, 8, 0].map(|shift| ((color >> shift) & 255) as f32 / 255.);
+    // Plain static spans (almost every vertex of the city) take their colour
+    // straight from this table by ramp index, which is all `shade_static` does.
+    let ramp = palette.static_ramp();
+    let mut ramp_indices = Vec::<u8>::new();
     // Compute and validate every affected span before changing any city colors.
     let mut pending = Vec::new();
     for span in spans {
@@ -2563,6 +2574,16 @@ fn relight_city<'a>(
             }
             CityLightingInputs::Constant { .. } => continue,
         };
+        if !static_detail && half.is_none() {
+            let first = ramp_indices.len();
+            ramp.indices(normals, direction, &mut ramp_indices)?;
+            pending.push((
+                span.draw,
+                span.start,
+                Shading::Ramp(first..ramp_indices.len()),
+            ));
+            continue;
+        }
         let colors = normals
             .iter()
             .map(|&normal| {
@@ -2575,17 +2596,42 @@ fn relight_city<'a>(
                 }
             })
             .collect::<Result<Vec<_>, _>>()?;
-        pending.push((span.draw, span.start, colors));
+        pending.push((span.draw, span.start, Shading::Colors(colors)));
     }
     let mut changed = Vec::new();
-    for (index, start, colors) in pending {
+    for (index, start, shading) in pending {
         let draw = &mut draws[index];
         let specular = draw.specular.as_mut().unwrap();
-        for (offset, [diffuse, shine]) in colors.into_iter().enumerate() {
-            draw.vertices[start + offset][3..6].copy_from_slice(&unpack(diffuse));
-            specular[start + offset] = unpack(shine);
+        // A draw whose colours did not move needs no upload.
+        let mut moved = false;
+        let mut store = |offset: usize, diffuse: [f32; 3], shine: [f32; 3]| {
+            let vertex = &mut draw.vertices[start + offset];
+            let before = (
+                [vertex[3], vertex[4], vertex[5]].map(f32::to_bits),
+                specular[start + offset].map(f32::to_bits),
+            );
+            if before != (diffuse.map(f32::to_bits), shine.map(f32::to_bits)) {
+                vertex[3..6].copy_from_slice(&diffuse);
+                specular[start + offset] = shine;
+                moved = true;
+            }
+        };
+        match shading {
+            Shading::Colors(colors) => {
+                for (offset, [diffuse, shine]) in colors.into_iter().enumerate() {
+                    store(offset, unpack(diffuse), unpack(shine));
+                }
+            }
+            Shading::Ramp(range) => {
+                for (offset, &at) in ramp_indices[range].iter().enumerate() {
+                    let [diffuse, shine] = *ramp.colors(at);
+                    store(offset, diffuse, shine);
+                }
+            }
         }
-        changed.push(index);
+        if moved {
+            changed.push(index);
+        }
     }
     changed.sort_unstable();
     changed.dedup();
@@ -5572,6 +5618,10 @@ mod temporal_city_lighting_regressions {
         assert_native_normal_colors(&scene, &observations, row_for(7, 0), Some(slot));
     }
 }
+
+#[cfg(test)]
+#[path = "render_scene/relight_tests.rs"]
+mod relight_tests;
 
 #[cfg(test)]
 #[path = "render_scene/owned_draw_tests.rs"]
