@@ -1202,10 +1202,14 @@ impl App {
                             )
                         }) {
                             Some(Ok(rebuilt)) => rebuilt,
+                            // Custom cursor images are cosmetic: without them the
+                            // system cursor is used and the game goes on.
                             Some(Err(e)) => {
-                                self.failure = Some(e);
-                                event_loop.exit();
-                                return;
+                                eprintln!(
+                                    "Cursor images unavailable ({e}); using the system cursor"
+                                );
+                                self.cursors = None;
+                                false
                             }
                             None => false,
                         };
@@ -1237,6 +1241,8 @@ impl App {
                                         self.cursors.as_ref().and_then(|c| c.get(kind))
                                     {
                                         window.set_cursor(cursor.clone());
+                                    } else {
+                                        window.set_cursor(winit::window::CursorIcon::Default);
                                     }
                                 }
                                 _ => window.set_cursor(winit::window::CursorIcon::Default),
@@ -1280,6 +1286,12 @@ impl App {
         }
     }
     fn about_to_wait_inner(&mut self, event_loop: &ActiveEventLoop) {
+        // Some sites record a failure without leaving the loop (the menu music
+        // ones); none may leave a frozen window behind.
+        if self.failure.is_some() {
+            event_loop.exit();
+            return;
+        }
         // Service pending UI-only prefixes even if no surface redraw is
         // available (for example, while minimized). Never wait on a worker.
         if let Err(error) = self.service_process_input() {
@@ -1764,9 +1776,26 @@ pub fn run(
     }
     result?;
     if let Some(error) = app.failure.take() {
-        return Err(error.into());
+        return Err(app.stopped(error));
     }
     Ok(())
+}
+
+impl App {
+    /// The fatal end of a run. A city that was running gets one emergency save,
+    /// and the player a message saying the game stopped, why, whether it was
+    /// saved and where the log is. Stops before any city exists (loading and
+    /// setup problems) keep their own wording.
+    fn stopped(&mut self, error: String) -> Error {
+        let Some(intro) = self.intro.as_ref().filter(|intro| intro.inspecting()) else {
+            return error.into();
+        };
+        let rescue = intro.emergency_save();
+        eprintln!("Fatal stop: {error}; emergency save: {rescue:?}");
+        let stopped = crate::stop_report::Stopped::new(&error, rescue);
+        let report = crate::stop_report::write_report(&stopped.to_string());
+        stopped.with_report(report).into()
+    }
 }
 
 #[cfg(test)]

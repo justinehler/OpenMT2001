@@ -323,12 +323,39 @@ impl Core {
     }
 }
 
+/// Why a commit did not happen.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum CommitError {
+    /// Refused before anything changed: the owner, its raw pair and the
+    /// published cut are as they were, so the game goes on and the next commit
+    /// is judged on its own.
+    Refused(String),
+    /// The camera source or its worker is broken (retired, another World,
+    /// poisoned). The producer is latched failed.
+    Broken(String),
+}
+impl std::fmt::Display for CommitError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Refused(error) | Self::Broken(error) => f.write_str(error),
+        }
+    }
+}
+impl From<CommitError> for String {
+    fn from(error: CommitError) -> Self {
+        error.to_string()
+    }
+}
+
 pub(super) struct Producer {
     attachment: Attachment,
     input_metadata: Option<u32>,
     core: Core,
     publisher: Publisher,
     failure: Option<String>,
+    /// The reason of the last refused commit, until a commit is accepted: a
+    /// state that keeps refusing is logged once, not on every input.
+    last_refusal: Option<String>,
 }
 impl Producer {
     pub(super) fn attach(
@@ -352,11 +379,12 @@ impl Producer {
             core: Core::new(owner),
             publisher,
             failure: None,
+            last_refusal: None,
         };
         if let Err(error) = value.commit(initial.active.camera, initial.mode) {
             let (owner, _) = value.retire();
             *slot = Some(owner);
-            return Err(error);
+            return Err(error.into());
         }
         Ok(value)
     }
@@ -440,19 +468,37 @@ impl Producer {
             self.failure = Some(error);
         }
     }
-    pub(super) fn commit(&mut self, camera: CameraSample, mode: u32) -> Result<(), String> {
+    /// Publish the UI's camera for the interface `mode`.
+    ///
+    /// A commit that does not fit the raw pair (a kind the mode cannot show, a
+    /// pose that is not finite) is `Refused` before anything is touched: the
+    /// previous camera and published cut stand and nothing is latched. Only a
+    /// broken source or worker poisons the producer.
+    pub(super) fn commit(&mut self, camera: CameraSample, mode: u32) -> Result<(), CommitError> {
         if let Some(error) = &self.failure {
-            return Err(error.clone());
+            return Err(CommitError::Broken(error.clone()));
         }
-        let result = (|| {
-            coherent(self.capture(), mode, self.core.room_open())?;
-            self.core.project(camera)?;
-            self.publish(mode)
-        })();
-        if let Err(error) = &result {
+        // Both checks only read, and `project` validates every operand before
+        // it writes a word.
+        if let Err(error) =
+            coherent(self.capture(), mode, self.core.room_open()).and_then(|()| valid_pose(camera))
+        {
+            return Err(self.refuse(error));
+        }
+        let result = self.core.project(camera).and_then(|()| self.publish(mode));
+        if let Err(error) = result {
             self.invalidate(error.clone());
+            return Err(CommitError::Broken(error));
         }
-        result
+        self.last_refusal = None;
+        Ok(())
+    }
+    fn refuse(&mut self, error: String) -> CommitError {
+        if self.last_refusal.as_ref() != Some(&error) {
+            eprintln!("Camera commit refused ({error}); keeping the previous camera");
+            self.last_refusal = Some(error.clone());
+        }
+        CommitError::Refused(error)
     }
     pub(super) fn navigate(
         &mut self,
@@ -643,6 +689,9 @@ pub(super) fn transfer(
     Ok(())
 }
 
+#[cfg(test)]
+#[path = "camera_producer/commit_refusal_tests.rs"]
+mod commit_refusal_tests;
 #[cfg(test)]
 #[path = "camera_producer/script_tests.rs"]
 mod script_tests;
@@ -1127,8 +1176,19 @@ impl Core {
                     // Unsupported return preflight is recoverable: current P/S
                     // and its savable snapshot remain committed and unchanged.
                     let mut active = self.preflight_return(view.normal_return)?;
-                    // 0x4baf10 restores the camera independently of selection.
-                    active.selected = view.active.selected;
+                    // 0x4baf10 restores the camera record whole. The selection
+                    // comes back through the City Information window's
+                    // clear_layout (0x40f890: 0x822d50 = selected43c, related
+                    // building 0x590f60 = 0) and 0x4c39c0, so a property or
+                    // business returns as its property (no related building);
+                    // a pick made in strategic view replaces it (0x4c3b80).
+                    active.selected =
+                        view.active
+                            .selected
+                            .or(active.selected.map(|hit| crate::selection::Hit {
+                                category: hit.category,
+                                building: None,
+                            }));
                     raw = RawCommit::ReturnSecondary;
                     bank.restore_primary(*bank.secondary());
                     view = View {

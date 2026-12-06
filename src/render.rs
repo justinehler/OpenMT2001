@@ -1206,6 +1206,41 @@ impl Renderer {
         self.submit(target, depth, &scene.draws, true, false);
     }
 
+    /// Composite only the leading world-anchored group of a scene whose prefix
+    /// was set with `set_world_overlay_prefix`. The rest is drawn later by
+    /// `draw_overlay_hud`, so panels registered between the two sit between them.
+    pub fn draw_overlay_world(
+        &self,
+        target: &wgpu::TextureView,
+        depth: &wgpu::TextureView,
+        scene: &PreparedScene,
+    ) {
+        self.submit(
+            target,
+            depth,
+            scene.draws.iter().filter(|draw| draw.world_overlay),
+            true,
+            false,
+        );
+    }
+
+    /// Composite the surfaces of a scene that are not in its world-anchored
+    /// prefix (see `draw_overlay_world`).
+    pub fn draw_overlay_hud(
+        &self,
+        target: &wgpu::TextureView,
+        depth: &wgpu::TextureView,
+        scene: &PreparedScene,
+    ) {
+        self.submit(
+            target,
+            depth,
+            scene.draws.iter().filter(|draw| !draw.world_overlay),
+            true,
+            false,
+        );
+    }
+
     /// Composite a window-wide mask, independently of the centered UI viewport.
     /// Subsequent captions and controls retain their normal UI layout.
     pub fn draw_full_window_overlay(
