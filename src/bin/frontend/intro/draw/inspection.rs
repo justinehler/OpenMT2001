@@ -857,12 +857,6 @@ impl Intro {
                 let _ = view
                     .hover_colour
                     .upload(&self.renderer, &mut view.prepared, &view.scene);
-                self.renderer.draw_prepared_with_pavement_labels(
-                    &self.frame_target.world_color_view,
-                    &self.frame_target.world_depth_view,
-                    &view.prepared,
-                    &self.sidewalk_labels,
-                );
                 // 0x4eb580 submits current points each rendered frame. Use the
                 // independent publication rather than the slower Status reply.
                 if let Some(layer) = &view.construction {
@@ -875,16 +869,8 @@ impl Intro {
                         view.scene.fog,
                     )?;
                 }
-                if view.dust.active && view.dust.prepared.is_some() {
-                    self.renderer.draw_world_overlay(
-                        &self.frame_target.world_color_view,
-                        &self.frame_target.world_depth_view,
-                        view.dust
-                            .prepared
-                            .as_ref()
-                            .ok_or("dust draw lost prepared resources")?,
-                    );
-                }
+                // The city pass clears the world target, so it also draws the dust
+                // as its particles; an earlier pass would be overwritten.
                 self.renderer.draw_city_with_pavement_labels(
                     &self.frame_target.world_color_view,
                     &self.frame_target.world_depth_view,
