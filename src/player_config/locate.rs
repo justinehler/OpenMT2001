@@ -680,11 +680,14 @@ fn plain(path: PathBuf) -> PathBuf {
 }
 
 /// What folders are compared by to tell that one was already looked at,
-/// whichever way it was spelled: `\\?\D:\Game`, `D:\Game` or `d:\game` (a path
-/// that could not be canonicalized keeps the case it was written in).
+/// whichever way it was spelled: `\\?\D:\Game`, `D:\Game` or `d:\game`. A
+/// path that could not be canonicalized keeps the case it was written in,
+/// while a listing gives the case stored on disk; Windows and macOS volumes
+/// (discs included) treat both as the same folder, so they are compared in
+/// lower case there.
 fn dedup_key(path: PathBuf) -> PathBuf {
     let path = plain(path);
-    if cfg!(windows) {
+    if cfg!(any(windows, target_os = "macos")) {
         PathBuf::from(path.to_string_lossy().to_lowercase())
     } else {
         path

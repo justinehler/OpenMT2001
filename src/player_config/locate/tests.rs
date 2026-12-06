@@ -1121,3 +1121,44 @@ fn windows_folders_are_the_same_whatever_the_spelling_or_case() {
         .collect();
     assert_eq!(keys.len(), 1, "{keys:?}");
 }
+
+/// A disc is one candidate whatever the case of its title folder, whether the
+/// system resolves the folders or refuses to. Volumes on Windows and macOS
+/// ignore case, so the folder asked for and the folder listed are one.
+#[test]
+fn a_disc_is_offered_once_whatever_the_case_of_its_title_folder() {
+    for canonicalize in [system_canonicalize, refuses] {
+        for title in ["monopoly tycoon", "MONOPOLY TYCOON", "Monopoly TYCOON"] {
+            let temp = tempfile::tempdir().unwrap();
+            let root = temp.path();
+            let mut env = Environment::empty(Os::Windows, root);
+            env.drives = vec![Drive {
+                root: root.join("d"),
+                kind: DriveKind::Optical,
+            }];
+            disc(&root.join("d"));
+            if title != "monopoly tycoon" {
+                // Through a second name: on a volume that ignores case a
+                // direct rename to another spelling may do nothing.
+                fs::rename(root.join("d/monopoly tycoon"), root.join("d/tmp-name")).unwrap();
+                fs::rename(root.join("d/tmp-name"), root.join("d").join(title)).unwrap();
+            }
+            let sink = Mutex::new(Vec::new());
+            let outcome = search_with(
+                &env,
+                &limits(),
+                &AtomicBool::new(false),
+                &sink,
+                canonicalize,
+            );
+            let found = ranked(&sink);
+            assert_eq!(
+                found.len(),
+                1,
+                "{title}: {found:?}\n{}",
+                outcome.notes.join("\n")
+            );
+            assert_eq!(found[0].source, Source::DiscFolder);
+        }
+    }
+}
