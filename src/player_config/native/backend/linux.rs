@@ -196,7 +196,9 @@ fn helper_error(summary: &str, reply: &Reply) -> String {
         reply.error.trim()
     )
 }
-fn unavailable(runtime: &mut impl Runtime, context: &str, errors: &[String]) {
+/// `fatal` is the text of an error box that could not be shown: the person
+/// needs that error, not the advice about the helper, in the window.
+fn unavailable(runtime: &mut impl Runtime, context: &str, fatal: Option<&str>, errors: &[String]) {
     let shown: Vec<&str> = errors
         .iter()
         .map(|error| error.lines().next().unwrap_or(""))
@@ -227,7 +229,8 @@ fn unavailable(runtime: &mut impl Runtime, context: &str, errors: &[String]) {
     // engine says it in a window of its own. With no display there is none.
     if !desktop {
         runtime.show_window(&format!(
-            "{help}\n\nClose this window with Enter or Escape."
+            "{}\n\nClose this window with Enter or Escape.",
+            fatal.unwrap_or(&help)
         ));
     }
 }
@@ -407,6 +410,8 @@ pub(super) fn message(request: &MessageDialog, runtime: &mut impl Runtime) -> Me
                 unavailable(
                     runtime,
                     &format!("{}: {}", request.title, request.description),
+                    (matches!(request.level, super::MessageLevel::Error) && options.len() == 1)
+                        .then_some(request.description.as_str()),
                     &errors,
                 );
                 return MessageDialogResult::Cancel;
@@ -524,7 +529,7 @@ pub(super) fn pick(
         Ok(_) => None,
         Err(error) => {
             errors.push(error);
-            unavailable(runtime, &request.title, &errors);
+            unavailable(runtime, &request.title, None, &errors);
             None
         }
     }
@@ -1247,5 +1252,26 @@ mod tests {
         );
         assert_eq!(runtime.reports.len(), 1);
         assert_eq!(runtime.windows.len(), 1);
+    }
+    #[test]
+    fn an_error_box_that_cannot_be_shown_is_what_the_window_says() {
+        let mut runtime = FakeRuntime {
+            replies: [
+                Err("zenity is not installed".into()),
+                Err("kdialog is not installed".into()),
+            ]
+            .into(),
+            ..Default::default()
+        };
+        let error = MessageDialog::new()
+            .set_title("OpenMT2001")
+            .set_level(super::super::MessageLevel::Error)
+            .set_description("OpenMT2001 could not find a graphics driver it can use.");
+        message(&error, &mut runtime);
+        assert_eq!(runtime.windows.len(), 1);
+        assert!(runtime.windows[0].starts_with("OpenMT2001 could not find a graphics driver"));
+        assert!(!runtime.windows[0].contains("zenity"));
+        // The advice about the helper stays in the log for the one who looks.
+        assert!(runtime.reports[0].contains("sudo apt install zenity"));
     }
 }

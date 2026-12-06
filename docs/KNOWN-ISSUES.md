@@ -67,7 +67,7 @@ Rendering is close to the original but not identical. Known differences:
 ### Linux
 
 - **Needs glibc 2.35 or newer** (Ubuntu 22.04, Debian 12 and newer). Older systems cannot start it.
-- **The setup windows need `zenity`, and without it a double-click shows nothing.** The `.deb` and `.rpm` packages ask your package manager to install it; the `.AppImage` and `.tar.gz` do not bring it. If you start OpenMT2001 from a terminal it prints what to install. *Workaround:* install `zenity` (`sudo apt install zenity`, `sudo dnf install zenity`) and start again. A message in the game's own window is being added. Issue [#1427](https://github.com/justinehler/OpenMT2001/issues/1427).
+- **The setup windows need `zenity` (or `kdialog`).** The `.deb` and `.rpm` packages ask your package manager to install it; the `.AppImage` and `.tar.gz` do not bring it. Without it OpenMT2001 opens one small window of its own that says what to install (and prints the same text if you started it from a terminal). *Workaround:* install `zenity` (`sudo apt install zenity`, `sudo dnf install zenity`, `sudo pacman -S zenity`) and start again, or set up from a terminal with `--setup --source`.
 - **Not tested on a real desktop:** double-clicking the AppImage in a file manager, and the menu entry after installing the `.deb` or `.rpm`. Wayland has not been tested. No issue yet.
 - **There is no automatic log file on Linux.** Start the game from a terminal to see messages.
 
