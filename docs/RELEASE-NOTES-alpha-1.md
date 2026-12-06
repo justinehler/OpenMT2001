@@ -25,7 +25,7 @@ OpenMT2001 reads your copy as data. It never runs the original program and never
 
 ## Download
 
-A "nightly" is a build made automatically from the newest code; the file names stay the same each time. All files are on the [nightly pre-release page](https://github.com/justinehler/OpenMT2001/releases/tag/nightly). That page shows which build it contains.
+A "nightly" is a build made automatically from the newest code; the file names stay the same each time. All files are on the [nightly pre-release page](https://github.com/justinehler/OpenMT2001/releases/tag/nightly). That page shows which build it contains. A nightly is the latest build, not a tested release: it is published whatever state the code is in, and it can contain mistakes that were not there in an earlier one.
 
 | Your computer | Recommended file | Other files |
 | --- | --- | --- |
