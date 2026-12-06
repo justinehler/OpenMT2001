@@ -3,7 +3,10 @@ use crate::object_scene::Model;
 use openmt2001::{
     archive::ArchiveIndex,
     game_data::presentation::SCAFFOLD_MODELS,
-    gameplay_values::render::{SCAFFOLD_LAST_FRAME as MAX_FRAME, SCAFFOLD_MODELS_PER_FLOOR},
+    gameplay_values::render::{
+        CONSTRUCTION_SCALE_STEP, LOGIC_CALLBACK_HZ, SCAFFOLD_LAST_FRAME as MAX_FRAME,
+        SCAFFOLD_MODELS_PER_FLOOR,
+    },
     lighting::{Palette, SunColors},
     mesh::CachedMesh,
     pe::PeImage,
@@ -14,6 +17,7 @@ use openmt2001::{
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex},
+    time::{Duration, Instant},
 };
 
 // 4bdc2e..4bdd05 registers these twelve references. Two paths deliberately
@@ -170,8 +174,41 @@ impl Resources {
 /// Read-only presentation publication, independent of the expensive city snapshot.
 /// 0x481680 advances transitions, crane paths and dust on logic ticks. The
 /// painters 0x4b0cb0/0x4b0270 only read that state on each rendered frame.
+///
+/// The original runs on one thread, so a frame never sees a stale logic tick.
+/// Here the worker thread also assembles city snapshots, and a rebuild of the
+/// whole scene keeps it from ticking for seconds. The worker therefore also
+/// reports a heartbeat (when it last looked, and how many logic ticks per
+/// second it is running): while the heartbeat goes stale the presentation
+/// continues the pending transitions by the ticks the worker owes, with the
+/// same per-tick rules as 0x4b0810, and never changes the simulation.
 #[derive(Clone, Default)]
-pub struct Source(Arc<Mutex<Option<Arc<Frame>>>>);
+pub struct Source(Arc<Mutex<Shared>>);
+
+#[derive(Default)]
+struct Shared {
+    latest: Option<Arc<Frame>>,
+    beat: Option<Beat>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Beat {
+    at: Instant,
+    ticks_per_second: f64,
+}
+
+/// A stall longer than this is not bridged: the worker is probably not coming
+/// back soon, and predicting further would only have to be undone.
+const BRIDGE_LIMIT: Duration = Duration::from_secs(10);
+
+impl Beat {
+    /// Whole logic ticks the worker owes at `now`; zero while paused or stopped.
+    fn owed(self, now: Instant) -> u32 {
+        let stale = now.saturating_duration_since(self.at).min(BRIDGE_LIMIT);
+        // The margin absorbs binary rounding of exact multiples of a tick.
+        (stale.as_secs_f64() * self.ticks_per_second + 1e-6) as u32
+    }
+}
 
 pub struct Frame {
     tick: u32,
@@ -188,7 +225,8 @@ impl Source {
         buildings: &[openmt2001::pending_world::Building],
         dust: &[openmt2001::demolition_effect::Point],
     ) {
-        let mut latest = self.0.lock().unwrap();
+        let mut shared = self.0.lock().unwrap();
+        let latest = &mut shared.latest;
         if let Some(previous) = latest.as_ref() {
             if previous.tick == tick && previous.pending == *pending {
                 return;
@@ -211,6 +249,22 @@ impl Source {
             dust: dust.to_vec(),
         }));
     }
+
+    /// The worker is alive at `now`, running `ticks_per_second` logic ticks
+    /// (0 while paused or stopped). Call at every worker loop turn, after
+    /// `publish`; a worker stuck in a snapshot cannot, and that staleness is
+    /// what the render side bridges.
+    pub fn beat(&self, now: Instant, ticks_per_second: f64) {
+        self.0.lock().unwrap().beat = Some(Beat {
+            at: now,
+            ticks_per_second,
+        });
+    }
+
+    /// Logic ticks per second of a running worker at `speed` scheduler iterations.
+    pub fn running_rate(speed: u32) -> f64 {
+        LOGIC_CALLBACK_HZ * f64::from(speed)
+    }
 }
 
 /// One retained scene's page layout and pose baseline. Only this render copy
@@ -222,6 +276,8 @@ pub struct Layer {
     buildings: Vec<openmt2001::pending_world::Building>,
     active: Vec<usize>,
     last: Option<Arc<Frame>>,
+    /// Logic ticks the last drawn frame was continued by (see `Source`).
+    bridged: u32,
     tick: u32,
 }
 
@@ -250,6 +306,7 @@ impl Layer {
             buildings: buildings.to_vec(),
             active: active_buildings(pending),
             last: None,
+            bridged: 0,
             tick,
         }
     }
@@ -268,19 +325,41 @@ impl Layer {
         suncols: &[u8],
         hour: u32,
     ) -> Result<Option<Vec<usize>>, String> {
-        let Some(frame) = self.source.0.lock().unwrap().clone() else {
+        self.step_at(Instant::now(), scene, suncols, hour)
+    }
+
+    /// `step` with an explicit frame time.
+    pub fn step_at(
+        &mut self,
+        now: Instant,
+        scene: &mut Scene,
+        suncols: &[u8],
+        hour: u32,
+    ) -> Result<Option<Vec<usize>>, String> {
+        let (frame, beat) = {
+            let shared = self.source.0.lock().unwrap();
+            (shared.latest.clone(), shared.beat)
+        };
+        let Some(frame) = frame else {
             return Ok(None);
         };
         if (frame.tick.wrapping_sub(self.tick) as i32) < 0 {
             return Ok(None);
         }
-        if self
+        let owed = beat.map_or(0, |beat| beat.owed(now));
+        let same = self
             .last
             .as_ref()
-            .is_some_and(|last| Arc::ptr_eq(last, &frame))
-        {
+            .is_some_and(|last| Arc::ptr_eq(last, &frame));
+        if same && (owed == self.bridged || !has_active(&frame.pending)) {
             return Ok(None);
         }
+        let (pending, scales) = if owed == 0 {
+            (std::borrow::Cow::Borrowed(&frame.pending), Vec::new())
+        } else {
+            let (pending, scales) = bridge(&frame.pending, &frame.buildings, owed);
+            (std::borrow::Cow::Owned(pending), scales)
+        };
         let mut changed = Vec::new();
         let mut after = self.buildings.clone();
         let active = active_buildings(&frame.pending);
@@ -293,6 +372,13 @@ impl Layer {
                 row[0x70..0x7c].copy_from_slice(&new[0x70..0x7c]);
             }
         }
+        for (slot, scale) in scales {
+            if let Some(row) = after.get_mut(slot) {
+                for (at, value) in [0x70, 0x74, 0x78].into_iter().zip(scale) {
+                    row[at..at + 4].copy_from_slice(&value.to_le_bytes());
+                }
+            }
+        }
         if after != self.buildings {
             changed.extend(
                 scene
@@ -303,7 +389,7 @@ impl Layer {
         }
         self.active = active;
         if let Some(resources) = &self.resources {
-            let draws = resources.draws(&frame.pending, &frame.buildings, suncols, hour)?;
+            let draws = resources.draws(&pending, &frame.buildings, suncols, hour)?;
             if draws.len() != self.range.len() || self.range.end > scene.draws.len() {
                 return Err("scaffold render page layout changed".into());
             }
@@ -315,9 +401,70 @@ impl Layer {
             }
         }
         self.tick = frame.tick;
+        self.bridged = owed;
         self.last = Some(frame);
         Ok(Some(changed))
     }
+}
+
+/// Continue the pending transitions by `ticks` logic ticks with the rules of
+/// 0x4b0810, on a copy and for drawing only: no completion, payment, effect or
+/// removal ever runs, and a record that the real tick would release simply
+/// stops being drawn. Returns the continued records and the scale each
+/// growing building has reached.
+///
+/// A demolition that reaches its sinking stage is held there: the sink depth
+/// needs the model height, which only the simulation owns.
+fn bridge(
+    pending: &openmt2001::pending_world::State,
+    buildings: &[openmt2001::pending_world::Building],
+    ticks: u32,
+) -> (openmt2001::pending_world::State, Vec<(usize, [f32; 3])>) {
+    let mut state = pending.clone();
+    let mut scales = Vec::new();
+    for record in state.records.iter_mut().filter(|r| submitted(r)) {
+        let slot = record[1] as usize;
+        let Some(row) = buildings.get(slot) else {
+            continue;
+        };
+        let limit = i64::from(row[8]) * (MAX_FRAME as i64 + 1);
+        let mut scale = [0x70, 0x74, 0x78].map(|at| f32::from_bits(word(row, at)));
+        let (kind, mut stage, mut progress) = (record[2], record[3], i64::from(record[4] as i32));
+        let mut grew = false;
+        for _ in 0..ticks {
+            match (kind, stage) {
+                (_, 0) if progress >= limit => {
+                    stage = if kind == 1 { 3 } else { 2 };
+                }
+                (_, 0) => progress += 1,
+                (1, 3) => {
+                    scale =
+                        scale.map(|v| (f64::from(v) + f64::from(CONSTRUCTION_SCALE_STEP)) as f32);
+                    grew = true;
+                    if f64::from(scale[1]) >= 1. {
+                        stage = 1;
+                        progress = limit;
+                        scale = [1.; 3];
+                    }
+                }
+                (_, 1) if progress < 0 => {
+                    // The real tick releases this record; stop drawing it.
+                    record[2] = 0;
+                    break;
+                }
+                (_, 1) => progress -= 1,
+                _ => break,
+            }
+        }
+        if record[2] != 0 {
+            record[3] = stage;
+            record[4] = progress as u32;
+        }
+        if grew {
+            scales.push((slot, scale));
+        }
+    }
+    (state, scales)
 }
 
 /// 4b0270: each floor has a perimeter of scaffold pieces. 4b0cb0 admits
@@ -638,6 +785,221 @@ mod tests {
         assert_eq!(&layer.buildings[0][0x74..0x78], &0.7f32.to_le_bytes());
         assert_eq!(pending.to_bytes(), saved);
         assert_eq!(buildings, live_buildings);
+    }
+
+    /// One retained scene, its layer and the worker's publication channel.
+    struct Rig {
+        source: Source,
+        layer: Layer,
+        scene: Scene,
+        range: std::ops::Range<usize>,
+        suncols: Vec<u8>,
+    }
+
+    impl Rig {
+        fn new(
+            pending: &openmt2001::pending_world::State,
+            buildings: &[openmt2001::pending_world::Building],
+        ) -> Self {
+            let resources = synthetic_resources();
+            let suncols = synthetic_suncols();
+            let source = Source::default();
+            let mut scene = Scene::routing_test_fixture();
+            let range = resources
+                .append(&mut scene, pending, buildings, &suncols, 0)
+                .unwrap();
+            let layer = Layer::new(
+                source.clone(),
+                Some(resources),
+                range.clone(),
+                buildings,
+                pending,
+                100,
+            );
+            Self {
+                source,
+                layer,
+                scene,
+                range,
+                suncols,
+            }
+        }
+
+        fn step(&mut self, now: Instant) -> Vec<Vec<[f32; 8]>> {
+            self.layer
+                .step_at(now, &mut self.scene, &self.suncols, 0)
+                .unwrap();
+            self.range
+                .clone()
+                .map(|index| self.scene.draws[index].vertices.clone())
+                .collect()
+        }
+    }
+
+    fn three_floor_lot(
+        kind: u32,
+        stage: u32,
+        progress: u32,
+    ) -> (
+        openmt2001::pending_world::State,
+        Vec<openmt2001::pending_world::Building>,
+    ) {
+        let (state, mut buildings) = pending(kind, stage, progress);
+        buildings[0][8] = 3;
+        (state, buildings)
+    }
+
+    const TICK: Duration = Duration::from_millis(40);
+
+    #[test]
+    fn stalled_worker_scaffold_keeps_growing_one_tick_at_a_time() {
+        // The worker is stuck in a city rebuild: it published tick 100 and
+        // then reported no heartbeat. The window must keep drawing exactly the
+        // stage the simulation reaches tick by tick, like a worker that ticks.
+        let started = Instant::now();
+        let (base, buildings) = three_floor_lot(1, 0, 10);
+        let mut stalled = Rig::new(&base, &buildings);
+        stalled.source.publish(100, &base, &buildings, &[]);
+        stalled.source.beat(started, Source::running_rate(1));
+        let mut previous = stalled.step(started);
+        let mut holds = 0;
+        for tick in 1..=60u32 {
+            let mut truth = base.clone();
+            truth.records[0][4] = 10 + tick;
+            let mut reference = Rig::new(&base, &buildings);
+            reference
+                .source
+                .publish(100 + tick, &truth, &buildings, &[]);
+            let expected = reference.step(started);
+            let drawn = stalled.step(started + TICK * tick);
+            assert_eq!(
+                drawn, expected,
+                "tick {tick}: drawn stage differs from the simulation"
+            );
+            holds += usize::from(drawn == previous);
+            previous = drawn;
+        }
+        assert_eq!(holds, 0, "the scaffold held while the worker owed ticks");
+    }
+
+    #[test]
+    fn scaffold_holds_without_a_heartbeat_as_before() {
+        // No heartbeat reported (static previews, tests): nothing is invented.
+        let started = Instant::now();
+        let (base, buildings) = three_floor_lot(1, 0, 10);
+        let mut rig = Rig::new(&base, &buildings);
+        rig.source.publish(100, &base, &buildings, &[]);
+        let first = rig.step(started);
+        for tick in 1..=60u32 {
+            assert_eq!(rig.step(started + TICK * tick), first);
+        }
+    }
+
+    #[test]
+    fn paused_worker_scaffold_does_not_advance() {
+        let started = Instant::now();
+        let (base, buildings) = three_floor_lot(1, 0, 10);
+        let mut rig = Rig::new(&base, &buildings);
+        rig.source.publish(100, &base, &buildings, &[]);
+        rig.source.beat(started, 0.);
+        let first = rig.step(started);
+        assert_eq!(rig.step(started + Duration::from_secs(5)), first);
+    }
+
+    #[test]
+    fn healthy_worker_scaffold_is_never_ahead_of_its_publications() {
+        // A worker that turns every 16 ms and ticks every 40 ms leaves at most
+        // 16 ms of staleness: no tick is ever owed, so nothing is predicted.
+        let started = Instant::now();
+        let (mut base, buildings) = three_floor_lot(1, 0, 10);
+        let mut rig = Rig::new(&base, &buildings);
+        for tick in 0..30u32 {
+            base.records[0][4] = 10 + tick;
+            let at = started + TICK * tick;
+            rig.source.publish(100 + tick, &base, &buildings, &[]);
+            rig.source.beat(at, Source::running_rate(1));
+            let published = rig.step(at);
+            assert_eq!(rig.step(at + Duration::from_millis(16)), published);
+            assert_eq!(rig.step(at + Duration::from_millis(39)), published);
+        }
+    }
+
+    #[test]
+    fn long_stall_is_bridged_only_up_to_the_limit() {
+        let started = Instant::now();
+        let (base, mut buildings) = three_floor_lot(1, 0, 0);
+        buildings[0][8] = 12;
+        let mut rig = Rig::new(&base, &buildings);
+        rig.source.publish(100, &base, &buildings, &[]);
+        rig.source.beat(started, Source::running_rate(1));
+        let none = rig.step(started);
+        let at_limit = rig.step(started + BRIDGE_LIMIT);
+        assert_ne!(at_limit, none);
+        assert_eq!(rig.step(started + BRIDGE_LIMIT * 6), at_limit);
+    }
+
+    #[test]
+    fn bridge_matches_the_simulation_tick_for_tick() {
+        // The real 0x4b0810 port is the oracle: every owed-tick count must give
+        // the stage, progress and scale the simulation itself reaches.
+        let mut controls = openmt2001::pending_world::Controls {
+            network_enabled: false,
+            network_override: false,
+            effect_model_reference: 0,
+        };
+        for floors in [1u8, 3] {
+            let mut building = [0; 0x394];
+            building[4..8].copy_from_slice(&[1, 1, 2, 2]);
+            building[8] = floors;
+            let mut state = openmt2001::pending_world::State::default();
+            state.construct(0, &mut building, 0, 0).unwrap();
+            let base = state.clone();
+            let base_buildings = vec![building];
+            let mut live = vec![building];
+            let mut seen = [false; 4];
+            for tick in 0..=(u32::from(floors) * 25 * 2 + 150) {
+                let (bridged, scales) = bridge(&base, &base_buildings, tick);
+                let (record, truth) = (bridged.records[0], state.records[0]);
+                assert_eq!(
+                    bridged.records[0][2] != 0,
+                    truth[2] != 0,
+                    "floors {floors} tick {tick}: record presence"
+                );
+                if truth[2] != 0 {
+                    seen[truth[3] as usize] = true;
+                    assert_eq!(record[3..5], truth[3..5], "floors {floors} tick {tick}");
+                    if let Some(&(_, scale)) = scales.first() {
+                        assert_eq!(
+                            scale.map(f32::to_bits),
+                            [0x70, 0x74, 0x78].map(|at| word(&live[0], at)),
+                            "floors {floors} tick {tick}: growth scale"
+                        );
+                    }
+                }
+                state
+                    .advance(&mut live, &mut controls, |_, _, _, _| Ok(0))
+                    .unwrap();
+            }
+            assert_eq!(
+                seen,
+                [true, true, false, true],
+                "all construction stages covered"
+            );
+        }
+    }
+
+    #[test]
+    fn bridge_holds_a_demolition_at_its_sinking_stage() {
+        let (base, buildings) = three_floor_lot(2, 0, 74);
+        let (after, scales) = bridge(&base, &buildings, 40);
+        assert_eq!(after.records[0][2..5], [2, 2, 75]);
+        assert!(scales.is_empty());
+        // Removal countdown and release after the sinking stage belong to the
+        // simulation alone.
+        let (countdown, _) = bridge(&pending(2, 1, 3).0, &pending(2, 1, 3).1, 2);
+        assert_eq!(countdown.records[0][3..5], [1, 1]);
+        let (gone, _) = bridge(&pending(2, 1, 3).0, &pending(2, 1, 3).1, 6);
+        assert!(!has_active(&gone));
     }
 
     #[test]

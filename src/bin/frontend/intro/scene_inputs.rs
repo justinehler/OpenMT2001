@@ -559,6 +559,19 @@ impl SceneInputs {
                             &session.world.buildings,
                             &session.demolition_points,
                         );
+                        // A snapshot rebuild keeps this loop from turning for
+                        // seconds; the window then continues the scaffold by
+                        // the ticks owed (see construction_scaffold::Source).
+                        cache.construction_source.beat(
+                            Instant::now(),
+                            if host.running && !session.world.pause.has_reason() {
+                                construction_scaffold::Source::running_rate(
+                                    host.policy.scheduler.iterations,
+                                )
+                            } else {
+                                0.
+                            },
+                        );
                         openmt2001::stall::simulation(
                             session.world.clock.timing[0],
                             host.policy.scheduler.iterations,

@@ -155,6 +155,14 @@ pub const WATER_PHASE_TICK_STEP: f32 = f32::from_bits(0x3983126f);
 /// Last frame of each scaffold edge animation; a floor consumes one full cycle.
 pub const SCAFFOLD_LAST_FRAME: usize = 24;
 
+/// Scale added to all three axes of a new building on each logic tick while its
+/// scaffold stands (0x4b0810, construction stage 3); the stage ends at 1.0.
+pub const CONSTRUCTION_SCALE_STEP: f32 = f32::from_bits(0x3c23d70a);
+
+/// Rate of the logic callback 0x481680 in Hz. One callback runs as many
+/// scheduler iterations (logic ticks) as the selected game speed.
+pub const LOGIC_CALLBACK_HZ: f64 = 25.0;
+
 /// Distinct edge models for the ground or elevated scaffold floor.
 pub const SCAFFOLD_MODELS_PER_FLOOR: usize = 6;
 
