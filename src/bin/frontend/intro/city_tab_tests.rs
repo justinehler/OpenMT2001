@@ -571,3 +571,27 @@ fn g_alt_f_tab_tab_returns_to_flight_with_no_selection_and_no_follow() {
     assert_eq!(run.kind(), 9);
     assert!(run.view.citizen.active.is_some());
 }
+
+#[test]
+fn g_with_planner_or_adjustment_open_selects_the_next_resident_and_closes_the_overlay() {
+    // 0x4ba79b has no planner/adjustment veto; the 0x4c3a20 hand-off hides G/H/B.
+    for planner in [true, false] {
+        let mut run = follow_setup();
+        if planner {
+            run.view.planning = Some(crate::build_view::State::mouse_admission_test_fixture());
+        } else {
+            run.view.adjustment = Some(crate::business_adjustment::State::input_test_fixture(
+                false, false,
+            ));
+        }
+        assert!(crate::intro::camera_live::flight::modal(&run.view));
+        run.cycle();
+        assert!(
+            run.view.citizen.active.is_some(),
+            "the resident is selected"
+        );
+        assert!(run.view.planning.is_none() && run.view.planning_pending.is_none());
+        assert!(run.view.adjustment.is_none());
+        assert_eq!(run.kind(), 9);
+    }
+}
