@@ -2177,15 +2177,15 @@ impl Renderer {
 mod pavement_tests;
 
 #[cfg(test)]
+#[path = "render/single_city_pass_tests.rs"]
+mod single_city_pass_tests;
+
+#[cfg(test)]
 #[path = "render/facade_option_tests.rs"]
 mod facade_option_tests;
 
 #[cfg(test)]
 mod anisotropy_tests;
-
-#[cfg(test)]
-#[path = "render/single_city_pass_tests.rs"]
-mod single_city_pass_tests;
 
 /// No viewport/scissor override outside the opt-in UI pass; its shift retains
 /// the original target-sized calculation exactly.
