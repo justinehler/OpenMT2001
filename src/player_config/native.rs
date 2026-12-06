@@ -19,6 +19,8 @@ mod publication;
 #[cfg(test)]
 mod repair_tests;
 mod start_folder;
+#[cfg(test)]
+mod startup_files_tests;
 mod storage;
 #[cfg(test)]
 mod wording_tests;
@@ -91,6 +93,14 @@ impl Launch {
     }
     fn use_setup(&self, requested: bool, has_path_flags: bool) -> bool {
         !self.automation && !has_path_flags && (requested || self.interactive)
+    }
+    /// Whether the next launch will open setup by itself. A failed load may
+    /// promise "setup will open the next time" only then. A desktop shortcut
+    /// that passes arguments still shows error dialogs (`show_fatal_dialog`),
+    /// but its next launch skips setup unless `--setup` is given, so the
+    /// promise would repeat forever.
+    pub fn next_launch_opens_setup(&self) -> bool {
+        self.interactive
     }
     pub fn show_fatal_dialog(&self) -> bool {
         !self.automation && (self.desktop || self.picker_opened)
