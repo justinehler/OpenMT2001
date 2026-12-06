@@ -552,6 +552,7 @@ impl SceneInputs {
                     timing.start_city();
                     let mut last_tick = Instant::now();
                     let mut end_requests = end_requests::EndRequests::default();
+                    let mut backlog = request_order::Backlog::default();
                     loop {
                         cache.construction_source.publish(
                             session.world.clock.timing[0],
@@ -576,13 +577,14 @@ impl SceneInputs {
                         // Poll original interface/logic timers from monotonic host
                         // milliseconds. Rendering and worker requests are separate.
                         let period = std::time::Duration::from_millis(16);
-                        let request = match released.stall_recv_timeout(
-                            period.saturating_sub(last_tick.elapsed()),
-                            openmt2001::stall_site!("FreshRequest recv_timeout"),
-                        ) {
-                            Ok(request) => Some(request),
-                            Err(mpsc::RecvTimeoutError::Timeout) => None,
-                            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                        // Clicks are served ahead of queued scene work (see
+                        // request_order.rs); nothing already running is cut short.
+                        let request = match backlog
+                            .next(&released, period.saturating_sub(last_tick.elapsed()))
+                        {
+                            request_order::Next::Request(request) => Some(request),
+                            request_order::Next::Idle => None,
+                            request_order::Next::Closed => break,
                         };
                         if host.camera_retired()
                             || ui_camera_reader.as_ref().is_some_and(|reader| {

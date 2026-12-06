@@ -51,6 +51,8 @@ mod pause_keys;
 pub(crate) mod process_frontend;
 #[path = "intro/refresh.rs"]
 mod refresh;
+#[path = "intro/request_order.rs"]
+mod request_order;
 #[path = "intro/result_cut_scene.rs"]
 mod result_cut_scene;
 #[path = "intro/screenshot.rs"]
