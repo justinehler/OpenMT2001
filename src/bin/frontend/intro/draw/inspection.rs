@@ -154,8 +154,10 @@ impl Intro {
             let mode = picking.hover_mode();
             let picking_disabled = mode == openmt2001::picking::HoverMode::Disabled;
             let person_pool = mode.person_pool(view.strategic, self.camera_physical.left_shift());
+            let _t_pick = openmt2001::frame_trace::scope("insp/pick_hover");
             let hovered = view
                 .pick_inspection_hover(&self.assets.selection, self.camera_physical.left_shift());
+            drop(_t_pick);
             let world_occupied =
                 view.world_caption_panel_occupied(&self.assets.time_panel, self.menu.as_ref());
             let world_visible = view.strategic
@@ -685,6 +687,7 @@ impl Intro {
             }
             // Host status carries world.clock.timing[0] (00822d40), the
             // simulation tick read by the original marker renderer at 4b4f40.
+            let _t_markers = openmt2001::frame_trace::scope("insp/markers");
             if let Some(surface) = view.refresh_inspection_markers(
                 &self.assets.selection,
                 hovered,
@@ -701,6 +704,7 @@ impl Intro {
                     view.scene.fog,
                 )?;
             }
+            drop(_t_markers);
             if view.title_state != Some((view.selected, hovered)) {
                 if view.title_state.map(|s| s.0) != Some(view.selected) {
                     view.information = match (

@@ -5,16 +5,19 @@ use openmt2001::stall::SenderExt;
 impl Intro {
     pub(super) fn poll_world_sessions(&mut self) -> Result<(), String> {
         if let Some(view) = &mut self.inspection {
+            let _t = openmt2001::frame_trace::scope("world/citizen_markers");
             view.poll_citizen()?;
             view.marker_updates.frame(
                 view.strategic && self.loading.is_none(),
                 view.locator.as_mut(),
                 view._fresh_session.as_ref(),
             )?;
+            drop(_t);
             let draw_distance = u32::from(view.settings_menu.graphics.distance);
             if let Some(receiver) = &view.people_pending {
                 match receiver.try_recv() {
                     Ok(result) => {
+                        let _t = openmt2001::frame_trace::scope("world/people_reply");
                         view.people_pending = None;
                         let mut people = result?;
                         if let Some(previous) = &view.people {
@@ -60,6 +63,7 @@ impl Intro {
             if let Some(receiver) = &view.vehicles_pending {
                 match receiver.try_recv() {
                     Ok(result) => {
+                        let _t = openmt2001::frame_trace::scope("world/vehicles_reply");
                         view.vehicles_pending = None;
                         let mut vehicles = result?;
                         if let Some(previous) = &view.vehicles {
@@ -116,6 +120,7 @@ impl Intro {
             if let Some(receiver) = &view.transport_pending {
                 match receiver.try_recv() {
                     Ok(result) => {
+                        let _t = openmt2001::frame_trace::scope("world/transport_reply");
                         view.transport_pending = None;
                         let mut transport = result?;
                         if let Some(previous) = &view.transport {

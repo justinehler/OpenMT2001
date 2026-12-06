@@ -1237,6 +1237,9 @@ impl Renderer {
     ) -> Result<(), String> {
         let caller = std::panic::Location::caller();
         let needed = draw.vertices.len() as u64 * 56;
+        let _t = crate::frame_trace::scope("render/update_surface");
+        crate::frame_trace::count("render/update_surface/calls", 1);
+        crate::frame_trace::count("render/update_surface/bytes", needed);
         let surface = scene
             .draws
             .get_mut(index)
@@ -1345,6 +1348,12 @@ impl Renderer {
         if !retained_material_compatible(surface.mode, draw.mode) {
             return Err("dynamic surface material changed".into());
         }
+        let _t = crate::frame_trace::scope("render/update_dynamic_vertices");
+        crate::frame_trace::count("render/update_dynamic_vertices/calls", 1);
+        crate::frame_trace::count(
+            "render/update_dynamic_vertices/bytes",
+            draw.vertices.len() as u64 * 56,
+        );
         let expanded = expand_vertices(draw)?;
         if let Some(secondary) = self.retained_facade_image(draw)? {
             self.bind_retained_facade(surface, secondary);
@@ -1388,9 +1397,16 @@ impl Renderer {
         updates: &[(usize, TexturedDraw<'_>)],
         upload_limit: u64,
     ) -> Result<(), String> {
+        let _t = crate::frame_trace::scope("render/update_dynamic_vertices_batch");
         let oversized = updates.iter().fold(0u64, |bytes, (_, draw)| {
             bytes.saturating_add(draw.vertices.len() as u64 * 56)
         }) > upload_limit;
+        crate::frame_trace::count("render/update_batch/calls", 1);
+        crate::frame_trace::count("render/update_batch/surfaces", updates.len() as u64);
+        crate::frame_trace::count(
+            "render/update_batch/bytes",
+            updates.iter().map(|(_, d)| d.vertices.len() as u64 * 56).sum(),
+        );
         let mut expanded = Vec::<[f32; 14]>::new();
         let mut copies = Vec::with_capacity(updates.len());
         let mut facades = Vec::new();

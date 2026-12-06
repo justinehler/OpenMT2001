@@ -849,10 +849,22 @@ impl Intro {
             camera_live::audio::service_frame(view, self.focus.sent() == self.focus.completed())?;
         }
         let _t_polls = openmt2001::frame_trace::scope("draw/polls");
-        self.poll_world_sessions()?;
-        self.poll_adjustment()?;
-        self.sync_management_selection()?;
-        self.poll_planning()?;
+        {
+            let _t = openmt2001::frame_trace::scope("polls/world_sessions");
+            self.poll_world_sessions()?;
+        }
+        {
+            let _t = openmt2001::frame_trace::scope("polls/adjustment");
+            self.poll_adjustment()?;
+        }
+        {
+            let _t = openmt2001::frame_trace::scope("polls/management_selection");
+            self.sync_management_selection()?;
+        }
+        {
+            let _t = openmt2001::frame_trace::scope("polls/planning");
+            self.poll_planning()?;
+        }
         let refresh = {
             let _t = openmt2001::frame_trace::scope("draw/poll_session_replies");
             self.poll_session_replies()?
