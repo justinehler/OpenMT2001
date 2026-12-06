@@ -377,8 +377,9 @@ fn welcome_body_keeps_native_origin_pitch_and_wrapping() {
     assets.strings[1419] = encode(b"%f");
     assets.strings[1420] = encode(b"Select any block now");
     let surfaces = assets.welcome_surfaces().unwrap();
-    // Empty base, icon, two title pages, then the two body pages.
-    let body = &surfaces[3];
+    // Empty base, icon, then the two body pages; no title pages.
+    assert_eq!(surfaces.len(), 3);
+    let body = &surfaces[1];
     let mut tops = body
         .vertices
         .as_chunks::<6>()
@@ -392,6 +393,41 @@ fn welcome_body_keeps_native_origin_pitch_and_wrapping() {
     assert_eq!(tops, [37.5, 48.5, 59.5, 70.5, 81.5]);
     assert_eq!(body.vertices.len(), (4 + 3 + 1 + 10 + 9) * 6);
     assert_eq!(body.vertices[0][0], 11.5, "keep horizontal inset");
+}
+
+#[test]
+fn welcome_header_draws_the_icon_and_no_title_text() {
+    let mut assets = synthetic_assets();
+    assets.welcome_body_bounds = [10., 35., 66., 300.];
+    assets.property_title_text_bounds = [10., 10., 66., 30.];
+    assets.tab = ui::synthetic_text_font(6, 9);
+    assets.property_title_tab = assets.tab.clone();
+    assets.fonts = vec![Surface::solid(); 2];
+    assets.property_title_fonts = assets.fonts.clone();
+    assets.strings = vec![Vec::new(); 1421];
+    let encode = |text: &[u8]| text.iter().map(|b| b - 32).collect::<Vec<_>>();
+    assets.strings[1417] = encode(b"Heading");
+    assets.strings[1418] = encode(b"Game");
+    assets.strings[1419] = encode(b"%f");
+    assets.strings[1420] = encode(b"Pick one");
+    let with_title_text = assets.welcome_surfaces().unwrap();
+    // The title string is ignored: an empty one gives the same draw list.
+    assets.strings[1417].clear();
+    let without_title_text = assets.welcome_surfaces().unwrap();
+    assert_eq!(with_title_text.len(), without_title_text.len());
+    for (a, b) in with_title_text.iter().zip(&without_title_text) {
+        assert_eq!(a.vertices, b.vertices);
+    }
+    // Nothing is drawn inside the title text bounds except the icon.
+    let [l, t, r, b] = assets.property_title_text_bounds;
+    for surface in &with_title_text[1..] {
+        for v in &surface.vertices {
+            assert!(
+                !(v[0] >= l && v[0] <= r && v[1] >= t && v[1] <= b),
+                "text vertex {v:?} inside the title area"
+            );
+        }
+    }
 }
 
 #[test]
