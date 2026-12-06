@@ -807,6 +807,28 @@ impl SceneInputs {
                                 let _ = reply
                                     .stall_send(result, openmt2001::stall_site!("channel send"));
                             }
+                            FreshRequest::EmergencySave {
+                                camera,
+                                game_mode,
+                                interface_mode,
+                                reply,
+                            } => {
+                                let result = save_profile_root
+                                    .as_deref()
+                                    .ok_or("Save Game requires a selected V2 profile".to_owned())
+                                    .and_then(|root| {
+                                        host.emergency_save(
+                                            &mut session,
+                                            &image,
+                                            root,
+                                            camera,
+                                            game_mode,
+                                            interface_mode,
+                                        )
+                                    });
+                                let _ = reply
+                                    .stall_send(result, openmt2001::stall_site!("channel send"));
+                            }
                             FreshRequest::DeleteSave { id, reply } => {
                                 let result = save_profile_root
                                     .as_deref()
