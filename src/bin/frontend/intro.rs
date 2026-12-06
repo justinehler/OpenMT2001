@@ -3417,6 +3417,10 @@ mod skirmish_reload_tests;
 mod focus_worker_tests;
 
 #[cfg(test)]
+#[path = "intro/request_order_live_tests.rs"]
+mod request_order_live_tests;
+
+#[cfg(test)]
 #[path = "intro/camera_producer_live_tests.rs"]
 mod camera_producer_live_tests;
 

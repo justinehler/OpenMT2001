@@ -6,7 +6,7 @@ use std::{cell::RefCell, rc::Rc, thread::JoinHandle, time::Duration};
 
 use openmt2001::fixtures::ScratchDirectory;
 
-fn inputs(profile_root: PathBuf) -> Arc<SceneInputs> {
+pub(super) fn inputs(profile_root: PathBuf) -> Arc<SceneInputs> {
     let read = |key| fs::read(openmt2001::fixtures::path(key)).unwrap();
     let map = openmt2001::fixtures::path("MAP");
     let parameter = openmt2001::fixtures::path("PARAMETERS");
