@@ -1853,8 +1853,11 @@ impl Menu {
             )?;
             renderer.draw_overlay(color, depth, &panel);
             if let Some(message) = &self.skirmish.notice {
-                // The error box Save Game uses: a plain title, no network one.
-                let modal = self.assets.prompts.prepare_error(renderer, message)?;
+                let modal = self.assets.prompts.prepare_titled_notice(
+                    renderer,
+                    openmt2001::engine_wording::SKIRMISH_MAP_GONE_TITLE,
+                    message,
+                )?;
                 renderer.draw_overlay(color, depth, &modal);
             }
             return Ok(());

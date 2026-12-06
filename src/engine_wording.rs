@@ -78,6 +78,9 @@ pub fn incompatible_save_notice() -> Notice {
     }
 }
 
+/// Title of the Skirmish notice for a map that has gone from the game folder.
+pub const SKIRMISH_MAP_GONE_TITLE: &str = "Map missing";
+
 /// Skirmish Start with a map that has gone from the game folder since the
 /// setup screen listed it. One notice line; `map` is the map's file name.
 pub fn skirmish_map_gone_notice(map: &str) -> String {
