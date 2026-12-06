@@ -45,7 +45,7 @@ pub fn detect(path: &Path) -> Result<Detected, String> {
     };
     DiscPlan::open(path).map(|p| Detected::Disc(Box::new(p))).map_err(|error| {
         let folder = folder_error.map(|error| format!("\n\nFolder check: {error}")).unwrap_or_default();
-        format!("Cannot read complete game files from '{}'.{folder}\n\nDisc/image check: {error}\n\nChoose the installed folder containing mc.exe and gamedata, the top-level folder of your original disc, or an ISO image of that disc. If you have only a patch, locate your own full copy first.", path.display())
+        format!("Cannot read complete game files from '{}'.{folder}\n\nDisc/image check: {error}\n\nChoose the installed folder containing mc.exe and gamedata, the top-level folder of your original disc, or an ISO image of that disc. If you have only a patch, locate your own full copy first.", super::setup_report::display_path(path))
     })
 }
 

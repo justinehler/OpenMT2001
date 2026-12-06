@@ -64,7 +64,7 @@ fn choose_with(
             ),
             Err(error) => format!(
                 "This folder cannot be used:\n{}\n\n{error}\n\nChoose another folder on a disk with enough free space, or try this folder again after fixing the problem.",
-                folder.display()
+                super::super::setup_report::display_path(&folder)
             ),
         };
         match MessageDialog::new()
