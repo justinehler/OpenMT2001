@@ -5286,9 +5286,12 @@ mod temporal_city_lighting_regressions {
         assert_eq!(scene.draws[3].specular, shine);
         let first_day = scene.draws[1].vertices.clone();
         for time in [(8, 0), (21, 0), (21, 37), (8, 0)] {
+            let before = scene.draws[1].vertices.clone();
             let changed = scene.advance_daylight(time.0, time.1, camera()).unwrap();
-            if time != (8, 0) {
-                assert!(changed.contains(&1));
+            // A draw is reported exactly when its colours moved.
+            assert_eq!(changed.contains(&1), scene.draws[1].vertices != before);
+            if time == (21, 0) {
+                assert!(changed.contains(&1), "dusk differs from morning");
             }
             let light = colors.sample(time.0, time.1).unwrap();
             let palette = crate::lighting::Palette::new(
