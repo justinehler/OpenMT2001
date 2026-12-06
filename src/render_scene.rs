@@ -2849,6 +2849,249 @@ impl Scene {
         Ok(())
     }
 
+    /// Plain-text statistics about how the retained city is lit, for deciding
+    /// how to light it more cheaply: lit vertices and distinct (normal,
+    /// direction transform) light keys per span variant, how many keys change
+    /// ramp index and how many palette entries change between counter
+    /// `counter` and `counter + 1` of `phase`, and what the facade UVs depend on.
+    #[doc(hidden)]
+    pub fn light_key_report(&self, phase: u32, counter: u32) -> Result<String, String> {
+        use std::collections::{BTreeMap, HashSet};
+        use std::fmt::Write as _;
+        let state = self
+            .animation
+            .as_ref()
+            .ok_or("scene was not prepared for animation")?;
+        let colors = state
+            .suncolors
+            .as_ref()
+            .ok_or("animated scene has no sun colors")?;
+        let sample = |counter| -> Result<_, String> {
+            let light = colors.sample(phase, counter)?;
+            let palette = crate::lighting::Palette::new(
+                light.diffuse,
+                light.ambient,
+                light.diffuse,
+                0,
+                light.scale,
+            );
+            Ok((light, palette))
+        };
+        let (light_a, palette_a) = sample(counter)?;
+        let (light_b, palette_b) = sample(counter + 1)?;
+        let ramp_a = palette_a.static_ramp();
+        let ramp_b = palette_b.static_ramp();
+        // Variant, normal bits, transform bits.
+        type Key = (&'static str, [u32; 3], Vec<u32>);
+        let bits = |values: &[f32]| values.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+        let mut vertices: BTreeMap<&'static str, usize> = BTreeMap::new();
+        let mut spans: BTreeMap<&'static str, usize> = BTreeMap::new();
+        let mut keys: BTreeMap<&'static str, HashSet<Key>> = BTreeMap::new();
+        let mut per_span_unique = Vec::new();
+        let mut per_span_vertices = Vec::new();
+        let mut touched_draws = HashSet::new();
+        let mut touched_vertices = 0usize;
+        let mut index_changed = 0usize;
+        let mut index_keys = 0usize;
+        let mut index_errors = 0usize;
+        let mut seen_index: HashSet<Key> = HashSet::new();
+        for span in &state.lighting {
+            let (variant, count, transform, direction): (
+                &'static str,
+                usize,
+                Vec<u32>,
+                Option<(&[[f32; 3]], [[f32; 3]; 2])>,
+            ) = match &span.inputs {
+                CityLightingInputs::Normals(normals) => {
+                    let sun = |light: &crate::lighting::SceneLight| {
+                        span.runtime
+                            .map_or(light.direction, |(_, pose)| pose.sunlight(light.direction))
+                    };
+                    (
+                        if span.runtime.is_some() {
+                            "Normals(runtime pose)"
+                        } else {
+                            "Normals"
+                        },
+                        normals.len(),
+                        span.runtime
+                            .map_or_else(Vec::new, |(_, pose)| bits(&pose.scale)),
+                        Some((normals.as_slice(), [sun(&light_a), sun(&light_b)])),
+                    )
+                }
+                CityLightingInputs::OrientedNormals { normals, pose } => (
+                    "OrientedNormals",
+                    normals.len(),
+                    bits(&[pose.yaw]),
+                    Some((
+                        normals.as_slice(),
+                        [
+                            pose.sunlight(light_a.direction),
+                            pose.sunlight(light_b.direction),
+                        ],
+                    )),
+                ),
+                CityLightingInputs::ModelNormals {
+                    normals,
+                    matrix,
+                    view_specular,
+                } => {
+                    let mut transform = bits(&matrix[0]);
+                    transform.extend(bits(&matrix[1]));
+                    transform.extend(bits(&matrix[2]));
+                    transform.push(u32::from(*view_specular));
+                    if *view_specular {
+                        transform.extend(bits(&matrix[3]));
+                    }
+                    (
+                        if *view_specular {
+                            "ModelNormals(view specular)"
+                        } else {
+                            "ModelNormals"
+                        },
+                        normals.len(),
+                        transform,
+                        (!*view_specular).then(|| {
+                            (
+                                normals.as_slice(),
+                                [
+                                    model_light_direction(matrix, light_a.direction),
+                                    model_light_direction(matrix, light_b.direction),
+                                ],
+                            )
+                        }),
+                    )
+                }
+                CityLightingInputs::Constant { count, .. } => {
+                    *vertices.entry("Constant").or_default() += count;
+                    *spans.entry("Constant").or_default() += 1;
+                    continue;
+                }
+            };
+            *vertices.entry(variant).or_default() += count;
+            *spans.entry(variant).or_default() += 1;
+            touched_draws.insert(span.draw);
+            touched_vertices += count;
+            let (normals, directions) = match &direction {
+                Some((normals, directions)) => (*normals, Some(*directions)),
+                None => (
+                    match &span.inputs {
+                        CityLightingInputs::ModelNormals { normals, .. } => normals.as_slice(),
+                        _ => &[][..],
+                    },
+                    None,
+                ),
+            };
+            let mut unique_in_span = HashSet::new();
+            for (offset, &normal) in normals.iter().enumerate() {
+                let key: Key = (variant, normal.map(f32::to_bits), transform.clone());
+                keys.entry(variant).or_default().insert(key.clone());
+                unique_in_span.insert(normal.map(f32::to_bits));
+                if let Some([a, b]) = directions {
+                    let _ = offset;
+                    if seen_index.insert(key) {
+                        index_keys += 1;
+                        let (mut first, mut second) = (Vec::new(), Vec::new());
+                        match (
+                            ramp_a.indices(&[normal], a, &mut first),
+                            ramp_b.indices(&[normal], b, &mut second),
+                        ) {
+                            (Ok(()), Ok(())) => {
+                                // Index into the ramp = primary index + 127.
+                                if first != second {
+                                    index_changed += 1;
+                                }
+                            }
+                            _ => index_errors += 1,
+                        }
+                    }
+                }
+            }
+            per_span_unique.push(unique_in_span.len());
+            per_span_vertices.push(count);
+        }
+        let quantiles = |values: &mut Vec<usize>| {
+            values.sort_unstable();
+            if values.is_empty() {
+                return "none".to_owned();
+            }
+            let at = |p: f64| values[((values.len() - 1) as f64 * p) as usize];
+            format!(
+                "min {} p25 {} median {} p75 {} p99 {} max {}",
+                values[0],
+                at(0.25),
+                at(0.5),
+                at(0.75),
+                at(0.99),
+                values[values.len() - 1]
+            )
+        };
+        let mut out = String::new();
+        let total_vertices: usize = vertices.values().sum();
+        let mut all_keys: HashSet<Key> = HashSet::new();
+        writeln!(
+            out,
+            "LIGHTKEYS hour {phase} counter {counter}->{}",
+            counter + 1
+        )
+        .unwrap();
+        for (variant, count) in &vertices {
+            let unique = keys.get(variant).map_or(0, HashSet::len);
+            all_keys.extend(keys.get(variant).into_iter().flatten().cloned());
+            writeln!(
+                out,
+                "LIGHTKEYS   {variant}: spans {} vertices {count} unique keys {unique}",
+                spans.get(variant).copied().unwrap_or(0)
+            )
+            .unwrap();
+        }
+        writeln!(
+            out,
+            "LIGHTKEYS   total: spans {} lit vertices {total_vertices} unique keys {} (all variants)",
+            state.lighting.len(),
+            all_keys.len()
+        )
+        .unwrap();
+        writeln!(
+            out,
+            "LIGHTKEYS   per span unique normals: {}; per span vertices: {}",
+            quantiles(&mut per_span_unique),
+            quantiles(&mut per_span_vertices)
+        )
+        .unwrap();
+        let changed_entries =
+            |a: &[u32], b: &[u32]| a.iter().zip(b).filter(|(x, y)| x != y).count();
+        writeln!(
+            out,
+            "LIGHTKEYS   step: of {index_keys} ramp-lit keys {index_changed} change ramp index ({index_errors} out of range); palette entries changed: primary {} of 256, secondary {} of 512",
+            changed_entries(&palette_a.primary, &palette_b.primary),
+            changed_entries(&palette_a.secondary, &palette_b.secondary),
+        )
+        .unwrap();
+        let _ = (ramp_a, ramp_b);
+        writeln!(
+            out,
+            "LIGHTKEYS   draws touched by relight: {} of {} draws; vertices in those draws {} of scene total {}; lit-span vertices {touched_vertices}",
+            touched_draws.len(),
+            self.draws.len(),
+            touched_draws
+                .iter()
+                .map(|&i| self.draws[i].vertices.len())
+                .sum::<usize>(),
+            self.vertex_count,
+        )
+        .unwrap();
+        let facade_vertices: usize = state.facades.iter().map(|(_, inputs)| inputs.len()).sum();
+        let material = FacadeMaterial::select(light_a.diffuse, true, true);
+        writeln!(
+            out,
+            "LIGHTKEYS   facades: {} draws, {facade_vertices} vertices with a secondary UV; material now {material:?}; daylight UVs depend on the camera rows only (material.coordinates(camera, position, original)), the hour only selects night (original UV, texture 26) or day (camera UV, texture 0) and the blend alpha",
+            state.facades.len(),
+        )
+        .unwrap();
+        Ok(out)
+    }
+
     /// Original normal-city point pass, then dust, then final lamp volumes/points.
     pub fn city_light_passes(&self) -> crate::render::CityLightPasses {
         self.halos
