@@ -21,6 +21,8 @@ Contents: [Setup and first run](#setup-and-first-run) | [Gameplay](#gameplay) | 
 - **The dates in the save list are shown in UTC,** not your local time. No issue yet.
 - **Loading a save may not restore the exact view you were in when you saved.** The engine restores the city, but part of how the original switched views when loading is not reproduced yet. Issue [#20](https://github.com/justinehler/OpenMT2001/issues/20).
 
+- **The economy of a new game is easier than the original's.** In a new game started in OpenMT2001, business rents and building values start lower than in the original game (about half). Games loaded from saves made by the original are not affected. A fix is in progress.
+
 ## Game versions 1.0, 1.2 and 1.3
 
 All four versions play by the 1.4 rules. Choosing an older source does **not** give you the old rules.
