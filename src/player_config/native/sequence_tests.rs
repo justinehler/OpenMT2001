@@ -371,7 +371,7 @@ fn cancel_at_every_question_stops_setup_and_leaves_nothing_behind() {
                 at + 1,
                 "nothing is asked after a Cancel: {titles:?}"
             );
-            assert_eq!(scene.residue().0, false, "no settings after question {at}");
+            assert!(!scene.residue().0, "no settings after question {at}");
             let (_, files) = scene.residue();
             assert_eq!(files, 0, "no copy left after question {at} ({cancel:?})");
             assert!(backend.replies.is_empty());
@@ -458,5 +458,81 @@ fn the_folder_buttons_close_and_standard_answers_mean_the_same_on_every_system()
             vec![Some(scene.iso.clone()), Some(scene.patch.clone())],
         );
         assert!(result.unwrap().is_none(), "{odd:?} must not start the game");
+    }
+}
+
+#[test]
+fn every_way_to_say_no_at_the_error_questions_ends_setup_without_saving() {
+    let scene = Scene::new("SETUP_SEQUENCE_ERROR_QUESTIONS");
+    let empty = scene.scratch.0.join("empty folder");
+    std::fs::create_dir_all(&empty).unwrap();
+    // A folder that is not a game: the error question offers OK and Cancel.
+    // Windows can also hand back No for a closed box; none of these is OK.
+    for no in [Reply::Cancel, Reply::No, Reply::Custom("Cancel".into())] {
+        let (titles, result, backend) =
+            scene.run(vec![FIRST, no.clone()], vec![Some(empty.clone())]);
+        assert!(result.unwrap().is_none(), "{no:?}");
+        assert_eq!(titles, ["OpenMT2001 setup", "OpenMT2001 setup"], "{no:?}");
+        assert!(matches!(
+            backend.messages[1].buttons,
+            MessageButtons::OkCancel
+        ));
+        assert!(!scene.residue().0);
+    }
+    // The same box answered OK asks for the game files again.
+    let (titles, result, _) = scene.run(
+        vec![FIRST, Reply::Ok, Reply::Cancel],
+        vec![Some(empty.clone()), None],
+    );
+    assert!(result.unwrap().is_none());
+    assert_eq!(titles.len(), 3);
+    // A file that is not a patch: the patch error question has the same buttons.
+    let not_a_patch = scene.scratch.0.join("not-a-patch.exe");
+    std::fs::write(&not_a_patch, b"invented bytes").unwrap();
+    for no in [Reply::Cancel, Reply::No] {
+        let (titles, result, backend) = scene.run(
+            vec![SECOND, FIRST, FIRST, no.clone()],
+            vec![Some(scene.iso.clone()), Some(not_a_patch.clone())],
+        );
+        assert!(result.unwrap().is_none(), "{no:?}");
+        assert_eq!(titles[3], "OpenMT2001 patch");
+        assert!(matches!(
+            backend.messages[3].buttons,
+            MessageButtons::OkCancel
+        ));
+        assert!(!scene.residue().0);
+        assert_eq!(scene.residue().1, 0, "the disc copy is removed again");
+    }
+}
+
+#[test]
+fn closing_storage_details_returns_to_the_report_and_cancel_there_saves_nothing() {
+    let scene = Scene::new("SETUP_SEQUENCE_DETAILS");
+    for close in [Reply::Cancel, Reply::Custom("Back".into()), Reply::Ok] {
+        let (titles, result, _) = scene.run(
+            vec![SECOND, FIRST, SECOND, SECOND, close.clone(), Reply::Cancel],
+            vec![Some(scene.iso.clone())],
+        );
+        assert!(result.unwrap().is_none(), "{close:?}");
+        assert_eq!(
+            titles.last().unwrap(),
+            "OpenMT2001 setup report",
+            "{close:?}"
+        );
+        assert_eq!(
+            titles
+                .iter()
+                .filter(|t| *t == "OpenMT2001 setup report")
+                .count(),
+            2
+        );
+        assert_eq!(scene.residue(), (false, 0), "{close:?}");
+        // Looking at the details writes only the details file, next to the
+        // settings, never the settings themselves.
+        let settings = scene.config().parent().unwrap().to_path_buf();
+        let names: Vec<_> = std::fs::read_dir(&settings)
+            .map(|entries| entries.map(|e| e.unwrap().file_name()).collect())
+            .unwrap_or_default();
+        assert!(names.iter().all(|n| n != "config.json"), "{names:?}");
     }
 }
