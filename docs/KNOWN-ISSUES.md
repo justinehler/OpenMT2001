@@ -89,7 +89,7 @@ These were reported earlier and are fixed in the nightlies of 6 December (main c
 - The City View Locator and the Commission Poll maps lacked civic icons, block names, moving dots and building shapes, drew some buildings white, and did not flash the located block; all six differences are fixed ([#474](https://github.com/justinehler/OpenMT2001/issues/474), closed).
 - While the game was paused, a click on a block did nothing ([#1509](https://github.com/justinehler/OpenMT2001/issues/1509)); it now selects the block.
 - A money amount in the objective box of some levels showed as a raw code instead of the amount ([#1503](https://github.com/justinehler/OpenMT2001/issues/1503), [#1511](https://github.com/justinehler/OpenMT2001/issues/1511)).
-- The Welcome panel header showed more than the original's icon, and its version caption did not name the version you run on some copies ([#1495](https://github.com/justinehler/OpenMT2001/pull/1495), [#1539](https://github.com/justinehler/OpenMT2001/pull/1539)).
+- The Welcome panel header showed more than the original's icon; it now draws only the icon ([#1495](https://github.com/justinehler/OpenMT2001/pull/1495)).
 - Pressing Escape (or Space, Enter or a click) while the 3D intro was still loading could close the game; it now opens the menu ([#1456](https://github.com/justinehler/OpenMT2001/issues/1456)).
 - Starting a second copy of the game on a profile that another copy already holds let saves overwrite each other; the second copy now refuses to start (#1486).
 - Older game versions showed false "check your files" banners; Load Game errors now name the file (#1468, #1450).
