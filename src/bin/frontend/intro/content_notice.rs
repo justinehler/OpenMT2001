@@ -75,7 +75,23 @@ impl Overlay {
                 "Try Save Game before quitting. Autosave retries at the next midnight.".into(),
             ]);
         }
-        let notices = report.notices();
+        // Only the player-facing wording ever reaches the banner; rows with
+        // the same wording (many table-derived rows share one) show once.
+        let mut notices: Vec<Capability> = Vec::new();
+        for row in report.notices() {
+            let [title, sentence, remedy] = openmt2001::content_notice::player_notice(&row);
+            if !notices
+                .iter()
+                .any(|n| n.feature == title && n.dependency == sentence)
+            {
+                notices.push(Capability {
+                    feature: title,
+                    dependency: sentence,
+                    state: row.state,
+                    remedy,
+                });
+            }
+        }
         let mut first_seen = self.first_seen.borrow_mut();
         for notice in &notices {
             first_seen.entry(notice_key(notice)).or_insert(seconds);
@@ -85,7 +101,7 @@ impl Overlay {
         Some([
             format!(
                 "Game files: {} ({}/{})",
-                openmt2001::content_notice::player_title(&notice.feature),
+                notice.feature,
                 index + 1,
                 notices.len()
             ),
@@ -370,14 +386,44 @@ mod decoder_notice_tests {
         assert!(lines[1].contains("language files"));
     }
     #[test]
+    fn table_derived_rows_show_as_one_plain_game_program_notice() {
+        use openmt2001::executable::notice::State;
+        let report = Report::default();
+        for (feature, dependency) in [
+            (
+                "Mouse picking",
+                "residents.people_model_references: Unavailable(Missing)",
+            ),
+            ("Executable schema 17", "Executable schema 17"),
+            ("Event card targeting", "0x4a3c10: Malformed"),
+        ] {
+            report.record(feature, dependency, State::Missing, "Check the schema.");
+        }
+        let overlay = Overlay::default();
+        let lines = overlay.lines(&report, 0, None).unwrap();
+        assert_eq!(lines[0], "Game files: Game program (1/1)");
+        let shown = lines.join(" ");
+        for raw in [
+            "Mouse",
+            "schema",
+            "Schema",
+            "0x4a3c10",
+            "residents",
+            "Unavailable",
+        ] {
+            assert!(!shown.contains(raw), "{raw}: {shown}");
+        }
+        assert!(overlay.lines(&report, 8, None).is_none());
+    }
+    #[test]
     fn missing_decoder_recovery_reaches_the_banner_once() {
         let report = Report::default();
         openmt2001::media_decoder::optional_audio(&report, Err("blocked decoder".into()));
         let overlay = Overlay::default();
         let lines = overlay.lines(&report, 0, None).unwrap();
-        assert!(lines[0].contains("Movies or compressed music skipped"));
+        assert!(lines[0].contains("Movies and music"));
         assert!(lines[1].contains("FFmpeg"));
-        assert!(lines[2].contains("Re-extract"));
+        assert!(lines[2].contains("Extract the download again"));
         assert!(lines[2].contains("Windows"));
         assert!(lines[2].contains("macOS"));
         assert!(overlay.lines(&report, 8, None).is_none());
