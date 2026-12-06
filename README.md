@@ -1,124 +1,100 @@
-<p align="center">
-  <h1 align="center">OpenMT2001</h1>
-</p>
+<h1 align="center">OpenMT2001</h1>
 
-<h3 align="center">An open-source re-implementation of <em>Monopoly Tycoon</em> (2001), a business simulation game about building and managing a city-scale commercial empire.</h3>
+<p align="center"><em>Play your own copy of Monopoly Tycoon (2001) on a modern computer.</em></p>
 
----
+**OpenMT2001 is a free, open-source engine that runs the 2001 business game *Monopoly Tycoon* on Windows, Linux and Apple Silicon Macs.** You buy city blocks, build businesses, set prices and compete with rival tycoons.
 
-# 1. Introduction
+**This is an alpha.** It is playable, but it is not finished, and some things differ from the original game. Please read [what works and what does not](#what-works-and-what-does-not-yet) before you start.
 
-**OpenMT2001** is an open-source re-implementation of *Monopoly Tycoon* (2001). The gameplay revolves around buying city blocks, constructing businesses and apartments, setting prices, managing utilities and inventory, and competing against rival tycoons for control of the city. Players build their fortunes by balancing rent, customer demand, property ownership, auctions, and monopolies across a living urban economy.
+**You need your own copy of Monopoly Tycoon.** OpenMT2001 does not include the game and does not download it. It recognises versions **1.0, 1.2, 1.3 and 1.4**. Version **1.4 is preferred**. Every version plays by the 1.4 rules. You can use an installed game folder, your game disc (or a copy of its folders) or an ISO image of the disc. If you want 1.2, 1.3 or 1.4 from a 1.0 disc, you can also give setup your own patch file.
 
-*Monopoly Tycoon* was developed by Deep Red Games and published by Infogrames. OpenMT2001 aims to preserve and extend the original game by providing a modern, portable engine, documented file formats, improved tooling, and support for current platforms while remaining compatible with legally owned copies of the original game data.
-
-The Rust engine source is available here. It is an incomplete reimplementation:
-rendering, menus, business management, opponents, audio and save continuation
-are implemented, but complete campaign, tutorial and audiovisual fidelity are
-still being verified. There is no finished release or guarantee of whole-game
-equivalence.
+OpenMT2001 reads your copy as data. It never runs the original program, never changes your original files, and never sends your game anywhere.
 
 ---
 
-# 2. Playing the game
+# Get it
 
-OpenMT2001 requires player-supplied Monopoly Tycoon files, preferably v1.4.
-No original executable, assets, scenarios or saves are distributed here. The engine reads the supplied executable as data; it does
-not launch it.
+Download from the [**nightly pre-release**](https://github.com/justinehler/OpenMT2001/releases/tag/nightly). It is rebuilt from the latest code, so the release page shows which commit it was built from. Download `SHA256SUMS` from the same page if you want to [check your download](docs/ALPHA.md#check-your-download).
 
-## Nightly alpha builds
+| Your computer | Download this | Then |
+| --- | --- | --- |
+| **Windows** (64-bit) | `openmt2001-windows-x86_64-setup.exe`<br>(or the portable `openmt2001-windows-x86_64.zip`) | 1. Double-click the setup file. It installs for your user only; you do not need an administrator password.<br>2. Windows may show **"Windows protected your PC"**. This is expected. See the note below. Click **More info**, then **Run anyway**.<br>3. Finish the installer and start **OpenMT2001** from the Start menu.<br>4. The first-run setup window asks for your game. See [First start](#first-start).<br>*Zip instead:* extract the whole zip first, then double-click `openmt2001.exe` inside the folder. |
+| **Linux** (64-bit Intel/AMD) | `openmt2001-linux-x86_64.AppImage`<br>(or `.deb`, `.rpm`, `.tar.gz`) | 1. Save the AppImage. If your file manager asks, allow it to run as a program (file Properties, Permissions). Or in a terminal: `chmod +x openmt2001-linux-x86_64.AppImage`.<br>2. Double-click it, or run `./openmt2001-linux-x86_64.AppImage`.<br>3. The first-run setup window asks for your game. See [First start](#first-start).<br>*Other formats:* `.deb` for Ubuntu, Debian and Mint, `.rpm` for Fedora and openSUSE (install with your package manager, then start OpenMT2001 from the app menu), `.tar.gz` to extract anywhere. |
+| **Mac with Apple silicon** (M1 or newer) | `openmt2001-macos-arm64.dmg`<br>(or `openmt2001-macos-arm64.tar.gz`) | 1. Open the `.dmg` and drag **OpenMT2001** into **Applications**.<br>2. Open it from Applications. The app is signed and notarized by the developer. (This has been checked by the build system, but not yet by someone opening it on a real Mac.)<br>3. The first-run setup window asks for your game. See [First start](#first-start).<br>*Intel Macs are not supported.* |
 
-Untested alpha downloads of `main` for macOS (Apple Silicon), Windows x86_64
-and Linux x86_64 are published at the
-[`nightly` pre-release](https://github.com/justinehler/OpenMT2001/releases/tag/nightly).
-They include the engine and a minimal LGPL FFmpeg decoder. You need your own
-installed game folder, disc/copy or ISO; an optional patch must also be yours.
-Versions 1.0, 1.2, 1.3 and 1.4 use the engine's 1.4 rules; 1.4 is preferred.
+**Why Windows warns you.** The Windows download is not code-signed yet. Code signing costs money and the project does not have a Windows certificate. So Windows SmartScreen does not know the file and shows "Windows protected your PC". The warning is about the missing signature, not about a problem found in the file. Check your download against `SHA256SUMS` if you want to be sure it is the one we published. The Linux downloads are not signed either.
 
-### Which file should I download?
+**What your computer needs**
 
-| Platform | Recommended file | Portable alternative | First launch |
+- **Windows:** 64-bit Windows with a working graphics driver. Nothing else needs to be installed.
+- **Linux:** 64-bit Intel/AMD with glibc 2.35 or newer (Ubuntu 22.04, Debian 12 and anything newer), a desktop with a Vulkan-capable graphics driver, and working sound (ALSA). The setup window uses `zenity`. If it is missing, OpenMT2001 prints what to install (on Ubuntu and Debian: `sudo apt install zenity`).
+- **Mac:** Apple silicon only.
+- Your own copy of the game. If you set up from a disc or an ISO, setup tells you how much free disk space it needs before it copies anything.
+
+# First start
+
+The first time you start OpenMT2001, a setup window opens.
+
+1. Choose where your game is: an **installed game folder**, a **disc** (or a copy of the disc's folders), or an **ISO image** of the disc. On Windows the buttons are named Yes, No and Cancel; the question says what each one means. OpenMT2001 does not search for your game on its own, so you browse to it.
+2. If setup asks for your own patch file for 1.2, 1.3 or 1.4, pick it. You can skip this step.
+3. Read the final summary. It tells you which version will be used. Then start the game.
+
+Setup copies what it needs into a private folder of its own and **never changes your original files**. An installed game folder is used where it is, so keep it where it is. To pick a different game later, start OpenMT2001 with `--setup` (see [docs/ALPHA.md](docs/ALPHA.md)).
+
+If setup does not appear or something fails, see [docs/ALPHA.md](docs/ALPHA.md) and [docs/KNOWN-ISSUES.md](docs/KNOWN-ISSUES.md).
+
+# What works and what does not yet
+
+**What works** (checked by the project's own testing; not yet by many outside players):
+
+- Setup from an installed folder, a disc folder or an ISO, with an optional patch, for 1.0, 1.2, 1.3 and 1.4.
+- Intro, player profiles, and starting a city: Sandbox, Campaign, Skirmish and the tutorials.
+- Building, buying, auctions, rival players, winning and losing, saving and loading.
+- Sound, and movies and compressed music through the decoder that comes with the download. If the decoder cannot run, the game still starts but skips them.
+
+**What does not work yet, or differs from the original**
+
+- Some tutorials on the older versions (1.0, 1.2, 1.3) are not complete or skip steps. Tutorials 1, 2 and 11 can show an empty information panel.
+- Some interface panels are not wired up yet, and a few look different from the original (for example the city locator and commission poll maps).
+- The picture is not identical to the original in places (for example some building details, trees and rail bridges).
+- Multiplayer is **experimental**. It can only connect to other OpenMT2001 players with the same build, not to the original game, and it is not encrypted. Use it on a private network.
+- Only 64-bit Windows, 64-bit Intel/AMD Linux and Apple silicon Macs. **No Intel Macs.**
+- Windows and Linux downloads are **not code-signed**.
+- Nothing has been tested by a large number of players on many computers. Expect rough edges.
+
+The full list is in [**docs/KNOWN-ISSUES.md**](docs/KNOWN-ISSUES.md). The alpha tester guide is [docs/ALPHA.md](docs/ALPHA.md).
+
+# Where your saves and logs are
+
+| | Saves and profiles | Settings | Log file |
 | --- | --- | --- | --- |
-| Linux x86_64 | `openmt2001-linux-x86_64.AppImage` | `openmt2001-linux-x86_64.tar.gz` | No install: make executable if the file manager asks, then double-click. |
-| Windows x86_64 | `openmt2001-windows-x86_64-setup.exe` | `openmt2001-windows-x86_64.zip` | Per-user installer, no admin. Unsigned: SmartScreen **More info > Run anyway** for a download you trust. |
-| macOS Apple Silicon | `openmt2001-macos-arm64.dmg` (when available) | `openmt2001-macos-arm64.tar.gz` | Open DMG, drag to Applications. Signed and notarized when signing secrets were present; otherwise unsigned: **Open Anyway**. |
+| **Windows** | `%LOCALAPPDATA%\OpenMT2001\` | `%APPDATA%\OpenMT2001\config.json` | `%LOCALAPPDATA%\OpenMT2001\openmt2001.log` |
+| **Linux** | `~/.local/share/openmt2001/` | `~/.config/OpenMT2001/config.json` | none; start from a terminal to see messages |
+| **macOS** | `~/Library/Application Support/OpenMT2001/` | `~/Library/Application Support/OpenMT2001/config.json` | `~/Library/Logs/OpenMT2001/openmt2001.log` |
 
-Linux packages: `openmt2001-linux-x86_64.deb` for Ubuntu/Debian/Mint, or
-`openmt2001-linux-x86_64.rpm` for Fedora/openSUSE. Download `SHA256SUMS` too;
-it covers every release file. The macOS DMG is optional and may be absent;
-use the macOS tarball when no DMG is listed.
+On Linux the folder names are case-sensitive, and the paths follow `XDG_DATA_HOME` and `XDG_CONFIG_HOME` if you set them. Uninstalling on Windows keeps your saves unless you tick the box that deletes them. Keep a backup of your saves before you try a newer nightly.
 
-macOS apps are signed and notarized by the developer's Apple account when built
-by the nightly workflow with its signing secrets present. Builds from forks are
-ad-hoc sealed only unless configured with their own Apple signing credentials.
-Without those credentials, use **System Settings > Privacy & Security > Open
-Anyway** for a download you trust. Windows downloads are unsigned.
+# Report a bug
 
-Read the included `START HERE.txt`. The first desktop launch opens setup.
-For a portable archive, extract the whole download and keep
-FFmpeg with the engine. A first terminal launch on Linux needs
-`./openmt2001 --setup`. Linux needs ALSA, xkbcommon, an XDG Desktop Portal
-backend and zenity.
+Please use the [**bug report form**](https://github.com/justinehler/OpenMT2001/issues/new/choose). It asks what you did, what you expected, what happened, your system, which download you used and which game version you have. Look at [docs/KNOWN-ISSUES.md](docs/KNOWN-ISSUES.md) first; your problem may already be listed.
 
-The first desktop launch asks for your game source and optional patch. Saved
-paths are reused; missing saved files reopen setup. See the
-[alpha tester guide](docs/ALPHA.md) for checksum verification, macOS damaged-app
-recovery, Linux requirements, data locations, command-line options and safe bug
-reports. Fresh-download launches of the published Windows and Mac archives
-have not yet been verified on a stranger's machine.
+Show the problem in your own words. A screenshot of OpenMT2001's own windows or error messages is fine; please describe anything that shows the game's own art or text instead of attaching it. **Never attach your game files, installers, patches or saves.** Remove personal names and paths from any log text you paste. See [SUPPORT.md](SUPPORT.md) for what the project can and cannot offer.
 
-### macOS application
+---
 
-Open the DMG and drag `OpenMT2001.app` to Applications, then double-click it
-in Finder. For the portable tarball, extract the app and move it to a location
-of your choice (such as `~/Applications`). No Terminal window is
-needed. The app runs natively on Apple Silicon; its metadata records the
-minimum macOS version required by the packaged engine and decoder.
+# For developers
 
-Finder starts the app without a shell and with a minimal PATH. Startup errors,
-native messages and panic output are saved to
-`~/Library/Logs/OpenMT2001/openmt2001.log`. In Finder, choose **Go → Go to
-Folder** and paste `~/Library/Logs/OpenMT2001` to find it. Logs append across
-launches; on a launch after 8 MiB, the old log becomes `openmt2001.previous.log`.
-Fatal startup errors from Finder also show a dialog; the same error is written
-to the log first. Terminal and explicit-path launches use their output stream
-without dialogs. Profiles, saves and engine settings use `~/Library/Application Support/OpenMT2001`; Alt+F5 screenshots
-are saved in its `screenshots` folder. The app never needs to write inside
-its bundle. Allow local-network access when using multiplayer; it is used
-to discover and connect to other players.
+Everything above is for players. The rest of this page is for people who build or study the engine.
 
 ## Engine preferences
 
-Open Settings from the main menu or Options during play, then press **F10**.
-Use Up/Down and Left/Right, or click a row. F10 or Esc saves changed preferences;
-restart the game to apply them. Original remains the default. Window size and
-windowed/borderless mode are separate from the render preset; borderless uses
-the desktop size. The original game's options screens remain unchanged.
+Open Settings from the main menu or Options during play, then press **F10**. Use the arrow keys or click a row. F10 or Esc saves changed preferences; restart the game to apply them. The default preset is **Original**. Window size and windowed/borderless mode are separate from the preset (`--window-size WIDTHxHEIGHT` and `--window-mode windowed|borderless` override them for one run).
 
-For normal launches, engine precedence is **command line > engine fields in
-per-user config.json > profile-root engine.ini > Original defaults**. A preset
-chooses a render baseline before that layer's individual fields apply. A changed
-F10 visit saves a complete engine snapshot in the shared JSON file, preserving
-legacy engine.ini, game paths and unknown JSON fields. An explicit Original reset
-saves defaults so legacy Enhanced preferences do not return. Unchanged visits
-write nothing; command-line overrides are temporary and never copied by F10.
-
-An explicit `--profile-dir`, or a complete set of all five game-path flags
-(`--assets`, `--scene-root`, `--executable`, `--intro-map`, `--language`), isolates
-engine settings: **command line > that profile's engine.ini > Original defaults**.
-These runs never locate, read or write per-user JSON for engine preferences;
-F10 saves only the selected profile's engine.ini, as before. A complete set of
-path flags also bypasses saved game paths, following the setup rules above.
-
-Bad, future-version or unreadable engine JSON, or an unavailable config directory,
-produces a warning on stderr and falls back to engine.ini/Original without
-blocking engine startup. F10 refuses to overwrite an invalid shared file and
-keeps edits available for retry. `--window-size WIDTHxHEIGHT` and
-`--window-mode windowed|borderless` override the saved window choices for one run.
+Precedence for a normal launch: **command line, then the engine fields in the per-user `config.json`, then the profile's `engine.ini`, then the Original defaults.** An explicit `--profile-dir`, or all five game-path flags (`--assets`, `--scene-root`, `--executable`, `--intro-map`, `--language`), isolates a run from the per-user `config.json`: only that profile's `engine.ini` applies. A bad or unreadable `config.json` produces a warning on stderr and falls back to `engine.ini` or the defaults. See [docs/ALPHA.md](docs/ALPHA.md) for the data locations and command-line options.
 
 ## Running a source build
 
-Build the native game and run it with explicit paths:
+Build the native game (needs Rust, see below) and run it with explicit paths:
 
 ```sh
 cargo build --locked --release --features native --bin game
@@ -184,9 +160,7 @@ Restart the game with the same profile directory and
 GPU's texture limits. The output derives from your own copy, for local use only;
 never redistribute it.
 
-Windows, Linux and macOS are the target native platforms. Fresh platform
-verification is in progress; this source import is not a tested binary release.
-Browser execution is not currently supported.
+Windows, Linux and macOS (Apple silicon) are the target platforms. Browser execution is not supported.
 
 Documented original blockers are fixed by default. Use `--strict-v14` to retain
 the original behavior; see [compatibility modes](COMPATIBILITY.md) for the
@@ -195,9 +169,8 @@ connected original-input checks cover their supported flows.
 Passing initialization or selected tutorial flows does not establish complete
 campaign playability.
 
----
 
-# 3. Building the project
+## Building from source
 
 Use Rust 1.99 or later and a C compiler for the optional Lua runtime. The
 native frontend uses wgpu, winit and the platform audio system. On Debian/Ubuntu,
@@ -219,9 +192,8 @@ A passing synthetic test suite does not establish complete game fidelity.
 Native builds need graphics, audio and window-system support. The core library
 keeps simulation and asset decoding independent of the native host.
 
----
 
-# 4. Maintainer model
+## Maintainer model
 
 OpenMT2001 is a public, MIT-licensed project maintained as a personal development effort.
 
@@ -231,22 +203,19 @@ Issues and Discussions are open for bug reports, compatibility notes, research f
 
 Development direction, scope, and release timing are decided by the maintainer.
 
----
 
-# 5. Contributing
+## Contributing
 
 OpenMT2001 is not currently accepting outside code contributions. You are welcome to fork the project, modify it, and distribute your own work under the terms of the MIT License.
 
 Please see [CONTRIBUTING.md](CONTRIBUTING.md) for the repository contribution policy.
 
----
 
-# 6. Licence
+## Licence
 
 OpenMT2001’s project-owned implementation is licensed under the MIT License. See [LICENSE](LICENSE) and [third-party notices](THIRD_PARTY_NOTICES.md), including the separate Lua 4.0 terms.
 
----
 
-# 7. Disclaimer
+## Disclaimer
 
 OpenMT2001 is an independent open-source project. It is not affiliated with, endorsed by, or sponsored by Hasbro, Deep Red Games, Infogrames, Atari, or any other rights holder.
