@@ -638,8 +638,10 @@ impl Intro {
         let saved_city = self.presenting_saved_city();
         let result = {
             let _scope = self.assets.inputs.capabilities.enter();
+            let _t = openmt2001::frame_trace::scope("draw/total");
             self.draw_inner(presenter)
         };
+        openmt2001::frame_trace::frame_end(std::time::Duration::from_secs(5));
         if saved_city || self.presenting_saved_city() {
             result.map_err(|error| format!("Load Game: present saved city: {error}"))
         } else {
@@ -689,7 +691,11 @@ impl Intro {
             view.scene.world_size = self.world_size;
             view.reframe_pending = true;
         }
-        self.service_attract(Instant::now())?;
+        {
+            let _t = openmt2001::frame_trace::scope("draw/service_attract");
+            self.service_attract(Instant::now())?;
+        }
+        let _t_graphics = openmt2001::frame_trace::scope("draw/graphics_options");
         if let Some(view) = &mut self.inspection {
             sync_graphics_options(
                 &mut view.scene,
@@ -728,9 +734,13 @@ impl Intro {
             graphics,
             self.fog_enabled,
         )?;
+        drop(_t_graphics);
         // App serviced focus and fed admitted physical samples at redraw entry.
-        self.service_camera_turns();
-        self.poll_camera_worker()?;
+        {
+            let _t = openmt2001::frame_trace::scope("draw/camera_turns_worker");
+            self.service_camera_turns();
+            self.poll_camera_worker()?;
+        }
         let camera_start_ready = self.process_start_ready();
         if !camera_start_ready && let Some(menu) = &mut self.menu {
             if menu.load.request.is_some() {
@@ -792,12 +802,21 @@ impl Intro {
             inspection_controls = view.controls;
             inspection_camera = view.camera;
         }
-        self.start_requested_city(inspection_camera)?;
+        {
+            let _t = openmt2001::frame_trace::scope("draw/start_requested_city");
+            self.start_requested_city(inspection_camera)?;
+        }
         if self.loading.is_some() || self.inspection.is_some() {
             self.backdrop_audio.stop();
         }
-        self.receive_loading(presenter, inspection_camera, inspection_controls)?;
-        self.service_camera_requests()?;
+        {
+            let _t = openmt2001::frame_trace::scope("draw/receive_loading");
+            self.receive_loading(presenter, inspection_camera, inspection_controls)?;
+        }
+        {
+            let _t = openmt2001::frame_trace::scope("draw/service_camera_requests");
+            self.service_camera_requests()?;
+        }
         // Loading can replace the retained city during this frame.
         if let Some(view) = &mut self.inspection
             && view.scene.world_size != self.world_size
@@ -805,7 +824,10 @@ impl Intro {
             view.scene.world_size = self.world_size;
             view.reframe_pending = true;
         }
-        self.refresh_inspection_projection()?;
+        {
+            let _t = openmt2001::frame_trace::scope("draw/refresh_inspection_projection");
+            self.refresh_inspection_projection()?;
+        }
         // Prompts leave the camera callback and its independent input gate live.
         if !self.inspection.as_ref().is_some_and(|v| {
             v.auction.scene.is_some()
@@ -815,6 +837,7 @@ impl Intro {
                     .as_ref()
                     .is_some_and(|s| s.result_request.is_some() || s.result_review.is_some())
         }) {
+            let _t = openmt2001::frame_trace::scope("draw/inspection_update");
             self.inspection_update()
                 .map_err(|error| format!("Update city camera: {error}"))?;
         }
@@ -822,13 +845,19 @@ impl Intro {
         // reads those triples, independently of render interpolation. Native
         // endpoints retain the listener published by their ordered owner.
         if let Some(view) = &mut self.inspection {
+            let _t = openmt2001::frame_trace::scope("draw/audio_service_frame");
             camera_live::audio::service_frame(view, self.focus.sent() == self.focus.completed())?;
         }
+        let _t_polls = openmt2001::frame_trace::scope("draw/polls");
         self.poll_world_sessions()?;
         self.poll_adjustment()?;
         self.sync_management_selection()?;
         self.poll_planning()?;
-        let refresh = self.poll_session_replies()?;
+        let refresh = {
+            let _t = openmt2001::frame_trace::scope("draw/poll_session_replies");
+            self.poll_session_replies()?
+        };
+        drop(_t_polls);
         let counter = self
             .assets
             .process_runtime
@@ -865,9 +894,11 @@ impl Intro {
         if self.draw_auction(presenter)? {
             return Ok(());
         }
+        let _t_inspection = openmt2001::frame_trace::scope("draw/draw_inspection");
         if self.draw_inspection(presenter)? {
             return Ok(());
         }
+        drop(_t_inspection);
 
         self.draw_frontend(presenter, None)
     }

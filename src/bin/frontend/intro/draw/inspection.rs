@@ -8,6 +8,7 @@ impl Intro {
         presenter: &Presenter,
     ) -> Result<bool, String> {
         if let Some(view) = &mut self.inspection {
+            let _t_ui = openmt2001::frame_trace::scope("insp/ui_logic");
             let interface_input = view.interface_input_enabled();
             let size = presenter.window.inner_size();
             if let Some(menu) = &mut self.menu
@@ -808,6 +809,8 @@ impl Intro {
                     }
                 ));
             }
+            drop(_t_ui);
+            let _t_step = openmt2001::frame_trace::scope("insp/construction_and_star_detail");
             if let Some(layer) = &mut view.construction
                 && let Some(changed) = layer.step(
                     &mut view.scene,
@@ -831,6 +834,7 @@ impl Intro {
                 self.renderer
                     .update_dynamic_vertices_batch(&mut view.prepared, &updates)?;
             }
+            drop(_t_step);
             if let Some(map_assets) = self
                 .assets
                 .strategic_scene
@@ -857,6 +861,7 @@ impl Intro {
                     map,
                 );
             } else {
+                let _t = openmt2001::frame_trace::scope("insp/city_pulse");
                 update_city_pulse(
                     &self.assets.city_pulse,
                     &self.renderer,
@@ -869,6 +874,8 @@ impl Intro {
                     &mut view.scene,
                     &mut view.prepared,
                 )?;
+                drop(_t);
+                let _t = openmt2001::frame_trace::scope("insp/city_smoke");
                 update_city_smoke(
                     &self.renderer,
                     (
@@ -881,6 +888,8 @@ impl Intro {
                     &mut view.scene,
                     &mut view.prepared,
                 )?;
+                drop(_t);
+                let _t = openmt2001::frame_trace::scope("insp/sidewalk_labels");
                 self.assets.sidewalk_labels.update(
                     &self.renderer,
                     &mut self.sidewalk_labels,
@@ -891,15 +900,21 @@ impl Intro {
                 )?;
                 // Apply descriptor colours after the other dynamic scene updates.
                 // An optional colour observation cannot terminate the frame.
+                drop(_t);
+                let _t = openmt2001::frame_trace::scope("insp/hover_colour_upload");
                 let _ = view
                     .hover_colour
                     .upload(&self.renderer, &mut view.prepared, &view.scene);
+                drop(_t);
+                let _t = openmt2001::frame_trace::scope("insp/submit_prepared_pavement");
                 self.renderer.draw_prepared_with_pavement_labels(
                     &self.frame_target.world_color_view,
                     &self.frame_target.world_depth_view,
                     &view.prepared,
                     &self.sidewalk_labels,
                 );
+                drop(_t);
+                let _t = openmt2001::frame_trace::scope("insp/dust");
                 // 0x4eb580 submits current points each rendered frame. Use the
                 // independent publication rather than the slower Status reply.
                 if let Some(layer) = &view.construction {
@@ -922,6 +937,8 @@ impl Intro {
                             .ok_or("dust draw lost prepared resources")?,
                     );
                 }
+                drop(_t);
+                let _t = openmt2001::frame_trace::scope("insp/submit_city_with_lights");
                 self.renderer.draw_city_with_pavement_labels(
                     &self.frame_target.world_color_view,
                     &self.frame_target.world_depth_view,
@@ -930,6 +947,8 @@ impl Intro {
                     view.dust.prepared.as_ref().filter(|_| view.dust.active),
                     &view.scene.city_light_passes(),
                 );
+                drop(_t);
+                let _t = openmt2001::frame_trace::scope("insp/mr_monopoly_planning_markers");
                 for index in 0..self.mr_monopoly_draws {
                     self.renderer.update_camera(
                         &self.mr_monopoly,
@@ -997,6 +1016,7 @@ impl Intro {
             if view.strategic {
                 self.frame_target.finish_world(&self.renderer);
             }
+            let _t_hud = openmt2001::frame_trace::scope("insp/hud");
             if view.city_layers().hud_visible() {
                 use camera_live::ui_graph::PanelId::*;
                 // The bottom-right round controls share the navigation backing;
@@ -1476,6 +1496,8 @@ impl Intro {
                     );
                 }
             }
+            drop(_t_hud);
+            let _t_present = openmt2001::frame_trace::scope("insp/present_city_frame");
             self.present_city_frame(presenter)?;
             return Ok(true);
         }

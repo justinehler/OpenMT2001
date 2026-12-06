@@ -2007,7 +2007,10 @@ impl Renderer {
                 target.texture().height(),
             )
         };
+        let _t_writes = crate::frame_trace::scope("render/submit/camera_writes");
+        let mut draw_total = 0u64;
         for draw in draws.clone() {
+            draw_total += u64::from(draw.count != 0);
             let (_, pixel_center) = geometry(draw);
             if target.texture().sample_count() == 1
                 && matches!(draw.mode, SurfaceMode::Overlay | SurfaceMode::UiDepth)
@@ -2019,6 +2022,20 @@ impl Renderer {
                 );
             }
         }
+        drop(_t_writes);
+        crate::frame_trace::count(
+            if overlay {
+                "render/submit/overlay_draws"
+            } else {
+                "render/submit/world_draws"
+            },
+            draw_total,
+        );
+        let _t_pass = crate::frame_trace::scope(if overlay {
+            "render/submit/overlay_pass_encode"
+        } else {
+            "render/submit/world_pass_encode"
+        });
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
@@ -2106,6 +2123,12 @@ impl Renderer {
                 }
             }
         }
+        drop(_t_pass);
+        let _t_finish = crate::frame_trace::scope(if overlay {
+            "render/submit/overlay_finish_and_queue"
+        } else {
+            "render/submit/world_finish_and_queue"
+        });
         self.submit_encoder(encoder, encode_started);
     }
 

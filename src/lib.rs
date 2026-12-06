@@ -87,6 +87,7 @@ pub mod scheduler;
 pub mod script_events;
 pub mod skirmish_maps;
 pub mod sky;
+pub mod frame_trace;
 pub mod stall;
 pub mod street_furniture;
 pub mod texture;
