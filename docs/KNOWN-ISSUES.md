@@ -1,6 +1,6 @@
 # Known issues
 
-Last checked against the nightly of 2026-12-06 (built from main dff7000). Entries marked "next build" are fixed in the code but are not in that nightly yet.
+Last checked against the nightly of 2026-12-06 (built from main 4512610).
 
 This is the list of problems we know about in the alpha, in plain words. It is built from the project's open issues and from the project's own test runs. Issue numbers link to GitHub; you need no account to read them. If you hit something that is not here, please [open a bug report](https://github.com/justinehler/OpenMT2001/issues/new/choose). For what works, see the [README](../README.md#what-works-and-what-does-not-yet). For setup and data folders, see the [alpha tester guide](ALPHA.md).
 
@@ -16,7 +16,7 @@ Contents: [Setup and first run](#setup-and-first-run) | [Gameplay](#gameplay) | 
 
 ## Gameplay
 
-- **Saved games from the original 1.0 cannot be loaded yet** (fixed in the next build, not yet in the nightly). Saves from the original 1.2, 1.3 and 1.4 load and play on. *Workaround for a 1.0 save:* start a new game, or use a save written by OpenMT2001.
+- **Saved games from the original game:** saves from the original 1.0, 1.2, 1.3 and 1.4 all load and play on. The 1.2, 1.3 and 1.4 cases were tested with real saves; the 1.0 case was tested without a game window so far (a check in a window is still to do).
 - **The objective box at the start of some Campaign and Skirmish levels can show a code such as `%c3000` instead of a money amount.** The level list and the character screen show the amount correctly. The game plays normally. Seen on 1.4. Issues [#1503](https://github.com/justinehler/OpenMT2001/issues/1503) and [#1511](https://github.com/justinehler/OpenMT2001/issues/1511).
 - **Tutorial 13 can show a red "automatic saving failed" banner** if you leave its prompt open past midnight. The tutorial still finishes. Seen on 1.2; not checked on the others. Use **Save Game** yourself. Issue [#1499](https://github.com/justinehler/OpenMT2001/issues/1499).
 - **Options can fail to open if you press it just as an auction window opens.** The game stays paused with no menu; press Options again (it can take about half a minute to appear). Issues [#1502](https://github.com/justinehler/OpenMT2001/issues/1502) and [#1520](https://github.com/justinehler/OpenMT2001/issues/1520).
@@ -36,7 +36,6 @@ All four versions play by the 1.4 rules. Choosing an older source does **not** g
 
 ## Interface
 
-- **City locator and commission poll maps are incomplete.** Civic icons, block names and moving dots are missing, some city buildings are drawn white instead of grey, the highlight of what you are locating does not flash as in the original, and the commission poll map shows no building shapes. The page titles and some text are aligned differently. Issue [#474](https://github.com/justinehler/OpenMT2001/issues/474).
 - **Some hover highlights, captions and status text update less than in the original.** The original updates parts of the interface on a regular timer; the engine does not do all of that yet, so some highlights or status lines may be missing or late. Issues [#44](https://github.com/justinehler/OpenMT2001/issues/44) and [#43](https://github.com/justinehler/OpenMT2001/issues/43).
 - **Some interface panels may not be wired up yet,** and we have no complete list. If a button does nothing, please report it with the name of the screen.
 
@@ -86,6 +85,8 @@ These were reported earlier and are fixed in the nightlies of 6 December (main c
 - The first panel of a new city said "Version 1.4" on 1.0, 1.2 and 1.3 copies; it now names the version you are running ([#1393](https://github.com/justinehler/OpenMT2001/issues/1393)).
 - On Windows the setup search did not offer a game disc in the drive, and a disc image in Downloads was not offered either; both are now offered with "Use this one" ([#1493](https://github.com/justinehler/OpenMT2001/issues/1493)). Tested with a 1.0 disc and ISO in a virtual machine; a physical drive and a 1.4 disc are not tested.
 - In tutorials 1, 2 and 11 the information panel at the top left could be empty while a block or building was selected. We could not reproduce it when replaying those tutorials on 1.0, 1.2, 1.3 and 1.4 ([#1395](https://github.com/justinehler/OpenMT2001/issues/1395), closed). If you still see an empty panel, please tell us.
+- Saved games from the original 1.0 did not load ("Load failed"); they now load ([#1504](https://github.com/justinehler/OpenMT2001/pull/1504)).
+- The City View Locator and the Commission Poll maps lacked civic icons, block names, moving dots and building shapes, drew some buildings white, and did not flash the located block; all six differences are fixed ([#474](https://github.com/justinehler/OpenMT2001/issues/474), closed).
 - Pressing Escape (or Space, Enter or a click) while the 3D intro was still loading could close the game; it now opens the menu ([#1456](https://github.com/justinehler/OpenMT2001/issues/1456)).
 - Starting a second copy of the game on a profile that another copy already holds let saves overwrite each other; the second copy now refuses to start (#1486).
 - Older game versions showed false "check your files" banners; Load Game errors now name the file (#1468, #1450).

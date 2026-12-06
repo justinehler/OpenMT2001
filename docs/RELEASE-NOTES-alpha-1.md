@@ -68,7 +68,7 @@ These were checked by the project's own testing on all four game versions. Not y
 
 ## What does not work yet
 
-- Saves from the original 1.0 do not load yet. This is fixed in the code but not in the nightly of 2026-12-06.
+- Saves from the original 1.0, 1.2, 1.3 and 1.4 load. The 1.0 case was tested without a game window so far.
 - Tutorials on 1.0, 1.2 and 1.3 are not fully tested. All 13 finished on 1.2 and 1.4 in our tests, 9 of 13 on 1.0, and the 1.3 tutorials have not been played through.
 - Some interface panels are not wired up yet, and a few look different from the original (the city locator and commission poll maps are incomplete).
 - The picture differs from the original in places (some building details, trees, bridges).
