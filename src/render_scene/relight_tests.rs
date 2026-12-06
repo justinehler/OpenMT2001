@@ -325,3 +325,106 @@ fn relight_timing_probe() {
     });
     eprintln!("relight 600k vertices: per-vertex {old:?}, ramp {new:?}");
 }
+
+fn facade_scene() -> Scene {
+    let mut scene = super::draw_distance_tests::scene();
+    let mut draw = OwnedDraw::texture_page(SurfaceMode::FacadeBlend, 1, 1, Arc::from([73; 4]));
+    draw.vertices = vec![[1., 2., 3., 1., 1., 1., 0., 0.]; 6];
+    draw.specular = Some(vec![[0.; 3]; 6]);
+    draw.secondary = Some(OwnedSecondary {
+        uv: vec![[0.; 2]; 6],
+        diffuse_alpha: 123,
+        width: 1,
+        height: 1,
+        rgba: Arc::from([89; 4]),
+        mipmaps: false,
+    });
+    scene.draws.push(draw);
+    let state = scene.animation.as_mut().unwrap();
+    state.facades = vec![(
+        0,
+        (0..6)
+            .map(|i| ([i as f32, 2. * i as f32, 3.], [i as f32 / 7., 0.5]))
+            .collect(),
+    )];
+    state.facade_material = FacadeMaterial::select(0, true, true);
+    state.facade_images = Some([31, 97].map(|value| FacadeImage {
+        width: 1,
+        height: 1,
+        rgba: Arc::from([value; 4]),
+    }));
+    scene
+}
+
+fn facade_bits(scene: &Scene) -> (SurfaceMode, Vec<[u32; 2]>, u8, usize) {
+    let draw = &scene.draws[0];
+    let secondary = draw.secondary.as_ref().unwrap();
+    (
+        draw.mode,
+        secondary.uv.iter().map(|uv| uv.map(f32::to_bits)).collect(),
+        secondary.diffuse_alpha,
+        Arc::as_ptr(&secondary.rgba) as *const u8 as usize,
+    )
+}
+
+#[test]
+fn unchanged_facades_are_neither_rewritten_nor_reported() {
+    let camera = |x: f32| crate::flyby::CameraSample {
+        eye: [x, 10., 0.],
+        target: [x, 10., -1.],
+        up: [0., 1., 0.],
+        vertical_fov: 53.,
+    };
+    let mut fast = facade_scene();
+    let mut slow = facade_scene();
+    // Phases across night, dawn, day and dusk with several counters, plain
+    // repeats, camera moves and an effects switch in between.
+    let steps: Vec<(u32, u32, f32, bool)> = (0..48)
+        .map(|i| {
+            (
+                (i / 3) % 24,
+                (i * 37) % 625,
+                ((i / 5) * 3) as f32,
+                i % 11 == 10,
+            )
+        })
+        .collect();
+    for (phase, counter, x, toggle) in steps {
+        if toggle {
+            for scene in [&mut fast, &mut slow] {
+                let on = scene.animation.as_ref().unwrap().effects_enabled;
+                scene.apply_water_options(!on, 2).unwrap();
+            }
+        }
+        let before = facade_bits(&fast);
+        // The reference forgets what it wrote, so it always recomputes.
+        {
+            let state = slow.animation.as_mut().unwrap();
+            state.facade_uv_view = None;
+            state.facade_material = FacadeMaterial::select(0, true, true);
+            if let Some(images) = &mut state.facade_images {
+                images[0].rgba = Arc::from([31; 4]);
+            }
+            slow.draws[0].secondary.as_mut().unwrap().rgba = Arc::from([0; 4]);
+        }
+        let mut quick = fast.reframe(camera(x)).unwrap();
+        let mut full = slow.reframe(camera(x)).unwrap();
+        quick.extend(fast.advance_daylight(phase, counter, camera(x)).unwrap());
+        full.extend(slow.advance_daylight(phase, counter, camera(x)).unwrap());
+        // Same data except where the reference's own pointer differs.
+        let (a, b) = (facade_bits(&fast), facade_bits(&slow));
+        assert_eq!(
+            (&a.0, &a.1, a.2),
+            (&b.0, &b.1, b.2),
+            "phase {phase} counter {counter}"
+        );
+        if facade_bits(&fast) != before {
+            assert!(quick.contains(&0), "changed facade draw must be reported");
+        }
+        let _ = full;
+        // A repeat with nothing new changes nothing and reports nothing.
+        let again = fast.advance_daylight(phase, counter, camera(x)).unwrap();
+        assert!(!again.contains(&0), "repeat reported the facades again");
+        assert_eq!(facade_bits(&fast), a);
+    }
+}

@@ -2192,6 +2192,7 @@ fn assemble_with_style_internal(
             height: height_pixels,
             facades,
             facade_material,
+            facade_uv_view: None,
             facade_images,
             lighting: lighting_spans,
             water_meshes,
@@ -2675,6 +2676,29 @@ fn relight_facades(
             return Err("retained facade topology changed".into());
         }
     }
+    // Every facade draw may already hold exactly what the loop below writes
+    // (same material, image, blend mode, and camera rows for daylight UVs).
+    // Rewriting and re-uploading them would change nothing.
+    let mode = if state.effects_enabled {
+        SurfaceMode::FacadeBlend
+    } else {
+        SurfaceMode::FacadeOpaque
+    };
+    if state.facade_material == Some(material)
+        && (!material.camera_coordinates || state.facade_uv_view == Some(*camera))
+        && state.facades.iter().all(|(index, _)| {
+            let draw = &draws[*index];
+            draw.mode == mode
+                && draw.secondary.as_ref().is_some_and(|secondary| {
+                    secondary.width == image.width
+                        && secondary.height == image.height
+                        && Arc::ptr_eq(&secondary.rgba, &image.rgba)
+                        && secondary.diffuse_alpha == material.diffuse_alpha
+                })
+        })
+    {
+        return Ok(Vec::new());
+    }
     let mut changed = Vec::new();
     for (index, inputs) in &state.facades {
         draws[*index].mode = if state.effects_enabled {
@@ -2693,6 +2717,7 @@ fn relight_facades(
         changed.push(*index);
     }
     state.facade_material = Some(material);
+    state.facade_uv_view = Some(*camera);
     Ok(changed)
 }
 
@@ -2706,6 +2731,8 @@ struct Animation {
     height: u32,
     facades: Vec<(usize, FacadeInputs)>,
     facade_material: Option<FacadeMaterial>,
+    /// The camera rows the facade secondary UVs were last computed from.
+    facade_uv_view: Option<[f32; 12]>,
     facade_images: Option<[FacadeImage; 2]>,
     lighting: Vec<CityLightingSpan>,
     water_meshes: Vec<(Vec<[f32; 3]>, Vec<u16>)>,
@@ -3656,6 +3683,7 @@ impl Scene {
             }
             changed.push(*index);
         }
+        state.facade_uv_view = Some(scene_view);
         let strips = crate::sky::visible_strips(crate::sky::upper_view_angle(
             sample.eye,
             sample.target,
@@ -5156,6 +5184,7 @@ mod temporal_city_lighting_regressions {
                 height: 240,
                 facades: Vec::new(),
                 facade_material: None,
+                facade_uv_view: None,
                 facade_images: None,
                 lighting: Vec::new(),
                 water_meshes: Vec::new(),
@@ -5675,6 +5704,7 @@ impl Scene {
             height: 480,
             facades: Vec::new(),
             facade_material: None,
+            facade_uv_view: None,
             facade_images: None,
             lighting: Vec::new(),
             water_meshes: Vec::new(),

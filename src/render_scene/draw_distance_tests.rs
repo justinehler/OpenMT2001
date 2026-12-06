@@ -44,6 +44,7 @@ pub(super) fn scene() -> Scene {
             height: 960,
             facades: Vec::new(),
             facade_material: None,
+            facade_uv_view: None,
             facade_images: None,
             lighting: Vec::new(),
             water_meshes: Vec::new(),
