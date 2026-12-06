@@ -87,7 +87,13 @@ pub fn report_if_due() {
     };
     let started = *window.started.get_or_insert_with(Instant::now);
     let elapsed = started.elapsed();
-    if elapsed < Duration::from_secs(2) {
+    // A headless run is short and fast: report every half second there.
+    let period = if FORCED.load(Ordering::Relaxed) {
+        Duration::from_millis(500)
+    } else {
+        Duration::from_secs(2)
+    };
+    if elapsed < period {
         return;
     }
     let ticks = window.counters.get("ticks").copied().unwrap_or(0).max(1);
