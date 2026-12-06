@@ -277,18 +277,15 @@ mod tests {
         let namespace = TextNamespace::for_bank(&off, &bin, 2440);
         let rows = native_rows(&namespace);
         assert_eq!(rows.len(), UI_TEXT_KEYS);
-        for key in 0..2226 {
-            assert_eq!(rows[key], Some(key as u32), "key {key}");
-        }
-        for key in 2226..2231 {
-            assert_eq!(rows[key], Some(key as u32 + 1), "key {key}");
-        }
-        // Nothing of the bank stands in for the ten engine-worded rows.
-        for key in 2231..2241 {
-            assert_eq!(rows[key], None, "key {key}");
-        }
-        for key in 2241..UI_TEXT_KEYS {
-            assert_eq!(rows[key], Some(key as u32 - 9), "key {key}");
+        let expected = |key: usize| match key {
+            0..2226 => Some(key as u32),
+            2226..2231 => Some(key as u32 + 1),
+            // Nothing of the bank stands in for the ten engine-worded rows.
+            2231..2241 => None,
+            _ => Some(key as u32 - 9),
+        };
+        for (key, row) in rows.iter().enumerate() {
+            assert_eq!(*row, expected(key), "key {key}");
         }
         assert!(report.notices().is_empty(), "{:?}", report.notices());
     }
