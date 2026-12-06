@@ -120,7 +120,7 @@ body:
         - **macOS:** `~/Library/Logs/OpenMT2001/openmt2001.log`
         - **Linux:** there is no automatic log file. If you can, start the game from a terminal and copy the last messages.
 
-        Paste only the **last 50 lines**. Read them first and remove personal names and folder paths. Do not paste text from the game.
+        The log (and the setup log, `setup.log`) contains folder paths from your computer, such as your Windows user name and where the game is installed. Look through it before you post. Paste only the **last 50 lines**, and replace personal names and folder paths with something neutral such as `<user>`. Do not paste text from the game.
       render: text
     validations:
       required: false
