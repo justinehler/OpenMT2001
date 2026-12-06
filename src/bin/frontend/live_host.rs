@@ -4,6 +4,8 @@
 mod auction_camera;
 #[path = "live_host/auction_map_activity.rs"]
 mod auction_map_activity;
+#[path = "live_host/autosave_flow.rs"]
+mod autosave_flow;
 #[path = "live_host/camera_bridge.rs"]
 pub mod camera_bridge;
 #[path = "live_host/camera_session_service.rs"]
@@ -786,7 +788,10 @@ impl Host {
             camera_bridge::RequestError::Retired => {
                 self.stop_retired_camera();
             }
-            camera_bridge::RequestError::Failed(error) => self.fail(error),
+            // Only a save's raw capture can be refused, and its callers handle
+            // that themselves; anywhere else a refusal is a broken protocol.
+            camera_bridge::RequestError::Failed(error)
+            | camera_bridge::RequestError::Rejected(error) => self.fail(error),
         }
     }
     fn camera_admission(&self, session: &Session<'_>) -> camera_bridge::Admission {
@@ -2519,7 +2524,6 @@ impl Host {
         );
         let interface_ticks = self.interface_ticks;
         let mut autosave_retired = false;
-        let mut autosave_fatal = None;
         let demolished_buildings = &mut self.demolished_buildings;
         let traded_buildings = &mut self.traded_buildings;
         let omitted = &mut self.pending_presentation;
@@ -2584,37 +2588,32 @@ impl Host {
             }
             match event {
                 Event::Autosave(request)=>{
-                    use openmt2001::save_menu::{AutosaveFailure as Failure,AutosaveStatus as Status,PreparedAutosave};
-                    let destination=autosave_root.as_ref().map(|root|root.join("saves/autosave.sav"));
-                    let attempt=(||->Result<std::path::PathBuf,Failure>{
-                        let root=autosave_root.as_deref().ok_or(Failure::MissingSelectedProfile)?;
-                        let prepared=PreparedAutosave::prepare(root).map_err(Failure::Storage)?;
-                        let mut ui_snapshot=None;
-                        let (cameras,mode)=if let Some(worker)=camera_bridge.as_mut() {
+                    use openmt2001::save_menu::{AutosaveFailure as Failure,AutosaveStatus as Status};
+                    use autosave_flow::{CaptureError,Captured,Halt};
+                    let attempt=autosave_flow::attempt(autosave_root.as_deref(),||{
+                        let (records,interface_mode,snapshot)=if let Some(worker)=camera_bridge.as_mut() {
                             // Native route retains its actual protocol and
                             // fatal owner-error/retirement behavior unchanged.
                             let observation=match worker.request(camera_bridge::Operation::RawCapture) {
                                 Ok(observation)=>observation,
-                                Err(camera_bridge::RequestError::Retired)=>{
-                                    autosave_retired=true;
-                                    return Err(Failure::UnsupportedState("Camera generation retired".into()));
-                                },
-                                Err(camera_bridge::RequestError::Failed(error))=>{
-                                    autosave_fatal=Some(error.clone());
-                                    return Err(Failure::UnsupportedState(error));
-                                },
+                                Err(camera_bridge::RequestError::Retired)=>return Err(CaptureError::Halt(Halt::Retired)),
+                                // One refused capture is this save's failure.
+                                Err(camera_bridge::RequestError::Rejected(error))=>
+                                    return Err(CaptureError::Failed(Failure::UnsupportedState(error))),
+                                Err(camera_bridge::RequestError::Failed(error))=>return Err(CaptureError::Halt(Halt::Fatal(error))),
                             };
-                            let raw=observation.raw_capture.ok_or_else(||Failure::UnsupportedState("Raw camera capture absent".into()))?;
-                            (raw.cameras,raw.interface_mode.map_err(Failure::UnsupportedState)?)
+                            let raw=observation.raw_capture.ok_or_else(||CaptureError::Failed(Failure::UnsupportedState("Raw camera capture absent".into())))?;
+                            (raw.cameras.into_records(),raw.interface_mode.map_err(|e|CaptureError::Failed(Failure::UnsupportedState(e)))?,None)
                         } else if let (None,Some((records,mode)))=(ui_camera_source,fixed_save_cameras) {
-                            (openmt2001::camera::bank::Capture::from_records(records),mode)
+                            (openmt2001::camera::bank::Capture::from_records(records).into_records(),mode,None)
                         } else {
-                            let source=ui_camera_source.as_ref().ok_or(Failure::UnsupportedCamera)?;
-                            let snapshot=source.read(ui_camera_epoch).map_err(Failure::UnsupportedState)?;
-                            let pair=(snapshot.capture(),snapshot.interface_mode());
-                            ui_snapshot=Some((source,snapshot));
-                            pair
+                            let source=ui_camera_source.as_ref().ok_or(CaptureError::Failed(Failure::UnsupportedCamera))?;
+                            let snapshot=source.read(ui_camera_epoch).map_err(|e|CaptureError::Failed(Failure::UnsupportedState(e)))?;
+                            let (records,mode)=(snapshot.capture().into_records(),snapshot.interface_mode());
+                            (records,mode,Some((source,snapshot)))
                         };
+                        Ok(Captured{records,interface_mode,snapshot})
+                    },|records,mode|{
                         let host=Some(openmt2001::session_save::AuctionHostState {
                             controls:auction.as_ref().map(|a|a.controls.clone()).unwrap_or_default(),
                             visible:auction.as_ref().is_some_and(|a|a.visible),
@@ -2625,21 +2624,23 @@ impl Host {
                                 dispatch
                             },
                         });
-                        let bytes=request.encode_once(cameras.into_records(),clock.timing[5],host,mode)
-                            .map_err(Failure::Encoding)?;
-                        match ui_snapshot {
-                            Some((source,snapshot))=>prepared.publish_from_snapshot(bytes,source,&snapshot),
-                            None=>prepared.publish(bytes),
-                        }.map_err(Failure::Storage)
-                    })();
+                        request.encode_once(records,clock.timing[5],host,mode)
+                    });
                     // A real protocol/owner failure remains fatal, independently
                     // of ordinary save/storage/unsupported-state failures.
-                    if autosave_retired {return Err("Camera generation retired during Autosave".into());}
-                    if let Some(error)=autosave_fatal.take() {return Err(error);}
-                    *autosave_status=Some(match attempt {
-                        Ok(path)=>{eprintln!("Autosave saved: {}",path.display());Status::Saved(path)},
-                        Err(error)=>{eprintln!("Autosave failed: {error:?}");Status::Failed{destination,error}},
-                    });
+                    let status=match attempt {
+                        Ok(status)=>status,
+                        Err(Halt::Retired)=>{
+                            autosave_retired=true;
+                            return Err("Camera generation retired during Autosave".into());
+                        },
+                        Err(Halt::Fatal(error))=>return Err(error),
+                    };
+                    match &status {
+                        Status::Saved(path)=>eprintln!("Autosave saved: {}",path.display()),
+                        Status::Failed{error,..}=>eprintln!("Autosave failed: {error:?}"),
+                    }
+                    *autosave_status=Some(status);
                     Ok(0)
                 }
                 Event::Command(openmt2001::live_commands::Event::Elimination(call)) => {
@@ -4164,7 +4165,10 @@ impl Host {
                 tasks[i] = session.hooks.timers[*index];
             }
             match callback_result {
-                Err(camera_bridge::RequestError::Failed(error)) => return Err(error),
+                Err(
+                    camera_bridge::RequestError::Failed(error)
+                    | camera_bridge::RequestError::Rejected(error),
+                ) => return Err(error),
                 Err(camera_bridge::RequestError::Retired) => {
                     self.stop_retired_camera();
                     cancelled = true;
