@@ -16,6 +16,18 @@ pub enum Action {
     Request(Option<u32>),
 }
 
+/// Whether a card-target category can be focused: -1 keeps the current focus,
+/// any other id must name a board block. The windowed click can only pick
+/// blocks, but scripted input and a connected peer can name any category, and
+/// the ones that own no block (5, 7, 18, ...) have no node to focus.
+pub fn card_target_resolves(assets: &CommandAssets<'_, '_>, category: i32) -> bool {
+    category_names_block(&assets.board.blocks, category)
+}
+
+fn category_names_block(blocks: &[crate::board::Block], category: i32) -> bool {
+    category == -1 || blocks.iter().any(|b| b.id as i32 == category)
+}
+
 impl Session<'_> {
     pub fn human_card(
         &mut self,
@@ -24,6 +36,13 @@ impl Session<'_> {
         network: [bool; 2],
         mut presentation: impl FnMut(human::Call, &crate::player_manager::Player) -> Result<(), String>,
     ) -> Result<(), String> {
+        // A target on a category with no board block is ignored with no change
+        // to the player's pending card; it must not stop the session.
+        if let Action::Select { category, .. } = action
+            && !card_target_resolves(assets, category)
+        {
+            return Ok(());
+        }
         let current = self.roster.status.current_player;
         let slot = self
             .roster
@@ -309,6 +328,42 @@ pub fn exercise(
         )
         .unwrap();
     assert_eq!(state(session).2, 0);
+    // A category that owns no board block is ignored: the session carries on
+    // and the player's pending card and focus are untouched.
+    let blockless: Vec<i32> = (0..52)
+        .filter(|c| !card_target_resolves(assets, *c))
+        .collect();
+    assert!(
+        !blockless.is_empty(),
+        "the board leaves some categories without blocks"
+    );
+    let snapshot = |session: &Session<'_>| {
+        let p = &session.roster.manager.players[slot];
+        (
+            p.bytes.clone(),
+            p.auxiliaries
+                .iter()
+                .map(|a| a.bytes.clone())
+                .collect::<Vec<_>>(),
+        )
+    };
+    let before = snapshot(session);
+    for category in blockless {
+        for building in [-1, 0] {
+            session
+                .human_card(
+                    Action::Select { category, building },
+                    assets,
+                    [false, false],
+                    |_, _| Err("an ignored target must not present anything".into()),
+                )
+                .unwrap();
+        }
+    }
+    assert!(
+        snapshot(session) == before,
+        "ignored targets change nothing"
+    );
     calls.clear();
     session
         .human_card(
@@ -382,4 +437,35 @@ pub fn exercise(
     println!(
         "Human card controls: actual32/33 request/receipt, hold, invalid target, discard34, command1a25-tick credit passed"
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::category_names_block;
+    use crate::board::Block;
+
+    fn block(id: usize) -> Block {
+        Block {
+            id,
+            name: String::new(),
+            text_id: 0,
+            kind: 4,
+            center: [0.; 2],
+            size: [0.; 2],
+            pavement_color: 0,
+            flags: 0,
+            street_sides: 0,
+        }
+    }
+
+    #[test]
+    fn only_board_blocks_and_the_keep_focus_marker_resolve() {
+        let blocks: Vec<_> = [0, 1, 2, 3, 4, 6, 8].into_iter().map(block).collect();
+        for category in [-1, 0, 4, 6, 8] {
+            assert!(category_names_block(&blocks, category), "{category}");
+        }
+        for category in [5, 7, 9, 45, 51, 52, 1000, i32::MAX, i32::MIN, -2] {
+            assert!(!category_names_block(&blocks, category), "{category}");
+        }
+    }
 }
