@@ -68,6 +68,7 @@ pub(super) fn synthetic_assets() -> Assets {
         prestige_star: Surface::solid(),
         people_dot: Surface::solid(),
         rights_icon: Surface::solid(),
+        poll_marker: Surface::solid(),
         people_palette: std::array::from_fn(|_| 0),
         text_palette: std::array::from_fn(|_| 0),
         people_arrows: std::array::from_fn(|_| std::array::from_fn(|_| Surface::solid())),
