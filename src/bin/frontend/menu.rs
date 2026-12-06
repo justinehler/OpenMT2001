@@ -1542,18 +1542,16 @@ impl Menu {
                         let path =
                             crate::campaign_store::profile_path(&self.assets.profile_root, name);
                         let catalog = self.campaign_progress(&path);
-                        let result = (|| {
-                            let token = self.token_or_keep(name);
-                            self.skirmish.open(
-                                catalog,
+                        let token = self.token_or_keep(name);
+                        let result = self.skirmish.open(
+                            catalog,
+                            name,
+                            token,
+                            crate::save_menu::selected_profile_root(
+                                &self.assets.profile_root,
                                 name,
-                                token,
-                                crate::save_menu::selected_profile_root(
-                                    &self.assets.profile_root,
-                                    name,
-                                ),
-                            )
-                        })();
+                            ),
+                        );
                         if let Err(error) = result {
                             skirmish_route::fail(error);
                         }
