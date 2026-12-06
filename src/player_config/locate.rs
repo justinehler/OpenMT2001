@@ -942,7 +942,17 @@ pub(crate) fn find_with(
     ranked(&sink)
 }
 
+/// Held while a test mounts a disc on the real machine (see
+/// `tests::macos`), and by [`find`] in tests: a search of the real machine in
+/// another test thread must not offer a volume that exists only for a moment.
+#[cfg(test)]
+pub(crate) static REAL_MACHINE: Mutex<()> = Mutex::new(());
+
 /// The real machine, with the default limits.
 pub(crate) fn find(window: Option<super::disc::progress::ProgressWindow>) -> Vec<Candidate> {
+    #[cfg(test)]
+    let _quiet = REAL_MACHINE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     find_with(window, Environment::current, Limits::default())
 }
