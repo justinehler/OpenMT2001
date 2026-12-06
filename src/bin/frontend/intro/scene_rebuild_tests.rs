@@ -205,6 +205,8 @@ fn snapshot_rebuild_timing_by_trigger() {
                     &mut cache
                 ));
                 session.world.ledgers.businesses[linked][0x6c] ^= 1;
+                // Resynchronise the retained city with the restored records.
+                time("restored records", &mut session, &mut cache);
             }
         })
         .unwrap()
