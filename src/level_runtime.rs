@@ -712,6 +712,7 @@ impl<M: crate::traffic::road::runtime::VehicleModels> Dispatch<'_, M> {
                 },
                 1,
             );
+            crate::tick_profile::gauge("hour", u64::from(world.clock.hour()));
             let residents = &world.city.ledgers.residents;
             crate::tick_profile::count(
                 "residents_active_sum",

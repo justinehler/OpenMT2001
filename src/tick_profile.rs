@@ -33,11 +33,14 @@ struct Window {
     /// name -> (calls, total time, longest call)
     spans: BTreeMap<String, (u64, Duration, Duration)>,
     counters: BTreeMap<&'static str, u64>,
+    /// Last value seen in the window (clock hour, say).
+    gauges: BTreeMap<&'static str, u64>,
 }
 static WINDOW: Mutex<Window> = Mutex::new(Window {
     started: None,
     spans: BTreeMap::new(),
     counters: BTreeMap::new(),
+    gauges: BTreeMap::new(),
 });
 
 /// Time since construction is charged to `name` when dropped.
@@ -76,6 +79,16 @@ pub fn count(name: &'static str, amount: u64) {
     }
 }
 
+/// Remember the latest value of a named gauge for the current window.
+pub fn gauge(name: &'static str, value: u64) {
+    if !enabled() {
+        return;
+    }
+    if let Ok(mut window) = WINDOW.lock() {
+        window.gauges.insert(name, value);
+    }
+}
+
 /// Print and reset the window once it is two seconds old. Call it from the
 /// simulation thread after each logic batch.
 pub fn report_if_due() {
@@ -105,6 +118,9 @@ pub fn report_if_due() {
         if *name != "ticks" {
             line.push_str(&format!(" {name}={value}"));
         }
+    }
+    for (name, value) in &window.gauges {
+        line.push_str(&format!(" {name}={value}"));
     }
     // Per-tick milliseconds, then calls per tick and the longest call.
     for (name, (calls, total, longest)) in &window.spans {
