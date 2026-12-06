@@ -1184,7 +1184,7 @@ impl Renderer {
     }
 
     /// Draw world geometry after the base scene using its retained depth.
-    /// Pavement lettering uses `draw_prepared_with_pavement_labels` instead
+    /// Pavement lettering uses `draw_city_with_pavement_labels` instead
     /// so the lamp pools can modify its already painted destination color.
     pub fn draw_world_overlay(
         &self,
@@ -2182,6 +2182,10 @@ mod facade_option_tests;
 
 #[cfg(test)]
 mod anisotropy_tests;
+
+#[cfg(test)]
+#[path = "render/single_city_pass_tests.rs"]
+mod single_city_pass_tests;
 
 /// No viewport/scissor override outside the opt-in UI pass; its shift retains
 /// the original target-sized calculation exactly.
