@@ -245,10 +245,11 @@ fn layered_popup_pixels(split: bool) -> (Vec<u8>, [usize; 2], [usize; 2]) {
         secondary: None,
     };
     let identity = glam::Mat4::IDENTITY.to_cols_array();
+    let backdrop = rectangle([-1., 1., 1., -1.]);
     let base = renderer
         .prepare(
             &[solid(
-                &rectangle([-1., 1., 1., -1.]),
+                &backdrop,
                 &[80, 80, 80, 255],
                 SurfaceMode::StaticOpaque,
             )],
