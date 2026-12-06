@@ -425,7 +425,10 @@ impl Route {
         }
     }
     fn open_host_setup(&mut self) -> Result<(), String> {
-        let maps = crate::skirmish_maps::Catalog::discover(&self.scripts)?;
+        let maps = host_maps(
+            &self.scripts,
+            openmt2001::executable::release::Release::identify(&self.executable),
+        )?;
         // 0x4a3c10/0x4a4630 share the profile session buffer with offline setup.
         let session_name = if self.save_root.as_os_str().is_empty() {
             self.name.clone()
@@ -1553,6 +1556,41 @@ impl Route {
         )
     }
 }
+/// The map list the host setup offers. A game version that never had the
+/// multiplayer map folder is complete without it and raises no notice.
+fn host_maps(
+    scripts: &Path,
+    release: openmt2001::executable::release::Release,
+) -> Result<crate::skirmish_maps::Catalog, String> {
+    crate::skirmish_maps::Catalog::discover_for(scripts, release)
+}
+
+#[cfg(test)]
+mod maps_notice_tests {
+    use super::*;
+    use openmt2001::executable::{notice::Report, release::Release};
+    #[test]
+    fn host_setup_raises_no_maps_notice_for_older_versions() {
+        for (release, expected) in [
+            (Release::V1_0, false),
+            (Release::V1_2, false),
+            (Release::V1_3, false),
+            (Release::V1_4, true),
+            (Release::Unrecognized, true),
+        ] {
+            let scripts = tempfile::tempdir().unwrap();
+            let report = Report::default();
+            let _scope = report.enter();
+            assert!(host_maps(scripts.path(), release).unwrap().hub_owned());
+            let raised = report
+                .notices()
+                .iter()
+                .any(|n| n.feature == "Optional maps");
+            assert_eq!(raised, expected, "{release:?}");
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

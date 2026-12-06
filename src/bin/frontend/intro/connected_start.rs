@@ -168,9 +168,7 @@ impl SceneInputs {
         }
         let map_name = std::str::from_utf8(&snapshot.settings.map)
             .map_err(|_| "Invalid connected map name")?;
-        let map = crate::skirmish_maps::Catalog::discover(scripts_root)?
-            .resolve_launch(scripts_root, map_name)
-            .map_err(|e| format!("Missing or invalid connected map content: {e}"))?;
+        let map = connected_map(scripts_root, image.release(), map_name)?;
         let rows: Vec<_> = snapshot
             .rows
             .iter()
@@ -436,6 +434,17 @@ pub(crate) fn shared_state(
 // A departed host remains in row 0 as inactive kind 2. Selecting that row
 // would make the save guard mistake a surviving peer for an ended local game.
 // Every peer instead uses the same first surviving human for diagnostics.
+/// The connected game's map from this game folder. A game version that never
+/// had the multiplayer map folder is complete without it and raises no notice.
+fn connected_map(
+    scripts_root: &std::path::Path,
+    release: openmt2001::executable::release::Release,
+    map_name: &str,
+) -> Result<openmt2001::skirmish_maps::ResolvedMap, String> {
+    crate::skirmish_maps::Catalog::discover_for(scripts_root, release)?
+        .resolve_launch(scripts_root, map_name)
+        .map_err(|e| format!("Missing or invalid connected map content: {e}"))
+}
 fn shared_current_player(players: &[openmt2001::player_manager::Player]) -> Option<u32> {
     players
         .iter()
@@ -680,6 +689,31 @@ pub(crate) fn connect_headless(
     dispatch: Option<crate::process_dispatch::Seed>,
 ) -> Result<crate::fresh_city::Session<'_>, String> {
     inputs.connect_joined(prepared, dispatch)
+}
+
+#[cfg(test)]
+mod maps_notice_tests {
+    use openmt2001::executable::{notice::Report, release::Release};
+    #[test]
+    fn connected_start_raises_no_maps_notice_for_older_versions() {
+        for (release, expected) in [
+            (Release::V1_0, false),
+            (Release::V1_2, false),
+            (Release::V1_3, false),
+            (Release::V1_4, true),
+            (Release::Unrecognized, true),
+        ] {
+            let scripts = tempfile::tempdir().unwrap();
+            let report = Report::default();
+            let _scope = report.enter();
+            let _ = super::connected_map(scripts.path(), release, "empty.lua");
+            let raised = report
+                .notices()
+                .iter()
+                .any(|n| n.feature == "Optional maps");
+            assert_eq!(raised, expected, "{release:?}");
+        }
+    }
 }
 
 #[cfg(test)]
