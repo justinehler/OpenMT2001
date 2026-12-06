@@ -4221,6 +4221,10 @@ fn try_human_bakery(
     }
     Ok(None)
 }
+/// Renewed when the initial buildings began to be priced at the level's default
+/// prestige, as in the original: their first rents and values moved with it,
+/// and the AI and economy timing moved with them (the earlier values were
+/// 41525, (3, 40075) and 41575).
 /// Results the scripted human strategies below reach on the current engine,
 /// as (winning slot, logic tick of the result callback), keyed by
 /// (shop count, capacity mode). These are measured engine outcomes, not
@@ -4234,10 +4238,10 @@ fn try_human_bakery(
 fn measured_result(competitive_limit: usize, capacity_mode: u8) -> Option<(u32, u32)> {
     match (competitive_limit, capacity_mode) {
         // No human construction: the opponents alone.
-        (0, 0) => Some((2, 41525)),
-        (2, 0) => Some((3, 40075)),
+        (0, 0) => Some((2, 41575)),
+        (2, 0) => Some((2, 44675)),
         // Five shops with twice-enlarged stock, with and without the profile.
-        (5, 2 | 3) => Some((3, 41575)),
+        (5, 2 | 3) => Some((3, 42075)),
         // Scenario6: the slot 2 opponent wins its third election.
         (5, 4) => Some((2, 65650)),
         _ => None,
