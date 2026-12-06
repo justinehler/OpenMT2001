@@ -41,7 +41,7 @@ Download from the [**nightly pre-release**](https://github.com/justinehler/OpenM
 **What your computer needs**
 
 - **Windows:** 64-bit Windows with a working graphics driver. Nothing else needs to be installed.
-- **Linux:** 64-bit Intel/AMD with glibc 2.35 or newer (Ubuntu 22.04, Debian 12 and anything newer), a desktop with a Vulkan-capable graphics driver, and working sound (ALSA). The setup windows are drawn by a small helper program called `zenity`. Most desktops have it, and the `.deb` and `.rpm` packages ask your package manager to install it. **If you double-click OpenMT2001 and nothing appears, zenity is probably missing**: install it (`sudo apt install zenity` on Ubuntu, Debian and Mint, `sudo dnf install zenity` on Fedora) and start OpenMT2001 again. This is a known problem ([#1427](https://github.com/justinehler/OpenMT2001/issues/1427)); a message in the game's own window is being added.
+- **Linux:** 64-bit Intel/AMD with glibc 2.35 or newer (Ubuntu 22.04, Debian 12 and anything newer), a desktop with a Vulkan-capable graphics driver, and working sound (ALSA). The setup windows are drawn by a small helper program called `zenity`. Most desktops have it, and the `.deb` and `.rpm` packages ask your package manager to install it. **If zenity (and `kdialog`) is missing, OpenMT2001 opens a small window of its own that says so**: install zenity (`sudo apt install zenity` on Ubuntu, Debian and Mint, `sudo dnf install zenity` on Fedora, `sudo pacman -S zenity` on Arch) and start OpenMT2001 again.
 - **Mac:** Apple silicon only.
 - Your own copy of the game. If you set up from a disc or an ISO, setup tells you how much free disk space it needs before it copies anything.
 
@@ -78,7 +78,7 @@ If setup does not appear or something fails, see [docs/ALPHA.md](docs/ALPHA.md) 
 
 **A tip for your first game.** The computer players play to win. On a short race objective (for example a low empire-value or sales target on Easy) the computer can win on the first game day, and the original game does the same, so these are meant to be hard. If you are new, start with the Campaign or with the Mayor objective in Skirmish.
 
-**Good to know while you play.** Just after you load a saved game, the cash at the top right counts up to the real amount over a few seconds, as in the original. If you pause during that moment it stays partway until you resume. Clicks on the side panels are ignored while the game is paused.
+**Good to know while you play.** Just after you load a saved game, the cash at the top right counts up to the real amount over a few seconds, as in the original. If you pause during that moment it stays partway until you resume. Clicks on the side panels are ignored while the game is paused. The smallest Skirmish targets (for example 500 sales, a $5000 daily profit or a $10000 empire value) and the rule for who wins are the original game's, so a short race against the computer is as hard as it was in the original.
 
 The full list is in [**docs/KNOWN-ISSUES.md**](docs/KNOWN-ISSUES.md). The alpha tester guide is [docs/ALPHA.md](docs/ALPHA.md).
 

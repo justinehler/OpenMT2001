@@ -221,6 +221,12 @@ impl Inspection {
                         view.planning = None;
                         view.planning_pending = None;
                     }
+                    if !state.strategic && view.strategic && state.active.selected.is_none() {
+                        // Observed in the original (Wine, G Tab Tab and G Alt+F
+                        // Tab Tab): with nothing picked in strategic view the
+                        // resident is still the selection after the return.
+                        view.citizen.leave_strategic();
+                    }
                     if state.active.selected != view.selected {
                         view.hide_adjustment();
                     }
@@ -684,10 +690,13 @@ impl Inspection {
         picks: Vec<crate::tutorial_two_interaction::Pick>,
     ) -> Result<&mut camera_producer::Pending, String> {
         // Compass retains resident follow; scene actors retire it only after
-        // the worker admits their related building.
+        // the worker admits their related building. Alt+F (0x4ba8bf) only seeds
+        // the flight origin and selects kind 0: the committed resident, its
+        // panel and the stored follow target all stay.
         if !matches!(
             event,
             camera_producer::Event::Compass { .. }
+                | camera_producer::Event::FreeCamera
                 | camera_producer::Event::Actor {
                     origin: camera_producer::ActorOrigin::Scene
                         | camera_producer::ActorOrigin::Action,
@@ -750,9 +759,38 @@ impl Inspection {
     }
     pub(super) fn commit_camera(&mut self) {
         if let Some(producer) = &mut self.camera_producer {
-            if let Err(error) = producer.commit(self.camera, if self.strategic { 3 } else { 0 }) {
-                self.game_options.set_save_disabled(true);
-                self.save_dialog.fail(format!("Save failed: {error}"));
+            match producer.commit(self.camera, if self.strategic { 3 } else { 0 }) {
+                Ok(()) => {}
+                // One refused commit: the producer logged it and kept the
+                // previous camera. Saving and the game carry on.
+                Err(camera_producer::CommitError::Refused(_)) => {}
+                Err(camera_producer::CommitError::Broken(error)) => {
+                    self.game_options.set_save_disabled(true);
+                    self.save_dialog.fail(format!("Save failed: {error}"));
+                }
+            }
+        }
+    }
+    /// The one route from an admitted camera key edge (0x4ba580) to its
+    /// transaction, shared by the live window and the input tests.
+    pub(super) fn apply_camera_action(
+        &mut self,
+        action: super::camera_keys::Action,
+        strategic: CameraSample,
+        selection: &crate::selection::Assets,
+    ) {
+        use super::camera_keys::Action;
+        match action {
+            // The compass transaction owns both raw records and the return pose.
+            Action::CityView => self.toggle_navigation_camera(strategic),
+            Action::ParentBlock => self.focus_parent_block(selection),
+            Action::NextResident => self.citizen.queue_next(),
+            Action::FreeCamera => {
+                if let Err(error) =
+                    self.queue_camera_event(camera_producer::Event::FreeCamera, None, None, false)
+                {
+                    self.save_dialog.message = Some(error);
+                }
             }
         }
     }

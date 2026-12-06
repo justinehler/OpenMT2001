@@ -110,6 +110,19 @@ pub fn prepare_engine(cameras: &mut [RawRecord; 2], engine_written: bool) -> Res
     Ok(repaired)
 }
 
+/// The eye a strategic record holds once sampled: 0x4b5509 supplies the overview
+/// eye with its Z moved by the process eye offset, which also keeps the view
+/// direction non-degenerate for the loader.
+pub fn strategic_sampled_eye() -> [f32; 3] {
+    use crate::gameplay_values::{camera::STRATEGIC_VIEW_EYE, process::STRATEGIC_CAMERA};
+    let [x, y, z] = STRATEGIC_VIEW_EYE;
+    [
+        x,
+        y,
+        (f64::from(z) - f64::from(STRATEGIC_CAMERA.eye_offset)) as f32,
+    ]
+}
+
 /// Raw kind of the auction room camera (selected by 0x464b22 -> 0x4e06c0).
 const AUCTION_ROOM_KIND: u32 = 16;
 
@@ -160,6 +173,22 @@ pub fn room_return(
     let mut bank = Bank::from_capture(crate::camera::bank::Capture::from_records([city, city]));
     if prior_mode == 3 {
         bank.strategic_after_ui_clear(&mut 0);
+        // The transition sets the wanted strategic words; the sampled pose the
+        // loader reads (0x4c eye, 0x58 look-at) still holds the city view, which
+        // would show strategic mode at block zoom. Seat the overview there too.
+        use crate::gameplay_values::camera as camera_values;
+        bank.try_update_primary::<_, ()>(|row| {
+            for (at, values) in [
+                (0x4c, strategic_sampled_eye()),
+                (0x58, camera_values::STRATEGIC_VIEW_TARGET),
+            ] {
+                for (axis, value) in values.into_iter().enumerate() {
+                    row[at + axis * 4..at + axis * 4 + 4].copy_from_slice(&value.to_le_bytes());
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
     }
     *cameras = bank.capture().into_records();
     Ok(true)
@@ -418,7 +447,25 @@ mod tests {
         let mut expected =
             Bank::from_capture(crate::camera::bank::Capture::from_records([city; 2]));
         expected.strategic_after_ui_clear(&mut 0);
-        assert_eq!(rows, expected.capture().into_records());
+        let mut expected = expected.capture().into_records();
+        // Strategic mode must not keep the city's block-zoom sampled pose.
+        use crate::gameplay_values::camera as camera_values;
+        for (at, values) in [
+            (0x4c, strategic_sampled_eye()),
+            (0x58, camera_values::STRATEGIC_VIEW_TARGET),
+        ] {
+            for (axis, value) in values.into_iter().enumerate() {
+                expected[0][at + axis * 4..at + axis * 4 + 4].copy_from_slice(&value.to_le_bytes());
+            }
+        }
+        assert_eq!(rows, expected);
+        let pose = |row: &RawRecord, at: usize| -> [f32; 3] {
+            std::array::from_fn(|axis| {
+                f32::from_le_bytes(row[at + 4 * axis..at + 4 * axis + 4].try_into().unwrap())
+            })
+        };
+        assert_eq!(pose(&rows[0], 0x4c), strategic_sampled_eye());
+        assert_ne!(pose(&city, 0x4c), strategic_sampled_eye());
 
         let mut rows = [room, city];
         assert!(room_return(&mut rows, 1, None).is_err());
