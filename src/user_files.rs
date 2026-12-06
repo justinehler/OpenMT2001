@@ -85,6 +85,44 @@ pub fn keep(path: &Path) -> Kept {
     }
 }
 
+static BLOCKED: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+/// Remembers that a file could be neither used nor moved aside, so that no
+/// later save writes over it.
+pub fn block_writes(path: &Path) {
+    let mut blocked = BLOCKED.lock().unwrap_or_else(|e| e.into_inner());
+    if !blocked.iter().any(|known| known == path) {
+        blocked.push(path.to_path_buf());
+    }
+}
+
+/// Ok unless [`block_writes`] was called for `path`. Call it before writing a
+/// file of the player's.
+pub fn check_writable(path: &Path) -> Result<(), String> {
+    let blocked = BLOCKED.lock().unwrap_or_else(|e| e.into_inner());
+    if blocked.iter().any(|known| known == path) {
+        return Err(format!(
+            "{} was damaged and could not be moved aside, so it is not overwritten",
+            shown(path)
+        ));
+    }
+    Ok(())
+}
+
+/// Keeps `path` after it could not be used and says what happened: the
+/// outcome for the notice. A file that cannot be moved is blocked for writes.
+pub fn keep_or_block(path: &Path) -> Kept {
+    let kept = if fs::symlink_metadata(path).is_ok() {
+        keep(path)
+    } else {
+        Kept::InPlace
+    };
+    if kept == Kept::InPlace && fs::symlink_metadata(path).is_ok() {
+        block_writes(path);
+    }
+    kept
+}
+
 fn kept_name(kept: &Kept) -> String {
     match kept {
         Kept::MovedTo(path) => path

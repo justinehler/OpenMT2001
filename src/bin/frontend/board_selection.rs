@@ -89,8 +89,25 @@ impl Name {
             Err(e) => Err(e.to_string()),
         }
     }
+    /// The board choice as the front end opens it. A file that cannot be read
+    /// never ends the start: it is kept under another name, the standard
+    /// board is used, and the second value is the notice that says so.
+    pub fn load_or_keep(path: &Path) -> (Self, Option<String>) {
+        match Self::load(path) {
+            Ok(name) => (name, None),
+            Err(reason) => {
+                let file = path.with_extension("board");
+                eprintln!("Board choice {} cannot be used: {reason}", file.display());
+                let kept = openmt2001::user_files::keep_or_block(&file);
+                let notice =
+                    openmt2001::user_files::player_file_damaged(&file, "board choice", &kept);
+                (Self::initial(), Some(notice))
+            }
+        }
+    }
     pub fn save(&self, options: &Path) -> Result<(), String> {
         let path = options.with_extension("board");
+        openmt2001::user_files::check_writable(&path)?;
         openmt2001::durable_write::create_directories(
             path.parent().ok_or("board profile directory missing")?,
         )
@@ -147,6 +164,38 @@ pub fn overlay(strings: &mut Vec<Vec<u8>>, board: &PackedLanguage) -> Result<(),
 #[cfg(test)]
 mod tests {
     use super::*;
+    use openmt2001::fixtures::ScratchDirectory;
+
+    #[test]
+    fn a_damaged_board_choice_is_kept_and_the_standard_board_used() {
+        let scratch = ScratchDirectory::new("BOARD_DAMAGED");
+        let options = scratch.0.join("options/ab");
+        fs::create_dir_all(options.parent().unwrap()).unwrap();
+        let file = options.with_extension("board");
+        for damaged in [
+            vec![0u8, 255, 3, 200],
+            Vec::new(),
+            vec![b'/'; 5],
+            vec![b'x'; 300],
+        ] {
+            fs::write(&file, &damaged).unwrap();
+            let (board, notice) = Name::load_or_keep(&options);
+            assert_eq!(board, Name::initial());
+            let notice = notice.unwrap();
+            assert!(notice.contains("ab.board"), "{notice}");
+            assert!(notice.contains("board choice"), "{notice}");
+            assert!(notice.contains("kept as ab.board.damaged"), "{notice}");
+            assert!(!file.exists());
+            // Kept, and the next start is quiet.
+            assert!(Name::load_or_keep(&options).1.is_none());
+            fs::remove_file(options.with_extension("board.damaged")).unwrap();
+        }
+        // A good choice is read as it is, with no notice.
+        Name::parse(b"USA").unwrap().save(&options).unwrap();
+        let (board, notice) = Name::load_or_keep(&options);
+        assert_eq!(board.as_str(), "USA");
+        assert!(notice.is_none());
+    }
 
     #[test]
     fn catalog_accepts_native_board_folder_punctuation_and_keeps_other_packs() {

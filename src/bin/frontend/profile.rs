@@ -195,11 +195,7 @@ impl Profiles {
             Err(reason) => {
                 let path = root.join("profiles.txt");
                 eprintln!("Player list {} cannot be used: {reason}", path.display());
-                let kept = if fs::symlink_metadata(&path).is_ok() {
-                    openmt2001::user_files::keep(&path)
-                } else {
-                    openmt2001::user_files::Kept::InPlace
-                };
+                let kept = openmt2001::user_files::keep_or_block(&path);
                 notices.insert(0, openmt2001::user_files::player_list_damaged(&path, &kept));
                 Self {
                     names: vec![],
