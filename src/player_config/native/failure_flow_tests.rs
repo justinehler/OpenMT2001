@@ -438,3 +438,53 @@ fn a_failed_removal_does_not_fail_setup() {
     assert!(run(&mut Flow::picking(&[&disc]), temp.path()).is_some());
     assert!(data.join("disc-hollow/notes/mine.txt").is_file());
 }
+
+#[test]
+fn choosers_open_beside_the_last_pick() {
+    let temp = tempfile::tempdir().unwrap();
+    let downloads = temp.path().join("Downloads");
+    fs::create_dir_all(&downloads).unwrap();
+    let mut launch = Launch::new(
+        false,
+        false,
+        Console::Other {
+            stderr_is_terminal: false,
+        },
+    );
+    let mut ui = NativeDialogs {
+        launch: &mut launch,
+        selected_data: None,
+        storage: None,
+        backend: backend::tests::FakeBackend {
+            replies: [
+                MessageDialogResult::Yes,
+                MessageDialogResult::Yes,
+                MessageDialogResult::Yes,
+            ]
+            .into(),
+            picks: [
+                Some(downloads.join("game.iso")),
+                Some(downloads.join("patch.exe")),
+            ]
+            .into(),
+            ..Default::default()
+        },
+    };
+    assert_eq!(ui.pick_folder(), Some(downloads.join("game.iso")));
+    // The first chooser has a start folder (Downloads or home), never none
+    // on a machine that has a home folder.
+    if let Some(home) = std::env::var_os("HOME").filter(|home| Path::new(home).is_dir()) {
+        let first = ui.backend.pickers[0]
+            .0
+            .directory
+            .clone()
+            .expect("a start folder");
+        assert!(first.is_dir() && first.starts_with(home), "{first:?}");
+    }
+    let patch = ui.pick_patch("Invented installation");
+    assert!(matches!(patch, PatchChoice::File(_)));
+    assert_eq!(
+        ui.backend.pickers[1].0.directory.as_deref(),
+        Some(downloads.as_path())
+    );
+}

@@ -18,6 +18,7 @@ mod planning;
 mod publication;
 #[cfg(test)]
 mod repair_tests;
+mod start_folder;
 mod storage;
 #[cfg(test)]
 mod wording_tests;
@@ -51,6 +52,8 @@ pub struct Launch {
     desktop: bool,
     picker_opened: bool,
     automation: bool,
+    /// The last file or folder the person picked: the next chooser opens beside it.
+    last_pick: Option<PathBuf>,
 }
 #[derive(Clone, Copy, Debug)]
 enum Console {
@@ -83,6 +86,7 @@ impl Launch {
             desktop: launched_from_desktop,
             picker_opened: false,
             automation,
+            last_pick: None,
         }
     }
     fn use_setup(&self, requested: bool, has_path_flags: bool) -> bool {
@@ -253,10 +257,13 @@ impl<B: Backend> Dialogs for NativeDialogs<'_, B> {
             .set_buttons(MessageButtons::YesNoCancelCustom("Folder or disc".into(), "ISO file".into(), "Cancel".into()))
             .show(&mut self.backend)
             {
-                MessageDialogResult::Custom(choice) if choice == "Folder or disc" => FileDialog::new().set_title("Choose your installed game folder or the top-level folder of your disc").pick_folder(&mut self.backend),
-                MessageDialogResult::Custom(choice) if choice == "ISO file" => FileDialog::new().set_title("Choose an ISO image of your original game disc").add_filter("ISO disc image", &["iso"]).pick_file(&mut self.backend),
+                MessageDialogResult::Custom(choice) if choice == "Folder or disc" => self.chooser().set_title("Choose your installed game folder or the top-level folder of your disc").pick_folder(&mut self.backend),
+                MessageDialogResult::Custom(choice) if choice == "ISO file" => self.chooser().set_title("Choose an ISO image of your original game disc").add_filter("ISO disc image", &["iso"]).pick_file(&mut self.backend),
                 _ => return None,
             };
+            if chosen.is_some() {
+                self.launch.last_pick.clone_from(&chosen);
+            }
             if chosen.is_some() || self.backend.has_failure() {
                 return chosen;
             }
@@ -407,8 +414,16 @@ impl<B: Backend> Dialogs for NativeDialogs<'_, B> {
     }
 }
 impl<B: Backend> NativeDialogs<'_, B> {
+    /// A chooser that opens in a useful folder instead of the empty "Recent"
+    /// list: beside the last pick, else Downloads, else home.
+    fn chooser(&self) -> FileDialog {
+        match start_folder::default_start(self.launch.last_pick.as_deref()) {
+            Some(folder) => FileDialog::new().set_directory(folder),
+            None => FileDialog::new(),
+        }
+    }
     fn choose_patch_file(&mut self) -> Option<PathBuf> {
-        FileDialog::new()
+        self.chooser()
             .set_title("Choose your version 1.4 patch file (it will not be run)")
             .add_filter("Patch file (.exe)", &["exe"])
             .pick_file(&mut self.backend)
