@@ -169,6 +169,7 @@ def stage_start_guide(package, target):
                             "report", f"{platform}-log")) + "\n"
     resources = package / "Contents/Resources" if platform == "macos" else package
     (resources / START_GUIDE).write_text(contents, encoding="utf-8", newline="\n")
+    check_no_markers(resources / START_GUIDE)
     if platform == "macos":
         shutil.copy2(resources / START_GUIDE, package.parent / START_GUIDE)
 
