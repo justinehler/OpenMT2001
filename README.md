@@ -16,7 +16,7 @@ OpenMT2001 reads your copy as data. It never runs the original program, never ch
 
 # Get it
 
-Download from the [**nightly pre-release**](https://github.com/justinehler/OpenMT2001/releases/tag/nightly). A "nightly" is a build made automatically from the newest code, and the same file names are reused each time it is rebuilt. The release page shows the date and the commit (build number) it was built from. A fix that was just made may not be in it yet. You do not need a GitHub account to download. Download `SHA256SUMS` from the same page if you want to [check your download](docs/ALPHA.md#check-your-download).
+Download from the [**nightly pre-release**](https://github.com/justinehler/OpenMT2001/releases/tag/nightly). A "nightly" is a build made automatically from the newest code, and the same file names are reused each time it is rebuilt. The release page shows the date and the commit (build number) it was built from. It is the latest build, not a tested release: it is published whatever state the code is in, so it can contain new mistakes. A fix that was just made may not be in it yet. You do not need a GitHub account to download. Download `SHA256SUMS` from the same page if you want to [check your download](docs/ALPHA.md#check-your-download).
 
 The files are about 20 to 35 MB each at the time of writing. We have not measured how much memory the game needs; "not yet tested" is the honest answer.
 
