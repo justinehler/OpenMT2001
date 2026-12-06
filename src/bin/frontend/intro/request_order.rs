@@ -53,6 +53,9 @@ pub(super) fn is_scene(request: &FreshRequest) -> bool {
     )
 }
 
+// Handed out by value and consumed at once; boxing every request would add an
+// allocation per worker turn for nothing.
+#[allow(clippy::large_enum_variant)]
 pub(super) enum Next {
     Request(FreshRequest),
     /// The wait ran out with nothing queued.
@@ -96,11 +99,12 @@ impl Backlog {
 
     fn take(&mut self) -> Option<FreshRequest> {
         let front_is_scene = is_scene(self.held.front()?);
-        if front_is_scene && self.passed < MAX_PASSED {
-            if let Some(other) = self.held.iter().position(|request| !is_scene(request)) {
-                self.passed += 1;
-                return self.held.remove(other);
-            }
+        if front_is_scene
+            && self.passed < MAX_PASSED
+            && let Some(other) = self.held.iter().position(|request| !is_scene(request))
+        {
+            self.passed += 1;
+            return self.held.remove(other);
         }
         if front_is_scene {
             self.passed = 0;
