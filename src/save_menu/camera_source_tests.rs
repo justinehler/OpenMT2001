@@ -110,8 +110,12 @@ fn missing_mismatched_and_retired_sources_never_supply_an_old_fallback() {
     publisher.publish(pair(9, 4), 3).unwrap();
     // Strategic view retained under the auction room (raw kind 16) is the same
     // cut; any other kind under strategic mode still disagrees.
-    publisher.publish(pair(9, 16), 3).unwrap();
-    assert!(publisher.publish(pair(9, 6), 3).is_err());
+    assert!(
+        publisher.publish(pair(9, 16), 3).is_err(),
+        "no room is open"
+    );
+    publisher.publish_in_room(pair(9, 16), 3, true).unwrap();
+    assert!(publisher.publish_in_room(pair(9, 6), 3, true).is_err());
     publisher.publish(pair(9, 4), 3).unwrap();
     publisher.invalidate().unwrap();
     assert!(reader.read_serial(17).is_err());

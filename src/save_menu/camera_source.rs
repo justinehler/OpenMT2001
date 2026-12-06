@@ -82,15 +82,16 @@ fn live(state: &State, epoch: u64) -> Result<(), String> {
     }
     Ok(())
 }
-fn validate(capture: Capture, mode: u32) -> Result<(), String> {
+fn validate(capture: Capture, mode: u32, room: bool) -> Result<(), String> {
     if !matches!(mode, 0 | 3) {
         return Err("Unsupported UI camera snapshot interface mode".into());
     }
     let kind = u32::from_le_bytes(capture.records()[0][..4].try_into().unwrap());
     // CityView changes interface mode to0 without a raw camera setter/copy.
     // Consequently normal interface mode with raw kind4 is a valid native cut.
-    // The auction room (kind 16) keeps the retained interface mode as host mode.
-    if mode == 3 && !matches!(kind, 4 | 16) {
+    // While the auction room is open (raw kind 16) the host mode is still the
+    // interface mode retained for the return.
+    if mode == 3 && kind != 4 && !(room && kind == 16) {
         return Err("UI camera raw kind disagrees with host strategic mode".into());
     }
     Ok(())
@@ -148,9 +149,18 @@ fn channel_serial(epoch: u64) -> (Publisher, Reader) {
 }
 impl Publisher {
     pub fn publish(&mut self, capture: Capture, interface_mode: u32) -> Result<(), String> {
+        self.publish_in_room(capture, interface_mode, false)
+    }
+    /// `room`: the auction room is open, so raw kind 16 may sit under mode 3.
+    pub fn publish_in_room(
+        &mut self,
+        capture: Capture,
+        interface_mode: u32,
+        room: bool,
+    ) -> Result<(), String> {
         let mut state = lock(&self.shared)?;
         live(&state, state.epoch)?;
-        if let Err(error) = validate(capture, interface_mode) {
+        if let Err(error) = validate(capture, interface_mode, room) {
             state.latest = None;
             return Err(error);
         }

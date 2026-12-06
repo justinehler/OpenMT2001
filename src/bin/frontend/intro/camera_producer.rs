@@ -43,11 +43,13 @@ fn valid_pose(camera: CameraSample) -> Result<(), String> {
     }
     Ok(())
 }
-fn coherent(capture: Capture, mode: u32) -> Result<(), String> {
+/// `room`: the auction room is open on this owner (see `Core::room_open`).
+fn coherent(capture: Capture, mode: u32, room: bool) -> Result<(), String> {
     let kind = u32::from_le_bytes(capture.records()[0][..4].try_into().unwrap());
-    // The auction room (kind 16, set by 0x464b22) runs while the interface mode
-    // retained for the return, which may be strategic, is still the host mode.
-    if !matches!(mode, 0 | 3) || (mode == 3 && !matches!(kind, 4 | AUCTION_ROOM_KIND)) {
+    // While the room is open (0x464b22 sets raw kind 16), the host mode is still
+    // the interface mode retained for the return, which may be strategic.
+    let room_camera = room && kind == AUCTION_ROOM_KIND;
+    if !matches!(mode, 0 | 3) || (mode == 3 && kind != 4 && !room_camera) {
         return Err(
             "Legacy camera raw kind disagrees with host mode; normalization refused".into(),
         );
@@ -162,7 +164,7 @@ impl Initial {
             let raw_kind = u32::from_le_bytes(capture.records()[0][..4].try_into().unwrap());
             let (mode, provenance) = match metadata {
                 Some(mode) => {
-                    coherent(capture, mode)?;
+                    coherent(capture, mode, false)?;
                     (mode, Attachment::Explicit(mode))
                 }
                 None if raw_kind == 4 => (3, Attachment::LegacyRawKind4),
@@ -170,7 +172,7 @@ impl Initial {
             };
             // LegacyRawKind4 is an explicit modern compatibility attachment.
             // It does not rewrite the absent input metadata or either raw row.
-            coherent(capture, mode)?;
+            coherent(capture, mode, false)?;
             let mut active = Controls::from_raw(&capture.records()[0], raw_kind == 4)?;
             active.camera.vertical_fov = if mode == 3 {
                 STRATEGIC_FOV
@@ -416,6 +418,10 @@ impl Producer {
         camera.up = pose.up.map(f32::from_bits);
         Ok(())
     }
+    fn publish(&mut self, mode: u32) -> Result<(), String> {
+        let room = self.core.room_open();
+        self.publisher.publish_in_room(self.capture(), mode, room)
+    }
     pub(super) fn error(&self) -> Option<&str> {
         self.failure.as_deref()
     }
@@ -430,9 +436,9 @@ impl Producer {
             return Err(error.clone());
         }
         let result = (|| {
-            coherent(self.capture(), mode)?;
+            coherent(self.capture(), mode, self.core.room_open())?;
             self.core.project(camera)?;
-            self.publisher.publish(self.capture(), mode)
+            self.publish(mode)
         })();
         if let Err(error) = &result {
             self.invalidate(error.clone());
@@ -474,7 +480,7 @@ impl Producer {
         selection: Option<camera_live::ui_selection::SelectionState>,
     ) -> Result<(), String> {
         self.core.restore_citizen(raw, selection);
-        self.publisher.publish(self.capture(), 0)
+        self.publish(0)
     }
     pub(super) fn follow_citizen(
         &mut self,
@@ -543,7 +549,7 @@ impl Producer {
     }
     pub(super) fn sample_citizen(&mut self, amount: f32) -> Result<CameraSample, String> {
         let pose = self.core.owner.sample(amount)?;
-        self.publisher.publish(self.capture(), 0)?;
+        self.publish(0)?;
         Ok(CameraSample {
             eye: pose.eye.map(f32::from_bits),
             target: pose.target.map(f32::from_bits),
@@ -1234,7 +1240,11 @@ impl Core {
         if let Some(k) = kind {
             final_check.set_kind(k, &mut 0);
         }
-        coherent(final_check.capture(), if view.strategic { 3 } else { 0 })?;
+        coherent(
+            final_check.capture(),
+            if view.strategic { 3 } else { 0 },
+            self.room_open(),
+        )?;
         valid_pose(view.active.camera)?;
         if matches!(raw, RawCommit::None) && !view.active.same_pose(&self.capture().records()[0]) {
             return Err("Camera UI pose changed before no-raw view operation".into());
@@ -1308,8 +1318,7 @@ impl Producer {
             return Err(error.to_owned());
         }
         self.core.event(view, event, input, assets)?;
-        self.publisher
-            .publish(self.capture(), if view.strategic { 3 } else { 0 })
+        self.publish(if view.strategic { 3 } else { 0 })
     }
 }
 

@@ -19,6 +19,10 @@ impl Producer {
     }
 }
 impl Core {
+    /// The room camera (raw kind 16) is installed until `restore_auction`.
+    pub(super) fn room_open(&self) -> bool {
+        self.auction_return.is_some()
+    }
     fn activate_auction(&mut self, camera: &mut CameraSample) -> Result<u32, String> {
         if self.auction_return.is_some() {
             return Err("Auction camera is already active".into());
@@ -144,9 +148,10 @@ mod tests {
     }
 
     /// A player in Strategic View when an auction room opens keeps a coherent
-    /// camera publication: the original leaves the interface in the room mode
-    /// (0x465330) and restores the retained mode at the end (0x464e30 path),
-    /// while the raw primary is the room camera, kind 16, in between.
+    /// camera publication: the original switches the interface to the room
+    /// mode when it prepares the room (0x465490) and restores the retained mode
+    /// when the room finishes (0x464bf0), while the raw primary is the room
+    /// camera, kind 16, in between.
     #[test]
     fn strategic_view_survives_auction_entry_and_return_without_poisoning_the_producer()
     -> Result<(), String> {
@@ -181,5 +186,18 @@ mod tests {
         assert!(producer.error().is_none());
         assert_eq!(reader.read_serial(0)?.capture(), before.capture());
         producer.retire().1
+    }
+
+    #[test]
+    fn kind_16_under_strategic_host_mode_is_coherent_only_while_the_room_is_open() {
+        use super::super::tests::row;
+        let strategic = |kind| Capture::from_records([row(3, kind, [0.; 3], [1.; 3]); 2]);
+        assert!(coherent(strategic(16), 3, true).is_ok());
+        assert!(coherent(strategic(16), 3, false).is_err());
+        // Only the room camera is allowed under the room; other kinds still disagree.
+        assert!(coherent(strategic(6), 3, true).is_err());
+        assert!(coherent(strategic(4), 3, false).is_ok());
+        // City mode never checked the kind.
+        assert!(coherent(strategic(16), 0, false).is_ok());
     }
 }
