@@ -1697,7 +1697,14 @@ impl SceneInputs {
                 .map(|auction| auction.prior_mode)
                 .or(metadata.interface_mode)
                 .unwrap_or(0);
-            if crate::save_menu::camera_records::room_return(cameras, prior)? {
+            if crate::save_menu::camera_records::room_return(
+                cameras,
+                prior,
+                metadata
+                    .auction
+                    .as_ref()
+                    .and_then(|auction| auction.retained_camera()),
+            )? {
                 eprintln!(
                     "Load Game {}: the saved auction room camera returns to a city view",
                     path.display()

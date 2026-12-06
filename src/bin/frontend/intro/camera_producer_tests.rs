@@ -54,7 +54,7 @@ fn an_auction_room_save_attaches_once_its_room_camera_has_a_city_return() {
     for prior in [0, 3] {
         let mut rows = [room, city];
         assert!(Initial::prepare(Some(Capture::from_records(rows)), Some(prior), fresh()).is_err());
-        assert!(room_return(&mut rows, prior).unwrap());
+        assert!(room_return(&mut rows, prior, None).unwrap());
         let initial =
             Initial::prepare(Some(Capture::from_records(rows)), Some(prior), fresh()).unwrap();
         assert_eq!(initial.strategic(), prior == 3);

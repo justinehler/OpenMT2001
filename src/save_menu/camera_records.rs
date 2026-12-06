@@ -114,13 +114,17 @@ pub fn prepare_engine(cameras: &mut [RawRecord; 2], engine_written: bool) -> Res
 const AUCTION_ROOM_KIND: u32 = 16;
 
 /// An engine save made while the auction room is open stores the room camera
-/// (kind 16) as the primary record. The original keeps the city camera it
-/// retains at room start inside its auction record; this engine keeps it only
-/// in the running UI, so the file has none. Give the load a city camera to
-/// return to: the saved secondary when it is a usable city view, else the
-/// start overview, entered through the strategic transition when the saved
-/// auction came from strategic view. Any other record is left untouched.
-pub fn room_return(cameras: &mut [RawRecord; 2], prior_mode: u32) -> Result<bool, String> {
+/// (kind 16) as the primary record. The city record the room retained at its
+/// start (0x464b22) lives in the auction record of the same save: use it when
+/// it is a usable view for the saved interface mode. Otherwise (an older or
+/// damaged save) fall back to the saved secondary when that is a usable city
+/// view, else the start overview, entered through the strategic transition for
+/// a strategic prior mode. Any other primary is left untouched.
+pub fn room_return(
+    cameras: &mut [RawRecord; 2],
+    prior_mode: u32,
+    retained: Option<RawRecord>,
+) -> Result<bool, String> {
     let kind = |row: &RawRecord| u32::from_le_bytes(row[..4].try_into().unwrap());
     if kind(&cameras[0]) != AUCTION_ROOM_KIND {
         return Ok(false);
@@ -131,12 +135,23 @@ pub fn room_return(cameras: &mut [RawRecord; 2], prior_mode: u32) -> Result<bool
         ));
     }
     let word = |row: &RawRecord, at: usize| f32::from_le_bytes(row[at..at + 4].try_into().unwrap());
-    let usable = |row: &RawRecord| {
-        matches!(kind(row), 6 | 11 | 12)
-            && (0x4c..0x70).step_by(4).all(|at| word(row, at).is_finite())
+    let viewable = |row: &RawRecord| {
+        (0x4c..0x70).step_by(4).all(|at| word(row, at).is_finite())
             && (word(row, 0x4c) - word(row, 0x58)).hypot(word(row, 0x54) - word(row, 0x60)) > 0.001
             && [0x64, 0x68, 0x6c].iter().any(|at| word(row, *at) != 0.)
     };
+    if let Some(row) = retained
+        && viewable(&row)
+        && if prior_mode == 3 {
+            kind(&row) == 4
+        } else {
+            matches!(kind(&row), 0 | 3 | 6 | 9..=13)
+        }
+    {
+        cameras[0] = row;
+        return Ok(true);
+    }
+    let usable = |row: &RawRecord| matches!(kind(row), 6 | 11 | 12) && viewable(row);
     let city = if usable(&cameras[1]) {
         cameras[1]
     } else {
@@ -381,24 +396,24 @@ mod tests {
 
         // Any other primary is left alone.
         let mut rows = [city, room];
-        assert!(!room_return(&mut rows, 0).unwrap());
+        assert!(!room_return(&mut rows, 0, None).unwrap());
         assert_eq!(rows, [city, room]);
 
         // City view: a usable saved secondary becomes the return primary.
         let mut rows = [room, city];
-        assert!(room_return(&mut rows, 0).unwrap());
+        assert!(room_return(&mut rows, 0, None).unwrap());
         assert_eq!(rows, [city, city]);
 
         // No usable secondary (never-entered strategic storage): start overview.
         for secondary in [[0; 196], room] {
             let mut rows = [room, secondary];
-            assert!(room_return(&mut rows, 0).unwrap());
+            assert!(room_return(&mut rows, 0, None).unwrap());
             assert_eq!(rows, fresh_city().unwrap());
         }
 
         // Strategic view: the strategic primary over the city return record.
         let mut rows = [room, city];
-        assert!(room_return(&mut rows, 3).unwrap());
+        assert!(room_return(&mut rows, 3, None).unwrap());
         assert_eq!((kind(&rows[0]), rows[1]), (4, city));
         let mut expected =
             Bank::from_capture(crate::camera::bank::Capture::from_records([city; 2]));
@@ -406,6 +421,33 @@ mod tests {
         assert_eq!(rows, expected.capture().into_records());
 
         let mut rows = [room, city];
-        assert!(room_return(&mut rows, 1).is_err());
+        assert!(room_return(&mut rows, 1, None).is_err());
+
+        // The record the room retained (0x464b22) is the exact return view.
+        let mut retained = city;
+        retained[0x4c..0x50].copy_from_slice(&33f32.to_le_bytes());
+        let mut rows = [room, city];
+        assert!(room_return(&mut rows, 0, Some(retained)).unwrap());
+        assert_eq!(rows, [retained, city]);
+        let mut strategic =
+            Bank::from_capture(crate::camera::bank::Capture::from_records([retained; 2]));
+        strategic.strategic_after_ui_clear(&mut 0);
+        let strategic_primary = strategic.capture().records()[0];
+        let mut rows = [room, city];
+        assert!(room_return(&mut rows, 3, Some(strategic_primary)).unwrap());
+        assert_eq!(rows, [strategic_primary, city]);
+        // A retained record of the wrong kind for the saved mode is not trusted.
+        for (prior, wrong) in [
+            (0, strategic_primary),
+            (3, retained),
+            (0, room),
+            (0, [0; 196]),
+        ] {
+            let mut rows = [room, city];
+            assert!(room_return(&mut rows, prior, Some(wrong)).unwrap());
+            let mut fallback = [room, city];
+            room_return(&mut fallback, prior, None).unwrap();
+            assert_eq!(rows, fallback, "prior {prior}");
+        }
     }
 }
