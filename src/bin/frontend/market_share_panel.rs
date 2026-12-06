@@ -442,6 +442,49 @@ mod tests {
         assert!(view.pointer(&assets, Some([15., 15.]), false));
     }
 
+    fn frame_assets() -> super::Assets {
+        let mut assets = super::Assets::mouse_admission_test_fixture();
+        assets.frame = [100., 50., 300., 250.];
+        assets
+    }
+    #[test]
+    fn open_panel_captures_the_pointer_only_inside_its_frame() {
+        let assets = frame_assets();
+        assert!(assets.captures([200., 150.]));
+        // The confirm child counts even where it pokes past the frame.
+        assert!(assets.captures([15., 15.]));
+        assert!(!assets.captures([400., 150.]));
+        assert!(!assets.captures([200., 300.]));
+        let mut view = super::View::default();
+        assert!(!view.captures_pointer());
+        view.move_pointer(&assets, Some([200., 150.]));
+        assert!(view.captures_pointer());
+        view.move_pointer(&assets, Some([400., 150.]));
+        assert!(!view.captures_pointer());
+        view.move_pointer(&assets, Some([200., 150.]));
+        view.leave_pointer();
+        assert!(!view.captures_pointer(), "a held right button releases it");
+        view.move_pointer(&assets, None);
+        assert!(!view.captures_pointer());
+    }
+    #[test]
+    fn a_press_taken_inside_the_frame_stays_held_until_its_release() {
+        let assets = frame_assets();
+        let mut view = super::View::default();
+        assert!(!view.holds_press());
+        // A press in the frame but off the confirm button is swallowed and
+        // never activates, and its release is routed back here.
+        assert!(!view.pointer(&assets, Some([200., 150.]), true));
+        assert!(view.holds_press());
+        assert!(!view.pointer(&assets, Some([200., 150.]), false));
+        assert!(!view.holds_press());
+        // A press on the button is waiting for its release, even off the frame.
+        assert!(!view.pointer(&assets, Some([15., 15.]), true));
+        assert!(view.holds_press());
+        assert!(!view.pointer(&assets, Some([400., 150.]), false));
+        assert!(!view.holds_press());
+    }
+
     use super::*;
     use openmt2001::{
         player_manager::Player,
