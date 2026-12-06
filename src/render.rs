@@ -1475,27 +1475,26 @@ impl Renderer {
     ) -> Result<(wgpu::Buffer, wgpu::Buffer), String> {
         validate_expansion(draw)?;
         let vertices = draw.vertices.len() as u64;
-        let mut make =
-            |label, stride: u64, write: fn(&TexturedDraw<'_>, wgpu::WriteOnly<'_, [u8]>)| {
-                let size = vertices * stride;
-                if size == 0 {
-                    return Ok(self.vertex_stream(label, 0));
-                }
-                let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some(label),
-                    size,
-                    usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                    mapped_at_creation: true,
-                });
-                {
-                    let mut range = buffer
-                        .get_mapped_range_mut(..)
-                        .map_err(|error| format!("map new vertex buffer: {error:?}"))?;
-                    write(draw, range.slice(..));
-                }
-                buffer.unmap();
-                Ok::<_, String>(buffer)
-            };
+        let make = |label, stride: u64, write: fn(&TexturedDraw<'_>, wgpu::WriteOnly<'_, [u8]>)| {
+            let size = vertices * stride;
+            if size == 0 {
+                return Ok(self.vertex_stream(label, 0));
+            }
+            let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: true,
+            });
+            {
+                let mut range = buffer
+                    .get_mapped_range_mut(..)
+                    .map_err(|error| format!("map new vertex buffer: {error:?}"))?;
+                write(draw, range.slice(..));
+            }
+            buffer.unmap();
+            Ok::<_, String>(buffer)
+        };
         Ok((
             make("textured scene vertices", STATIC_STRIDE, write_static)?,
             make("textured scene colours", COLOUR_STRIDE, write_colours)?,
