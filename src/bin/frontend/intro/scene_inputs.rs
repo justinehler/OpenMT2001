@@ -686,6 +686,10 @@ impl SceneInputs {
                         };
                         if last_tick.elapsed() >= period {
                             let elapsed = timing.elapsed_now();
+                            openmt2001::tick_profile::record(
+                                "worker.elapsed_ms_per_host_frame(timer)".into(),
+                                std::time::Duration::from_millis(elapsed.max(0) as u64),
+                            );
                             last_tick = Instant::now();
                             {
                                 let _host_profile =
@@ -971,6 +975,10 @@ impl SceneInputs {
                                 // first, then draw road poses at the logic timer's
                                 // progress, so cars glide between 25 Hz ticks.
                                 let elapsed = timing.elapsed_now();
+                                openmt2001::tick_profile::record(
+                                    "worker.elapsed_ms_per_host_frame(vehicles request)".into(),
+                                    std::time::Duration::from_millis(elapsed.max(0) as u64),
+                                );
                                 {
                                     let _host_profile =
                                         frame_profile.as_ref().map(|profile| profile.host());
