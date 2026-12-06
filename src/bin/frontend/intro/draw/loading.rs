@@ -3,6 +3,53 @@ use super::*;
 use openmt2001::stall::SenderExt;
 
 impl Intro {
+    /// The GPU scene for a snapshot's draws. A refresh of an unchanged city
+    /// keeps the GPU draws the retained view already holds and writes only
+    /// what differs; anything else is prepared from scratch. The flag says the
+    /// retained view's GPU scene was shared and is now stale.
+    fn prepare_snapshot(
+        &self,
+        retain: bool,
+        draws: &[openmt2001::render::TexturedDraw<'_>],
+        scene: &Scene,
+    ) -> Result<(PreparedScene, bool), String> {
+        if retain && let Some(previous) = &self.inspection {
+            let before: Vec<_> = previous.scene.draws.iter().map(|d| d.borrowed()).collect();
+            if let Some(prepared) = self.renderer.prepare_retaining(
+                draws,
+                scene.camera,
+                scene.fog,
+                &previous.prepared,
+                &before,
+                previous.hover_colour.tinted_draws(),
+            )? {
+                if std::env::var_os("OPENMT2001_VERIFY_RETAIN").is_some() {
+                    let fresh = self.renderer.prepare(draws, scene.camera, scene.fog)?;
+                    let (kept, expected) = (
+                        self.renderer.fingerprint(&prepared)?,
+                        self.renderer.fingerprint(&fresh)?,
+                    );
+                    let different: Vec<_> =
+                        (0..kept.len()).filter(|&i| kept[i] != expected[i]).collect();
+                    if different.is_empty() {
+                        eprintln!("RETAIN verified: {} draws equal a fresh prepare", kept.len());
+                    } else {
+                        eprintln!(
+                            "RETAIN MISMATCH: {} of {} draws differ, first {:?}: kept {:?} fresh {:?}",
+                            different.len(),
+                            kept.len(),
+                            &different[..different.len().min(8)],
+                            kept[different[0]],
+                            expected[different[0]]
+                        );
+                    }
+                }
+                return Ok((prepared, true));
+            }
+        }
+        Ok((self.renderer.prepare(draws, scene.camera, scene.fog)?, false))
+    }
+
     pub(super) fn receive_loading(
         &mut self,
         inspection_camera: CameraSample,
@@ -18,6 +65,7 @@ impl Intro {
                 self.loading = None;
                 let refreshing = self.refreshing_fresh;
                 self.refreshing_fresh = false;
+                let shared_previous = std::cell::Cell::new(false);
                 let result = result.and_then(|mut loaded| {
                     let camera_initial = if loaded.camera_publisher.is_some() {
                         Some(camera_producer::Initial::from_loaded(&loaded, camera_producer::Controls {
@@ -97,7 +145,12 @@ impl Intro {
                     let draws = scene.draws.iter().map(|d| d.borrowed()).collect::<Vec<_>>();
                     let profile_prepare = std::env::var_os("OPENMT2001_PROFILE_SNAPSHOTS")
                         .map(|_| Instant::now());
-                    let mut prepared = self.renderer.prepare(&draws, scene.camera, scene.fog)?;
+                    let (mut prepared, shared) = self.prepare_snapshot(
+                        refreshing && loaded.reuse_city,
+                        &draws,
+                        &scene,
+                    )?;
+                    shared_previous.set(shared);
                     if let Some(started) = profile_prepare {
                         eprintln!(
                             "Snapshot frontend tick{:?} refreshing{refreshing} reuse_city{} full_prepare{} draws{} detached_prepare host elapsed {:?}; includes waits, excludes subsequent updates and GPU execution",
@@ -724,6 +777,26 @@ impl Intro {
                             }
                         }
                         Err(e) => {
+                            if refreshing && shared_previous.get() {
+                                // The failed snapshot wrote into the retained
+                                // view's GPU buffers: make them match its scene.
+                                if let Some(previous) = &mut self.inspection {
+                                    let draws: Vec<_> = previous
+                                        .scene
+                                        .draws
+                                        .iter()
+                                        .map(|d| d.borrowed())
+                                        .collect();
+                                    match self.renderer.prepare(
+                                        &draws,
+                                        previous.scene.camera,
+                                        previous.scene.fog,
+                                    ) {
+                                        Ok(rebuilt) => previous.prepared = rebuilt,
+                                        Err(error) => eprintln!("Retained scene rebuild failed: {error}"),
+                                    }
+                                }
+                            }
                             if refreshing {
                                 // Keep the SAME inspection/endpoint running. A
                                 // bounded retry sends the real Inspect request;
