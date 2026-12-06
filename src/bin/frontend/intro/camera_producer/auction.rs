@@ -224,4 +224,37 @@ mod tests {
         }
         Ok(())
     }
+
+    /// A game loaded in Strategic View, a room opening afterwards, a save taken
+    /// in the room (menu Save or autosave read the same published cut), and the
+    /// load of that save: every step keeps the producer healthy and the final
+    /// attachment is the strategic view the room retained.
+    #[test]
+    fn strategic_view_loaded_then_room_then_save_then_load_round_trips() -> Result<(), String> {
+        use super::super::tests::{fresh, pair};
+        let initial = Initial::prepare(Some(pair()), Some(3), fresh())?;
+        assert!(initial.strategic());
+        let (publisher, reader) = crate::save_menu::camera_source::routing_test_fixture();
+        let mut parked = Some(new_process_owner()?);
+        let mut producer = Producer::attach(&mut parked, publisher, &initial)?;
+        let pre_room = producer.capture().records()[0];
+        let mut camera = initial.active.camera;
+        producer.activate_auction(&mut camera)?;
+        producer.commit(camera, 3)?;
+        assert!(producer.error().is_none());
+        let saved = reader.read_serial(0)?;
+        assert_eq!(saved.interface_mode(), 3);
+        let mut records = saved.capture().into_records();
+        assert_eq!(u32::from_le_bytes(records[0][..4].try_into().unwrap()), 16);
+        // The auction record of that save holds the pre-room primary.
+        assert!(crate::save_menu::camera_records::room_return(
+            &mut records,
+            3,
+            Some(pre_room)
+        )?);
+        assert_eq!(records[0], pre_room);
+        let loaded = Initial::prepare(Some(Capture::from_records(records)), Some(3), fresh())?;
+        assert!(loaded.strategic());
+        producer.retire().1
+    }
 }
