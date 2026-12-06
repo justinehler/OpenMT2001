@@ -78,6 +78,19 @@ pub fn incompatible_save_notice() -> Notice {
     }
 }
 
+/// Skirmish Start with a map that has gone from the game folder since the
+/// setup screen listed it. One notice line; `map` is the map's file name.
+pub fn skirmish_map_gone_notice(map: &str) -> String {
+    let map: String = map
+        .chars()
+        .map(|c| if c.is_ascii_graphic() { c } else { '?' })
+        .take(40)
+        .collect();
+    format!(
+        "The map {map} is no longer in the game folder. The map list is up to date again: pick a map and press Ok."
+    )
+}
+
 /// Hover caption of a picked scene object, by descriptor kind. Other kinds
 /// take their captions from the language bank.
 pub fn descriptor_caption(kind: u16) -> Option<&'static [u8]> {

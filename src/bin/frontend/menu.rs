@@ -1852,6 +1852,13 @@ impl Menu {
                 self.modal_fade.alpha(),
             )?;
             renderer.draw_overlay(color, depth, &panel);
+            if let Some(message) = &self.skirmish.notice {
+                let modal = self
+                    .assets
+                    .prompts
+                    .prepare_notice(renderer, 1600, message)?;
+                renderer.draw_overlay(color, depth, &modal);
+            }
             return Ok(());
         }
         if self.single.visible {
