@@ -78,20 +78,6 @@ pub fn incompatible_save_notice() -> Notice {
     }
 }
 
-/// Load Game refusal for a save that could not be set up for a reason other
-/// than its level or version, such as a game file that is missing. `save` is
-/// the saved game's name and `problem` says in one line what went wrong. The
-/// player is told the save is untouched and what to do next.
-pub fn load_failed_notice(save: &str, problem: &str) -> Notice {
-    Notice {
-        title: b"Load failed".to_vec(),
-        body: format!(
-            "The saved game {save} did not open.\n{problem}\nThe save itself was left as it was.\nPick another save. If this keeps\nhappening, start OpenMT2001 with\n--setup to choose your files again."
-        )
-        .into_bytes(),
-    }
-}
-
 /// Load Game refusal for a save file that cannot be read as a save at all
 /// (cut short, overwritten, or damaged in its header). `save` is the saved
 /// game's name. The player is told the file was left as it was.
@@ -131,6 +117,20 @@ pub fn skirmish_map_gone_notice(map: &str) -> String {
     format!(
         "The map {map} is no longer in the game folder. The map list has been updated: please pick another map."
     )
+}
+
+/// Load Game refusal for a save that could not be set up for a reason other
+/// than its level or version, such as a game file that is missing. `save` is
+/// the saved game's name and `problem` says in one line what went wrong. The
+/// player is told the save is untouched and what to do next.
+pub fn load_failed_notice(save: &str, problem: &str) -> Notice {
+    Notice {
+        title: b"Load failed".to_vec(),
+        body: format!(
+            "The saved game {save} did not open.\n{problem}\nThe save itself was left as it was.\nPick another save. If this keeps\nhappening, start OpenMT2001 with\n--setup to choose your files again."
+        )
+        .into_bytes(),
+    }
 }
 
 /// Hover caption of a picked scene object, by descriptor kind. Other kinds

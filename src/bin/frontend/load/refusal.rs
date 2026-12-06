@@ -37,14 +37,27 @@ impl Failure {
         match self {
             Self::Storage(mut error) => {
                 for root in roots {
-                    let mut prefix = root.display().to_string();
-                    if prefix.is_empty() {
+                    let shown = root.display().to_string();
+                    let shown = shown.trim_end_matches(['/', '\\']);
+                    if shown.is_empty() {
                         continue;
                     }
-                    if !prefix.ends_with(std::path::MAIN_SEPARATOR) {
-                        prefix.push(std::path::MAIN_SEPARATOR);
+                    // The loader joins names with `/` onto native paths and
+                    // canonical paths on Windows carry a `\\?\` prefix, so
+                    // one folder shows up in several spellings. The longest
+                    // goes first, so a shorter one cannot leave a stub.
+                    let mut spellings = Vec::new();
+                    if cfg!(windows) {
+                        spellings.push(format!(r"\\?\{shown}"));
+                        spellings.push(format!(r"\\?\{}", shown.replace('/', "\\")));
                     }
-                    error = error.replace(&prefix, "");
+                    spellings.push(shown.to_owned());
+                    spellings.push(shown.replace('\\', "/"));
+                    for spelling in spellings {
+                        for separator in ["/", "\\"] {
+                            error = error.replace(&format!("{spelling}{separator}"), "");
+                        }
+                    }
                 }
                 Self::Storage(error)
             }
@@ -686,18 +699,35 @@ mod tests {
 
     #[test]
     fn game_folders_are_shown_relative_to_themselves() {
-        let root = std::path::Path::new("/games/mt");
-        let other = std::path::Path::new("/data/Essential");
-        let failure = Failure::from(
-            "Load Game /p/ab.sav: prepare saved city: /games/mt/parameters/timetable.prm: gone (os error 2); /data/Essential/scripts/a.lua",
-        )
-        .relative_to(&[root, other]);
+        use std::path::Path;
+        // Built with the platform's separator, as the loader's paths are.
+        let root = Path::new("games").join("mt");
+        let other = Path::new("data").join("Essential");
+        let timetable = root.join("parameters").join("timetable.prm");
+        let script = other.join("scripts").join("a.lua");
+        let failure = Failure::from(format!(
+            "Load Game p/ab.sav: prepare saved city: {}: gone (os error 2); {}",
+            timetable.display(),
+            script.display()
+        ))
+        .relative_to(&[&root, &other]);
         assert_eq!(
             failure.to_string(),
-            "Load Game /p/ab.sav: prepare saved city: parameters/timetable.prm: gone (os error 2); scripts/a.lua"
+            format!(
+                "Load Game p/ab.sav: prepare saved city: {}: gone (os error 2); {}",
+                Path::new("parameters").join("timetable.prm").display(),
+                Path::new("scripts").join("a.lua").display()
+            )
         );
+        // Names joined with `/` onto a native folder, as `content_join` does.
+        let mixed = Failure::from(format!("{}/parameters/x.prm: gone", root.display()))
+            .relative_to(&[&root]);
+        assert_eq!(mixed.to_string(), "parameters/x.prm: gone");
+        // A folder that is not a prefix is left alone.
+        let elsewhere = Failure::from(format!("{}: gone", other.display())).relative_to(&[&root]);
+        assert_eq!(elsewhere.to_string(), format!("{}: gone", other.display()));
         assert_eq!(
-            Failure::Incompatible.relative_to(&[root]),
+            Failure::Incompatible.relative_to(&[&root]),
             Failure::Incompatible
         );
     }
