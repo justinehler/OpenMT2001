@@ -1072,8 +1072,10 @@ fn campaign_metric(session: &Session<'_>, image: &openmt2001::pe::PeImage<'_>, k
 fn measured_result(scenario: &str, strategy: u32) -> Option<(u32, u32)> {
     match (scenario, strategy) {
         // Six legal builds with leases: opponent slot 2 first reaches 3000
-        // daily profit, on day 4.
-        ("SCENARIO2", 0) => Some((2, 66775)),
+        // daily profit, on day 2. Renewed from (2, 66775) after #1490: a
+        // request or auction pending on any block closes every block's Lease
+        // button, so the scripted player's offers wait and the run differs.
+        ("SCENARIO2", 0) => Some((2, 40825)),
         // Five ranked shops: opponent slot 3 leads the 1945 wealth rank.
         ("SCENARIO1", 0) => Some((3, 41325)),
         // Opponent slot 2 wins its third mayor election first.
