@@ -36,6 +36,9 @@ use openmt_frontend::{music_gain, saved_current_player};
 use openmt_headless::{fresh_city, live_host, process_dispatch, session_save};
 #[path = "frontend/app.rs"]
 mod app;
+#[cfg(all(test, windows))]
+#[path = "av_trace.rs"]
+mod av_trace;
 #[cfg(test)]
 #[path = "frontend/building_models_tests.rs"]
 mod building_models_tests;
