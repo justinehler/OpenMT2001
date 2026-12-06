@@ -87,6 +87,7 @@ pub(super) fn input_host(assets: Assets, root: &std::path::Path) -> Intro {
         loading_skirmish: false,
         refreshing_fresh: false,
         refresh_retry: refresh::Retry::default(),
+        actor_reframes: Default::default(),
         inspection: None,
         camera_physical: camera_live::PhysicalInput::default(),
         pause_keys: pause_keys::Input::default(),
