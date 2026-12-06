@@ -42,6 +42,7 @@ pub(super) fn input_host(assets: Assets, root: &std::path::Path) -> Intro {
         camera_worker: None,
         camera_worker_failure: None,
         end_failure: None,
+        notice_armed: None,
         focus: focus::Route::default(),
         process_frontend: None,
         assets,

@@ -36,6 +36,7 @@ impl Intro {
                 menu.frontend_prompt_assets()
                     .prepare_error(&self.renderer, &text)?,
             );
+            self.notice_armed = Some(false);
         }
         Ok(())
     }
@@ -63,6 +64,32 @@ pub(super) fn dismisses(event: &winit::event::WindowEvent) -> bool {
         } => true,
         _ => false,
     }
+}
+
+/// A left button press.
+pub(super) fn presses(event: &winit::event::WindowEvent) -> bool {
+    use winit::event::*;
+    matches!(
+        event,
+        WindowEvent::MouseInput {
+            button: MouseButton::Left,
+            state: ElementState::Pressed,
+            ..
+        }
+    )
+}
+
+/// A left button release.
+pub(super) fn releases(event: &winit::event::WindowEvent) -> bool {
+    use winit::event::*;
+    matches!(
+        event,
+        WindowEvent::MouseInput {
+            button: MouseButton::Left,
+            state: ElementState::Released,
+            ..
+        }
+    )
 }
 
 pub(super) fn consumes(event: &winit::event::WindowEvent) -> bool {
@@ -102,5 +129,21 @@ mod tests {
             assert!(consumes(&event));
             assert_eq!(dismisses(&event), state == ElementState::Released);
         }
+    }
+
+    #[test]
+    fn a_notice_about_files_needs_a_press_before_a_release_answers_it() {
+        let mouse = |state| WindowEvent::MouseInput {
+            device_id: DeviceId::dummy(),
+            state,
+            button: MouseButton::Left,
+        };
+        assert!(presses(&mouse(ElementState::Pressed)) && !releases(&mouse(ElementState::Pressed)));
+        assert!(
+            releases(&mouse(ElementState::Released)) && !presses(&mouse(ElementState::Released))
+        );
+        // The release that ends the click which skipped the intro is still a
+        // dismissing event on its own, which is why the notice is armed first.
+        assert!(dismisses(&mouse(ElementState::Released)));
     }
 }
