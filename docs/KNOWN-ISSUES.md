@@ -1,10 +1,10 @@
 # Known issues
 
-Last checked against the nightly of 2026-12-06 (built from main 6ee10f1).
+Last checked against the nightly of 2026-12-06 (built from main 59ed78a).
 
 This is a plain list of the problems we have confirmed in the alpha, and a way around each one when we know one. Issue numbers link to GitHub; you need no account to read them. If you hit something that is not here, please [open a bug report](https://github.com/justinehler/OpenMT2001/issues/new/choose).
 
-Contents: [Setup and first run](#setup-and-first-run) | [Gameplay](#gameplay) | [Game versions 1.0, 1.2 and 1.3](#game-versions-10-12-and-13) | [Interface](#interface) | [Graphics](#graphics) | [Multiplayer](#multiplayer) | [Windows, Linux and macOS](#platform-specific)
+Contents: [Setup and first run](#setup-and-first-run) | [Gameplay](#gameplay) | [Game versions 1.0, 1.2 and 1.3](#game-versions-10-12-and-13) | [Multiplayer](#multiplayer) | [Windows, Linux and macOS](#platform-specific)
 
 ## Setup and first run
 
@@ -15,23 +15,15 @@ Contents: [Setup and first run](#setup-and-first-run) | [Gameplay](#gameplay) | 
 
 - **Tutorial 13 can show a red banner saying that automatic saving failed** if you leave its prompt open past midnight. The tutorial still finishes. Seen on 1.2; not checked on the others. Use **Save Game** yourself. Issue [#1499](https://github.com/justinehler/OpenMT2001/issues/1499).
 - **Options can still fail to open if you press it just as an auction window opens.** The game stays paused with no menu; press Options again (it can take about half a minute to appear). Part of this was fixed ([#1502](https://github.com/justinehler/OpenMT2001/issues/1502)); another case is open ([#1520](https://github.com/justinehler/OpenMT2001/issues/1520)).
-- **A short hitch (about 0.2 to 0.8 seconds) remains when a building is started, appears or is finished, or a business changes; the hourly hitch is gone.** On a heavily loaded computer it can last up to about a second. It carries on by itself ([#1505](https://github.com/justinehler/OpenMT2001/issues/1505) and the later hourly-hitch fix).
+- **A short hitch (about 0.2 to 0.8 seconds) remains when a building is started, appears or is finished, or a business changes.** On a heavily loaded computer it can last up to about a second. It carries on by itself ([#1505](https://github.com/justinehler/OpenMT2001/issues/1505) and the later hourly-hitch fix).
 - **The dates in the save list are shown in UTC** (a world time standard), not your local time. No issue yet.
-- **Hotels in a game you loaded can spoil later saves.** If you build a Hotel in a game you loaded from a save, saves made afterwards cannot be loaded. *Workaround:* avoid building hotels in loaded games until the next build. A fix is being tested ([#1540](https://github.com/justinehler/OpenMT2001/issues/1540)).
 - **Loading a save may not restore the exact view you were in when you saved.** The city comes back, but you may land in a different view than the one you saved in. Issue [#20](https://github.com/justinehler/OpenMT2001/issues/20).
-- **New games start with lower business rents and building values than the original** (about half). Games loaded from saves made by the original are not affected. A fix is in progress. No issue yet.
 
 ## Game versions 1.0, 1.2 and 1.3
 
 All four versions play by the 1.4 rules. Choosing an older source does **not** give you the old rules. 
 
 - **Fewer cities and rule sets are available on older versions.** You only see what your copy's own files provide. *Affects:* 1.0, 1.2, 1.3. See [docs/ALPHA.md](ALPHA.md#modes-and-current-limits).
-
-## Graphics
-
-Known differences from the original:
-
-- **Railway bridge girders look darker and sharper than the original's.** *Affects:* all versions we compared (1.4). Issue [#501](https://github.com/justinehler/OpenMT2001/issues/501).
 
 ## Multiplayer
 
@@ -43,7 +35,7 @@ Known differences from the original:
 ### Windows
 
 - **"Windows protected your PC" appears when you start the installer or the game.** The build is not code-signed. Click **More info**, then **Run anyway**. See the [README](../README.md#get-it) for why.
-- **The game window can open larger than a small (1024x768) screen, and its title bar shows developer text.** Maximise it with the Windows key and the up arrow. *Affects:* Windows. No issue yet.
+- **Windows: if there is no sound at the menu on the nightly of 6 December 2026 (build 59ed78a) or later, please report it.** A fix for a rare crash in how the game opens its sound devices went into that build; nobody has yet confirmed by ear that sound plays on real Windows hardware.
 
 ### Linux
 

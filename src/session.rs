@@ -1999,12 +1999,32 @@ impl<'data> Session<'data> {
             .as_mut()
             .map(|seed| std::mem::take(&mut seed.objective))
             .unwrap_or_default();
-        let mut world = Box::new(level_startup::World::fresh_with_objective(
+        let read = |relative: &str| {
+            if let Some(stage) = connected {
+                stage.read(relative)
+            } else if is_custom {
+                custom::read(input.scripts, relative)
+            } else {
+                crate::stall::read(
+                    input.scripts.content_join(relative),
+                    crate::stall_site!("scenario/audio file read"),
+                )
+                .map_err(|e| e.to_string())
+            }
+        };
+        // The world reset copies the process's Block descriptor prestige into
+        // the live blocks before any level script creates a business.
+        let definitions = crate::initial_conditions::Definitions::after_default_settings(
+            input.image,
+            &read("DEFAULT/blocksettings.lua")?,
+        )?;
+        let mut world = Box::new(level_startup::World::fresh_with_definitions(
             input.image,
             input.board,
             configuration,
             creation,
             objective,
+            definitions,
         )?);
         world.city.building_parameters =
             crate::building_parameters::BuildingKinds::from_parameters(
@@ -2022,19 +2042,6 @@ impl<'data> Session<'data> {
             }
         }
         let mut scripts = level_startup::Scripts::new(input.image)?;
-        let read = |relative: &str| {
-            if let Some(stage) = connected {
-                stage.read(relative)
-            } else if is_custom {
-                custom::read(input.scripts, relative)
-            } else {
-                crate::stall::read(
-                    input.scripts.content_join(relative),
-                    crate::stall_site!("scenario/audio file read"),
-                )
-                .map_err(|e| e.to_string())
-            }
-        };
         // Explicit original nested sources. Runtime normalizes their original
         // script names; arbitrary scripts outside this verified stage are rejected.
         for name in [

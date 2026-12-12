@@ -6,6 +6,7 @@
 //! still told what happened. They are written from the purpose of each line,
 //! not from the original wording, and are plain ASCII so that every language
 //! alphabet can draw them.
+use crate::executable::release::Release;
 use crate::game_data::{
     ItemId,
     credits::CREDITS,
@@ -59,6 +60,113 @@ pub fn map_transfer_notices() -> MapTransferNotices {
         missing: b"The host does not have this map.".to_vec(),
         write_failed: b"The map could not be saved.".to_vec(),
     }
+}
+
+/// Title of the network notice for players whose game versions differ.
+pub const VERSION_MISMATCH_TITLE: &str = "Different versions";
+
+/// Told to the player hosting, when someone with another game version asks to
+/// join. The host's lobby stays as it was.
+pub fn version_mismatch_for_host(host: Release, guest: Release) -> String {
+    format!(
+        "This game is version {} and the player who wants to join has version {}. Everyone must have the same version.",
+        host.label(),
+        guest.label()
+    )
+}
+
+/// Told to the player who tried to join a game of another version.
+pub fn version_mismatch_for_guest(host: Release, guest: Release) -> String {
+    format!(
+        "The game you tried to join is version {} and yours is version {}. Everyone must have the same version.",
+        host.label(),
+        guest.label()
+    )
+}
+
+/// Title of the notice for an address that could not be reached.
+pub const UNREACHABLE_TITLE: &str = "Could not connect";
+
+/// Why a direct address could not be reached.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unreachable {
+    /// Nothing answered before the time ran out (a firewall or router drops the
+    /// connection, or the computer is off).
+    NoAnswer,
+    /// The computer answered that nothing listens on that port.
+    Refused,
+    /// The network has no way to reach that address.
+    NoRoute,
+    /// Something answered, but not as a game of this version.
+    NotThisGame,
+    Other,
+}
+
+/// Told to the player whose typed address could not be reached, after the
+/// connection attempt gave up (`seconds` is how long it waited).
+pub fn unreachable_notice(address: std::net::SocketAddr, why: Unreachable, seconds: u64) -> String {
+    let (ip, port) = (address.ip(), address.port());
+    let reason = match why {
+        Unreachable::NoAnswer if seconds == 1 => "no answer within 1 second".into(),
+        Unreachable::NoAnswer => format!("no answer within {seconds} seconds"),
+        Unreachable::Refused => "that computer is not hosting a game on that port".into(),
+        Unreachable::NoRoute => "there is no network route to that address".into(),
+        Unreachable::NotThisGame => "something answered, but not a game of this version".into(),
+        Unreachable::Other => "the connection failed".into(),
+    };
+    format!(
+        "Could not reach {ip} on port {port}: {reason}. Check the address and that the host has started the game. A host behind a home router must forward port {port}."
+    )
+}
+
+/// The banner for a player whose game lost a peer that stopped answering
+/// (`seconds` is the silence the game waited out). The game's own messages
+/// say the player left; this says why, that the shared game is over for that
+/// player, and what happens next. The original has no such notice: its
+/// network layer drops a lost player as one who quit.
+pub fn silent_peer_lines(name: &[u8], was_host: bool, seconds: u64) -> [String; 3] {
+    let who: String = name
+        .iter()
+        .map(|&b| {
+            if b.is_ascii_graphic() || b == b' ' {
+                char::from(b)
+            } else {
+                '?'
+            }
+        })
+        .collect();
+    let who = if who.trim().is_empty() {
+        "the other player".to_string()
+    } else {
+        who
+    };
+    let first = format!("The connection to {who} was lost: no answer for {seconds} seconds.");
+    if was_host {
+        [
+            first,
+            "The shared game has ended. The host is gone.".into(),
+            "The game goes on for you on your own.".into(),
+        ]
+    } else {
+        [
+            first,
+            format!("The shared game has ended for {who}, who has been removed."),
+            "The game goes on for you without them.".into(),
+        ]
+    }
+}
+
+/// Told to every player when a connected game could not start because the
+/// players' game content differs without the versions telling (a patched or
+/// changed copy, a different map).
+pub fn game_content_differs_notice() -> String {
+    "The game could not start: the players' games are not the same. Everyone must have the same version and the same game files.".into()
+}
+
+/// Whether a failed connected start is the players' game content differing:
+/// this player's own check, or a peer's report of its check.
+pub fn is_content_mismatch(error: &str) -> bool {
+    error.contains("digest mismatch") || error.contains("could not validate connected startup")
 }
 
 /// Load Game refusal for a save whose level is not installed; `%d` is the
@@ -221,6 +329,77 @@ mod tests {
     use crate::game_data::{
         Absence, GameItem, ItemKey, Requirement, SourceId, StoreBuilder, interface::TEXT_LITERALS,
     };
+
+    #[test]
+    fn version_mismatch_sentences_name_both_versions_for_every_pair() {
+        use Release::*;
+        let known = [V1_0, V1_2, V1_3, V1_4];
+        for host in known {
+            for guest in known.into_iter().filter(|&guest| guest != host) {
+                let (h, g) = (host.label(), guest.label());
+                assert_eq!(
+                    version_mismatch_for_host(host, guest),
+                    format!(
+                        "This game is version {h} and the player who wants to join has version {g}. Everyone must have the same version."
+                    )
+                );
+                assert_eq!(
+                    version_mismatch_for_guest(host, guest),
+                    format!(
+                        "The game you tried to join is version {h} and yours is version {g}. Everyone must have the same version."
+                    )
+                );
+            }
+        }
+        assert_eq!(
+            version_mismatch_for_host(V1_4, V1_3),
+            "This game is version 1.4 and the player who wants to join has version 1.3. Everyone must have the same version."
+        );
+    }
+
+    #[test]
+    fn unreachable_notice_names_the_address_port_wait_and_the_router_hint() {
+        let address: std::net::SocketAddr = "192.0.2.7:2310".parse().unwrap();
+        assert_eq!(
+            unreachable_notice(address, Unreachable::NoAnswer, 3),
+            "Could not reach 192.0.2.7 on port 2310: no answer within 3 seconds. Check the address and that the host has started the game. A host behind a home router must forward port 2310."
+        );
+        for why in [
+            Unreachable::Refused,
+            Unreachable::NoRoute,
+            Unreachable::NotThisGame,
+            Unreachable::Other,
+        ] {
+            let text = unreachable_notice("192.0.2.7:4000".parse().unwrap(), why, 3);
+            assert!(
+                text.starts_with("Could not reach 192.0.2.7 on port 4000: "),
+                "{text}"
+            );
+            assert!(text.ends_with("must forward port 4000."), "{text}");
+            assert!(!text.contains("within"), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_silent_peer_is_named_with_the_wait_and_what_happens_next() {
+        let lines = silent_peer_lines(b"alpha", true, 60);
+        assert_eq!(
+            lines,
+            [
+                "The connection to alpha was lost: no answer for 60 seconds.",
+                "The shared game has ended. The host is gone.",
+                "The game goes on for you on your own."
+            ]
+        );
+        let lines = silent_peer_lines(b"bravo", false, 60);
+        assert!(
+            lines[0].contains("bravo") && lines[1].contains("bravo"),
+            "{lines:?}"
+        );
+        assert!(lines[2].contains("goes on"), "{lines:?}");
+        assert!(silent_peer_lines(b"", false, 60)[0].contains("the other player"));
+        assert!(silent_peer_lines(&[0x80, b'x'], true, 60)[0].contains("?x"));
+    }
 
     fn absent<T: GameItem>(builder: &mut StoreBuilder, key: ItemKey<T>, feature: &'static str) {
         builder

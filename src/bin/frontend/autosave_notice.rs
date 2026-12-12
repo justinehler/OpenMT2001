@@ -70,6 +70,24 @@ impl Overlay {
     }
 }
 
+/// The banner for a peer the network dropped for silence. The game's own
+/// messages say that a player left; this says why and what happens next.
+#[derive(Default)]
+pub struct ConnectionOverlay {
+    prepared: RefCell<Option<([String; 3], PreparedScene)>>,
+}
+impl ConnectionOverlay {
+    pub fn draw(
+        &self,
+        lines: Option<[String; 3]>,
+        assets: &crate::settings_menu::Assets,
+        renderer: &Renderer,
+        target: &crate::frame_target::FrameTarget,
+    ) -> Result<(), String> {
+        draw_lines(&self.prepared, lines, assets, renderer, target)
+    }
+}
+
 /// The banner for a Save Game, Delete or slot-listing failure. The original
 /// draws nothing for these, so without it a full disk or a read-only folder
 /// would look like a save that worked. It shows while the Save Game panel is

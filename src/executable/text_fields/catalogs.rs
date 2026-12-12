@@ -46,10 +46,20 @@ pub(crate) fn extract(
         )?;
         let labels = locate(image, table).and_then(|bytes| {
             project(image, table, bytes).inspect_err(|_| {
-                report.record(feature,
-                    &format!("{}: label ID outside the source language bank or unavailable canonical identity; using neutral labels", key.id()),
+                eprintln!(
+                    "openmt2001: game files: {feature}: {}: label ID outside the source language bank or unavailable canonical identity; using neutral labels",
+                    key.id()
+                );
+                report.record(
+                    feature,
+                    if feature == "Business labels" {
+                        crate::content_notice::BUSINESS_LABELS
+                    } else {
+                        crate::content_notice::COMMODITY_LABELS
+                    },
                     super::super::notice::State::Malformed,
-                    "Check your executable and language files or supply a patch.");
+                    crate::content_notice::LABELS_REMEDY,
+                );
             })
         });
         match labels {

@@ -1,5 +1,8 @@
 use crate::chat_panel::{InspectionKey, inspection_key_route};
 use crate::present::Presenter;
+use openmt_frontend::window_placement::{
+    DEFAULT_WINDOW, WantedSize, fit_window, shrunk_to_monitor,
+};
 use openmt2001::content_path::ContentPath as _;
 use openmt2001::stall::SenderExt;
 use std::{
@@ -614,11 +617,6 @@ impl App {
                 "Loading original 3D intro"
             ][self.stage]
         );
-        if self.stage == 3
-            && let Some(p) = &self.presenter
-        {
-            p.set_title("OpenMT2001 - loading original intro");
-        }
     }
 }
 impl ApplicationHandler for App {
@@ -626,8 +624,8 @@ impl ApplicationHandler for App {
         if self.presenter.is_some() {
             return;
         }
-        let attributes = Window::default_attributes()
-            .with_title(openmt_frontend::build_info::window_title("OpenMT2001"));
+        let attributes =
+            Window::default_attributes().with_title(openmt_frontend::build_info::window_title());
         #[cfg(target_os = "linux")]
         let attributes = {
             use winit::platform::{
@@ -637,20 +635,48 @@ impl ApplicationHandler for App {
                 WindowAttributesExtX11::with_name(attributes, "openmt2001", "openmt2001");
             WindowAttributesExtWayland::with_name(attributes, "openmt2001", "openmt2001")
         };
-        let attributes = match self.window_size {
-            Some((width, height)) => {
+        let wanted = match self.window_size {
+            Some((width, height)) => WantedSize::Physical(width, height),
+            None => DEFAULT_WINDOW,
+        };
+        let borderless =
+            self.render_settings.window_mode == crate::render_settings::WindowMode::Borderless;
+        // Where the system names the usable area (Windows) the window is made
+        // hidden, then fitted into that area and centred. Elsewhere it opens
+        // exactly as the wanted size says, where the system puts it, unless
+        // the monitor is smaller than that size.
+        let fit_after_creation = cfg!(windows) && !borderless;
+        let shrunk = if cfg!(windows) || borderless {
+            None
+        } else {
+            event_loop
+                .primary_monitor()
+                .or_else(|| event_loop.available_monitors().next())
+                .and_then(|monitor| shrunk_to_monitor(wanted, &monitor))
+        };
+        let attributes = match (shrunk, wanted) {
+            (Some((width, height)), _) | (None, WantedSize::Physical(width, height)) => {
                 attributes.with_inner_size(winit::dpi::PhysicalSize::new(width, height))
             }
-            None => attributes.with_inner_size(winit::dpi::LogicalSize::new(960., 720.)),
+            (None, WantedSize::Logical(width, height)) => attributes.with_inner_size(
+                winit::dpi::LogicalSize::new(f64::from(width), f64::from(height)),
+            ),
         };
-        let attributes =
-            if self.render_settings.window_mode == crate::render_settings::WindowMode::Borderless {
-                attributes.with_fullscreen(Some(winit::window::Fullscreen::Borderless(None)))
-            } else {
-                attributes
-            };
+        let attributes = if borderless {
+            attributes.with_fullscreen(Some(winit::window::Fullscreen::Borderless(None)))
+        } else if fit_after_creation {
+            // Hidden until fitted, so it never shows at a size that runs off
+            // the edge.
+            attributes.with_visible(false)
+        } else {
+            attributes
+        };
         let result = (|| -> Result<Presenter, Error> {
             let window = Arc::new(event_loop.create_window(attributes)?);
+            if fit_after_creation {
+                fit_window(&window, wanted);
+                window.set_visible(true);
+            }
             pollster::block_on(Presenter::with_settings(window, &self.render_settings))
         })();
         match result {
@@ -1123,9 +1149,6 @@ impl App {
                                             .as_ref()
                                             .unwrap()
                                             .reset_presentation_profile();
-                                        self.presenter.as_ref().unwrap().set_title(
-                                            "OpenMT2001 - original 3D intro / main menu",
-                                        );
                                         eprintln!("Boot stage: original 3D intro");
                                     }
                                     Err(e) => {
@@ -1409,7 +1432,7 @@ pub(crate) struct Options {
     multiplayer_launch: crate::multiplayer_launch::Options,
 }
 
-pub(crate) const HELP: &str = "OpenMT2001 native frontend milestone\n--version, -V (print engine version and build commit, then exit)\n--install-desktop-entry / --uninstall-desktop-entry (Linux: add/remove the applications menu entry)\n--preset <original|enhanced> (temporary render preset override)\n--render <key=value> (repeatable; includes frame_layout=stretch|pillarbox|aspect; applied after preset, in order)\n--no-3d (original NO3D fallback sound presentation)\n--seed <u32|0xhex> (repeatable offline fresh starts; network hosts choose their shared seed)\n--strict-v14 (disable documented blocker fixes; default uses modern compatibility)\n--source-options <native options> (DEBUGSTUFF / TESTMODE source parser)\n--setup (choose a game source again; save setup when using --source)\n--source <game-folder|disc-folder|disc.iso> (prepare supplied files without dialogs)\n--patch <your-patch.exe> (read payload into private overlay; never run)\n--data-dir <private-directory> (extraction destination)\n--locale <language-code> (select a detected language, for example usa)\n--non-interactive (prepare/validate and exit without opening the game)\n--assets <extracted-installer-directory>\n--ffmpeg <decoder-executable> (or OPENMT2001_FFMPEG)\n--exit-after <seconds> (smoke check)\n--window-mode <windowed|borderless> (temporary window mode)\nSettings/Options: F10 opens engine settings; changes apply after restarting.\n--window-size <WIDTHxHEIGHT> (initial physical window size; captures under Xvfb should start at their target size instead of resizing the window)\nEscape/Space/Enter or a click skip to the menu while the intro loads and during the intro.\n--scene-root <original-max-directory>\n--executable <mc.exe>\n--intro-map <intromap.lua>\n--intro-quality <low|medium|high> (default: live process performance, no cap; explicit low=0, medium=1, high=2 cap)\n--skip-splash (intro smoke check)\n-host [-sessionname <name>] (open New Network Session)\n-join <IP> (probe and open Network Game with Host disabled)\n-port <1..65535> (GUI network port; default 2310)\n--menu (direct menu smoke check)\n--language <patched-language-directory>\n--save-dir <directory-containing-original-saves> (default V2-profile-directory/saves)\n--profile-dir <V2-profile-directory> (default per-user application data)\nNAME: creates/selects V2 player profiles; names take Windows-1252 characters up to the width of the name box, except \" * / : < > ? \\ |. Backspace edits; Return commits.\nMenu: mouse only, like the original. Quit: physical main Return confirms Yes; Backspace selects No. LOAD GAME restores original saves into a live retained city and its saved view; arrows pan, PgUp/PgDn change height, Escape returns. Scroll over scenario information to read more. SINGLE PLAYER launches supported unlocked campaign scenarios, Bonus, and Sandbox with difficulty/character setup; campaign results update V2 progression. Win/Lose/Complete result hubs use the retained city and original end callback; credits text uses original records. Winner/loser music uses original source assets. Water and clouds advance with the live logic clock.";
+pub(crate) const HELP: &str = "OpenMT2001 native frontend milestone\n--version, -V (print engine version and build commit, then exit)\n--install-desktop-entry / --uninstall-desktop-entry (Linux: add/remove the applications menu entry)\n--preset <original|enhanced> (temporary render preset override)\n--render <key=value> (repeatable; includes frame_layout=stretch|pillarbox|aspect; applied after preset, in order)\n--no-3d (original NO3D fallback sound presentation)\n--seed <u32|0xhex> (repeatable offline fresh starts; network hosts choose their shared seed)\n--strict-v14 (disable documented blocker fixes; default uses modern compatibility)\n--source-options <native options> (DEBUGSTUFF / TESTMODE source parser)\n--setup (choose a game source again; save setup when using --source)\n--source <game-folder|disc-folder|disc.iso> (prepare supplied files without dialogs)\n--patch <your-patch.exe> (read payload into private overlay; never run)\n--data-dir <private-directory> (extraction destination)\n--locale <language-code> (select a detected language, for example usa)\n--non-interactive (prepare/validate and exit without opening the game)\n--assets <extracted-installer-directory>\n--ffmpeg <decoder-executable> (or OPENMT2001_FFMPEG)\n--exit-after <seconds> (smoke check)\n--window-mode <windowed|borderless> (temporary window mode)\nSettings/Options: F10 opens engine settings; changes apply after restarting.\n--window-size <WIDTHxHEIGHT> (initial physical window size; captures under Xvfb should start at their target size instead of resizing the window)\nEscape/Space/Enter or a click skip to the menu while the intro loads and during the intro.\n--scene-root <original-max-directory>\n--executable <mc.exe>\n--intro-map <intromap.lua>\n--intro-quality <low|medium|high> (default: live process performance, no cap; explicit low=0, medium=1, high=2 cap)\n--skip-splash (intro smoke check)\n-host [-sessionname <name>] (open New Network Session)\n-join <IP> (probe and open Network Game with Host disabled)\n-port <1..65535> (GUI network port; default 2310; a host behind a home router must forward this port to its computer)\n--menu (direct menu smoke check)\n--language <patched-language-directory>\n--save-dir <directory-containing-original-saves> (default V2-profile-directory/saves)\n--profile-dir <V2-profile-directory> (default per-user application data)\nNAME: creates/selects V2 player profiles; names take Windows-1252 characters up to the width of the name box, except \" * / : < > ? \\ |. Backspace edits; Return commits.\nMenu: mouse only, like the original. Quit: physical main Return confirms Yes; Backspace selects No. LOAD GAME restores original saves into a live retained city and its saved view; arrows pan, PgUp/PgDn change height, Escape returns. Scroll over scenario information to read more. SINGLE PLAYER launches supported unlocked campaign scenarios, Bonus, and Sandbox with difficulty/character setup; campaign results update V2 progression. Win/Lose/Complete result hubs use the retained city and original end callback; credits text uses original records. Winner/loser music uses original source assets. Water and clouds advance with the live logic clock.";
 
 /// Parse without opening logs, game files, setup dialogs or an event loop.
 pub(crate) fn parse_args(args: impl Iterator<Item = String>) -> Result<CommandLine, Error> {
@@ -2167,6 +2190,8 @@ mod argument_tests {
     fn help_and_errors_keep_their_parser_behavior() {
         assert!(matches!(parse(&["--help"]), Ok(CommandLine::Help)));
         assert!(HELP.contains("--version, -V"));
+        // A host behind a home router has to be told to forward its port.
+        assert!(HELP.contains("behind a home router must forward this port"));
         assert!(
             parse(&["--invented-option"])
                 .err()

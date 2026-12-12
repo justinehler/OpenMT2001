@@ -2557,6 +2557,38 @@ mod damaged_file_tests {
         fs::read(root.join("profiles.txt")).unwrap()
     }
 
+    /// The list with its checksum changed. The checksum covers a revision made
+    /// of the process id and a timestamp, so it differs on every run: writing
+    /// fixed characters over its end left the list valid about once in 256 runs
+    /// (the same two characters already stood there). The last digit is changed
+    /// to a different one, so the result is never a valid list.
+    fn wrong_checksum(sample: &[u8]) -> Vec<u8> {
+        let mut damaged = sample.to_vec();
+        let digit = damaged.len() - 2; // the line ends with the digit and a newline
+        damaged[digit] = if damaged[digit] == b'0' { b'1' } else { b'0' };
+        damaged
+    }
+
+    #[test]
+    fn a_wrong_checksum_is_never_a_valid_player_list() {
+        // The old fixed-character damage was a no-op in about 1 of 256 lists.
+        let mut changed_digit = 0;
+        for _ in 0..100 {
+            let root = folder();
+            let sample = valid_index(root.path());
+            let damaged = wrong_checksum(&sample);
+            assert_ne!(damaged, sample);
+            assert_eq!(damaged.len(), sample.len());
+            changed_digit +=
+                usize::from(damaged.iter().zip(&sample).filter(|(a, b)| a != b).count() == 1);
+        }
+        assert_eq!(changed_digit, 100, "exactly one digit differs every time");
+        let root = folder();
+        let damaged = wrong_checksum(&valid_index(root.path()));
+        fs::write(root.path().join("profiles.txt"), damaged).unwrap();
+        assert_eq!(open(root.path()).notices.len(), 1);
+    }
+
     /// Every way the player list can be damaged: the player is told which file,
     /// what became of it and what to do, lands on Registration, can register,
     /// and the damaged file is still there under its own name.
@@ -2568,10 +2600,7 @@ mod damaged_file_tests {
             ("garbage", [0, 255, 7, 1, 200, 10, 0, 90, 3].to_vec()),
             ("empty", Vec::new()),
             ("truncated", lines[..3].concat()),
-            (
-                "checksum",
-                [&sample[..sample.len() - 3], &b"ab\n"[..]].concat(),
-            ),
+            ("checksum", wrong_checksum(&sample)),
             (
                 "old header",
                 sample
