@@ -492,28 +492,15 @@ impl Intro {
                                 )?);
                             }
                             timer.stage(tick_cost::TREES);
-                            if let Some(people) = &view.people {
-                                changed.extend(people.reframe(
-                                    &mut view.scene,
-                                    view.camera,
-                                    u32::from(view.settings_menu.graphics.distance),
-                                )?);
-                            }
                             let distance = u32::from(view.settings_menu.graphics.distance);
-                            if let Some(vehicles) = &view.vehicles {
-                                changed.extend(vehicles.reframe(
-                                    &mut view.scene,
-                                    view.camera,
-                                    distance,
-                                )?);
-                            }
-                            if let Some(transport) = &view.transport {
-                                changed.extend(transport.reframe(
-                                    &mut view.scene,
-                                    view.camera,
-                                    distance,
-                                )?);
-                            }
+                            changed.extend(draw::world_sessions::ActorReframes::ALL.apply(
+                                &mut view.scene,
+                                view.camera,
+                                distance,
+                                view.people.as_ref(),
+                                view.vehicles.as_ref(),
+                                view.transport.as_ref(),
+                            )?);
                             timer.stage(tick_cost::ACTORS);
                             let star_detail = view.normal_star_detail();
                             let changed = normal_city_scene_updates(
@@ -565,6 +552,8 @@ impl Intro {
                             )?;
                             timer.stage(tick_cost::CAMERAS);
                             timer.finish(draws, vertices);
+                            // This pass rebuilt the actor draws from their latest layers.
+                            self.actor_reframes = Default::default();
                             view.environment_tick = tick;
                             view.environment_time = Some((hour, counter));
                         }

@@ -52,3 +52,10 @@ pub fn confirmation(delete: bool) -> View {
     });
     view
 }
+
+/// A visible Save dialog with its Save As name entry modal open.
+pub fn naming() -> View {
+    let mut view = view(0);
+    view.modal = Some(Modal::Name);
+    view
+}

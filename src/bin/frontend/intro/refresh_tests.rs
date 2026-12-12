@@ -937,3 +937,13 @@ fn demolition_keeps_parent_selection_through_frame_dust_and_empty_lot() {
         })
     );
 }
+
+#[test]
+fn a_refresh_requested_before_the_city_was_retired_is_dropped() {
+    // Result screen Ok: the city is retired in the same pass that carries a
+    // refresh request from the session replies (#1591: 'no city is open').
+    assert!(refresh_still_wanted(true, true));
+    assert!(!refresh_still_wanted(true, false));
+    assert!(!refresh_still_wanted(false, true));
+    assert!(!refresh_still_wanted(false, false));
+}

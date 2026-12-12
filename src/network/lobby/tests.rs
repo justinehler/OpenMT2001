@@ -484,3 +484,86 @@ fn name_request_decoder_rejects_hostile_blobs_and_extra_row_targets() {
     bytes[8..12].copy_from_slice(&length.to_le_bytes());
     assert!(codec::decode(&bytes).is_err());
 }
+
+#[test]
+fn duplicate_join_and_rename_names_receive_distinct_numbers_within_limit() {
+    let mut lobby = Snapshot::host(settings(), b"player".to_vec(), 0).unwrap();
+    // Two joiners using the same default name become "player 2" and "player 3".
+    for (peer, token) in [(1, 1), (2, 2)] {
+        lobby
+            .request(
+                peer,
+                Request::Join {
+                    name: b"player".to_vec(),
+                    token,
+                    release: crate::executable::release::Release::V1_4,
+                },
+            )
+            .unwrap();
+    }
+    assert_eq!(lobby.rows[0].player.name, b"player");
+    assert_eq!(lobby.rows[1].player.name, b"player 2");
+    assert_eq!(lobby.rows[2].player.name, b"player 3");
+
+    // Case-insensitive collision and reusing a freed number after departure.
+    lobby.remove(1).unwrap();
+    lobby
+        .request(
+            3,
+            Request::Join {
+                name: b"Player".to_vec(),
+                token: 3,
+                release: crate::executable::release::Release::V1_4,
+            },
+        )
+        .unwrap();
+    assert_eq!(lobby.rows[1].player.name, b"Player 2");
+
+    // A 31-byte duplicate name trims the stem to stay within the 31-byte wire limit.
+    let long = vec![b'a'; 31];
+    lobby
+        .request(
+            4,
+            Request::Join {
+                name: long.clone(),
+                token: 4,
+                release: crate::executable::release::Release::V1_4,
+            },
+        )
+        .unwrap();
+    lobby
+        .request(
+            5,
+            Request::Join {
+                name: long.clone(),
+                token: 5,
+                release: crate::executable::release::Release::V1_4,
+            },
+        )
+        .unwrap();
+    let row4 = lobby.local_row(4).unwrap();
+    let row5 = lobby.local_row(5).unwrap();
+    assert_eq!(lobby.rows[row4].player.name, long);
+    assert_eq!(lobby.rows[row5].player.name.len(), 31);
+    assert!(lobby.rows[row5].player.name.ends_with(b" 2"));
+
+    // Renaming to another player's name is disambiguated; changing own case is kept.
+    lobby
+        .request(
+            2,
+            Request::Name {
+                name: b"player".to_vec(),
+            },
+        )
+        .unwrap();
+    assert_eq!(lobby.rows[2].player.name, b"player 3");
+    lobby
+        .request(
+            0,
+            Request::Name {
+                name: b"PLAYER".to_vec(),
+            },
+        )
+        .unwrap();
+    assert_eq!(lobby.rows[0].player.name, b"PLAYER");
+}

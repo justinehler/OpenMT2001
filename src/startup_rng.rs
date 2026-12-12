@@ -56,7 +56,21 @@ impl Snapshot {
     /// After CRT construction, before dynamic player/account registration.
     /// Includes the process-node alias at 0x4e55b6. No wall clock or replay policy.
     pub fn from_seed(seed: u32) -> Self {
-        let (states, process, last_seed) = reseed(seed, REFERENCES);
+        Self::from_seed_with_extra_nodes(seed, 0)
+    }
+
+    /// Reseed the 30 static CRT streams followed by `extra_nodes` dynamic RNG
+    /// nodes still linked from an earlier city in the same process (#1537).
+    /// 0x4b9fa0 reseeds (0x4b9fbf..0x4b9fd9) before 0x4b9d40 -> 0x48ce00
+    /// destroys the previous game's players, so each leftover player stream
+    /// advances the master stream once before the new game's players register.
+    /// The 29 non-process static streams are unaffected.
+    pub fn from_seed_with_extra_nodes(seed: u32, extra_nodes: usize) -> Self {
+        let (mut states, mut process, last_seed) = reseed(seed, REFERENCES);
+        for _ in 0..extra_nodes {
+            process[0] = process[0].wrapping_mul(process[1]).wrapping_add(process[2]);
+        }
+        states[REFERENCES.iter().position(|&r| r == PROCESS).unwrap()] = process[0];
         Self {
             states,
             process,
@@ -186,6 +200,60 @@ mod tests {
             })
             .unwrap();
         assert_eq!(crate::player_manager::word(&bytes, 0), 27254);
+    }
+
+    #[test]
+    fn leftover_player_nodes_leave_other_static_streams_intact_and_step_master() {
+        let first = Snapshot::from_seed(0x12345678);
+        for extra in [1usize, 3, 5, 11] {
+            // Directly model a registry with `extra` dynamic player RNG nodes
+            // linked after TAIL and verify `from_seed_with_extra_nodes` matches.
+            let mut full = REFERENCES.to_vec();
+            for i in 0..extra {
+                full.push(0x2000_0000 + i as u32 * 0x1000);
+            }
+            let mut registry = crate::player_manager::RandomRegistry {
+                process: [0, 0x343fd, 0x269ec3],
+                head: full[0],
+                tail: *full.last().unwrap(),
+            };
+            let mut direct_states = vec![0u32; full.len()];
+            let mut last_seed = 0;
+            registry
+                .reseed_with_process_node(
+                    0x12345678,
+                    &mut last_seed,
+                    Some(PROCESS),
+                    |reference, state| {
+                        let index = full
+                            .iter()
+                            .position(|&value| value == reference)
+                            .ok_or("unknown RNG node")?;
+                        direct_states[index] = state;
+                        Ok(full.get(index + 1).copied().unwrap_or(0))
+                    },
+                )
+                .unwrap();
+            let second = Snapshot::from_seed_with_extra_nodes(0x12345678, extra);
+            assert_eq!(second.process, registry.process);
+            assert_eq!(second.state(PROCESS), registry.process[0]);
+            assert_eq!(second.last_seed, last_seed);
+            assert_ne!(second.process[0], first.process[0]);
+            for (i, &reference) in REFERENCES.iter().enumerate() {
+                if reference != PROCESS {
+                    assert_eq!(
+                        second.state(reference),
+                        direct_states[i],
+                        "static stream {reference:#x} must match direct traversal"
+                    );
+                    assert_eq!(
+                        second.state(reference),
+                        first.state(reference),
+                        "static stream {reference:#x} must match first start"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

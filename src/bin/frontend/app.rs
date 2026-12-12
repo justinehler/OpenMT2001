@@ -898,7 +898,7 @@ impl App {
                         &event.logical_key,
                         event.state,
                         self.modifiers,
-                        intro.chat_text_focused(),
+                        intro.text_focused(),
                         *is_synthetic,
                     ) {
                         Some(InspectionKey::Named(key)) => {

@@ -100,6 +100,13 @@ impl Retry {
     }
 }
 
+/// A refresh asked for earlier in the frame is only still wanted while a city
+/// is open: the result screen's menu return retires the city in the same draw
+/// pass, and a refresh request without a city is an error (`no city is open`).
+pub(super) fn refresh_still_wanted(requested: bool, city_open: bool) -> bool {
+    requested && city_open
+}
+
 /// Every city-exit route uses this same cancellation/retirement boundary.
 /// Initial loads are independent of a refresh and keep their reply receiver.
 pub(super) fn retire(

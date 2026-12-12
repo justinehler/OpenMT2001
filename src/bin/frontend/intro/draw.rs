@@ -829,6 +829,7 @@ impl Intro {
         self.sync_management_selection()?;
         self.poll_planning()?;
         let refresh = self.poll_session_replies()?;
+        self.flush_actor_reframes()?;
         let counter = self
             .assets
             .process_runtime
@@ -859,7 +860,10 @@ impl Intro {
         if self.draw_result(presenter)? {
             return Ok(());
         }
-        if refresh {
+        // `draw_result` may have retired the city this very frame (the
+        // statistics Ok returns to the level list), after the session replies
+        // above asked for a refresh: there is nothing left to refresh then.
+        if super::refresh::refresh_still_wanted(refresh, self.inspection.is_some()) {
             self.refresh_fresh_city()?;
         }
         if self.draw_auction(presenter)? {

@@ -79,7 +79,7 @@ impl Intro {
                 view.adjustment = None;
                 return Ok(());
             }
-            close = state.poll_edits(|target, action, reply| {
+            close = state.poll_edits(|target, action, steps, reply| {
                 view._fresh_session
                     .as_ref()
                     .ok_or("Business session unavailable")?
@@ -87,6 +87,7 @@ impl Intro {
                         FreshRequest::EditBusiness {
                             target,
                             action,
+                            steps,
                             reply,
                         },
                         openmt2001::stall_site!("channel send"),

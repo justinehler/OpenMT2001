@@ -43,6 +43,10 @@ impl PanelTransition {
     }
 }
 
+/// Most 50 Hz services (0.5 s) one redraw replays for a held arrow, so a
+/// stalled frame, or a counter reset under the hold, cannot run a value away.
+pub const HELD_CATCH_UP_TICKS: u32 = 25;
+
 /// Original 443360 mode 4: pulse on press, skip held counts 1..=10,
 /// then pulse on every input service. Release and cancellation are silent.
 #[derive(Clone, Copy, Default)]

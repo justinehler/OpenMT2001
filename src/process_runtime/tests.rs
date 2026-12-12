@@ -473,3 +473,41 @@ fn check_original_process_schema(bytes: &[u8], expected_canonical: bool) {
         "resolved 22 process loader fields; canonical layout: {canonical}; typed constructor and retained-owner products match"
     );
 }
+
+#[test]
+fn second_game_in_one_process_steps_master_rng_past_leftover_players() {
+    let process = fixture();
+    // Game 1 (fresh process): 0 leftover player nodes, matches Snapshot::from_seed.
+    let game1 = process.reseed_city(42).unwrap();
+    let fresh = crate::startup_rng::Snapshot::from_seed(42);
+    assert_eq!(game1.process, fresh.process);
+    assert_eq!(game1.states, fresh.states);
+    // Suppose Game 1 had 1 human (1 node) + 2 AI (4 nodes) = 5 player RNG nodes.
+    process.set_live_player_rng_nodes(5).unwrap();
+
+    // Game 2 in the same process: reseed walks those 5 leftover player nodes
+    // before world reset destroys them, so players register after 5 extra steps
+    // while the 29 non-process static streams stay identical to Game 1.
+    let game2 = process.reseed_city(42).unwrap();
+    let expected2 = crate::startup_rng::Snapshot::from_seed_with_extra_nodes(42, 5);
+    assert_eq!(game2.process, expected2.process);
+    assert_ne!(game2.process[0], fresh.process[0]);
+    for &reference in &crate::startup_rng::REFERENCES {
+        if reference != crate::startup_rng::PROCESS {
+            assert_eq!(game2.state(reference), fresh.state(reference));
+        }
+    }
+    // Suppose Game 2 had 1 human + 1 AI = 3 player RNG nodes.
+    process.set_live_player_rng_nodes(3).unwrap();
+
+    // Game 3 (connected path): depends only on Game 2's 3 nodes, not Game 1's 5.
+    process.select_connected_seed(42).unwrap();
+    let game3 = process.reseed_connected_city().unwrap();
+    let expected3 = crate::startup_rng::Snapshot::from_seed_with_extra_nodes(42, 3);
+    assert_eq!(game3.process, expected3.process);
+    assert_ne!(game3.process[0], game2.process[0]);
+
+    // If Game 3 failed before constructing players, the next start sees 0 nodes.
+    let game4 = process.reseed_city(42).unwrap();
+    assert_eq!(game4.process, fresh.process);
+}

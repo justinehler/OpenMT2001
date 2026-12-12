@@ -1458,6 +1458,8 @@ enum FreshRequest {
     EditBusiness {
         target: crate::business_edit::Target,
         action: crate::business_edit::Action,
+        /// Identical repeat pulses of a held arrow, applied in one round trip.
+        steps: u32,
         reply: mpsc::Sender<Result<[u8; 544], String>>,
     },
     ReportActivity(openmt2001::business_report::activity::Subscription),
@@ -1903,6 +1905,8 @@ pub struct Intro {
     loading_skirmish: bool,
     refreshing_fresh: bool,
     refresh_retry: refresh::Retry,
+    /// Actor layers replaced this frame whose scene draws still await a rebuild.
+    actor_reframes: draw::world_sessions::ActorReframes,
     inspection: Option<Inspection>,
     audio_levels: crate::settings_menu::Levels,
     graphics_levels: crate::settings_menu::GraphicsLevels,
@@ -2427,6 +2431,7 @@ impl Intro {
             loading_skirmish: false,
             refreshing_fresh: false,
             refresh_retry: refresh::Retry::default(),
+            actor_reframes: Default::default(),
             inspection: None,
             camera_physical: camera_live::PhysicalInput::default(),
             pause_keys: pause_keys::Input::default(),
