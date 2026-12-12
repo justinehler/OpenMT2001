@@ -2092,11 +2092,23 @@ impl Assets {
         // Font3 titles in 440540's default colour; the third label heads the
         // amount and has no value.
         let page = report_text::LeasePage::new(self.bounds);
-        for ((bounds, align), (label, value)) in page.labels.into_iter().zip([
-            (54, Some(owner_name)),
-            (55, Some(self.money(panel.minimum)?)),
-            (if inspection.owned { 57 } else { 56 }, None),
-        ]) {
+        let active = panel.visible == 1 && panel.action_visible != 0;
+        for (row, ((bounds, align), (label, value))) in page
+            .labels
+            .into_iter()
+            .zip([
+                (54, Some(owner_name)),
+                (55, Some(self.money(panel.minimum)?)),
+                (if inspection.owned { 57 } else { 56 }, None),
+            ])
+            .enumerate()
+        {
+            // 401300 renders the price heading (label 4) only with the offer
+            // controls active; while the auction notice stands in for them the
+            // owner and guide-price rows stay and the heading goes.
+            if row == 2 && !active {
+                continue;
+            }
             report_text::paint_title(
                 fonts,
                 &self.tab,
@@ -2116,7 +2128,7 @@ impl Assets {
                 )?;
             }
         }
-        if panel.visible == 1 && panel.action_visible != 0 {
+        if active {
             let mut backing = Surface::solid();
             backing.rect(page.backing, [0xcc183088; 4]);
             surfaces.push(backing);
@@ -8533,6 +8545,10 @@ mod fidelity_tests;
 #[cfg(test)]
 #[path = "locator/people_entry_tests.rs"]
 mod people_entry_tests;
+
+#[cfg(test)]
+#[path = "locator/offer_heading_tests.rs"]
+mod offer_heading_tests;
 
 fn finance_player_name(
     state: &crate::player_info::State,
