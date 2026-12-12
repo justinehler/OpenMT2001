@@ -268,6 +268,7 @@ impl Route {
         self.roster_panel.apply_board(board)
     }
 
+    #[allow(dead_code)]
     pub fn new(
         index: &openmt2001::archive::ArchiveIndex,
         archive: &[u8],
@@ -276,14 +277,31 @@ impl Route {
         strings: &[&[u8]],
         executable: &[u8],
     ) -> Result<Self, String> {
+        let image = openmt2001::pe::PeImage::parse(executable)?;
+        Self::new_with_image(
+            index, archive, installer, scripts, strings, executable, &image,
+        )
+    }
+
+    pub fn new_with_image(
+        index: &openmt2001::archive::ArchiveIndex,
+        archive: &[u8],
+        installer: &Path,
+        scripts: &Path,
+        strings: &[&[u8]],
+        executable: &[u8],
+        image: &openmt2001::pe::PeImage<'_>,
+    ) -> Result<Self, String> {
         let map = strings.first().ok_or("Missing language mapping")?.to_vec();
-        let roster_panel =
-            roster::RosterPanel::new(index, archive, installer, strings, executable, 0xbb000a28)?;
+        let roster_panel = roster::RosterPanel::new_with_image(
+            index, archive, installer, strings, image, 0xbb000a28,
+        )?;
         let token_names = roster_panel.token_names(|g| decode(&map, g))?;
-        let mut setup_panel =
-            setup::SetupPanel::new(index, archive, installer, strings, executable, 0xbb000a28)?;
+        let mut setup_panel = setup::SetupPanel::new_with_image(
+            index, archive, installer, strings, image, 0xbb000a28,
+        )?;
         setup_panel.network_mode();
-        let map_notices = openmt2001::pe::PeImage::parse(executable)?
+        let map_notices = image
             .game_data()?
             .get(MAP_TRANSFER_NOTICES)
             .cloned()
@@ -296,7 +314,7 @@ impl Route {
             visible: false,
             notice: None,
             notices: Vec::new(),
-            release: Release::identify(executable),
+            release: image.release(),
             page: Page::Browser,
             browser: Browser::default(),
             browser_input: BrowserInput::default(),

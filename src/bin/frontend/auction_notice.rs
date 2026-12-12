@@ -159,6 +159,17 @@ impl Assets {
         strings: &[&[u8]],
         exe: &[u8],
     ) -> Result<Self, String> {
+        let image = PeImage::parse(exe)?;
+        Self::load_with_image(index, archive, installer, strings, &image)
+    }
+
+    pub fn load_with_image(
+        index: &ArchiveIndex,
+        archive: &[u8],
+        installer: &Path,
+        strings: &[&[u8]],
+        image: &PeImage<'_>,
+    ) -> Result<Self, String> {
         let payload = |name: &str| -> Result<&[u8], String> {
             let entry = index
                 .find(name)
@@ -167,7 +178,6 @@ impl Assets {
                 .get(entry.offset as usize..(entry.offset + entry.length) as usize)
                 .ok_or("Auction asset range".into())
         };
-        let image = PeImage::parse(exe)?;
         let name = "gamedata2/brand_new_panels/new_auction_external_timer3.tm";
         let mesh = CachedMesh::parse(payload(name)?)?;
         if mesh.frames != 2 {

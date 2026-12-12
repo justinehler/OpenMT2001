@@ -47,6 +47,7 @@ fn saved_auction_worker_rebuilds_and_saves() {
         directory: read("OPENMT2001_ARCHIVE_DIR"),
         archive: read("OPENMT2001_ARCHIVE_BIN"),
         suncols: read("OPENMT2001_SUNCOLS"),
+        shared_assets: Default::default(),
     });
     let camera = CameraSample {
         eye: [100., 120., 100.],

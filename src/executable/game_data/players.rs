@@ -9,6 +9,7 @@ use crate::{
     game_data::{GameItem, ItemKey, players::*},
     gameplay_values,
 };
+#[cfg(test)]
 use sha2::{Digest, Sha256};
 
 pub(super) struct Anchor {
@@ -211,7 +212,7 @@ fn project(
     )
 }
 pub(super) fn extract(raw: &RawPe<'_>, builder: &mut StoreBuilder) -> Result<(), String> {
-    let hash = format!("{:x}", Sha256::digest(raw.file_bytes()));
+    let hash = raw.sha256_hex();
     let known = KNOWN.iter().find(|(known, _)| *known == hash);
     let fast: [Result<SourceSpan, Absence>; 5] = std::array::from_fn(|i| {
         let offset = known

@@ -155,13 +155,9 @@ pub(crate) fn script_callbacks(raw: &RawPe<'_>) -> Result<ScriptCallbacks> {
 // Unknown copies always use structural discovery; no short-region digest exists.
 fn known_callbacks(raw: &RawPe<'_>) -> Option<Result<ScriptCallbacks>> {
     use super::schema::{CanonicalSpan, CanonicalVa, FileOffset, SourceSpan};
-    use sha2::{Digest, Sha256};
-    let hash: [u8; 32] = Sha256::digest(raw.file_bytes()).into();
+    let hash: [u8; 32] = raw.sha256();
     let older = hash == super::known::V13.sha256;
-    if !older
-        && format!("{:x}", Sha256::digest(raw.file_bytes()))
-            != "1401be713210eec37f2eddfedb49afb358cc252a566c6bb0e0d6a64e1c7d4e2b"
-    {
+    if !older && hash != super::model_references::KNOWN_BUILDS[3] {
         return None;
     }
     let read = |address, len| -> Result<&[u8]> {

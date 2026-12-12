@@ -7,6 +7,7 @@ use crate::game_data::{
     Absence,
     cards::{CardRecord, CardRecords},
 };
+#[cfg(test)]
 use sha2::{Digest, Sha256};
 
 pub(super) mod category_selection;
@@ -68,7 +69,7 @@ fn decode(bytes: &[u8]) -> Option<CardRecords> {
 
 pub(crate) fn records(raw: &RawPe<'_>, fast: bool) -> Result<(CardRecords, usize), Absence> {
     if fast {
-        let hash = format!("{:x}", Sha256::digest(raw.file_bytes()));
+        let hash = raw.sha256_hex();
         if let Some((_, offset)) = KNOWN.iter().find(|(id, _)| *id == hash) {
             let source = SourceSpan {
                 offset: FileOffset(*offset),

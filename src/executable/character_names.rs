@@ -5,6 +5,7 @@ use super::{
     schema::{FileOffset, SourceSpan, UserVa},
     text::NativeTextRow,
 };
+#[cfg(test)]
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 
@@ -41,7 +42,7 @@ impl CharacterNameBindings {
 }
 /// The ten 40-byte character descriptors, whose name rows identify them.
 pub(crate) fn table<'a>(raw: &'a RawPe<'_>) -> Result<&'a [u8], String> {
-    let digest = format!("{:x}", Sha256::digest(raw.file_bytes()));
+    let digest = raw.sha256_hex();
     if let Some((_, offset)) = KNOWN.iter().find(|(hash, _)| *hash == digest)
         && let Ok(bytes) = raw.file_at(SourceSpan {
             offset: FileOffset(*offset),

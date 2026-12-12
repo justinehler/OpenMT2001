@@ -174,6 +174,17 @@ impl Assets {
         strings: &[&[u8]],
         executable: &[u8],
     ) -> Result<Self, String> {
+        let image = openmt2001::pe::PeImage::parse(executable)?;
+        Self::load_with_image(index, archive, installer, strings, &image)
+    }
+
+    pub fn load_with_image(
+        index: &ArchiveIndex,
+        archive: &[u8],
+        installer: &Path,
+        strings: &[&[u8]],
+        image: &openmt2001::pe::PeImage<'_>,
+    ) -> Result<Self, String> {
         let payload = |name: &str| {
             let entry = index
                 .find(name)
@@ -238,7 +249,6 @@ impl Assets {
             .collect::<Result<Vec<_>, _>>()?
             .try_into()
             .map_err(|_| "Stats font count")?;
-        let image = openmt2001::pe::PeImage::parse(executable)?;
         let characters = image
             .game_data()?
             .get(openmt2001::game_data::front_end::CHARACTER_RECORDS)

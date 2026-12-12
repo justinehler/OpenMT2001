@@ -8,7 +8,6 @@ use crate::game_data::{
     Absence, GameItem, ItemKey, Requirement, SourceId, StoreBuilder, presentation::*,
 };
 use crate::gameplay_values;
-use sha2::{Digest, Sha256};
 use std::{collections::BTreeSet, sync::OnceLock};
 
 // Whole-file identities and offsets only. Zero means no verified fast path.
@@ -43,7 +42,7 @@ struct References {
 }
 impl<'a> Source<'a> {
     fn new(raw: &'a RawPe<'a>) -> Self {
-        let hash = format!("{:x}", Sha256::digest(raw.file_bytes()));
+        let hash = raw.sha256_hex();
         let known = KNOWN
             .iter()
             .find(|(h, _)| *h == hash)

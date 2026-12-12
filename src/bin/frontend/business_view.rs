@@ -148,6 +148,17 @@ impl Assets {
         strings: &[&[u8]],
         exe: &[u8],
     ) -> Result<Self, String> {
+        let image = PeImage::parse(exe)?;
+        Self::load_with_image(index, archive, installer, strings, &image)
+    }
+
+    pub fn load_with_image(
+        index: &ArchiveIndex,
+        archive: &[u8],
+        installer: &Path,
+        strings: &[&[u8]],
+        image: &PeImage<'_>,
+    ) -> Result<Self, String> {
         let payload = |n: &str| -> Result<&[u8], String> {
             let e = index
                 .find(n)
@@ -159,12 +170,11 @@ impl Assets {
         let name = "gamedata2/brand_new_panels/main_panel_v2.tm";
         let (base, _) = ui::panel_frame_base(index, archive, name, &(0..9).collect::<Vec<_>>(), 9)?;
         let mesh = CachedMesh::parse(payload(name)?)?;
-        let image = PeImage::parse(exe)?;
         // 4087c2 uses neutral owner gray when the building has no owner.
         let mut title_backgrounds = vec![ui::mpp_background_title(
             &mesh,
             9,
-            &image,
+            image,
             Some([0xff808080, 0xff808080, 0x55808080, 0x55808080]),
         )?];
         for character in 0..10 {
@@ -179,7 +189,7 @@ impl Assets {
             title_backgrounds.push(ui::mpp_background_title(
                 &mesh,
                 9,
-                &image,
+                image,
                 Some([color, color, faded, faded]),
             )?);
         }

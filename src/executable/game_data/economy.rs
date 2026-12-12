@@ -9,7 +9,6 @@ use crate::{
     gameplay_values,
     pe::PeImage,
 };
-use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
 mod locate;
@@ -23,7 +22,7 @@ struct Source<'a, 'b> {
 }
 impl<'a, 'b> Source<'a, 'b> {
     fn new(raw: &'a RawPe<'b>) -> Self {
-        let hash: [u8; 32] = Sha256::digest(raw.file_bytes()).into();
+        let hash: [u8; 32] = raw.sha256();
         // Whole-file identity only. Unknown files use structural discovery.
         let identity = hash
             == [

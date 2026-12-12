@@ -559,7 +559,7 @@ impl Intro {
                         return Err("scene refresh must retain its actual endpoint".into());
                     }
                     let property_install = if camera_inbox.is_some() {
-                        let image=openmt2001::pe::PeImage::parse(&self.assets.inputs.executable)?;
+                        let image = self.assets.inputs.image()?;
                         Some(camera_live::endpoint::PropertyInstall::capture(&self.assets.selection,&image)?)
                     } else {None};
                     let plan = if refreshing {

@@ -371,31 +371,25 @@ impl Assets {
         language: &Path,
         executable: &[u8],
     ) -> Result<Self, String> {
-        Self::load_impl(index, archive, installer, language, executable, None)
+        let image = openmt2001::pe::PeImage::parse(executable)?;
+        Self::load_impl(index, archive, installer, language, &image, None)
     }
     pub(crate) fn load_shared(
         index: &ArchiveIndex,
         archive: &[u8],
         installer: &Path,
         language: &Path,
-        executable: &[u8],
+        image: &openmt2001::pe::PeImage<'_>,
         shared: &crate::ui_text::resources::UiTextResources,
     ) -> Result<Self, String> {
-        Self::load_impl(
-            index,
-            archive,
-            installer,
-            language,
-            executable,
-            Some(shared),
-        )
+        Self::load_impl(index, archive, installer, language, image, Some(shared))
     }
     fn load_impl(
         index: &ArchiveIndex,
         archive: &[u8],
         installer: &Path,
         language: &Path,
-        executable: &[u8],
+        image: &openmt2001::pe::PeImage<'_>,
         shared: Option<&crate::ui_text::resources::UiTextResources>,
     ) -> Result<Self, String> {
         let entry = index
@@ -560,7 +554,6 @@ impl Assets {
                 .cloned()
                 .ok_or("Time localized entry missing".to_owned())
         };
-        let image = openmt2001::pe::PeImage::parse(executable)?;
         let panel_colors = image
             .game_data()?
             .get(openmt2001::game_data::front_end::PANEL_COLORS)

@@ -90,7 +90,9 @@ impl<'a> PeImage<'a> {
     /// The original release this executable is, by whole-file identity.
     pub fn release(&self) -> crate::executable::release::Release {
         match &self.view {
-            View::Identity { bytes, .. } => crate::executable::release::Release::identify(bytes),
+            View::Identity { raw, .. } => {
+                crate::executable::release::Release::from_digest(&raw.sha256_hex())
+            }
             View::Resolved(data) => data.release(),
         }
     }
@@ -141,7 +143,7 @@ impl<'a> PeImage<'a> {
     fn source_text_namespace(&self) -> &Option<crate::executable::text::TextNamespace> {
         use crate::executable::text::TextNamespace;
         self.text_namespace.get_or_init(|| match &self.view {
-            View::Identity { bytes, .. } => TextNamespace::for_executable(bytes),
+            View::Identity { raw, .. } => TextNamespace::for_raw(raw),
             View::Resolved(data) => data.source_text_namespace().cloned(),
         })
     }
