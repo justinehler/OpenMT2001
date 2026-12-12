@@ -41,8 +41,9 @@ pub(crate) fn initial_facade_fallback_recording(
     )?;
     let mut count = panels.textures.len();
     let mut keys = panels.cache_keys;
+    let lookup = index.lookup();
     let mut payload = |path: &str| -> Result<&[u8], String> {
-        let e = index
+        let e = lookup
             .find(path)
             .ok_or_else(|| format!("missing startup resource {path}"))?;
         let start = e.offset as usize;
@@ -70,7 +71,7 @@ pub(crate) fn initial_facade_fallback_recording(
             }
             // The original dog track contains this non-file material reference.
             //4ffb56..65 returns0 after failed source lookup; no registration.
-            if key.eq_ignore_ascii_case("standing_poses_phong3") && index.find(key).is_none() {
+            if key.eq_ignore_ascii_case("standing_poses_phong3") && lookup.find(key).is_none() {
                 continue;
             }
             let textures = TextureSet::parse(payload(key)?).map_err(|e| e.to_string())?;
@@ -156,7 +157,7 @@ pub fn cached_scenery_pages(
     records: &[SceneryTexture<'_>],
 ) -> Result<(Vec<SceneryPage>, Vec<SceneryRegion>), String> {
     scenery_pages_with_material_loader(records, |record| {
-        (std::sync::Arc::from(record.texels), record.header[0])
+        (std::borrow::Cow::Borrowed(record.texels), record.header[0])
     })
 }
 
@@ -167,9 +168,9 @@ pub fn scenery_pages(
     cached_scenery_pages(records)
 }
 
-pub(crate) fn scenery_pages_with_material_loader(
-    records: &[SceneryTexture<'_>],
-    mut material: impl FnMut(&crate::texture::TextureRecord<'_>) -> (std::sync::Arc<[u8]>, u32),
+pub(crate) fn scenery_pages_with_material_loader<'a>(
+    records: &[SceneryTexture<'a>],
+    mut material: impl FnMut(&crate::texture::TextureRecord<'a>) -> (std::borrow::Cow<'a, [u8]>, u32),
 ) -> Result<(Vec<SceneryPage>, Vec<SceneryRegion>), String> {
     let inputs: Vec<_> = records
         .iter()
@@ -391,12 +392,13 @@ fn startup_textures<'a>(
         display_width,
         ranges.as_deref_mut(),
     )?;
+    let lookup = index.lookup();
     if let Some(ranges) = ranges.as_deref_mut() {
         for optional in [
             crate::city_light_locators::PATH,
             crate::city_light_locators::LANDING_PATH,
         ] {
-            if let Some(entry) = index.find(optional) {
+            if let Some(entry) = lookup.find(optional) {
                 let start = entry.offset as usize;
                 let end = (entry.offset + entry.length) as usize;
                 if end <= archive.len() {
@@ -423,13 +425,15 @@ fn startup_textures<'a>(
             dedicated: false,
         })
         .collect();
+    let mut transport_refs: Option<crate::executable::model_references::TransportModelReferences> =
+        None;
     for &(group, padding, paths) in SCENERY_STARTUP_MESHES {
-        let names = paths.names(image)?;
+        let names = paths.names(image, &mut transport_refs)?;
         for path in names {
             if crate::city_light_locators::skip_unavailable_startup_mesh(&path, index, archive) {
                 continue;
             }
-            let Some(entry) = index.find(&path) else {
+            let Some(entry) = lookup.find(&path) else {
                 let feature = match paths {
                     StartupPaths::AmbientAlias(_) => {
                         crate::content_notice::Feature::TransportModels
@@ -464,7 +468,7 @@ fn startup_textures<'a>(
                 if key.to_ascii_lowercase().contains(".gtd") {
                     return Err("unsupported scenery GTD model reference".into());
                 }
-                let Some(entry) = index.find(key) else {
+                let Some(entry) = lookup.find(key) else {
                     // Original004ffb56..65 returns0 without registration.
                     if key.eq_ignore_ascii_case("standing_poses_phong3")
                         || key.eq_ignore_ascii_case("maya_models_white4by4.tt")
@@ -503,7 +507,7 @@ fn startup_textures<'a>(
     // Original004ffdcb..004ffdda merges only bit2 before004ffde0 selects a page.
     for record in &mut result {
         if let Some(name) = &record.name {
-            let entry = index.find(name).ok_or("missing scenery cache metadata")?;
+            let entry = lookup.find(name).ok_or("missing scenery cache metadata")?;
             let cache_flags = (entry.metadata[4] >> 16) | (entry.metadata[5] << 16);
             record.texture.header[0] |= cache_flags & 2;
             record.dedicated = record.texture.header[0] & 2 != 0;
@@ -556,10 +560,23 @@ impl StartupPaths {
             _ => return Ok(None),
         }))
     }
-    fn names(self, image: &PeImage<'_>) -> Result<Vec<String>, String> {
+    fn names(
+        self,
+        image: &PeImage<'_>,
+        transport_refs: &mut Option<crate::executable::model_references::TransportModelReferences>,
+    ) -> Result<Vec<String>, String> {
         use crate::executable::model_references::{
             PeopleModelReferences, RoadModelReferences, TransportModelReferences,
         };
+        fn get_transport<'a>(
+            slot: &'a mut Option<TransportModelReferences>,
+            image: &PeImage<'_>,
+        ) -> Result<&'a TransportModelReferences, String> {
+            if slot.is_none() {
+                *slot = Some(TransportModelReferences::extract(image.raw())?);
+            }
+            Ok(slot.as_ref().unwrap())
+        }
         let named = match self {
             StartupPaths::Roofs => {
                 return Ok(image
@@ -583,18 +600,17 @@ impl StartupPaths {
                     .texture_registration
                     .into(),
             ),
-            StartupPaths::Ambient => Some(
-                TransportModelReferences::extract(image.raw())?
-                    .ambient
-                    .into(),
-            ),
+            StartupPaths::Ambient => {
+                Some(get_transport(transport_refs, image)?.ambient.clone().into())
+            }
             StartupPaths::Transport => Some(
-                TransportModelReferences::extract(image.raw())?
+                get_transport(transport_refs, image)?
                     .vehicles
+                    .clone()
                     .into(),
             ),
             StartupPaths::AmbientAlias(row) => Some(vec![
-                TransportModelReferences::extract(image.raw())?.ambient[row].clone(),
+                get_transport(transport_refs, image)?.ambient[row].clone(),
             ]),
             _ => return Ok(self.scene_names(image)?.unwrap_or_default()),
         };
@@ -884,8 +900,9 @@ mod tests {
         let mut indexed: std::collections::BTreeSet<_> =
             legacy.iter().map(|key| key.to_ascii_lowercase()).collect();
         let mut queries = 0;
+        let mut transport_refs = None;
         for &(_, _, paths) in super::SCENERY_STARTUP_MESHES {
-            for path in paths.names(&image).unwrap() {
+            for path in paths.names(&image, &mut transport_refs).unwrap() {
                 let entry = index.find(&path).unwrap();
                 let mesh = crate::mesh::CachedMesh::parse(
                     &archive[entry.offset as usize..(entry.offset + entry.length) as usize],

@@ -1278,3 +1278,97 @@ fn static_assembly_caches_rebuild_matches_cold_and_reduces_wall_time() {
         .join()
         .unwrap();
 }
+
+/// Startup-seeded and transition-retained `SharedCityAssets` must produce
+/// bit-identical snapshots to a fully cold `SnapshotCache::default()` on both
+/// the first city load and subsequent city transitions, and must invalidate
+/// cached entries when immutable source inputs change.
+#[test]
+#[ignore = "requires original developed save and graphics assets"]
+fn seeded_shared_city_assets_match_cold_across_transitions() {
+    std::thread::Builder::new()
+        .stack_size(64 * 1024 * 1024)
+        .spawn(|| {
+            let scratch = openmt2001::fixtures::ScratchDirectory::new("SHARED_CITY_ASSETS");
+            let path = openmt2001::fixtures::path;
+
+            let startup_started = Instant::now();
+            let assets = Assets::load(Paths {
+                offline_seed: None,
+                compatibility: crate::compatibility::Mode::Modern,
+                installer: path("INSTALLER"),
+                ffmpeg: openmt2001::fixtures::ffmpeg(),
+                scene: path("SCENE"),
+                executable: path("EXE"),
+                map: path("INTRO_MAP"),
+                quality: Some("low".into()),
+                language: path("LANGUAGE"),
+                profile_root: scratch.0.join("profiles"),
+                save_root: scratch.0.join("saves"),
+            })
+            .unwrap();
+            let startup_elapsed = startup_started.elapsed();
+            let inputs = &assets.inputs;
+
+            let save_path = scratch.0.join("developed.sav");
+            fs::copy(openmt2001::fixtures::path("DEVELOPED_2010_SAVE"), &save_path).unwrap();
+            let camera = CameraSample {
+                eye: [0., 180., 220.],
+                target: [0.; 3],
+                up: [0., 1., 0.],
+                vertical_fov: 45.,
+            };
+
+            let load1_started = Instant::now();
+            let mut cache1 = inputs.seeded_snapshot_cache();
+            let (loaded1, session1) =
+                inputs.saved_preview(&save_path, camera, &mut cache1).unwrap();
+            let load1_elapsed = load1_started.elapsed();
+            inputs.publish_shared_assets(&cache1);
+            let fp1 = fingerprint(loaded1.full_scene());
+            drop(session1);
+            drop(cache1);
+
+            let load2_started = Instant::now();
+            let mut cache2 = inputs.seeded_snapshot_cache();
+            let (loaded2, session2) =
+                inputs.saved_preview(&save_path, camera, &mut cache2).unwrap();
+            let load2_elapsed = load2_started.elapsed();
+            let fp2 = fingerprint(loaded2.full_scene());
+            drop(session2);
+            drop(cache2);
+
+            let cold_started = Instant::now();
+            let mut cold = SnapshotCache::default();
+            let (loaded_cold, _session_cold) =
+                inputs.saved_preview(&save_path, camera, &mut cold).unwrap();
+            let cold_elapsed = cold_started.elapsed();
+            let fp_cold = fingerprint(loaded_cold.full_scene());
+
+            assert_eq!(fp1, fp_cold, "startup-seeded load must match cold bit-for-bit");
+            assert_eq!(fp2, fp_cold, "transition-seeded load must match cold bit-for-bit");
+
+            // Mutating an immutable source input must invalidate shared entries.
+            let mut mutated = (**inputs).clone();
+            mutated.directory.push(0);
+            let seeded_mutated = mutated.seeded_snapshot_cache();
+            assert!(
+                seeded_mutated.appearance_assets.is_none()
+                    && seeded_mutated.static_details.is_none()
+                    && seeded_mutated.people.is_none()
+                    && seeded_mutated.vehicles.is_none()
+                    && seeded_mutated.transport.is_none()
+                    && seeded_mutated.trees.is_none()
+                    && seeded_mutated.scaffolds.is_none(),
+                "mutated source inputs must invalidate cached shared city resources"
+            );
+            drop(seeded_mutated);
+
+            eprintln!(
+                "SHARED_CITY_ASSETS startup={startup_elapsed:?}, load1_seeded={load1_elapsed:?}, load2_transition={load2_elapsed:?}, cold={cold_elapsed:?}"
+            );
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}

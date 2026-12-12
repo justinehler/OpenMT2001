@@ -9,7 +9,6 @@ use crate::{
     },
     pe::PeImage,
 };
-use sha2::{Digest, Sha256};
 
 #[derive(Clone, Copy)]
 pub(super) struct Table {
@@ -107,7 +106,7 @@ fn locate<'a>(image: &'a PeImage<'_>, table: Table) -> Result<&'a [u8], Absence>
             .ok_or(Absence::Malformed);
     }
     let raw = image.raw();
-    let hash: [u8; 32] = Sha256::digest(raw.file_bytes()).into();
+    let hash: [u8; 32] = raw.sha256();
     if let Some(family) = known::find(&hash).and_then(|build| {
         build
             .families

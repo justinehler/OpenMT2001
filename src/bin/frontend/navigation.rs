@@ -31,13 +31,21 @@ impl Navigation {
         executable: &[u8],
         images: &crate::ui_text::images::Images,
     ) -> Result<Self, String> {
+        let image = PeImage::parse(executable)?;
+        Self::load_shared_with_image(index, archive, &image, images)
+    }
+    pub fn load_shared_with_image(
+        index: &ArchiveIndex,
+        archive: &[u8],
+        image: &PeImage<'_>,
+        images: &crate::ui_text::images::Images,
+    ) -> Result<Self, String> {
         let (mut surfaces, regions) = ui::panel_base(
             index,
             archive,
             "gamedata2\\brand_new_panels\\new_nav_bottom.tm",
             &[],
         )?;
-        let image = PeImage::parse(executable)?;
         // Original425120 resolves NAV_BACKING_MAIN (original region0);
         //425440 fills it at depth0.5 before the three textured controls.
         let mut backing = Surface::solid();

@@ -22,7 +22,7 @@ fn capture_saved_preview_manager_stats() {
             character_names:crate::fresh_city::character_names(&openmt2001::pe::PeImage::parse(&executable).unwrap(),&language).unwrap(),
             installer:parameter.parent().unwrap().parent().unwrap().to_path_buf(),language,
             maps:openmt2001::fixtures::path("MAP").parent().unwrap().to_path_buf(),
-            executable,build_file:read("OPENMT2001_BUILD_FILE"),directory:read("OPENMT2001_ARCHIVE_DIR"),archive:read("OPENMT2001_ARCHIVE_BIN"),suncols:read("OPENMT2001_SUNCOLS")};
+            executable,build_file:read("OPENMT2001_BUILD_FILE"),directory:read("OPENMT2001_ARCHIVE_DIR"),archive:read("OPENMT2001_ARCHIVE_BIN"),suncols:read("OPENMT2001_SUNCOLS"),shared_assets:Default::default()};
         let index=openmt2001::archive::ArchiveIndex::parse(&inputs.directory,inputs.archive.len() as u64).unwrap();
         let navigation=crate::navigation::Navigation::load(&index,&inputs.archive,&inputs.executable).unwrap();
         let offsets=fs::read(inputs.language.join("tycoon.off")).unwrap();let text=fs::read(inputs.language.join("tycoon.bin")).unwrap();
@@ -89,6 +89,7 @@ fn capture_saved_preview_strategic_composition() {
             executable, build_file: read("OPENMT2001_BUILD_FILE"),
             directory: read("OPENMT2001_ARCHIVE_DIR"),
             archive: read("OPENMT2001_ARCHIVE_BIN"), suncols: read("OPENMT2001_SUNCOLS"),
+            shared_assets: Default::default(),
         };
         let image = openmt2001::pe::PeImage::parse(&inputs.executable).unwrap();
         let index = openmt2001::archive::ArchiveIndex::parse(&inputs.directory,

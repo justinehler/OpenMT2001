@@ -311,6 +311,7 @@ fn saved_worker_rights_input_and_native_delay() {
         directory: read("OPENMT2001_ARCHIVE_DIR"),
         archive: read("OPENMT2001_ARCHIVE_BIN"),
         suncols: read("OPENMT2001_SUNCOLS"),
+        shared_assets: Default::default(),
     });
     let index =
         openmt2001::archive::ArchiveIndex::parse(&inputs.directory, inputs.archive.len() as u64)
@@ -750,6 +751,7 @@ fn original_tutorial_five_starts_with_disabled_building_rights() {
             directory: read("OPENMT2001_ARCHIVE_DIR"),
             archive: read("OPENMT2001_ARCHIVE_BIN"),
             suncols: read("OPENMT2001_SUNCOLS"),
+            shared_assets: Default::default(),
         };
         let image = openmt2001::pe::PeImage::parse(&inputs.executable).unwrap();
         let catalog = crate::campaign_store::load_catalog(&image, inputs.maps.parent().unwrap()).unwrap();

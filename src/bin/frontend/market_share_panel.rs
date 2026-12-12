@@ -62,6 +62,17 @@ impl Assets {
         strings: &[&[u8]],
         executable: &[u8],
     ) -> Result<Self, String> {
+        let image = PeImage::parse(executable)?;
+        Self::load_with_image(index, archive, installer, strings, &image)
+    }
+
+    pub fn load_with_image(
+        index: &ArchiveIndex,
+        archive: &[u8],
+        installer: &Path,
+        strings: &[&[u8]],
+        image: &PeImage<'_>,
+    ) -> Result<Self, String> {
         let payload = |name: &str| -> Result<&[u8], String> {
             let entry = index
                 .find(name)
@@ -110,7 +121,6 @@ impl Assets {
                 .map_err(|e| e.to_string())
         })
         .collect::<Result<Vec<_>, _>>()?;
-        let image = PeImage::parse(executable)?;
         let characters = image
             .game_data()?
             .get(openmt2001::game_data::front_end::CHARACTER_RECORDS)

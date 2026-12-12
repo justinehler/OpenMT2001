@@ -183,10 +183,8 @@ impl Intro {
         if credits {
             let seed = openmt2001::startup_rng::Snapshot::from_seed(seed);
             let mut random = seed.state(0x8b06e8);
-            self.credit_rows = crate::fresh_city::result::credit_lines(
-                &openmt2001::pe::PeImage::parse(&self.assets.inputs.executable)?,
-                &mut random,
-            )?;
+            self.credit_rows =
+                crate::fresh_city::result::credit_lines(&self.assets.inputs.image()?, &mut random)?;
         }
         self.opening =
             openmt2001::opening_sequence::Controller::with_credits(self.credit_rows.len());

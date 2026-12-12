@@ -8,7 +8,6 @@ use crate::game_data::{
     Absence, GameItem, ItemKey, Requirement, SourceId, StoreBuilder, transport::*,
 };
 use crate::gameplay_values;
-use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 pub(super) mod shapes;
 
@@ -38,7 +37,7 @@ struct Extractor<'a, 'b> {
 }
 impl<'a, 'b> Extractor<'a, 'b> {
     fn new(raw: &'a RawPe<'b>) -> Result<Self, Absence> {
-        let hash: [u8; 32] = Sha256::digest(raw.file_bytes()).into();
+        let hash: [u8; 32] = raw.sha256();
         // Reviewed whole-file identities only. true = canonical layout;
         // false = the existing independently checked 1.3 raw-family metadata.
         let known = if hash == super::model_references::KNOWN_BUILDS[3] {

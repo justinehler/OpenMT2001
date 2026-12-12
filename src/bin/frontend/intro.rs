@@ -263,15 +263,13 @@ impl Assets {
             ),
             capabilities.clone(),
         )?);
+        let image = openmt2001::pe::PeImage::with_game_data(&executable, &game_data)?;
         let (process_runtime, activity) =
             crate::live_host::process_runtime::startup_from_data(&game_data, source_options)?;
         // Before any profile is opened: a profile that has not chosen a board
         // starts with the one that matches this copy's language.
         crate::board_selection::use_language_default(&paths.installer, &paths.language);
-        let style = crate::block_sidewalk_labels::load_style(
-            &openmt2001::pe::PeImage::parse(&executable)?,
-            &paths.installer,
-        )?;
+        let style = crate::block_sidewalk_labels::load_style(&image, &paths.installer)?;
         let directory = read(paths.scene.content_join("archive.DIR"))?;
         let archive = read(paths.scene.content_join("archive.bin"))?;
         let maps = paths.map.parent().ok_or("intro map parent")?.to_path_buf();
@@ -280,7 +278,7 @@ impl Assets {
         let index = openmt2001::archive::ArchiveIndex::parse(&directory, archive.len() as u64)
             .map_err(|e| e.to_string())?;
         let mut ui_text = camera_live::ui_text_resources::UiTextResources::load_from_image(
-            &openmt2001::pe::PeImage::with_game_data(&executable, &game_data)?,
+            &image,
             &paths.installer,
             &paths.language,
             &index,
@@ -289,25 +287,22 @@ impl Assets {
         let cursors = Some(crate::cursor::Images::load(&index, &archive)?);
         let hardware_cursors = Some(crate::cursor::Images::load_hardware(&paths.installer)?);
         let mut ui_images = camera_live::process_images::Images::load_from_image(
-            &openmt2001::pe::PeImage::with_game_data(&executable, &game_data)?,
+            &image,
             &index,
             &archive,
             [640, 480],
         )?;
-        let navigation =
-            crate::navigation::Navigation::load_shared(&index, &archive, &executable, &ui_images)?;
-        let mut selection = crate::selection::Assets::load(
-            &openmt2001::pe::PeImage::with_game_data(&executable, &game_data)?,
-            &index,
-            &archive,
+        let navigation = crate::navigation::Navigation::load_shared_with_image(
+            &index, &archive, &image, &ui_images,
         )?;
+        let mut selection = crate::selection::Assets::load(&image, &index, &archive)?;
         style.apply_blocks(&mut selection.blocks)?;
         let mut navigator = crate::navigator::Navigator::load_from_image(
             &index,
             &archive,
             &selection.blocks,
             &executable,
-            &openmt2001::pe::PeImage::with_game_data(&executable, &game_data)?,
+            &image,
         )?;
         //The current frontend selects the supplied USA board here.
         ui_text.install_usa_board(&executable, &paths.installer)?;
@@ -361,11 +356,7 @@ impl Assets {
             &ui_text,
         )?;
         let pause_banner = crate::pause_banner::Assets::load_shared(&ui_text)?;
-        let result_actors = crate::auction_scene::Assets::load_result(
-            &openmt2001::pe::PeImage::parse(&executable)?,
-            &index,
-            &archive,
-        )?;
+        let result_actors = crate::auction_scene::Assets::load_result(&image, &index, &archive)?;
         let result_text = crate::result_presentation::text::Assets::load_shared(
             &index,
             &archive,
@@ -373,55 +364,31 @@ impl Assets {
             &paths.language,
             &ui_text,
         )?;
-        let result_medallions = crate::landlord_medallions::Assets::load(
-            &openmt2001::pe::PeImage::parse(&executable)?,
-            &index,
-            &archive,
-        )?;
+        let result_medallions = crate::landlord_medallions::Assets::load(&image, &index, &archive)?;
         let result_audio = crate::result_presentation::audio::Assets::load(
-            &openmt2001::pe::PeImage::with_game_data(&executable, &game_data)?,
+            &image,
             &paths.installer,
             &paths.ffmpeg,
         )?;
-        let auction_audio = crate::auction_audio::Assets::load(
-            &openmt2001::pe::PeImage::with_game_data(&executable, &game_data)?,
-            &paths.installer,
-        )?;
-        let transport_audio = crate::transport_audio::Assets::load(
-            &openmt2001::pe::PeImage::with_game_data(&executable, &game_data)?,
-            &paths.installer,
-        )?;
-        let era_audio = crate::era_audio::Assets::load(
-            &openmt2001::pe::PeImage::with_game_data(&executable, &game_data)?,
-            &paths.installer,
-            &paths.ffmpeg,
-        )?;
-        let gameplay_sound = crate::gameplay_sound::Assets::load(
-            &openmt2001::pe::PeImage::with_game_data(&executable, &game_data)?,
-            &paths.installer,
-        )?;
+        let auction_audio = crate::auction_audio::Assets::load(&image, &paths.installer)?;
+        let transport_audio = crate::transport_audio::Assets::load(&image, &paths.installer)?;
+        let era_audio = crate::era_audio::Assets::load(&image, &paths.installer, &paths.ffmpeg)?;
+        let gameplay_sound = crate::gameplay_sound::Assets::load(&image, &paths.installer)?;
         let time_panel = crate::time_panel::Assets::load_shared(
             &index,
             &archive,
             &paths.installer,
             &paths.language,
-            &executable,
+            &image,
             &ui_text,
         )?;
-        let cash_arrow = crate::cash_arrow::Assets::load(
-            &openmt2001::pe::PeImage::parse(&executable)?,
-            &index,
-            &archive,
-        )?;
+        let cash_arrow = crate::cash_arrow::Assets::load(&image, &index, &archive)?;
         let dust = crate::dust_scene::Assets::load(&index, &archive)?;
         let game_options =
             crate::game_options::Assets::load(&index, &archive, &paths.installer, &paths.language)?;
         let mut save_dialog =
             crate::save_dialog::Assets::load(&index, &archive, &paths.installer, &paths.language)?;
-        let save_catalog = crate::campaign_store::load_catalog(
-            &openmt2001::pe::PeImage::parse(&executable)?,
-            scripts,
-        )?;
+        let save_catalog = crate::campaign_store::load_catalog(&image, scripts)?;
         save_dialog.set_level_catalog(&save_catalog);
         let settings_menu = crate::settings_menu::Assets::load(
             &index,
@@ -437,15 +404,11 @@ impl Assets {
             &style,
         )?;
         let tutorial_visual = crate::tutorial_visual::Overlay::at_city_start();
-        let city_pulse = crate::city_pulse_scene::Assets::load_optional(
-            &openmt2001::pe::PeImage::parse(&executable)?,
-            &index,
-            &archive,
-        )?;
+        let city_pulse = crate::city_pulse_scene::Assets::load_optional(&image, &index, &archive)?;
         let result_firework_texture =
             crate::result_presentation::particles_gpu::FireworkTexture::load(&index, &archive)?;
         let strategic_scene = crate::strategic_scene::Assets::load_optional(
-            &openmt2001::pe::PeImage::parse(&executable)?,
+            &image,
             &index,
             &archive,
             &selection.blocks,
@@ -460,6 +423,7 @@ impl Assets {
             paths.profile_root,
             paths.save_root,
             &executable,
+            &image,
             &ui_text,
         )?);
         let suncols = read(paths.installer.content_join("Standard/SUNCOLS.tga"))?;
@@ -487,7 +451,8 @@ impl Assets {
         let flyby = Playback::new(&track)?;
         let phase = backdrop.hour;
         let opening = opening::Assets::load(&ui_images, &ui_text)?;
-        let scene = render_scene::assemble_with_style(
+        let mut static_assembly = render_scene::StaticAssemblyCache::default();
+        let scene = render_scene::assemble_with_static_cache(
             Request {
                 build_file: &build_file,
                 source: Source::Map(std::str::from_utf8(&map).map_err(|e| e.to_string())?),
@@ -504,6 +469,8 @@ impl Assets {
                 animated: true,
             },
             Some(&style),
+            Some(&game_data),
+            Some(&mut static_assembly),
         )?;
         eprintln!(
             "Intro assembled: {} buildings, {} triangle vertices, {} camera samples; {} track / hour {phase}",
@@ -512,6 +479,18 @@ impl Assets {
             flyby.duration_ticks(),
             backdrop.track
         );
+        let character_names = crate::fresh_city::character_names(&image, &paths.language)?;
+        drop(image);
+        let shared_assets = Arc::new(std::sync::Mutex::new(SharedCityAssets::seeded(
+            &executable,
+            &directory,
+            archive.len(),
+            &suncols,
+            &paths.installer,
+            &paths.language,
+            static_assembly,
+            Arc::new(index),
+        )));
         let inputs = Arc::new(SceneInputs {
             offline_seed: paths.offline_seed,
             game_data,
@@ -521,10 +500,7 @@ impl Assets {
             process_runtime: Some(process_runtime.clone()),
             time_runtime: Default::default(),
             profile_root,
-            character_names: crate::fresh_city::character_names(
-                &openmt2001::pe::PeImage::parse(&executable)?,
-                &paths.language,
-            )?,
+            character_names,
             installer: paths.installer,
             language: paths.language,
             build_file,
@@ -533,6 +509,7 @@ impl Assets {
             archive,
             suncols,
             maps,
+            shared_assets,
         });
         Ok(Self {
             board_name: Default::default(),
@@ -594,6 +571,39 @@ fn test_game_data(executable: &[u8]) -> Arc<openmt2001::game_data::GameDataStore
     )
 }
 
+#[derive(Clone, PartialEq, Eq)]
+struct SharedAssetsKey {
+    executable_len: usize,
+    executable_hash: [u64; 2],
+    directory_len: usize,
+    directory_hash: [u64; 2],
+    archive_len: usize,
+    suncols_len: usize,
+    suncols_hash: [u64; 2],
+    installer: PathBuf,
+    language: PathBuf,
+}
+
+#[derive(Default)]
+pub(crate) struct SharedCityAssets {
+    key: Option<SharedAssetsKey>,
+    static_assembly: Option<openmt2001::render_scene::StaticAssemblyCache>,
+    archive_index: Option<Arc<openmt2001::archive::ArchiveIndex>>,
+    styled_board: Option<(
+        openmt2001::board_style::Style,
+        Arc<openmt2001::board::Board>,
+    )>,
+    road_textures: Option<openmt2001::road_textures::Loader>,
+    appearance_assets: Option<Arc<crate::save_appearance::Assets>>,
+    static_details: Option<Arc<crate::static_detail::Resources>>,
+    trees: Option<Arc<crate::tree_scene::Resources>>,
+    people: Option<Arc<crate::people_scene::Resources>>,
+    vehicles: Option<Arc<crate::vehicle_scene::Resources>>,
+    transport: Option<Arc<crate::transport_scene::Resources>>,
+    scaffolds: Option<Arc<construction_scaffold::Resources>>,
+    landlord_medallions: Option<Arc<crate::landlord_medallions::Assets>>,
+}
+
 #[derive(Clone)]
 pub(crate) struct SceneInputs {
     offline_seed: Option<u32>,
@@ -615,6 +625,9 @@ pub(crate) struct SceneInputs {
     directory: Vec<u8>,
     archive: Vec<u8>,
     suncols: Vec<u8>,
+    /// Immutable static assets and `StaticAssemblyCache` retained across city
+    /// loads and transitions for this `SceneInputs`.
+    shared_assets: Arc<std::sync::Mutex<SharedCityAssets>>,
 }
 
 struct StaticAppearanceContext<'a, 'b> {
@@ -1185,7 +1198,7 @@ struct SnapshotCache {
     /// Converted era road textures for the retained city's road pages.
     road_textures: openmt2001::road_textures::Loader,
     /// Cached styled board (deterministic from executable + style).
-    styled_board: Option<openmt2001::board::Board>,
+    styled_board: Option<Arc<openmt2001::board::Board>>,
     /// Exact renderer inputs, compared directly; simulation remains authoritative.
     buildings: Vec<[u8; 0x394]>,
     /// Linked business+6c values consumed by the category detail renderer.
@@ -1209,8 +1222,8 @@ struct SnapshotCache {
     city_clone_count: usize,
     city: Option<Scene>,
     detail_visibility: DetailVisibility,
-    appearance_assets: Option<crate::save_appearance::Assets>,
-    static_details: Option<crate::static_detail::Resources>,
+    appearance_assets: Option<Arc<crate::save_appearance::Assets>>,
+    static_details: Option<Arc<crate::static_detail::Resources>>,
     #[cfg(test)]
     static_detail_ranges: Vec<std::ops::Range<usize>>,
     /// Test-only: rebuild as before the retained game-data store was passed to
@@ -1230,13 +1243,13 @@ struct SnapshotCache {
     fixed_detail_spans: Vec<(usize, std::ops::Range<usize>)>,
     trees: Option<std::sync::Arc<crate::tree_scene::Resources>>,
     tree_instances: Option<(u64, std::sync::Arc<crate::tree_scene::Instances>)>,
-    people: Option<crate::people_scene::Resources>,
-    vehicles: Option<crate::vehicle_scene::Resources>,
-    transport: Option<crate::transport_scene::Resources>,
+    people: Option<Arc<crate::people_scene::Resources>>,
+    vehicles: Option<Arc<crate::vehicle_scene::Resources>>,
+    transport: Option<Arc<crate::transport_scene::Resources>>,
     scaffolds: Option<Arc<construction_scaffold::Resources>>,
     construction_source: construction_scaffold::Source,
     scaffolds_active: bool,
-    landlord_medallions: Option<crate::landlord_medallions::Assets>,
+    landlord_medallions: Option<Arc<crate::landlord_medallions::Assets>>,
 }
 enum WorkerStart {
     Connected(Box<connected_start::Prepared>),

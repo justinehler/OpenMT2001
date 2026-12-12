@@ -436,12 +436,25 @@ impl SetupPanel {
         }
     }
 
+    #[allow(dead_code)]
     pub fn new(
         index: &ArchiveIndex,
         archive: &[u8],
         installer: &Path,
         strings: &[&[u8]],
         executable: &[u8],
+        backing: u32,
+    ) -> Result<Self, String> {
+        let image = PeImage::parse(executable)?;
+        Self::new_with_image(index, archive, installer, strings, &image, backing)
+    }
+
+    pub fn new_with_image(
+        index: &ArchiveIndex,
+        archive: &[u8],
+        installer: &Path,
+        strings: &[&[u8]],
+        image: &PeImage<'_>,
         backing: u32,
     ) -> Result<Self, String> {
         let payload = |name: &str| -> Result<&[u8], String> {
@@ -514,7 +527,7 @@ impl SetupPanel {
                 .iter()
                 .map(|s| crate::scenarios::currency_text(s, strings))
                 .collect::<Result<_, _>>()?,
-            options: Options::from_pe(&PeImage::parse(executable)?)?,
+            options: Options::from_pe(image)?,
             backing,
             ui_tick: 0,
         };

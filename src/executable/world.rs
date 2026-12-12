@@ -5,6 +5,7 @@ use super::{
     schema::{FileOffset, SourceSpan},
 };
 use crate::pe::PeImage;
+#[cfg(test)]
 use sha2::{Digest, Sha256};
 
 pub mod map_names;
@@ -175,7 +176,7 @@ fn locate<T>(
     fast: bool,
 ) -> Result<T, String> {
     if fast {
-        let hash = format!("{:x}", Sha256::digest(raw.file_bytes()));
+        let hash = raw.sha256_hex();
         if let Some((_, offsets)) = KNOWN.iter().find(|(known, _)| *known == hash) {
             let source = SourceSpan {
                 offset: FileOffset(offsets[family]),

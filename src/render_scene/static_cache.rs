@@ -1049,12 +1049,13 @@ fn build_cached_scenery(
     let mut batch_counts = BTreeMap::<(usize, usize), (usize, bool)>::new();
     let mut entries = Vec::new();
 
+    let lookup = directory.lookup();
     for mesh_path in SCENERY_MESH_PATHS
         .iter()
         .copied()
         .chain(station_details::paths())
     {
-        let entry = directory
+        let entry = lookup
             .find(mesh_path)
             .ok_or_else(|| format!("missing original city mesh {mesh_path}"))?;
         let start = entry.offset as usize;
@@ -1091,9 +1092,9 @@ fn build_cached_scenery(
         let folder = mesh_path.rsplit_once('/').unwrap().0;
         for (material, name) in mesh.texture_names.iter().enumerate() {
             let path = format!("{folder}/{name}");
-            let entry = directory
+            let entry = lookup
                 .find(&path)
-                .or_else(|| directory.find(name))
+                .or_else(|| lookup.find(name))
                 .ok_or_else(|| format!("missing city texture {path}"))?;
             let start = entry.offset as usize;
             let end = (entry.offset + entry.length) as usize;
@@ -1165,7 +1166,7 @@ fn build_cached_scenery(
                 .map(|pose| (pose, 0xffffffff))
                 .collect()
         } else if kind == Some(Kind::Bench) {
-            let entry = directory
+            let entry = lookup
                 .find(street_furniture::BENCH_LOCATORS)
                 .ok_or("missing original bench locators")?;
             let start = entry.offset as usize;
@@ -1298,9 +1299,10 @@ fn build_cached_scenery(
                         &mut signal_batches,
                         &mut station_detail_families,
                     )?;
-                    let mut positions_uvs = Vec::new();
-                    let mut normal_indices = Vec::new();
-                    let mut expanded_normals = Vec::new();
+                    let vertex_count = part.indices.len() / 2;
+                    let mut positions_uvs = Vec::with_capacity(vertex_count);
+                    let mut normal_indices = Vec::with_capacity(vertex_count);
+                    let mut expanded_normals = Vec::with_capacity(vertex_count);
                     for index in part.vertex_indices() {
                         let p = transform.position(positions[index]);
                         let [u, v] = uvs[index];

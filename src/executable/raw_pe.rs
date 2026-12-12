@@ -29,6 +29,7 @@ pub struct RawPe<'a> {
     base: UserVa,
     sections: Vec<Section>,
     relocations: Vec<Relocation>,
+    sha256: std::sync::OnceLock<[u8; 32]>,
 }
 
 impl<'a> RawPe<'a> {
@@ -101,6 +102,7 @@ impl<'a> RawPe<'a> {
             base,
             sections,
             relocations: Vec::new(),
+            sha256: std::sync::OnceLock::new(),
         };
         // Short optional headers are retained for existing authored test PEs.
         // A present directory must fit the header that declares it.
@@ -139,11 +141,31 @@ impl<'a> RawPe<'a> {
             base,
             sections,
             relocations,
+            sha256: std::sync::OnceLock::new(),
         })
     }
 
     pub(crate) fn file_bytes(&self) -> &[u8] {
         &self.bytes
+    }
+
+    /// Whole-file SHA-256 digest, computed lazily once per immutable PE view.
+    pub(crate) fn sha256(&self) -> [u8; 32] {
+        *self.sha256.get_or_init(|| {
+            use sha2::{Digest, Sha256};
+            Sha256::digest(&self.bytes).into()
+        })
+    }
+
+    /// Lowercase hexadecimal form of [`Self::sha256`].
+    pub(crate) fn sha256_hex(&self) -> String {
+        let mut out = String::with_capacity(64);
+        const HEX: &[u8; 16] = b"0123456789abcdef";
+        for byte in self.sha256() {
+            out.push(HEX[(byte >> 4) as usize] as char);
+            out.push(HEX[(byte & 0x0f) as usize] as char);
+        }
+        out
     }
 
     pub fn base(&self) -> UserVa {
@@ -271,4 +293,40 @@ fn le16(bytes: &[u8], at: usize) -> Result<u16, String> {
 fn le32(bytes: &[u8], at: usize) -> Result<u32, String> {
     let bytes = take(bytes, at, 4)?;
     Ok(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sha2::{Digest, Sha256};
+
+    fn minimal_pe() -> Vec<u8> {
+        let mut bytes = vec![0u8; 0x200];
+        bytes[0..2].copy_from_slice(b"MZ");
+        bytes[0x3c..0x40].copy_from_slice(&0x80u32.to_le_bytes());
+        bytes[0x80..0x84].copy_from_slice(b"PE\0\0");
+        bytes[0x84..0x86].copy_from_slice(&0x14cu16.to_le_bytes());
+        bytes[0x86..0x88].copy_from_slice(&0u16.to_le_bytes());
+        bytes[0x94..0x96].copy_from_slice(&32u16.to_le_bytes());
+        bytes[0x98..0x9a].copy_from_slice(&0x10bu16.to_le_bytes());
+        bytes[0x98 + 28..0x98 + 32].copy_from_slice(&0x0040_0000u32.to_le_bytes());
+        bytes[0x180..0x184].copy_from_slice(&0x1234_5678u32.to_le_bytes());
+        bytes
+    }
+
+    #[test]
+    fn cached_sha256_matches_direct_digest_across_borrowed_and_owned() {
+        let bytes = minimal_pe();
+        let expected: [u8; 32] = Sha256::digest(&bytes).into();
+        let expected_hex = format!("{:x}", Sha256::digest(&bytes));
+
+        let borrowed = RawPe::parse(&bytes).unwrap();
+        assert_eq!(borrowed.sha256(), expected);
+        assert_eq!(borrowed.sha256(), expected);
+        assert_eq!(borrowed.sha256_hex(), expected_hex);
+
+        let owned = RawPe::parse_owned(bytes).unwrap();
+        assert_eq!(owned.sha256(), expected);
+        assert_eq!(owned.sha256_hex(), expected_hex);
+    }
 }

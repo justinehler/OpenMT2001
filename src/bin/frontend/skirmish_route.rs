@@ -86,6 +86,7 @@ impl Route {
         self.roster_panel.apply_board(board)
     }
 
+    #[allow(dead_code)]
     pub fn new(
         index: &openmt2001::archive::ArchiveIndex,
         archive: &[u8],
@@ -94,14 +95,27 @@ impl Route {
         strings: &[&[u8]],
         exe: &[u8],
     ) -> Result<Self, String> {
+        let image = PeImage::parse(exe)?;
+        Self::new_with_image(index, archive, installer, scripts, strings, exe, &image)
+    }
+
+    pub fn new_with_image(
+        index: &openmt2001::archive::ArchiveIndex,
+        archive: &[u8],
+        installer: &Path,
+        scripts: &Path,
+        strings: &[&[u8]],
+        exe: &[u8],
+        image: &PeImage<'_>,
+    ) -> Result<Self, String> {
         Ok(Self {
             press: None,
             keyboard: None,
-            setup_panel: setup::SetupPanel::new(
-                index, archive, installer, strings, exe, 0xbb000a28,
+            setup_panel: setup::SetupPanel::new_with_image(
+                index, archive, installer, strings, image, 0xbb000a28,
             )?,
-            roster_panel: roster::RosterPanel::new(
-                index, archive, installer, strings, exe, 0xbb000a28,
+            roster_panel: roster::RosterPanel::new_with_image(
+                index, archive, installer, strings, image, 0xbb000a28,
             )?,
             executable: exe.to_vec(),
             scripts: scripts.to_owned(),

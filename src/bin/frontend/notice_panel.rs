@@ -36,6 +36,17 @@ impl Assets {
         strings: &[&[u8]],
         exe: &[u8],
     ) -> Result<Self, String> {
+        let image = PeImage::parse(exe)?;
+        Self::load_with_image(index, archive, installer, strings, &image)
+    }
+
+    pub fn load_with_image(
+        index: &ArchiveIndex,
+        archive: &[u8],
+        installer: &Path,
+        strings: &[&[u8]],
+        image: &PeImage<'_>,
+    ) -> Result<Self, String> {
         let entry = index
             .find("gamedata2/font640/textures.gtd")
             .ok_or("Notification font archive missing")?;
@@ -45,7 +56,6 @@ impl Assets {
                 .ok_or("Notification font range")?,
         )
         .map_err(|e| e.to_string())?;
-        let image = PeImage::parse(exe)?;
         let characters = image
             .game_data()?
             .get(openmt2001::game_data::front_end::CHARACTER_RECORDS)

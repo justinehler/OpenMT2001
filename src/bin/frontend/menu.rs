@@ -90,6 +90,7 @@ impl Assets {
         save_root: std::path::PathBuf,
         executable: &[u8],
     ) -> Result<Self, String> {
+        let image = openmt2001::pe::PeImage::parse(executable)?;
         Self::load_impl(
             index,
             archive,
@@ -99,6 +100,7 @@ impl Assets {
             profile_root,
             save_root,
             executable,
+            &image,
             None,
         )
     }
@@ -112,6 +114,7 @@ impl Assets {
         profile_root: std::path::PathBuf,
         save_root: std::path::PathBuf,
         executable: &[u8],
+        image: &openmt2001::pe::PeImage<'_>,
         shared: &crate::ui_text::resources::UiTextResources,
     ) -> Result<Self, String> {
         Self::load_impl(
@@ -123,6 +126,7 @@ impl Assets {
             profile_root,
             save_root,
             executable,
+            image,
             Some(shared),
         )
     }
@@ -136,6 +140,7 @@ impl Assets {
         profile_root: std::path::PathBuf,
         save_root: std::path::PathBuf,
         executable: &[u8],
+        image: &openmt2001::pe::PeImage<'_>,
         shared: Option<&crate::ui_text::resources::UiTextResources>,
     ) -> Result<Self, String> {
         let payload = |name: &str| -> Result<&[u8], String> {
@@ -206,9 +211,7 @@ impl Assets {
             crate::tooltip::localized_strings(installer, &strings)?
         };
         let strings = localized.iter().map(Vec::as_slice).collect::<Vec<_>>();
-        for block in
-            openmt2001::board::Board::from_v14(&openmt2001::pe::PeImage::parse(executable)?)?.blocks
-        {
+        for block in openmt2001::board::Board::from_v14(image)?.blocks {
             strings
                 .get(block.text_id as usize)
                 .ok_or("original category name leaves language table")?;
@@ -220,10 +223,7 @@ impl Assets {
             &strings,
             profile_root.clone(),
         )?);
-        let catalog = crate::campaign_store::load_catalog(
-            &openmt2001::pe::PeImage::parse(executable)?,
-            scripts,
-        )?;
+        let catalog = crate::campaign_store::load_catalog(image, scripts)?;
         let mut load = crate::load::Load::new(
             index,
             archive,
@@ -231,7 +231,7 @@ impl Assets {
             &strings,
             save_root,
             profile_root.clone(),
-            &openmt2001::pe::PeImage::parse(executable)?,
+            image,
         )?;
         load.set_level_catalog(&catalog);
         let load = Some(load);
@@ -244,8 +244,8 @@ impl Assets {
                     .ok_or("menu language ID".to_string())
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let single = Some(crate::singleplayer::SinglePlayer::new(
-            index, archive, installer, scripts, &strings, executable,
+        let single = Some(crate::singleplayer::SinglePlayer::new_with_image(
+            index, archive, installer, scripts, &strings, image,
         )?);
         let mode_labels = [2239, 2226, 2227, 2240, 1439]
             .iter()
@@ -258,56 +258,46 @@ impl Assets {
             .collect::<Result<Vec<_>, _>>()?;
         let bounds = (6..13).map(|i| regions[i].bounds).collect();
         let locator =
-            crate::locator::Assets::load(index, archive, installer, &strings, executable)?;
-        let adjustment = crate::business_adjustment::Assets::load(
-            index, archive, installer, &strings, executable,
+            crate::locator::Assets::load_with_image(index, archive, installer, &strings, image)?;
+        let adjustment = crate::business_adjustment::Assets::load_with_image(
+            index, archive, installer, &strings, image,
         )?;
         let comparison =
-            crate::comparison::Assets::load(index, archive, installer, &strings, executable)?;
+            crate::comparison::Assets::load_with_image(index, archive, installer, &strings, image)?;
         Ok(Self {
-            skirmish: Some(skirmish_route::Route::new(
-                index, archive, installer, scripts, &strings, executable,
+            skirmish: Some(skirmish_route::Route::new_with_image(
+                index, archive, installer, scripts, &strings, executable, image,
             )?),
-            multiplayer: Some(multiplayer_route::Route::new(
-                index, archive, installer, scripts, &strings, executable,
+            multiplayer: Some(multiplayer_route::Route::new_with_image(
+                index, archive, installer, scripts, &strings, executable, image,
             )?),
             settings: crate::settings_menu::Assets::load(index, archive, installer, language)?,
-            planning: crate::build_view::Assets::load(
-                index, archive, installer, &strings, executable,
+            planning: crate::build_view::Assets::load_with_image(
+                index, archive, installer, &strings, image,
             )?,
-            prompts: crate::prompt::Assets::load(
-                index,
-                archive,
-                installer,
-                &strings,
-                &openmt2001::pe::PeImage::parse(executable)?,
-            )?,
+            prompts: crate::prompt::Assets::load(index, archive, installer, &strings, image)?,
             portrait_prompts: crate::prompt::Assets::load_portrait(
-                index,
-                archive,
-                installer,
-                &strings,
-                &openmt2001::pe::PeImage::parse(executable)?,
+                index, archive, installer, &strings, image,
             )?,
             event_list: crate::event_list::Assets::load(index, archive, installer, &strings)?,
-            market_share: crate::market_share_panel::Assets::load(
-                index, archive, installer, &strings, executable,
+            market_share: crate::market_share_panel::Assets::load_with_image(
+                index, archive, installer, &strings, image,
             )?,
-            stats: crate::stats_panel::Assets::load(
-                index, archive, installer, &strings, executable,
+            stats: crate::stats_panel::Assets::load_with_image(
+                index, archive, installer, &strings, image,
             )?,
             cards: crate::card_panel::Assets::load(index, archive, installer, &strings)?,
-            business: crate::business_view::Assets::load(
-                index, archive, installer, &strings, executable,
+            business: crate::business_view::Assets::load_with_image(
+                index, archive, installer, &strings, image,
             )?,
-            auction_notice: crate::auction_notice::Assets::load(
-                index, archive, installer, &strings, executable,
+            auction_notice: crate::auction_notice::Assets::load_with_image(
+                index, archive, installer, &strings, image,
             )?,
-            auction_panel: crate::auction_panel::Assets::load(
-                index, archive, installer, &strings, executable,
+            auction_panel: crate::auction_panel::Assets::load_with_image(
+                index, archive, installer, &strings, image,
             )?,
-            notifications: crate::notice_panel::Assets::load(
-                index, archive, installer, &strings, executable,
+            notifications: crate::notice_panel::Assets::load_with_image(
+                index, archive, installer, &strings, image,
             )?,
             comparison,
             locator,

@@ -533,6 +533,16 @@ impl Assets {
         strings: &[&[u8]],
         exe: &[u8],
     ) -> Result<Self, String> {
+        let image = openmt2001::pe::PeImage::parse(exe)?;
+        Self::load_with_image(index, archive, installer, strings, &image)
+    }
+    pub fn load_with_image(
+        index: &openmt2001::archive::ArchiveIndex,
+        archive: &[u8],
+        installer: &std::path::Path,
+        strings: &[&[u8]],
+        image: &openmt2001::pe::PeImage<'_>,
+    ) -> Result<Self, String> {
         use crate::ui::Surface;
         let (mut closed, closed_regions) = panel_frame(index, archive, 0)?;
         let (mut open, open_regions) = panel_frame(index, archive, 9)?;
@@ -557,7 +567,6 @@ impl Assets {
                 .iter()
                 .map(Surface::from_cached_texture)
                 .collect();
-        let image = openmt2001::pe::PeImage::parse(exe)?;
         let body = image
             .game_data()?
             .get(openmt2001::game_data::front_end::PANEL_COLORS)
