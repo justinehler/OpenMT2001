@@ -19,16 +19,29 @@ pub mod directory;
 pub mod discovery;
 pub mod lobby;
 pub mod map_transfer;
+pub mod snapshot_transfer;
 pub mod stream;
 pub mod synchronization;
 #[cfg(test)]
 mod tests;
 pub mod transport;
 
+pub use lobby::JoinRole;
+
 pub const SLOTS: usize = 6;
+/// Default configurable maximum number of simultaneous read-only spectators.
+pub const DEFAULT_MAX_SPECTATORS: usize = 4;
+/// Hard protocol upper bound on simultaneous spectators per session.
+pub const MAX_SPECTATORS: usize = 8;
+/// Player slots (`0..SLOTS`) plus spectator slots (`SLOTS..TOTAL_PEERS`).
+pub const TOTAL_PEERS: usize = SLOTS + MAX_SPECTATORS;
 pub const DEFAULT_PORT: u16 = 2310;
 /// Engine LAN discovery; independent of the TCP wire protocol.
 pub const DISCOVERY_PORT: u16 = 2311;
+
+pub const fn is_spectator_slot(slot: u8) -> bool {
+    (slot as usize) >= SLOTS && (slot as usize) < TOTAL_PEERS
+}
 /// A connected city's peer binding and the lobby worker that carries it.
 pub struct SessionLink {
     pub binding: SessionBinding,
@@ -109,6 +122,9 @@ impl Connection {
     pub fn slot(self) -> u8 {
         self.slot
     }
+    pub fn is_spectator(self) -> bool {
+        is_spectator_slot(self.slot)
+    }
 }
 
 struct Peer {
@@ -124,13 +140,23 @@ struct Departed {
     identity: u64,
     authority: bool,
 }
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ReconnectSeat {
+    pub name: Vec<u8>,
+    pub token: [u8; 16],
+    pub eliminated: bool,
+}
 struct State {
     phase: Phase,
     attempt: Attempt,
     session: Option<[u8; 16]>,
     binding: Option<SessionBinding>,
     peers: [Option<Peer>; SLOTS],
+    spectators: [Option<Peer>; MAX_SPECTATORS],
     departed: [Option<Departed>; SLOTS],
+    reconnect_seats: [Option<ReconnectSeat>; SLOTS],
+    max_spectators: usize,
+    match_ended: bool,
     directory: Vec<directory::Entry>,
     next_connection: u64,
     transport: Option<transport::Transport>,
@@ -186,6 +212,47 @@ impl State {
             return Err(Error::Peer);
         }
         self.adopt_peer(binding.attempt, slot, authority)
+    }
+    fn adopt_reconnect(&mut self, binding: SessionBinding, slot: u8) -> Result<Connection> {
+        self.binding(binding)?;
+        if self.match_ended {
+            return Err(Error::Phase);
+        }
+        let index = usize::from(slot);
+        if !(1..SLOTS).contains(&index) {
+            return Err(Error::Peer);
+        }
+        let seat = self.reconnect_seats[index].as_ref().ok_or(Error::Peer)?;
+        if seat.eliminated {
+            return Err(Error::Peer);
+        }
+        self.adopt_peer(binding.attempt, slot, false)
+    }
+    fn adopt_spectator(&mut self, attempt: Attempt, slot: u8) -> Result<Connection> {
+        self.attempt(attempt)?;
+        if !matches!(self.phase, Phase::Lobby | Phase::Playing) || self.match_ended {
+            return Err(Error::Phase);
+        }
+        if !is_spectator_slot(slot) {
+            return Err(Error::Peer);
+        }
+        let index = usize::from(slot) - SLOTS;
+        if index >= self.max_spectators || self.spectators[index].is_some() {
+            return Err(Error::Peer);
+        }
+        let decoder = codec::Decoder::new(self.session.ok_or(Error::Session)?)?;
+        let identity = self.next_connection;
+        self.next_connection = identity.checked_add(1).ok_or(Error::Exhausted)?;
+        self.spectators[index] = Some(Peer {
+            identity,
+            authority: false,
+            decoder,
+        });
+        Ok(Connection {
+            attempt,
+            slot,
+            identity,
+        })
     }
     fn adopt_peer(&mut self, attempt: Attempt, slot: u8, authority: bool) -> Result<Connection> {
         let index = usize::from(slot);
@@ -246,7 +313,13 @@ impl State {
             | Message::PlayerMessage(_)
             | Message::Barrier { .. }
             | Message::StateSample(_) => self.binding(binding.ok_or(Error::World)?)?,
-            Message::Chat(_) | Message::Ping | Message::Pong | Message::Dropped => {
+            Message::Chat(_)
+            | Message::Ping
+            | Message::Pong
+            | Message::Dropped
+            | Message::ReconnectToken { .. }
+            | Message::ReconnectSnapshot(_)
+            | Message::SnapshotChunk(_) => {
                 if !matches!(self.phase, Phase::Lobby | Phase::Starting | Phase::Playing) {
                     return Err(Error::Phase);
                 }
@@ -256,9 +329,27 @@ impl State {
             | Message::ResumeVerdict { .. }
             | Message::Hello
             | Message::Probe
-            | Message::Welcome { .. } => {
+            | Message::Welcome { .. }
+            | Message::ReconnectRequest { .. }
+            | Message::ReconnectRejected { .. }
+            | Message::SpectatorHello { .. }
+            | Message::SpectatorWelcome { .. } => {
                 return Err(Error::Tag);
             }
+        }
+        if is_spectator_slot(connection.slot) {
+            let peer = self.spectators[usize::from(connection.slot) - SLOTS]
+                .as_mut()
+                .ok_or(Error::Peer)?;
+            // Spectators are strictly read-only: only keepalives are accepted
+            // from a spectator peer; any gameplay, lobby, or sync frame fails closed.
+            if peer.identity != connection.identity
+                || !matches!(frame.message, Message::Ping | Message::Pong)
+            {
+                return Err(Error::Peer);
+            }
+            peer.decoder.accept(&frame)?;
+            return Ok(frame.message);
         }
         let peer = self.peers[usize::from(connection.slot)]
             .as_mut()
@@ -326,7 +417,11 @@ impl Owner {
                 session: None,
                 binding: None,
                 peers: std::array::from_fn(|_| None),
+                spectators: std::array::from_fn(|_| None),
                 departed: [None; SLOTS],
+                reconnect_seats: std::array::from_fn(|_| None),
+                max_spectators: DEFAULT_MAX_SPECTATORS,
+                match_ended: false,
                 directory: Vec::new(),
                 next_connection: 0,
                 transport: None,
@@ -357,7 +452,11 @@ impl Owner {
         state.session = None;
         state.binding = None;
         state.peers = std::array::from_fn(|_| None);
+        state.spectators = std::array::from_fn(|_| None);
         state.departed = [None; SLOTS];
+        state.reconnect_seats = std::array::from_fn(|_| None);
+        state.max_spectators = DEFAULT_MAX_SPECTATORS;
+        state.match_ended = false;
         state.directory.clear();
         state.next_connection = 0;
         state.transport = None;
@@ -393,6 +492,74 @@ impl Owner {
         state.phase = Phase::Playing;
         Ok(binding)
     }
+    pub fn set_max_spectators(&self, attempt: Attempt, max: usize) -> Result<()> {
+        if max > MAX_SPECTATORS {
+            return Err(Error::Oversized);
+        }
+        let mut state = self.lock()?;
+        state.attempt(attempt)?;
+        if matches!(state.phase, Phase::Offline | Phase::Stopped) {
+            return Err(Error::Phase);
+        }
+        state.max_spectators = max;
+        Ok(())
+    }
+    pub fn spectator_count(&self, attempt: Attempt) -> Result<usize> {
+        let state = self.lock()?;
+        state.attempt(attempt)?;
+        Ok(state.spectators.iter().filter(|s| s.is_some()).count())
+    }
+    pub(crate) fn register_reconnect_seat(
+        &self,
+        attempt: Attempt,
+        slot: u8,
+        name: Vec<u8>,
+        token: [u8; 16],
+    ) -> Result<()> {
+        let index = usize::from(slot);
+        if !(1..SLOTS).contains(&index) || token == [0; 16] {
+            return Err(Error::Peer);
+        }
+        let mut state = self.lock()?;
+        state.attempt(attempt)?;
+        if !matches!(state.phase, Phase::Lobby | Phase::Starting | Phase::Playing) {
+            return Err(Error::Phase);
+        }
+        state.reconnect_seats[index] = Some(ReconnectSeat {
+            name,
+            token,
+            eliminated: false,
+        });
+        Ok(())
+    }
+    pub(crate) fn clear_reconnect_seat(&self, attempt: Attempt, slot: u8) -> Result<()> {
+        let index = usize::from(slot);
+        if !(1..SLOTS).contains(&index) {
+            return Err(Error::Peer);
+        }
+        let mut state = self.lock()?;
+        state.attempt(attempt)?;
+        state.reconnect_seats[index] = None;
+        Ok(())
+    }
+    pub fn mark_seat_eliminated(&self, binding: SessionBinding, slot: u8) -> Result<()> {
+        let index = usize::from(slot);
+        if !(1..SLOTS).contains(&index) {
+            return Err(Error::Peer);
+        }
+        let mut state = self.lock()?;
+        state.binding(binding)?;
+        if let Some(seat) = &mut state.reconnect_seats[index] {
+            seat.eliminated = true;
+        }
+        Ok(())
+    }
+    pub fn mark_match_ended(&self, binding: SessionBinding) -> Result<()> {
+        let mut state = self.lock()?;
+        state.binding(binding)?;
+        state.match_ended = true;
+        Ok(())
+    }
     pub(crate) fn validate_connection(
         &self,
         binding: SessionBinding,
@@ -402,6 +569,15 @@ impl Owner {
         let state = self.lock()?;
         state.binding(binding)?;
         state.attempt(connection.attempt)?;
+        if is_spectator_slot(connection.slot) {
+            let peer = state.spectators[usize::from(connection.slot) - SLOTS]
+                .as_ref()
+                .ok_or(Error::Peer)?;
+            if peer.identity != connection.identity || authority {
+                return Err(Error::Peer);
+            }
+            return Ok(());
+        }
         let slot = usize::from(connection.slot);
         let (identity, role) = match state.peers.get(slot).and_then(Option::as_ref) {
             Some(peer) => (peer.identity, peer.authority),
@@ -441,7 +617,10 @@ impl Owner {
         state.binding = None;
         state.session = None;
         state.peers = std::array::from_fn(|_| None);
+        state.spectators = std::array::from_fn(|_| None);
         state.departed = [None; SLOTS];
+        state.reconnect_seats = std::array::from_fn(|_| None);
+        state.match_ended = false;
         state.transport = None;
         state.directory.clear();
         Ok(())
@@ -637,6 +816,35 @@ pub enum Message {
     MapRequest(Vec<u8>),
     /// Original kind 14 (0x450870): one piece of the requested map file.
     MapChunk(map_transfer::Chunk),
+    /// Authority -> client: session-scoped token enabling mid-game reconnect.
+    ReconnectToken {
+        slot: u8,
+        token: [u8; 16],
+    },
+    /// Admission handshake: disconnected player asks to rejoin an active match.
+    ReconnectRequest {
+        slot: u8,
+        token: [u8; 16],
+        name: Vec<u8>,
+    },
+    /// Admission refusal for a reconnect or spectator join attempt.
+    ReconnectRejected {
+        reason: snapshot_transfer::RejectReason,
+    },
+    /// Admission handshake: read-only spectator joins a lobby or active match.
+    SpectatorHello {
+        name: Vec<u8>,
+        release: crate::executable::release::Release,
+    },
+    /// Admission handshake: host admits spectator at `slot` (`SLOTS..TOTAL_PEERS`).
+    SpectatorWelcome {
+        slot: u8,
+        playing: bool,
+    },
+    /// Authority -> reconnecting player or spectator: world snapshot metadata.
+    ReconnectSnapshot(Box<snapshot_transfer::SnapshotHeader>),
+    /// Authority -> reconnecting player or spectator: one chunk of snapshot bytes.
+    SnapshotChunk(snapshot_transfer::Chunk),
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Frame {

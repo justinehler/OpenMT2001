@@ -16,13 +16,20 @@
 //! (slot, next commit, deadline), 26=authority (slot, inherited deadline),
 //! 27=resume refusal (ahead u8), 28=standby tail request (from u64),
 //! 29=authority-directed lobby removal (no payload), 30=resume verdict,
-//! 31=ping, 32=pong, 33=authority-dropped client (no payload). StartReady includes a u16 standby port.
-//! Hello and Probe have a zero session and no payload; Welcome has the host's session and
-//! one assigned-slot byte (1 through 5). Both use sequence zero, outside the application
-//! sequence. Payloads are field encodings,
+//! 31=ping, 32=pong, 33=authority-dropped client (no payload),
+//! 34=reconnect token (slot, 16-byte token), 35=reconnect request (slot, token, name),
+//! 36=reconnect/spectator rejected (reason u8), 37=spectator hello (release, name),
+//! 38=spectator welcome (slot, playing u8), 39=reconnect snapshot header,
+//! 40=snapshot chunk (index u32, last u8, len u16, data). StartReady includes a u16 standby port.
+//! Hello, Probe and SpectatorHello have a zero session; Welcome, SpectatorWelcome,
+//! ReconnectRequest and ReconnectRejected carry the host's session. Admission frames
+//! use sequence zero, outside the application sequence. Payloads are field encodings,
 //! never Rust/native struct copies. Sequences start at zero per adopted link.
 use super::lobby::{Request, Settings, Slot, Snapshot};
-use super::{Content, Error, Frame, Message, Result, Row, RowKind, SLOTS, Start, Transfer};
+use super::{
+    Content, Error, Frame, Message, Result, Row, RowKind, SLOTS, Start, Transfer,
+    is_spectator_slot, snapshot_transfer,
+};
 
 pub const HEADER: usize = 36;
 /// Version 2: the lobby snapshot and the join request carry the original
@@ -57,6 +64,10 @@ impl Decoder {
                 | Message::Resume { .. }
                 | Message::ResumeTail { .. }
                 | Message::ResumeVerdict { .. }
+                | Message::ReconnectRequest { .. }
+                | Message::ReconnectRejected { .. }
+                | Message::SpectatorHello { .. }
+                | Message::SpectatorWelcome { .. }
         ) {
             return Err(Error::Tag);
         }
@@ -162,6 +173,38 @@ fn validate(message: &Message) -> Result<()> {
                 return Err(Error::Row);
             }
         }
+        Message::ReconnectToken { slot, token } => {
+            if !(1..SLOTS as u8).contains(slot) {
+                return Err(Error::Peer);
+            }
+            if *token == [0; 16] {
+                return Err(Error::Content);
+            }
+        }
+        Message::ReconnectRequest { slot, token, name } => {
+            if !(1..SLOTS as u8).contains(slot) {
+                return Err(Error::Peer);
+            }
+            if *token == [0; 16] {
+                return Err(Error::Content);
+            }
+            if name.is_empty() || name.len() > 31 || !name.iter().all(|&b| b >= 32 && b != 127) {
+                return Err(Error::Row);
+            }
+        }
+        Message::ReconnectRejected { .. } => {}
+        Message::SpectatorHello { name, .. } => {
+            if name.is_empty() || name.len() > 31 || !name.iter().all(|&b| b >= 32 && b != 127) {
+                return Err(Error::Row);
+            }
+        }
+        Message::SpectatorWelcome { slot, .. } => {
+            if !is_spectator_slot(*slot) {
+                return Err(Error::Peer);
+            }
+        }
+        Message::ReconnectSnapshot(header) => header.validate()?,
+        Message::SnapshotChunk(chunk) => chunk.validate()?,
     }
     Ok(())
 }
@@ -176,6 +219,28 @@ fn content(out: &mut Vec<u8>, content: Content) {
 fn blob(out: &mut Vec<u8>, bytes: &[u8]) {
     out.push(bytes.len() as u8);
     out.extend_from_slice(bytes);
+}
+fn encode_lobby_snapshot(payload: &mut Vec<u8>, snapshot: &Snapshot) {
+    let settings = &snapshot.settings;
+    blob(payload, &settings.name);
+    payload.extend_from_slice(&settings.level.to_le_bytes());
+    payload.extend_from_slice(&settings.parameter_bits.to_le_bytes());
+    payload.push(settings.difficulty);
+    blob(payload, &settings.map);
+    payload.extend_from_slice(&settings.map_checksum.to_le_bytes());
+    payload.push(settings.release.wire_code());
+    payload.extend_from_slice(&snapshot.revision.to_le_bytes());
+    for slot in &snapshot.rows {
+        payload.push(match slot.player.kind {
+            RowKind::Human => 0,
+            RowKind::Ai => 1,
+            RowKind::Open => 2,
+            RowKind::Closed => 3,
+        });
+        payload.extend_from_slice(&[slot.player.token as u8, u8::from(slot.player.ready)]);
+        blob(payload, &slot.player.name);
+        payload.extend_from_slice(&[slot.peer.unwrap_or(255), slot.difficulty]);
+    }
 }
 pub fn encode(frame: &Frame) -> Result<Vec<u8>> {
     envelope(frame)?;
@@ -200,26 +265,7 @@ pub fn encode(frame: &Frame) -> Result<Vec<u8>> {
             22
         }
         Message::Lobby(snapshot) => {
-            let settings = &snapshot.settings;
-            blob(&mut payload, &settings.name);
-            payload.extend_from_slice(&settings.level.to_le_bytes());
-            payload.extend_from_slice(&settings.parameter_bits.to_le_bytes());
-            payload.push(settings.difficulty);
-            blob(&mut payload, &settings.map);
-            payload.extend_from_slice(&settings.map_checksum.to_le_bytes());
-            payload.push(settings.release.wire_code());
-            payload.extend_from_slice(&snapshot.revision.to_le_bytes());
-            for slot in &snapshot.rows {
-                payload.push(match slot.player.kind {
-                    RowKind::Human => 0,
-                    RowKind::Ai => 1,
-                    RowKind::Open => 2,
-                    RowKind::Closed => 3,
-                });
-                payload.extend_from_slice(&[slot.player.token as u8, u8::from(slot.player.ready)]);
-                blob(&mut payload, &slot.player.name);
-                payload.extend_from_slice(&[slot.peer.unwrap_or(255), slot.difficulty]);
-            }
+            encode_lobby_snapshot(&mut payload, snapshot);
             6
         }
         Message::LobbyRequest(request) => {
@@ -406,6 +452,52 @@ pub fn encode(frame: &Frame) -> Result<Vec<u8>> {
             payload.extend_from_slice(&transfer.due.to_le_bytes());
             3
         }
+        Message::ReconnectToken { slot, token } => {
+            payload.push(*slot);
+            payload.extend_from_slice(token);
+            34
+        }
+        Message::ReconnectRequest { slot, token, name } => {
+            payload.push(*slot);
+            payload.extend_from_slice(token);
+            blob(&mut payload, name);
+            35
+        }
+        Message::ReconnectRejected { reason } => {
+            payload.push(reason.wire_code());
+            36
+        }
+        Message::SpectatorHello { name, release } => {
+            payload.push(release.wire_code());
+            blob(&mut payload, name);
+            37
+        }
+        Message::SpectatorWelcome { slot, playing } => {
+            payload.extend_from_slice(&[*slot, u8::from(*playing)]);
+            38
+        }
+        Message::ReconnectSnapshot(header) => {
+            payload.extend_from_slice(&[header.slot, header.authority]);
+            payload.extend_from_slice(&header.tick.to_le_bytes());
+            payload.extend_from_slice(&header.next_commit.to_le_bytes());
+            payload.extend_from_slice(&header.deadline.to_le_bytes());
+            payload.extend_from_slice(&header.next_request.to_le_bytes());
+            payload.extend_from_slice(&header.total_bytes.to_le_bytes());
+            payload.extend_from_slice(&header.sha256);
+            encode_lobby_snapshot(&mut payload, &header.lobby);
+            payload.push(header.owners.len() as u8);
+            for owner in &header.owners {
+                payload.push(owner.unwrap_or(255));
+            }
+            39
+        }
+        Message::SnapshotChunk(chunk) => {
+            payload.extend_from_slice(&chunk.index.to_le_bytes());
+            payload.push(u8::from(chunk.last));
+            payload.extend_from_slice(&(chunk.data.len() as u16).to_le_bytes());
+            payload.extend_from_slice(&chunk.data);
+            40
+        }
     };
     if payload.len() > MAX_FRAME - HEADER {
         return Err(Error::Oversized);
@@ -498,6 +590,36 @@ impl<'a> Reader<'a> {
             token,
             ready,
             name,
+        })
+    }
+    fn lobby_snapshot(&mut self) -> Result<Snapshot> {
+        let settings = Settings {
+            name: self.blob()?,
+            level: self.word()?,
+            parameter_bits: self.word()?,
+            difficulty: self.byte()?,
+            map: self.blob()?,
+            map_checksum: self.word()?,
+            release: self.release()?,
+        };
+        let revision = u64::from_le_bytes(self.take()?);
+        let mut rows = Vec::with_capacity(SLOTS);
+        for _ in 0..SLOTS {
+            let player = self.row()?;
+            let peer = match self.byte()? {
+                255 => None,
+                peer => Some(peer),
+            };
+            rows.push(Slot {
+                player,
+                peer,
+                difficulty: self.byte()?,
+            });
+        }
+        Ok(Snapshot {
+            settings,
+            revision,
+            rows: rows.try_into().map_err(|_| Error::Row)?,
         })
     }
 }
@@ -662,36 +784,7 @@ pub fn decode(bytes: &[u8]) -> Result<Frame> {
         33 => Message::Dropped,
         11 => Message::StartCommit,
         12 => Message::StartFailure,
-        6 => {
-            let settings = Settings {
-                name: reader.blob()?,
-                level: reader.word()?,
-                parameter_bits: reader.word()?,
-                difficulty: reader.byte()?,
-                map: reader.blob()?,
-                map_checksum: reader.word()?,
-                release: reader.release()?,
-            };
-            let revision = u64::from_le_bytes(reader.take()?);
-            let mut rows = Vec::with_capacity(SLOTS);
-            for _ in 0..SLOTS {
-                let player = reader.row()?;
-                let peer = match reader.byte()? {
-                    255 => None,
-                    peer => Some(peer),
-                };
-                rows.push(Slot {
-                    player,
-                    peer,
-                    difficulty: reader.byte()?,
-                });
-            }
-            Message::Lobby(Snapshot {
-                settings,
-                revision,
-                rows: rows.try_into().map_err(|_| Error::Row)?,
-            })
-        }
+        6 => Message::Lobby(reader.lobby_snapshot()?),
         7 => Message::LobbyRequest(match reader.byte()? {
             0 => {
                 let token = reader.byte()? as i8;
@@ -743,6 +836,74 @@ pub fn decode(bytes: &[u8]) -> Result<Frame> {
         5 => Message::Welcome {
             slot: reader.byte()?,
         },
+        34 => Message::ReconnectToken {
+            slot: reader.byte()?,
+            token: reader.take()?,
+        },
+        35 => Message::ReconnectRequest {
+            slot: reader.byte()?,
+            token: reader.take()?,
+            name: reader.blob()?,
+        },
+        36 => Message::ReconnectRejected {
+            reason: snapshot_transfer::RejectReason::from_wire_code(reader.byte()?)?,
+        },
+        37 => {
+            let release = reader.release()?;
+            let name = reader.blob()?;
+            Message::SpectatorHello { name, release }
+        }
+        38 => Message::SpectatorWelcome {
+            slot: reader.byte()?,
+            playing: reader.boolean()?,
+        },
+        39 => {
+            let slot = reader.byte()?;
+            let authority = reader.byte()?;
+            let tick = reader.word()?;
+            let next_commit = u64::from_le_bytes(reader.take()?);
+            let deadline = reader.word()?;
+            let next_request = u64::from_le_bytes(reader.take()?);
+            let total_bytes = reader.word()?;
+            let sha256 = reader.take()?;
+            let lobby = reader.lobby_snapshot()?;
+            let owner_count = usize::from(reader.byte()?);
+            if owner_count == 0 || owner_count > SLOTS {
+                return Err(Error::Row);
+            }
+            let mut owners = Vec::with_capacity(owner_count);
+            for _ in 0..owner_count {
+                owners.push(match reader.byte()? {
+                    255 => None,
+                    peer => Some(peer),
+                });
+            }
+            Message::ReconnectSnapshot(Box::new(snapshot_transfer::SnapshotHeader {
+                slot,
+                authority,
+                tick,
+                next_commit,
+                deadline,
+                next_request,
+                total_bytes,
+                sha256,
+                lobby,
+                owners,
+            }))
+        }
+        40 => {
+            let index = reader.word()?;
+            let last = reader.boolean()?;
+            let length = usize::from(u16::from_le_bytes(reader.take()?));
+            let end = reader.at + length;
+            let data = reader
+                .bytes
+                .get(reader.at..end)
+                .ok_or(Error::Truncated)?
+                .to_vec();
+            reader.at = end;
+            Message::SnapshotChunk(snapshot_transfer::Chunk { index, data, last })
+        }
         _ => return Err(Error::Tag),
     };
     if reader.at != reader.bytes.len() {
@@ -759,7 +920,11 @@ pub fn decode(bytes: &[u8]) -> Result<Frame> {
 }
 
 fn envelope(frame: &Frame) -> Result<()> {
-    if matches!(frame.message, Message::Hello | Message::Probe) != (frame.session == [0; 16]) {
+    if matches!(
+        frame.message,
+        Message::Hello | Message::Probe | Message::SpectatorHello { .. }
+    ) != (frame.session == [0; 16])
+    {
         return Err(Error::Session);
     }
     if matches!(
@@ -770,6 +935,10 @@ fn envelope(frame: &Frame) -> Result<()> {
             | Message::Resume { .. }
             | Message::ResumeTail { .. }
             | Message::ResumeVerdict { .. }
+            | Message::ReconnectRequest { .. }
+            | Message::ReconnectRejected { .. }
+            | Message::SpectatorHello { .. }
+            | Message::SpectatorWelcome { .. }
     ) && frame.sequence != 0
     {
         return Err(Error::Sequence);

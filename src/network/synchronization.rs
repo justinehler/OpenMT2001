@@ -15,6 +15,7 @@ pub struct Ingress {
 pub struct Synchronization {
     binding: SessionBinding,
     host: bool,
+    spectator: bool,
     authority: u8,
     local_slot: u8,
     peers: Vec<Option<u8>>,
@@ -52,6 +53,7 @@ impl Synchronization {
         Ok(Self {
             binding,
             host,
+            spectator: false,
             authority,
             local_slot,
             peers,
@@ -59,6 +61,38 @@ impl Synchronization {
             samples: Default::default(),
             task: None,
         })
+    }
+    /// Construct synchronization state for a reconnected player or spectator
+    /// from an authority-delivered `SnapshotHeader`.
+    pub fn from_snapshot(
+        binding: SessionBinding,
+        header: &super::snapshot_transfer::SnapshotHeader,
+    ) -> Result<Self> {
+        header.validate()?;
+        let spectator = super::is_spectator_slot(header.slot);
+        let local_slot = if spectator {
+            0
+        } else {
+            header
+                .owners
+                .iter()
+                .position(|p| *p == Some(header.slot))
+                .ok_or(Error::Peer)? as u8
+        };
+        Ok(Self {
+            binding,
+            host: false,
+            spectator,
+            authority: header.authority,
+            local_slot,
+            peers: header.owners.clone(),
+            barrier: Barrier::default(),
+            samples: Default::default(),
+            task: None,
+        })
+    }
+    pub fn is_spectator(&self) -> bool {
+        self.spectator
     }
     /// Retain samples and barrier progress while taking the local authority role.
     pub fn promote(&mut self) {
@@ -147,7 +181,7 @@ impl Synchronization {
     ) -> std::result::Result<(), String> {
         let sample = sample::capture(self.local_slot, tick, city, roads, players)?;
         self.samples.retain(sample);
-        if !self.host {
+        if !self.host && !self.spectator {
             worker.send_synchronization(self.binding, None, Message::StateSample(sample))?;
         }
         Ok(())
@@ -169,7 +203,12 @@ impl Synchronization {
         }
         let mut closed = false;
         while let Some(ingress) = worker.poll_synchronization() {
-            closed |= self.receive(worker.gameplay_owner(), ingress, pause, tasks)?;
+            if !self.spectator {
+                closed |= self.receive(worker.gameplay_owner(), ingress, pause, tasks)?;
+            }
+        }
+        if self.spectator {
+            return Ok(false);
         }
         closed |= self.barrier.pump(
             self.host,

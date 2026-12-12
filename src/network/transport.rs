@@ -11,8 +11,8 @@
 //! successful TCP connect alone is never a `Connection`. No authentication or
 //! encryption is provided: use only on a trusted private network.
 use super::{
-    Attempt, Connection, Frame, Message, Owner, Phase, SLOTS, SessionBinding, State, codec,
-    stream::Stream,
+    Attempt, Connection, Frame, MAX_SPECTATORS, Message, Owner, Phase, SLOTS, SessionBinding,
+    State, codec, is_spectator_slot, snapshot_transfer::RejectReason, stream::Stream,
 };
 use std::{
     collections::VecDeque,
@@ -48,6 +48,8 @@ const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(1);
 /// process was not listening (stalled, suspended or not reading) says nothing
 /// about the other end.
 const SILENCE_STEP: Duration = Duration::from_secs(1);
+/// Maximum concurrent unauthenticated mid-game or overflow handshakes held.
+const MAX_PENDING_HANDSHAKES: usize = 8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
@@ -59,6 +61,7 @@ pub enum Error {
     Handshake,
     Timeout,
     Unavailable,
+    Rejected(RejectReason),
 }
 impl From<super::Error> for Error {
     fn from(error: super::Error) -> Self {
@@ -102,6 +105,30 @@ enum Admission {
     ProbePending,
     HelloPending,
     Welcome,
+    /// Mid-game or overflow incoming socket awaiting its first handshake frame.
+    Incoming,
+    /// Sending `Welcome` to a reconnecting player before adopting at `slot`.
+    ReconnectWelcomePending {
+        slot: u8,
+    },
+    /// Sending `SpectatorWelcome` before adopting at `slot` (`SLOTS..TOTAL_PEERS`).
+    SpectatorWelcomePending {
+        slot: u8,
+    },
+    /// Sending `ReconnectRejected` before closing the link cleanly.
+    RejectPending,
+    /// Reconnecting client flushing its `ReconnectRequest`.
+    ReconnectPending {
+        expected_slot: u8,
+    },
+    /// Reconnecting client awaiting `Welcome` or `ReconnectRejected`.
+    ReconnectWelcome {
+        expected_slot: u8,
+    },
+    /// Spectator client flushing its `SpectatorHello`.
+    SpectatorHelloPending,
+    /// Spectator client awaiting `SpectatorWelcome` or `ReconnectRejected`.
+    SpectatorWelcome,
     Connected(Connection),
 }
 struct Link {
@@ -229,32 +256,149 @@ pub(super) struct Transport {
     standby: Option<TcpListener>,
     advertisement: Option<super::lobby::Snapshot>,
     links: [Option<Link>; SLOTS],
+    spectator_links: [Option<Link>; MAX_SPECTATORS],
+    pending_handshakes: Vec<Link>,
     pub(in crate::network) silence_limit: Duration,
     silence_notice_delay: Duration,
 }
 impl Transport {
+    fn reject_link(
+        &self,
+        state: &State,
+        link: &mut Link,
+        reason: RejectReason,
+    ) -> Result<(), Error> {
+        let session = state.session.ok_or(super::Error::Session)?;
+        link.stream.enqueue(codec::encode(&Frame {
+            session,
+            sequence: 0,
+            message: Message::ReconnectRejected { reason },
+        })?)?;
+        link.admission = Admission::RejectPending;
+        Ok(())
+    }
+    fn admit_spectator_handshake(
+        &mut self,
+        state: &State,
+        link: &mut Link,
+        release: crate::executable::release::Release,
+    ) -> Result<Option<usize>, Error> {
+        if !matches!(state.phase, Phase::Lobby | Phase::Playing) {
+            self.reject_link(state, link, RejectReason::NotPlaying)?;
+            return Ok(None);
+        }
+        if state.match_ended {
+            self.reject_link(state, link, RejectReason::MatchEnded)?;
+            return Ok(None);
+        }
+        if let Some(adv) = &self.advertisement
+            && !adv.settings.release.plays_with(release)
+        {
+            self.reject_link(state, link, RejectReason::InvalidToken)?;
+            return Ok(None);
+        }
+        let free = (0..state.max_spectators)
+            .find(|&idx| self.spectator_links[idx].is_none() && state.spectators[idx].is_none());
+        let Some(idx) = free else {
+            self.reject_link(state, link, RejectReason::SpectatorsFull)?;
+            return Ok(None);
+        };
+        let slot = (SLOTS + idx) as u8;
+        let playing = state.phase == Phase::Playing;
+        link.stream.enqueue(codec::encode(&Frame {
+            session: state.session.ok_or(super::Error::Session)?,
+            sequence: 0,
+            message: Message::SpectatorWelcome { slot, playing },
+        })?)?;
+        link.admission = Admission::SpectatorWelcomePending { slot };
+        Ok(Some(idx))
+    }
+    fn admit_reconnect_handshake(
+        &self,
+        state: &State,
+        link: &mut Link,
+        frame_session: [u8; 16],
+        slot: u8,
+        token: [u8; 16],
+        name: &[u8],
+    ) -> Result<Option<usize>, Error> {
+        if state.phase != Phase::Playing {
+            self.reject_link(state, link, RejectReason::NotPlaying)?;
+            return Ok(None);
+        }
+        if state.match_ended {
+            self.reject_link(state, link, RejectReason::MatchEnded)?;
+            return Ok(None);
+        }
+        let host_session = state.session.ok_or(super::Error::Session)?;
+        if frame_session != host_session {
+            self.reject_link(state, link, RejectReason::InvalidToken)?;
+            return Ok(None);
+        }
+        let index = usize::from(slot);
+        let Some(seat) = state.reconnect_seats.get(index).and_then(Option::as_ref) else {
+            self.reject_link(state, link, RejectReason::InvalidToken)?;
+            return Ok(None);
+        };
+        if seat.token != token || seat.name != name {
+            self.reject_link(state, link, RejectReason::InvalidToken)?;
+            return Ok(None);
+        }
+        if seat.eliminated {
+            self.reject_link(state, link, RejectReason::SeatEliminated)?;
+            return Ok(None);
+        }
+        if state.peers[index].is_some() || self.links[index].is_some() {
+            self.reject_link(state, link, RejectReason::SlotOccupied)?;
+            return Ok(None);
+        }
+        link.stream.enqueue(codec::encode(&Frame {
+            session: host_session,
+            sequence: 0,
+            message: Message::Welcome { slot },
+        })?)?;
+        link.admission = Admission::ReconnectWelcomePending { slot };
+        Ok(Some(index))
+    }
     fn accept(&mut self, state: &State, events: &mut Vec<Event>) {
-        if state.phase != Phase::Lobby {
+        if !matches!(state.phase, Phase::Lobby | Phase::Playing) {
             return;
         }
         let Some(listener) = &self.listener else {
             return;
         };
         for _ in 1..SLOTS {
-            let Some(slot) = (1..SLOTS)
-                .chain(std::iter::once(0))
-                .find(|&slot| self.links[slot].is_none() && state.peers[slot].is_none())
-            else {
-                break;
+            let lobby_slot = if state.phase == Phase::Lobby {
+                (1..SLOTS)
+                    .chain(std::iter::once(0))
+                    .find(|&slot| self.links[slot].is_none() && state.peers[slot].is_none())
+            } else {
+                None
             };
+            if lobby_slot.is_none() && self.pending_handshakes.len() >= MAX_PENDING_HANDSHAKES {
+                break;
+            }
             match listener.accept() {
-                Ok((socket, _)) => match Link::new(socket, Admission::Hello) {
-                    Ok(link) => self.links[slot] = Some(link),
-                    Err(error) => events.push(Event::Failed {
-                        connection: None,
-                        error,
-                    }),
-                },
+                Ok((socket, _)) => {
+                    let admission = if lobby_slot.is_some() {
+                        Admission::Hello
+                    } else {
+                        Admission::Incoming
+                    };
+                    match Link::new(socket, admission) {
+                        Ok(link) => {
+                            if let Some(slot) = lobby_slot {
+                                self.links[slot] = Some(link);
+                            } else {
+                                self.pending_handshakes.push(link);
+                            }
+                        }
+                        Err(error) => events.push(Event::Failed {
+                            connection: None,
+                            error,
+                        }),
+                    }
+                }
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
                 Err(error) => {
@@ -267,6 +411,210 @@ impl Transport {
             }
         }
     }
+    fn pump_pending(&mut self, state: &State, now: Instant) {
+        let mut remaining = Vec::new();
+        for mut link in std::mem::take(&mut self.pending_handshakes) {
+            if now >= link.deadline {
+                continue;
+            }
+            let batch = link.stream.read();
+            let mut failure = link.write_failure.take();
+            let mut moved_player = None;
+            let mut moved_spectator = None;
+            for bytes in batch.frames {
+                match link.admission {
+                    Admission::Incoming => match codec::decode(&bytes) {
+                        Ok(frame) => match frame.message {
+                            Message::ReconnectRequest { slot, token, name } => {
+                                match self.admit_reconnect_handshake(
+                                    state,
+                                    &mut link,
+                                    frame.session,
+                                    slot,
+                                    token,
+                                    &name,
+                                ) {
+                                    Ok(Some(index)) => {
+                                        moved_player = Some(index);
+                                        break;
+                                    }
+                                    Ok(None) => {}
+                                    Err(error) => {
+                                        failure = Some(error);
+                                        break;
+                                    }
+                                }
+                            }
+                            Message::SpectatorHello { release, .. } => {
+                                match self.admit_spectator_handshake(state, &mut link, release) {
+                                    Ok(Some(idx)) => {
+                                        moved_spectator = Some(idx);
+                                        break;
+                                    }
+                                    Ok(None) => {}
+                                    Err(error) => {
+                                        failure = Some(error);
+                                        break;
+                                    }
+                                }
+                            }
+                            Message::Probe if state.phase == Phase::Lobby => {
+                                if let Some(snapshot) = self.advertisement.clone()
+                                    && let Some(session) = state.session
+                                    && let Ok(encoded) = codec::encode(&Frame {
+                                        session,
+                                        sequence: 0,
+                                        message: Message::Lobby(snapshot),
+                                    })
+                                    && link.stream.enqueue(encoded).is_ok()
+                                {
+                                    link.admission = Admission::ProbePending;
+                                } else {
+                                    failure = Some(Error::Unavailable);
+                                    break;
+                                }
+                            }
+                            Message::Hello => {
+                                if let Err(error) =
+                                    self.reject_link(state, &mut link, RejectReason::NotPlaying)
+                                {
+                                    failure = Some(error);
+                                    break;
+                                }
+                            }
+                            _ => {
+                                failure = Some(Error::Handshake);
+                                break;
+                            }
+                        },
+                        Err(error) => {
+                            failure = Some(error.into());
+                            break;
+                        }
+                    },
+                    Admission::RejectPending | Admission::ProbePending => {
+                        failure = Some(Error::Handshake);
+                        break;
+                    }
+                    _ => {
+                        failure = Some(Error::Handshake);
+                        break;
+                    }
+                }
+            }
+            if let Some(index) = moved_player {
+                self.links[index] = Some(link);
+                continue;
+            }
+            if let Some(idx) = moved_spectator {
+                self.spectator_links[idx] = Some(link);
+                continue;
+            }
+            failure = failure.or(batch.terminal);
+            if failure.is_none() {
+                failure = link.flush().err();
+            }
+            if failure.is_some()
+                || (matches!(
+                    link.admission,
+                    Admission::RejectPending | Admission::ProbePending
+                ) && link.stream.drained())
+            {
+                continue;
+            }
+            remaining.push(link);
+        }
+        self.pending_handshakes = remaining;
+    }
+    fn pump_spectators(
+        &mut self,
+        state: &mut State,
+        binding: Option<SessionBinding>,
+        now: Instant,
+        events: &mut Vec<Event>,
+    ) {
+        for idx in 0..MAX_SPECTATORS {
+            let Some(mut link) = self.spectator_links[idx].take() else {
+                continue;
+            };
+            let slot = (SLOTS + idx) as u8;
+            if link.connection().is_none() && now >= link.deadline {
+                continue;
+            }
+            let batch = link.stream.read();
+            let mut failure = link.write_failure.take();
+            let mut pinged = false;
+            let input_saturated = batch.frames.len() == super::stream::MAX_INPUT_FRAMES;
+            for bytes in batch.frames {
+                match link.admission {
+                    Admission::Connected(connection) => {
+                        match state.receive(connection, binding, &bytes) {
+                            Ok(Message::Ping) => pinged = true,
+                            Ok(Message::Pong) => link.silence = Duration::ZERO,
+                            Ok(message) => events.push(Event::Message {
+                                connection,
+                                message: Box::new(message),
+                            }),
+                            Err(error) => {
+                                failure = Some(error.into());
+                                break;
+                            }
+                        }
+                    }
+                    _ => {
+                        failure = Some(Error::Handshake);
+                        break;
+                    }
+                }
+            }
+            link.pong_pending |= pinged;
+            failure = failure.or(batch.terminal);
+            if failure.is_none()
+                && link.connection().is_some()
+                && let Some(session) = state.session
+            {
+                if link.silent(now, self.silence_limit) {
+                    failure = Some(Error::Timeout);
+                } else if !input_saturated {
+                    if std::mem::take(&mut link.pong_pending) {
+                        failure = link.queue(session, Message::Pong, true).err();
+                    }
+                    if failure.is_none() && link.keepalive_due(now) {
+                        failure = link.keepalive(session, Message::Ping, now).err();
+                    }
+                }
+            }
+            if failure.is_none() {
+                failure = link.flush().err();
+            }
+            if failure.is_none()
+                && let Admission::SpectatorWelcomePending { slot: target_slot } = link.admission
+                && link.stream.drained()
+            {
+                match state.adopt_spectator(self.attempt, target_slot) {
+                    Ok(connection) => {
+                        link.admission = Admission::Connected(connection);
+                        events.push(Event::Connected {
+                            connection,
+                            local_slot: 0,
+                        });
+                    }
+                    Err(error) => failure = Some(error.into()),
+                }
+            }
+            if let Some(error) = failure {
+                let connection = link.connection();
+                if connection.is_some() {
+                    let _ = state.spectators[usize::from(slot) - SLOTS].take();
+                }
+                if connection.is_some() {
+                    events.push(Event::Failed { connection, error });
+                }
+            } else {
+                self.spectator_links[idx] = Some(link);
+            }
+        }
+    }
     fn pump(
         &mut self,
         state: &mut State,
@@ -275,6 +623,7 @@ impl Transport {
     ) -> Vec<Event> {
         let mut events = Vec::new();
         self.accept(state, &mut events);
+        self.pump_pending(state, now);
         for slot in 0..SLOTS {
             let Some(mut link) = self.links[slot].take() else {
                 continue;
@@ -290,13 +639,40 @@ impl Transport {
             let mut failure = link.write_failure.take().or_else(|| {
                 if matches!(link.admission, Admission::WelcomePending) {
                     state.phase(Phase::Lobby).err().map(Error::from)
+                } else if matches!(link.admission, Admission::ReconnectWelcomePending { .. }) {
+                    state.phase(Phase::Playing).err().map(Error::from)
                 } else {
                     None
                 }
             });
             let mut pinged = false;
+            let mut moved_to_spectator = None;
             let input_saturated = batch.frames.len() == super::stream::MAX_INPUT_FRAMES;
             for bytes in batch.frames {
+                if matches!(link.admission, Admission::Hello)
+                    && let Ok(frame) = codec::decode(&bytes)
+                {
+                    if let Message::SpectatorHello { release, .. } = frame.message {
+                        match self.admit_spectator_handshake(state, &mut link, release) {
+                            Ok(Some(idx)) => {
+                                moved_to_spectator = Some(idx);
+                                break;
+                            }
+                            Ok(None) => break,
+                            Err(error) => {
+                                failure = Some(error);
+                                break;
+                            }
+                        }
+                    } else if let Message::ReconnectRequest { .. } = frame.message {
+                        if let Err(error) =
+                            self.reject_link(state, &mut link, RejectReason::NotPlaying)
+                        {
+                            failure = Some(error);
+                        }
+                        break;
+                    }
+                }
                 match self.receive(state, &mut link, slot as u8, binding, &bytes, &mut events) {
                     Ok(ping) => pinged |= ping,
                     Err(error) => {
@@ -304,6 +680,10 @@ impl Transport {
                         break;
                     }
                 }
+            }
+            if let Some(idx) = moved_to_spectator {
+                self.spectator_links[idx] = Some(link);
+                continue;
             }
             link.pong_pending |= pinged;
             // Received complete frames are admitted before EOF/read/write errors.
@@ -341,10 +721,13 @@ impl Transport {
                 failure = link.flush().err();
             }
             if failure.is_none()
-                && matches!(link.admission, Admission::ProbePending)
+                && matches!(
+                    link.admission,
+                    Admission::ProbePending | Admission::RejectPending
+                )
                 && link.stream.drained()
             {
-                continue; // Metadata-only connection never adopts or occupies a human row.
+                continue; // Metadata-only or rejected connection never adopts a player row.
             }
             if failure.is_none()
                 && matches!(link.admission, Admission::HelloPending)
@@ -353,10 +736,40 @@ impl Transport {
                 link.admission = Admission::Welcome;
             }
             if failure.is_none()
+                && let Admission::ReconnectPending { expected_slot } = link.admission
+                && link.stream.drained()
+            {
+                link.admission = Admission::ReconnectWelcome { expected_slot };
+            }
+            if failure.is_none()
+                && matches!(link.admission, Admission::SpectatorHelloPending)
+                && link.stream.drained()
+            {
+                link.admission = Admission::SpectatorWelcome;
+            }
+            if failure.is_none()
                 && matches!(link.admission, Admission::WelcomePending)
                 && link.stream.drained()
             {
                 match state.adopt(self.attempt, slot as u8, false) {
+                    Ok(connection) => {
+                        link.admission = Admission::Connected(connection);
+                        events.push(Event::Connected {
+                            connection,
+                            local_slot: 0,
+                        });
+                    }
+                    Err(error) => failure = Some(error.into()),
+                }
+            }
+            if failure.is_none()
+                && let Admission::ReconnectWelcomePending { slot: target_slot } = link.admission
+                && link.stream.drained()
+            {
+                match binding
+                    .ok_or(super::Error::World)
+                    .and_then(|binding| state.adopt_reconnect(binding, target_slot))
+                {
                     Ok(connection) => {
                         link.admission = Admission::Connected(connection);
                         events.push(Event::Connected {
@@ -383,6 +796,7 @@ impl Transport {
                 self.links[slot] = Some(link);
             }
         }
+        self.pump_spectators(state, binding, now, &mut events);
         events
     }
     fn receive(
@@ -433,6 +847,44 @@ impl Transport {
                     local_slot,
                 });
             }
+            Admission::ReconnectWelcome { expected_slot } => {
+                let reply = codec::decode(bytes)?;
+                match reply.message {
+                    Message::Welcome { slot: local_slot } if local_slot == expected_slot => {
+                        state.opened(self.attempt, reply.session)?;
+                        let connection = state.adopt(self.attempt, 0, true)?;
+                        link.admission = Admission::Connected(connection);
+                        events.push(Event::Connected {
+                            connection,
+                            local_slot,
+                        });
+                    }
+                    Message::ReconnectRejected { reason } => {
+                        return Err(Error::Rejected(reason));
+                    }
+                    _ => return Err(Error::Handshake),
+                }
+            }
+            Admission::SpectatorWelcome => {
+                let reply = codec::decode(bytes)?;
+                match reply.message {
+                    Message::SpectatorWelcome {
+                        slot: local_slot, ..
+                    } => {
+                        state.opened(self.attempt, reply.session)?;
+                        let connection = state.adopt(self.attempt, 0, true)?;
+                        link.admission = Admission::Connected(connection);
+                        events.push(Event::Connected {
+                            connection,
+                            local_slot,
+                        });
+                    }
+                    Message::ReconnectRejected { reason } => {
+                        return Err(Error::Rejected(reason));
+                    }
+                    _ => return Err(Error::Handshake),
+                }
+            }
             Admission::Connected(connection) => match state.receive(connection, binding, bytes)? {
                 Message::Ping => return Ok(true),
                 Message::Pong => link.silence = Duration::ZERO,
@@ -441,7 +893,15 @@ impl Transport {
                     message: Box::new(message),
                 }),
             },
-            Admission::WelcomePending | Admission::HelloPending | Admission::ProbePending => {
+            Admission::WelcomePending
+            | Admission::HelloPending
+            | Admission::ProbePending
+            | Admission::Incoming
+            | Admission::ReconnectWelcomePending { .. }
+            | Admission::SpectatorWelcomePending { .. }
+            | Admission::RejectPending
+            | Admission::ReconnectPending { .. }
+            | Admission::SpectatorHelloPending => {
                 return Err(Error::Handshake);
             }
         }
@@ -456,15 +916,27 @@ impl Transport {
     ) -> Result<(), Error> {
         if matches!(
             message,
-            Message::Hello | Message::Probe | Message::Welcome { .. } | Message::Resume { .. }
+            Message::Hello
+                | Message::Probe
+                | Message::Welcome { .. }
+                | Message::Resume { .. }
+                | Message::ReconnectRequest { .. }
+                | Message::ReconnectRejected { .. }
+                | Message::SpectatorHello { .. }
+                | Message::SpectatorWelcome { .. }
         ) {
             return Err(Error::Handshake);
         }
-        let link = self
-            .links
-            .get_mut(usize::from(connection.slot))
-            .and_then(Option::as_mut)
-            .ok_or(super::Error::Peer)?;
+        let link = if is_spectator_slot(connection.slot) {
+            self.spectator_links
+                .get_mut(usize::from(connection.slot) - SLOTS)
+                .and_then(Option::as_mut)
+        } else {
+            self.links
+                .get_mut(usize::from(connection.slot))
+                .and_then(Option::as_mut)
+        }
+        .ok_or(super::Error::Peer)?;
         if link.connection() != Some(connection) {
             return Err(super::Error::Peer.into());
         }
@@ -508,6 +980,8 @@ impl Owner {
             standby: None,
             advertisement: None,
             links: std::array::from_fn(|_| None),
+            spectator_links: std::array::from_fn(|_| None),
+            pending_handshakes: Vec::new(),
             silence_limit: SILENCE_LIMIT,
             silence_notice_delay: SILENCE_NOTICE_DELAY,
         });
@@ -557,6 +1031,68 @@ impl Owner {
         })?)?;
         self.install_client(attempt, link)
     }
+    /// Connect to an active host to reconnect a disconnected human seat.
+    #[allow(clippy::too_many_arguments)]
+    pub fn connect_reconnect(
+        &self,
+        attempt: Attempt,
+        address: SocketAddr,
+        session: [u8; 16],
+        slot: u8,
+        token: [u8; 16],
+        name: Vec<u8>,
+        timeout: Duration,
+    ) -> Result<(), Error> {
+        {
+            let state = self.lock()?;
+            state.attempt(attempt)?;
+            state.phase(Phase::Opening)?;
+            if state.transport.is_some() {
+                return Err(super::Error::Phase.into());
+            }
+        }
+        let encoded = codec::encode(&Frame {
+            session,
+            sequence: 0,
+            message: Message::ReconnectRequest { slot, token, name },
+        })?;
+        let socket = TcpStream::connect_timeout(&address, timeout)?;
+        let mut link = Link::new(
+            socket,
+            Admission::ReconnectPending {
+                expected_slot: slot,
+            },
+        )?;
+        link.stream.enqueue(encoded)?;
+        self.install_client(attempt, link)
+    }
+    /// Connect to an open lobby or in-progress match as a read-only spectator.
+    pub fn connect_spectator(
+        &self,
+        attempt: Attempt,
+        address: SocketAddr,
+        name: Vec<u8>,
+        release: crate::executable::release::Release,
+        timeout: Duration,
+    ) -> Result<(), Error> {
+        {
+            let state = self.lock()?;
+            state.attempt(attempt)?;
+            state.phase(Phase::Opening)?;
+            if state.transport.is_some() {
+                return Err(super::Error::Phase.into());
+            }
+        }
+        let encoded = codec::encode(&Frame {
+            session: [0; 16],
+            sequence: 0,
+            message: Message::SpectatorHello { name, release },
+        })?;
+        let socket = TcpStream::connect_timeout(&address, timeout)?;
+        let mut link = Link::new(socket, Admission::SpectatorHelloPending)?;
+        link.stream.enqueue(encoded)?;
+        self.install_client(attempt, link)
+    }
     fn install_client(&self, attempt: Attempt, link: Link) -> Result<(), Error> {
         let mut state = self.lock()?;
         state.attempt(attempt)?;
@@ -572,6 +1108,8 @@ impl Owner {
             standby: None,
             advertisement: None,
             links,
+            spectator_links: std::array::from_fn(|_| None),
+            pending_handshakes: Vec::new(),
             silence_limit: SILENCE_LIMIT,
             silence_notice_delay: SILENCE_NOTICE_DELAY,
         });
@@ -722,7 +1260,12 @@ impl Owner {
         state.attempt(attempt)?;
         let session = state.session;
         let transport = state.transport.as_mut().ok_or(Error::Unavailable)?;
-        for link in transport.links.iter_mut().flatten() {
+        for link in transport
+            .links
+            .iter_mut()
+            .chain(transport.spectator_links.iter_mut())
+            .flatten()
+        {
             // This process is not reading, so it cannot answer pings: tell the
             // other end it is still here.
             if link.connection().is_some()
@@ -749,7 +1292,15 @@ impl Owner {
         if let Some(link) = state
             .transport
             .as_mut()
-            .and_then(|transport| transport.links.get_mut(usize::from(connection.slot)))
+            .and_then(|transport| {
+                if is_spectator_slot(connection.slot) {
+                    transport
+                        .spectator_links
+                        .get_mut(usize::from(connection.slot) - SLOTS)
+                } else {
+                    transport.links.get_mut(usize::from(connection.slot))
+                }
+            })
             .and_then(Option::as_mut)
             .filter(|link| link.connection() == Some(connection))
         {

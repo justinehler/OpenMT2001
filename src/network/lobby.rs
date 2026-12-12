@@ -4,6 +4,17 @@ use super::{Error, Result, Row, RowKind, SLOTS};
 use crate::executable::release::Release;
 pub mod worker;
 
+/// Role requested when joining a multiplayer lobby or active match.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum JoinRole {
+    /// Occupies one of the 6 player company rows and participates in lockstep turns.
+    #[default]
+    Player,
+    /// Read-only observer: occupies no company row, cannot submit gameplay
+    /// commands, and never stalls lockstep turn advancement.
+    Spectator,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settings {
     pub name: Vec<u8>,
