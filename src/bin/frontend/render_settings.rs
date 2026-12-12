@@ -8,7 +8,8 @@
 //! `msaa = 1|2|4|8`,
 //! `post_aa = off|fxaa`, `anisotropy = 1|2|4|8|16` (integer bounds clamp to 1..=16),
 //! `present_filter = linear|nearest|sharp-bilinear`, `ui_filter = original|mmpx2x`,
-//! `draw_distance_scale = 1.0..=2.0`, `texture_overrides = true|false`, `fog = true|false`.
+//! `draw_distance_scale = 1.0..=2.0`, `texture_overrides = true|false`, `fog = true|false`,
+//! `show_fps_overlay = true|false`.
 //! The last preset in a file selects its base; other keys override that base.
 use std::{fmt, fs, path::Path};
 
@@ -90,6 +91,8 @@ pub struct RenderSettings {
     pub texture_overrides: bool,
     /// Distance fog in city scenes, including menu and result flybys.
     pub fog: bool,
+    /// Optional corner FPS and frame-time HUD (OFF by default).
+    pub show_fps_overlay: bool,
 }
 impl Default for RenderSettings {
     fn default() -> Self {
@@ -112,6 +115,7 @@ impl RenderSettings {
             draw_distance_scale: 1.,
             texture_overrides: false,
             fog: true,
+            show_fps_overlay: false,
         }
     }
     pub fn enhanced() -> Self {
@@ -217,7 +221,7 @@ impl RenderSettings {
     /// CLI precedence: file, then the selected preset, then overrides in order.
     pub fn apply_cli(&mut self, preset: Option<&str>, overrides: &[String]) {
         if let Some(value) = preset {
-            let window = (self.window_size, self.window_mode);
+            let preserved = (self.window_size, self.window_mode, self.show_fps_overlay);
             *self = match value {
                 "original" => Self::original(),
                 "enhanced" => Self::enhanced(),
@@ -226,7 +230,7 @@ impl RenderSettings {
                     Self::original()
                 }
             };
-            (self.window_size, self.window_mode) = window;
+            (self.window_size, self.window_mode, self.show_fps_overlay) = preserved;
         }
         for entry in overrides {
             let result = match entry.split_once('=') {
@@ -300,12 +304,22 @@ impl RenderSettings {
             "draw_distance_scale" => assign!(draw_distance_scale, finite_range(value, 1., 2.)),
             "texture_overrides" => assign!(texture_overrides, value.parse::<bool>().ok()),
             "fog" => assign!(fog, value.parse::<bool>().ok()),
+            "show_fps_overlay" => match value.parse::<bool>().ok() {
+                Some(show) => {
+                    self.show_fps_overlay = show;
+                    return Ok(());
+                }
+                None => {
+                    self.show_fps_overlay = original.show_fps_overlay;
+                    return Err(format!("invalid show_fps_overlay={value:?}"));
+                }
+            },
             _ => return Err(format!("unknown key {key:?}; ignored")),
         }
         self.preset = Preset::Custom;
         Ok(())
     }
-    fn values(&self) -> [(&'static str, String); 12] {
+    fn values(&self) -> [(&'static str, String); 13] {
         [
             ("render_scale", self.render_scale.to_string()),
             ("msaa", self.msaa.to_string()),
@@ -319,6 +333,7 @@ impl RenderSettings {
             ("fog", self.fog.to_string()),
             ("window_size", storage::window_size_text(self.window_size)),
             ("window_mode", self.window_mode.to_string()),
+            ("show_fps_overlay", self.show_fps_overlay.to_string()),
         ]
     }
     pub fn startup_line(&self) -> String {
@@ -397,7 +412,13 @@ impl EnginePage {
     }
     pub fn values(&self) -> Vec<String> {
         std::iter::once(self.settings.preset.to_string())
-            .chain(self.settings.values().into_iter().map(|(_, value)| value))
+            .chain(
+                self.settings
+                    .values()
+                    .into_iter()
+                    .take(Self::LABELS.len() - 1)
+                    .map(|(_, value)| value),
+            )
             .collect()
     }
     pub fn row_bounds(row: usize) -> [f32; 4] {
@@ -440,7 +461,7 @@ impl EnginePage {
         let s = &mut self.settings;
         match self.selected {
             0 => {
-                let window = (s.window_size, s.window_mode);
+                let preserved = (s.window_size, s.window_mode, s.show_fps_overlay);
                 *s = match next(
                     s.preset,
                     &[Preset::Original, Preset::Enhanced, Preset::Custom],
@@ -453,7 +474,7 @@ impl EnginePage {
                         ..s.clone()
                     },
                 };
-                (s.window_size, s.window_mode) = window;
+                (s.window_size, s.window_mode, s.show_fps_overlay) = preserved;
                 return;
             }
             1 => {
@@ -931,6 +952,7 @@ mod tests {
             ("window_size", "0x720"),
             ("window_size", "not-a-size"),
             ("window_mode", "exclusive"),
+            ("show_fps_overlay", "yes"),
         ] {
             let mut warnings = Vec::new();
             let settings = RenderSettings::parse_with_warning(
@@ -1025,7 +1047,8 @@ mod tests {
         for text in [
             "window_size = 1280x720\n",
             "window_mode = borderless\n",
-            "preset = enhanced\nwindow_size = 1920x1080\nwindow_mode = borderless\n",
+            "show_fps_overlay = true\n",
+            "preset = enhanced\nwindow_size = 1920x1080\nwindow_mode = borderless\nshow_fps_overlay = true\n",
         ] {
             let parsed = RenderSettings::parse(text);
             assert_eq!(RenderSettings::parse(&parsed.to_ini()), parsed, "{text}");

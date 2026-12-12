@@ -30,7 +30,9 @@ pub(super) fn input_host(assets: Assets, root: &std::path::Path) -> Intro {
     let frame_target = FrameTarget::new(&offscreen, &renderer, [64, 48]);
     let settings = crate::render_settings::RenderSettings::original();
     let engine_store = crate::render_settings::storage::Store::Profile(root.to_path_buf());
-    let engine_page = crate::render_settings::EnginePage::new(engine_store.load());
+    let engine_settings_ui =
+        crate::engine_settings_ui::EngineSettingsUi::new(engine_store.load(), settings.clone());
+    let fps_overlay = crate::fps_overlay::FpsOverlay::new(settings.show_fps_overlay);
     let sidewalk_camera = fresh_city_camera().0;
     let software_cursor = None;
     let prepared = PreparedScene::default();
@@ -59,12 +61,14 @@ pub(super) fn input_host(assets: Assets, root: &std::path::Path) -> Intro {
         frame_target,
         render_scale: settings.render_scale,
         frame_layout: settings.frame_layout,
+        post_aa: settings.post_aa,
         fog_enabled: settings.fog,
         world_size: [1280., 960.],
         content_notice: Default::default(),
-        engine_page,
+        engine_settings_ui,
         engine_store,
-        engine_page_prepared: None,
+        pending_window_mode: None,
+        fps_overlay,
         started: Instant::now(),
         city_ui_clock: Default::default(),
         city_ui_updated: Instant::now(),

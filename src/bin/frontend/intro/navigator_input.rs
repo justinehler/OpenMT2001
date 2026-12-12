@@ -17,7 +17,7 @@ impl Intro {
         // A retained render snapshot does not end the original pointer hold.
         let active = !self.focus_pending()
             && (self.loading.is_none() || self.refreshing_fresh)
-            && !self.engine_page.visible();
+            && !self.engine_settings_ui.visible();
         let Some(view) = &mut self.inspection else {
             return Ok(());
         };

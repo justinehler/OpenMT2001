@@ -455,6 +455,17 @@ impl App {
             None => DEFAULT_WINDOW,
         }
     }
+    fn apply_window_mode(&mut self, mode: crate::render_settings::WindowMode) {
+        self.render_settings.window_mode = mode;
+        let Some(presenter) = &self.presenter else {
+            return;
+        };
+        let want_borderless = mode == crate::render_settings::WindowMode::Borderless;
+        let is_borderless = presenter.window.fullscreen().is_some();
+        if want_borderless != is_borderless {
+            self.toggle_fullscreen();
+        }
+    }
     fn toggle_fullscreen(&mut self) {
         let Some(presenter) = &self.presenter else {
             return;
@@ -954,7 +965,12 @@ impl App {
         };
         if let (Some(intro), Some(presenter)) = (&mut self.intro, &self.presenter) {
             let size = presenter.window.inner_size();
-            if intro.engine_settings_event(&event, [size.width, size.height]) {
+            let handled = intro.engine_settings_event(presenter, &event, [size.width, size.height]);
+            let pending_mode = intro.take_pending_window_mode();
+            if let Some(mode) = pending_mode {
+                self.apply_window_mode(mode);
+            }
+            if handled {
                 return;
             }
         }
@@ -1521,7 +1537,7 @@ pub(crate) struct Options {
     multiplayer_launch: crate::multiplayer_launch::Options,
 }
 
-pub(crate) const HELP: &str = "OpenMT2001 native frontend milestone\n--version, -V (print engine version and build commit, then exit)\n--install-desktop-entry / --uninstall-desktop-entry (Linux: add/remove the applications menu entry)\n--preset <original|enhanced> (temporary render preset override)\n--render <key=value> (repeatable; includes frame_layout=stretch|pillarbox|aspect|widescreen|integer; applied after preset, in order)\n--no-3d (original NO3D fallback sound presentation)\n--seed <u32|0xhex> (repeatable offline fresh starts; network hosts choose their shared seed)\n--strict-v14 (disable documented blocker fixes; default uses modern compatibility)\n--source-options <native options> (DEBUGSTUFF / TESTMODE source parser)\n--setup (choose a game source again; save setup when using --source)\n--source <game-folder|disc-folder|disc.iso> (prepare supplied files without dialogs)\n--patch <your-patch.exe> (read payload into private overlay; never run)\n--data-dir <private-directory> (extraction destination)\n--locale <language-code> (select a detected language, for example usa)\n--non-interactive (prepare/validate and exit without opening the game)\n--assets <extracted-installer-directory>\n--ffmpeg <decoder-executable> (or OPENMT2001_FFMPEG)\n--exit-after <seconds> (smoke check)\n--window-mode <windowed|borderless> (temporary window mode; Alt+Enter or F11 toggles borderless fullscreen)\nSettings/Options: F10 opens engine settings; changes apply after restarting.\n--window-size <WIDTHxHEIGHT> (initial physical window size; captures under Xvfb should start at their target size instead of resizing the window)\nEscape/Space/Enter or a click skip to the menu while the intro loads and during the intro.\n--scene-root <original-max-directory>\n--executable <mc.exe>\n--intro-map <intromap.lua>\n--intro-quality <low|medium|high> (default: live process performance, no cap; explicit low=0, medium=1, high=2 cap)\n--skip-splash (intro smoke check)\n-host [-sessionname <name>] (open New Network Session)\n-join <IP> (probe and open Network Game with Host disabled)\n-port <1..65535> (GUI network port; default 2310; a host behind a home router must forward this port to its computer)\n--menu (direct menu smoke check)\n--language <patched-language-directory>\n--save-dir <directory-containing-original-saves> (default V2-profile-directory/saves)\n--profile-dir <V2-profile-directory> (default per-user application data)\nNAME: creates/selects V2 player profiles; names take Windows-1252 characters up to the width of the name box, except \" * / : < > ? \\ |. Backspace edits; Return commits.\nMenu: mouse only, like the original. Quit: physical main Return confirms Yes; Backspace selects No. LOAD GAME restores original saves into a live retained city and its saved view; arrows pan, PgUp/PgDn change height, Escape returns. Scroll over scenario information to read more. SINGLE PLAYER launches supported unlocked campaign scenarios, Bonus, and Sandbox with difficulty/character setup; campaign results update V2 progression. Win/Lose/Complete result hubs use the retained city and original end callback; credits text uses original records. Winner/loser music uses original source assets. Water and clouds advance with the live logic clock.";
+pub(crate) const HELP: &str = "OpenMT2001 native frontend milestone\n--version, -V (print engine version and build commit, then exit)\n--install-desktop-entry / --uninstall-desktop-entry (Linux: add/remove the applications menu entry)\n--preset <original|enhanced> (temporary render preset override)\n--render <key=value> (repeatable; includes frame_layout=stretch|pillarbox|aspect|widescreen|integer; applied after preset, in order)\n--no-3d (original NO3D fallback sound presentation)\n--seed <u32|0xhex> (repeatable offline fresh starts; network hosts choose their shared seed)\n--strict-v14 (disable documented blocker fixes; default uses modern compatibility)\n--source-options <native options> (DEBUGSTUFF / TESTMODE source parser)\n--setup (choose a game source again; save setup when using --source)\n--source <game-folder|disc-folder|disc.iso> (prepare supplied files without dialogs)\n--patch <your-patch.exe> (read payload into private overlay; never run)\n--data-dir <private-directory> (extraction destination)\n--locale <language-code> (select a detected language, for example usa)\n--non-interactive (prepare/validate and exit without opening the game)\n--assets <extracted-installer-directory>\n--ffmpeg <decoder-executable> (or OPENMT2001_FFMPEG)\n--exit-after <seconds> (smoke check)\n--window-mode <windowed|borderless> (temporary window mode; Alt+Enter or F11 toggles borderless fullscreen)\nSettings/Options: F10 opens engine settings anywhere; F3 toggles the FPS overlay.\n--window-size <WIDTHxHEIGHT> (initial physical window size; captures under Xvfb should start at their target size instead of resizing the window)\nEscape/Space/Enter or a click skip to the menu while the intro loads and during the intro.\n--scene-root <original-max-directory>\n--executable <mc.exe>\n--intro-map <intromap.lua>\n--intro-quality <low|medium|high> (default: live process performance, no cap; explicit low=0, medium=1, high=2 cap)\n--skip-splash (intro smoke check)\n-host [-sessionname <name>] (open New Network Session)\n-join <IP> (probe and open Network Game with Host disabled)\n-port <1..65535> (GUI network port; default 2310; a host behind a home router must forward this port to its computer)\n--menu (direct menu smoke check)\n--language <patched-language-directory>\n--save-dir <directory-containing-original-saves> (default V2-profile-directory/saves)\n--profile-dir <V2-profile-directory> (default per-user application data)\nNAME: creates/selects V2 player profiles; names take Windows-1252 characters up to the width of the name box, except \" * / : < > ? \\ |. Backspace edits; Return commits.\nMenu: mouse only, like the original. Quit: physical main Return confirms Yes; Backspace selects No. LOAD GAME restores original saves into a live retained city and its saved view; arrows pan, PgUp/PgDn change height, Escape returns. Scroll over scenario information to read more. SINGLE PLAYER launches supported unlocked campaign scenarios, Bonus, and Sandbox with difficulty/character setup; campaign results update V2 progression. Win/Lose/Complete result hubs use the retained city and original end callback; credits text uses original records. Winner/loser music uses original source assets. Water and clouds advance with the live logic clock.";
 
 /// Parse without opening logs, game files, setup dialogs or an event loop.
 pub(crate) fn parse_args(args: impl Iterator<Item = String>) -> Result<CommandLine, Error> {
@@ -1749,7 +1765,7 @@ pub fn run(
     }
     window_size = window_size.or(render_settings.window_size);
     eprintln!("{}", render_settings.startup_line());
-    eprintln!("F10: engine settings (saved preferences apply after restarting)");
+    eprintln!("F10: engine settings (anywhere) | F3: FPS/frame-time overlay");
     let texture_override_directory = render_settings
         .texture_overrides
         .then(|| profile_root.join("texture-overrides"));
