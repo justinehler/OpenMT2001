@@ -38,6 +38,11 @@ pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 /// waiting game keeps its place. A peer that stops reading on purpose (building
 /// its world, taking over as host) answers unasked from `flush`.
 pub const SILENCE_LIMIT: Duration = Duration::from_secs(60);
+/// How long an admitted peer can go unanswered before the UI shows a "waiting
+/// for the other player" banner. Shorter than `SILENCE_LIMIT` so a frozen peer
+/// does not look like a silent hang for a full minute, and long enough to stay
+/// quiet during normal keepalive jitter.
+pub const SILENCE_NOTICE_DELAY: Duration = Duration::from_secs(5);
 const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(1);
 /// The most one receive pass adds to a link's silence. Time in which this
 /// process was not listening (stalled, suspended or not reading) says nothing
@@ -222,6 +227,7 @@ pub(super) struct Transport {
     advertisement: Option<super::lobby::Snapshot>,
     links: [Option<Link>; SLOTS],
     silence_limit: Duration,
+    silence_notice_delay: Duration,
 }
 impl Transport {
     fn accept(&mut self, state: &State, events: &mut Vec<Event>) {
@@ -485,6 +491,7 @@ impl Owner {
             advertisement: None,
             links: std::array::from_fn(|_| None),
             silence_limit: SILENCE_LIMIT,
+            silence_notice_delay: SILENCE_NOTICE_DELAY,
         });
         Ok(address)
     }
@@ -548,6 +555,7 @@ impl Owner {
             advertisement: None,
             links,
             silence_limit: SILENCE_LIMIT,
+            silence_notice_delay: SILENCE_NOTICE_DELAY,
         });
         Ok(())
     }
@@ -749,6 +757,26 @@ impl Owner {
         transport.advertisement = Some(snapshot);
         Ok(())
     }
+    /// Connected peer slot that has gone unanswered for at least
+    /// `silence_notice_delay`, picking the longest-silent peer if several are
+    /// quiet.
+    pub(crate) fn waiting_peer(&self, attempt: Attempt) -> Option<u8> {
+        let state = self.lock().ok()?;
+        state.attempt(attempt).ok()?;
+        let transport = state.transport.as_ref()?;
+        transport
+            .links
+            .iter()
+            .enumerate()
+            .filter_map(|(slot, link)| {
+                let link = link.as_ref()?;
+                link.connection()?;
+                (link.silence >= transport.silence_notice_delay)
+                    .then_some((slot as u8, link.silence))
+            })
+            .max_by_key(|&(_, silence)| silence)
+            .map(|(slot, _)| slot)
+    }
     /// Queue one application frame for an admitted link. A full queue is an
     /// error; retry only after pumping. No sequence is consumed on rejection.
     pub fn send(&self, connection: Connection, message: Message) -> Result<(), Error> {
@@ -841,6 +869,15 @@ impl Owner {
             .as_mut()
             .unwrap()
             .silence_limit = limit;
+    }
+    /// Shorten the waiting-notice delay so a live test need not wait five seconds.
+    pub(crate) fn silence_notice_delay(&self, delay: Duration) {
+        self.lock()
+            .unwrap()
+            .transport
+            .as_mut()
+            .unwrap()
+            .silence_notice_delay = delay;
     }
     /// How long the link in `slot` has been listened to without an answer.
     pub(crate) fn silence(&self, slot: u8) -> Duration {

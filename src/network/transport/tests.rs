@@ -990,3 +990,37 @@ fn idle_busy_and_stalled_peers_are_never_dropped() {
     assert!(host.silence(hp.slot) < SILENCE_LIMIT);
     assert!(client.silence(cp.slot) < SILENCE_LIMIT);
 }
+
+#[test]
+fn waiting_peer_reports_silence_past_delay_and_clears_when_peer_answers() {
+    let (host, ha, hp, client, ca, _cp) = pair();
+    let mut now = Instant::now();
+    // Healthy exchange stays below the waiting notice threshold.
+    for _ in 0..SILENCE_NOTICE_DELAY.as_secs() + 2 {
+        let now = tick(&mut now);
+        step(&host, ha, Peer::Reading, now);
+        step(&client, ca, Peer::Reading, now);
+        assert_eq!(host.waiting_peer(ha), None);
+    }
+    // Client freezes: quiet below the delay, reported once delay elapses.
+    for second in 1..=SILENCE_NOTICE_DELAY.as_secs() + 2 {
+        let now = tick(&mut now);
+        step(&host, ha, Peer::Reading, now);
+        if second < SILENCE_NOTICE_DELAY.as_secs() {
+            assert_eq!(host.waiting_peer(ha), None, "too early at {second}s");
+        } else {
+            assert_eq!(
+                host.waiting_peer(ha),
+                Some(hp.slot),
+                "expected at {second}s"
+            );
+        }
+    }
+    // Once the peer answers again, the waiting state clears.
+    for _ in 0..3 {
+        let now = tick(&mut now);
+        step(&host, ha, Peer::Reading, now);
+        step(&client, ca, Peer::Reading, now);
+    }
+    assert_eq!(host.waiting_peer(ha), None);
+}
