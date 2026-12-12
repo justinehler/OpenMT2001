@@ -2455,7 +2455,11 @@ mod tests {
             notices: Vec::new(),
             release: Release::V1_4,
             page: Page::Browser,
-            browser: Browser::default(),
+            // Prevent unit tests from spawning real UDP :2311 discovery broadcasts.
+            browser: Browser {
+                discovery_started: true,
+                ..Browser::default()
+            },
             browser_input: BrowserInput::default(),
             launch: Options::default(),
             setup: None,
@@ -3096,7 +3100,7 @@ mod tests {
         );
         poll_lobby_until(&mut guest, |_| true);
         let peer = guest.view.as_ref().unwrap().local_peer;
-        assert_ne!(peer, 0);
+        assert_eq!(peer, 1);
         assert_eq!(
             guest.view.as_ref().unwrap().snapshot.local_row(peer),
             Some(2)
