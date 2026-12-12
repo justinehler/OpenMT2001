@@ -425,7 +425,10 @@ impl Route {
         }
     }
     fn open_host_setup(&mut self) -> Result<(), String> {
-        let maps = crate::skirmish_maps::Catalog::discover(&self.scripts)?;
+        let maps = host_maps(
+            &self.scripts,
+            openmt2001::executable::release::Release::identify(&self.executable),
+        )?;
         // 0x4a3c10/0x4a4630 share the profile session buffer with offline setup.
         let session_name = if self.save_root.as_os_str().is_empty() {
             self.name.clone()
@@ -683,6 +686,12 @@ impl Route {
                 }
                 self.notices
                     .push((openmt2001::engine_wording::VERSION_MISMATCH_TITLE, message));
+            }
+            Update::Unreachable(message) => {
+                fail(&message);
+                self.return_to_browser();
+                self.notices
+                    .push((openmt2001::engine_wording::UNREACHABLE_TITLE, message));
             }
             Update::Removed => self.return_to_browser(),
             Update::Failed(message) => {
@@ -1547,6 +1556,41 @@ impl Route {
         )
     }
 }
+/// The map list the host setup offers. A game version that never had the
+/// multiplayer map folder is complete without it and raises no notice.
+fn host_maps(
+    scripts: &Path,
+    release: openmt2001::executable::release::Release,
+) -> Result<crate::skirmish_maps::Catalog, String> {
+    crate::skirmish_maps::Catalog::discover_for(scripts, release)
+}
+
+#[cfg(test)]
+mod maps_notice_tests {
+    use super::*;
+    use openmt2001::executable::{notice::Report, release::Release};
+    #[test]
+    fn host_setup_raises_no_maps_notice_for_older_versions() {
+        for (release, expected) in [
+            (Release::V1_0, false),
+            (Release::V1_2, false),
+            (Release::V1_3, false),
+            (Release::V1_4, true),
+            (Release::Unrecognized, true),
+        ] {
+            let scripts = tempfile::tempdir().unwrap();
+            let report = Report::default();
+            let _scope = report.enter();
+            assert!(host_maps(scripts.path(), release).unwrap().hub_owned());
+            let raised = report
+                .notices()
+                .iter()
+                .any(|n| n.feature == "Optional maps");
+            assert_eq!(raised, expected, "{release:?}");
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2053,6 +2097,23 @@ mod tests {
                 )]
             );
         }
+    }
+    #[test]
+    fn an_unreachable_address_returns_to_the_browser_with_a_notice() {
+        let text = openmt2001::engine_wording::unreachable_notice(
+            "192.0.2.7:2310".parse().unwrap(),
+            openmt2001::engine_wording::Unreachable::NoAnswer,
+            3,
+        );
+        let mut route = test_route();
+        route.visible = false;
+        route.page = Page::Waiting;
+        route.apply_update(Update::Unreachable(text.clone()));
+        assert!(route.page == Page::Browser && route.visible);
+        assert_eq!(
+            route.notices,
+            vec![(openmt2001::engine_wording::UNREACHABLE_TITLE, text)]
+        );
     }
     #[test]
     fn a_version_refusal_sends_a_joiner_back_to_the_browser_and_keeps_a_host_in_its_lobby() {

@@ -5,7 +5,6 @@ use openmt2001::stall::SenderExt;
 impl Intro {
     pub(super) fn receive_loading(
         &mut self,
-        presenter: &Presenter,
         inspection_camera: CameraSample,
         inspection_controls: openmt2001::camera::BlockCamera,
     ) -> Result<(), String> {
@@ -723,7 +722,6 @@ impl Intro {
                             } else {
                                 menu.load.message = None;
                             }
-                            presenter.set_title("OpenMT2001 - city inspection (simulation paused) / arrows pan, right-drag orbit/zoom, Esc returns");
                         }
                         Err(e) => {
                             if refreshing {

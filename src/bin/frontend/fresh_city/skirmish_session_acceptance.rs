@@ -549,7 +549,7 @@ fn original_25_skirmish_maps_net1_startup_matrix() {
             }
             let era_styles = load_era_styles(
                 Path::new(&openmt2001::fixtures::path("PARAMETERS")).parent().unwrap()).unwrap();
-            let maps = crate::skirmish_maps::Catalog::discover(scripts).unwrap();
+            let maps = crate::skirmish_maps::Catalog::discover_for(scripts, openmt2001::executable::release::Release::Unrecognized).unwrap();
             assert_eq!(maps.names().len(), 25, "requires actual supplied25-map catalog");
             let mut seen = std::collections::BTreeSet::new();
             let mut completed = 0;
