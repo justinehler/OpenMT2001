@@ -378,19 +378,16 @@ impl Assets {
                     b[17],
                     0xffffffff,
                 )?;
-                ui::text_widget_style4(
-                    &mut font1,
-                    &self.tab1,
-                    &ui::formatted_float_money(
-                        f32::from_bits(words[2]),
-                        self.strings
-                            .get(2243)
-                            .ok_or("Save currency symbol missing")?,
-                        self.strings.get(2244).and_then(|row| row.first()) != Some(&0x4c),
-                    )?,
-                    b[19],
-                    0xffffffff,
-                )?;
+                let symbol = self
+                    .strings
+                    .get(2243)
+                    .ok_or("Save currency symbol missing")?;
+                let suffix = self.strings.get(2244).and_then(|row| row.first()) != Some(&0x4c);
+                if let Ok(money_text) =
+                    ui::formatted_float_money(f32::from_bits(words[2]), symbol, suffix)
+                {
+                    ui::text_widget_style4(&mut font1, &self.tab1, &money_text, b[19], 0xffffffff)?;
+                }
                 if let Some(description) = self.level_text.description(words[0], &self.strings) {
                     let info = b[21];
                     let (offsets, wrapped) = openmt2001::prompt_queue::wrap_with_gap(
@@ -1343,6 +1340,34 @@ mod tests {
         );
         view.deleted(Ok(()), &root);
         assert!(view.failure.is_none());
+    }
+    #[test]
+    fn selecting_slot_with_non_finite_cash_draws_without_failing() {
+        let mut assets = scroll_test_support::synthetic_assets();
+        assets.strings.resize(2245, Vec::new());
+        assets.strings[2243] = vec![b'$' - 32];
+        for bits in [
+            f32::NAN.to_bits(),
+            f32::INFINITY.to_bits(),
+            f32::NEG_INFINITY.to_bits(),
+            u32::MAX,
+        ] {
+            let view = View {
+                visible: true,
+                slots: vec![crate::save_menu::Slot {
+                    id: "corrupt.sav".into(),
+                    name: "corrupt".into(),
+                    modified: None,
+                    metadata: Ok([0, 2001, bits, 0]),
+                }],
+                selected: Some(0),
+                ..View::default()
+            };
+            assert!(
+                assets.surfaces(&view, None, 255).is_ok(),
+                "non-finite cash bits {bits:#010x} must not fail Save drawing"
+            );
+        }
     }
     fn held_pass(view: &mut View, assets: &Assets, point: Option<[f32; 2]>) -> bool {
         view.ui_tick = view.ui_tick.wrapping_add(1);

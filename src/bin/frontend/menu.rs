@@ -802,18 +802,13 @@ impl Menu {
     fn open_multiplayer(&mut self) {
         if let Some(name) = self.profile.store.current_code_page() {
             let name = name.as_slice();
-            match preferred_token::Token::load(&preferred_token::path(
-                &self.assets.profile_root,
+            let token = self.token_or_keep(name);
+            self.multiplayer.open(
+                self.assets.catalog.clone(),
                 name,
-            )) {
-                Ok(token) => self.multiplayer.open(
-                    self.assets.catalog.clone(),
-                    name,
-                    token.index(),
-                    crate::save_menu::selected_profile_root(&self.assets.profile_root, name),
-                ),
-                Err(error) => eprintln!("Multi-Player token lookup failed: {error}"),
-            }
+                token,
+                crate::save_menu::selected_profile_root(&self.assets.profile_root, name),
+            );
         } else {
             self.profile.open_selection();
         }
@@ -1015,6 +1010,12 @@ impl Menu {
         }
         if !self.load.notices.is_empty() {
             return Some(self.load.notices.remove(0));
+        }
+        if !self.skirmish.user_notices.is_empty() {
+            return Some(self.skirmish.user_notices.remove(0));
+        }
+        if !self.multiplayer.user_notices.is_empty() {
+            return Some(self.multiplayer.user_notices.remove(0));
         }
         let mut posted = self.user_notices.borrow_mut();
         (!posted.is_empty()).then(|| posted.remove(0))

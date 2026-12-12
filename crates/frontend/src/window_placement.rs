@@ -41,6 +41,15 @@ impl Rect {
             && x < i64::from(self.x) + i64::from(self.width)
             && y < i64::from(self.y) + i64::from(self.height)
     }
+
+    fn intersects(&self, other: Rect) -> bool {
+        self.is_usable()
+            && other.is_usable()
+            && i64::from(self.x) < i64::from(other.x) + i64::from(other.width)
+            && i64::from(other.x) < i64::from(self.x) + i64::from(self.width)
+            && i64::from(self.y) < i64::from(other.y) + i64::from(other.height)
+            && i64::from(other.y) < i64::from(self.y) + i64::from(self.height)
+    }
 }
 
 /// The part of one monitor the game window may use and that monitor's pixel
@@ -82,6 +91,22 @@ pub struct Placement {
     pub outer_position: Option<(i32, i32)>,
     /// The size differs from the wanted one (the wanted one did not fit).
     pub resized: bool,
+}
+
+/// Windowed geometry captured before entering borderless fullscreen so leaving
+/// fullscreen puts the window back where the player left it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WindowedBounds {
+    pub inner_size: (u32, u32),
+    pub outer_position: Option<(i32, i32)>,
+    pub maximized: bool,
+}
+
+/// How to restore a window leaving borderless fullscreen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RestoreAction {
+    Maximized,
+    Bounds(Placement),
 }
 
 /// Chooses the window's size and position.
@@ -198,26 +223,87 @@ fn smallest_beyond(wanted: (u32, u32), floor: (u32, u32)) -> (u32, u32) {
     (width.max(1) as u32, height.max(1) as u32)
 }
 
+/// Chooses how to restore a window leaving borderless fullscreen.
+///
+/// * If the window was maximized before entering fullscreen, re-maximize it.
+/// * If prior windowed bounds were captured and still overlap a usable monitor
+///   (or no usable monitor is reported), restore them verbatim.
+/// * If the saved position is now completely off-screen (for example, a
+///   monitor was unplugged while fullscreen), fit the saved size onto an
+///   available monitor instead of stranding the window off-screen.
+/// * If no prior windowed bounds exist (the game started borderless), fall
+///   back to [`place_window`] with `wanted`.
+pub fn restore_window_decision(
+    saved: Option<WindowedBounds>,
+    wanted: WantedSize,
+    frame: (u32, u32),
+    monitors: &[Monitor],
+    anchor: Option<(i32, i32)>,
+) -> RestoreAction {
+    if let Some(bounds) = saved {
+        if bounds.maximized {
+            return RestoreAction::Maximized;
+        }
+        if bounds.inner_size.0 > 0 && bounds.inner_size.1 > 0 {
+            if let Some((x, y)) = bounds.outer_position {
+                let saved_rect = Rect::new(
+                    x,
+                    y,
+                    bounds.inner_size.0.saturating_add(frame.0),
+                    bounds.inner_size.1.saturating_add(frame.1),
+                );
+                let mut usable = monitors
+                    .iter()
+                    .filter(|m| m.work_area.is_usable())
+                    .peekable();
+                let on_screen =
+                    usable.peek().is_none() || usable.any(|m| m.work_area.intersects(saved_rect));
+                if on_screen {
+                    return RestoreAction::Bounds(Placement {
+                        inner_size: bounds.inner_size,
+                        outer_position: Some((x, y)),
+                        resized: false,
+                    });
+                }
+            }
+            return RestoreAction::Bounds(place_window(
+                WantedSize::Physical(bounds.inner_size.0, bounds.inner_size.1),
+                frame,
+                monitors,
+                anchor,
+            ));
+        }
+    }
+    RestoreAction::Bounds(place_window(wanted, frame, monitors, anchor))
+}
+
 fn scaled(width: u32, height: u32, scale: f64) -> (u32, u32) {
     let apply = |value: u32| ((f64::from(value) * scale).round() as u32).max(1);
     (apply(width), apply(height))
 }
 
 #[cfg(feature = "native")]
-pub use native::{fit_window, shrunk_to_monitor};
+pub use native::{capture_windowed_bounds, fit_window, restore_window, shrunk_to_monitor};
 
 #[cfg(feature = "native")]
 mod native {
-    use super::{Monitor, Rect, WantedSize, place_window};
+    use super::{
+        Monitor, Rect, RestoreAction, WantedSize, WindowedBounds, place_window,
+        restore_window_decision,
+    };
     use winit::{
         dpi::{PhysicalPosition, PhysicalSize},
         monitor::MonitorHandle,
         window::Window,
     };
 
-    /// Sizes and moves a freshly created, still hidden window as
-    /// [`place_window`] decides. Call it before showing the window.
-    pub fn fit_window(window: &Window, wanted: WantedSize) {
+    struct WindowContext {
+        monitors: Vec<Monitor>,
+        frame: (u32, u32),
+        anchor: Option<(i32, i32)>,
+    }
+
+    fn window_context(window: &Window) -> WindowContext {
         let primary = window.primary_monitor();
         let mut handles: Vec<MonitorHandle> = window.available_monitors().collect();
         // The primary monitor first: it is where the window goes when nothing
@@ -237,13 +323,42 @@ mod native {
                 position.y.saturating_add((outer.height / 2) as i32),
             )
         });
+        WindowContext {
+            monitors,
+            frame,
+            anchor,
+        }
+    }
 
-        let placement = place_window(wanted, frame, &monitors, anchor);
+    /// Captures the window's current windowed size, position and maximized
+    /// state before entering borderless fullscreen.
+    pub fn capture_windowed_bounds(window: &Window) -> Option<WindowedBounds> {
+        if window.fullscreen().is_some() {
+            return None;
+        }
+        let maximized = window.is_maximized();
+        let inner = window.inner_size();
+        if !maximized && (inner.width == 0 || inner.height == 0) {
+            return None;
+        }
+        Some(WindowedBounds {
+            inner_size: (inner.width, inner.height),
+            outer_position: window.outer_position().ok().map(|p| (p.x, p.y)),
+            maximized,
+        })
+    }
+
+    /// Sizes and moves a freshly created, still hidden window as
+    /// [`place_window`] decides. Call it before showing the window.
+    pub fn fit_window(window: &Window, wanted: WantedSize) {
+        let context = window_context(window);
+
+        let placement = place_window(wanted, context.frame, &context.monitors, context.anchor);
         eprintln!(
             "Window: {}x{} inside {} monitor(s), position {:?}",
             placement.inner_size.0,
             placement.inner_size.1,
-            monitors.len(),
+            context.monitors.len(),
             placement.outer_position
         );
         let size = PhysicalSize::new(placement.inner_size.0, placement.inner_size.1);
@@ -254,6 +369,31 @@ mod native {
             // Moving to a monitor with another scale can make the system resize
             // the window, so the size is requested after the move.
             let _ = window.request_inner_size(size);
+        }
+    }
+
+    /// Restores the window's size and position after leaving borderless
+    /// fullscreen, or fits it to the monitor when the game started borderless.
+    pub fn restore_window(window: &Window, saved: Option<WindowedBounds>, wanted: WantedSize) {
+        let context = window_context(window);
+        match restore_window_decision(
+            saved,
+            wanted,
+            context.frame,
+            &context.monitors,
+            context.anchor,
+        ) {
+            RestoreAction::Maximized => window.set_maximized(true),
+            RestoreAction::Bounds(placement) => {
+                window.set_maximized(false);
+                if let Some((x, y)) = placement.outer_position {
+                    window.set_outer_position(PhysicalPosition::new(x, y));
+                }
+                let _ = window.request_inner_size(PhysicalSize::new(
+                    placement.inner_size.0,
+                    placement.inner_size.1,
+                ));
+            }
         }
     }
 
@@ -704,5 +844,99 @@ mod tests {
         assert!(!kept.resized);
         let shrunk = place_window(DEFAULT_WINDOW, FRAME, &[screen(0, 0, 1024, 728, 1.)], None);
         assert!(shrunk.resized);
+    }
+
+    #[test]
+    fn restore_window_keeps_saved_position_and_size_when_still_on_screen() {
+        let primary = screen(0, 0, 1920, 1040, 1.);
+        let saved = WindowedBounds {
+            inner_size: (1024, 768),
+            outer_position: Some((140, 90)),
+            maximized: false,
+        };
+        assert_eq!(
+            restore_window_decision(Some(saved), DEFAULT_WINDOW, FRAME, &[primary], None),
+            RestoreAction::Bounds(Placement {
+                inner_size: (1024, 768),
+                outer_position: Some((140, 90)),
+                resized: false,
+            })
+        );
+        // Without any monitor geometry reported, trust the saved bounds.
+        assert_eq!(
+            restore_window_decision(Some(saved), DEFAULT_WINDOW, FRAME, &[], None),
+            RestoreAction::Bounds(Placement {
+                inner_size: (1024, 768),
+                outer_position: Some((140, 90)),
+                resized: false,
+            })
+        );
+    }
+
+    #[test]
+    fn restore_window_recovers_when_saved_monitor_was_disconnected() {
+        let primary = screen(0, 0, 1920, 1040, 1.);
+        // Previously on a left monitor that is no longer attached.
+        let saved = WindowedBounds {
+            inner_size: (1024, 768),
+            outer_position: Some((-1600, 120)),
+            maximized: false,
+        };
+        let RestoreAction::Bounds(placement) =
+            restore_window_decision(Some(saved), DEFAULT_WINDOW, FRAME, &[primary], None)
+        else {
+            panic!("expected placement fallback");
+        };
+        assert_eq!(placement.inner_size, (1024, 768));
+        fits(&placement, FRAME, primary.work_area);
+    }
+
+    #[test]
+    fn restore_window_preserves_maximized_and_wayland_and_startup_borderless() {
+        let primary = screen(0, 0, 1920, 1040, 1.);
+        let maximized = WindowedBounds {
+            inner_size: (1920, 1040),
+            outer_position: Some((0, 0)),
+            maximized: true,
+        };
+        assert_eq!(
+            restore_window_decision(Some(maximized), DEFAULT_WINDOW, FRAME, &[primary], None),
+            RestoreAction::Maximized
+        );
+        // Wayland omits outer_position: keep the saved size and let the compositor place it.
+        let wayland = WindowedBounds {
+            inner_size: (1280, 720),
+            outer_position: None,
+            maximized: false,
+        };
+        let linux_monitor = whole_monitor(0, 0, 1920, 1080, 1.);
+        assert_eq!(
+            restore_window_decision(
+                Some(wayland),
+                DEFAULT_WINDOW,
+                (0, 0),
+                &[linux_monitor],
+                None
+            ),
+            RestoreAction::Bounds(Placement {
+                inner_size: (1280, 720),
+                outer_position: None,
+                resized: false,
+            })
+        );
+        // Startup borderless (no saved bounds) or zero saved size falls back to wanted placement.
+        for saved in [
+            None,
+            Some(WindowedBounds {
+                inner_size: (0, 0),
+                outer_position: Some((100, 100)),
+                maximized: false,
+            }),
+        ] {
+            assert_eq!(
+                restore_window_decision(saved, DEFAULT_WINDOW, FRAME, &[primary], None),
+                RestoreAction::Bounds(place_window(DEFAULT_WINDOW, FRAME, &[primary], None))
+            );
+        }
     }
 }

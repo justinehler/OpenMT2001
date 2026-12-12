@@ -181,6 +181,8 @@ pub struct Route {
     /// Plain-words notices (title, text) the window shows over this screen in
     /// its notice modal, oldest first.
     pub(crate) notices: Vec<(&'static str, String)>,
+    /// Notices about the player's files, for the window to show.
+    pub(crate) user_notices: Vec<String>,
     /// The original release this player's own files are.
     release: Release,
     page: Page,
@@ -314,6 +316,7 @@ impl Route {
             visible: false,
             notice: None,
             notices: Vec::new(),
+            user_notices: Vec::new(),
             release: image.release(),
             page: Page::Browser,
             browser: Browser::default(),
@@ -456,10 +459,14 @@ impl Route {
         let session_name = if self.save_root.as_os_str().is_empty() {
             self.name.clone()
         } else {
-            crate::profile_settings::load_session_name(
+            let (session_name, notice) = crate::profile_settings::load_session_name_or_keep(
                 &crate::profile_settings::session_name_path(&self.save_root),
                 &self.name,
-            )?
+            );
+            if let Some(text) = notice {
+                self.user_notices.push(text);
+            }
+            session_name
         };
         let mut state = setup::State::open(
             self.catalog.clone(),
@@ -2471,6 +2478,7 @@ mod tests {
             visible: true,
             notice: None,
             notices: Vec::new(),
+            user_notices: Vec::new(),
             release: Release::V1_4,
             page: Page::Browser,
             // Prevent unit tests from spawning real UDP :2311 discovery broadcasts.

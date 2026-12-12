@@ -36,6 +36,8 @@ pub struct Route {
     /// click or key. Set when Start finds the chosen map gone from the game
     /// folder.
     pub notice: Option<String>,
+    /// Notices about the player's files, for the window to show.
+    pub(crate) user_notices: Vec<String>,
 }
 // Original language row0 maps code-page byte32 onward to glyph indices.
 pub(super) fn encode(map: &[u8], bytes: &[u8]) -> Result<Vec<u8>, String> {
@@ -129,6 +131,7 @@ impl Route {
             request: None,
             busy: false,
             notice: None,
+            user_notices: Vec::new(),
         })
     }
     pub fn open(
@@ -147,10 +150,14 @@ impl Route {
         let session_name = if save_root.as_os_str().is_empty() {
             name.to_vec()
         } else {
-            crate::profile_settings::load_session_name(
+            let (session_name, notice) = crate::profile_settings::load_session_name_or_keep(
                 &crate::profile_settings::session_name_path(&save_root),
                 name,
-            )?
+            );
+            if let Some(text) = notice {
+                self.user_notices.push(text);
+            }
+            session_name
         };
         let exe = &self.executable;
         let scripts = &self.scripts;
@@ -629,6 +636,7 @@ mod route_contract_tests {
             request: None,
             busy: false,
             notice: None,
+            user_notices: Vec::new(),
         };
         route
             .open(Catalog::default(), b"Player", 0, PathBuf::new())
@@ -879,6 +887,7 @@ mod failure_tests {
             request: None,
             busy: false,
             notice: None,
+            user_notices: Vec::new(),
         }
     }
     #[test]
@@ -937,6 +946,7 @@ mod failure_tests {
             request: None,
             busy: false,
             notice: None,
+            user_notices: Vec::new(),
         };
         route.mouse(Some([150., 110.]), true);
         assert!(route.is_editing());
@@ -1088,6 +1098,7 @@ impl Route {
             request: None,
             busy: false,
             notice: None,
+            user_notices: Vec::new(),
         }
     }
 }
@@ -1404,6 +1415,7 @@ mod reopen_tests {
                 request: None,
                 busy: false,
                 notice: None,
+                user_notices: Vec::new(),
             },
             catalog,
         )
@@ -1571,6 +1583,7 @@ mod missing_map_tests {
             request: None,
             busy: false,
             notice: None,
+            user_notices: Vec::new(),
         }
     }
     const START: PointerTarget = PointerTarget::Roster(25);
