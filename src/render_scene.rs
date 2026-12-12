@@ -5373,6 +5373,25 @@ mod temporal_city_lighting_regressions {
         }
     }
 
+    /// Bit patterns of every diffuse and specular colour a draw carries.
+    fn lit_colours(draw: &OwnedDraw) -> Vec<[u32; 6]> {
+        let specular = draw.specular.as_ref().unwrap();
+        draw.vertices
+            .iter()
+            .zip(specular)
+            .map(|(vertex, shine)| {
+                [
+                    vertex[3].to_bits(),
+                    vertex[4].to_bits(),
+                    vertex[5].to_bits(),
+                    shine[0].to_bits(),
+                    shine[1].to_bits(),
+                    shine[2].to_bits(),
+                ]
+            })
+            .collect()
+    }
+
     // Expected colors come from retained ORIGINAL 4f2580 output words, never
     // a second modern assembly or modern Palette/shade_static calculation.
     fn assert_native_normal_colors(
@@ -5479,11 +5498,32 @@ mod temporal_city_lighting_regressions {
             "fixture must contain actual constant-color pavement");
         let mut previous = None;
         let mut within_hour_changes = 0;
+        let mut reported_colour_moves = 0;
         for row in 0..word(&native, 8) as usize {
             let at = 12 + row * (60 + 768 * 4);
             let time = (word(&native, at), word(&native, at + 4));
+            // Colour-only relights report just the draws whose colours moved,
+            // so snapshot the lit draws to know which ones must be reported.
+            let lit_before = scene
+                .animation
+                .as_ref()
+                .unwrap()
+                .lighting
+                .iter()
+                .filter(|span| !matches!(span.inputs, CityLightingInputs::Constant { .. }))
+                .map(|span| (span.draw, lit_colours(&scene.draws[span.draw])))
+                .collect::<std::collections::BTreeMap<_, _>>();
             let changed = scene.advance_daylight(time.0, time.1, camera).unwrap();
             assert_native_normal_colors(&scene, &vertices, row, None);
+            for (&draw, before) in &lit_before {
+                if lit_colours(&scene.draws[draw]) != *before {
+                    reported_colour_moves += 1;
+                    assert!(
+                        changed.contains(&draw),
+                        "row {row}: draw {draw} changed colours but was not reported"
+                    );
+                }
+            }
             if previous.is_some_and(|(phase, _)| phase == time.0) {
                 within_hour_changes += 1;
             }
@@ -5499,7 +5539,8 @@ mod temporal_city_lighting_regressions {
                     CityLightingInputs::Normals(_)
                     | CityLightingInputs::OrientedNormals { .. }
                     | CityLightingInputs::ModelNormals { .. } => {
-                        assert!(changed.contains(&span.draw))
+                        // Colours matching the original were checked above;
+                        // reporting of moved draws is checked via `lit_before`.
                     }
                     CityLightingInputs::Constant { count, .. } => {
                         let end = span.start + *count;
@@ -5568,6 +5609,10 @@ mod temporal_city_lighting_regressions {
         assert!(
             within_hour_changes > 0,
             "must cover real same-phase 0/197 native pairs"
+        );
+        assert!(
+            reported_colour_moves > 0,
+            "must cover relights that move the retained colours"
         );
     }
 
