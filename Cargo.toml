@@ -31,6 +31,7 @@ pollster = { version = "1.0.1", optional = true }
 rodio = { version = "0.21", default-features = false, features = ["playback"], optional = true }
 wgpu = { version = "30.0.1", optional = true }
 winit = { version = "0.30", optional = true }
+openmt-online-services = { path = "crates/online-services", optional = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
@@ -48,6 +49,8 @@ graphics = ["dep:wgpu", "dep:bytemuck", "dep:glam", "dep:png"]
 capture = ["graphics", "dep:pollster", "dep:png"]
 texture-upscale = ["dep:image", "dep:png"]
 native = ["dep:junction", "dep:rfd", "graphics", "lua4", "texture-upscale", "dep:pollster", "dep:winit", "dep:image", "dep:rodio", "dep:chrono"]
+# Opt-in public server directory and room-code TCP relay client (OFF in default/public builds).
+online-services = ["dep:openmt-online-services"]
 
 [build-dependencies]
 cc = "1.4.5"
@@ -72,7 +75,7 @@ syn = { version = "2", features = ["full", "visit"] }
 # The game binary and its interface layer are their own packages so an edit
 # there rebuilds only what depends on it (#99). Their sources stay in src/bin.
 [workspace]
-members = [".", "crates/frontend", "crates/game", "crates/headless"]
+members = [".", "crates/frontend", "crates/game", "crates/headless", "crates/online-services"]
 default-members = [".", "crates/frontend", "crates/game", "crates/headless"]
 
 # Structural discovery hashes many windows; unoptimised SHA-256 dominates debug

@@ -19,6 +19,8 @@ pub mod directory;
 pub mod discovery;
 pub mod lobby;
 pub mod map_transfer;
+#[cfg(feature = "online-services")]
+pub mod online;
 pub mod stream;
 pub mod synchronization;
 #[cfg(test)]
