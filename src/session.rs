@@ -986,10 +986,7 @@ impl<'data> Session<'data> {
         assets: &CommandAssets<'_, '_>,
         mut event: impl FnMut(crate::live_commands::Event) -> Result<(), String>,
     ) -> Result<(), String> {
-        use crate::{
-            building_geometry::{BuildingGeometry, RegisteredModel},
-            live_commands,
-        };
+        use crate::{building_geometry::BuildingGeometry, live_commands};
         let offline = self.connected.is_none();
         let mut event = |call: live_commands::Event| match call {
             live_commands::Event::PlayerMessageRoute {
@@ -1042,13 +1039,6 @@ impl<'data> Session<'data> {
         let mut utilities =
             std::mem::replace(&mut self.hooks.utilities, economy::Utilities::new([0; 4]));
         let result = (|| {
-            for index in 0..geometry.registrar().models.len() {
-                let definition = geometry.registrar().models[index].definition;
-                geometry.retain_model(RegisteredModel::from_definition(
-                    index as u32 + 1,
-                    &definition,
-                )?)?;
-            }
             let mut context = live_commands::CommandContext {
                 image: assets.image,
                 clock: &mut self.world.clock,

@@ -74,6 +74,11 @@ pub trait ModelRegistrar {
     fn demolition_height(&self, registered: RegisteredModel) -> Result<f32, String> {
         Ok(registered.max_y)
     }
+    /// Optional O(1) lookup for registrars that retain model definitions across
+    /// ticks, avoiding per-tick `retain_model` BTreeMap rebuilds.
+    fn retained_model_height(&self, _handle: u32) -> Option<Result<f32, String>> {
+        None
+    }
     /// Complete the host side of `00444ff0` after the pointer-free fields
     /// above are written.  This is where a renderer may build the scene
     /// matrix, submit the registered model object, and perform any appearance
@@ -331,14 +336,21 @@ impl<'a, R: ModelRegistrar> GeometryBinding for BuildingGeometry<'a, R> {
     }
 
     fn model_height(&mut self, handle: u32) -> Result<f32, String> {
-        self.model_height_for_handle(handle)
+        if let Some(&height) = self.heights.get(&handle) {
+            return Ok(height);
+        }
+        if let Some(height) = self.registrar.retained_model_height(handle) {
+            return height;
+        }
+        Err(format!(
+            "building model handle {handle:#x} was not registered"
+        ))
     }
 
     fn demolition_height(&mut self, handle: u32) -> Result<f32, String> {
-        self.registrar.demolition_height(RegisteredModel::new(
-            handle,
-            self.model_height_for_handle(handle)?,
-        )?)
+        let max_y = self.model_height(handle)?;
+        self.registrar
+            .demolition_height(RegisteredModel::new(handle, max_y)?)
     }
 }
 

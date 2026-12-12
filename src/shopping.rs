@@ -150,6 +150,47 @@ impl Settings {
         })
     }
 
+    /// Refresh script-final settings in-place, reusing catalog Vec allocations.
+    #[cfg(feature = "lua4")]
+    pub fn refresh_from_runtime(
+        &mut self,
+        catalog: &crate::business_script::State,
+        commodities: &crate::commodity_script::State,
+        configuration: &crate::resident::Configuration,
+    ) -> Result<(), String> {
+        for (kind, delay) in self.interaction_delays.iter_mut().enumerate() {
+            let row = catalog
+                .info
+                .row(kind)
+                .ok_or("missing runtime business info")?;
+            let products = catalog.products[kind]
+                .get(..usize::from(row[0x4c]))
+                .ok_or("runtime catalog exceeds six products")?;
+            let dst_commodities = &mut self.catalogs.commodities[kind];
+            let dst_fractions = &mut self.catalogs.fractions[kind];
+            dst_commodities.clear();
+            dst_fractions.clear();
+            for &[identity, fraction] in products {
+                if identity >= 32 {
+                    return Err("runtime catalog commodity exceeds table".into());
+                }
+                dst_commodities.push(identity);
+                dst_fractions.push(f32::from_bits(fraction));
+            }
+            *delay = f32::from_le_bytes(row[0x50..0x54].try_into().unwrap());
+        }
+        let commodities = commodities.resident_inputs();
+        self.preferences.clone_from(&configuration.preferences);
+        self.commodities = commodities;
+        self.weights = configuration
+            .class_weights
+            .rows
+            .map(|r| [r[0], r[1], r[2], r[3]]);
+        self.business_distance_weights = configuration.class_weights.rows.map(|r| r[4]);
+        self.unit_costs = commodities.map(|c| c.value);
+        Ok(())
+    }
+
     pub fn from_saved(
         save: &SaveFile<'_>,
         image: &crate::pe::PeImage<'_>,
@@ -203,6 +244,74 @@ pub struct ResidentBinding {
     pub model_frame_count: u16,
 }
 
+/// O(1) lookup from opaque resident `auxiliary_reference` to binding slot,
+/// preserving `.iter().enumerate().find(...)` first-match semantics.
+#[derive(Default)]
+pub struct BindingIndex {
+    slots: Vec<(u32, u32)>,
+    mask: usize,
+    count: usize,
+}
+
+impl BindingIndex {
+    pub fn rebuild(&mut self, bindings: &[ResidentBinding]) {
+        self.count = bindings.len();
+        if bindings.is_empty() {
+            self.slots.clear();
+            self.mask = 0;
+            return;
+        }
+        let capacity = (bindings.len() * 2).next_power_of_two().max(16);
+        self.slots.clear();
+        self.slots.resize(capacity, (0, 0));
+        self.mask = capacity - 1;
+        for (slot, binding) in bindings.iter().enumerate() {
+            let mut idx =
+                (binding.auxiliary_reference.wrapping_mul(0x9e37_79b9) as usize) & self.mask;
+            loop {
+                let (key, value) = self.slots[idx];
+                if value == 0 {
+                    self.slots[idx] = (binding.auxiliary_reference, (slot as u32) + 1);
+                    break;
+                }
+                if key == binding.auxiliary_reference {
+                    // First occurrence wins, matching `.find()`.
+                    break;
+                }
+                idx = (idx + 1) & self.mask;
+            }
+        }
+    }
+
+    #[inline]
+    pub fn len(&self) -> usize {
+        self.count
+    }
+
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.count == 0
+    }
+
+    #[inline]
+    pub fn get(&self, auxiliary_reference: u32) -> Option<usize> {
+        if self.slots.is_empty() {
+            return None;
+        }
+        let mut idx = (auxiliary_reference.wrapping_mul(0x9e37_79b9) as usize) & self.mask;
+        loop {
+            let (key, value) = self.slots[idx];
+            if value == 0 {
+                return None;
+            }
+            if key == auxiliary_reference {
+                return Some((value - 1) as usize);
+            }
+            idx = (idx + 1) & self.mask;
+        }
+    }
+}
+
 /// Shared population resources for the scheduler's separate Residents and
 /// Animations events. All transactions use the caller's actual ledger records.
 pub struct Population<'a> {
@@ -237,13 +346,13 @@ impl<'a> From<&'a mut crate::economy::Ledgers> for PopulationRecords<'a> {
 
 /// Additional shared inputs for housing, home and roaming actions. Business,
 /// resident and player records remain in the same ledgers as retail actions.
-pub struct CityActions<'a> {
+pub struct CityActions<'a, B: crate::market::BuildingRows + ?Sized = [[u8; 64]]> {
     pub demand: Option<&'a mut crate::ai_demand::State>,
     pub housing: &'a crate::housing::Topology,
     pub housing_settings: &'a crate::housing::Settings,
     /// The retained city statistics shared with evening and rent-edit review.
     pub market: &'a mut crate::market::Cache,
-    pub buildings: &'a [[u8; 64]],
+    pub buildings: &'a B,
     pub welfare: &'a crate::resident::Welfare,
     pub objectives: &'a crate::resident::DailyObjectives,
     pub objective_rng: &'a mut u32,
@@ -271,14 +380,14 @@ impl Population<'_> {
             &mut [u8; 284],
         ) -> Result<bool, String>,
     ) -> Result<(), String> {
-        self.tick_inner(ledgers.into(), inputs, None, tick_helper, other)
+        self.tick_inner::<[[u8; 64]]>(ledgers.into(), inputs, None, tick_helper, other)
     }
 
-    pub fn tick_with_city_actions(
+    pub fn tick_with_city_actions<B: crate::market::BuildingRows + ?Sized>(
         &mut self,
         ledgers: &mut crate::economy::Ledgers,
         inputs: PopulationTick,
-        city: &mut CityActions<'_>,
+        city: &mut CityActions<'_, B>,
         tick_helper: impl FnMut(
             usize,
             crate::resident::TickEvent,
@@ -295,11 +404,11 @@ impl Population<'_> {
         self.tick_with_city_records(ledgers.into(), inputs, city, tick_helper, other)
     }
 
-    pub fn tick_with_city_records(
+    pub fn tick_with_city_records<B: crate::market::BuildingRows + ?Sized>(
         &mut self,
         records: PopulationRecords<'_>,
         inputs: PopulationTick,
-        city: &mut CityActions<'_>,
+        city: &mut CityActions<'_, B>,
         tick_helper: impl FnMut(
             usize,
             crate::resident::TickEvent,
@@ -316,11 +425,11 @@ impl Population<'_> {
         self.tick_inner(records, inputs, Some(city), tick_helper, other)
     }
 
-    fn tick_inner(
+    fn tick_inner<B: crate::market::BuildingRows + ?Sized>(
         &mut self,
         ledgers: PopulationRecords<'_>,
         inputs: PopulationTick,
-        mut city: Option<&mut CityActions<'_>>,
+        mut city: Option<&mut CityActions<'_, B>>,
         mut tick_helper: impl FnMut(
             usize,
             crate::resident::TickEvent,
@@ -334,6 +443,7 @@ impl Population<'_> {
             &mut [u8; 284],
         ) -> Result<bool, String>,
     ) -> Result<(), String> {
+        let centers = self.topology.geometry.centers;
         ledgers.residents.advance_population(|index, residents| {
             let binding = self
                 .bindings
@@ -346,7 +456,6 @@ impl Population<'_> {
                 .auxiliary
                 .get_mut(binding.auxiliary_slot)
                 .ok_or("population auxiliary leaves allocated pool")?;
-            let centers = self.topology.geometry.centers;
             residents.tick_resident(
                 index,
                 auxiliary,
@@ -397,12 +506,12 @@ impl Population<'_> {
                         };
                         if action == 0 {
                             let mut average = |businesses: &[[u8; 0x220]]| {
-                                city.market.residential_rent(&crate::market::Inputs {
+                                city.market.residential_rent_rows(
                                     businesses,
-                                    buildings: city.buildings,
-                                    catalogs: &self.settings.catalogs,
-                                    commodities: &self.settings.commodities,
-                                })
+                                    city.buildings,
+                                    &self.settings.catalogs,
+                                    &self.settings.commodities,
+                                )
                             };
                             let mut housing = crate::housing::World {
                                 demand: city.demand.as_deref_mut(),
@@ -501,6 +610,23 @@ impl Population<'_> {
     pub fn advance_animations(
         &mut self,
         residents: &mut crate::economy::ResidentAccounts,
+        other: impl FnMut(
+            usize,
+            &mut crate::resident::ResidentAnimationPool,
+            &mut crate::resident::AuxiliaryPool,
+        ) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let mut index = BindingIndex::default();
+        index.rebuild(self.bindings);
+        self.advance_animations_indexed(residents, &index, other)
+    }
+
+    /// Same as [`Self::advance_animations`], using a caller-retained O(1)
+    /// auxiliary-reference lookup table.
+    pub fn advance_animations_indexed(
+        &mut self,
+        residents: &mut crate::economy::ResidentAccounts,
+        binding_index: &BindingIndex,
         mut other: impl FnMut(
             usize,
             &mut crate::resident::ResidentAnimationPool,
@@ -512,11 +638,9 @@ impl Population<'_> {
             let kind = u32::from_le_bytes(record[..4].try_into().unwrap());
             let reference = u32::from_le_bytes(record[8..12].try_into().unwrap());
             if kind <= 3
-                && let Some((slot, binding)) = self
-                    .bindings
-                    .iter()
-                    .enumerate()
-                    .find(|(_, b)| b.auxiliary_reference == reference)
+                && let Some(slot) = binding_index.get(reference)
+                && let Some(binding) = self.bindings.get(slot)
+                && binding.auxiliary_reference == reference
             {
                 let node = residents
                     .nodes
@@ -777,6 +901,76 @@ impl Topology {
             }
         }
         Ok(result)
+    }
+
+    /// Refresh mutable building/category projections in-place using pre-resolved
+    /// category chains, preserving static `Board`-derived geometry, crossing
+    /// topology, and notification values without heap reallocation.
+    pub fn refresh_from_runtime(
+        &mut self,
+        records: &[[u8; 0x394]],
+        categories: &[[u8; 0x17c]; 52],
+        chains: &[Vec<usize>; 52],
+    ) -> Result<(), String> {
+        let word = |row: &[u8], at| u32::from_le_bytes(row[at..at + 4].try_into().unwrap());
+        let parse_business = |row: &[u8; 0x394]| -> Result<Option<usize>, String> {
+            let index = word(row, 0x1c) as i32;
+            if index == -1 {
+                Ok(None)
+            } else {
+                let index =
+                    usize::try_from(index).map_err(|_| "negative runtime business index")?;
+                if index >= 600 {
+                    return Err("runtime business index exceeds pool".into());
+                }
+                Ok(Some(index))
+            }
+        };
+        for (i, category) in categories.iter().enumerate() {
+            self.category_masks[i] = word(category, 0x70);
+            self.category_factors[i] = f32::from_bits(word(category, 0x84));
+            self.categories[i].owner = category[5];
+            self.categories[i].ownership_state = word(category, 0x78);
+            self.categories[i].countdowns = [word(category, 0x7c), word(category, 0x80)];
+            self.category_counts[i] = word(category, 0x88);
+            self.chains[i].clear();
+            self.nodes[i].clear();
+        }
+        self.building_businesses.clear();
+        self.building_categories.clear();
+        self.building_categories.resize(records.len(), -1);
+        self.building_attributes.clear();
+        self.entrances.clear();
+        for row in records {
+            let business = parse_business(row)?;
+            self.building_businesses
+                .push(if row[0x3f] != 0 { business } else { None });
+            self.building_attributes.push(row[0x2c] as i8);
+            self.entrances.push(std::array::from_fn(|axis| {
+                f32::from_bits(word(row, 0x224 + axis * 4))
+            }));
+        }
+        for (category, chain) in chains.iter().enumerate() {
+            for &slot in chain {
+                let business = parse_business(&records[slot])?;
+                if business.is_some() && word(&records[slot], 0x220) == 0 {
+                    return Err("runtime business building has no entrance".into());
+                }
+                if self.building_categories[slot] != -1 {
+                    return Err("duplicate runtime building membership".into());
+                }
+                self.building_categories[slot] = category as i16;
+                self.chains[category].push(business);
+                self.nodes[category].push(ShoppingNode {
+                    building: slot as i32,
+                    position: [
+                        f32::from_bits(word(&records[slot], 0x0c)),
+                        f32::from_bits(word(&records[slot], 0x10)),
+                    ],
+                });
+            }
+        }
+        Ok(())
     }
 
     pub fn category_owners(&self) -> [Option<usize>; 52] {

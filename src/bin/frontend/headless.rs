@@ -1788,8 +1788,8 @@ fn respond(
     responder: &mut Responder,
     out: &mut dyn Write,
 ) -> Result<Option<End>, String> {
-    let status = host.status(session);
-    if let Some(auction) = &status.auction
+    let (auction, prompts) = host.poll_headless_interaction(session);
+    if let Some(auction) = &auction
         && auction.visible
         && auction.controls.buttons_enabled & 8 != 0
     {
@@ -1820,7 +1820,7 @@ fn respond(
             }
         }
     }
-    for prompt in status.prompts {
+    for prompt in prompts {
         if let Some(dialog) = prompt.dialog {
             if dialog.callback == 0x48b490 {
                 return Ok(Some(End::Result {

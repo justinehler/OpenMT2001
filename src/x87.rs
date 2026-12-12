@@ -14,6 +14,7 @@ pub struct Sum {
     exponent: i32,
 }
 
+#[inline]
 fn round_shift(value: u128, shift: u32) -> u128 {
     if shift == 0 {
         return value;
@@ -30,6 +31,7 @@ fn round_shift(value: u128, shift: u32) -> u128 {
 impl Sum {
     /// Compare finite extended values without first rounding to a host float.
     /// Both signs of zero compare equal, as with original FCOM.
+    #[inline]
     pub fn compare(self, other: Self) -> std::cmp::Ordering {
         use std::cmp::Ordering;
         let left_negative = self.negative && self.significand != 0;
@@ -56,6 +58,7 @@ impl Sum {
         }
     }
 
+    #[inline]
     pub fn from_f32(value: f32) -> Result<Self, &'static str> {
         let bits = value.to_bits();
         let exponent = (bits >> 23) & 255;
@@ -83,6 +86,7 @@ impl Sum {
     }
 
     /// Exact FLD of a finite binary64 operand into the wider x87 significand.
+    #[inline]
     pub fn from_f64(value: f64) -> Result<Self, &'static str> {
         let bits = value.to_bits();
         let exponent = (bits >> 52) & 0x7ff;
@@ -110,6 +114,7 @@ impl Sum {
     }
 
     /// Exact FILD of the signed low word returned by the original FTOL helper.
+    #[inline]
     pub fn from_i32(value: i32) -> Self {
         let magnitude = value.unsigned_abs();
         if magnitude == 0 {
@@ -125,12 +130,14 @@ impl Sum {
 
     /// Multiply by one finite f32, retaining the original64-bit significand.
     /// Power-of-two factors (including the original f64 literal0.5) are exact.
+    #[inline]
     pub fn mul_f32(&mut self, value: f32) -> Result<(), &'static str> {
         self.mul(Self::from_f32(value)?);
         Ok(())
     }
 
     /// FMUL with another finite extended operand, rounded once to PC64.
+    #[inline]
     pub fn mul(&mut self, other: Self) {
         let negative = self.negative ^ other.negative;
         let product = u128::from(self.significand) * u128::from(other.significand);
@@ -179,6 +186,7 @@ impl Sum {
     }
 
     /// FCHS preserves the significand, including signed zero.
+    #[inline]
     pub fn negated(mut self) -> Self {
         self.negative = !self.negative;
         self
@@ -228,6 +236,7 @@ impl Sum {
 
     /// Original50e928 truncates to signed64-bit and returns its low32 bits.
     /// Out-of-range FISTP gives integer-indefinite, whose low word is zero.
+    #[inline]
     pub fn ftol_low_word(self) -> i32 {
         if self.significand == 0 || self.exponent >= 0 {
             // With normalized64-bit significands, nonnegative exponents are
@@ -247,11 +256,54 @@ impl Sum {
         }
     }
 
+    #[inline]
     pub fn add_f32(&mut self, value: f32) -> Result<(), &'static str> {
         self.add(Self::from_f32(value)?);
         Ok(())
     }
 
+    /// Exact `(a * b + c)` rounded once at PC64 and stored to `f32`.
+    /// The product of two finite `f32` values has at most 48 significand bits
+    /// and is exact in IEEE-754 `f64`; when the `f64` sum is a normal `f32`
+    /// strictly away from an `f32` halfway tie, `sum as f32` is bit-identical
+    /// to PC64 without double-rounding.
+    #[inline]
+    pub fn fma_f32(a: f32, b: f32, c: f32) -> Result<f32, &'static str> {
+        if a.is_finite() && b.is_finite() && c.is_finite() {
+            let sum = f64::from(a) * f64::from(b) + f64::from(c);
+            let abs = sum.abs();
+            if (f64::from(f32::MIN_POSITIVE) * 2.0..1e35).contains(&abs) {
+                let low29 = sum.to_bits() & 0x1fff_ffff;
+                if !(0x0fff_fffc..=0x1000_0004).contains(&low29) {
+                    return Ok(sum as f32);
+                }
+            }
+        }
+        let mut value = Self::from_f32(a)?;
+        value.mul(Self::from_f32(b)?);
+        value.add(Self::from_f32(c)?);
+        Ok(value.to_f32())
+    }
+
+    /// Exact `(a + b)` rounded once at PC64 and stored to `f32`.
+    #[inline]
+    pub fn add_f32_to_f32(a: f32, b: f32) -> Result<f32, &'static str> {
+        if a.is_finite() && b.is_finite() {
+            let sum = f64::from(a) + f64::from(b);
+            let abs = sum.abs();
+            if (f64::from(f32::MIN_POSITIVE) * 2.0..1e35).contains(&abs) {
+                let low29 = sum.to_bits() & 0x1fff_ffff;
+                if !(0x0fff_fffc..=0x1000_0004).contains(&low29) {
+                    return Ok(sum as f32);
+                }
+            }
+        }
+        let mut value = Self::from_f32(a)?;
+        value.add(Self::from_f32(b)?);
+        Ok(value.to_f32())
+    }
+
+    #[inline]
     pub fn add(&mut self, other: Self) {
         if self.significand == 0 {
             let negative = self.negative && other.negative;
@@ -413,6 +465,7 @@ impl Sum {
         f64::from_bits(sign | (((exponent + 1023) as u64) << 52) | (mantissa & 0xfffffffffffff))
     }
 
+    #[inline]
     pub fn to_f32(self) -> f32 {
         let sign = u32::from(self.negative) << 31;
         if self.significand == 0 {
@@ -475,6 +528,66 @@ mod tests {
         let mut overflow = Sum::from_f64(f64::MAX).unwrap();
         overflow.mul_f32(2.).unwrap();
         assert_eq!(overflow.to_f64(), f64::INFINITY);
+    }
+
+    #[test]
+    fn fast_f32_helpers_match_exact_pc64_sum() {
+        let edge_values: [f32; 17] = [
+            0.0,
+            -0.0,
+            f32::from_bits(1),
+            -f32::from_bits(1),
+            f32::MIN_POSITIVE,
+            -f32::MIN_POSITIVE,
+            1e-20,
+            0.1,
+            0.5,
+            1.0,
+            -1.0,
+            1.0 + f32::EPSILON,
+            123.456,
+            -789.125,
+            1e20,
+            f32::MAX,
+            -f32::MAX,
+        ];
+        for &a in &edge_values {
+            for &b in &edge_values {
+                let mut ref_add = Sum::from_f32(a).unwrap();
+                ref_add.add(Sum::from_f32(b).unwrap());
+                assert_eq!(
+                    Sum::add_f32_to_f32(a, b).unwrap().to_bits(),
+                    ref_add.to_f32().to_bits()
+                );
+                for &c in &edge_values {
+                    let mut ref_fma = Sum::from_f32(a).unwrap();
+                    ref_fma.mul(Sum::from_f32(b).unwrap());
+                    ref_fma.add(Sum::from_f32(c).unwrap());
+                    assert_eq!(
+                        Sum::fma_f32(a, b, c).unwrap().to_bits(),
+                        ref_fma.to_f32().to_bits()
+                    );
+                }
+            }
+        }
+        // Test midpoint ties and near-tie perturbations around 1.0 + 0.5 ulp_f32.
+        let half_ulp = 2f32.powi(-24);
+        let tiny_step = 2f32.powi(-47);
+        for k in -8i32..=8 {
+            let a = 1.0_f32;
+            let b = half_ulp + (k as f32) * tiny_step;
+            let c = 1.0_f32;
+            let mut ref_fma = Sum::from_f32(a).unwrap();
+            ref_fma.mul(Sum::from_f32(b).unwrap());
+            ref_fma.add(Sum::from_f32(c).unwrap());
+            assert_eq!(
+                Sum::fma_f32(a, b, c).unwrap().to_bits(),
+                ref_fma.to_f32().to_bits()
+            );
+        }
+        assert!(Sum::fma_f32(f32::NAN, 1.0, 1.0).is_err());
+        assert!(Sum::fma_f32(1.0, f32::INFINITY, 1.0).is_err());
+        assert!(Sum::add_f32_to_f32(1.0, f32::NEG_INFINITY).is_err());
     }
 
     #[test]

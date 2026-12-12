@@ -114,6 +114,58 @@ impl Topology {
         })
     }
 
+    /// Refresh mutable building/category projections in-place using pre-resolved
+    /// category chains, reusing Vec allocations.
+    pub fn refresh_from_runtime(
+        &mut self,
+        records: &[[u8; 0x394]],
+        category_records: &[[u8; 0x17c]; 52],
+        chains: &[Vec<usize>; 52],
+    ) -> Result<(), String> {
+        let word = |bytes: &[u8], at| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+        self.buildings.clear();
+        self.active.clear();
+        for row in records {
+            let index = word(row, 0x1c) as i32;
+            let business = if index == -1 {
+                None
+            } else {
+                let index =
+                    usize::try_from(index).map_err(|_| "negative runtime business index")?;
+                if index >= 600 {
+                    return Err("runtime business index exceeds pool".into());
+                }
+                Some(index)
+            };
+            self.buildings.push(Building {
+                business,
+                category: -1,
+                attribute_2c: row[0x2c] as i8,
+                housing_position: std::array::from_fn(|axis| {
+                    f32::from_bits(word(row, 0x224 + axis * 4))
+                }),
+            });
+            self.active.push(row[0x3f] != 0);
+        }
+        for (index, category) in self.categories.iter_mut().enumerate() {
+            category.buildings.clear();
+            category.buildings.extend_from_slice(&chains[index]);
+            category.value = f32::from_bits(word(&category_records[index], 0x84));
+            category.center = Some([
+                f32::from_bits(word(&category_records[index], 0xe0)),
+                f32::from_bits(word(&category_records[index], 0xe4)),
+            ]);
+            category.resident_counter = word(&category_records[index], 0x88);
+            for &slot in &category.buildings {
+                if self.buildings[slot].category != -1 {
+                    return Err("duplicate runtime building membership".into());
+                }
+                self.buildings[slot].category = index as i8;
+            }
+        }
+        Ok(())
+    }
+
     /// Reconstruct residential entrance positions from the user's original
     /// BuildFile, saved footprint/model inputs and recovered board coordinates.
     pub fn reconstruct(

@@ -17,6 +17,7 @@ pub struct Graph<'a> {
     pub node_base: u32,
 }
 
+#[inline]
 fn record_index<const N: usize>(
     rows: &[[u8; N]],
     base: u32,
@@ -61,28 +62,35 @@ impl Graph<'_> {
         cubic(row, parameter)
     }
 
+    #[inline]
     pub fn segment(&self, reference: u32) -> Result<&[u8; 108], String> {
         Ok(&self.segments[record_index(self.segments, self.segment_base, reference)?])
     }
+    #[inline]
     pub fn segment_mut(&mut self, reference: u32) -> Result<&mut [u8; 108], String> {
         let index = record_index(self.segments, self.segment_base, reference)?;
         Ok(&mut self.segments[index])
     }
+    #[inline]
     pub fn node(&self, reference: u32) -> Result<&[u8; 44], String> {
         Ok(&self.nodes[record_index(self.nodes, self.node_base, reference)?])
     }
+    #[inline]
     pub fn node_mut(&mut self, reference: u32) -> Result<&mut [u8; 44], String> {
         let index = record_index(self.nodes, self.node_base, reference)?;
         Ok(&mut self.nodes[index])
     }
 }
 
+#[inline]
 fn float(bytes: &[u8], at: usize) -> f32 {
     f32::from_bits(word(bytes, at))
 }
+#[inline]
 fn extended(value: f32) -> Result<Sum, String> {
     Sum::from_f32(value).map_err(str::to_owned)
 }
+#[inline]
 fn difference(a: f32, b: f32) -> Result<Sum, String> {
     let mut result = extended(a)?;
     result.add(extended(b)?.negated());
@@ -356,8 +364,9 @@ impl RoadVehicles<'_> {
         }
         let mut stop = extended(settings.unbounded)?;
         let mut segment = word(&self.records[index], 0xb4);
+        let mut seg_idx = record_index(graph.segments, graph.segment_base, segment)?;
         let mut remaining = difference(
-            float(graph.segment(segment)?, 0x58),
+            float(&graph.segments[seg_idx], 0x58),
             float(&self.records[index], 0x2c),
         )?;
         remaining.add(extended(settings.end_offset)?.negated());
@@ -376,7 +385,7 @@ impl RoadVehicles<'_> {
                 put(&mut self.records[index], 0x78, cursor.wrapping_add(1));
                 put(&mut self.records[index], 0, command);
                 if command == 0x800 {
-                    let row = graph.segment(segment)?;
+                    let row = &graph.segments[seg_idx];
                     let direction = u32::from(row[0x20]);
                     let source = crossings.road(word(row, 0x24))?[0] as usize;
                     let neighbor = match direction {
@@ -425,12 +434,12 @@ impl RoadVehicles<'_> {
                     if command != 0x40 {
                         put(&mut self.records[index], 0xc8, command);
                     }
-                    let next = word(graph.node(word(graph.segment(segment)?, 0x60))?, at);
+                    let next = word(graph.node(word(&graph.segments[seg_idx], 0x60))?, at);
                     let next = word(graph.node(word(graph.segment(next)?, 0x60))?, 0x10);
                     put(&mut self.records[index], 0xbc, next);
                 }
-                if command != 0 && graph.segment(segment)?[0] & 1 != 0 {
-                    if let Some(direction) = match graph.segment(segment)?[0x20] {
+                if command != 0 && graph.segments[seg_idx][0] & 1 != 0 {
+                    if let Some(direction) = match graph.segments[seg_idx][0x20] {
                         2 => Some(0),
                         1 => Some(1),
                         8 => Some(2),
@@ -450,11 +459,11 @@ impl RoadVehicles<'_> {
                 }
             }
             self.records[index][0x20] = 0;
-            if command != 0 && graph.segment(segment)?[0] & 4 != 0 {
-                let lane = word(graph.segment(segment)?, 0x68);
+            if command != 0 && graph.segments[seg_idx][0] & 4 != 0 {
+                let lane = word(&graph.segments[seg_idx], 0x68);
                 let direction = word(&self.records[index], 0x8c);
                 let turn = word(&self.records[index], 0x90);
-                if crossings.lane(lane)?[0] & graph.segment(segment)?[0x20] != 0 {
+                if crossings.lane(lane)?[0] & graph.segments[seg_idx][0x20] != 0 {
                     if word(&self.records[index], 0x94) == 0 {
                         if !crossings.clear(lane, direction, turn, settings)? {
                             stop = extended(gap)?;
@@ -481,7 +490,7 @@ impl RoadVehicles<'_> {
                     }
                     let stalled = float(&self.records[index], 0x28) == 0.
                         && word(&self.records[index], 0xac) == 0
-                        && graph.segment(segment)?[0x21] == 1;
+                        && graph.segments[seg_idx][0x21] == 1;
                     let count = if stalled {
                         word(&self.records[index], 0x24).wrapping_add(1)
                     } else {
@@ -494,9 +503,11 @@ impl RoadVehicles<'_> {
                             put(&mut self.records[index], 0x94, 0);
                         }
                         adjust_node_occupancy(graph, segment, false)?;
-                        let mut available = extended(float(&self.records[index], 0x88))?;
-                        available.add_f32(float(graph.segment(segment)?, 4))?;
-                        put(graph.segment_mut(segment)?, 4, available.to_f32().to_bits());
+                        let available = Sum::add_f32_to_f32(
+                            float(&self.records[index], 0x88),
+                            float(&graph.segments[seg_idx], 4),
+                        )?;
+                        put(&mut graph.segments[seg_idx], 4, available.to_bits());
                         self.retire_head(index, graph, counts)?;
                     }
                 } else {
@@ -520,7 +531,7 @@ impl RoadVehicles<'_> {
         } else {
             settings.unbounded
         };
-        let row = graph.segment(segment)?;
+        let row = &graph.segments[seg_idx];
         if word(graph.node(word(row, 0x60))?, 8) != 0 && row[0] & 8 != 0 {
             let mut distance = extended(float(row, 0x58))?;
             distance.mul_f32(settings.node_fraction)?;
@@ -558,55 +569,58 @@ impl RoadVehicles<'_> {
         let mut position = extended(speed)?;
         position.add_f32(float(&self.records[index], 0x2c))?;
         put(&mut self.records[index], 0x2c, position.to_f32().to_bits());
-        let mut rear = extended(float(&self.records[index], 0x30))?;
-        rear.add_f32(speed)?;
-        put(&mut self.records[index], 0x30, rear.to_f32().to_bits());
-        if !less(position, float(graph.segment(segment)?, 0x58))? {
-            let mut available = extended(float(graph.segment(segment)?, 4))?;
-            available.add_f32(float(&self.records[index], 0x88))?;
-            put(graph.segment_mut(segment)?, 4, available.to_f32().to_bits());
-            if graph.segment(segment)?[0x21] == 8 {
+        let rear = Sum::add_f32_to_f32(float(&self.records[index], 0x30), speed)?;
+        put(&mut self.records[index], 0x30, rear.to_bits());
+        if !less(position, float(&graph.segments[seg_idx], 0x58))? {
+            let available = Sum::add_f32_to_f32(
+                float(&graph.segments[seg_idx], 4),
+                float(&self.records[index], 0x88),
+            )?;
+            put(&mut graph.segments[seg_idx], 4, available.to_bits());
+            if graph.segments[seg_idx][0x21] == 8 {
                 put(&mut self.records[index], 0x1c, 10);
                 return Ok(());
             }
             let command = word(&self.records[index], 0);
             if let Some(at) = command_link(command) {
-                let node = word(graph.segment(segment)?, 0x60);
+                let node = word(&graph.segments[seg_idx], 0x60);
                 put(graph.node_mut(node)?, 4, command);
                 let position = difference(
                     float(&self.records[index], 0x2c),
-                    float(graph.segment(segment)?, 0x58),
+                    float(&graph.segments[seg_idx], 0x58),
                 )?
                 .to_f32();
                 put(&mut self.records[index], 0x2c, position.to_bits());
                 segment = word(graph.node(node)?, at);
+                seg_idx = record_index(graph.segments, graph.segment_base, segment)?;
                 put(&mut self.records[index], 0xb4, segment);
             }
             put(&mut self.records[index], 4, command);
             put(&mut self.records[index], 0, 0);
-            let tail = word(graph.segment(segment)?, 0x1c);
+            let tail = word(&graph.segments[seg_idx], 0x1c);
             put(&mut self.records[index], 0xac, tail);
             let reference = self.reference(index)?;
-            put(graph.segment_mut(segment)?, 0x1c, reference);
+            put(&mut graph.segments[seg_idx], 0x1c, reference);
             if tail == 0 {
-                put(graph.segment_mut(segment)?, 0x18, reference);
+                put(&mut graph.segments[seg_idx], 0x18, reference);
             } else {
                 let previous = self.index(tail)?;
                 put(&mut self.records[previous], 0xb0, reference);
             }
             adjust_node_occupancy(graph, segment, true)?;
             let available = difference(
-                float(graph.segment(segment)?, 4),
+                float(&graph.segments[seg_idx], 4),
                 float(&self.records[index], 0x88),
             )?
             .to_f32();
-            put(graph.segment_mut(segment)?, 4, available.to_bits());
+            put(&mut graph.segments[seg_idx], 4, available.to_bits());
         }
         let rear_segment = word(&self.records[index], 0xb8);
-        if float(&self.records[index], 0x30) >= float(graph.segment(rear_segment)?, 0x58) {
-            if graph.segment(rear_segment)?[0] & 2 != 0 {
+        let rear_idx = record_index(graph.segments, graph.segment_base, rear_segment)?;
+        if float(&self.records[index], 0x30) >= float(&graph.segments[rear_idx], 0x58) {
+            if graph.segments[rear_idx][0] & 2 != 0 {
                 crossings.reserve(
-                    word(graph.segment(rear_segment)?, 0x68),
+                    word(&graph.segments[rear_idx], 0x68),
                     word(&self.records[index], 0x8c),
                     word(&self.records[index], 0x90),
                     false,
@@ -615,11 +629,11 @@ impl RoadVehicles<'_> {
                 put(&mut self.records[index], 0x94, 0);
             }
             adjust_node_occupancy(graph, rear_segment, false)?;
-            if graph.segment(rear_segment)?[0x21] == 2 {
+            if graph.segments[rear_idx][0x21] == 2 {
                 put(&mut self.records[index], 0xc8, 0);
             }
             let next = word(&self.records[index], 0xb0);
-            put(graph.segment_mut(rear_segment)?, 0x18, next);
+            put(&mut graph.segments[rear_idx], 0x18, next);
             if next == 0 {
                 put(graph.segment_mut(rear_segment)?, 0x1c, 0);
             } else {

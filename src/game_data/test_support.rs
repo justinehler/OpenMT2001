@@ -42,6 +42,7 @@ pub fn session_defaults_for_image(image: &crate::pe::PeImage<'_>) -> GameDataSto
         ai.entries.retain(|key, _| keys.contains(key));
         data.entries.append(&mut ai.entries);
     }
+    data.rebuild_fast_index();
     data
 }
 fn defaults(image: Option<&crate::pe::PeImage<'_>>) -> GameDataStore {
@@ -106,6 +107,7 @@ pub fn author<T: GameItem>(data: &mut GameDataStore, key: ItemKey<T>, value: T) 
         .unwrap();
     builder.insert(key, value, false).unwrap();
     data.entries.append(&mut builder.finish().unwrap().entries);
+    data.rebuild_fast_index();
 }
 
 /// Parse a synthetic session fixture and retain its explicit invented inputs.

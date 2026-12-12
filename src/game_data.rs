@@ -18,6 +18,7 @@ use std::{
     any::{Any, TypeId},
     collections::BTreeMap,
     marker::PhantomData,
+    sync::Arc,
 };
 
 pub mod pack;
@@ -48,8 +49,39 @@ impl std::fmt::Display for ItemId {
 /// and roles rather than native pointers or instruction/section byte windows.
 pub trait GameItem: Any + Send + Sync {}
 
+const fn fnv1a_bytes(mut hash: u64, bytes: &[u8]) -> u64 {
+    let mut i = 0;
+    while i < bytes.len() {
+        hash ^= bytes[i] as u64;
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        i += 1;
+    }
+    hash
+}
+
+const fn hash_item_id(id: ItemId) -> u64 {
+    let hash = 0xcbf2_9ce4_8422_2325_u64;
+    let hash = fnv1a_bytes(hash, id.namespace.as_bytes());
+    let hash = fnv1a_bytes(hash, &[0]);
+    let hash = fnv1a_bytes(hash, id.name.as_bytes());
+    fnv1a_bytes(hash, &id.major.to_le_bytes())
+}
+
+#[inline]
+fn same_static_str(a: &'static str, b: &'static str) -> bool {
+    (a.as_ptr() == b.as_ptr() && a.len() == b.len()) || a == b
+}
+
+#[inline]
+fn same_item_id(a: ItemId, b: ItemId) -> bool {
+    a.major == b.major
+        && same_static_str(a.name, b.name)
+        && same_static_str(a.namespace, b.namespace)
+}
+
 pub struct ItemKey<T: GameItem> {
     id: ItemId,
+    hash: u64,
     marker: PhantomData<fn() -> T>,
 }
 impl<T: GameItem> Copy for ItemKey<T> {}
@@ -60,12 +92,14 @@ impl<T: GameItem> Clone for ItemKey<T> {
 }
 impl<T: GameItem> ItemKey<T> {
     pub const fn new(namespace: &'static str, name: &'static str, major: u16) -> Self {
+        let id = ItemId {
+            namespace,
+            name,
+            major,
+        };
         Self {
-            id: ItemId {
-                namespace,
-                name,
-                major,
-            },
+            id,
+            hash: hash_item_id(id),
             marker: PhantomData,
         }
     }
@@ -134,23 +168,88 @@ impl std::error::Error for Unavailable {}
 
 struct Entry {
     type_id: TypeId,
-    value: Option<Box<dyn Any + Send + Sync>>,
+    value: Option<Arc<dyn Any + Send + Sync>>,
     info: ItemInfo,
     dependencies: Vec<ItemId>,
     requirements: Vec<Requirement>,
     affected: Vec<&'static str>,
     supplied: bool,
 }
+struct FastEntry {
+    id: ItemId,
+    type_id: TypeId,
+    availability: Availability,
+    value: Option<Arc<dyn Any + Send + Sync>>,
+}
 /// One immutable store per supplied input/catalogue revision. Capabilities are
 /// The shared capability report lets optional loose resources and named inputs reach the
 /// same presentation/JSON owner. Repeated get() calls never emit notices.
 pub struct GameDataStore {
     entries: BTreeMap<ItemId, Entry>,
+    fast_index: Vec<(u64, u32)>,
+    fast_mask: usize,
+    fast_items: Vec<FastEntry>,
     capabilities: Report,
 }
 impl GameDataStore {
+    fn rebuild_fast_index(&mut self) {
+        self.fast_items.clear();
+        self.fast_index.clear();
+        self.fast_mask = 0;
+        if self.entries.is_empty() {
+            return;
+        }
+        let capacity = (self.entries.len() * 2).next_power_of_two().max(16);
+        self.fast_index.resize(capacity, (0, 0));
+        self.fast_mask = capacity - 1;
+        self.fast_items.reserve(self.entries.len());
+        for (&id, entry) in &self.entries {
+            let slot_id = self.fast_items.len() as u32 + 1;
+            self.fast_items.push(FastEntry {
+                id,
+                type_id: entry.type_id,
+                availability: entry.info.availability,
+                value: entry.value.clone(),
+            });
+            let hash = hash_item_id(id);
+            let mut idx = (hash as usize) & self.fast_mask;
+            while self.fast_index[idx].1 != 0 {
+                idx = (idx + 1) & self.fast_mask;
+            }
+            self.fast_index[idx] = (hash, slot_id);
+        }
+    }
     #[track_caller]
+    #[inline]
     pub fn get<T: GameItem>(&self, key: ItemKey<T>) -> Result<&T, Unavailable> {
+        if !self.fast_index.is_empty() && self.fast_items.len() == self.entries.len() {
+            let mut idx = (key.hash as usize) & self.fast_mask;
+            loop {
+                let (hash, slot_id) = self.fast_index[idx];
+                if slot_id == 0 {
+                    break;
+                }
+                if hash == key.hash {
+                    let entry = &self.fast_items[(slot_id - 1) as usize];
+                    if same_item_id(entry.id, key.id) {
+                        if entry.type_id == TypeId::of::<T>()
+                            && !matches!(entry.availability, Availability::Unavailable(_))
+                            && let Some(value) =
+                                entry.value.as_deref().and_then(|v| v.downcast_ref::<T>())
+                        {
+                            return Ok(value);
+                        }
+                        break;
+                    }
+                }
+                idx = (idx + 1) & self.fast_mask;
+            }
+        }
+        self.get_slow(key)
+    }
+    #[track_caller]
+    #[cold]
+    fn get_slow<T: GameItem>(&self, key: ItemKey<T>) -> Result<&T, Unavailable> {
         let caller = std::panic::Location::caller();
         let failure = |reason, entry: Option<&Entry>| Unavailable {
             item: key.id,
@@ -181,7 +280,7 @@ impl GameDataStore {
         }
         entry
             .value
-            .as_ref()
+            .as_deref()
             .and_then(|v| v.downcast_ref::<T>())
             .ok_or_else(|| failure(Absence::Malformed, Some(entry)))
     }
@@ -238,6 +337,9 @@ impl StoreBuilder {
         Self {
             store: GameDataStore {
                 entries: BTreeMap::new(),
+                fast_index: Vec::new(),
+                fast_mask: 0,
+                fast_items: Vec::new(),
                 capabilities,
             },
         }
@@ -292,7 +394,7 @@ impl StoreBuilder {
             return Err(format!("Duplicate game-data payload {}", key.id));
         }
         entry.supplied = true;
-        entry.value = Some(Box::new(value));
+        entry.value = Some(Arc::new(value));
         entry.info.availability = if derived {
             Availability::Derived
         } else {
@@ -451,6 +553,7 @@ impl StoreBuilder {
                 },
             );
         }
+        self.store.rebuild_fast_index();
         Ok(self.store)
     }
 }
