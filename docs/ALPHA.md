@@ -98,8 +98,7 @@ Anyway** for a download you trust. Windows downloads are unsigned.
 ## First launch
 
 Read the included `START HERE.txt`. On macOS it is beside the app, with another
-copy inside `Contents/Resources`. Fresh-download launches of the published
-Windows and Mac archives on a stranger's machine remain unverified.
+copy inside `Contents/Resources`.
 
 - **macOS (Apple Silicon):** open the DMG and drag `OpenMT2001.app` to
   Applications, then double-click it there. For the portable tarball, extract

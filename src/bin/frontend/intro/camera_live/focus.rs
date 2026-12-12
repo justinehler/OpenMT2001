@@ -24,6 +24,8 @@ pub enum ChildKey {
     LocatorPortrait(usize),
     Compass,
     Card,
+    /// The auction announcement strip's open/close button.
+    AuctionToggle,
     Time(crate::time_panel::Button),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

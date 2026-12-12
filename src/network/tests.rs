@@ -255,7 +255,7 @@ fn every_message_roundtrips_and_transfer_has_independent_wire_bytes() {
             Ok(expected)
         );
     }
-    let mut expected = b"OMT1\x01\x00\x03\x00\x0a\x00\x00\x00".to_vec();
+    let mut expected = b"OMT1\x02\x00\x03\x00\x0a\x00\x00\x00".to_vec();
     expected.extend_from_slice(&[7; 16]);
     expected.extend_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8]);
     expected.extend_from_slice(&[51, 6, 0x85, 0xff, 0xff, 0xff, 0x78, 0x56, 0x34, 0x12]);
@@ -294,7 +294,7 @@ fn all_invalid_frame_classes_and_replay_are_rejected_before_effects() {
     }
     for (offset, value) in [
         (0, 0),
-        (4, 2),
+        (4, 1),
         (6, 99),
         (81, 4),
         (82, 10),
@@ -563,10 +563,10 @@ fn migration_messages_round_trip_and_reject_invalid_slots() {
 }
 
 #[test]
-fn lobby_removal_is_authority_only_lobby_only_and_an_additive_v1_tag() {
+fn lobby_removal_is_authority_only_lobby_only_and_an_additive_tag() {
     let message = Message::LobbyRemoved;
     let encoded = bytes(message.clone(), 0);
-    assert_eq!(&encoded[4..8], &[1, 0, 29, 0]);
+    assert_eq!(&encoded[4..8], &[2, 0, 29, 0]);
     assert_eq!(encoded.len(), codec::HEADER);
     assert_eq!(codec::decode(&encoded), Ok(frame(message.clone(), 0)));
     let owner = Owner::new().unwrap();

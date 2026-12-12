@@ -247,6 +247,75 @@ impl Palette {
     }
 }
 
+/// Vertex colours of every entry in a palette's static lighting ramp: the
+/// result of `Palette::shade_static` for each primary index, unpacked the way
+/// scene vertices store them. A frame that relights thousands of vertices then
+/// only computes each vertex's ramp index.
+pub struct StaticRamp {
+    /// One entry per primary index -127..=128; `Err` where `shade_static`
+    /// would fail for that index.
+    entries: Vec<Result<[[f32; 3]; 2], String>>,
+}
+
+impl StaticRamp {
+    /// Diffuse and specular vertex colours for a ramp index from `indices`.
+    pub fn colors(&self, index: u8) -> &[[f32; 3]; 2] {
+        match &self.entries[usize::from(index)] {
+            Ok(colors) => colors,
+            Err(_) => unreachable!("ramp indices are checked by `indices`"),
+        }
+    }
+
+    /// The ramp index of every normal under `sun`, appended to `out`, with the
+    /// same checks (and failures) as `Palette::shade_static` on each one.
+    pub fn indices(
+        &self,
+        normals: &[[f32; 3]],
+        sun: [f32; 3],
+        out: &mut Vec<u8>,
+    ) -> Result<(), String> {
+        let vector = scaled_sunlight(sun);
+        out.reserve(normals.len());
+        for &normal in normals {
+            let products =
+                std::array::from_fn::<_, 3, _>(|i| f64::from(normal[i]) * f64::from(vector[i]));
+            let dot = products[2] + (products[1] + products[0]);
+            if !dot.is_finite() {
+                return Err("non-finite static lighting normal".into());
+            }
+            let index = dot.round_ties_even();
+            if index < f64::from(i32::MIN) || index > f64::from(i32::MAX) {
+                return Err("static lighting index exceeds signed DWORD".into());
+            }
+            let index = index as i32;
+            if !(-127..=128).contains(&index) {
+                return Err("static normal exceeds original lighting palette".into());
+            }
+            let at = (index + 127) as u8;
+            if let Err(error) = &self.entries[usize::from(at)] {
+                return Err(error.clone());
+            }
+            out.push(at);
+        }
+        Ok(())
+    }
+}
+
+impl Palette {
+    /// The whole static ramp for this palette (see `StaticRamp`).
+    pub fn static_ramp(&self) -> StaticRamp {
+        let unpack = |color: u32| [16, 8, 0].map(|shift| ((color >> shift) & 255) as f32 / 255.);
+        let entries = (0..256)
+            .map(|at| {
+                let color = self.primary[at];
+                self.secondary_shade(color, 0)
+                    .map(|secondary| [unpack(color | 0xff000000), unpack(secondary)])
+            })
+            .collect();
+        StaticRamp { entries }
+    }
+}
+
 fn primary_index(normal: [f32; 3], sun: [f32; 3]) -> Result<i32, String> {
     let vector = scaled_sunlight(sun);
     let products = std::array::from_fn::<_, 3, _>(|i| f64::from(normal[i]) * f64::from(vector[i]));
