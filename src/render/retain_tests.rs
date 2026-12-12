@@ -52,6 +52,7 @@ fn draw<'a>(
         vertices,
         specular: None,
         diffuse_alpha: None,
+        light_keys: None,
         mode,
         width,
         height: 1,
@@ -224,4 +225,31 @@ fn changing_a_setting_makes_old_scenes_unmatchable() {
             .unwrap()
             .is_none()
     );
+}
+
+#[test]
+#[ignore = "requires GPU"]
+fn a_retained_scene_keeps_its_light_table_until_the_generation_moves() {
+    let renderer = renderer();
+    let white = [255u8; 4];
+    let sets: Vec<_> = (0..3).map(|i| triangles(i * 5 + 2, 6)).collect();
+    let draws: Vec<_> = sets
+        .iter()
+        .map(|v| draw(v, &white, 1, SurfaceMode::Diagnostic))
+        .collect();
+    let table = [[[0.; 3]; 2], [[0.25; 3], [0.5; 3]], [[0.75; 3], [1.; 3]]];
+    let mut previous = renderer.prepare(&draws, IDENTITY, None).unwrap();
+    assert!(renderer.sync_light_table(&mut previous, &table, 7).unwrap());
+    let mut retained = renderer
+        .prepare_retaining(&draws, IDENTITY, None, &previous, &draws, &[])
+        .unwrap()
+        .expect("same shape");
+    // The same buffer and bindings come along; nothing is uploaded again.
+    assert_eq!(
+        retained.light_table.as_ref().map(|t| &t.buffer),
+        previous.light_table.as_ref().map(|t| &t.buffer)
+    );
+    assert!(!renderer.sync_light_table(&mut retained, &table, 7).unwrap());
+    assert!(renderer.sync_light_table(&mut retained, &table, 8).unwrap());
+    assert_eq!(retained.light_table.as_ref().map(|t| t.generation), Some(8));
 }
