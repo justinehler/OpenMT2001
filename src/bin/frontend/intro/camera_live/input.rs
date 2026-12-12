@@ -17,12 +17,103 @@ pub struct PhysicalInput {
     delta: [i32; 2],
     remainder: [f64; 2],
     error: Option<String>,
+    /// Opt-in modern camera controls (WASD pan, middle-mouse orbit/pan, wheel zoom).
+    /// Always `false` in the default Original preset.
+    modern_camera: bool,
+    /// Physical W/A/S/D state in `[Right(D), Left(A), Down(S), Up(W)]` order.
+    wasd_held: [bool; 4],
+    wasd_taps: [bool; 4],
+    middle_button: bool,
+    /// Left/Right Alt held state (used for live `Alt+M` modern camera toggle).
+    alt_held: [bool; 2],
+    /// Smooth wheel zoom impulse remaining (positive = zoom in, negative = zoom out).
+    wheel_zoom_pending: i32,
 }
 
 impl PhysicalInput {
+    /// Zoom impulse added per scroll wheel notch when `modern_camera` is enabled.
+    pub const WHEEL_ZOOM_PER_NOTCH: i32 = 18;
+    /// Cap on stacked wheel zoom impulse so rapid scrolling stays controlled.
+    pub const WHEEL_ZOOM_MAX_PENDING: i32 = 72;
+    /// Smooth per-50Hz-tick zoom slice drained from `wheel_zoom_pending`.
+    pub const WHEEL_ZOOM_STEP_PER_TICK: i32 = 6;
+
+    pub fn set_modern_camera(&mut self, enabled: bool) {
+        self.modern_camera = enabled;
+        if !enabled {
+            self.clear_modern_transient();
+        }
+    }
+
+    pub fn modern_camera(&self) -> bool {
+        self.modern_camera
+    }
+
+    pub fn middle_button(&self) -> bool {
+        self.middle_button
+    }
+
+    pub fn shift_held(&self) -> bool {
+        self.modifiers[2] || self.modifiers[3]
+    }
+
+    pub fn alt_held(&self) -> bool {
+        self.alt_held[0] || self.alt_held[1]
+    }
+
+    /// Clear transient modern camera impulses (WASD taps and pending wheel zoom)
+    /// without losing physical key release tracking.
+    pub fn clear_modern_transient(&mut self) {
+        self.wasd_taps = [false; 4];
+        self.wheel_zoom_pending = 0;
+    }
+
+    /// Queue a smooth mouse-wheel zoom impulse when `modern_camera` is enabled.
+    /// `scroll_delta < 0` is wheel-up (zoom in); `scroll_delta > 0` is wheel-down (zoom out).
+    pub fn wheel_zoom(&mut self, scroll_delta: i32) {
+        if !self.modern_camera || scroll_delta == 0 {
+            return;
+        }
+        let impulse = scroll_delta
+            .clamp(-4, 4)
+            .saturating_mul(-Self::WHEEL_ZOOM_PER_NOTCH);
+        self.wheel_zoom_pending = self
+            .wheel_zoom_pending
+            .saturating_add(impulse)
+            .clamp(-Self::WHEEL_ZOOM_MAX_PENDING, Self::WHEEL_ZOOM_MAX_PENDING);
+    }
+
+    fn wheel_zoom_step(&self) -> i32 {
+        self.wheel_zoom_pending.clamp(
+            -Self::WHEEL_ZOOM_STEP_PER_TICK,
+            Self::WHEEL_ZOOM_STEP_PER_TICK,
+        )
+    }
+
+    /// Per-tick wheel zoom `dy` delta (sign-compensated for `invert_vertical`),
+    /// or `0` when `modern_camera` is disabled, blocked, or no wheel zoom is pending.
+    pub fn wheel_zoom_delta(&self, blocked: bool, invert_vertical: bool) -> i32 {
+        if !self.modern_camera || blocked {
+            return 0;
+        }
+        let step = self.wheel_zoom_step();
+        if invert_vertical { -step } else { step }
+    }
+
     pub fn key(&mut self, key: PhysicalKey, down: bool) {
         if key == PhysicalKey::Code(KeyCode::ShiftLeft) {
             self.left_shift = down;
+        }
+        match key {
+            PhysicalKey::Code(KeyCode::AltLeft) => {
+                self.alt_held[0] = down;
+                return;
+            }
+            PhysicalKey::Code(KeyCode::AltRight) => {
+                self.alt_held[1] = down;
+                return;
+            }
+            _ => (),
         }
         let modifier = match key {
             PhysicalKey::Code(KeyCode::ControlLeft) => Some(0),
@@ -33,6 +124,19 @@ impl PhysicalInput {
         };
         if let Some(index) = modifier {
             self.modifiers[index] = down;
+            return;
+        }
+        if let Some(wasd) = match key {
+            PhysicalKey::Code(KeyCode::KeyD) => Some(0),
+            PhysicalKey::Code(KeyCode::KeyA) => Some(1),
+            PhysicalKey::Code(KeyCode::KeyS) => Some(2),
+            PhysicalKey::Code(KeyCode::KeyW) => Some(3),
+            _ => None,
+        } {
+            if self.modern_camera {
+                self.wasd_taps[wasd] |= down && !self.wasd_held[wasd];
+            }
+            self.wasd_held[wasd] = down;
             return;
         }
         let index = match key {
@@ -54,6 +158,7 @@ impl PhysicalInput {
         match button {
             MouseButton::Left => self.buttons[0] = down,
             MouseButton::Right => self.buttons[1] = down,
+            MouseButton::Middle => self.middle_button = down,
             _ => (),
         }
     }
@@ -104,6 +209,50 @@ impl PhysicalInput {
         ))
     }
 
+    /// Camera snapshot that layers opt-in modern camera controls (WASD pan,
+    /// middle-mouse drag orbit/pan, and smooth wheel zoom) onto the original
+    /// physical snapshot when `modern_camera` is enabled and not blocked by
+    /// text entry or modals. When `modern_camera` is off or `blocked` is true,
+    /// this returns `snapshot()` verbatim for 100% original parity.
+    pub fn camera_snapshot(
+        &self,
+        blocked: bool,
+        invert_vertical: bool,
+    ) -> Result<([bool; 4], [bool; 2], [i32; 2]), String> {
+        let (mut keys, mut buttons, mut delta) = self.snapshot()?;
+        if !self.modern_camera || blocked {
+            return Ok((keys, buttons, delta));
+        }
+        for (slot, (&held, &tap)) in keys
+            .iter_mut()
+            .zip(self.wasd_held.iter().zip(&self.wasd_taps))
+        {
+            *slot |= held || tap;
+        }
+        if buttons == [false, false] && self.middle_button {
+            if self.shift_held() {
+                buttons = [true, true];
+            } else {
+                buttons = [false, true];
+            }
+        }
+        let wheel_step = self.wheel_zoom_step();
+        if wheel_step != 0 {
+            let zoom_dy = if invert_vertical {
+                -wheel_step
+            } else {
+                wheel_step
+            };
+            if buttons == [false, false] {
+                buttons = [false, true];
+                delta = [0, zoom_dy];
+            } else if buttons == [false, true] {
+                delta[1] = delta[1].saturating_add(zoom_dy);
+            }
+        }
+        Ok((keys, buttons, delta))
+    }
+
     pub fn district_keys(&self) -> [bool; 4] {
         [6, 7, 5, 4].map(|i| self.held[i] || self.taps[i])
     }
@@ -127,17 +276,25 @@ impl PhysicalInput {
     /// a disabled callback. Later catchup callbacks retain held input only.
     pub fn consumed(&mut self) {
         self.taps = [false; 8];
+        self.wasd_taps = [false; 4];
         self.delta = [0; 2];
+        let step = self.wheel_zoom_step();
+        self.wheel_zoom_pending -= step;
     }
 
     pub fn unfocus(&mut self) {
         self.left_shift = false;
         self.held = [false; 8];
         self.taps = [false; 8];
+        self.wasd_held = [false; 4];
+        self.wasd_taps = [false; 4];
         self.modifiers = [false; 4];
+        self.alt_held = [false; 2];
         self.buttons = [false; 2];
+        self.middle_button = false;
         self.delta = [0; 2];
         self.remainder = [0.; 2];
+        self.wheel_zoom_pending = 0;
     }
 }
 
@@ -305,5 +462,182 @@ mod flight_tests {
         p.key(PhysicalKey::Code(KeyCode::PageDown), false);
         p.key(PhysicalKey::Code(KeyCode::PageUp), false);
         assert_eq!(p.flight(true).unwrap().keys, [false; 6]);
+    }
+}
+
+#[cfg(test)]
+mod modern_camera_tests {
+    use super::*;
+    use openmt2001::camera::BlockCamera;
+
+    fn camera() -> BlockCamera {
+        BlockCamera {
+            center: [0.; 3],
+            angle: 0.5,
+            height: 100.,
+            radius: 50.,
+        }
+    }
+
+    #[test]
+    fn disabled_by_default_preserves_100_percent_original_behavior() {
+        let mut input = PhysicalInput::default();
+        assert!(!input.modern_camera());
+
+        for code in [KeyCode::KeyW, KeyCode::KeyA, KeyCode::KeyS, KeyCode::KeyD] {
+            input.key(PhysicalKey::Code(code), true);
+        }
+        input.button(MouseButton::Middle, true);
+        input.motion([12., -6.]);
+        input.wheel_zoom(-1);
+
+        // With modern_camera = false, WASD, middle-mouse, and wheel zoom have zero effect.
+        assert_eq!(
+            input.camera_snapshot(false, false).unwrap(),
+            ([false; 4], [false; 2], [12, -6])
+        );
+        assert_eq!(input.wheel_zoom_delta(false, false), 0);
+
+        // Original arrow keys and right-drag continue working identically.
+        input.key(PhysicalKey::Code(KeyCode::ArrowUp), true);
+        input.button(MouseButton::Right, true);
+        let (keys, buttons, delta) = input.camera_snapshot(false, false).unwrap();
+        assert_eq!(keys, [false, false, false, true]);
+        assert_eq!(buttons, [false, true]);
+        assert_eq!(delta, [12, -6]);
+    }
+
+    #[test]
+    fn wasd_pans_relative_to_heading_and_blocks_during_text_input() {
+        let mut input = PhysicalInput::default();
+        input.set_modern_camera(true);
+
+        for (code, expected_keys) in [
+            (KeyCode::KeyD, [true, false, false, false]),
+            (KeyCode::KeyA, [false, true, false, false]),
+            (KeyCode::KeyS, [false, false, true, false]),
+            (KeyCode::KeyW, [false, false, false, true]),
+        ] {
+            input.key(PhysicalKey::Code(code), true);
+            // Active when text entry is NOT focused.
+            let (keys, _, _) = input.camera_snapshot(false, false).unwrap();
+            assert_eq!(keys, expected_keys, "{code:?}");
+
+            // Matches identical Arrow key panning relative to current heading.
+            let mut modern_cam = camera();
+            let mut arrow_cam = camera();
+            modern_cam.tick(keys);
+            arrow_cam.tick(expected_keys);
+            assert_eq!(modern_cam.center, arrow_cam.center);
+            assert_ne!(modern_cam.center, [0.; 3]);
+
+            // Blocked completely when chat/save/profile text input is focused!
+            assert_eq!(
+                input.camera_snapshot(true, false).unwrap().0,
+                [false; 4],
+                "{code:?} must not pan during text entry"
+            );
+            input.key(PhysicalKey::Code(code), false);
+            input.consumed();
+        }
+    }
+
+    #[test]
+    fn middle_mouse_orbits_and_shift_middle_mouse_pans_unless_blocked() {
+        let mut input = PhysicalInput::default();
+        input.set_modern_camera(true);
+        input.button(MouseButton::Middle, true);
+        input.motion([10., 4.]);
+
+        // Plain middle-mouse drag maps to orbit ([false, true]).
+        let (_, buttons, delta) = input.camera_snapshot(false, false).unwrap();
+        assert_eq!(buttons, [false, true]);
+        assert_eq!(delta, [10, 4]);
+        let mut cam = camera();
+        let initial_angle = cam.angle;
+        let mut pose = cam.tick([false; 4]);
+        cam.right_drag(&mut pose, delta, 50, false, false, false)
+            .unwrap();
+        assert_ne!(cam.angle, initial_angle, "middle-drag orbits yaw");
+
+        // Blocked while text/modal is focused.
+        assert_eq!(
+            input.camera_snapshot(true, false).unwrap().1,
+            [false, false]
+        );
+
+        // Shift + middle-mouse drag maps to smooth pan ([true, true]).
+        input.key(PhysicalKey::Code(KeyCode::ShiftLeft), true);
+        let (_, buttons, delta) = input.camera_snapshot(false, false).unwrap();
+        assert_eq!(buttons, [true, true]);
+        assert_eq!(delta, [10, 4]);
+        let mut pan_cam = camera();
+        pan_cam.pan_drag(delta, 50).unwrap();
+        assert_ne!(pan_cam.center, [0.; 3], "Shift+middle-drag pans center");
+
+        // Unfocus clears middle button & modifiers.
+        input.unfocus();
+        assert!(!input.middle_button());
+        assert_eq!(
+            input.camera_snapshot(false, false).unwrap(),
+            ([false; 4], [false; 2], [0, 0])
+        );
+    }
+
+    #[test]
+    fn mouse_wheel_zooms_smoothly_across_ticks_and_respects_block_and_invert() {
+        let mut input = PhysicalInput::default();
+        input.set_modern_camera(true);
+
+        // Wheel UP (scroll_delta = -1) zooms IN smoothly over multiple ticks.
+        input.wheel_zoom(-1);
+        assert_eq!(
+            input.wheel_zoom_delta(true, false),
+            0,
+            "blocked during text"
+        );
+        let mut cam = camera();
+        let start_height = cam.height;
+        let start_angle = cam.angle;
+        let mut zoom_ticks = 0;
+        for _ in 0..8 {
+            let (_, buttons, delta) = input.camera_snapshot(false, false).unwrap();
+            if buttons == [false, true] && delta[1] != 0 {
+                zoom_ticks += 1;
+                assert_eq!(delta[0], 0, "wheel zoom never alters yaw");
+                let mut pose = cam.tick([false; 4]);
+                cam.right_drag(&mut pose, delta, 50, false, false, false)
+                    .unwrap();
+            }
+            input.consumed();
+        }
+        assert!(zoom_ticks >= 2, "wheel zoom spreads smoothly over ticks");
+        assert!(
+            cam.height < start_height,
+            "wheel up zooms in (lowers height)"
+        );
+        assert_eq!(cam.angle, start_angle);
+
+        // Wheel DOWN (scroll_delta = +1) zooms OUT even when invert_vertical = true.
+        let before_out = cam.height;
+        input.wheel_zoom(1);
+        for _ in 0..8 {
+            let (_, buttons, delta) = input.camera_snapshot(false, true).unwrap();
+            if buttons == [false, true] && delta[1] != 0 {
+                let mut pose = cam.tick([false; 4]);
+                cam.right_drag(&mut pose, delta, 50, true, false, false)
+                    .unwrap();
+            }
+            input.consumed();
+        }
+        assert!(
+            cam.height > before_out,
+            "wheel down zooms out (raises height)"
+        );
+
+        // Disabling modern_camera immediately cancels pending wheel zoom.
+        input.wheel_zoom(-2);
+        input.set_modern_camera(false);
+        assert_eq!(input.wheel_zoom_delta(false, false), 0);
     }
 }

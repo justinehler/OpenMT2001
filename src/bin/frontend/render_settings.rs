@@ -7,7 +7,8 @@
 //! `msaa = 1|2|4|8`,
 //! `post_aa = off|fxaa`, `anisotropy = 1|2|4|8|16` (integer bounds clamp to 1..=16),
 //! `present_filter = linear|nearest|sharp-bilinear`, `ui_filter = original|mmpx2x`,
-//! `draw_distance_scale = 1.0..=2.0`, `texture_overrides = true|false`, `fog = true|false`.
+//! `draw_distance_scale = 1.0..=2.0`, `texture_overrides = true|false`, `fog = true|false`,
+//! `turbo_speed = true|false`, `modern_camera = true|false`.
 //! The last preset in a file selects its base; other keys override that base.
 use std::{fmt, fs, path::Path};
 
@@ -76,6 +77,10 @@ pub struct RenderSettings {
     pub texture_overrides: bool,
     /// Distance fog in city scenes, including menu and result flybys.
     pub fog: bool,
+    /// Opt-in single-player 8x/16x fast-forward speed stepping (capped at 4x in multiplayer).
+    pub turbo_speed: bool,
+    /// Opt-in modern camera controls (WASD pan, middle-mouse drag orbit/pan, mouse wheel zoom).
+    pub modern_camera: bool,
 }
 impl Default for RenderSettings {
     fn default() -> Self {
@@ -98,6 +103,8 @@ impl RenderSettings {
             draw_distance_scale: 1.,
             texture_overrides: false,
             fog: true,
+            turbo_speed: false,
+            modern_camera: false,
         }
     }
     pub fn enhanced() -> Self {
@@ -285,12 +292,14 @@ impl RenderSettings {
             "draw_distance_scale" => assign!(draw_distance_scale, finite_range(value, 1., 2.)),
             "texture_overrides" => assign!(texture_overrides, value.parse::<bool>().ok()),
             "fog" => assign!(fog, value.parse::<bool>().ok()),
+            "turbo_speed" => assign!(turbo_speed, value.parse::<bool>().ok()),
+            "modern_camera" => assign!(modern_camera, value.parse::<bool>().ok()),
             _ => return Err(format!("unknown key {key:?}; ignored")),
         }
         self.preset = Preset::Custom;
         Ok(())
     }
-    fn values(&self) -> [(&'static str, String); 12] {
+    fn values(&self) -> [(&'static str, String); 14] {
         [
             ("render_scale", self.render_scale.to_string()),
             ("msaa", self.msaa.to_string()),
@@ -304,6 +313,8 @@ impl RenderSettings {
             ("fog", self.fog.to_string()),
             ("window_size", storage::window_size_text(self.window_size)),
             ("window_mode", self.window_mode.to_string()),
+            ("turbo_speed", self.turbo_speed.to_string()),
+            ("modern_camera", self.modern_camera.to_string()),
         ]
     }
     pub fn startup_line(&self) -> String {
@@ -329,7 +340,7 @@ pub struct EnginePage {
     pressed: Option<usize>,
 }
 impl EnginePage {
-    pub const LABELS: [&'static str; 13] = [
+    pub const LABELS: [&'static str; 15] = [
         "Preset",
         "Render scale",
         "MSAA",
@@ -343,6 +354,8 @@ impl EnginePage {
         "Fog",
         "Window size",
         "Window mode",
+        "Turbo speed",
+        "Modern camera",
     ];
     pub fn new(settings: RenderSettings) -> Self {
         Self {
@@ -386,7 +399,7 @@ impl EnginePage {
             .collect()
     }
     pub fn row_bounds(row: usize) -> [f32; 4] {
-        [72., 96. + row as f32 * 20., 568., 115. + row as f32 * 20.]
+        [72., 94. + row as f32 * 18., 568., 111. + row as f32 * 18.]
     }
     pub fn pointer(&mut self, pointer: Option<[f32; 2]>) {
         self.pointer = pointer;
@@ -520,6 +533,8 @@ impl EnginePage {
                 );
                 return;
             }
+            13 => s.turbo_speed = !s.turbo_speed,
+            14 => s.modern_camera = !s.modern_camera,
             _ => return,
         }
         s.preset = Preset::Custom;
@@ -648,6 +663,48 @@ mod tests {
         assert!(effective.fog);
     }
     #[test]
+    fn turbo_speed_and_modern_camera_default_off_and_round_trip() {
+        assert!(!RenderSettings::default().turbo_speed);
+        assert!(!RenderSettings::default().modern_camera);
+        assert!(!RenderSettings::enhanced().turbo_speed);
+        assert!(!RenderSettings::enhanced().modern_camera);
+
+        let parsed = RenderSettings::parse("turbo_speed=true\nmodern_camera=true\n");
+        assert_eq!(parsed.preset, Preset::Custom);
+        assert!(parsed.turbo_speed);
+        assert!(parsed.modern_camera);
+        assert_eq!(RenderSettings::parse(&parsed.to_ini()), parsed);
+
+        let mut cli = RenderSettings::original();
+        cli.apply_cli(
+            None,
+            &["turbo_speed=true".into(), "modern_camera=true".into()],
+        );
+        assert!(cli.turbo_speed && cli.modern_camera);
+        cli.apply_cli(Some("original"), &[]);
+        assert!(!cli.turbo_speed && !cli.modern_camera);
+
+        let scratch = openmt2001::fixtures::ScratchDirectory::new("qol-settings");
+        let mut page = EnginePage::new(RenderSettings::load(&scratch.0));
+        page.open();
+        let turbo_row = EnginePage::LABELS
+            .iter()
+            .position(|s| *s == "Turbo speed")
+            .unwrap();
+        let cam_row = EnginePage::LABELS
+            .iter()
+            .position(|s| *s == "Modern camera")
+            .unwrap();
+        page.selected = turbo_row;
+        page.cycle(1);
+        page.selected = cam_row;
+        page.cycle(1);
+        assert!(page.settings.turbo_speed && page.settings.modern_camera);
+        page.close(&scratch.0).unwrap();
+        let reloaded = RenderSettings::load(&scratch.0);
+        assert!(reloaded.turbo_speed && reloaded.modern_camera);
+    }
+    #[test]
     fn engine_page_keeps_edits_when_save_fails_and_can_retry() {
         let scratch = openmt2001::fixtures::ScratchDirectory::new("engine-page-error");
         let root = scratch.0.join("settings");
@@ -691,6 +748,8 @@ mod tests {
             (10, 2),
             (11, 8),
             (12, 2),
+            (13, 2),
+            (14, 2),
         ] {
             page.settings = RenderSettings::original();
             page.selected = row;
@@ -799,6 +858,8 @@ mod tests {
             ("draw_distance_scale", vec!["1", "1.5", "2"]),
             ("texture_overrides", vec!["true", "false"]),
             ("fog", vec!["true", "false"]),
+            ("turbo_speed", vec!["true", "false"]),
+            ("modern_camera", vec!["true", "false"]),
         ] {
             for value in values {
                 let settings = RenderSettings::parse(&format!("{key} = {value} # comment"));

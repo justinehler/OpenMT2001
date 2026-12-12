@@ -1494,6 +1494,10 @@ enum FreshRequest {
         reply: mpsc::Sender<Result<(), String>>,
     },
     ToggleSpeed,
+    StepSpeed {
+        action: crate::live_host::turbo_speed::Action,
+        turbo_enabled: bool,
+    },
     ComparisonMode(usize),
     PropertyReportCompletion {
         category: usize,
@@ -1888,6 +1892,7 @@ pub struct Intro {
     render_scale: crate::render_settings::RenderScale,
     frame_layout: crate::render_settings::FrameLayout,
     fog_enabled: bool,
+    turbo_speed_enabled: bool,
     world_size: [f32; 2],
     content_notice: content_notice::Overlay,
     autosave_notice: autosave_notice::Overlay,
@@ -2404,6 +2409,8 @@ impl Intro {
         // Seed the page from saved preferences, not the effective settings, so that
         // --preset/--render overrides are never written back to the file.
         let engine_page = crate::render_settings::EnginePage::new(engine_store.load());
+        let mut camera_physical = camera_live::PhysicalInput::default();
+        camera_physical.set_modern_camera(settings.modern_camera);
         Ok(Self {
             software_cursor,
             camera_worker: None,
@@ -2425,6 +2432,7 @@ impl Intro {
             render_scale: settings.render_scale,
             frame_layout: settings.frame_layout,
             fog_enabled: settings.fog,
+            turbo_speed_enabled: settings.turbo_speed,
             world_size: crate::frame_target::world_logical_size(
                 [window.width, window.height],
                 settings.frame_layout,
@@ -2461,7 +2469,7 @@ impl Intro {
             refresh_retry: refresh::Retry::default(),
             actor_reframes: Default::default(),
             inspection: None,
-            camera_physical: camera_live::PhysicalInput::default(),
+            camera_physical,
             pause_keys: pause_keys::Input::default(),
             screenshot: screenshot::Input::default(),
             camera_keys: camera_keys::Input::default(),
@@ -2820,10 +2828,72 @@ impl Intro {
             _ => (),
         }
     }
+    pub(crate) fn set_modern_camera(&mut self, enabled: bool) {
+        self.camera_physical.set_modern_camera(enabled);
+    }
+
+    pub(crate) fn set_turbo_speed_enabled(&mut self, enabled: bool) {
+        self.turbo_speed_enabled = enabled;
+        if !enabled
+            && let Some(view) = &self.inspection
+            && let Some(sender) = &view._fresh_session
+        {
+            let _ = sender.send(FreshRequest::StepSpeed {
+                action: crate::live_host::turbo_speed::Action::ClampStandard,
+                turbo_enabled: false,
+            });
+        }
+    }
+
+    /// Map a fresh city key press to an opt-in turbo speed action when enabled.
+    fn turbo_hotkey_action(
+        &self,
+        code: winit::keyboard::KeyCode,
+    ) -> Option<crate::live_host::turbo_speed::Action> {
+        use crate::live_host::turbo_speed::Action;
+        use winit::keyboard::KeyCode;
+        if !self.turbo_speed_enabled {
+            return None;
+        }
+        match code {
+            KeyCode::Digit4 if self.camera_physical.shift_held() => Some(Action::CycleTurbo),
+            KeyCode::Equal | KeyCode::NumpadAdd => Some(Action::Faster),
+            KeyCode::Minus | KeyCode::NumpadSubtract => Some(Action::Slower),
+            _ => None,
+        }
+    }
+
     pub(crate) fn camera_physical_sample(
         &mut self,
         sample: process_frontend::PhysicalSample,
     ) -> Result<(), process_frontend::PhysicalInputError> {
+        // Handle opt-in quick toggles & turbo speed hotkeys on fresh presses
+        // before mutating physical key state, gated off during text entry or modals.
+        if let process_frontend::PhysicalSample::Key {
+            key: winit::keyboard::PhysicalKey::Code(code),
+            down: true,
+            repeat: false,
+        } = sample
+            && !self.engine_page.visible()
+            && !self.focus_pending()
+            && self.loading.is_none()
+            && let Some(view) = &self.inspection
+        {
+            let blocked = view.modern_camera_blocked();
+            if blocked {
+                self.camera_physical.clear_modern_transient();
+            } else if code == winit::keyboard::KeyCode::KeyM && self.camera_physical.alt_held() {
+                let next = !self.camera_physical.modern_camera();
+                self.set_modern_camera(next);
+            } else if let Some(action) = self.turbo_hotkey_action(code)
+                && let Some(sender) = &view._fresh_session
+            {
+                let _ = sender.send(FreshRequest::StepSpeed {
+                    action,
+                    turbo_enabled: self.turbo_speed_enabled,
+                });
+            }
+        }
         let mut gates = pause_keys::Gates::default();
         if matches!(
             sample,
@@ -3144,8 +3214,11 @@ impl Intro {
                             .as_ref()
                             .map(|status| status.tutorial_controls),
                     );
-                    let (keys, buttons, drag) = self.camera_physical.snapshot()?;
                     let settings = view.settings_menu.gameplay;
+                    let (keys, buttons, drag) = self.camera_physical.camera_snapshot(
+                        view.modern_camera_blocked() || self.engine_page.visible(),
+                        settings.invert_vertical,
+                    )?;
                     let mut input = camera_producer::script::input(
                         CameraCallbackInput {
                             keys,
@@ -3200,22 +3273,46 @@ impl Intro {
                     view.drag = [0; 2];
                     break;
                 }
+                let gameplay = view.settings_menu.gameplay;
                 // Preserve short host key taps until one original callback consumes them.
-                let keys = std::array::from_fn(|i| view.keys[i] || view.taps[i]);
+                let mut keys = std::array::from_fn(|i| view.keys[i] || view.taps[i]);
                 // Sample the SAME process word once for this combined callback.
                 let low_height = self
                     .assets
                     .process_runtime
                     .performance_nonzero()
                     .map_err(|e| e.to_string())?;
-                let buttons = if self.process_frontend.is_some() {
+                let mut buttons = if self.process_frontend.is_some() {
                     self.camera_physical.snapshot()?.1
                 } else {
                     view.mouse_buttons
                 };
+                let mut drag = view.drag;
+                if self.camera_physical.modern_camera()
+                    && !self.engine_page.visible()
+                    && !view.modern_camera_blocked()
+                {
+                    let (modern_keys, modern_buttons, _) = self
+                        .camera_physical
+                        .camera_snapshot(false, gameplay.invert_vertical)?;
+                    let wheel_dy = self
+                        .camera_physical
+                        .wheel_zoom_delta(false, gameplay.invert_vertical);
+                    for i in 0..4 {
+                        keys[i] |= modern_keys[i];
+                    }
+                    if buttons == [false, false] && modern_buttons != [false, false] {
+                        buttons = modern_buttons;
+                        if buttons == [false, true] {
+                            drag[1] = drag[1].saturating_add(wheel_dy);
+                        }
+                    } else if buttons == [false, true] {
+                        drag[1] = drag[1].saturating_add(wheel_dy);
+                    }
+                }
                 let input = CameraCallbackInput {
                     keys,
-                    drag: view.drag,
+                    drag,
                     buttons,
                 }
                 .gated(input_disabled);
@@ -3234,7 +3331,6 @@ impl Intro {
                     view.tick += 1;
                     continue;
                 }
-                let gameplay = view.settings_menu.gameplay;
                 if let Some(producer) = &mut view.camera_producer
                     && producer.raw_camera_enabled(view.strategic)
                 {

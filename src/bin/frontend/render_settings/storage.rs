@@ -408,5 +408,6 @@ mod tests {
         assert_eq!(load(&scratch.0, &path).unwrap(), page.settings);
         assert_eq!(EnginePage::LABELS.len(), page.values().len());
         assert!(EnginePage::row_bounds(12)[3] < 374.);
+        assert!(EnginePage::row_bounds(EnginePage::LABELS.len() - 1)[3] < 374.);
     }
 }

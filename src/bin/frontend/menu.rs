@@ -264,10 +264,12 @@ impl Assets {
         )?;
         let comparison =
             crate::comparison::Assets::load_with_image(index, archive, installer, &strings, image)?;
+        let mut skirmish = skirmish_route::Route::new_with_image(
+            index, archive, installer, scripts, &strings, executable, image,
+        )?;
+        skirmish.set_user_data(profile_root.clone());
         Ok(Self {
-            skirmish: Some(skirmish_route::Route::new_with_image(
-                index, archive, installer, scripts, &strings, executable, image,
-            )?),
+            skirmish: Some(skirmish),
             multiplayer: Some(multiplayer_route::Route::new_with_image(
                 index, archive, installer, scripts, &strings, executable, image,
             )?),

@@ -24,6 +24,9 @@ pub struct Route {
     roster: Option<roster::State>,
     executable: Vec<u8>,
     scripts: PathBuf,
+    /// Optional user data root; its read-only `maps/` subfolder is scanned for
+    /// player-supplied `.lua` skirmish maps when present.
+    user_data: Option<PathBuf>,
     strings: Vec<Vec<u8>>,
     map: Vec<u8>,
     profile: Vec<u8>,
@@ -131,9 +134,20 @@ impl Route {
             request: None,
             busy: false,
             notice: None,
+            user_data: None,
             user_notices: Vec::new(),
         })
     }
+    pub fn set_user_data(&mut self, root: PathBuf) {
+        self.user_data = (!root.as_os_str().is_empty()).then_some(root);
+    }
+
+    fn custom_maps_dir(&self) -> Option<PathBuf> {
+        self.user_data
+            .as_deref()
+            .map(openmt2001::skirmish_maps::custom_maps_dir)
+    }
+
     pub fn open(
         &mut self,
         catalog: Catalog,
@@ -141,9 +155,11 @@ impl Route {
         token: usize,
         save_root: PathBuf,
     ) -> Result<(), String> {
-        let maps = offered_maps(
+        let custom_dir = self.custom_maps_dir();
+        let maps = offered_maps_with_custom(
             &self.scripts,
             openmt2001::executable::release::Release::identify(&self.executable),
+            custom_dir.as_deref(),
         )?;
         // 4a3c10 fills from the profile session buffer, which 4a4630
         // updates on input commit/confirmation and 4c2250 persists.
@@ -345,7 +361,16 @@ impl Route {
                             String::from_utf8(setup.map.clone()).map_err(|e| e.to_string())?;
                         let release =
                             openmt2001::executable::release::Release::identify(&self.executable);
-                        if let Err(detail) = map_still_launches(&self.scripts, release, &map) {
+                        let custom_dir = self
+                            .user_data
+                            .as_deref()
+                            .map(openmt2001::skirmish_maps::custom_maps_dir);
+                        if let Err(detail) = map_still_launches_with_custom(
+                            &self.scripts,
+                            release,
+                            custom_dir.as_deref(),
+                            &map,
+                        ) {
                             return self.refuse_missing_map(&map, &detail);
                         }
                         self.busy = true;
@@ -501,9 +526,11 @@ impl Route {
     fn refuse_missing_map(&mut self, map: &str, detail: &str) -> Result<(), String> {
         eprintln!("Skirmish: map {map} cannot be launched: {detail}");
         let message = openmt2001::engine_wording::skirmish_map_gone_notice(map);
-        match offered_maps(
+        let custom_dir = self.custom_maps_dir();
+        match offered_maps_with_custom(
             &self.scripts,
             openmt2001::executable::release::Release::identify(&self.executable),
+            custom_dir.as_deref(),
         ) {
             Ok(maps) => {
                 if let Some(setup) = self.setup.as_mut() {
@@ -635,6 +662,7 @@ mod route_contract_tests {
             request: None,
             busy: false,
             notice: None,
+            user_data: None,
             user_notices: Vec::new(),
         };
         route
@@ -798,16 +826,34 @@ pub(crate) fn offered_maps(
     scripts: &Path,
     release: openmt2001::executable::release::Release,
 ) -> Result<crate::skirmish_maps::Catalog, String> {
-    crate::skirmish_maps::Catalog::discover_for(scripts, release)
+    offered_maps_with_custom(scripts, release, None)
+}
+/// Built-in Skirmish maps plus any valid `.lua` maps in the optional
+/// read-only `<user_data>/maps/` folder.
+pub(crate) fn offered_maps_with_custom(
+    scripts: &Path,
+    release: openmt2001::executable::release::Release,
+    custom_dir: Option<&Path>,
+) -> Result<crate::skirmish_maps::Catalog, String> {
+    crate::skirmish_maps::Catalog::discover_with_custom(scripts, release, custom_dir)
 }
 /// Whether `map` is still in the game folder's map picker and can be read
 /// for launch, as the city start will need.
+#[cfg(test)]
 fn map_still_launches(
     scripts: &Path,
     release: openmt2001::executable::release::Release,
     map: &str,
 ) -> Result<(), String> {
-    let maps = offered_maps(scripts, release)?;
+    map_still_launches_with_custom(scripts, release, None, map)
+}
+fn map_still_launches_with_custom(
+    scripts: &Path,
+    release: openmt2001::executable::release::Release,
+    custom_dir: Option<&Path>,
+    map: &str,
+) -> Result<(), String> {
+    let maps = offered_maps_with_custom(scripts, release, custom_dir)?;
     maps.resolve_launch(scripts, map).map(|_| ())
 }
 pub fn fail(error: impl std::fmt::Display) {
@@ -886,6 +932,7 @@ mod failure_tests {
             request: None,
             busy: false,
             notice: None,
+            user_data: None,
             user_notices: Vec::new(),
         }
     }
@@ -945,6 +992,7 @@ mod failure_tests {
             request: None,
             busy: false,
             notice: None,
+            user_data: None,
             user_notices: Vec::new(),
         };
         route.mouse(Some([150., 110.]), true);
@@ -1097,6 +1145,7 @@ impl Route {
             request: None,
             busy: false,
             notice: None,
+            user_data: None,
             user_notices: Vec::new(),
         }
     }
@@ -1414,6 +1463,7 @@ mod reopen_tests {
                 request: None,
                 busy: false,
                 notice: None,
+                user_data: None,
                 user_notices: Vec::new(),
             },
             catalog,
@@ -1582,6 +1632,7 @@ mod missing_map_tests {
             request: None,
             busy: false,
             notice: None,
+            user_data: None,
             user_notices: Vec::new(),
         }
     }
@@ -1660,5 +1711,51 @@ mod missing_map_tests {
                 .is_some_and(|n| n.contains("kept.lua"))
         );
         assert!(route.roster.as_ref().is_some_and(|r| r.visible));
+    }
+
+    #[test]
+    fn custom_user_map_can_be_offered_launched_and_refused_if_deleted() {
+        let scripts = scripts_with_maps();
+        let user_data = tempfile::tempdir().unwrap();
+        let custom = openmt2001::skirmish_maps::custom_maps_dir(user_data.path());
+        fs::create_dir(&custom).unwrap();
+        fs::write(custom.join("my_island.lua"), b"-- custom island\n").unwrap();
+
+        let catalog = offered_maps_with_custom(
+            scripts.path(),
+            openmt2001::executable::release::Release::V1_4,
+            Some(custom.as_path()),
+        )
+        .unwrap();
+        assert!(catalog.is_custom("my_island.lua"));
+        assert!(
+            map_still_launches_with_custom(
+                scripts.path(),
+                openmt2001::executable::release::Release::V1_4,
+                Some(custom.as_path()),
+                "my_island.lua",
+            )
+            .is_ok()
+        );
+
+        // Launch through Route with user_data configured succeeds while present.
+        let mut route = route_ready_to_start(scripts.path(), "my_island.lua");
+        route.set_user_data(user_data.path().to_path_buf());
+        route.activate_target(Some(START), None).unwrap();
+        assert_eq!(route.request.as_ref().unwrap().launch.map, "my_island.lua");
+        assert!(route.busy && route.notice.is_none());
+
+        // Deleting the custom map before Start cleanly refuses and refreshes setup.
+        fs::remove_file(custom.join("my_island.lua")).unwrap();
+        let mut route = route_ready_to_start(scripts.path(), "my_island.lua");
+        route.set_user_data(user_data.path().to_path_buf());
+        route.activate_target(Some(START), None).unwrap();
+        assert!(route.request.is_none() && !route.busy);
+        assert!(
+            route
+                .notice
+                .as_deref()
+                .is_some_and(|n| n.contains("my_island.lua"))
+        );
     }
 }

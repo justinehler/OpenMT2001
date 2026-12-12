@@ -91,6 +91,8 @@ impl Intro {
             return false;
         }
         let previous_fog = self.engine_page.settings.fog;
+        let previous_turbo = self.engine_page.settings.turbo_speed;
+        let previous_modern_camera = self.engine_page.settings.modern_camera;
         let previous_preset = self.engine_page.settings.preset;
         let consumed = match event {
             WindowEvent::KeyboardInput {
@@ -138,11 +140,17 @@ impl Intro {
         };
         // The page starts from the saved file, while the active renderer may
         // have CLI overrides. Only an actual page edit replaces that choice.
-        if self.engine_page.settings.fog != previous_fog
-            || (self.engine_page.selected == 0
-                && self.engine_page.settings.preset != previous_preset)
-        {
+        let preset_changed =
+            self.engine_page.selected == 0 && self.engine_page.settings.preset != previous_preset;
+        if self.engine_page.settings.fog != previous_fog || preset_changed {
             self.fog_enabled = self.engine_page.settings.fog;
+        }
+        if self.engine_page.settings.turbo_speed != previous_turbo || preset_changed {
+            let enabled = self.engine_page.settings.turbo_speed;
+            self.set_turbo_speed_enabled(enabled);
+        }
+        if self.engine_page.settings.modern_camera != previous_modern_camera || preset_changed {
+            self.set_modern_camera(self.engine_page.settings.modern_camera);
         }
         consumed
     }
@@ -893,6 +901,17 @@ impl Intro {
                 right_held: view.mouse_buttons[1],
             }
             .wheel(delta);
+            return;
+        }
+        // Opt-in modern camera smooth wheel zoom over the 3D city view when no
+        // UI panel or scrollable list consumed the wheel event.
+        if self.camera_physical.modern_camera()
+            && !self.engine_page.visible()
+            && let Some(view) = &self.inspection
+            && !view.strategic
+            && !view.modern_camera_blocked()
+        {
+            self.camera_physical.wheel_zoom(delta);
         }
     }
     pub fn inspection_mouse(&mut self, button: winit::event::MouseButton, pressed: bool) {
@@ -2443,6 +2462,34 @@ impl Inspection {
     }
     pub(crate) fn text_focused(&self) -> bool {
         self.chat_text_focused() || self.save_name_focused()
+    }
+    /// True whenever text entry, a modal overlay, or a script camera-input lock
+    /// must block opt-in modern camera controls and turbo speed hotkeys.
+    pub(crate) fn modern_camera_blocked(&self) -> bool {
+        self.text_focused()
+            || self.chat_panel.open
+            || self.save_visible()
+            || self.options_visible()
+            || self.settings_visible()
+            || self.auction_visible()
+            || self.stats_requested
+            || self.result.is_some()
+            || self.result_pending.is_some()
+            || self.live_status.as_ref().is_some_and(|s| {
+                s.stats.is_some()
+                    || s.result_request.is_some()
+                    || s.tutorial_controls.camera_input_disabled()
+            })
+            || self.ui_graph.as_ref().is_some_and(|graph| {
+                graph.body(camera_live::ui_graph::PanelId::OtherPrimary(3))
+                    || [
+                        camera_live::navigation::Group::Primary,
+                        camera_live::navigation::Group::Secondary,
+                        camera_live::navigation::Group::Tertiary,
+                    ]
+                    .into_iter()
+                    .any(|group| graph.group(group).key_target.is_some())
+            })
     }
     pub(super) fn apply_player_pause_reason(&mut self, reason3: i8, suppressed: bool) {
         let enabled = reason3 <= 0 && !suppressed;

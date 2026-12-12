@@ -40,6 +40,7 @@ impl EndRequests {
                 | FreshRequest::WatchAuctionMap(_)
                 | FreshRequest::Run(_)
                 | FreshRequest::ToggleSpeed
+                | FreshRequest::StepSpeed { .. }
                 | FreshRequest::ComparisonMode(_)
                 | FreshRequest::DismissPrompt(_, None)
                 | FreshRequest::TutorialLink
