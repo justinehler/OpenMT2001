@@ -890,6 +890,56 @@ fn connected_start_clears_lobby_chat_and_city_delivery_echo_survives_repaint() {
         .unwrap();
 }
 
+#[test]
+#[ignore = "requires original assets; two connected Sessions over the real loopback lobby"]
+fn pending_demolition_mark_is_compared_except_on_the_requesting_owner() {
+    std::thread::Builder::new()
+        .stack_size(64 * 1024 * 1024)
+        .spawn(|| {
+            with_linked_pair(|pair| {
+                const BUILDING: usize = 5;
+                const MARK: usize = 0x3c;
+                // The client (player 1, owner byte 2) owns a standing business.
+                for s in &mut pair.sessions {
+                    let city = &mut s.world.city;
+                    city.ledgers.businesses[0][0xa] = 2;
+                    city.ledgers.businesses[0][0x21c] = 1;
+                    let row = &mut city.buildings[BUILDING];
+                    row[0x14..0x18].copy_from_slice(&4u32.to_le_bytes());
+                    row[0x1c..0x20].copy_from_slice(&0u32.to_le_bytes());
+                }
+                let image = pair.image;
+                let buildings = |s: &mut crate::fresh_city::Session<'_>| {
+                    shared_state(s, image).remove(2) // Tag 4.
+                };
+                let [host, client] = &mut pair.sessions;
+                assert!(buildings(host) == buildings(client), "before");
+
+                // The panel marks the building on the requesting peer only.
+                client.world.city.buildings[BUILDING][MARK] = 1;
+                assert!(buildings(host) == buildings(client), "requester");
+                assert_eq!(client.world.city.buildings[BUILDING][MARK], 1);
+
+                // A mark on a peer that cannot have requested it is compared.
+                client.world.city.buildings[BUILDING][MARK] = 0;
+                host.world.city.buildings[BUILDING][MARK] = 1;
+                assert!(buildings(host) != buildings(client), "other peer");
+                host.world.city.buildings[BUILDING][MARK] = 0;
+
+                // The command's apply clears the mark as the building leaves
+                // standing status, so a mark surviving it is compared.
+                for s in [&mut *host, &mut *client] {
+                    s.world.city.buildings[BUILDING][0x14..0x18].fill(0);
+                }
+                client.world.city.buildings[BUILDING][MARK] = 1;
+                assert!(buildings(host) != buildings(client), "after apply");
+            });
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
 /// Record 12 without its activity timer list. Those timers accumulate each
 /// peer's own frame time, and `LinkedPair::align` runs one peer's frames alone.
 /// The list follows the utility and property words (80 bytes), the pause

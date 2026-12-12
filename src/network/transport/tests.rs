@@ -1024,3 +1024,58 @@ fn waiting_peer_reports_silence_past_delay_and_clears_when_peer_answers() {
     }
     assert_eq!(host.waiting_peer(ha), None);
 }
+
+#[test]
+fn authority_sends_dropped_before_closing_a_silent_client_but_client_does_not() {
+    // Authority drops silent client: client reads Dropped before EOF.
+    let (host, ha, hp, client, ca, cp) = pair();
+    let seconds = seconds_to_drop(&host, ha, hp, || {});
+    assert!(seconds.abs_diff(SILENCE_LIMIT.as_secs()) <= 1, "{seconds}");
+    let mut saw_dropped = false;
+    let mut saw_failed = false;
+    until(|| {
+        for event in client.pump(ca, None).unwrap() {
+            match event {
+                Event::Message {
+                    connection,
+                    message,
+                } if connection == cp && *message == Message::Dropped => {
+                    assert!(!saw_failed, "Dropped must arrive before link failure");
+                    saw_dropped = true;
+                }
+                Event::Failed {
+                    connection: Some(connection),
+                    ..
+                } if connection == cp => {
+                    saw_failed = true;
+                }
+                _ => (),
+            }
+        }
+        saw_failed
+    });
+    assert!(saw_dropped, "authority did not send Dropped before closing");
+
+    // Client drops silent host: host must NOT receive Dropped.
+    let (host, ha, hp, client, ca, cp) = pair();
+    let seconds = seconds_to_drop(&client, ca, cp, || {});
+    assert!(seconds.abs_diff(SILENCE_LIMIT.as_secs()) <= 1, "{seconds}");
+    let mut host_failed = false;
+    until(|| {
+        for event in host.pump(ha, None).unwrap() {
+            match event {
+                Event::Message { message, .. } if *message == Message::Dropped => {
+                    panic!("client must not send Dropped to authority");
+                }
+                Event::Failed {
+                    connection: Some(connection),
+                    ..
+                } if connection == hp => {
+                    host_failed = true;
+                }
+                _ => (),
+            }
+        }
+        host_failed
+    });
+}
