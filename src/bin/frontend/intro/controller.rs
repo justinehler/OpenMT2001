@@ -85,13 +85,12 @@ fn update(
     Ok(true)
 }
 
-/// Answer the waiting worker. A failed query is reported once and dropped:
-/// the worker is told the tick completed, so neither thread stops the city.
-fn answer(reply: &std::sync::mpsc::Sender<Result<(), String>>, result: Result<(), String>) {
+/// Report a failed optional presentation query once and drop it: the original
+/// controller cannot fail, so neither thread stops the city.
+fn finish(result: Result<(), String>) {
     if let Err(error) = result {
         crate::live_host::controller::report_presentation_failure(&error);
     }
-    let _ = reply.send(Ok(()));
 }
 
 impl Inspection {
@@ -164,12 +163,11 @@ impl Inspection {
         menu: Option<&crate::menu::Menu>,
         left_shift: bool,
     ) -> Result<(), String> {
-        while let Some(Ok(request)) = self.navigator_input.as_ref().map(|ui| ui.try_controller()) {
-            // A failed query only drops this optional presentation (the original
-            // controller cannot fail): say so once and answer the worker with
-            // success, so neither side stops the city.
+        // At most one posted controller tick is queued at a time; servicing
+        // one per call avoids looping if picking ever takes longer than 100 ms.
+        if let Some(Ok(request)) = self.navigator_input.as_ref().map(|ui| ui.try_controller()) {
             let result = self.apply_controller(assets, menu, left_shift, &request);
-            answer(&request.reply, result);
+            finish(result);
         }
         Ok(())
     }
@@ -816,12 +814,9 @@ mod tests {
         assert_eq!(publish(&view), Some(3));
     }
     #[test]
-    fn failed_query_answers_the_worker_with_success() {
-        let (reply, answer_rx) = std::sync::mpsc::channel();
-        answer(&reply, Err("invented geometry failure".into()));
-        assert_eq!(answer_rx.try_recv(), Ok(Ok(())));
-        answer(&reply, Ok(()));
-        assert_eq!(answer_rx.try_recv(), Ok(Ok(())));
+    fn failed_query_is_reported_and_dropped() {
+        finish(Err("invented geometry failure".into()));
+        finish(Ok(()));
     }
 
     /// A right press dismisses a panel/toolbar caption (E03, 43c8e0) and the
