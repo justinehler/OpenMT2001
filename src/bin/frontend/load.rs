@@ -388,7 +388,7 @@ impl Load {
             }
         }
         self.entries.sort_by(|a, b| {
-            crate::save_menu::compare_save_names(
+            crate::save_menu::compare_save_entries(
                 &a.path.file_name().unwrap_or_default().to_string_lossy(),
                 &b.path.file_name().unwrap_or_default().to_string_lossy(),
             )
@@ -1806,5 +1806,56 @@ mod runtime_hardening_tests {
                 "non-finite cash bits {bits:#010x} must not fail Load drawing"
             );
         }
+    }
+
+    #[test]
+    fn load_menu_lists_rotated_autosaves_chronologically_with_local_timestamps_and_corrupt_slot_tolerance()
+     {
+        let scratch = openmt2001::fixtures::ScratchDirectory::new("LOAD_AUTOSAVE_RING");
+        let app_root = scratch.0.clone();
+        let selected = crate::save_menu::selected_profile_root(&app_root, b"Ann");
+        for n in 1u32..=6 {
+            crate::save_menu::PreparedAutosave::prepare(&selected)
+                .unwrap()
+                .publish(synthetic_save((n as f32 * 100.0).to_bits()))
+                .unwrap();
+        }
+        crate::save_menu::write_quicksave(&selected, &synthetic_save(999.0_f32.to_bits())).unwrap();
+        // Corrupt intermediate slot 3 and delete slot 4 to verify resilience.
+        let saves = selected.join("saves");
+        fs::write(saves.join("autosave-3.sav"), [0xde, 0xad, 0xbe, 0xef]).unwrap();
+        fs::remove_file(saves.join("autosave-4.sav")).unwrap();
+
+        let mut load = Load::routing_test_fixture();
+        load.app_root = app_root.clone();
+        load.import_directory = app_root.join("imports");
+        load.select_profile(Some(b"Ann"));
+        load.open();
+
+        assert_eq!(
+            load.entries
+                .iter()
+                .map(|e| e.name.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "autosave",
+                "autosave-2",
+                "autosave-3",
+                "autosave-5",
+                "quicksave",
+            ]
+        );
+        for entry in &load.entries {
+            assert!(
+                crate::save_menu::format_modified_local(entry.modified).is_some(),
+                "every entry should expose a local timestamp: {}",
+                entry.name
+            );
+        }
+        assert!(load.entries[0].metadata.is_ok());
+        assert!(load.entries[1].metadata.is_ok());
+        assert!(load.entries[2].metadata.is_err());
+        assert!(load.entries[3].metadata.is_ok());
+        assert!(load.entries[4].metadata.is_ok());
     }
 }

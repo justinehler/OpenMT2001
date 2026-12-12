@@ -103,6 +103,8 @@ fn inspection(assets: &Assets) -> Inspection {
         save_dialog: Default::default(),
         secondary_fade: Default::default(),
         save_pending: None,
+        quicksave_pending: None,
+        connected: false,
         options_ack: Default::default(),
         save_delete_pending: None,
         settings_menu: Default::default(),

@@ -8,15 +8,17 @@
 //! filtered here before the city shortcuts see them.
 use winit::keyboard::NamedKey;
 
-/// Escape's physical history across window key events.
+/// Physical key history for rising-edge city shortcuts (Escape, F5, F9).
 #[derive(Default)]
 pub(super) struct Input {
     escape_held: bool,
+    f5_held: bool,
+    f9_held: bool,
 }
 impl Input {
     /// Whether this key event should reach the city shortcuts. Releases always
-    /// pass so held state can retire. An Escape press passes only when it is
-    /// a new physical press: not an OS repeat, not a synthetic focus-gain
+    /// pass so held state can retire. An Escape/F5/F9 press passes only when it
+    /// is a new physical press: not an OS repeat, not a synthetic focus-gain
     /// press, and not a second down without an up in between.
     pub(super) fn admit(
         &mut self,
@@ -25,12 +27,15 @@ impl Input {
         repeat: bool,
         synthetic: bool,
     ) -> bool {
-        if key != NamedKey::Escape {
-            return true;
-        }
-        let edge = pressed && !repeat && !synthetic && !self.escape_held;
+        let held = match key {
+            NamedKey::Escape => &mut self.escape_held,
+            NamedKey::F5 => &mut self.f5_held,
+            NamedKey::F9 => &mut self.f9_held,
+            _ => return true,
+        };
+        let edge = pressed && !repeat && !synthetic && !*held;
         if !repeat {
-            self.escape_held = pressed;
+            *held = pressed;
         }
         !pressed || edge
     }
@@ -38,6 +43,8 @@ impl Input {
     /// forget it rather than ignore the next real press.
     pub(super) fn unfocus(&mut self) {
         self.escape_held = false;
+        self.f5_held = false;
+        self.f9_held = false;
     }
 }
 
@@ -269,6 +276,20 @@ mod tests {
             assert!(input.admit(key, true, false, false));
             assert!(input.admit(key, true, true, false));
             assert!(input.admit(key, false, false, false));
+        }
+    }
+
+    #[test]
+    fn f5_and_f9_act_once_per_physical_press_and_reset_on_unfocus() {
+        let mut input = Input::default();
+        for key in [NamedKey::F5, NamedKey::F9] {
+            assert!(!input.admit(key, true, false, true), "ignore synthetic");
+            assert!(input.admit(key, false, false, false), "release retires");
+            assert!(input.admit(key, true, false, false), "first press acts");
+            assert!(!input.admit(key, true, true, false), "repeat ignored");
+            assert!(!input.admit(key, true, false, false), "held ignored");
+            input.unfocus();
+            assert!(input.admit(key, true, false, false), "unfocus resets held");
         }
     }
 }

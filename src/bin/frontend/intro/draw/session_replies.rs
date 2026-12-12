@@ -172,6 +172,7 @@ impl Intro {
                     view.save_pending = None;
                 }
             }
+            quicksave::poll_reply(view, &mut self.quicksave_banner, Instant::now());
             if let Some(receiver) = &view.save_delete_pending {
                 let outcome = match receiver.try_recv() {
                     Ok(result) => Some(result),

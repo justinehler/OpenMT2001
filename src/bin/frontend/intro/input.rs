@@ -401,6 +401,15 @@ impl Intro {
                 return Ok(());
             }
         }
+        if pressed && matches!(key, NamedKey::F5 | NamedKey::F9) {
+            let action = if key == NamedKey::F5 {
+                quicksave::Action::Save
+            } else {
+                quicksave::Action::Load
+            };
+            self.handle_quicksave_key(action);
+            return Ok(());
+        }
         if key == NamedKey::Escape && pressed {
             if let Some(view) = &mut self.inspection
                 && (view.planning.take().is_some() || view.planning_pending.take().is_some())
@@ -450,6 +459,22 @@ impl Intro {
             }
         }
         Ok(())
+    }
+    fn handle_quicksave_key(&mut self, action: quicksave::Action) {
+        let menu_profile_root = self.menu.as_ref().and_then(|m| m.current_save_root());
+        if let quicksave::Outcome::StartQuickLoad { path, profile_root } = quicksave::dispatch(
+            action,
+            &mut self.inspection,
+            menu_profile_root,
+            self.loading.is_some(),
+            self.pending_quicksave_load.is_some(),
+            &mut self.quicksave_banner,
+            Instant::now(),
+        ) {
+            self.pending_quicksave_load = Some((path, Some(profile_root)));
+            self.retire_inspection();
+            self.last_sample = None;
+        }
     }
     pub(crate) fn chat_text_focused(&self) -> bool {
         self.inspection

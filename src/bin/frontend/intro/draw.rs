@@ -786,6 +786,7 @@ impl Intro {
         // Native startup enables gameplay; player pause owns reason3 separately.
         // The worker retains its Lua VM and world until inspection is dismissed.
         if !self.refreshing_fresh
+            && !self.loading_quicksave
             && self.menu.as_ref().is_some_and(|m| {
                 if self.loading_connected {
                     !m.multiplayer.busy
