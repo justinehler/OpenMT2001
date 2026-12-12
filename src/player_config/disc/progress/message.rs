@@ -212,8 +212,11 @@ struct Graphics {
 const UNIFORM_BYTES: u64 = 16 + 400 * 16 + 95 * 16;
 impl Graphics {
     async fn new(window: Arc<Window>) -> Result<Self, Box<dyn std::error::Error>> {
-        let instance =
-            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+        #[cfg_attr(not(any(test, feature = "test-support")), allow(unused_mut))]
+        let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
+        #[cfg(any(test, feature = "test-support"))]
+        crate::render::without_debug_utils_for_tests(&mut descriptor);
+        let instance = wgpu::Instance::new(descriptor);
         let surface = instance.create_surface(window.clone())?;
         let adapter = instance
             .request_adapter(&wgpu::RequestAdapterOptions {
