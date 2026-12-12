@@ -1699,7 +1699,7 @@ fn native_target_draws_the_same_ui_as_the_fixed_target() {
 /// to fit with its aspect kept) and a tiny or empty one (never zero).
 #[test]
 fn native_target_size_follows_the_window_for_every_layout() {
-    use crate::render_settings::FrameLayout::{Aspect, Pillarbox, Stretch};
+    use crate::render_settings::FrameLayout::{Aspect, Integer, Pillarbox, Stretch};
     let limit = 8192;
     for window in [
         [960, 720],
@@ -1717,10 +1717,27 @@ fn native_target_size_follows_the_window_for_every_layout() {
             window
         );
     }
-    // Pillarbox keeps the 4:3 rectangle of the window.
+    // Pillarbox keeps the 4:3 rectangle of the window; Integer uses the largest
+    // whole multiple of 640x480 (falling back to pillarbox when smaller).
     assert_eq!(
         physical_size(RenderScale::Native, Pillarbox, [1920, 1080], limit),
         [1440, 1080]
+    );
+    assert_eq!(
+        physical_size(RenderScale::Native, Integer, [1920, 1080], limit),
+        [1280, 960]
+    );
+    assert_eq!(
+        physical_size(RenderScale::Native, Integer, [2560, 1440], limit),
+        [1920, 1440]
+    );
+    assert_eq!(
+        physical_size(RenderScale::Native, Integer, [3840, 2160], limit),
+        [2560, 1920]
+    );
+    assert_eq!(
+        physical_size(RenderScale::Native, Integer, [500, 300], limit),
+        [400, 300]
     );
     // Beyond the texture limit the frame shrinks and keeps its aspect.
     assert_eq!(
@@ -1733,10 +1750,11 @@ fn native_target_size_follows_the_window_for_every_layout() {
         assert!(size.into_iter().all(|v| v >= 1), "{window:?} -> {size:?}");
     }
     // World projection inputs follow the window aspect only, never the
-    // render scale, and are exactly 1280x960 at 4:3 and for pillarbox.
+    // render scale, and are exactly 1280x960 at 4:3 and for pillarbox/integer.
     for window in [[960, 720], [1024, 768], [1280, 960], [4, 3]] {
         assert_eq!(world_logical_size(window, Stretch), [1280., 960.]);
     }
     assert_eq!(world_logical_size([1920, 1080], Pillarbox), [1280., 960.]);
+    assert_eq!(world_logical_size([1920, 1080], Integer), [1280., 960.]);
     assert_eq!(world_logical_size([1920, 1080], Stretch), [1706.6666, 960.]);
 }

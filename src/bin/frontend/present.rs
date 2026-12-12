@@ -673,11 +673,26 @@ impl Presenter {
 }
 
 /// Presented frame bounds as `[x, y, width, height]`. Pillarbox keeps the
-/// largest centred 4:3 rectangle; the original stretches over the whole window.
+/// largest centred 4:3 rectangle; integer uses the largest whole-pixel multiple
+/// of 640x480 (falling back to pillarbox when the window is smaller); the
+/// original stretches over the whole window.
 pub fn frame_rect(window: [u32; 2], layout: FrameLayout) -> [f32; 4] {
     let [width, height] = window.map(|v| v as f32);
     if matches!(layout, FrameLayout::Stretch | FrameLayout::Aspect) {
         return [0., 0., width, height];
+    }
+    if layout == FrameLayout::Integer {
+        let factor = (window[0] / 640).min(window[1] / 480);
+        if factor >= 1 {
+            let rect_w = factor * 640;
+            let rect_h = factor * 480;
+            return [
+                ((window[0] - rect_w) / 2) as f32,
+                ((window[1] - rect_h) / 2) as f32,
+                rect_w as f32,
+                rect_h as f32,
+            ];
+        }
     }
     let scale = (width / 4.).min(height / 3.);
     [
@@ -1026,6 +1041,35 @@ mod tests {
             [240., 0., 1440., 1080.]
         );
     }
+
+    #[test]
+    fn frame_layout_integer_centres_whole_pixel_multiples_and_falls_back_below_640x480() {
+        for (window, expected) in [
+            ([640, 480], [0., 0., 640., 480.]),
+            ([1024, 768], [192., 144., 640., 480.]),
+            ([1280, 960], [0., 0., 1280., 960.]),
+            ([1920, 1080], [320., 60., 1280., 960.]),
+            ([1921, 1081], [320., 60., 1280., 960.]),
+            ([2560, 1440], [320., 0., 1920., 1440.]),
+            ([3440, 1440], [760., 0., 1920., 1440.]),
+            ([3840, 2160], [640., 120., 2560., 1920.]),
+            // Smaller than 640x480 falls back to pillarbox instead of clipping.
+            ([320, 240], [0., 0., 320., 240.]),
+            ([500, 300], [50., 0., 400., 300.]),
+            ([0, 0], [0., 0., 0., 0.]),
+        ] {
+            assert_eq!(
+                frame_rect(window, FrameLayout::Integer),
+                expected,
+                "{window:?}"
+            );
+            assert_eq!(
+                super::ui_rect(window, FrameLayout::Integer),
+                expected,
+                "{window:?}"
+            );
+        }
+    }
     #[test]
     fn msaa_requires_requested_color_depth_and_resolve_support() {
         use wgpu::TextureFormatFeatureFlags as Flags;
@@ -1231,6 +1275,7 @@ mod render_settings_gpu_tests {
                 ),
                 (FrameLayout::Pillarbox, [1920, 1080], [1440, 1080], [240, 0]),
                 (FrameLayout::Pillarbox, [800, 800], [800, 600], [0, 100]),
+                (FrameLayout::Integer, [1920, 1080], [1280, 960], [320, 60]),
             ] {
                 current.frame_layout = layout;
                 let inner = render(&reference, content[0], content[1]);
