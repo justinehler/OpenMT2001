@@ -21,7 +21,17 @@ impl<'a> FontPanels<'a> {
         archive: &'a [u8],
         display_width: u32,
     ) -> Result<Self, String> {
-        let payload = |path: &str| -> Result<&'a [u8], String> {
+        Self::from_v14_recording(image, index, archive, display_width, None)
+    }
+
+    pub(crate) fn from_v14_recording(
+        image: &PeImage<'_>,
+        index: &ArchiveIndex,
+        archive: &'a [u8],
+        display_width: u32,
+        mut ranges: Option<&mut Vec<(usize, usize)>>,
+    ) -> Result<Self, String> {
+        let mut payload = |path: &str| -> Result<&'a [u8], String> {
             let entry = index
                 .find(path)
                 .ok_or_else(|| format!("missing panel resource {path}"))?;
@@ -32,7 +42,12 @@ impl<'a> FontPanels<'a> {
             if end > archive.len() as u64 {
                 return Err("panel resource outside archive".into());
             }
-            Ok(&archive[entry.offset as usize..end as usize])
+            let start = entry.offset as usize;
+            let end = end as usize;
+            if let Some(ranges) = ranges.as_deref_mut() {
+                ranges.push((start, end));
+            }
+            Ok(&archive[start..end])
         };
         let data = image.game_data()?;
         let fonts = data

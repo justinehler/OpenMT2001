@@ -1217,6 +1217,13 @@ struct SnapshotCache {
     /// the assembler (each PE image extracts the executable's data itself).
     #[cfg(test)]
     cold_extraction: bool,
+    /// Test-only: bypass static assembly caches to compare against the
+    /// uncached rebuild path in the same binary.
+    #[cfg(test)]
+    cold_static_assembly: bool,
+    /// Reusable static assembly caches (setup/board, FontPanels atlas,
+    /// sky/star tables, static halo assets, and scenery meshes).
+    static_assembly: openmt2001::render_scene::StaticAssemblyCache,
     /// Fixed-structure vertex spans (draw, vertices), drawn without the
     /// category visibility gate.
     #[cfg(test)]

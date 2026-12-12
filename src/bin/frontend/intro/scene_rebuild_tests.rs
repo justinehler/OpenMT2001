@@ -179,6 +179,7 @@ fn snapshot_rebuild_timing_by_trigger() {
             assert!(time("unchanged", &mut session, &mut cache));
             for cold in [true, false] {
                 cache.cold_extraction = cold;
+                cache.cold_static_assembly = cold;
                 let mode = if cold {
                     "BEFORE (cold extraction)"
                 } else {
@@ -1074,6 +1075,204 @@ fn phase_b_unchanged_refresh_skips_clone_and_matches_cold_prepare() {
             biz_rebuilt.commit_layout();
             session.world.ledgers.businesses[linked][0x6c] ^= 1;
             let _ = initial_version;
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+/// Static assembly caches (setup/board, FontPanels atlas, sky/star tables,
+/// halo assets, scenery meshes) must produce bit-identical snapshots to a cold
+/// rebuild across building-record, business-state, hour, era, and camera
+/// reframe changes, while cutting building/business-change rebuild time.
+#[test]
+#[ignore = "requires original developed save and graphics assets"]
+fn static_assembly_caches_rebuild_matches_cold_and_reduces_wall_time() {
+    std::thread::Builder::new()
+        .stack_size(64 * 1024 * 1024)
+        .spawn(|| {
+            let scratch = openmt2001::fixtures::ScratchDirectory::new("STATIC_CACHE_REBUILD");
+            let inputs = camera_producer_live_tests::inputs(scratch.0.join("profiles"));
+            let camera_a = CameraSample {
+                eye: [0., 180., 220.],
+                target: [0.; 3],
+                up: [0., 1., 0.],
+                vertical_fov: 45.,
+            };
+            let camera_b = CameraSample {
+                eye: [95., 145., -75.],
+                target: [10., 0., 20.],
+                up: [0., 1., 0.],
+                vertical_fov: 53.,
+            };
+            let path = scratch.0.join("developed.sav");
+            fs::copy(openmt2001::fixtures::path("DEVELOPED_2010_SAVE"), &path).unwrap();
+
+            let mut warm_cache = SnapshotCache::default();
+            let (initial, mut session) = inputs
+                .saved_preview(&path, camera_a, &mut warm_cache)
+                .unwrap();
+            let previous = initial.scene.into_full();
+
+            let business = session
+                .world
+                .buildings
+                .iter()
+                .position(|record| {
+                    record[0x3f] != 0
+                        && u32::from_le_bytes(record[0x1c..0x20].try_into().unwrap()) != u32::MAX
+                })
+                .unwrap();
+            let linked = u32::from_le_bytes(
+                session.world.buildings[business][0x1c..0x20]
+                    .try_into()
+                    .unwrap(),
+            ) as usize;
+            let slot = session
+                .world
+                .buildings
+                .iter()
+                .position(|record| record[0x3f] != 0)
+                .unwrap();
+
+            let mut cold_cache = SnapshotCache {
+                cold_static_assembly: true,
+                ..Default::default()
+            };
+            // Prime cold_cache's non-assembly SnapshotCache resources (appearance,
+            // static details, trees, actors, scaffolds, medallions) so the timing
+            // isolates the five static assembly caches directly.
+            inputs
+                .inspect_fresh(&mut session, camera_a, &mut cold_cache)
+                .unwrap();
+            let stats_before = warm_cache.static_assembly.stats();
+
+            for (label, hour, era, cam, mutate) in [
+                (
+                    "building change (day, era 2000)",
+                    11u32,
+                    2000u32,
+                    camera_a,
+                    0usize,
+                ),
+                (
+                    "business change (night, era 1930)",
+                    22u32,
+                    1930u32,
+                    camera_b,
+                    1usize,
+                ),
+                (
+                    "building change (dusk, era 1960)",
+                    19u32,
+                    1960u32,
+                    camera_b,
+                    0usize,
+                ),
+            ] {
+                session.world.clock.calendar[0] = hour;
+                session.world.clock.calendar[2] = era;
+                if mutate == 0 {
+                    session.world.buildings[slot][0x2d] ^= 1;
+                } else {
+                    session.world.ledgers.businesses[linked][0x6c] ^= 1;
+                }
+
+                let cold_started = Instant::now();
+                let cold_loaded = inputs
+                    .inspect_fresh(&mut session, cam, &mut cold_cache)
+                    .unwrap();
+                let cold_elapsed = cold_started.elapsed();
+                assert!(!cold_loaded.reuse_city, "{label}: cold must rebuild");
+
+                let warm_started = Instant::now();
+                let warm_loaded = inputs
+                    .inspect_fresh(&mut session, cam, &mut warm_cache)
+                    .unwrap();
+                let warm_elapsed = warm_started.elapsed();
+                assert!(!warm_loaded.reuse_city, "{label}: warm must rebuild");
+
+                let base_diff = differing(
+                    &fingerprint(cold_loaded.full_scene()),
+                    &fingerprint(warm_loaded.full_scene()),
+                );
+                assert!(
+                    base_diff.is_empty(),
+                    "{label}: cached rebuild differs from cold in draws {base_diff:?}"
+                );
+                let shown_diff = differing(
+                    &as_window_shows(
+                        cold_loaded.into_full_scene(),
+                        &previous,
+                        hour,
+                        137,
+                        99,
+                        camera_b,
+                    ),
+                    &as_window_shows(
+                        warm_loaded.into_full_scene(),
+                        &previous,
+                        hour,
+                        137,
+                        99,
+                        camera_b,
+                    ),
+                );
+                assert!(
+                    shown_diff.is_empty(),
+                    "{label}: post-reframe/daylight scene differs in draws {shown_diff:?}"
+                );
+                eprintln!(
+                    "STATIC_CACHE_REBUILD {label}: cold={cold_elapsed:?} -> warm={warm_elapsed:?}"
+                );
+            }
+
+            let stats_after = warm_cache.static_assembly.stats();
+            assert_eq!(
+                stats_after.setup_board_hits - stats_before.setup_board_hits,
+                3,
+                "setup/board cache must hit on all 3 rebuilds"
+            );
+            assert_eq!(
+                stats_after.font_panels_hits - stats_before.font_panels_hits,
+                3,
+                "font_panels cache must hit on all 3 rebuilds"
+            );
+            assert_eq!(
+                stats_after.sky_stars_hits - stats_before.sky_stars_hits,
+                3,
+                "sky/stars cache must hit on all 3 rebuilds"
+            );
+            assert_eq!(
+                stats_after.halos_hits - stats_before.halos_hits,
+                3,
+                "halos cache must hit on all 3 rebuilds"
+            );
+            assert_eq!(
+                stats_after.scenery_hits - stats_before.scenery_hits,
+                3,
+                "scenery cache must hit on all 3 rebuilds"
+            );
+            assert_eq!(
+                stats_after.setup_board_misses, stats_before.setup_board_misses,
+                "unexpected setup/board miss"
+            );
+            assert_eq!(
+                stats_after.font_panels_misses, stats_before.font_panels_misses,
+                "unexpected font_panels miss"
+            );
+            assert_eq!(
+                stats_after.sky_stars_misses, stats_before.sky_stars_misses,
+                "unexpected sky_stars miss"
+            );
+            assert_eq!(
+                stats_after.halos_misses, stats_before.halos_misses,
+                "unexpected halos miss"
+            );
+            assert_eq!(
+                stats_after.scenery_misses, stats_before.scenery_misses,
+                "unexpected scenery miss"
+            );
         })
         .unwrap()
         .join()

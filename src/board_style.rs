@@ -77,7 +77,7 @@ pub fn registered_default_board() -> Option<Vec<u8>> {
     None
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Style {
     names: [String; 12],
     category_kinds: [u8; 52],

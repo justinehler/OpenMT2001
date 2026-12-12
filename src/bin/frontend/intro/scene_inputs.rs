@@ -2505,7 +2505,11 @@ impl SceneInputs {
             let retained_data = (!cache.cold_extraction).then(|| &*self.game_data);
             #[cfg(not(test))]
             let retained_data = Some(&*self.game_data);
-            let mut scene = session.scene_with_style_data(
+            #[cfg(test)]
+            let static_cache = (!cache.cold_static_assembly).then_some(&mut cache.static_assembly);
+            #[cfg(not(test))]
+            let static_cache = Some(&mut cache.static_assembly);
+            let mut scene = session.scene_with_style_cached(
                 &self.build_file,
                 OriginalAssets {
                     executable: &self.executable,
@@ -2517,6 +2521,7 @@ impl SceneInputs {
                 true,
                 Some(&self.style),
                 retained_data,
+                static_cache,
             )?;
             // A new scene holds roads.tm's built-in pages until its first draw.
             self.set_road_era(&mut scene, era, &mut cache.road_textures)?;

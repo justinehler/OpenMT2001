@@ -174,6 +174,105 @@ struct SignalGlows {
 }
 
 #[cfg(feature = "graphics")]
+#[derive(Clone)]
+pub(crate) struct StaticHaloTexture {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: std::sync::Arc<[u8]>,
+}
+
+/// Camera- and hour-independent halo assets (lamp/road/landing locators,
+/// junction signal posts and decoded halo/pool textures) retained across city
+/// rebuilds.
+#[cfg(feature = "graphics")]
+pub(crate) struct StaticHaloAssets {
+    pub lamps: Vec<Halo>,
+    pub roads: Vec<Halo>,
+    pub landing: Option<Vec<Halo>>,
+    pub signal_posts: Vec<crate::traffic_lights::Post>,
+    pub fresh_crossing_lanes: Vec<[u8; 32]>,
+    pub road_texture: StaticHaloTexture,
+    pub lamp_texture: StaticHaloTexture,
+    pub pool_texture: crate::light_pools::StaticPoolTexture,
+}
+
+#[cfg(feature = "graphics")]
+impl StaticHaloAssets {
+    pub fn load(
+        image: &crate::pe::PeImage<'_>,
+        index: &crate::archive::ArchiveIndex,
+        archive: &[u8],
+        board: &crate::board::Board,
+        ranges: &mut Vec<(usize, usize)>,
+    ) -> Result<Self, String> {
+        use crate::texture::TextureSet;
+        let mut payload = |path: &str| -> Result<&[u8], String> {
+            let e = index
+                .find(path)
+                .ok_or_else(|| format!("missing halo asset {path}"))?;
+            let start = e.offset as usize;
+            let end = (e.offset + e.length) as usize;
+            let slice = archive
+                .get(start..end)
+                .ok_or_else(|| "halo asset outside archive".to_string())?;
+            ranges.push((start, end));
+            Ok(slice)
+        };
+        let data = image.game_data()?;
+        let mut roads = Vec::new();
+        if let Ok(halos) = data.get(crate::game_data::presentation::LIGHT_HALOS) {
+            for path in [WATERFRONT_LIGHTS, ROAD_LIGHTS] {
+                roads.extend(road_lights(
+                    &CachedMesh::parse(payload(path)?)?,
+                    &halos.thresholds,
+                )?);
+            }
+        }
+        let textures = TextureSet::parse(payload(TEXTURES)?).map_err(|e| e.to_string())?;
+        let pool_texture =
+            crate::light_pools::StaticPoolTexture::parse(payload(crate::light_pools::TEXTURES)?)?;
+        let record = |record: usize| -> Result<StaticHaloTexture, String> {
+            let texture = textures
+                .textures
+                .get(record)
+                .ok_or("halo texture record missing")?;
+            Ok(StaticHaloTexture {
+                width: texture.width,
+                height: texture.height,
+                rgba: std::sync::Arc::from(texture.texels),
+            })
+        };
+        let road_texture = record(1)?;
+        let lamp_texture = record(2)?;
+        if let Some(entry) = index.find(crate::city_light_locators::LANDING_PATH) {
+            let start = entry.offset as usize;
+            let end = (entry.offset + entry.length) as usize;
+            if end <= archive.len() {
+                ranges.push((start, end));
+            }
+        }
+        let positions = crate::city_light_locators::landing(index, archive);
+        let landing = match (
+            positions,
+            data.get(crate::game_data::presentation::LANDING_LIGHTS),
+        ) {
+            (Some(positions), Ok(draw)) => Some(landing_lights(&positions, draw)),
+            _ => None,
+        };
+        Ok(Self {
+            lamps: lamps(&board.blocks),
+            roads,
+            landing,
+            signal_posts: crate::traffic_lights::posts(board)?,
+            fresh_crossing_lanes: board.fresh_crossing_lanes(),
+            road_texture,
+            lamp_texture,
+            pool_texture,
+        })
+    }
+}
+
+#[cfg(feature = "graphics")]
 impl Layer {
     pub fn draw_passes(&self) -> crate::render::CityLightPasses {
         let mut points = self
@@ -193,6 +292,68 @@ impl Layer {
         // 004b69f0 emits lamp points after both volume and inner-glow passes.
         pools.extend(self.groups.get(1).map(|group| group.0));
         crate::render::CityLightPasses { points, pools }
+    }
+
+    pub fn from_cached(
+        assets: &StaticHaloAssets,
+        draws: &mut Vec<crate::render_scene::OwnedDraw>,
+        threshold: u8,
+        camera: crate::flyby::CameraSample,
+        viewport: [u32; 2],
+    ) -> Self {
+        use crate::{render::SurfaceMode, render_scene::OwnedDraw};
+        let pools = Some(crate::light_pools::Layer::from_cached(
+            &assets.pool_texture,
+            assets.lamps.clone(),
+            draws,
+        ));
+        let mut page = |texture: &StaticHaloTexture| -> usize {
+            let mut draw = OwnedDraw::texture_page(
+                SurfaceMode::LightHalos,
+                texture.width,
+                texture.height,
+                texture.rgba.clone(),
+            );
+            draw.diffuse_alpha = Some(Vec::new());
+            draws.push(draw);
+            draws.len() - 1
+        };
+        let road_draw_index = page(&assets.road_texture);
+        let lamp_draw_index = page(&assets.lamp_texture);
+        let groups = vec![
+            (road_draw_index, assets.roads.clone()),
+            (lamp_draw_index, assets.lamps.clone()),
+        ];
+        // 0x44dbe0 selects texture 0x687c80, the lamps' record.
+        let signals = Some(SignalGlows {
+            draw: page(&assets.lamp_texture),
+            posts: assets.signal_posts.clone(),
+            lanes: assets.fresh_crossing_lanes.clone(),
+        });
+        let landing = assets
+            .landing
+            .as_ref()
+            .map(|halos| (page(&assets.road_texture), halos.clone()));
+        Self {
+            groups,
+            threshold,
+            enabled: true,
+            detail: 2,
+            road_draw: Some(road_draw_index),
+            landing,
+            pools,
+            camera,
+            viewport: viewport.map(|v| v as f32),
+            signals,
+            signal_meshes: Vec::new(),
+            signal_era: 0,
+            signal_distance: 35,
+            furniture_meshes: Vec::new(),
+            furniture_era: 0,
+            furniture_detail: 2,
+            furniture_distance: 35,
+            draw_distance_scale: 1.,
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
