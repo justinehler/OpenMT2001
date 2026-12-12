@@ -244,11 +244,8 @@ mod tests {
         let word = |at| u32::from_le_bytes(fixture[at..at + 4].try_into().unwrap());
         assert_eq!(word(8), 4);
         let texture_for_character = assets.texture_for_character.unwrap();
-        for character in 0..10 {
-            assert_eq!(
-                texture_for_character[character],
-                word(12 + character * 4) as usize
-            );
+        for (character, &texture) in texture_for_character.iter().enumerate().take(10) {
+            assert_eq!(texture, word(12 + character * 4) as usize);
         }
         let mut at = 52;
         for case in 0..4 {

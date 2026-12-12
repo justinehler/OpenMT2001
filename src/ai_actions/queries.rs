@@ -145,10 +145,8 @@ mod tests {
                 auxiliaries: vec![],
             };
             let at = 28 + 0x1e50;
-            let profiles: Vec<[u8; 0x650]> = row[at..at + 0x650 * 10]
-                .chunks_exact(0x650)
-                .map(|b| b.try_into().unwrap())
-                .collect();
+            let profiles: Vec<[u8; 0x650]> =
+                row[at..at + 0x650 * 10].as_chunks::<0x650>().0.to_vec();
             let at = at + 0x650 * 10;
             let exe = std::fs::read(crate::fixtures::path("EXE")).unwrap();
             let image = crate::pe::PeImage::parse(&exe).unwrap();

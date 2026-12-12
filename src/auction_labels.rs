@@ -179,8 +179,10 @@ fn original_auction_labels() {
     let data = std::fs::read(crate::fixtures::path("NATIVE_AUCTION_LABELS")).unwrap();
     assert_eq!(&data[..8], b"MTAULB01");
     let mut words = data[8..]
-        .chunks_exact(4)
-        .map(|b| u32::from_le_bytes(b.try_into().unwrap()));
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|b| u32::from_le_bytes(*b));
     assert_eq!(words.next(), Some(0x37f));
     for case in 0..words.next().unwrap() {
         let count = words.next().unwrap() as usize;
@@ -226,8 +228,10 @@ fn original_auction_label_layout() {
     let data = std::fs::read(crate::fixtures::path("NATIVE_AUCTION_LABEL_LAYOUT")).unwrap();
     assert_eq!(&data[..8], b"MTAULY01");
     let mut words = data[8..]
-        .chunks_exact(4)
-        .map(|b| u32::from_le_bytes(b.try_into().unwrap()));
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|b| u32::from_le_bytes(*b));
     assert_eq!(words.next(), Some(0x37f));
     for case in 0..words.next().unwrap() {
         let count = words.next().unwrap() as usize;

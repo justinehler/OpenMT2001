@@ -600,7 +600,7 @@ mod tests {
         assert_eq!(word(&bytes, 8), 0x37f);
         assert_eq!(bytes.len(), 16 + word(&bytes, 12) as usize * 840);
         let mut largest_error = 0f32;
-        for (case, b) in bytes[16..].chunks_exact(840).enumerate() {
+        for (case, b) in bytes[16..].as_chunks::<840>().0.iter().enumerate() {
             let business = b[..544].try_into().unwrap();
             let calendar = [word(b, 544), word(b, 548)];
             let bounds = std::array::from_fn(|i| float(b, 552 + i * 4));
@@ -616,7 +616,9 @@ mod tests {
                 .map(f32::to_bits)
                 .collect::<Vec<_>>();
             let expected = b[568..648]
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .map(|v| word(v, 0))
                 .collect::<Vec<_>>();
             assert_eq!(actual, expected, "case{case}");
@@ -647,7 +649,7 @@ mod tests {
         let image = crate::pe::PeImage::parse(&exe).unwrap();
         assert_eq!(&bytes[..8], b"MTBRAG01");
         assert_eq!(bytes.len(), 12 + word(&bytes, 8) as usize * 72);
-        for (case, b) in bytes[12..].chunks_exact(72).enumerate() {
+        for (case, b) in bytes[12..].as_chunks::<72>().0.iter().enumerate() {
             let mut buildings = [[0u8; 916]; 2];
             let mut businesses = [[0u8; 544]; 1];
             let mut categories = [[0u8; 380]; 52];

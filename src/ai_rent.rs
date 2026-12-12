@@ -187,10 +187,7 @@ mod tests {
             let name = std::str::from_utf8(&bytes[at..at + name_len]).unwrap();
             at += name_len;
             let list = crate::ai_ownership::BusinessList {
-                entries: bytes[at..at + count * 28]
-                    .chunks_exact(28)
-                    .map(|r| r.try_into().unwrap())
-                    .collect(),
+                entries: bytes[at..at + count * 28].as_chunks::<28>().0.to_vec(),
                 active_count: 0, // The native traversal is capacity-based, independent of this counter.
             };
             at += count * 28;
@@ -219,10 +216,8 @@ mod tests {
             at += 8;
             assert_eq!([word(at), word(at + 4)], [600, 544]);
             at += 8;
-            let mut businesses: Vec<[u8; 544]> = bytes[at..at + 600 * 544]
-                .chunks_exact(544)
-                .map(|r| r.try_into().unwrap())
-                .collect();
+            let mut businesses: Vec<[u8; 544]> =
+                bytes[at..at + 600 * 544].as_chunks::<544>().0.to_vec();
             at += 600 * 544;
             let expected = &bytes[at..at + 600 * 544];
             at += 600 * 544;

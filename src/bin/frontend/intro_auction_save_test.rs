@@ -123,10 +123,10 @@ fn saved_auction_worker_rebuilds_and_saves() {
                                 fs::read(render_inputs.language.join("tycoon.bin")).unwrap();
                             let mut at = 0;
                             let strings = offsets
-                                .chunks_exact(2)
+                                .as_chunks::<2>().0.iter()
                                 .map(|n| {
                                     let end =
-                                        at + usize::from(u16::from_le_bytes(n.try_into().unwrap()));
+                                        at + usize::from(u16::from_le_bytes(*n));
                                     let text = &bytes[at..end];
                                     at = end;
                                     text

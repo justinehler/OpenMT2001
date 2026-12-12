@@ -3,9 +3,7 @@
 use super::{
     super::{Assets, Inspection},
     chat_ring::Ring,
-    continuation::{
-        self, Byte, Effect, LiveDevice, ParticipantDescriptor, Poll, Receiver, Source, Word,
-    },
+    continuation::{Byte, Effect, LiveDevice, ParticipantDescriptor, Poll, Receiver, Source, Word},
     group_bridge::Bridge,
     navigation::Group,
     owner::Owner,

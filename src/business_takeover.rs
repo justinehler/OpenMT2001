@@ -285,7 +285,7 @@ fn matches_native_takeover_producer() {
     let d = std::fs::read(crate::fixtures::path("NATIVE_BUSINESS_TAKEOVER_PRODUCER")).unwrap();
     assert_eq!(&d[..8], b"MTBTPR01");
     assert_eq!(word(&d, 8), 0x37f);
-    for r in d[16..].chunks_exact(52) {
+    for r in d[16..].as_chunks::<52>().0 {
         let mut packet = r[4..28].try_into().unwrap();
         Command {
             building: word(r, 0),
@@ -328,7 +328,7 @@ fn compare_native_takeovers(variable: &str, cash: bool, stream: bool) {
         }
     }
     fn rows<const N: usize>(b: &[u8]) -> Vec<[u8; N]> {
-        b.chunks_exact(N).map(|r| r.try_into().unwrap()).collect()
+        b.as_chunks::<N>().0.to_vec()
     }
     let exe = std::fs::read(crate::fixtures::path("EXE")).unwrap();
     let image = PeImage::parse(&exe).unwrap();

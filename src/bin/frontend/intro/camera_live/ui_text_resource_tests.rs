@@ -240,7 +240,7 @@ fn shared_text_default_f_ret_stays_empty_then_explicit_cpu_calls_share_alias_and
     //production default F RET never invokes it merely because fonts exist.
     {
         let text = primitives.text_mut(key).unwrap();
-        text.literal(resources.fonts_mut(), &[b'W'], &[]).unwrap();
+        text.literal(resources.fonts_mut(), b"W", &[]).unwrap();
         text.measure(resources.fonts_mut()).unwrap();
         assert!(text.group.count > 0);
         assert_eq!(text.dirty, 1);
@@ -256,7 +256,7 @@ fn shared_text_default_f_ret_stays_empty_then_explicit_cpu_calls_share_alias_and
         .native_primitives_mut()
         .text_mut(other)
         .unwrap()
-        .literal(resources.fonts_mut(), &[b'W'], &[])
+        .literal(resources.fonts_mut(), b"W", &[])
         .unwrap();
     assert_eq!(scratch, resources.fonts().scratch);
     assert_eq!(resources.fonts().fonts[&0].scale, 1.);

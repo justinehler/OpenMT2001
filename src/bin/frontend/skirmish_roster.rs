@@ -195,7 +195,7 @@ impl State {
         match id {
             0..=11 => {
                 self.roster
-                    .cycle_token(id / 2, if id % 2 == 0 { -1 } else { 1 })?;
+                    .cycle_token(id / 2, if id.is_multiple_of(2) { -1 } else { 1 })?;
                 //49edc0 restores the profile name when the human input is not active.
                 if id / 2 == 0 {
                     self.roster.rename(0, &self.profile_name)?;
@@ -513,7 +513,11 @@ impl RosterPanel {
         self.bounds(&match id {
             0..=11 => format!(
                 "{}_BUTT_P{}",
-                if id % 2 == 0 { "LEFT" } else { "RIGHT" },
+                if id.is_multiple_of(2) {
+                    "LEFT"
+                } else {
+                    "RIGHT"
+                },
                 id / 2 + 1
             ),
             12..=17 => format!("SLOT_TOGGLE_P{}", id - 11),
@@ -1876,10 +1880,12 @@ mod tests {
         let glyphs = read("OPENMT2001_LANGUAGE_BIN");
         let mut at = 0usize;
         let strings = offsets
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|b| {
                 let start = at;
-                at += u16::from_le_bytes(b.try_into().unwrap()) as usize;
+                at += u16::from_le_bytes(*b) as usize;
                 &glyphs[start..at]
             })
             .collect::<Vec<_>>();

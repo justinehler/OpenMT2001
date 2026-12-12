@@ -134,14 +134,18 @@ fn stats_mesh_triangles<'a>(
     positions: &'a [[f32; 3]],
     indices: &'a [usize],
 ) -> impl Iterator<Item = [usize; 3]> + 'a {
-    indices.chunks_exact(3).filter_map(move |triangle| {
-        let ids = [triangle[0], triangle[1], triangle[2]];
-        let [a, b, c] = ids.map(|id| positions[id]);
-        let area = (f64::from(b[0]) - f64::from(a[0])) * (f64::from(c[1]) - f64::from(a[1]))
-            - (f64::from(b[1]) - f64::from(a[1])) * (f64::from(c[0]) - f64::from(a[0]));
-        // No epsilon: degenerate and nonfinite faces contribute no raster area.
-        (area.is_finite() && area < 0.).then_some(ids)
-    })
+    indices
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .filter_map(move |triangle| {
+            let ids = [triangle[0], triangle[1], triangle[2]];
+            let [a, b, c] = ids.map(|id| positions[id]);
+            let area = (f64::from(b[0]) - f64::from(a[0])) * (f64::from(c[1]) - f64::from(a[1]))
+                - (f64::from(b[1]) - f64::from(a[1])) * (f64::from(c[0]) - f64::from(a[0]));
+            // No epsilon: degenerate and nonfinite faces contribute no raster area.
+            (area.is_finite() && area < 0.).then_some(ids)
+        })
 }
 
 impl Assets {
@@ -848,9 +852,11 @@ mod tests {
         let text = fs::read(language.join("tycoon.bin")).unwrap();
         let mut at = 0;
         let strings = offsets
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|row| {
-                let end = at + usize::from(u16::from_le_bytes(row.try_into().unwrap()));
+                let end = at + usize::from(u16::from_le_bytes(*row));
                 let row = &text[at..end];
                 at = end;
                 row
@@ -1331,9 +1337,11 @@ mod mesh_culling_tests {
             assert_eq!(off.len() % 2, 0);
             let mut at = 0;
             let strings = off
-                .chunks_exact(2)
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .map(|n| {
-                    let end = at + usize::from(u16::from_le_bytes(n.try_into().unwrap()));
+                    let end = at + usize::from(u16::from_le_bytes(*n));
                     let row = bin.get(at..end).unwrap().to_vec();
                     at = end;
                     row
@@ -1490,8 +1498,10 @@ mod mesh_culling_tests {
         assert!(
             gray.textures[0]
                 .texels
-                .chunks_exact(4)
-                .all(|p| p == [146, 144, 144, 255])
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|&p| p == [146, 144, 144, 255])
         );
         for part in [4, 6, 7, 8, 9] {
             assert!(
@@ -1509,7 +1519,9 @@ mod mesh_culling_tests {
         assert!(
             background.textures[0]
                 .texels
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .all(|p| p[3] == 128)
         );
         assert!(

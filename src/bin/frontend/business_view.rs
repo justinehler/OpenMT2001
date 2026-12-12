@@ -1584,9 +1584,11 @@ pub fn original_assets() -> (Assets, Vec<u8>) {
     let bytes = fs::read(language.join("tycoon.bin")).unwrap();
     let mut at = 0;
     let strings = offsets
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|n| {
-            let end = at + u16::from_le_bytes(n.try_into().unwrap()) as usize;
+            let end = at + u16::from_le_bytes(*n) as usize;
             let text = &bytes[at..end];
             at = end;
             text
@@ -2208,8 +2210,10 @@ mod tests {
         let bytes = fs::read(openmt2001::fixtures::path("NATIVE_MAIN_INFORMATION_LAYOUT")).unwrap();
         assert_eq!(&bytes[..8], b"MTMAINIF");
         let mut words = bytes[8..]
-            .chunks_exact(4)
-            .map(|b| u32::from_le_bytes(b.try_into().unwrap()));
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|b| u32::from_le_bytes(*b));
         assert_eq!(words.next(), Some(9));
         // The tool executes both original constructor/icon paths under037f.
         for _ in 0..9 {
@@ -2240,8 +2244,10 @@ mod tests {
         let bytes = fs::read(openmt2001::fixtures::path("NATIVE_BUILDING_PANEL_LAYOUT")).unwrap();
         assert_eq!(&bytes[..8], b"MTBLAY01");
         let mut words = bytes[8..]
-            .chunks_exact(4)
-            .map(|v| u32::from_le_bytes(v.try_into().unwrap()));
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|v| u32::from_le_bytes(*v));
         assert_eq!(words.next(), Some(0x37f));
         for _ in 0..words.next().unwrap() {
             let bounds = std::array::from_fn(|_| f32::from_bits(words.next().unwrap()));
@@ -2485,9 +2491,11 @@ pub(crate) mod facing_fixture {
             );
             let mut at = 0;
             let raw = offsets
-                .chunks_exact(2)
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .map(|n| {
-                    let end = at + u16::from_le_bytes(n.try_into().unwrap()) as usize;
+                    let end = at + u16::from_le_bytes(*n) as usize;
                     let row = &bytes[at..end];
                     at = end;
                     row
@@ -2579,8 +2587,8 @@ pub(crate) mod facing_fixture {
             let mut counts = [0usize; 2];
             for (i, part) in mesh.parts[..12].iter().enumerate() {
                 let ids = part.vertex_indices().collect::<Vec<_>>();
-                for t in ids.chunks_exact(3) {
-                    let a = area(&p, t.try_into().unwrap());
+                for t in ids.as_chunks::<3>().0 {
+                    let a = area(&p, *t);
                     assert!(a.is_finite() && a != 0.);
                     if i < 9 {
                         assert!(a < 0.);
@@ -2606,8 +2614,10 @@ pub(crate) mod facing_fixture {
                     assert!(
                         tex.textures[0]
                             .texels
-                            .chunks_exact(4)
-                            .all(|p| p == [0, 0, 0, 137])
+                            .as_chunks::<4>()
+                            .0
+                            .iter()
+                            .all(|&p| p == [0, 0, 0, 137])
                     );
                 }
             }

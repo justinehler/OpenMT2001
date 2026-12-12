@@ -41,8 +41,10 @@ mod tests {
         let bytes = std::fs::read(crate::fixtures::path("NATIVE_AI_PROPERTY_PRODUCERS")).unwrap();
         assert_eq!(&bytes[..8], b"MTAOPR01");
         let mut words = bytes[8..]
-            .chunks_exact(4)
-            .map(|b| u32::from_le_bytes(b.try_into().unwrap()));
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|b| u32::from_le_bytes(*b));
         assert_eq!(words.next(), Some(0x037f));
         let count = words.next().unwrap();
         for _ in 0..count {

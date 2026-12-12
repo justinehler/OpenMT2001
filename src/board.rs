@@ -624,7 +624,9 @@ mod tests {
         assert_eq!(
             board.blocks.len(),
             native_blocks
-                .chunks_exact(380)
+                .as_chunks::<380>()
+                .0
+                .iter()
                 .filter(|r| r[4] != 0)
                 .count()
         );

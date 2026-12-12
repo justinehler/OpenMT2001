@@ -187,15 +187,10 @@ mod tests {
                 rent: float(at + 132),
             };
             at += 136;
-            let businesses: Vec<[u8; 544]> = bytes[at..at + 600 * 544]
-                .chunks_exact(544)
-                .map(|r| r.try_into().unwrap())
-                .collect();
+            let businesses: Vec<[u8; 544]> =
+                bytes[at..at + 600 * 544].as_chunks::<544>().0.to_vec();
             at += 600 * 544;
-            let buildings: Vec<[u8; 64]> = bytes[at..at + 600 * 64]
-                .chunks_exact(64)
-                .map(|r| r.try_into().unwrap())
-                .collect();
+            let buildings: Vec<[u8; 64]> = bytes[at..at + 600 * 64].as_chunks::<64>().0.to_vec();
             at += 600 * 64;
             let mut catalogs = crate::shopping::Catalogs {
                 commodities: std::array::from_fn(|_| Vec::new()),

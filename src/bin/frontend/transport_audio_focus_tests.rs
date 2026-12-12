@@ -81,7 +81,7 @@ fn transport_creation_and_explicit_update_consume_current_factor_for_all_beds() 
             1,
             0.012955972,
         ),
-        ("aircraft", route(0), 2, 0.0094074085),
+        ("aircraft", route(0), 2, 0.009_407_409),
         ("motion", route(7), 1, 0.010976654),
         ("toot", route(8), 1, 0.010976654),
         (

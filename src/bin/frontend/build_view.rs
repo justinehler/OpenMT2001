@@ -2500,9 +2500,11 @@ pub fn verify_live_context(
     let bytes = fs::read(language.join("tycoon.bin")).unwrap();
     let mut at = 0;
     let strings = offsets
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|n| {
-            let end = at + u16::from_le_bytes(n.try_into().unwrap()) as usize;
+            let end = at + u16::from_le_bytes(*n) as usize;
             let s = &bytes[at..end];
             at = end;
             s
@@ -3732,7 +3734,7 @@ mod slider_tests {
         }
         let count = word(at) as usize;
         at += 4;
-        for row in bytes[at..].chunks_exact(12) {
+        for row in bytes[at..].as_chunks::<12>().0 {
             let w = |offset| u32::from_le_bytes(row[offset..offset + 4].try_into().unwrap());
             assert_eq!(
                 super::slider_selection([116., 75.5, 284., 90.5], w(4) as f32, w(0) as i32),
@@ -3744,7 +3746,7 @@ mod slider_tests {
             .with_file_name("native-builder-slider-arrows.bin");
         let arrows = std::fs::read(path).unwrap();
         assert_eq!(&arrows[..8], b"MTSLARR1");
-        for row in arrows[16..].chunks_exact(24) {
+        for row in arrows[16..].as_chunks::<24>().0 {
             let w = |offset| u32::from_le_bytes(row[offset..offset + 4].try_into().unwrap());
             for (i, (pressed, hovered, enabled)) in [
                 (false, false, true),
@@ -3975,8 +3977,8 @@ mod mesh_facing_tests {
         let mut counts = [0usize; 2];
         for (part_id, part) in mesh.parts[..12].iter().enumerate() {
             let ids = part.vertex_indices().collect::<Vec<_>>();
-            for triangle in ids.chunks_exact(3) {
-                let signed = area(&pos, triangle.try_into().unwrap());
+            for triangle in ids.as_chunks::<3>().0 {
+                let signed = area(&pos, *triangle);
                 assert!(signed.is_finite() && signed != 0.);
                 if part_id < 9 {
                     assert!(signed < 0.);
@@ -4010,8 +4012,10 @@ mod mesh_facing_tests {
                 assert!(
                     textures.textures[0]
                         .texels
-                        .chunks_exact(4)
-                        .all(|p| p == [0, 0, 0, 137])
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .all(|&p| p == [0, 0, 0, 137])
                 );
             }
         }

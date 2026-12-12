@@ -359,8 +359,10 @@ fn original_modal_buttons() {
     let bytes = std::fs::read(crate::fixtures::path("NATIVE_HUMAN_DIALOG_LAYOUT")).unwrap();
     assert_eq!(&bytes[..8], b"MTHDLY01");
     let mut words = bytes[8..]
-        .chunks_exact(4)
-        .map(|b| u32::from_le_bytes(b.try_into().unwrap()));
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|b| u32::from_le_bytes(*b));
     assert_eq!(words.next(), Some(0x37f));
     for case in 0..words.next().unwrap() {
         let count = words.next().unwrap() as usize;

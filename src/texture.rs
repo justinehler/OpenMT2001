@@ -204,7 +204,7 @@ pub struct TextureSet<'a> {
 /// survive; one intermediate alpha makes the image blended, even after zeros.
 pub fn loader_flags(image: &TextureRecord<'_>) -> u32 {
     let mut flags = image.header[0] & !0x5000 | 0x8000;
-    for pixel in image.texels.chunks_exact(4) {
+    for pixel in image.texels.as_chunks::<4>().0 {
         match pixel[3] {
             255 => {}
             0 => flags = flags & !0x9000 | 0x4000,
@@ -231,7 +231,7 @@ fn matches_native_uploaded_page_flags() {
     let data = std::fs::read(crate::fixtures::path("NATIVE_PAGE_UPLOAD_FLAGS")).unwrap();
     assert_eq!(&data[..8], b"MTUPFL01");
     assert_eq!(data.len(), 8 + 32 * 8);
-    for row in data[8..].chunks_exact(8) {
+    for row in data[8..].as_chunks::<8>().0 {
         let before = u32::from_le_bytes(row[..4].try_into().unwrap());
         let after = u32::from_le_bytes(row[4..].try_into().unwrap());
         assert_eq!(uploaded_page_flags(before), after, "flags {before:08x}");
@@ -243,7 +243,7 @@ fn matches_native_uploaded_page_flags() {
 /// Alpha is untouched. Keep original source bytes separate from these pixels.
 pub fn loader_pixels(image: &TextureRecord<'_>) -> Vec<u8> {
     let mut pixels = image.texels.to_vec();
-    for pixel in pixels.chunks_exact_mut(4) {
+    for pixel in pixels.as_chunks_mut::<4>().0 {
         let [r, g, b] = [pixel[0], pixel[1], pixel[2]]
             .map(|c| f64::from((f64::from(c) * f64::from(f32::from_bits(0x3b808081))) as f32));
         let value = r.max(g).max(b);
@@ -357,10 +357,13 @@ pub fn write_atlas_region(
         let start = row as usize * stride + x as usize * 4;
         page[start..start + width].copy_from_slice(source);
         let border_bytes = horizontal as usize * 4;
-        for pixel in page[start - border_bytes..start].chunks_exact_mut(4) {
+        for pixel in page[start - border_bytes..start].as_chunks_mut::<4>().0 {
             pixel.copy_from_slice(&source[..4]);
         }
-        for pixel in page[start + width..start + width + border_bytes].chunks_exact_mut(4) {
+        for pixel in page[start + width..start + width + border_bytes]
+            .as_chunks_mut::<4>()
+            .0
+        {
             pixel.copy_from_slice(&source[width - 4..]);
         }
     }
@@ -891,8 +894,10 @@ mod tests {
             at += size;
             let expected = &bytes[at..at + size];
             for (index, (a, b)) in actual
-                .chunks_exact(4)
-                .zip(expected.chunks_exact(4))
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(expected.as_chunks::<4>().0)
                 .enumerate()
             {
                 assert_eq!(

@@ -59,8 +59,10 @@ fn pcm16(path: &Path) -> Result<Vec<f32>, String> {
         ));
     }
     Ok(bytes[44..44 + length]
-        .chunks_exact(2)
-        .map(|sample| f32::from(i16::from_le_bytes(sample.try_into().unwrap())) / 32768.)
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|sample| f32::from(i16::from_le_bytes(*sample)) / 32768.)
         .collect())
 }
 
@@ -85,8 +87,10 @@ fn decode(ffmpeg: &Path, path: &Path) -> Result<Vec<f32>, String> {
         return Err("Incomplete decoded music samples".into());
     }
     Ok(output
-        .chunks_exact(4)
-        .map(|bytes| f32::from_le_bytes(bytes.try_into().unwrap()))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|bytes| f32::from_le_bytes(*bytes))
         .collect())
 }
 

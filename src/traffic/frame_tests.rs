@@ -366,8 +366,10 @@ fn matches_native_transport_frame() {
     let count = reader.word();
     let refs: Vec<_> = reader
         .blob()
-        .chunks_exact(4)
-        .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|b| u32::from_le_bytes(*b))
         .collect();
     let mut submitted_models = std::collections::BTreeSet::new();
     for case in 0..count {
@@ -408,17 +410,21 @@ fn matches_native_transport_frame() {
         let mut state = fresh_scene(&image, [0; 3]).unwrap();
         state.first_frame = first;
         state.environment.frame = frame;
-        for (row, bytes) in state.aircraft.iter_mut().zip(before[0].chunks_exact(304)) {
+        for (row, bytes) in state
+            .aircraft
+            .iter_mut()
+            .zip(before[0].as_chunks::<304>().0)
+        {
             row.copy_from_slice(bytes);
         }
-        for (row, bytes) in state.trains.iter_mut().zip(before[1].chunks_exact(60)) {
+        for (row, bytes) in state.trains.iter_mut().zip(before[1].as_chunks::<60>().0) {
             row.copy_from_slice(bytes);
         }
         for (row, bytes) in state
             .hourly
             .effects
             .iter_mut()
-            .zip(before[2].chunks_exact(20))
+            .zip(before[2].as_chunks::<20>().0)
         {
             row.copy_from_slice(bytes);
         }

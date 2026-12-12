@@ -191,7 +191,7 @@ fn matches_native_profiles() {
     assert_eq!(&d[..8], b"MTAIPR01");
     assert_eq!(word(&d, 8), 0x37f);
     assert_eq!(d.len(), 16 + word(&d, 12) as usize * 12);
-    for c in d[16..].chunks_exact(12) {
+    for c in d[16..].as_chunks::<12>().0 {
         let a = word(c, 0);
         let character = word(c, 4);
         let actual = match a {

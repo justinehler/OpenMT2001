@@ -26,7 +26,7 @@ fn capture_saved_preview_manager_stats() {
         let index=openmt2001::archive::ArchiveIndex::parse(&inputs.directory,inputs.archive.len() as u64).unwrap();
         let navigation=crate::navigation::Navigation::load(&index,&inputs.archive,&inputs.executable).unwrap();
         let offsets=fs::read(inputs.language.join("tycoon.off")).unwrap();let text=fs::read(inputs.language.join("tycoon.bin")).unwrap();
-        let mut at=0;let strings=offsets.chunks_exact(2).map(|row|{let end=at+usize::from(u16::from_le_bytes(row.try_into().unwrap()));let row=&text[at..end];at=end;row}).collect::<Vec<_>>();
+        let mut at=0;let strings=offsets.as_chunks::<2>().0.iter().map(|row|{let end=at+usize::from(u16::from_le_bytes(*row));let row=&text[at..end];at=end;row}).collect::<Vec<_>>();
         let localized=crate::tooltip::localized_strings(&inputs.installer,&strings).unwrap();let strings=localized.iter().map(Vec::as_slice).collect::<Vec<_>>();
         let assets=crate::stats_panel::Assets::load(&index,&inputs.archive,&inputs.installer,&strings,&inputs.executable).unwrap();
         let mut descriptor=wgpu::InstanceDescriptor::new_without_display_handle();if cfg!(windows){descriptor.backends=wgpu::Backends::DX12;}
@@ -101,8 +101,8 @@ fn capture_saved_preview_strategic_composition() {
         let offsets = fs::read(inputs.language.join("tycoon.off")).unwrap();
         let text = fs::read(inputs.language.join("tycoon.bin")).unwrap();
         let mut at = 0;
-        let strings = offsets.chunks_exact(2).map(|row| {
-            let end = at + usize::from(u16::from_le_bytes(row.try_into().unwrap()));
+        let strings = offsets.as_chunks::<2>().0.iter().map(|row| {
+            let end = at + usize::from(u16::from_le_bytes(*row));
             let string = &text[at..end]; at = end; string
         }).collect::<Vec<_>>();
         let comparison_assets = crate::comparison::Assets::load(&index, &inputs.archive,

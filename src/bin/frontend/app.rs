@@ -717,12 +717,12 @@ impl ApplicationHandler for App {
         // All early returns are confined to the inner dispatcher. Actual menu
         // edits/profile identity changes commit before the next event's prefix.
         self.window_event_inner(event_loop, window, event);
-        if let Some(intro) = &mut self.intro {
-            if let Err(error) = intro.commit_menu_settings() {
-                self.failure = Some(error);
-                event_loop.exit();
-                return;
-            }
+        if let Some(intro) = &mut self.intro
+            && let Err(error) = intro.commit_menu_settings()
+        {
+            self.failure = Some(error);
+            event_loop.exit();
+            return;
         }
         if std::mem::take(&mut self.menu_click_pending) && self.failure.is_none() {
             self.pending_click_sounds += 1;
@@ -825,12 +825,12 @@ impl App {
         // inspection/modal early return. Sending never waits for worker effects.
         if let WindowEvent::Focused(focused) = &event {
             self.window_focus = Some(*focused);
-            if let Some(intro) = &mut self.intro {
-                if let Err(error) = intro.window_focus(*focused) {
-                    self.failure = Some(physical_input::fatal(error));
-                    event_loop.exit();
-                    return;
-                }
+            if let Some(intro) = &mut self.intro
+                && let Err(error) = intro.window_focus(*focused)
+            {
+                self.failure = Some(physical_input::fatal(error));
+                event_loop.exit();
+                return;
             }
         }
         if matches!(&event, WindowEvent::RedrawRequested) {
@@ -839,12 +839,12 @@ impl App {
         let participant_down = if let Some(sample) =
             crate::intro::process_frontend::PhysicalSample::from_event(&event)
         {
-            if let Some(intro) = &mut self.intro {
-                if let Err(error) = intro.physical_sample(window, sample) {
-                    self.failure = Some(physical_input::fatal(error));
-                    event_loop.exit();
-                    return;
-                }
+            if let Some(intro) = &mut self.intro
+                && let Err(error) = intro.physical_sample(window, sample)
+            {
+                self.failure = Some(physical_input::fatal(error));
+                event_loop.exit();
+                return;
             }
             match self.drain_physical() {
                 Ok(fresh) => fresh,

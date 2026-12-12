@@ -183,12 +183,15 @@ pub fn buildings(
     if buildings.len() != 600 {
         return Err("loaded building pool requires600 slots".into());
     }
-    for (record, prefix) in buildings.iter_mut().zip(payload[..0x9600].chunks_exact(64)) {
+    for (record, prefix) in buildings
+        .iter_mut()
+        .zip(payload[..0x9600].as_chunks::<64>().0)
+    {
         record[..64].copy_from_slice(prefix);
     }
     for (record, prefix) in categories
         .iter_mut()
-        .zip(payload[0x9600..].chunks_exact(140))
+        .zip(payload[0x9600..].as_chunks::<140>().0)
     {
         record[..140].copy_from_slice(prefix);
     }

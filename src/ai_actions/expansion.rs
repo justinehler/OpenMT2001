@@ -261,30 +261,17 @@ mod tests {
                 bytes: b[0].to_vec(),
                 auxiliaries: vec![],
             };
-            let categories = b[1]
-                .chunks_exact(380)
-                .map(|b| b.try_into().unwrap())
-                .collect::<Vec<_>>()
-                .try_into()
-                .unwrap();
-            let buildings: Vec<[u8; 916]> = b[2]
-                .chunks_exact(916)
-                .map(|b| b.try_into().unwrap())
-                .collect();
-            let businesses: Vec<[u8; 544]> = b[3]
-                .chunks_exact(544)
-                .map(|b| b.try_into().unwrap())
-                .collect();
+            let categories = b[1].as_chunks::<380>().0.to_vec().try_into().unwrap();
+            let buildings: Vec<[u8; 916]> = b[2].as_chunks::<916>().0.to_vec();
+            let businesses: Vec<[u8; 544]> = b[3].as_chunks::<544>().0.to_vec();
             let catalog = crate::business_pool::BusinessCatalog::from_rows(
-                b[4].chunks_exact(116)
-                    .map(|b| b.try_into().unwrap())
-                    .collect::<Vec<_>>()
-                    .try_into()
-                    .unwrap(),
+                b[4].as_chunks::<116>().0.to_vec().try_into().unwrap(),
             );
             let footprints = gate_footprints(b[5]);
             let mut counts = b[6]
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .map(|b| word(b, 0))
                 .collect::<Vec<_>>()
                 .try_into()
@@ -600,7 +587,7 @@ mod build_tests {
         }
     }
     fn rows<const N: usize>(b: &[u8]) -> Vec<[u8; N]> {
-        b.chunks_exact(N).map(|b| b.try_into().unwrap()).collect()
+        b.as_chunks::<N>().0.to_vec()
     }
     #[test]
     #[ignore = "requires original complete expansion/planning/proposal observations"]
@@ -638,7 +625,9 @@ mod build_tests {
             let residents = crate::economy::ResidentAccounts {
                 active_count: n,
                 nodes: b[5]
-                    .chunks_exact(336)
+                    .as_chunks::<336>()
+                    .0
+                    .iter()
                     .map(|b| {
                         crate::resident::Resident::from_pool_bytes(
                             b[..330].try_into().unwrap(),

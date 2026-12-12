@@ -204,10 +204,7 @@ fn matches_native_closure() {
                 }
                 Call::QueueTransfer(d) => {
                     let mut v = vec![1];
-                    v.extend(
-                        d.chunks_exact(4)
-                            .map(|b| u32::from_le_bytes(b.try_into().unwrap())),
-                    );
+                    v.extend(d.as_chunks::<4>().0.iter().map(|b| u32::from_le_bytes(*b)));
                     v
                 }
                 Call::RestorePresentation => vec![2],

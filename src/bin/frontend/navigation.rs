@@ -1,11 +1,12 @@
 //! Original compass widget and strategic-view camera; native host presentation.
 use crate::ui::{self, Surface};
+#[cfg(all(test, feature = "capture"))]
+use openmt2001::texture::TextureSet;
 use openmt2001::{
     archive::ArchiveIndex,
     flyby::CameraSample,
     pe::PeImage,
     render::{PreparedScene, Renderer},
-    texture::TextureSet,
 };
 
 // Gameplay reset4b9d40 loads53 degrees (545acc). Strategic entry4b5509

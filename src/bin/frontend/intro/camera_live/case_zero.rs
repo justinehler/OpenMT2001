@@ -260,8 +260,8 @@ impl<K: Clone> List<K> {
         self.check()?;
         if self.flag67c != 0
             || self.entries.iter().any(|e| e.shown != 0)
-            || self.states.iter().any(|&s| s == 3)
-            || self.markers.iter().any(|&m| m == 1)
+            || self.states.contains(&3)
+            || self.markers.contains(&1)
         {
             return Err(
                 "case0 list paint reaches unsupported selectable/linked/gradient/line branch"

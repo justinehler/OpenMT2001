@@ -56,10 +56,7 @@ fn matches_native_late_pricing() {
             bytes: blobs[0].to_vec(),
             auxiliaries: vec![],
         };
-        let mut businesses: Vec<[u8; 544]> = blobs[2]
-            .chunks_exact(544)
-            .map(|r| r.try_into().unwrap())
-            .collect();
+        let mut businesses: Vec<[u8; 544]> = blobs[2].as_chunks::<544>().0.to_vec();
         let mut actual = vec![];
         late_pricing(&player, &mut businesses, |command, _| {
             actual.extend(command.business_index.to_le_bytes());
@@ -113,7 +110,7 @@ pub fn portfolio(player: &Player, w: &World<'_>) -> Result<i32, String> {
             total = f32::NAN;
         }
     }
-    for group in player.bytes[0xaac..0xb3c].chunks_exact(12) {
+    for group in player.bytes[0xaac..0xb3c].as_chunks::<12>().0 {
         if group[0] as i8 <= 0 {
             continue;
         }
@@ -429,7 +426,7 @@ fn matches_native_maintenance() {
         }
     }
     fn rows<const N: usize>(b: &[u8]) -> Vec<[u8; N]> {
-        b.chunks_exact(N).map(|r| r.try_into().unwrap()).collect()
+        b.as_chunks::<N>().0.to_vec()
     }
     let exe = std::fs::read(crate::fixtures::path("EXE")).unwrap();
     let image = PeImage::parse(&exe).unwrap();

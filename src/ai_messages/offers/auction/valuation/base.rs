@@ -251,9 +251,9 @@ fn matches_native_base() {
         let mut buildings = vec![[0u8; 916]; 600];
         buildings[599][0x24d] = take(&mut data, 1)[0];
         let categories: Box<[[u8; 380]; 52]> = take(&mut data, 52 * 380)
-            .chunks_exact(380)
-            .map(|r| r.try_into().unwrap())
-            .collect::<Vec<_>>()
+            .as_chunks::<380>()
+            .0
+            .to_vec()
             .into_boxed_slice()
             .try_into()
             .unwrap();

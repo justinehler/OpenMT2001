@@ -263,7 +263,7 @@ pub fn footprints_from_catalog(
             _ => return Ok(()),
         }
     };
-    for (pair, values) in output.chunks_exact_mut(2).zip(&rows) {
+    for (pair, values) in output.as_chunks_mut::<2>().0.iter_mut().zip(&rows) {
         pair.copy_from_slice(values);
     }
     *count = rows.len() as u32;
@@ -385,20 +385,11 @@ mod tests {
                 bytes: r.blob().to_vec(),
                 auxiliaries: vec![],
             };
-            let profiles: Vec<[u8; 0x650]> = r
-                .blob()
-                .chunks_exact(0x650)
-                .map(|x| x.try_into().unwrap())
-                .collect();
+            let profiles: Vec<[u8; 0x650]> = r.blob().as_chunks::<0x650>().0.to_vec();
             let category = r.blob();
             let mut outputs = r.blob().to_vec();
             let catalog = BusinessCatalog::from_rows(
-                r.blob()
-                    .chunks_exact(116)
-                    .map(|b| b.try_into().unwrap())
-                    .collect::<Vec<_>>()
-                    .try_into()
-                    .unwrap(),
+                r.blob().as_chunks::<116>().0.to_vec().try_into().unwrap(),
             );
             let pa = r.blob();
             let proa = r.blob();

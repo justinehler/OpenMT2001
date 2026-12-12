@@ -970,7 +970,7 @@ fn matches_native_property_view() {
     assert_eq!(word(&bytes, 8), 0x37f);
     let count = word(&bytes, 12) as usize;
     assert_eq!(bytes.len(), 16 + count * (16 + 760));
-    for row in bytes[16..].chunks_exact(776) {
+    for row in bytes[16..].as_chunks::<776>().0 {
         let mut category: [u8; 380] = row[16..396].try_into().unwrap();
         let refreshed = property_view(&mut category, row[0], row[4]);
         assert_eq!(

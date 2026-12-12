@@ -187,7 +187,7 @@ fn inspection(assets: &Assets) -> Inspection {
         toolbar_regions: Default::default(),
         detail_icons: Default::default(),
         detail_bounds: Default::default(),
-        camera: camera,
+        camera,
         controls: openmt2001::camera::BlockCamera {
             center: [0.; 3],
             angle: 0.,
@@ -614,7 +614,7 @@ fn caller_retains_one_box_across_park_attach_and_rejects_missing_families() {
             .unwrap_err()
             .contains("unimplemented")
     );
-    drop(access);
+    let _ = access;
     assert_eq!(snapshot(&second, &a), before);
     assert_eq!(manager, a.ui_text.fonts() as *const _);
     drop(second);

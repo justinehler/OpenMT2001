@@ -627,7 +627,7 @@ pub(crate) fn restore_ai_runtime(
     for (dst, src) in roster
         .category_counts
         .iter_mut()
-        .zip(counts.chunks_exact(4))
+        .zip(counts.as_chunks::<4>().0)
     {
         if has_auction {
             *dst = word(src, 0);

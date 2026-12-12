@@ -161,7 +161,13 @@ impl Topology {
     ) -> Result<Self, String> {
         let mut buildings = Vec::with_capacity(600);
         let mut active = Vec::with_capacity(600);
-        for (slot, prefix) in save.building_prefixes()?.chunks_exact(0x40).enumerate() {
+        for (slot, prefix) in save
+            .building_prefixes()?
+            .as_chunks::<0x40>()
+            .0
+            .iter()
+            .enumerate()
+        {
             let index = i32::from_le_bytes(prefix[0x1c..0x20].try_into().unwrap());
             let business = if index == -1 {
                 None
@@ -787,7 +793,9 @@ mod tests {
                 .collect();
             at += count * 12;
             let nodes = data[at..at + 4 * 0x150]
-                .chunks_exact(0x150)
+                .as_chunks::<0x150>()
+                .0
+                .iter()
                 .map(|r| Resident::from_bytes(r[..0x14a].try_into().unwrap()))
                 .collect();
             at += 4 * 0x150;
@@ -796,17 +804,13 @@ mod tests {
                 &data[at + 4 * 0x150..at + 8 * 0x150],
             ];
             at += 8 * 0x150;
-            let mut auxiliaries: Vec<[u8; 284]> = data[at..at + 4 * 284]
-                .chunks_exact(284)
-                .map(|r| r.try_into().unwrap())
-                .collect();
+            let mut auxiliaries: Vec<[u8; 284]> =
+                data[at..at + 4 * 284].as_chunks::<284>().0.to_vec();
             at += 4 * 284;
             let expected_aux = [&data[at..at + 4 * 284], &data[at + 4 * 284..at + 8 * 284]];
             at += 8 * 284;
-            let mut businesses: Vec<[u8; 544]> = data[at..at + 4 * 544]
-                .chunks_exact(544)
-                .map(|r| r.try_into().unwrap())
-                .collect();
+            let mut businesses: Vec<[u8; 544]> =
+                data[at..at + 4 * 544].as_chunks::<544>().0.to_vec();
             at += 4 * 544;
             let expected_businesses = &data[at..at + 4 * 544];
             at += 4 * 544;
@@ -1062,9 +1066,9 @@ mod tests {
                 let mut prefixes: Vec<[u8; 64]> = save
                     .building_prefixes()
                     .unwrap()
-                    .chunks_exact(64)
-                    .map(|p| p.try_into().unwrap())
-                    .collect();
+                    .as_chunks::<64>()
+                    .0
+                    .to_vec();
                 let mut utilities = crate::economy::Utilities::new(save.utility_owners().unwrap());
                 let mut properties = crate::economy::PropertyIncome {
                     owners: [0; 4],
@@ -1462,16 +1466,16 @@ mod tests {
                 .map(|i| word(at + i * 4) as usize)
                 .collect();
             at += after_count * 4;
-            let mut businesses: Vec<[u8; 0x220]> = bytes[at..at + 4 * 0x220]
-                .chunks_exact(0x220)
-                .map(|r| r.try_into().unwrap())
-                .collect();
+            let mut businesses: Vec<[u8; 0x220]> =
+                bytes[at..at + 4 * 0x220].as_chunks::<0x220>().0.to_vec();
             at += 4 * 0x220;
             let expected_businesses = &bytes[at..at + 4 * 0x220];
             at += 4 * 0x220;
             let nodes = bytes[at..at + 4 * 0x14a]
-                .chunks_exact(0x14a)
-                .map(|r| crate::resident::Resident::from_bytes(r.try_into().unwrap()))
+                .as_chunks::<0x14a>()
+                .0
+                .iter()
+                .map(|r| crate::resident::Resident::from_bytes(*r))
                 .collect();
             at += 4 * 0x14a;
             let expected_nodes = &bytes[at..at + 4 * 0x14a];
@@ -1578,14 +1582,14 @@ mod tests {
             assert_eq!(available, expected_available, "availability case {case}");
             for (business, expected) in businesses
                 .iter()
-                .zip(expected_businesses.chunks_exact(0x220))
+                .zip(expected_businesses.as_chunks::<0x220>().0)
             {
                 assert_eq!(&business[..], expected, "business case {case}");
             }
             for (node, expected) in residents
                 .nodes
                 .iter()
-                .zip(expected_nodes.chunks_exact(0x14a))
+                .zip(expected_nodes.as_chunks::<0x14a>().0)
             {
                 assert_eq!(&node.as_bytes()[..], expected, "resident case {case}");
             }

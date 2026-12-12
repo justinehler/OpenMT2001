@@ -13,7 +13,9 @@ pub struct MeshPart<'a> {
 impl MeshPart<'_> {
     pub fn vertex_indices(&self) -> impl Iterator<Item = usize> + '_ {
         self.indices
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|b| self.first_vertex + usize::from(short(b, 0)))
     }
 }
@@ -222,7 +224,7 @@ impl<'a> CachedMesh<'a> {
             &[]
         };
         let mut parts = Vec::with_capacity(part_count);
-        for header in part_headers.chunks_exact(20) {
+        for header in part_headers.as_chunks::<20>().0 {
             let count = usize::from(short(header, 6));
             if !count.is_multiple_of(3) {
                 return Err("mesh part index count is not triangular".into());
@@ -233,13 +235,13 @@ impl<'a> CachedMesh<'a> {
             if count != 0 && (first_vertex > last_vertex || last_vertex >= vertex_count) {
                 return Err("mesh part vertex range exceeds mesh".into());
             }
-            for i in part_indices.chunks_exact(2) {
+            for i in part_indices.as_chunks::<2>().0 {
                 if usize::from(short(i, 0)) > last_vertex - first_vertex {
                     return Err("mesh index exceeds part vertex range".into());
                 }
             }
             parts.push(MeshPart {
-                header: header.try_into().unwrap(),
+                header,
                 texture: short(header, 4),
                 first_vertex,
                 last_vertex,
@@ -293,13 +295,17 @@ impl<'a> CachedMesh<'a> {
             let scale = std::array::from_fn(|i| f32::from_bits(word(self.header, 24 + i * 4)));
             let offset = std::array::from_fn(|i| f32::from_bits(word(self.header, 36 + i * 4)));
             return Ok(self.vertex_bytes[start..start + self.vertex_count * 4]
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .map(|v| decode_position(word(v, 0), scale, offset))
                 .collect());
         }
         let size = self.vertex_count * 12;
         Ok(self.vertex_bytes[frame * size..(frame + 1) * size]
-            .chunks_exact(12)
+            .as_chunks::<12>()
+            .0
+            .iter()
             .map(|v| core::array::from_fn(|a| f32::from_bits(word(v, a * 4))))
             .collect())
     }
@@ -315,7 +321,9 @@ impl<'a> CachedMesh<'a> {
 
     pub fn uvs(&self) -> Vec<[f32; 2]> {
         self.uv_bytes
-            .chunks_exact(8)
+            .as_chunks::<8>()
+            .0
+            .iter()
             .map(|v| [f32::from_bits(word(v, 0)), f32::from_bits(word(v, 4))])
             .collect()
     }
@@ -341,7 +349,7 @@ pub fn model_definition(samples: &[u8]) -> Result<[u8; 116], String> {
     }
     let mut low = [9_999_999_f32; 3];
     let mut high = [-9_999_999_f32; 3];
-    for sample in samples.chunks_exact(12) {
+    for sample in samples.as_chunks::<12>().0 {
         let mut point: [f32; 3] =
             std::array::from_fn(|axis| f32::from_bits(word(sample, axis * 4)));
         point[2] = -point[2];
@@ -376,7 +384,7 @@ pub fn model_definition(samples: &[u8]) -> Result<[u8; 116], String> {
     values[27] = squared as f32;
     values[28] = squared.sqrt() as f32;
     let mut bytes = [0; 116];
-    for (target, value) in bytes.chunks_exact_mut(4).zip(values) {
+    for (target, value) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(values) {
         target.copy_from_slice(&value.to_le_bytes());
     }
     Ok(bytes)

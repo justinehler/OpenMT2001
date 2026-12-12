@@ -30,7 +30,7 @@ pub struct Registry {
 impl Registry {
     pub fn new() -> Result<Self> {
         let id = NEXT_REGISTRY
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |v| v.checked_add(1))
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |v| v.checked_add(1))
             .map_err(|_| "resident registry identity exhausted")?;
         Ok(Self {
             id,

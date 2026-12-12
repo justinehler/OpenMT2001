@@ -117,7 +117,7 @@ mod tests {
         assert_eq!(&fixture[..8], b"MTYFAD01");
         let count = u32::from_le_bytes(fixture[8..12].try_into().unwrap()) as usize;
         assert_eq!(fixture.len(), 12 + count * 12);
-        for row in fixture[12..].chunks_exact(12) {
+        for row in fixture[12..].as_chunks::<12>().0 {
             let setting = u32::from_le_bytes(row[..4].try_into().unwrap());
             let depth = f32::from_le_bytes(row[4..8].try_into().unwrap());
             let native = u32::from_le_bytes(row[8..12].try_into().unwrap());
@@ -141,7 +141,7 @@ mod tests {
         let count = u32::from_le_bytes(fixture[8..12].try_into().unwrap()) as usize;
         assert_eq!(fixture.len(), 12 + count * 20);
         let mut active = [false; 2];
-        for row in fixture[12..].chunks_exact(20) {
+        for row in fixture[12..].as_chunks::<20>().0 {
             let kind = u32::from_le_bytes(row[..4].try_into().unwrap()) as usize;
             let setting = u32::from_le_bytes(row[4..8].try_into().unwrap());
             let depth = f32::from_le_bytes(row[8..12].try_into().unwrap());

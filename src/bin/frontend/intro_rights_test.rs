@@ -536,9 +536,9 @@ fn saved_worker_rights_input_and_native_delay() {
     let data = fs::read(inputs.language.join("tycoon.bin")).unwrap();
     let mut at = 0;
     let strings = off
-        .chunks_exact(2)
+        .as_chunks::<2>().0.iter()
         .map(|b| {
-            let end = at + u16::from_le_bytes(b.try_into().unwrap()) as usize;
+            let end = at + u16::from_le_bytes(*b) as usize;
             let v = &data[at..end];
             at = end;
             v

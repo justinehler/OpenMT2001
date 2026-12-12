@@ -35,8 +35,8 @@ fn menu_profile_identity_reaches_live_hud_with_and_without_locator() {
         let off = fs::read(inputs.language.join("tycoon.off")).unwrap();
         let bin = fs::read(inputs.language.join("tycoon.bin")).unwrap();
         let mut cursor = 0;
-        let strings = off.chunks_exact(2).map(|n| {
-            let end = cursor + usize::from(u16::from_le_bytes(n.try_into().unwrap()));
+        let strings = off.as_chunks::<2>().0.iter().map(|n| {
+            let end = cursor + usize::from(u16::from_le_bytes(*n));
             let row = &bin[cursor..end]; cursor = end; row
         }).collect::<Vec<_>>();
         let localized = crate::tooltip::localized_strings(&inputs.installer, &strings).unwrap();
@@ -147,9 +147,9 @@ fn proven_tutorial_menu_rows_launch_retained_city_worker() {
             let text = fs::read(inputs.language.join("tycoon.bin")).unwrap();
             let mut at = 0;
             let strings = offsets
-                .chunks_exact(2)
+                .as_chunks::<2>().0.iter()
                 .map(|length| {
-                    let end = at + usize::from(u16::from_le_bytes(length.try_into().unwrap()));
+                    let end = at + usize::from(u16::from_le_bytes(*length));
                     let value = &text[at..end];
                     at = end;
                     value

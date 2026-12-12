@@ -227,8 +227,10 @@ fn matches_native_progress() {
                     let mut v = vec![1, size as u32];
                     v.extend(
                         descriptor
-                            .chunks_exact(4)
-                            .map(|b| u32::from_le_bytes(b.try_into().unwrap())),
+                            .as_chunks::<4>()
+                            .0
+                            .iter()
+                            .map(|b| u32::from_le_bytes(*b)),
                     );
                     v
                 }

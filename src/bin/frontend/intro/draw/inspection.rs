@@ -162,7 +162,7 @@ impl Intro {
                     None
                 })
             };
-            let world_occupied =
+            let _world_occupied =
                 view.world_caption_panel_occupied(&self.assets.time_panel, self.menu.as_ref());
             let world_visible = view.strategic_world_visible();
             let world_pointer = view.strategic_world_pointer(

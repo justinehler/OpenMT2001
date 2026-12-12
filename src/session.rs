@@ -50,8 +50,8 @@ pub fn character_names(
     }
     let mut strings = Vec::new();
     let mut at = 0;
-    for bytes in offsets.chunks_exact(2) {
-        let end = at + usize::from(u16::from_le_bytes(bytes.try_into().unwrap()));
+    for bytes in offsets.as_chunks::<2>().0 {
+        let end = at + usize::from(u16::from_le_bytes(*bytes));
         strings.push(text.get(at..end).ok_or("language entry outside text")?);
         at = end;
     }
@@ -2440,7 +2440,7 @@ impl<'data> Session<'data> {
                 },
                 &mut world,
                 input.difficulty,
-                |size| allocate_roster(size),
+                allocate_roster,
             )?;
             allocation_next = roster_allocation_next.get();
             world.city.ai_demand.ready = demand_ready;
@@ -2680,6 +2680,11 @@ pub struct Hooks {
     pub utilities: economy::Utilities,
     pub frequency: crate::timers::CalendarFrequency,
     pub timers: Vec<crate::timers::Task>,
+}
+impl Default for Hooks {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 impl Hooks {
     /// Finish hides messages without invoking their dismissal catches.

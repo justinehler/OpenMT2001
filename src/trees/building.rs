@@ -38,8 +38,9 @@ pub fn locals(
     let layers = file.profile(selected.index, height)?;
     let model = file
         .models
-        .chunks_exact(28)
-        .nth(selected.index)
+        .as_chunks::<28>()
+        .0
+        .get(selected.index)
         .ok_or("tree model leaves BuildFile")?;
     let word = |bytes: &[u8], at| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
     let first = word(model, 8) as usize;
@@ -51,8 +52,9 @@ pub fn locals(
             .ok_or("tree detail index overflow")?;
         let row = file
             .details
-            .chunks_exact(32)
-            .nth(index)
+            .as_chunks::<32>()
+            .0
+            .get(index)
             .ok_or("tree detail leaves BuildFile")?;
         let descriptor = word(row, 24);
         if !is_tree_descriptor(descriptor) || result.len() == TREES_PER_BUILDING {
@@ -394,7 +396,7 @@ mod tests {
         let file = BuildFile::parse(&bytes).unwrap();
         let mut bearing = 0;
         let word = |b: &[u8], at| u32::from_le_bytes(b[at..at + 4].try_into().unwrap());
-        for (index, model) in file.models.chunks_exact(28).enumerate() {
+        for (index, model) in file.models.as_chunks::<28>().0.iter().enumerate() {
             let selected = ModelMatch {
                 index,
                 transposed: false,

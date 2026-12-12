@@ -195,7 +195,14 @@ mod tests {
         let image = openmt2001::pe::PeImage::parse(&exe).unwrap();
         let index = ArchiveIndex::parse(&directory, archive.len() as u64).unwrap();
         let assets = Assets::load(&index, &archive).unwrap();
-        assert!(assets.pixels.chunks_exact(4).any(|pixel| pixel[3] != 255));
+        assert!(
+            assets
+                .pixels
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .any(|pixel| pixel[3] != 255)
+        );
         let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
         if cfg!(windows) {
             descriptor.backends = wgpu::Backends::DX12;

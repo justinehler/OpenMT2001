@@ -2408,9 +2408,11 @@ mod tests {
         let glyphs = fs::read(language.join("tycoon.bin")).unwrap();
         let mut at = 0usize;
         let rows = offsets
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|length| {
-                let end = at + u16::from_le_bytes(length.try_into().unwrap()) as usize;
+                let end = at + u16::from_le_bytes(*length) as usize;
                 let row = &glyphs[at..end];
                 at = end;
                 row

@@ -289,28 +289,11 @@ mod tests {
                 auxiliaries: vec![],
             };
             let ownership = crate::ai_ownership::Storage {
-                lists: [(
-                    0x10030000,
-                    b[1].chunks_exact(28)
-                        .map(|r| r.try_into().unwrap())
-                        .collect(),
-                )]
-                .into(),
+                lists: [(0x10030000, b[1].as_chunks::<28>().0.to_vec())].into(),
             };
-            let businesses: Vec<[u8; 544]> = b[2]
-                .chunks_exact(544)
-                .map(|r| r.try_into().unwrap())
-                .collect();
-            let buildings: Vec<[u8; 916]> = b[3]
-                .chunks_exact(916)
-                .map(|r| r.try_into().unwrap())
-                .collect();
-            let categories = b[4]
-                .chunks_exact(380)
-                .map(|r| r.try_into().unwrap())
-                .collect::<Vec<_>>()
-                .try_into()
-                .unwrap();
+            let businesses: Vec<[u8; 544]> = b[2].as_chunks::<544>().0.to_vec();
+            let buildings: Vec<[u8; 916]> = b[3].as_chunks::<916>().0.to_vec();
+            let categories = b[4].as_chunks::<380>().0.to_vec().try_into().unwrap();
             let residents = crate::economy::ResidentAccounts {
                 active_count: 0,
                 nodes: vec![],
@@ -350,8 +333,8 @@ mod tests {
                 let mut expected_rows = std::collections::BTreeMap::<u32, [u8; 12]>::new();
                 for _ in 0..r.word() {
                     let address = r.word();
-                    for (i, row) in r.blob().chunks_exact(12).enumerate() {
-                        expected_rows.insert(address + i as u32 * 12, row.try_into().unwrap());
+                    for (i, row) in r.blob().as_chunks::<12>().0.iter().enumerate() {
+                        expected_rows.insert(address + i as u32 * 12, *row);
                     }
                 }
                 let mut traces = vec![];

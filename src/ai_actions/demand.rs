@@ -309,17 +309,9 @@ mod tests {
                 bytes: before[0].to_vec(),
                 auxiliaries: vec![],
             };
-            let profiles: Vec<[u8; 0x650]> = before[1]
-                .chunks_exact(0x650)
-                .map(|x| x.try_into().unwrap())
-                .collect();
+            let profiles: Vec<[u8; 0x650]> = before[1].as_chunks::<0x650>().0.to_vec();
             let catalog = BusinessCatalog::from_rows(
-                before[2]
-                    .chunks_exact(116)
-                    .map(|x| x.try_into().unwrap())
-                    .collect::<Vec<_>>()
-                    .try_into()
-                    .unwrap(),
+                before[2].as_chunks::<116>().0.to_vec().try_into().unwrap(),
             );
             let products: [[[u32; 2]; 6]; 45] = std::array::from_fn(|i| {
                 std::array::from_fn(|j| {
@@ -332,7 +324,9 @@ mod tests {
             let residents = ResidentAccounts {
                 active_count,
                 nodes: before[4]
-                    .chunks_exact(336)
+                    .as_chunks::<336>()
+                    .0
+                    .iter()
                     .map(|b| {
                         crate::resident::Resident::from_pool_bytes(
                             b[..0x14a].try_into().unwrap(),
@@ -341,16 +335,13 @@ mod tests {
                     })
                     .collect(),
                 accounts: before[5]
-                    .chunks_exact(144)
-                    .map(|b| crate::resident::SpendingAccount::from_bytes(b.try_into().unwrap()))
+                    .as_chunks::<144>()
+                    .0
+                    .iter()
+                    .map(|b| crate::resident::SpendingAccount::from_bytes(*b))
                     .collect(),
             };
-            let commodities = before[6]
-                .chunks_exact(28)
-                .map(|b| b.try_into().unwrap())
-                .collect::<Vec<_>>()
-                .try_into()
-                .unwrap();
+            let commodities = before[6].as_chunks::<28>().0.to_vec().try_into().unwrap();
             let mut area = word(before[7], 0);
             let mut floors = word(before[7], 4);
             if entry == 0x470f60 {

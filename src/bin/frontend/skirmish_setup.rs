@@ -565,18 +565,18 @@ impl SetupPanel {
                 state.first = row + 1 - capacity;
             }
         }
-        if let Action::MapRow(row) = action {
-            if row < state.maps.len() {
-                let capacity = self.map_capacity()?.max(1);
-                let first = self.map_first(state)?;
-                state.map_first = if row < first {
-                    row
-                } else if row >= first + capacity {
-                    row + 1 - capacity
-                } else {
-                    first
-                };
-            }
+        if let Action::MapRow(row) = action
+            && row < state.maps.len()
+        {
+            let capacity = self.map_capacity()?.max(1);
+            let first = self.map_first(state)?;
+            state.map_first = if row < first {
+                row
+            } else if row >= first + capacity {
+                row + 1 - capacity
+            } else {
+                first
+            };
         }
         Ok(outcome)
     }
@@ -1403,10 +1403,12 @@ mod tests {
         let glyphs = read("OPENMT2001_LANGUAGE_BIN");
         let mut at = 0;
         let strings = offsets
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|b| {
                 let start = at;
-                at += u16::from_le_bytes(b.try_into().unwrap()) as usize;
+                at += u16::from_le_bytes(*b) as usize;
                 &glyphs[start..at]
             })
             .collect::<Vec<_>>();
@@ -1547,7 +1549,7 @@ mod tests {
                 .surfaces(state, None, false, None)
                 .unwrap()
                 .iter()
-                .flat_map(|s| s.vertices.chunks_exact(6))
+                .flat_map(|s| s.vertices.as_chunks::<6>().0)
                 .filter(|q| {
                     q.iter()
                         .all(|v| v[3..6] == [40. / 255., 139. / 255., 225. / 255.])

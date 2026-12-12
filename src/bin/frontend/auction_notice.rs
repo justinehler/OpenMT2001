@@ -455,9 +455,11 @@ pub fn verify_panel(scene: &openmt2001::render_scene::Scene, player: &[u8; 440])
     let bytes = fs::read(language.join("tycoon.bin")).unwrap();
     let mut at = 0;
     let strings = offsets
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|n| {
-            let end = at + u16::from_le_bytes(n.try_into().unwrap()) as usize;
+            let end = at + u16::from_le_bytes(*n) as usize;
             let text = &bytes[at..end];
             at = end;
             text

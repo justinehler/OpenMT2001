@@ -69,10 +69,10 @@ impl Cells<'_> {
             menu.settings.persist_board(&path)?;
         }
         let snapshot = menu.settings_snapshot();
-        if *self.audio != snapshot.audio {
-            if let Some(process) = process {
-                process.borrow_mut().commit_levels(snapshot.audio);
-            }
+        if *self.audio != snapshot.audio
+            && let Some(process) = process
+        {
+            process.borrow_mut().commit_levels(snapshot.audio);
         }
         *self.audio = snapshot.audio;
         *self.graphics = snapshot.graphics;

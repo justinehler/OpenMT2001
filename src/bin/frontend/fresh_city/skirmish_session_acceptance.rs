@@ -811,8 +811,10 @@ fn skirmish_map_cold_reload_continuation(map: &'static str) {
                 if version == 6 {
                     assert_eq!(
                         payload[..28]
-                            .chunks_exact(4)
-                            .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
+                            .as_chunks::<4>()
+                            .0
+                            .iter()
+                            .map(|b| u32::from_le_bytes(*b))
                             .collect::<Vec<_>>(),
                         [
                             300001,

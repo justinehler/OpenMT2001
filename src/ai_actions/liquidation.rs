@@ -110,27 +110,18 @@ mod tests {
                 auxiliaries: vec![],
             };
             let mut rows: BTreeMap<_, [u8; 12]> = b[1]
-                .chunks_exact(12)
+                .as_chunks::<12>()
+                .0
+                .iter()
                 .enumerate()
-                .map(|(i, b)| (0x10030000 + i as u32 * 12, b.try_into().unwrap()))
+                .map(|(i, b)| (0x10030000 + i as u32 * 12, *b))
                 .collect();
             if entry == 0x46a8d0 {
                 remove(&mut player, ptr, &mut rows).unwrap();
             } else {
-                let business: Vec<[u8; 544]> = b[2]
-                    .chunks_exact(544)
-                    .map(|b| b.try_into().unwrap())
-                    .collect();
-                let buildings: Vec<[u8; 916]> = b[3]
-                    .chunks_exact(916)
-                    .map(|b| b.try_into().unwrap())
-                    .collect();
-                let cats = b[4]
-                    .chunks_exact(380)
-                    .map(|b| b.try_into().unwrap())
-                    .collect::<Vec<_>>()
-                    .try_into()
-                    .unwrap();
+                let business: Vec<[u8; 544]> = b[2].as_chunks::<544>().0.to_vec();
+                let buildings: Vec<[u8; 916]> = b[3].as_chunks::<916>().0.to_vec();
+                let cats = b[4].as_chunks::<380>().0.to_vec().try_into().unwrap();
                 assert_eq!(
                     category(0, &business, &buildings, &cats).unwrap() as u16 as u32,
                     value,
