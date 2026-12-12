@@ -16,7 +16,7 @@ Multiplayer in OpenMT2001 is **experimental**. It uses OpenMT2001's own TCP prot
 
 By default the host listens on **TCP port 2310** and answers local-network discovery on **UDP port 2311**.
 
-- **Command-line shortcuts:** start with `-host` (and optionally `-sessionname <name>` and `-port <1..65535>`).
+- **Command-line shortcuts:** start with `-host` (and optionally `-sessionname <name>` and `-port <1..65535>`). See [ALPHA.md](ALPHA.md#useful-command-line-options) for all launch options.
 - **Hosting across the internet:** if the host is behind a home router or firewall, forward **TCP port 2310** (or whichever port you picked with `-port`) to the host computer, or connect over a private VPN. In games with 3 or more humans, host migration also uses a standby port opened by each joining player; peers that need to reconnect directly during migration must be able to reach each other's standby port.
 
 ## Joining a game

@@ -42,7 +42,7 @@ A "nightly" is the latest build, made automatically from the newest code; it is 
 3. **Patch (optional).** You can give setup your own patch file to bring a 1.0 copy up to 1.2, 1.3 or 1.4; choose **Skip patch** if you do not have one.
 4. Setup copies what it needs and shows a summary with the version it will use. Then start the game.
 
-Setup never changes your original files. An installed game folder is used where it is, so do not move or uninstall it.
+Setup never changes your original files. An installed game folder is used where it is, so do not move or uninstall it. For experimental LAN and direct-IP multiplayer, see [docs/MULTIPLAYER.md](MULTIPLAYER.md).
 
 ## Known issues
 
