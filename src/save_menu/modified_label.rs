@@ -1,20 +1,16 @@
 //! The Save/Load lists' modified-time label (497660/494ac0).
 use std::time::SystemTime;
 
-/// Original 497708 uses CRT localtime for the displayed hour/minute, then
-/// FileTimeToSystemTime for the date, so the date remains UTC near a local
-/// day boundary. GetDateFormat uses the user's short-date format. The result
-/// is glyph text (ASCII minus 32). Both lists use fixed am/pm suffixes,
+/// Formats a save's modified timestamp in the player's local timezone for the
+/// Save and Load lists. Uses the system/locale short-date format and returns
+/// glyph text (ASCII minus 32). Both lists use fixed am/pm suffixes,
 /// independent of the HUD clock's language rows.
 pub fn format_modified_local(modified: Option<SystemTime>) -> Option<Vec<u8>> {
-    let utc: chrono::DateTime<chrono::Utc> = modified?.into();
-    Some(original_modified_label(
-        utc.with_timezone(&chrono::Local),
-        user_short_date,
-    ))
+    let local: chrono::DateTime<chrono::Local> = modified?.into();
+    Some(modified_label(local, user_short_date))
 }
 
-fn original_modified_label<Tz: chrono::TimeZone>(
+fn modified_label<Tz: chrono::TimeZone>(
     local: chrono::DateTime<Tz>,
     format_date: impl FnOnce(chrono::NaiveDate) -> String,
 ) -> Vec<u8> {
@@ -22,7 +18,7 @@ fn original_modified_label<Tz: chrono::TimeZone>(
     original_time_label(
         local.hour(),
         local.minute(),
-        &format_date(local.naive_utc().date()),
+        &format_date(local.date_naive()),
     )
 }
 
@@ -217,22 +213,81 @@ mod tests {
     }
 
     #[test]
-    fn save_timestamp_keeps_utc_date_when_local_time_is_on_the_previous_day() {
+    fn save_timestamp_uses_local_date_when_local_time_is_on_the_previous_day() {
         let utc = chrono::DateTime::parse_from_rfc3339("2026-06-22T01:21:00Z").unwrap();
         let local = utc.with_timezone(&chrono::FixedOffset::west_opt(4 * 3600).unwrap());
         assert_eq!(
-            original_modified_label(local, |date| short_date_for_locale(date, "en_US")),
-            glyphs("9:21pm 6/22/2026")
+            modified_label(local, |date| short_date_for_locale(date, "en_US")),
+            glyphs("9:21pm 6/21/2026")
         );
     }
 
     #[test]
-    fn save_timestamp_keeps_utc_date_when_local_midnight_is_on_the_next_day() {
+    fn save_timestamp_uses_local_date_when_local_midnight_is_on_the_next_day() {
         let utc = chrono::DateTime::parse_from_rfc3339("2026-06-21T22:05:00Z").unwrap();
         let local = utc.with_timezone(&chrono::FixedOffset::east_opt(2 * 3600).unwrap());
         assert_eq!(
-            original_modified_label(local, |date| short_date_for_locale(date, "de_DE")),
-            glyphs("12:05am 21.06.2026")
+            modified_label(local, |date| short_date_for_locale(date, "de_DE")),
+            glyphs("12:05am 22.06.2026")
+        );
+    }
+
+    #[test]
+    fn save_timestamp_rolls_leap_day_and_year_boundaries_in_local_time() {
+        // March 1 UTC -> February 29 on a leap year west of UTC.
+        let leap_west = chrono::DateTime::parse_from_rfc3339("2024-03-01T02:30:00Z")
+            .unwrap()
+            .with_timezone(&chrono::FixedOffset::west_opt(4 * 3600).unwrap());
+        assert_eq!(
+            modified_label(leap_west, |date| short_date_for_locale(date, "en_US")),
+            glyphs("10:30pm 2/29/2024")
+        );
+
+        // February 28 UTC -> February 29 on a leap year east of UTC.
+        let leap_east = chrono::DateTime::parse_from_rfc3339("2024-02-28T23:15:00Z")
+            .unwrap()
+            .with_timezone(&chrono::FixedOffset::east_opt(2 * 3600).unwrap());
+        assert_eq!(
+            modified_label(leap_east, |date| short_date_for_locale(date, "de_DE")),
+            glyphs("1:15am 29.02.2024")
+        );
+
+        // New Year's Day UTC -> December 31 of the previous year west of UTC.
+        let new_year_west = chrono::DateTime::parse_from_rfc3339("2027-01-01T03:45:00Z")
+            .unwrap()
+            .with_timezone(&chrono::FixedOffset::west_opt(5 * 3600).unwrap());
+        assert_eq!(
+            modified_label(new_year_west, |date| short_date_for_locale(date, "en_US")),
+            glyphs("10:45pm 12/31/2026")
+        );
+
+        // New Year's Eve UTC -> January 1 of the next year east of UTC.
+        let new_year_east = chrono::DateTime::parse_from_rfc3339("2026-12-31T23:30:00Z")
+            .unwrap()
+            .with_timezone(&chrono::FixedOffset::east_opt(2 * 3600).unwrap());
+        assert_eq!(
+            modified_label(new_year_east, |date| short_date_for_locale(date, "de_DE")),
+            glyphs("1:30am 01.01.2027")
+        );
+
+        // Half-hour offset crossing midnight.
+        let half_hour_east = chrono::DateTime::parse_from_rfc3339("2026-06-21T18:45:00Z")
+            .unwrap()
+            .with_timezone(&chrono::FixedOffset::east_opt(5 * 3600 + 30 * 60).unwrap());
+        assert_eq!(
+            modified_label(half_hour_east, |date| short_date_for_locale(date, "en_IN")),
+            glyphs("12:15am 22/06/2026")
+        );
+    }
+
+    #[test]
+    fn format_modified_local_formats_system_time_using_local_date() {
+        let utc = chrono::DateTime::parse_from_rfc3339("2026-06-22T01:21:00Z").unwrap();
+        let system_time = SystemTime::from(utc);
+        let expected_local = chrono::DateTime::<chrono::Local>::from(system_time);
+        assert_eq!(
+            format_modified_local(Some(system_time)),
+            Some(modified_label(expected_local, user_short_date))
         );
     }
 
