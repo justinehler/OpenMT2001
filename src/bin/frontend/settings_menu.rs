@@ -787,7 +787,7 @@ impl Assets {
         text(
             &mut footer,
             &self.tab3,
-            b"Fog applies immediately; other changes need a restart.",
+            "Fog, turbo speed, modern camera apply live; restart for others.".as_bytes(),
             [64., 374., 576., 394.],
             0xffffffff,
         )?;

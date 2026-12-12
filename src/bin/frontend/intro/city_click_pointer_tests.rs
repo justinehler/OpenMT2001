@@ -60,6 +60,7 @@ pub(super) fn input_host(assets: Assets, root: &std::path::Path) -> Intro {
         render_scale: settings.render_scale,
         frame_layout: settings.frame_layout,
         fog_enabled: settings.fog,
+        turbo_speed_enabled: settings.turbo_speed,
         world_size: [1280., 960.],
         content_notice: Default::default(),
         engine_page,

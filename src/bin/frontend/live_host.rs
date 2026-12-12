@@ -31,6 +31,8 @@ use auction_camera::AuctionCamera;
 pub mod process_runtime;
 #[path = "live_host/result_finish.rs"]
 mod result_finish;
+#[path = "live_host/turbo_speed.rs"]
+pub mod turbo_speed;
 use openmt2001::auction_panel::Auction;
 use openmt2001::{
     audio_requests::auction as auction_audio, audio_requests::era as era_requests,
@@ -1498,6 +1500,32 @@ impl Host {
             self.toggle_speed();
         }
     }
+    /// Step game speed (`1x/2x/4x` or opt-in single-player turbo `8x/16x`),
+    /// enforcing the multiplayer `<= 4x` lockstep safety cap.
+    pub fn step_speed(&mut self, action: turbo_speed::Action, turbo_enabled: bool) {
+        self.policy.scheduler.iterations = turbo_speed::step(
+            self.policy.scheduler.iterations,
+            action,
+            turbo_enabled,
+            self.policy.scheduler.network_enabled,
+        );
+    }
+    /// Admit a speed-stepping hotkey using the same pause gate as the HUD speed
+    /// button, except `ClampStandard` which always drops turbo speed back to `<= 4x`.
+    pub fn step_speed_control(
+        &mut self,
+        pause: &openmt2001::pause::State,
+        action: turbo_speed::Action,
+        turbo_enabled: bool,
+    ) {
+        turbo_speed::enforce_multiplayer_cap(
+            &mut self.policy.scheduler.iterations,
+            self.policy.scheduler.network_enabled,
+        );
+        if action == turbo_speed::Action::ClampStandard || self.interface_input_enabled(pause) {
+            self.step_speed(action, turbo_enabled);
+        }
+    }
     pub fn interface_input_enabled(&self, pause: &openmt2001::pause::State) -> bool {
         !self.policy.calendar.suppress_rollover_query && pause.bytes[3] as i8 <= 0
     }
@@ -2560,6 +2588,10 @@ impl Host {
     }
 
     pub fn tick(&mut self, session: &mut Session<'_>, assets: &CommandAssets<'_, '_>) {
+        turbo_speed::enforce_multiplayer_cap(
+            &mut self.policy.scheduler.iterations,
+            self.policy.scheduler.network_enabled,
+        );
         if let Err(error) = self.pump_connected_commands(session, assets) {
             self.fail(error);
             return;
@@ -4261,106 +4293,114 @@ impl Host {
         // result owns cancellation classification; no returned error text or
         // arbitrary failure is tested/suppressed based on the retirement flag.
         let mut cancelled = false;
+        turbo_speed::enforce_multiplayer_cap(
+            &mut self.policy.scheduler.iterations,
+            self.policy.scheduler.network_enabled,
+        );
+        let dispatch_elapsed =
+            turbo_speed::bound_frame_elapsed(elapsed, self.policy.scheduler.iterations);
         // A warning raised inside this pass doesn't skip the remaining due
         // callbacks: the original's blocking dialog returns into the same
         // pass, and only the next frame waits for OK.
-        let result = openmt2001::timers::dispatch(&mut tasks, elapsed, |_, address, tasks| {
-            for (i, index) in indices.iter().enumerate() {
-                session.hooks.timers[*index] = tasks[i];
-            }
-            let callback_result = if self.stop_retired_camera() {
-                Err(camera_bridge::RequestError::Retired)
-            } else {
-                match address {
-                    // 4ba4d0 updates the retained descriptor colour and the
-                    // strategic hover category; one registration serves both.
-                    0x4ba4d0 => self
-                        .controller_tick(session.world.clock.timing[5])
-                        .map_err(camera_bridge::RequestError::Failed),
-                    // 4baa10 delivers event11 every two seconds, independent
-                    // of logic speed, rendering, and asynchronous status polls.
-                    0x4baa10 => self
-                        .refresh_activity(session, assets)
-                        .map_err(camera_bridge::RequestError::Failed),
-                    // All successful UI early returns converge here. One tail
-                    // per actual central callback, never scheduler.iterations.
-                    0x4ba580 => self
-                        .interface_tick(session, assets)
-                        .and_then(|()| boundary(self, session, InputPhase::Interface))
-                        .map_err(camera_bridge::RequestError::Failed)
-                        .and_then(|()| self.camera_central_tail(session)),
-                    0x450410 => self
-                        .pump_connected_synchronization(session, assets)
-                        .map(|closed| {
-                            if closed {
-                                self.synchronize_time = true;
-                            }
-                            self.collect_synchronization_dialog(session);
-                        })
-                        .map_err(camera_bridge::RequestError::Failed),
-                    0x481680 => {
-                        let before = session.world.clock.timing[0];
-                        self.tick(session, assets);
-                        if self.failure.is_none()
-                            && session.world.clock.timing[0] != before
-                            && let Err(error) = boundary(self, session, InputPhase::Logic)
-                        {
-                            self.fail(error);
-                        }
-                        if let Some(error) = &self.failure {
-                            Err(camera_bridge::RequestError::Failed(error.clone()))
-                        } else if self.stop_retired_camera() {
-                            Err(camera_bridge::RequestError::Retired)
-                        } else {
-                            Ok(())
-                        }
-                    }
-                    _ => Err(camera_bridge::RequestError::Failed(
-                        "Live interface/logic timer callback changed".into(),
-                    )),
+        let result =
+            openmt2001::timers::dispatch(&mut tasks, dispatch_elapsed, |_, address, tasks| {
+                for (i, index) in indices.iter().enumerate() {
+                    session.hooks.timers[*index] = tasks[i];
                 }
-            };
-            if session.hooks.timers.len() != identities.len()
-                || session
-                    .hooks
-                    .timers
-                    .iter()
-                    .zip(&identities)
-                    .any(|(task, address)| task[16..20] != address[..])
-            {
-                structural_error = true;
-                return Err(
-                    "Live timer scope cannot remove/reorder/replace/append registrations".into(),
-                );
-            }
-            for (i, index) in indices.iter().enumerate() {
-                tasks[i] = session.hooks.timers[*index];
-            }
-            match callback_result {
-                Err(
-                    camera_bridge::RequestError::Failed(error)
-                    | camera_bridge::RequestError::Rejected(error),
-                ) => return Err(error),
-                Err(camera_bridge::RequestError::Retired) => {
-                    self.stop_retired_camera();
+                let callback_result = if self.stop_retired_camera() {
+                    Err(camera_bridge::RequestError::Retired)
+                } else {
+                    match address {
+                        // 4ba4d0 updates the retained descriptor colour and the
+                        // strategic hover category; one registration serves both.
+                        0x4ba4d0 => self
+                            .controller_tick(session.world.clock.timing[5])
+                            .map_err(camera_bridge::RequestError::Failed),
+                        // 4baa10 delivers event11 every two seconds, independent
+                        // of logic speed, rendering, and asynchronous status polls.
+                        0x4baa10 => self
+                            .refresh_activity(session, assets)
+                            .map_err(camera_bridge::RequestError::Failed),
+                        // All successful UI early returns converge here. One tail
+                        // per actual central callback, never scheduler.iterations.
+                        0x4ba580 => self
+                            .interface_tick(session, assets)
+                            .and_then(|()| boundary(self, session, InputPhase::Interface))
+                            .map_err(camera_bridge::RequestError::Failed)
+                            .and_then(|()| self.camera_central_tail(session)),
+                        0x450410 => self
+                            .pump_connected_synchronization(session, assets)
+                            .map(|closed| {
+                                if closed {
+                                    self.synchronize_time = true;
+                                }
+                                self.collect_synchronization_dialog(session);
+                            })
+                            .map_err(camera_bridge::RequestError::Failed),
+                        0x481680 => {
+                            let before = session.world.clock.timing[0];
+                            self.tick(session, assets);
+                            if self.failure.is_none()
+                                && session.world.clock.timing[0] != before
+                                && let Err(error) = boundary(self, session, InputPhase::Logic)
+                            {
+                                self.fail(error);
+                            }
+                            if let Some(error) = &self.failure {
+                                Err(camera_bridge::RequestError::Failed(error.clone()))
+                            } else if self.stop_retired_camera() {
+                                Err(camera_bridge::RequestError::Retired)
+                            } else {
+                                Ok(())
+                            }
+                        }
+                        _ => Err(camera_bridge::RequestError::Failed(
+                            "Live interface/logic timer callback changed".into(),
+                        )),
+                    }
+                };
+                if session.hooks.timers.len() != identities.len()
+                    || session
+                        .hooks
+                        .timers
+                        .iter()
+                        .zip(&identities)
+                        .any(|(task, address)| task[16..20] != address[..])
+                {
+                    structural_error = true;
+                    return Err(
+                        "Live timer scope cannot remove/reorder/replace/append registrations"
+                            .into(),
+                    );
+                }
+                for (i, index) in indices.iter().enumerate() {
+                    tasks[i] = session.hooks.timers[*index];
+                }
+                match callback_result {
+                    Err(
+                        camera_bridge::RequestError::Failed(error)
+                        | camera_bridge::RequestError::Rejected(error),
+                    ) => return Err(error),
+                    Err(camera_bridge::RequestError::Retired) => {
+                        self.stop_retired_camera();
+                        cancelled = true;
+                        return Err("Explicit camera retirement interrupted timer dispatch".into());
+                    }
+                    Ok(()) => {}
+                }
+                if self.result_completed {
+                    cancelled = true;
+                    return Err("Game.End completed timer dispatch".into());
+                }
+                if let Some(error) = &self.failure {
+                    return Err(error.clone());
+                }
+                if self.stop_retired_camera() {
                     cancelled = true;
                     return Err("Explicit camera retirement interrupted timer dispatch".into());
                 }
-                Ok(()) => {}
-            }
-            if self.result_completed {
-                cancelled = true;
-                return Err("Game.End completed timer dispatch".into());
-            }
-            if let Some(error) = &self.failure {
-                return Err(error.clone());
-            }
-            if self.stop_retired_camera() {
-                cancelled = true;
-                return Err("Explicit camera retirement interrupted timer dispatch".into());
-            }
-            Ok(())
-        });
+                Ok(())
+            });
         if !structural_error {
             for (i, index) in indices.iter().enumerate() {
                 session.hooks.timers[*index] = tasks[i];
@@ -5832,3 +5872,43 @@ mod navigator_tutorial_tests;
 #[cfg(test)]
 #[path = "live_host/room_prompt_tests.rs"]
 mod room_prompt_tests;
+
+#[cfg(test)]
+mod turbo_speed_host_tests {
+    use super::*;
+
+    #[test]
+    fn host_step_speed_control_respects_pause_turbo_opt_in_and_network_cap() {
+        let mut host = Host::new([0.; 3]);
+        let mut pause = openmt2001::pause::State::default();
+
+        // Standard opt-in OFF: caps at 4x.
+        for expected in [2, 4, 4] {
+            host.step_speed_control(&pause, turbo_speed::Action::Faster, false);
+            assert_eq!(host.policy.scheduler.iterations, expected);
+        }
+        host.step_speed_control(&pause, turbo_speed::Action::CycleTurbo, false);
+        assert_eq!(host.policy.scheduler.iterations, 4);
+
+        // Opt-in ON: steps up to 8x and 16x.
+        host.step_speed_control(&pause, turbo_speed::Action::Faster, true);
+        assert_eq!(host.policy.scheduler.iterations, 8);
+        host.step_speed_control(&pause, turbo_speed::Action::Faster, true);
+        assert_eq!(host.policy.scheduler.iterations, 16);
+
+        // Player pause blocks speed changes except ClampStandard.
+        pause.bytes[3] = 1;
+        host.step_speed_control(&pause, turbo_speed::Action::Slower, true);
+        assert_eq!(host.policy.scheduler.iterations, 16);
+        host.step_speed_control(&pause, turbo_speed::Action::ClampStandard, false);
+        assert_eq!(host.policy.scheduler.iterations, 4);
+        pause.bytes[3] = 0;
+
+        // Connected multiplayer caps any speed above 4x immediately.
+        host.step_speed_control(&pause, turbo_speed::Action::CycleTurbo, true);
+        assert_eq!(host.policy.scheduler.iterations, 8);
+        host.policy.scheduler.network_enabled = true;
+        host.step_speed_control(&pause, turbo_speed::Action::Faster, true);
+        assert_eq!(host.policy.scheduler.iterations, 4);
+    }
+}

@@ -1314,6 +1314,16 @@ impl SceneInputs {
                             FreshRequest::ToggleSpeed => {
                                 host.toggle_speed_control(&session.world.pause);
                             }
+                            FreshRequest::StepSpeed {
+                                action,
+                                turbo_enabled,
+                            } => {
+                                host.step_speed_control(
+                                    &session.world.pause,
+                                    action,
+                                    turbo_enabled,
+                                );
+                            }
                             FreshRequest::Chat(text, recipients) => {
                                 if let Some(connection) = &session.connected
                                     && let Err(error) =
@@ -1592,7 +1602,8 @@ impl SceneInputs {
             .to_owned();
         // One seed per offline start; an explicit override supports replay.
         let seed = offline_launch_seed(self.offline_seed, launch_epoch_seed)?;
-        let mut session = crate::fresh_city::Session::initialize_joined(
+        let custom_maps = openmt2001::skirmish_maps::custom_maps_dir(&self.profile_root);
+        let mut session = crate::fresh_city::Session::initialize_joined_with_custom_maps(
             crate::fresh_city::Inputs {
                 tree_locators: Some(openmt2001::trees::ambient_locators(
                     &image,
@@ -1644,6 +1655,7 @@ impl SceneInputs {
             Some(request.launch),
             self.process_runtime.clone(),
             dispatch,
+            Some(custom_maps.as_path()),
         )?;
         session.chimney_smoke.bind_archive(&index, &self.archive)?;
         let loaded = self.inspect_fresh(&mut session, camera, cache)?;

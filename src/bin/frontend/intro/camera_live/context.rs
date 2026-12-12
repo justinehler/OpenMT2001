@@ -408,8 +408,10 @@ impl super::endpoint::Context for UiContext<'_> {
     }
 
     fn input(&mut self, admission: &Admission) -> Result<Input, String> {
-        let (keys, buttons, delta) = self.physical.snapshot()?;
         let settings = self.view.settings_menu.gameplay;
+        let (keys, buttons, delta) = self
+            .physical
+            .camera_snapshot(self.view.modern_camera_blocked(), settings.invert_vertical)?;
         let flags = self.state().globals;
         // Assets retains the same synchronized process identity lent to Session
         // hooks. No lock crosses callbacks; one read serves both input modes.

@@ -639,7 +639,10 @@ pub(crate) fn project_camera_sample(
             let (_, buttons, after) = physical.snapshot()?;
             if let Some(view) = view.as_deref_mut()
                 && view.camera_ui.is_none()
-                && buttons[1]
+                && (buttons[1]
+                    || (physical.modern_camera()
+                        && physical.middle_button()
+                        && !view.modern_camera_blocked()))
                 && view.adjustment.is_none()
                 && !view.options_visible()
                 && view.auction.scene.is_none()
