@@ -74,6 +74,7 @@ fn corpus() -> Vec<Frame> {
         Message::StartCommit,
         Message::Ping,
         Message::Pong,
+        Message::Dropped,
         Message::StartFailure,
         Message::Directory {
             entries: vec![
@@ -218,7 +219,7 @@ fn wire_robustness_fixed_seed_mutations_cover_nested_decoders() {
                 }
             }
             _ => {
-                bytes[6..8].copy_from_slice(&((random.next() % 32) as u16).to_le_bytes());
+                bytes[6..8].copy_from_slice(&((random.next() % 36) as u16).to_le_bytes());
             }
         }
         check(&bytes);
@@ -231,6 +232,7 @@ fn wire_robustness_wrong_direction_cannot_consume_sequence_or_change_world() {
         for message in [
             Message::LobbyRequest(lobby::Request::ToggleReady),
             Message::LobbyDenied,
+            Message::Dropped,
             Message::MapRequest(b"test.lua".to_vec()),
             Message::MapChunk(map_transfer::Chunk {
                 name: b"test.lua".to_vec(),

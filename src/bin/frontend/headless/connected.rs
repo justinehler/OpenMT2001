@@ -711,7 +711,7 @@ pub fn advance(
                 break End::Failure(error);
             }
         }
-        if !is_host(session) && session.connected_host_lost_at_ceiling() && !host.running {
+        if session.connected_host_lost_at_ceiling() && !host.running {
             break End::Menu;
         }
         let tick = session.world.clock.timing[0];

@@ -69,6 +69,9 @@ pub struct Status {
     /// Connection-status banner: either waiting on an unanswered peer after a
     /// few seconds of silence, or the notice once the peer is dropped.
     pub connection_lost: Option<[String; 3]>,
+    /// Menu notice shown when this peer's own shared session was lost (dropped
+    /// by the host, stalled past the silence limit, or replaced in migration).
+    pub session_lost_notice: Option<(&'static str, String)>,
     pub time_display: openmt2001::time_panel::DisplayState,
     pub cash_arrow: openmt2001::cash_arrow::State,
     pub window_texture: Option<openmt2001::window_texture::Publication>,
@@ -1840,6 +1843,19 @@ impl Host {
                     })
                 }
             }),
+            session_lost_notice: session
+                .connected
+                .as_ref()
+                .and_then(|link| link.worker.session_lost())
+                .map(|reason| {
+                    (
+                        openmt2001::engine_wording::SESSION_LOST_TITLE,
+                        openmt2001::engine_wording::session_lost_notice(
+                            reason,
+                            openmt2001::network::transport::SILENCE_LIMIT.as_secs(),
+                        ),
+                    )
+                }),
             time_display,
             cash_arrow: self.cash_arrow,
             window_texture: session.window_texture.pending(),
@@ -3407,7 +3423,15 @@ impl Host {
             return false;
         }
         if !self.result_completed {
-            eprintln!("[multiplayer] Host connection ended; returning to the menu.");
+            if let Some(reason) = session
+                .connected
+                .as_ref()
+                .and_then(|link| link.worker.session_lost())
+            {
+                eprintln!("[multiplayer] Shared session lost ({reason:?}); returning to the menu.");
+            } else {
+                eprintln!("[multiplayer] Host connection ended; returning to the menu.");
+            }
             self.stats = None;
             self.result_request = None;
             self.result_completed = true;
@@ -5724,6 +5748,7 @@ impl Status {
             direct_end_pending: Default::default(),
             autosave: Default::default(),
             connection_lost: None,
+            session_lost_notice: None,
             time_display: Default::default(),
             cash_arrow: Default::default(),
             window_texture: Default::default(),

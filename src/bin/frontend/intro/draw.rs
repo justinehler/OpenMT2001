@@ -59,9 +59,16 @@ impl Intro {
                     return Ok(true);
                 }
                 crate::live_host::ResultReview::Menu(target) => {
+                    let lost_notice = view
+                        .live_status
+                        .as_ref()
+                        .and_then(|s| s.session_lost_notice.clone());
                     self.retire_inspection();
                     if let Some(menu) = &mut self.menu {
                         menu.finish_result(target)?;
+                        if let Some(notice) = lost_notice {
+                            menu.post_network_notice(notice);
+                        }
                     }
                     return Ok(false);
                 }

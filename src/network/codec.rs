@@ -15,7 +15,8 @@
 //! 24=standby directory (count, slot/rank/address entries), 25=resume handshake
 //! (slot, next commit, deadline), 26=authority (slot, inherited deadline),
 //! 27=resume refusal (ahead u8), 28=standby tail request (from u64),
-//! 29=authority-directed lobby removal (no payload). StartReady includes a u16 standby port.
+//! 29=authority-directed lobby removal (no payload), 30=resume verdict,
+//! 31=ping, 32=pong, 33=authority-dropped client (no payload). StartReady includes a u16 standby port.
 //! Hello and Probe have a zero session and no payload; Welcome has the host's session and
 //! one assigned-slot byte (1 through 5). Both use sequence zero, outside the application
 //! sequence. Payloads are field encodings,
@@ -90,7 +91,8 @@ fn validate(message: &Message) -> Result<()> {
         | Message::StartCommit
         | Message::StartFailure
         | Message::Ping
-        | Message::Pong => {}
+        | Message::Pong
+        | Message::Dropped => {}
         Message::Welcome { slot } => {
             if !(1..SLOTS as u8).contains(slot) {
                 return Err(Error::Peer);
@@ -298,6 +300,7 @@ pub fn encode(frame: &Frame) -> Result<Vec<u8>> {
         }
         Message::Ping => 31,
         Message::Pong => 32,
+        Message::Dropped => 33,
         Message::ResumeVerdict { follow } => {
             payload.push(u8::from(*follow));
             30
@@ -656,6 +659,7 @@ pub fn decode(bytes: &[u8]) -> Result<Frame> {
         },
         31 => Message::Ping,
         32 => Message::Pong,
+        33 => Message::Dropped,
         11 => Message::StartCommit,
         12 => Message::StartFailure,
         6 => {
