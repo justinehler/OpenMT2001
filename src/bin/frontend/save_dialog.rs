@@ -774,6 +774,10 @@ impl View {
         self.first =
             (self.first as i32 + delta).clamp(0, assets.scroll_maximum(self, 0) as i32) as usize;
     }
+    /// Whether the Save As name input modal is open and focused for typing.
+    pub fn naming(&self) -> bool {
+        self.modal == Some(Modal::Name)
+    }
     /// Typed text for the Save As name (496250): filename-safe, 155 px.
     pub fn input(&mut self, assets: &Assets, text: &str) {
         if self.modal != Some(Modal::Name) {
