@@ -1,9 +1,10 @@
 //! Process multiplayer owner and modern OpenMT peer protocol, independent of Lua.
-//! Direct-IP transport is pumped by the lobby worker through this owner.
+//! LAN discovery and direct-IP TCP transport are pumped by the lobby worker
+//! through this owner, including map transfer and host migration.
 //! The lobby worker validates staged startup content before binding an actual
 //! city. Connected sessions retain maintenance/barriers and diagnostic samples.
-//! The command adapter qualifies construction, short property transfers and deadlines;
-//! remaining command families explicitly remain unsupported.
+//! Qualified gameplay command families and their admission rules are documented
+//! in `commands`; unqualified kinds/schemas remain explicitly rejected.
 //! Ownership references: 0x4e1020, 0x4e2740, 0x451fe0; peer creation: 0x4e1360.
 use std::sync::{
     Mutex, MutexGuard, OnceLock,
