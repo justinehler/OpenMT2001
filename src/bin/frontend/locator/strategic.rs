@@ -304,16 +304,15 @@ impl State {
         }
         self.roster_pages[..i.roster_slots.len()].fill(NONE);
         let mut out = 0;
-        if let Some(current) = i.financial.current {
-            if i.financial
+        if let Some(current) = i.financial.current
+            && i.financial
                 .records
                 .get(current)
                 .ok_or("C current slot outside roster")?[0xc]
                 == 1
-            {
-                self.roster_pages[0] = u32::from(i.roster_slots[current]);
-                out = 1;
-            }
+        {
+            self.roster_pages[0] = u32::from(i.roster_slots[current]);
+            out = 1;
         }
         for (n, p) in i.financial.records.iter().enumerate() {
             if Some(n) != i.financial.current && p[0xc] == 1 {
@@ -402,9 +401,13 @@ impl State {
         Ok(())
     }
     fn recolor(&mut self, colors: &mut [u32; 600]) {
-        for n in 0..600 {
-            if self.input.building_active[n] != 0 {
-                colors[n] = self.input.owner_colors[n];
+        for ((color, &active), &owner_color) in colors
+            .iter_mut()
+            .zip(&self.input.building_active)
+            .zip(&self.input.owner_colors)
+        {
+            if active != 0 {
+                *color = owner_color;
             }
         }
         self.dirty_writeback = true;
@@ -1164,11 +1167,11 @@ impl Locator {
             counts: s.input.poll_queries[i][..32].try_into().unwrap(),
             residents: s.input.poll_queries[i][33],
         });
-        if s.poll.active != 0 {
-            if let Some(poll) = polls.get_mut(s.poll.category as usize) {
-                poll.counts.copy_from_slice(&s.poll.counters[..32]);
-                poll.residents = s.poll.counters[33];
-            }
+        if s.poll.active != 0
+            && let Some(poll) = polls.get_mut(s.poll.category as usize)
+        {
+            poll.counts.copy_from_slice(&s.poll.counters[..32]);
+            poll.residents = s.poll.counters[33];
         }
         self.polls = Some(polls);
         self.prestige = Some(crate::city_prestige::Prestige {

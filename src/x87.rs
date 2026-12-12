@@ -565,8 +565,10 @@ mod tests {
         let data = std::fs::read(crate::fixtures::path("NATIVE_X87_ARITHMETIC")).unwrap();
         assert_eq!(&data[..8], b"MTX87MUL");
         let mut words = data[8..]
-            .chunks_exact(4)
-            .map(|b| u32::from_le_bytes(b.try_into().unwrap()));
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|b| u32::from_le_bytes(*b));
         assert_eq!(words.next(), Some(0x037f));
         let cases = words.next().unwrap();
         assert!(cases > 2000);
@@ -654,8 +656,10 @@ mod tests {
         let data = std::fs::read(crate::fixtures::path("NATIVE_X87_ADD")).unwrap();
         assert_eq!(&data[..8], b"MTX87ADD");
         let mut words = data[8..]
-            .chunks_exact(4)
-            .map(|b| u32::from_le_bytes(b.try_into().unwrap()));
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|b| u32::from_le_bytes(*b));
         assert_eq!(words.next(), Some(0x37f));
         let cases = words.next().unwrap();
         assert!(cases > 2000);

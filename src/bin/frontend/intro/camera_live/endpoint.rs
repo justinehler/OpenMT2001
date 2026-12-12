@@ -5,10 +5,7 @@ use crate::live_host::camera_bridge::{
     self as bridge, Admission, Inbox, NativeOperation, Observation, Operation, Service,
     SessionServices, TaskEffect,
 };
-use openmt2001::camera::{
-    bank::{Capture, StrategicTransition},
-    primary::CursorRequest,
-};
+use openmt2001::camera::{bank::Capture, primary::CursorRequest};
 
 /// Scheduler operations are staged locally, never committed or sent as worker
 /// commands by these callbacks. A completed CentralTail releases them to

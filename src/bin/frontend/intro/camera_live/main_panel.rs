@@ -163,7 +163,7 @@ impl Access for ProcessTextAccess<'_> {
     }
 }
 #[derive(Clone, Debug)]
-pub(super) struct Prospective {
+pub(crate) struct Prospective {
     pub fonts: super::case_zero_text::Fonts,
     pub main: State,
     pub panel: Option<super::ui_graph::Panel>,

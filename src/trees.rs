@@ -340,7 +340,7 @@ impl Assets {
         if locators.vertex_count != 0 || locators.opaque_records_28.len() / 28 > CAPACITY {
             return Err("unsupported original tree locator model".into());
         }
-        let position = |record: &[u8]| -> Result<[f32; 3], String> {
+        let position = |record: &[u8; 28]| -> Result<[f32; 3], String> {
             let v = std::array::from_fn(|i| {
                 f32::from_le_bytes(record[i * 4..i * 4 + 4].try_into().unwrap())
             });
@@ -352,13 +352,17 @@ impl Assets {
         };
         let locators = locators
             .opaque_records_28
-            .chunks_exact(28)
+            .as_chunks::<28>()
+            .0
+            .iter()
             .map(position)
             .collect::<Result<_, _>>()?;
         let trunk = mesh(TRUNK_PATH)?;
         let attachments = trunk
             .opaque_records_28
-            .chunks_exact(28)
+            .as_chunks::<28>()
+            .0
+            .iter()
             .map(|record| {
                 Ok(Attachment {
                     position: position(record)?,

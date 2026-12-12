@@ -327,7 +327,7 @@ impl Prefix {
         let child0_preimage = p.cells().read(0x560920, 16)?.to_vec();
         p.construct_main(model)?;
         let owner = NEXT_OWNER
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |v| v.checked_add(1))
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |v| v.checked_add(1))
             .map_err(|_| "typed node owner identity exhausted")?;
         let root = NodeId { owner, slot: 0 };
         p.retain_main_node_owner(owner);
@@ -743,7 +743,7 @@ impl Product {
         self.increment(p, 0x41e122)?;
         let space = &d.space;
         self.text_mut(notice)?
-            .literal(fonts, &space, &[])
+            .literal(fonts, space, &[])
             .map_err(|e| format!("41e128 Notice Text/441770: {e}"))?;
         self.record(0x41e128, notice, Event::TextCall(0x441770));
         self.text_mut(notice)?.style440650(4, -999, -999);
@@ -1259,7 +1259,4 @@ mod tests;
 
 #[path = "main_property_construction.rs"]
 mod property;
-pub use property::{
-    Amount, AwaitingChild2, AwaitingChild5, AwaitingParentTail, ChildFive, ChildOne, ChildTwo,
-    CompletedMainLayout, SpecialList,
-};
+pub use property::{AwaitingChild2, AwaitingChild5, AwaitingParentTail, CompletedMainLayout};

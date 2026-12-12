@@ -185,7 +185,8 @@ pub fn owned_categories(player: &Player) -> Result<i32, String> {
         .bytes
         .get(0xaac..0xb3c)
         .ok_or("AI player lacks ownership groups")?
-        .chunks_exact(12)
+        .as_chunks::<12>()
+        .0
     {
         let mask = word(row, 8);
         for &id in &row[1..5] {
@@ -265,20 +266,14 @@ mod tests {
                 auxiliaries: vec![],
             };
             let categories: Box<[[u8; 380]; 52]> = before[2]
-                .chunks_exact(380)
-                .map(|b| b.try_into().unwrap())
-                .collect::<Vec<_>>()
+                .as_chunks::<380>()
+                .0
+                .to_vec()
                 .into_boxed_slice()
                 .try_into()
                 .unwrap();
-            let buildings: Vec<[u8; 916]> = before[3]
-                .chunks_exact(916)
-                .map(|b| b.try_into().unwrap())
-                .collect();
-            let businesses: Vec<[u8; 544]> = before[4]
-                .chunks_exact(544)
-                .map(|b| b.try_into().unwrap())
-                .collect();
+            let buildings: Vec<[u8; 916]> = before[3].as_chunks::<916>().0.to_vec();
+            let businesses: Vec<[u8; 544]> = before[4].as_chunks::<544>().0.to_vec();
             let result = match entry {
                 0x476920 => u32::from(utility_or_transport(&image, args[0]).unwrap()),
                 0x46e380 => group_size(&group(&image, args[0]).unwrap()) as u32,

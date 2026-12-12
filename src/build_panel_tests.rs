@@ -42,7 +42,7 @@ fn matches_native_placement_choices() {
     let word = |at| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
     assert_eq!(word(8), 0x037f);
     assert_eq!(bytes.len(), 16 + word(12) as usize * 56);
-    for row in bytes[16..].chunks_exact(56) {
+    for row in bytes[16..].as_chunks::<56>().0 {
         let w = |i: usize| u32::from_le_bytes(row[i * 4..i * 4 + 4].try_into().unwrap());
         let mut state = w(0);
         let counts = [w(1), w(2), w(3)].map(|value| value as usize);
@@ -89,7 +89,7 @@ fn original_grid_points() {
         b.len(),
         12 + u32::from_le_bytes(b[8..12].try_into().unwrap()) as usize * 864
     );
-    for row in b[12..].chunks_exact(864) {
+    for row in b[12..].as_chunks::<864>().0 {
         let word = |i: usize| u32::from_le_bytes(row[i * 4..i * 4 + 4].try_into().unwrap());
         let bounds =
             std::array::from_fn(|i| std::array::from_fn(|a| f32::from_bits(word(i * 3 + a))));
@@ -113,7 +113,7 @@ fn original_cell_centers() {
         b.len(),
         12 + u32::from_le_bytes(b[8..12].try_into().unwrap()) as usize * 904
     );
-    for row in b[12..].chunks_exact(904) {
+    for row in b[12..].as_chunks::<904>().0 {
         let word = |i: usize| u32::from_le_bytes(row[i * 4..i * 4 + 4].try_into().unwrap());
         let grid =
             std::array::from_fn(|i| [f32::from_bits(word(i * 2)), f32::from_bits(word(i * 2 + 1))]);
@@ -132,7 +132,7 @@ fn original_cell_picking() {
     assert_eq!(&b[..8], b"MTBLDPCK");
     let n = u32::from_le_bytes(b[8..12].try_into().unwrap()) as usize;
     assert_eq!(b.len(), 12 + n * 404);
-    for row in b[12..].chunks_exact(404) {
+    for row in b[12..].as_chunks::<404>().0 {
         let word = |i: usize| u32::from_le_bytes(row[i * 4..i * 4 + 4].try_into().unwrap());
         let centers =
             std::array::from_fn(|i| [f32::from_bits(word(i * 2)), f32::from_bits(word(i * 2 + 1))]);
@@ -152,7 +152,7 @@ fn original_planning_entry() {
     assert_eq!(&b[..8], b"MTBLDENT");
     let n = u32::from_le_bytes(b[8..12].try_into().unwrap()) as usize;
     assert_eq!(b.len(), 12 + n * 20);
-    for row in b[12..].chunks_exact(20) {
+    for row in b[12..].as_chunks::<20>().0 {
         let v: [u32; 5] =
             std::array::from_fn(|i| u32::from_le_bytes(row[i * 4..i * 4 + 4].try_into().unwrap()));
         let expected = if v[3] != 0 {
@@ -228,7 +228,7 @@ fn original_drag_rectangles() {
     assert_eq!(&b[..8], b"MTBLDREC");
     let n = u32::from_le_bytes(b[8..12].try_into().unwrap()) as usize;
     assert_eq!(b.len(), 12 + n * 24);
-    for row in b[12..].chunks_exact(24) {
+    for row in b[12..].as_chunks::<24>().0 {
         let values: [u32; 6] =
             std::array::from_fn(|i| u32::from_le_bytes(row[i * 4..i * 4 + 4].try_into().unwrap()));
         assert_eq!(

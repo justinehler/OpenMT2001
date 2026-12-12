@@ -739,7 +739,7 @@ fn actual_assets_entry_advances_once_and_failed_load_cannot_replace_published_as
     let mut missing = paths();
     missing.executable = profile_scratch.0.join("intentionally-missing-original.exe");
     if let Ok(replacement) = crate::intro::Assets::load(missing) {
-        published = Box::new(replacement);
+        *published = replacement;
         panic!("missing supplied PE unexpectedly published");
     }
     assert_eq!(published.reordered_main().unwrap().root(), root);

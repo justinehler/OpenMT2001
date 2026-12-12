@@ -466,9 +466,11 @@ pub fn capture_marvin(
     let bin = fs::read(language.content_join("tycoon.bin")).unwrap();
     let mut at = 0;
     let strings = off
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|length| {
-            let length = u16::from_le_bytes(length.try_into().unwrap()) as usize;
+            let length = u16::from_le_bytes(*length) as usize;
             let text = &bin[at..at + length];
             at += length;
             text
@@ -769,7 +771,7 @@ mod tests {
         assert_eq!(&fixture[..8], b"MTALPH01");
         let count = u32::from_le_bytes(fixture[8..12].try_into().unwrap()) as usize;
         assert_eq!(fixture.len(), 12 + count * 16);
-        for row in fixture[12..].chunks_exact(16) {
+        for row in fixture[12..].as_chunks::<16>().0 {
             let detail = u32::from_le_bytes(row[..4].try_into().unwrap());
             let depth = f32::from_le_bytes(row[4..8].try_into().unwrap());
             let flags = u32::from_le_bytes(row[8..12].try_into().unwrap());

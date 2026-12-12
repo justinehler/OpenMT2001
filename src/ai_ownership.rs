@@ -731,15 +731,9 @@ mod tests {
         assert_eq!(&bytes[..8], b"MTAIO001");
         assert_eq!(word(8), 8);
         let mut at = 12;
-        let businesses: Vec<[u8; 544]> = bytes[at..at + 600 * 544]
-            .chunks_exact(544)
-            .map(|r| r.try_into().unwrap())
-            .collect();
+        let businesses: Vec<[u8; 544]> = bytes[at..at + 600 * 544].as_chunks::<544>().0.to_vec();
         at += 600 * 544;
-        let buildings: Vec<[u8; 64]> = bytes[at..at + 600 * 64]
-            .chunks_exact(64)
-            .map(|r| r.try_into().unwrap())
-            .collect();
+        let buildings: Vec<[u8; 64]> = bytes[at..at + 600 * 64].as_chunks::<64>().0.to_vec();
         at += 600 * 64;
         let categories: [i16; 600] = std::array::from_fn(|i| {
             i16::from_le_bytes(bytes[at + i * 2..at + i * 2 + 2].try_into().unwrap())
@@ -775,10 +769,7 @@ mod tests {
                     assert_eq!(records[mode + 1].len(), usize::from(count) * 28);
                     BusinessList {
                         active_count,
-                        entries: records[mode + 1]
-                            .chunks_exact(28)
-                            .map(|r| r.try_into().unwrap())
-                            .collect(),
+                        entries: records[mode + 1].as_chunks::<28>().0.to_vec(),
                     }
                 }),
             }
@@ -887,13 +878,9 @@ mod tests {
                 if !phases[0][mode + 1].is_empty() {
                     let reference = 0x10020000 + mode as u32 * 0x10000;
                     crate::player_manager::put(&mut runtime.bytes, 0xb3c + mode * 4, reference);
-                    storage.lists.insert(
-                        reference,
-                        phases[0][mode + 1]
-                            .chunks_exact(28)
-                            .map(|r| r.try_into().unwrap())
-                            .collect(),
-                    );
+                    storage
+                        .lists
+                        .insert(reference, phases[0][mode + 1].as_chunks::<28>().0.to_vec());
                 }
             }
             let mut next = 0x10040000;

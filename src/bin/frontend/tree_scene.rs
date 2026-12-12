@@ -524,8 +524,8 @@ impl Layer {
                         let [x, y] = [[-1., -1.], [1., -1.], [1., 1.], [-1., 1.]][corner];
                         let [u, v] = [[0., 1.], [1., 1.], [1., 0.], [0., 0.]][corner];
                         draw.vertices.push([
-                            (f64::from(center[0]) + f64::from(x) * f64::from(point.radius)) as f32,
-                            (f64::from(center[1]) + f64::from(y) * f64::from(point.radius)) as f32,
+                            (f64::from(center[0]) + x * f64::from(point.radius)) as f32,
+                            (f64::from(center[1]) + y * f64::from(point.radius)) as f32,
                             center[2],
                             diffuse[0],
                             diffuse[1],
@@ -839,7 +839,7 @@ mod tests {
                 draw.vertices.len(),
                 draw.diffuse_alpha.as_ref().unwrap().len()
             );
-            for quad in draw.vertices.chunks_exact(6) {
+            for quad in draw.vertices.as_chunks::<6>().0 {
                 assert!(quad.iter().all(|v| v[2] == quad[0][2]));
                 assert_eq!(
                     quad.iter().map(|v| [v[6], v[7]]).collect::<Vec<_>>(),

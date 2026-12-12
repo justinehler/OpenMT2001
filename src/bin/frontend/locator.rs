@@ -6123,9 +6123,11 @@ mod tests {
         let bin = fs::read(language.join("tycoon.bin")).unwrap();
         let mut offset = 0;
         let strings = off
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|n| {
-                let len = u16::from_le_bytes(n.try_into().unwrap()) as usize;
+                let len = u16::from_le_bytes(*n) as usize;
                 let text = &bin[offset..offset + len];
                 offset += len;
                 text
@@ -8083,9 +8085,11 @@ mod ordinary_toolbar_assets_tests {
         let offsets = fs::read(language.join("tycoon.off")).unwrap();
         let mut at = 0;
         let strings = offsets
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|n| {
-                let end = at + u16::from_le_bytes(n.try_into().unwrap()) as usize;
+                let end = at + u16::from_le_bytes(*n) as usize;
                 let row = &bytes[at..end];
                 at = end;
                 row
@@ -8124,8 +8128,8 @@ mod ordinary_toolbar_assets_tests {
             6,
             "open side overlay contains no second body/title/base"
         );
-        assert_eq!(opened[0].vertices[0][0], 5.599999904632568_f32);
-        assert_eq!(assets.property_side_bounds[1][1], 77.5999984741211_f32);
+        assert_eq!(opened[0].vertices[0][0], 5.6_f32);
+        assert_eq!(assets.property_side_bounds[1][1], 77.6_f32);
         // A tutorial lock (DisableAllControls) keeps the normal look: the open
         // body's Information button keeps its selected backing and the others
         // their normal one, none disabled.

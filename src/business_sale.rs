@@ -172,7 +172,7 @@ fn matches_native_sale_producer() {
     let data = std::fs::read(crate::fixtures::path("NATIVE_BUSINESS_SALE_PRODUCER")).unwrap();
     assert_eq!(&data[..8], b"MTBSPR01");
     assert_eq!(word(&data, 8), 0x37f);
-    for row in data[16..].chunks_exact(64) {
+    for row in data[16..].as_chunks::<64>().0 {
         let mut packet = row[8..36].try_into().unwrap();
         Command {
             business: word(row, 0),
@@ -203,7 +203,7 @@ fn matches_native_sales() {
         }
     }
     fn rows<const N: usize>(b: &[u8]) -> Vec<[u8; N]> {
-        b.chunks_exact(N).map(|r| r.try_into().unwrap()).collect()
+        b.as_chunks::<N>().0.to_vec()
     }
     let exe = std::fs::read(crate::fixtures::path("EXE")).unwrap();
     let image = PeImage::parse(&exe).unwrap();

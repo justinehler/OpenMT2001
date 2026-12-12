@@ -494,7 +494,7 @@ fn matches_native_business_ranking() {
         }
     }
     fn rows<const N: usize>(b: &[u8]) -> Vec<[u8; N]> {
-        b.chunks_exact(N).map(|v| v.try_into().unwrap()).collect()
+        b.as_chunks::<N>().0.to_vec()
     }
     let data = std::fs::read(crate::fixtures::path("NATIVE_AI_BUSINESS_RANKING")).unwrap();
     let exe = std::fs::read(crate::fixtures::path("EXE")).unwrap();
@@ -546,7 +546,9 @@ fn matches_native_business_ranking() {
         let residents = crate::economy::ResidentAccounts {
             active_count: h[5],
             nodes: blobs[10]
-                .chunks_exact(336)
+                .as_chunks::<336>()
+                .0
+                .iter()
                 .map(|b| {
                     crate::resident::Resident::from_pool_bytes(
                         b[..0x14a].try_into().unwrap(),
@@ -555,8 +557,10 @@ fn matches_native_business_ranking() {
                 })
                 .collect(),
             accounts: blobs[11]
-                .chunks_exact(144)
-                .map(|b| crate::resident::SpendingAccount::from_bytes(b.try_into().unwrap()))
+                .as_chunks::<144>()
+                .0
+                .iter()
+                .map(|b| crate::resident::SpendingAccount::from_bytes(*b))
                 .collect(),
         };
         let w = World {

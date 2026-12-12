@@ -181,7 +181,7 @@ impl Assets {
             .blocks
             .iter()
             .filter(|block| block.flags & 3 == 0)
-            .zip(ground.vertices.chunks_exact_mut(6))
+            .zip(ground.vertices.as_chunks_mut::<6>().0)
         {
             let color = colors.map_or(block.pavement_color, |colors| colors[block.id]);
             for vertex in vertices {
@@ -256,7 +256,9 @@ mod tests {
         assert_eq!(&native[..8], b"MTSTRAT1");
         assert_eq!((word(8), word(12), word(16)), (2019, 61, 0x037f));
         let events = native[24..24 + word(20) as usize * 12]
-            .chunks_exact(12)
+            .as_chunks::<12>()
+            .0
+            .iter()
             .map(|bytes| {
                 std::array::from_fn::<_, 3, _>(|i| {
                     u32::from_le_bytes(bytes[i * 4..i * 4 + 4].try_into().unwrap())

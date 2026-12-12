@@ -817,7 +817,7 @@ impl Topology {
         let mut businesses = Vec::with_capacity(600);
         let mut enabled = Vec::with_capacity(600);
         let mut attributes = Vec::with_capacity(600);
-        for prefix in save.building_prefixes()?.chunks_exact(0x40) {
+        for prefix in save.building_prefixes()?.as_chunks::<0x40>().0 {
             let index = i32::from_le_bytes(prefix[0x1c..0x20].try_into().unwrap());
             let business = if index == -1 {
                 None

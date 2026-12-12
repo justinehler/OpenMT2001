@@ -1799,9 +1799,11 @@ mod tutorial_title_tests {
         let glyphs = std::fs::read(language.join("tycoon.bin")).unwrap();
         let mut at = 0usize;
         let rows = offsets
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|length| {
-                let end = at + u16::from_le_bytes(length.try_into().unwrap()) as usize;
+                let end = at + u16::from_le_bytes(*length) as usize;
                 let row = &glyphs[at..end];
                 at = end;
                 row
@@ -1923,8 +1925,10 @@ mod scenario_scroll_tests {
         assert_eq!(&fixture[..8], b"MTSCCP01");
         assert_eq!(fixture.len(), 8 + 32 + 12 * 4);
         let values: Vec<u32> = fixture[40..]
-            .chunks_exact(4)
-            .map(|word| u32::from_le_bytes(word.try_into().unwrap()))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|word| u32::from_le_bytes(*word))
             .collect();
         assert_eq!(&values[..7], &[242, 20, 98, 12, 17, 14, 0x874]);
         assert_eq!(
@@ -2704,10 +2708,8 @@ impl SinglePlayer {
         self.description_first = 0;
         self.pointer_position = None;
         // Sandbox opens straight onto Character Selection.
-        if sandbox {
-            if let Err(error) = self.load_roster() {
-                self.fail(error);
-            }
+        if sandbox && let Err(error) = self.load_roster() {
+            self.fail(error);
         }
     }
     /// Original 0x4a8420 runs as Character Selection opens: it clears all six
@@ -3177,11 +3179,11 @@ impl SinglePlayer {
         } else if self.character_screen {
             match i {
                 0 => {
-                    if self.custom.is_some() {
-                        if let Err(e) = self.custom_roster() {
-                            self.fail(e);
-                            return;
-                        }
+                    if self.custom.is_some()
+                        && let Err(e) = self.custom_roster()
+                    {
+                        self.fail(e);
+                        return;
                     }
                     let Some(catalog) = self.catalog.clone() else {
                         self.fail("Selected profile catalog is unavailable".into());
@@ -3297,8 +3299,9 @@ impl SinglePlayer {
             && self.pointer_position.is_some_and(|p| p[0] < 320.)
         {
             let max = self.custom_list_limit();
-            let c = self.custom.as_mut().unwrap();
-            c.first = (c.first as i32 + delta).clamp(0, max as i32) as usize;
+            if let Some(c) = self.custom.as_mut() {
+                c.first = (c.first as i32 + delta).clamp(0, max as i32) as usize;
+            }
             return;
         }
         let scenario_text = if !self.tutorial_screen && !self.character_screen {
@@ -4038,9 +4041,11 @@ mod preferred_flow_tests {
         let glyphs = std::fs::read(language.join("tycoon.bin")).unwrap();
         let mut at = 0;
         let rows = offsets
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|b| {
-                let end = at + u16::from_le_bytes(b.try_into().unwrap()) as usize;
+                let end = at + u16::from_le_bytes(*b) as usize;
                 let row = &glyphs[at..end];
                 at = end;
                 row
@@ -4773,9 +4778,11 @@ mod campaign_description_tests {
             assert_eq!(off.len() % 2, 0);
             let mut at = 0;
             let strings = off
-                .chunks_exact(2)
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .map(|n| {
-                    let end = at + usize::from(u16::from_le_bytes(n.try_into().unwrap()));
+                    let end = at + usize::from(u16::from_le_bytes(*n));
                     let row = bin.get(at..end).unwrap().to_vec();
                     at = end;
                     row

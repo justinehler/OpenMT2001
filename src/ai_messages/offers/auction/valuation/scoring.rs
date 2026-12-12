@@ -572,16 +572,16 @@ fn matches_native_complete_valuation() {
         let status: &[u8; 6] = take(&mut data, 6).try_into().unwrap();
         let sentinel = take(&mut data, 1)[0];
         let categories: Box<[[u8; 380]; 52]> = take(&mut data, 52 * 380)
-            .chunks_exact(380)
-            .map(|r| r.try_into().unwrap())
-            .collect::<Vec<_>>()
+            .as_chunks::<380>()
+            .0
+            .to_vec()
             .into_boxed_slice()
             .try_into()
             .unwrap();
         let mut buildings = vec![[0u8; 916]; 600];
         for (out, b) in buildings
             .iter_mut()
-            .zip(take(&mut data, 16 * 916).chunks_exact(916))
+            .zip(take(&mut data, 16 * 916).as_chunks::<916>().0)
         {
             out.copy_from_slice(b);
         }
@@ -589,7 +589,7 @@ fn matches_native_complete_valuation() {
         let mut businesses = vec![[0u8; 544]; 600];
         for (out, b) in businesses
             .iter_mut()
-            .zip(take(&mut data, 16 * 544).chunks_exact(544))
+            .zip(take(&mut data, 16 * 544).as_chunks::<544>().0)
         {
             out.copy_from_slice(b);
         }
@@ -599,12 +599,16 @@ fn matches_native_complete_valuation() {
         }));
         let utilities = std::array::from_fn(|_| f32::from_bits(word(take(&mut data, 4), 0)));
         let nodes = take(&mut data, 36 * 330)
-            .chunks_exact(330)
-            .map(|r| crate::resident::Resident::from_bytes(r.try_into().unwrap()))
+            .as_chunks::<330>()
+            .0
+            .iter()
+            .map(|r| crate::resident::Resident::from_bytes(*r))
             .collect();
         let accounts = take(&mut data, 36 * 144)
-            .chunks_exact(144)
-            .map(|r| crate::resident::SpendingAccount::from_bytes(r.try_into().unwrap()))
+            .as_chunks::<144>()
+            .0
+            .iter()
+            .map(|r| crate::resident::SpendingAccount::from_bytes(*r))
             .collect();
         let residents = ResidentAccounts {
             active_count: 36,

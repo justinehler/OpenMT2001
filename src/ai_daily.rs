@@ -95,7 +95,9 @@ fn matches_native_daily() {
             at += n;
         }
         let mut players: Vec<_> = blobs[0]
-            .chunks_exact(0x1e50)
+            .as_chunks::<0x1e50>()
+            .0
+            .iter()
             .enumerate()
             .map(|(i, b)| Player {
                 reference: 0x10010000 + i as u32 * 0x2000,
@@ -104,10 +106,10 @@ fn matches_native_daily() {
             })
             .collect();
         let mut storage = crate::ai_ownership::Storage::default();
-        for (i, b) in blobs[1].chunks_exact(6 * 28).enumerate() {
+        for (i, b) in blobs[1].as_chunks::<{ 6 * 28 }>().0.iter().enumerate() {
             storage.lists.insert(
                 0x10030000 + i as u32 * 0x1000,
-                b.chunks_exact(28).map(|r| r.try_into().unwrap()).collect(),
+                b.as_chunks::<28>().0.to_vec(),
             );
         }
         advance(&mut players, &mut storage).unwrap();

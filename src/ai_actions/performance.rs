@@ -205,45 +205,21 @@ mod tests {
                 bytes: b[0].to_vec(),
                 auxiliaries: vec![],
             };
-            let rows: Vec<[u8; 28]> = b[1]
-                .chunks_exact(28)
-                .map(|x| x.try_into().unwrap())
-                .collect();
+            let rows: Vec<[u8; 28]> = b[1].as_chunks::<28>().0.to_vec();
             let mut ownership = crate::ai_ownership::Storage {
                 lists: std::collections::BTreeMap::from([(0x10030000, rows)]),
             };
-            let businesses: Vec<[u8; 544]> = b[2]
-                .chunks_exact(544)
-                .map(|x| x.try_into().unwrap())
-                .collect();
-            let buildings: Vec<[u8; 916]> = b[3]
-                .chunks_exact(916)
-                .map(|x| x.try_into().unwrap())
-                .collect();
-            let categories = b[4]
-                .chunks_exact(380)
-                .map(|x| x.try_into().unwrap())
-                .collect::<Vec<_>>()
-                .try_into()
-                .unwrap();
-            let catalog = BusinessCatalog::from_rows(
-                b[5].chunks_exact(116)
-                    .map(|x| x.try_into().unwrap())
-                    .collect::<Vec<_>>()
-                    .try_into()
-                    .unwrap(),
-            );
+            let businesses: Vec<[u8; 544]> = b[2].as_chunks::<544>().0.to_vec();
+            let buildings: Vec<[u8; 916]> = b[3].as_chunks::<916>().0.to_vec();
+            let categories = b[4].as_chunks::<380>().0.to_vec().try_into().unwrap();
+            let catalog =
+                BusinessCatalog::from_rows(b[5].as_chunks::<116>().0.to_vec().try_into().unwrap());
             let products = std::array::from_fn(|i| {
                 std::array::from_fn(|j| {
                     [word(b[6], i * 48 + j * 8), word(b[6], i * 48 + j * 8 + 4)]
                 })
             });
-            let commodities = b[7]
-                .chunks_exact(28)
-                .map(|x| x.try_into().unwrap())
-                .collect::<Vec<_>>()
-                .try_into()
-                .unwrap();
+            let commodities = b[7].as_chunks::<28>().0.to_vec().try_into().unwrap();
             let world = World {
                 catalog: &catalog,
                 products: &products,

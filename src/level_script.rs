@@ -823,7 +823,7 @@ mod registration_tests {
         assert_eq!(&bytes[..8], b"MTFORA01");
         assert_eq!(word(&bytes, 8), 0x037f);
         assert_eq!(bytes.len(), 16 + word(&bytes, 12) as usize * 40);
-        for (case, row) in bytes[16..].chunks_exact(40).enumerate() {
+        for (case, row) in bytes[16..].as_chunks::<40>().0.iter().enumerate() {
             let id = word(row, 0);
             let player = f64::from_le_bytes(row[4..12].try_into().unwrap());
             let delta = f64::from_le_bytes(row[12..20].try_into().unwrap());
@@ -978,7 +978,7 @@ mod tutorial_owner_tests {
         runtime
             .register_coerced("ProbeBuildType", 736, "N")
             .unwrap();
-        for (index, case) in bytes[12..].chunks_exact(13).enumerate() {
+        for (index, case) in bytes[12..].as_chunks::<13>().0.iter().enumerate() {
             let value = f64::from_le_bytes(case[..8].try_into().unwrap());
             let numeric = case[8] != 0;
             let expected = i32::from_le_bytes(case[9..13].try_into().unwrap());

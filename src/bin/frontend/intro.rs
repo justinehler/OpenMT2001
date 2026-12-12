@@ -105,10 +105,10 @@ fn update_locator_financial(
     locator: &mut Option<crate::locator::Locator>,
     status: &crate::live_host::Status,
 ) -> Result<(), String> {
-    if let (Some(locator), Some(snapshot)) = (locator, status.financial.as_ref()) {
-        if !locator.activity_watched() {
-            locator.apply_financial_snapshot(snapshot.clone())?;
-        }
+    if let (Some(locator), Some(snapshot)) = (locator, status.financial.as_ref())
+        && !locator.activity_watched()
+    {
+        locator.apply_financial_snapshot(snapshot.clone())?;
     }
     Ok(())
 }
@@ -339,14 +339,13 @@ impl Assets {
                     &mut ui_images,
                 )?,
             );
-            let main_prefix =
-                camera_live::main_construction::CompletedMainLayout::continue_parent_tail(
-                    &mut parent_tail,
-                    &mut ui_text,
-                    navigator.process_primitives_mut(),
-                    &mut ui_images,
-                )?;
-            main_prefix
+
+            camera_live::main_construction::CompletedMainLayout::continue_parent_tail(
+                &mut parent_tail,
+                &mut ui_text,
+                navigator.process_primitives_mut(),
+                &mut ui_images,
+            )?
         };
         let tooltip = crate::tooltip::Tooltip::load_shared(
             &index,
@@ -1536,7 +1535,7 @@ enum FreshRequest {
 }
 #[path = "intro/scene_inputs.rs"]
 mod scene_inputs;
-struct Inspection {
+pub(crate) struct Inspection {
     navigator_input: Option<crate::live_host::navigator_input::Ui>,
     citizen: citizen::State,
     tutorial_start: camera_producer::TutorialStart,
@@ -2063,10 +2062,10 @@ impl Intro {
             }
             Ok(())
         })();
-        if let Err(error) = &result {
-            if let Some(process) = &self.process_frontend {
-                process.borrow_mut().fail(error.clone());
-            }
+        if let Err(error) = &result
+            && let Some(process) = &self.process_frontend
+        {
+            process.borrow_mut().fail(error.clone());
         }
         result
     }

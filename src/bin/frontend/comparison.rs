@@ -1477,9 +1477,11 @@ mod tests {
         let bin = std::fs::read(language.join("tycoon.bin")).unwrap();
         let mut offset = 0;
         let strings: Vec<_> = off
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|n| {
-                let len = u16::from_le_bytes(n.try_into().unwrap()) as usize;
+                let len = u16::from_le_bytes(*n) as usize;
                 let text = &bin[offset..offset + len];
                 offset += len;
                 text

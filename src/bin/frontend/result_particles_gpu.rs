@@ -359,7 +359,7 @@ mod tests {
             (image.width, image.height, image.header[0]),
             (128, 128, 0x8000)
         );
-        assert!(image.texels.chunks_exact(4).all(|p| p[3] == 255));
+        assert!(image.texels.as_chunks::<4>().0.iter().all(|p| p[3] == 255));
         for (x, y) in [(0, 0), (127, 0), (0, 127), (127, 127)] {
             assert_eq!(
                 &image.texels[(y * 128 + x) * 4..(y * 128 + x + 1) * 4],
@@ -981,7 +981,9 @@ mod tests {
         let frame = reader.next_frame(&mut pixels).unwrap();
         assert!(
             pixels[..frame.buffer_size()]
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .any(|pixel| pixel[..3] != [6, 9, 13])
         );
     }

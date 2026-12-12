@@ -243,6 +243,21 @@ impl Assets {
     }
 }
 
+// Inert resources for CPU input routing; never rendered or played.
+#[cfg(any(test, feature = "test-support"))]
+impl Assets {
+    pub fn routing_test_fixture() -> Self {
+        Self {
+            border: Default::default(),
+            pages: Default::default(),
+            tab: Default::default(),
+            strings: Default::default(),
+            labels: Default::default(),
+            root_bounds: std::array::from_fn(|_| Default::default()),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -365,9 +380,11 @@ mod tests {
         let strings = fs::read(language.join("tycoon.bin")).unwrap();
         let mut at = 0;
         let strings = offsets
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|n| {
-                let end = at + u16::from_le_bytes(n.try_into().unwrap()) as usize;
+                let end = at + u16::from_le_bytes(*n) as usize;
                 let text = &strings[at..end];
                 at = end;
                 text
@@ -413,21 +430,6 @@ mod tests {
                     &format!("{path}-{}.png", u8::from(settled)),
                 );
             }
-        }
-    }
-}
-
-// Inert resources for CPU input routing; never rendered or played.
-#[cfg(any(test, feature = "test-support"))]
-impl Assets {
-    pub fn routing_test_fixture() -> Self {
-        Self {
-            border: Default::default(),
-            pages: Default::default(),
-            tab: Default::default(),
-            strings: Default::default(),
-            labels: Default::default(),
-            root_bounds: std::array::from_fn(|_| Default::default()),
         }
     }
 }

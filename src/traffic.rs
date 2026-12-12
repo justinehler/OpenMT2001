@@ -1307,10 +1307,7 @@ mod tests {
         for case in 0..word(8) {
             let mut signals = super::Signals::from_v14(&image, word(at)).unwrap();
             at += 4;
-            let mut lanes: Vec<[u8; 32]> = data[at..at + 96]
-                .chunks_exact(32)
-                .map(|r| r.try_into().unwrap())
-                .collect();
+            let mut lanes: Vec<[u8; 32]> = data[at..at + 96].as_chunks::<32>().0.to_vec();
             at += 96;
             signals.advance(&mut lanes);
             assert_eq!(signals.counter, word(at), "case {case} counter");

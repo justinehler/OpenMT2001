@@ -652,7 +652,7 @@ fn raw_capture_is_exact_and_does_not_run_central_or_publish_pending_save() {
         |worker, initial, property| {
             worker
                 .request(Operation::Install {
-                    capture: initial.clone(),
+                    capture: initial,
                     admission: Admission::default(),
                     property: Some(property),
                 })

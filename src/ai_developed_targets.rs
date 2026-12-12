@@ -420,7 +420,7 @@ fn matches_native_developed_targets() {
         }
     }
     fn rows<const N: usize>(b: &[u8]) -> Vec<[u8; N]> {
-        b.chunks_exact(N).map(|r| r.try_into().unwrap()).collect()
+        b.as_chunks::<N>().0.to_vec()
     }
     let data = std::fs::read(crate::fixtures::path("NATIVE_AI_DEVELOPED_TARGETS")).unwrap();
     let exe = std::fs::read(crate::fixtures::path("EXE")).unwrap();

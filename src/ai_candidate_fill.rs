@@ -274,20 +274,21 @@ mod tests {
             let profiles = vec![pairs[1].0.try_into().unwrap()];
             let categories: Box<[[u8; 380]; 52]> = pairs[2]
                 .0
-                .chunks_exact(380)
-                .map(|b| b.try_into().unwrap())
-                .collect::<Vec<_>>()
+                .as_chunks::<380>()
+                .0
+                .to_vec()
                 .into_boxed_slice()
                 .try_into()
                 .unwrap();
-            let buildings: Vec<[u8; 916]> = pairs[3]
-                .0
-                .chunks_exact(916)
-                .map(|b| b.try_into().unwrap())
-                .collect();
+            let buildings: Vec<[u8; 916]> = pairs[3].0.as_chunks::<916>().0.to_vec();
             // The fixture snapshots exactly the native active prefix.
-            let resident_kinds: Vec<u32> =
-                pairs[4].0.chunks_exact(336).map(|r| word(r, 0)).collect();
+            let resident_kinds: Vec<u32> = pairs[4]
+                .0
+                .as_chunks::<336>()
+                .0
+                .iter()
+                .map(|r| word(r, 0))
+                .collect();
             // The observation's category records begin at their kind byte.
             let data = crate::game_data::testing::original_with_category_kinds(
                 &original,

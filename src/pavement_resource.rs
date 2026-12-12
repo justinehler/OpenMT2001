@@ -170,7 +170,7 @@ impl Directory {
     pub fn install(loaded: LoadedPavement) -> Result<Self> {
         let id = DirectoryId(
             NEXT_DIRECTORY
-                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |v| v.checked_add(1))
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |v| v.checked_add(1))
                 .map_err(|_| "pavement directory identity exhausted")?,
         );
         let mut owner = Self {

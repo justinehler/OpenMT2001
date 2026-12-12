@@ -176,8 +176,8 @@ mod tests {
             let mut rows = BTreeMap::new();
             for _ in 0..self.word() {
                 let a = self.word();
-                for (i, b) in self.blob().chunks_exact(12).enumerate() {
-                    rows.insert(a + i as u32 * 12, b.try_into().unwrap());
+                for (i, b) in self.blob().as_chunks::<12>().0.iter().enumerate() {
+                    rows.insert(a + i as u32 * 12, *b);
                 }
             }
             (p, rows)
@@ -200,9 +200,11 @@ mod tests {
             };
             let mut records: BTreeMap<u32, [u8; 12]> = r
                 .blob()
-                .chunks_exact(12)
+                .as_chunks::<12>()
+                .0
+                .iter()
                 .enumerate()
-                .map(|(i, b)| (0x10030000 + i as u32 * 12, b.try_into().unwrap()))
+                .map(|(i, b)| (0x10030000 + i as u32 * 12, *b))
                 .collect();
             let proposal = r.take(12).try_into().unwrap();
             let n = r.word();

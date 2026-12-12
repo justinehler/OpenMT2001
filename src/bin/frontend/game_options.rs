@@ -78,14 +78,18 @@ fn options_mesh_triangles<'a>(
     positions: &'a [[f32; 3]],
     indices: &'a [usize],
 ) -> impl Iterator<Item = [usize; 3]> + 'a {
-    indices.chunks_exact(3).filter_map(move |triangle| {
-        let ids = [triangle[0], triangle[1], triangle[2]];
-        let [a, b, c] = ids.map(|id| [positions[id][0], -positions[id][1]]);
-        let area = (f64::from(b[0]) - f64::from(a[0])) * (f64::from(c[1]) - f64::from(a[1]))
-            - (f64::from(b[1]) - f64::from(a[1])) * (f64::from(c[0]) - f64::from(a[0]));
-        // Degenerates have no raster area; do not introduce an epsilon.
-        (area.is_finite() && area < 0.).then_some(ids)
-    })
+    indices
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .filter_map(move |triangle| {
+            let ids = [triangle[0], triangle[1], triangle[2]];
+            let [a, b, c] = ids.map(|id| [positions[id][0], -positions[id][1]]);
+            let area = (f64::from(b[0]) - f64::from(a[0])) * (f64::from(c[1]) - f64::from(a[1]))
+                - (f64::from(b[1]) - f64::from(a[1])) * (f64::from(c[0]) - f64::from(a[0]));
+            // Degenerates have no raster area; do not introduce an epsilon.
+            (area.is_finite() && area < 0.).then_some(ids)
+        })
 }
 
 impl Assets {
@@ -713,11 +717,8 @@ mod mesh_culling_tests {
         }
         // All layout boxes remain queryable from the original mesh. Only
         // their raster triangles are filtered; these bounds are not rebuilt.
-        for part_id in 0..14 {
-            let points = mesh.parts[part_id]
-                .vertex_indices()
-                .map(|i| pos[i])
-                .collect::<Vec<_>>();
+        for (part, region) in mesh.parts[..14].iter().zip(&regions[..14]) {
+            let points = part.vertex_indices().map(|i| pos[i]).collect::<Vec<_>>();
             let bounds = points.iter().fold(
                 [
                     f32::INFINITY,
@@ -734,7 +735,7 @@ mod mesh_culling_tests {
                     ]
                 },
             );
-            assert_eq!(regions[part_id].bounds, bounds);
+            assert_eq!(region.bounds, bounds);
         }
         for (slot, button) in [
             Button::Continue,
@@ -757,7 +758,9 @@ mod mesh_culling_tests {
         assert!(
             background.textures[0]
                 .texels
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .all(|pixel| pixel[3] == 128)
         );
         for part in 3..14 {

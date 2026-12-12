@@ -113,11 +113,7 @@ fn matches_native_business_choice() {
             auxiliaries: vec![],
         };
         let after = r.blob();
-        let categories: Vec<[u8; 380]> = r
-            .blob()
-            .chunks_exact(380)
-            .map(|b| b.try_into().unwrap())
-            .collect();
+        let categories: Vec<[u8; 380]> = r.blob().as_chunks::<380>().0.to_vec();
         let mut trace = vec![];
         for _ in 0..count {
             let h: [u32; 4] = std::array::from_fn(|_| r.word());

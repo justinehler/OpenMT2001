@@ -585,11 +585,7 @@ mod tests {
                 auxiliaries: vec![],
             };
             let mut profiles = [r.blob().try_into().unwrap()];
-            let categories: Vec<[u8; 0x17c]> = r
-                .blob()
-                .chunks_exact(0x17c)
-                .map(|s| s.try_into().unwrap())
-                .collect();
+            let categories: Vec<[u8; 0x17c]> = r.blob().as_chunks::<0x17c>().0.to_vec();
             let after = r.blob();
             let pa = r.blob();
             let ca = r.blob();

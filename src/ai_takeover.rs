@@ -127,7 +127,7 @@ fn matches_native_takeovers() {
         }
     }
     fn rows<const N: usize>(b: &[u8]) -> Vec<[u8; N]> {
-        b.chunks_exact(N).map(|r| r.try_into().unwrap()).collect()
+        b.as_chunks::<N>().0.to_vec()
     }
     let data = std::fs::read(crate::fixtures::path("NATIVE_AI_TAKEOVER")).unwrap();
     let mut r = R(&data);
@@ -142,7 +142,9 @@ fn matches_native_takeovers() {
         let packets: Vec<_> = (0..h[4]).map(|_| r.word()).collect();
         let calls: Vec<_> = (0..h[5]).map(|_| r.word()).collect();
         let players: Vec<_> = b[0]
-            .chunks_exact(0x2000)
+            .as_chunks::<0x2000>()
+            .0
+            .iter()
             .enumerate()
             .map(|(i, b)| Player {
                 reference: 0x10010000 + i as u32 * 0x2000,

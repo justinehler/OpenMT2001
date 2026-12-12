@@ -1067,7 +1067,7 @@ mod mode13_tests {
         assert_eq!(word(8), 240);
         assert_eq!(data.len(), 12 + 240 * 76);
         let mut count = 0;
-        for (index, row) in data[12..].chunks_exact(76).enumerate() {
+        for (index, row) in data[12..].as_chunks::<76>().0.iter().enumerate() {
             let w = |at| u32::from_le_bytes(row[at..at + 4].try_into().unwrap());
             let f = |at| f32::from_bits(w(at));
             if w(0) != 13 {
@@ -1487,9 +1487,9 @@ mod mode12_tests {
         assert!(p.mode12(i, &mut t).unwrap().is_empty());
         assert_eq!(t.calls, vec![('c', 0), ('s', 0)]);
         assert_eq!(p.view().desired, [[35.5, 120., 6.5], [35., 0.25, 7.5]]);
-        for at in 0..196 {
+        for (at, (&actual, &expected)) in p.raw[..196].iter().zip(&before[..196]).enumerate() {
             if !(0x34..0x38).contains(&at) && !(0x3c..0x4c).contains(&at) {
-                assert_eq!(p.raw[at], before[at], "unexpected write at {at:x}");
+                assert_eq!(actual, expected, "unexpected write at {at:x}");
             }
         }
     }

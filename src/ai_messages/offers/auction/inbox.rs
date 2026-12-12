@@ -326,9 +326,9 @@ fn matches_native_inbox() {
         let auction = take(128).try_into().unwrap();
         let message = take(48).try_into().unwrap();
         let categories: Box<[[u8; 380]; 52]> = take(52 * 380)
-            .chunks_exact(380)
-            .map(|b| b.try_into().unwrap())
-            .collect::<Vec<_>>()
+            .as_chunks::<380>()
+            .0
+            .to_vec()
             .into_boxed_slice()
             .try_into()
             .unwrap();

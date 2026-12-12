@@ -132,7 +132,7 @@ fn accepted_rectangle_reserves_before_queue_and_blocks_second_packet() {
 fn ai_producer_packet_uses_real_split_owner_table_and_inbox_tail() {
     let mut categories = [[0; 380]; 52];
     categories[3][0x9c + 2] = 9;
-    let mut players = vec![player(0, true), player(1, true), player(2, true)];
+    let mut players = [player(0, true), player(1, true), player(2, true)];
     //An existing inbox node tests append/link mutation, not a test-only notice.
     let first_ref = 0x21000000;
     put(&mut players[1].bytes, 0x214, 1);

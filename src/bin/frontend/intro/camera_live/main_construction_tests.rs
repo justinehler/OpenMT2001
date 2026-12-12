@@ -439,8 +439,9 @@ fn actual_image_dimensions_ordinals_and_scale_stores_change_the_produced_bounds(
     assert_eq!(overlay.icon, Some(images.id(0x68af44).unwrap()));
     let mut bad_index = input.index.clone();
     bad_index.entries.retain(|e| {
-        e.path.replace('\\', "/").to_ascii_lowercase()
-            != images.path.replace('\\', "/").to_ascii_lowercase()
+        !e.path
+            .replace('\\', "/")
+            .eq_ignore_ascii_case(&images.path.replace('\\', "/"))
     });
     assert!(
         Images::load(&input.exe, &bad_index, &input.archive, [640, 480])

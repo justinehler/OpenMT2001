@@ -180,31 +180,13 @@ mod tests {
             };
             let profiles = vec![r.blob().try_into().unwrap()];
             let category = r.blob().try_into().unwrap();
-            let buildings: Vec<[u8; 916]> = r
-                .blob()
-                .chunks_exact(916)
-                .map(|b| b.try_into().unwrap())
-                .collect();
-            let businesses: Vec<[u8; 544]> = r
-                .blob()
-                .chunks_exact(544)
-                .map(|b| b.try_into().unwrap())
-                .collect();
+            let buildings: Vec<[u8; 916]> = r.blob().as_chunks::<916>().0.to_vec();
+            let businesses: Vec<[u8; 544]> = r.blob().as_chunks::<544>().0.to_vec();
             let catalog = BusinessCatalog::from_rows(
-                r.blob()
-                    .chunks_exact(116)
-                    .map(|b| b.try_into().unwrap())
-                    .collect::<Vec<_>>()
-                    .try_into()
-                    .unwrap(),
+                r.blob().as_chunks::<116>().0.to_vec().try_into().unwrap(),
             );
-            let commodities: [[u8; 28]; 32] = r
-                .blob()
-                .chunks_exact(28)
-                .map(|b| b.try_into().unwrap())
-                .collect::<Vec<_>>()
-                .try_into()
-                .unwrap();
+            let commodities: [[u8; 28]; 32] =
+                r.blob().as_chunks::<28>().0.to_vec().try_into().unwrap();
             let product_bytes = r.blob();
             let products = std::array::from_fn(|i| {
                 std::array::from_fn(|j| {

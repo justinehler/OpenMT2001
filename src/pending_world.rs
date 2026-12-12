@@ -64,8 +64,10 @@ impl State {
             return Err("pending-world blob must contain0xe04 bytes".into());
         }
         let words: Vec<_> = bytes
-            .chunks_exact(4)
-            .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|b| u32::from_le_bytes(*b))
             .collect();
         Ok(Self {
             count: words[0],
@@ -309,10 +311,7 @@ mod tests {
             self.take(n as usize);
         }
         fn buildings(&mut self) -> Vec<Building> {
-            self.take(600 * 916)
-                .chunks_exact(916)
-                .map(|r| r.try_into().unwrap())
-                .collect()
+            self.take(600 * 916).as_chunks::<916>().0.to_vec()
         }
         fn state(&mut self) -> (State, Vec<Building>) {
             let mut state = State::from_bytes(self.take(0xe04)).unwrap();

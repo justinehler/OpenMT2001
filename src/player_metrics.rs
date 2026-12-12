@@ -362,7 +362,7 @@ mod reset_tests {
         }
     }
     fn rows<const N: usize>(b: &[u8]) -> Vec<[u8; N]> {
-        b.chunks_exact(N).map(|v| v.try_into().unwrap()).collect()
+        b.as_chunks::<N>().0.to_vec()
     }
     #[test]
     #[ignore = "requires original whole metric reset fixture"]
@@ -397,7 +397,9 @@ mod reset_tests {
                 rent: f32::from_bits(word(b[0], 0x168)),
             };
             let players: Vec<_> = b[3]
-                .chunks_exact(0x1e50)
+                .as_chunks::<0x1e50>()
+                .0
+                .iter()
                 .enumerate()
                 .map(|(i, b)| Player {
                     reference: 0x10010000 + i as u32 * 0x1e50,
@@ -409,7 +411,9 @@ mod reset_tests {
             let residents = crate::economy::ResidentAccounts {
                 active_count,
                 nodes: b[4]
-                    .chunks_exact(336)
+                    .as_chunks::<336>()
+                    .0
+                    .iter()
                     .map(|b| crate::resident::Resident::from_bytes(b[..330].try_into().unwrap()))
                     .collect(),
                 accounts: vec![],

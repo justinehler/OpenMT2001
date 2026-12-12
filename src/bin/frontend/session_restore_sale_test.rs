@@ -19,9 +19,7 @@ impl<'a> Reader<'a> {
 }
 fn rows<const N: usize>(bytes: &[u8]) -> Vec<[u8; N]> {
     bytes
-        .chunks_exact(N)
-        .map(|row| row.try_into().unwrap())
-        .collect()
+        .as_chunks::<N>().0.to_vec()
 }
 #[test]
 #[ignore = "requires original saved business-sale stream fixture"]

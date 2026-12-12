@@ -341,10 +341,10 @@ impl Route {
         if let Some(binding) = self.binding.take() {
             self.music.0.set(false);
             binding.mailbox.retire();
-            if let Some(effects) = &mut self.effects {
-                if let Err(error) = effects.retire(binding.mailbox.id) {
-                    self.failure = Some(error);
-                }
+            if let Some(effects) = &mut self.effects
+                && let Err(error) = effects.retire(binding.mailbox.id)
+            {
+                self.failure = Some(error);
             }
         }
         self.pending.clear();

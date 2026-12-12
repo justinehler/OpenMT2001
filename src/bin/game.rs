@@ -11,7 +11,7 @@ use openmt2001::{
 };
 // Panel and report state that moved into the library (#99).
 #[cfg(test)]
-use openmt2001::{auction_controls, auction_labels};
+use openmt2001::auction_controls;
 use openmt2001::{city_people, player_info};
 // The acyclic interface layer lives in crates/frontend (#99); kept nameable
 // as crate::<module> in the binary.

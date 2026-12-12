@@ -125,10 +125,13 @@ pub fn set_build_times(
     let elapsed = delta
         .wrapping_mul(625)
         .wrapping_add(integer(2).wrapping_mul(10));
-    for (destination, value) in
-        row.chunks_exact_mut(4)
-            .zip([elapsed, integer(3), integer(5), integer(7), integer(9)])
-    {
+    for (destination, value) in row.as_chunks_mut::<4>().0.iter_mut().zip([
+        elapsed,
+        integer(3),
+        integer(5),
+        integer(7),
+        integer(9),
+    ]) {
         destination.copy_from_slice(&value.to_le_bytes());
     }
     Ok(())
