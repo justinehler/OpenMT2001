@@ -249,6 +249,18 @@ impl PreparedWrite {
         step("flush staging file", file.flush())?;
         step("sync staging file", file.as_file().sync_all())
     }
+    pub(crate) fn verify_staging_exists(&self) -> io::Result<()> {
+        let path = self
+            .temporary
+            .as_ref()
+            .ok_or_else(|| io::Error::other("Staging file already closed"))?
+            .path();
+        let metadata = step("inspect staging file", fs::symlink_metadata(path))?;
+        if !metadata.file_type().is_file() {
+            return Err(io::Error::other("Staging file is no longer a regular file"));
+        }
+        Ok(())
+    }
     #[cfg(test)]
     pub(crate) fn staging_path(&self) -> &Path {
         self.temporary.as_ref().unwrap().path()
@@ -352,6 +364,33 @@ pub fn remove(destination: &Path) -> io::Result<()> {
     sync_directory(&directory)
 }
 
+/// Atomically move `source` onto `destination` within the same storage
+/// directory. Callers must already hold the directory lock (for example via a
+/// live `PreparedWrite`) and validate that neither path is a symlink/directory.
+pub(crate) fn replace_file(source: &Path, destination: &Path) -> io::Result<()> {
+    source_paths::check(source)?;
+    source_paths::check(destination)?;
+    for path in [source, destination] {
+        let name = path
+            .file_name()
+            .ok_or_else(|| io::Error::other("File has no name"))?;
+        if name == LOCK || name == STAGING {
+            return Err(io::Error::other("File name is reserved for engine storage"));
+        }
+    }
+    #[cfg(windows)]
+    {
+        step(
+            "rotate storage file",
+            windows::publish(source, destination, true),
+        )
+    }
+    #[cfg(not(windows))]
+    {
+        step("rotate storage file", fs::rename(source, destination))
+    }
+}
+
 pub fn write(destination: &Path, bytes: &[u8]) -> io::Result<()> {
     write_with(destination, bytes, || Ok(()))
 }
@@ -403,7 +442,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let directory = root.path().join("saves");
         fs::create_dir(&directory).unwrap();
-        for _ in 0..2 {
+        for step in 0..2 {
             fs::write(directory.join(STAGING), []).unwrap();
             let path = crate::save_menu::PreparedAutosave::prepare(root.path())
                 .unwrap()
@@ -414,7 +453,12 @@ mod tests {
                 fs::canonicalize(&directory).unwrap()
             );
             assert_eq!(fs::read(path).unwrap(), invented_save());
-            assert_eq!(entries(&directory), [LOCK, "autosave.sav"]);
+            let expected: &[&str] = if step == 0 {
+                &[LOCK, "autosave.sav"]
+            } else {
+                &[LOCK, "autosave-2.sav", "autosave.sav"]
+            };
+            assert_eq!(entries(&directory), expected);
         }
     }
 

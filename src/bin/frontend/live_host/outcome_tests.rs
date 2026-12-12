@@ -116,6 +116,8 @@ fn city(
         housing_settings: openmt2001::housing::Settings::from_parameters("", image).unwrap(),
         routes: world.category_routes(board),
         bindings: vec![],
+        binding_index: Default::default(),
+        chains_scratch: std::array::from_fn(|_| Vec::new()),
         animations: Default::default(),
         animation_settings: openmt2001::resident::ResidentAnimationSettings::from_image(image)
             .unwrap(),

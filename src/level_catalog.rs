@@ -402,10 +402,10 @@ mod tests {
             let w = |i| u32::from_le_bytes(b[i..i + 4].try_into().unwrap());
             Catalog {
                 levels: b[12..]
-                    .chunks_exact(RECORD_SIZE)
-                    .map(|b| Level {
-                        bytes: b.try_into().unwrap(),
-                    })
+                    .as_chunks::<RECORD_SIZE>()
+                    .0
+                    .iter()
+                    .map(|b| Level { bytes: *b })
                     .collect(),
                 selected: w(4).checked_sub(1).map(|i| i as usize),
                 difficulty: w(8),

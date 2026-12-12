@@ -64,17 +64,14 @@ fn matches_native_live_elimination() {
                 })
                 .collect(),
         };
-        let mut categories: Vec<[u8; 380]> = before[7]
-            .chunks_exact(380)
-            .map(|b| b.try_into().unwrap())
-            .collect();
+        let mut categories: Vec<[u8; 380]> = before[7].as_chunks::<380>().0.to_vec();
         let mut businesses = vec![[0; 544]; 600];
-        for (i, b) in before[8].chunks_exact(544).enumerate() {
-            businesses[i] = b.try_into().unwrap();
+        for (i, b) in before[8].as_chunks::<544>().0.iter().enumerate() {
+            businesses[i] = *b;
         }
         let mut buildings = vec![[0; 916]; 600];
-        for (i, b) in before[9].chunks_exact(916).enumerate() {
-            buildings[i] = b.try_into().unwrap();
+        for (i, b) in before[9].as_chunks::<916>().0.iter().enumerate() {
+            buildings[i] = *b;
         }
         let mut controller = admission::Controller {
             record: before[10].try_into().unwrap(),

@@ -712,10 +712,7 @@ fn assemble_with_style_internal(
                 if business_info.len() != 45 * 0x74 {
                     return Err("saved business catalog length".into());
                 }
-                let rows = business_info
-                    .chunks_exact(0x74)
-                    .map(|r| r.try_into().unwrap())
-                    .collect::<Vec<[u8; 0x74]>>();
+                let rows = business_info.as_chunks::<0x74>().0.to_vec();
                 saved_business_catalog = Some(crate::business_pool::BusinessCatalog::from_rows(
                     rows.try_into()
                         .map_err(|_| "saved business catalog length")?,
@@ -1171,7 +1168,7 @@ fn assemble_with_style_internal(
         let uvs: Vec<_> = facade.iter().map(|v| v.uv).collect();
         let secondary_uvs: Vec<_> = facade.iter().map(|v| v.secondary_uv).collect();
         let mut facade_parts = BTreeMap::<usize, Vec<[u32; 3]>>::new();
-        for (quad, vertices) in facade.chunks_exact(4).enumerate() {
+        for (quad, vertices) in facade.as_chunks::<4>().0.iter().enumerate() {
             let triangles = facade_parts
                 .entry(vertices[0].material_offset as usize)
                 .or_default();
@@ -1834,7 +1831,9 @@ fn assemble_with_style_internal(
                         if let (Some(light), Some(palette)) = (&light, &palette) {
                             Some(
                                 mesh.normal_bytes
-                                    .chunks_exact(12)
+                                    .as_chunks::<12>()
+                                    .0
+                                    .iter()
                                     .map(|b| {
                                         let normal = std::array::from_fn(|i| {
                                             f32::from_le_bytes(
@@ -5118,7 +5117,7 @@ mod tests {
         assert_eq!(&b[..8], b"MTBLIGHT");
         let count = u32::from_le_bytes(b[8..12].try_into().unwrap()) as usize;
         assert_eq!(b.len(), 12 + count * 28);
-        for row in b[12..].chunks_exact(28) {
+        for row in b[12..].as_chunks::<28>().0 {
             let value = |at| f32::from_le_bytes(row[at..at + 4].try_into().unwrap());
             let pose = super::BuildingPose {
                 translation: [0.; 3],

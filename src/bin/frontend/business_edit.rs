@@ -288,7 +288,7 @@ mod tests {
         assert_eq!(&bytes[..8], b"MTBEDT01");
         let count = u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize;
         assert_eq!(bytes.len(), 12 + count * 1092);
-        for (i, case) in bytes[12..].chunks_exact(1092).enumerate() {
+        for (i, case) in bytes[12..].as_chunks::<1092>().0.iter().enumerate() {
             let apartment = case[0] != 0;
             let increase = case[1] != 0;
             let slot = usize::from(case[2]);

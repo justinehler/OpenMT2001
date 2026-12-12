@@ -126,7 +126,7 @@ fn matches_native_conversion_producer() {
     let d = std::fs::read(crate::fixtures::path("NATIVE_BUSINESS_CONVERSION_PRODUCER")).unwrap();
     assert_eq!(&d[..8], b"MTBCPR01");
     assert_eq!(word(&d, 8), 0x37f);
-    for r in d[16..].chunks_exact(76) {
+    for r in d[16..].as_chunks::<76>().0 {
         let mut b = r[12..44].try_into().unwrap();
         Command {
             kind: word(r, 0),
@@ -144,7 +144,7 @@ fn matches_native_conversion_fit() {
     let d = std::fs::read(crate::fixtures::path("NATIVE_BUSINESS_CONVERSION_FIT")).unwrap();
     assert_eq!(&d[..8], b"MTBCFIT1");
     assert_eq!(word(&d, 8), 0x37f);
-    for (i, r) in d[16..].chunks_exact(1036).enumerate() {
+    for (i, r) in d[16..].as_chunks::<1036>().0.iter().enumerate() {
         let actual = match fits(r[4..920].try_into().unwrap(), r[920..].try_into().unwrap()) {
             Ok(v) => u32::from(v),
             Err(_) => 2,
@@ -172,7 +172,7 @@ fn matches_native_conversion_entry() {
         }
     }
     fn rows<const N: usize>(b: &[u8]) -> Vec<[u8; N]> {
-        b.chunks_exact(N).map(|r| r.try_into().unwrap()).collect()
+        b.as_chunks::<N>().0.to_vec()
     }
     let exe = std::fs::read(crate::fixtures::path("EXE")).unwrap();
     let image = PeImage::parse(&exe).unwrap();

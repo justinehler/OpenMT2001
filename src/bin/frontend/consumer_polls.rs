@@ -252,8 +252,10 @@ mod tests {
                 .enumerate()
             {
                 let expected: Vec<_> = fixture[at..at + 68]
-                    .chunks_exact(2)
-                    .map(|b| u16::from_le_bytes(b.try_into().unwrap()))
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|b| u16::from_le_bytes(*b))
                     .collect();
                 assert_eq!(
                     poll.counts.as_slice(),
@@ -273,7 +275,9 @@ mod tests {
                     u32::from_le_bytes(fixture[at..at + 4].try_into().unwrap()) as usize;
                 at += 4;
                 let expected: Vec<_> = fixture[at..at + row_count * 8]
-                    .chunks_exact(8)
+                    .as_chunks::<8>()
+                    .0
+                    .iter()
                     .map(|b| {
                         (
                             u32::from_le_bytes(b[..4].try_into().unwrap()),

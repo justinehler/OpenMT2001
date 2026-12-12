@@ -44,6 +44,20 @@ impl Report {
     pub fn live_rows(world: &crate::level_startup::World) -> Result<Vec<Row>, String> {
         Self::live_rows_from_pool(&world.ledgers.residents)
     }
+    /// Aggregate live resident category counts without formatting percentages,
+    /// allowing callers to reuse cached [`Row`] vectors when counts are unchanged.
+    pub fn live_counts(
+        world: &crate::level_startup::World,
+    ) -> Result<(u32, [[u32; 3]; 3]), String> {
+        let count = world.ledgers.residents.active_count as usize;
+        let nodes = world
+            .ledgers
+            .residents
+            .nodes
+            .get(..count)
+            .ok_or("live People active count outside pool")?;
+        Self::counts_from_nodes(nodes.iter().map(|r| r.as_bytes()))
+    }
     fn live_rows_from_pool(
         residents: &crate::economy::ResidentAccounts,
     ) -> Result<Vec<Row>, String> {
@@ -54,7 +68,9 @@ impl Report {
             .ok_or("live People active count outside pool")?;
         Ok(Self::from_nodes(nodes.iter().map(|r| r.as_bytes()))?.rows)
     }
-    pub fn from_nodes<'a>(nodes: impl Iterator<Item = &'a [u8; 0x14a]>) -> Result<Self, String> {
+    fn counts_from_nodes<'a>(
+        nodes: impl Iterator<Item = &'a [u8; 0x14a]>,
+    ) -> Result<(u32, [[u32; 3]; 3]), String> {
         let mut total = 0u32;
         let mut counts = [[0u32; 3]; 3];
         for node in nodes {
@@ -85,11 +101,15 @@ impl Report {
                 _ => 0,
             }] += 1;
         }
-        let mut rows = vec![Row {
+        Ok((total, counts))
+    }
+    pub fn rows_from_counts(total: u32, counts: [[u32; 3]; 3]) -> Result<Vec<Row>, String> {
+        let mut rows = Vec::with_capacity(16);
+        rows.push(Row {
             style: 0,
             label: 1453,
             value: total as i32,
-        }];
+        });
         for (group, (title, labels)) in counts.into_iter().zip([
             (1454, [1455, 1456, 1457]),
             (1458, [1459, 1460, 1461]),
@@ -134,9 +154,13 @@ impl Report {
                 });
             }
         }
+        Ok(rows)
+    }
+    pub fn from_nodes<'a>(nodes: impl Iterator<Item = &'a [u8; 0x14a]>) -> Result<Self, String> {
+        let (total, counts) = Self::counts_from_nodes(nodes)?;
         Ok(Self {
             initialized: false,
-            rows,
+            rows: Self::rows_from_counts(total, counts)?,
             markers: vec![],
         })
     }

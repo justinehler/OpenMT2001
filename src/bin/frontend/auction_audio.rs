@@ -48,8 +48,10 @@ fn pcm16(path: &Path) -> Result<Vec<f32>, String> {
         ));
     }
     Ok(bytes[44..44 + length]
-        .chunks_exact(2)
-        .map(|sample| f32::from(i16::from_le_bytes(sample.try_into().unwrap())) / 32768.)
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|sample| f32::from(i16::from_le_bytes(*sample)) / 32768.)
         .collect())
 }
 

@@ -25,7 +25,12 @@ impl Report {
             return Err("utility building table size".into());
         }
         let businesses: Vec<_> = economy.businesses().map(|b| b.bytes.as_slice()).collect();
-        let buildings: Vec<_> = table[..0x9600].chunks_exact(64).collect();
+        let buildings: Vec<_> = table[..0x9600]
+            .as_chunks::<64>()
+            .0
+            .iter()
+            .map(<[u8; 64]>::as_slice)
+            .collect();
         let rates = std::array::from_fn(|i| economy.utility_rates(i as u32).unwrap());
         Self::from_records(
             save.players()?.len(),
@@ -1381,7 +1386,7 @@ mod tests {
             at += n + 32;
             let file = ["OPENMT2001_SAVE_ONE", "OPENMT2001_SAVE_TWO"]
                 .into_iter()
-                .map(|k| openmt2001::fixtures::path(k))
+                .map(openmt2001::fixtures::path)
                 .find(|p| p.file_name().unwrap() == name)
                 .unwrap_or_else(|| path.parent().unwrap().join(name));
             let save = std::fs::read(file).unwrap();

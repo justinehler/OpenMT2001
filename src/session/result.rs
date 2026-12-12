@@ -367,10 +367,9 @@ impl Session<'_> {
                             .result_presentation
                             .as_ref()
                             .is_some_and(|result| result.sequence != Sequence::Lose)
+                        && self.world.clock.hour() != 21
                     {
-                        if self.world.clock.hour() != 21 {
-                            return Err("result hub Calendar setter did not select hour21".into());
-                        }
+                        return Err("result hub Calendar setter did not select hour21".into());
                     }
                 } else {
                     let handled = self

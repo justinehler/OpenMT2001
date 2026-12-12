@@ -8,10 +8,12 @@ pub(super) mod management;
 mod scene_mouse;
 
 impl Intro {
-    /// Engine controls consume events before either original Settings route.
+    /// Engine controls consume events before menu and city routes (`F10` panel
+    /// anywhere in menus or live city, plus global `F3` FPS overlay toggle).
     /// Physical process input is still sampled by App before this modal route.
     pub(crate) fn engine_settings_event(
         &mut self,
+        presenter: &impl crate::frame_target::FramePresenter,
         event: &winit::event::WindowEvent,
         size: [u32; 2],
     ) -> bool {
@@ -33,15 +35,16 @@ impl Intro {
             }
             return end_failure::consumes(event);
         }
+        use crate::engine_settings_ui::KeyAction;
         use winit::{
             event::{ElementState, MouseButton, WindowEvent},
-            keyboard::{KeyCode, PhysicalKey},
+            keyboard::{Key, KeyCode, NamedKey, PhysicalKey},
         };
         match event {
             WindowEvent::CursorMoved { position, .. } => {
                 let [x, y, width, height] = crate::present::ui_rect(size, self.frame_layout);
                 let scale = [width / 640., height / 480.];
-                self.engine_page
+                self.engine_settings_ui
                     .pointer((scale[0] > 0. && scale[1] > 0.).then(|| {
                         [
                             (position.x as f32 - x) / scale[0],
@@ -53,31 +56,42 @@ impl Intro {
                 return false;
             }
             WindowEvent::CursorLeft { .. } => {
-                self.engine_page.pointer(None);
-                return self.engine_page.visible();
+                self.engine_settings_ui.pointer(None);
+                return self.engine_settings_ui.visible();
             }
             _ => (),
         }
-        let settings_visible = if let Some(view) = &self.inspection {
-            view.settings_visible()
-        } else {
-            self.menu
-                .as_ref()
-                .is_some_and(|menu| menu.settings.page.is_some())
-        };
+        // Global F3 toggle for the corner FPS/frame-time HUD (works anywhere).
         if let WindowEvent::KeyboardInput {
             event,
             is_synthetic: false,
             ..
         } = event
-            && event.physical_key == PhysicalKey::Code(KeyCode::F10)
+            && (event.physical_key == PhysicalKey::Code(KeyCode::F3)
+                || event.logical_key == Key::Named(NamedKey::F3))
             && event.state == ElementState::Pressed
             && !event.repeat
-            && !self.engine_page.visible()
-            && settings_visible
+        {
+            let apply = self
+                .engine_settings_ui
+                .toggle_fps_overlay(&self.engine_store);
+            self.apply_engine_live(presenter, size, apply);
+            return true;
+        }
+        // Open F10 engine settings anywhere in menus or live city.
+        if let WindowEvent::KeyboardInput {
+            event,
+            is_synthetic: false,
+            ..
+        } = event
+            && (event.physical_key == PhysicalKey::Code(KeyCode::F10)
+                || event.logical_key == Key::Named(NamedKey::F10))
+            && event.state == ElementState::Pressed
+            && !event.repeat
+            && !self.engine_settings_ui.visible()
             && self.loading.is_none()
         {
-            self.engine_page.open();
+            self.engine_settings_ui.open();
             // Retire any held original action before the modal takes input.
             if let Some(view) = &mut self.inspection {
                 view.settings_menu.cancel_input();
@@ -87,13 +101,10 @@ impl Intro {
             }
             return true;
         }
-        if !self.engine_page.visible() {
+        if !self.engine_settings_ui.visible() {
             return false;
         }
-        let previous_fog = self.engine_page.settings.fog;
-        let previous_turbo = self.engine_page.settings.turbo_speed;
-        let previous_modern_camera = self.engine_page.settings.modern_camera;
-        let previous_preset = self.engine_page.settings.preset;
+        let mut live_apply = crate::engine_settings_ui::LiveApply::default();
         let consumed = match event {
             WindowEvent::KeyboardInput {
                 event,
@@ -101,58 +112,110 @@ impl Intro {
                 ..
             } => {
                 if !is_synthetic && event.state == ElementState::Pressed && !event.repeat {
-                    match event.physical_key {
-                        PhysicalKey::Code(KeyCode::F10 | KeyCode::Escape) => {
-                            let result = self.engine_page.close_with_store(&self.engine_store);
-                            if let Err(error) = result {
-                                eprintln!("Engine settings: {error}");
-                                self.engine_page.error = Some(error.to_string());
-                            }
+                    let action = match (event.physical_key, &event.logical_key) {
+                        (PhysicalKey::Code(KeyCode::F10 | KeyCode::Escape), _)
+                        | (_, Key::Named(NamedKey::F10 | NamedKey::Escape)) => {
+                            Some(KeyAction::Close)
                         }
-                        PhysicalKey::Code(KeyCode::ArrowLeft) => self.engine_page.cycle(-1),
-                        PhysicalKey::Code(KeyCode::ArrowRight) => self.engine_page.cycle(1),
-                        PhysicalKey::Code(KeyCode::ArrowUp) => {
-                            let rows = crate::render_settings::EnginePage::LABELS.len();
-                            self.engine_page.selected =
-                                (self.engine_page.selected + rows - 1) % rows
-                        }
-                        PhysicalKey::Code(KeyCode::ArrowDown) => {
-                            let rows = crate::render_settings::EnginePage::LABELS.len();
-                            self.engine_page.selected = (self.engine_page.selected + 1) % rows
-                        }
-                        _ => (),
+                        (PhysicalKey::Code(KeyCode::ArrowUp), _)
+                        | (_, Key::Named(NamedKey::ArrowUp)) => Some(KeyAction::Up),
+                        (PhysicalKey::Code(KeyCode::ArrowDown), _)
+                        | (_, Key::Named(NamedKey::ArrowDown)) => Some(KeyAction::Down),
+                        (PhysicalKey::Code(KeyCode::ArrowLeft), _)
+                        | (_, Key::Named(NamedKey::ArrowLeft)) => Some(KeyAction::Left),
+                        (PhysicalKey::Code(KeyCode::ArrowRight), _)
+                        | (_, Key::Named(NamedKey::ArrowRight)) => Some(KeyAction::Right),
+                        (PhysicalKey::Code(KeyCode::Enter | KeyCode::NumpadEnter), _)
+                        | (_, Key::Named(NamedKey::Enter)) => Some(KeyAction::Confirm),
+                        _ => None,
+                    };
+                    if let Some(action) = action {
+                        live_apply = self
+                            .engine_settings_ui
+                            .handle_key(action, &self.engine_store);
                     }
                 }
                 true
             }
             WindowEvent::MouseInput { button, state, .. } => {
-                if *button == MouseButton::Left {
-                    self.engine_page.mouse(*state == ElementState::Pressed);
+                let down = *state == ElementState::Pressed;
+                match button {
+                    MouseButton::Left => {
+                        live_apply = self.engine_settings_ui.mouse_left(down, &self.engine_store);
+                    }
+                    MouseButton::Right => {
+                        live_apply = self
+                            .engine_settings_ui
+                            .mouse_right(down, &self.engine_store);
+                    }
+                    _ => (),
                 }
                 true
             }
             WindowEvent::MouseWheel { .. } | WindowEvent::Ime(_) => true,
             WindowEvent::Focused(false) => {
-                self.engine_page.cancel_press();
+                self.engine_settings_ui.cancel_press();
                 false
             }
             _ => false,
         };
-        // The page starts from the saved file, while the active renderer may
-        // have CLI overrides. Only an actual page edit replaces that choice.
-        let preset_changed =
-            self.engine_page.selected == 0 && self.engine_page.settings.preset != previous_preset;
-        if self.engine_page.settings.fog != previous_fog || preset_changed {
-            self.fog_enabled = self.engine_page.settings.fog;
-        }
-        if self.engine_page.settings.turbo_speed != previous_turbo || preset_changed {
-            let enabled = self.engine_page.settings.turbo_speed;
-            self.set_turbo_speed_enabled(enabled);
-        }
-        if self.engine_page.settings.modern_camera != previous_modern_camera || preset_changed {
-            self.set_modern_camera(self.engine_page.settings.modern_camera);
+        if live_apply.has_live_change() {
+            self.apply_engine_live(presenter, size, live_apply);
         }
         consumed
+    }
+
+    fn apply_engine_live(
+        &mut self,
+        presenter: &impl crate::frame_target::FramePresenter,
+        size: [u32; 2],
+        apply: crate::engine_settings_ui::LiveApply,
+    ) {
+        if let Some(mode) = apply.window_mode {
+            self.pending_window_mode = Some(mode);
+        }
+        if let Some(post_aa) = apply.post_aa {
+            self.post_aa = post_aa;
+            self.frame_target.set_post_aa(&self.renderer, post_aa);
+        }
+        if let Some(render_scale) = apply.render_scale {
+            self.render_scale = render_scale;
+            if !size.contains(&0) {
+                self.frame_target = FrameTarget::for_scale(
+                    presenter,
+                    &self.renderer,
+                    self.render_scale,
+                    self.frame_layout,
+                    size,
+                );
+                self.frame_target.set_post_aa(&self.renderer, self.post_aa);
+            }
+        }
+        if let Some(anisotropy) = apply.anisotropy {
+            self.renderer.set_surface_anisotropy(anisotropy);
+        }
+        if let Some(ui_filter) = apply.ui_filter {
+            self.renderer
+                .set_ui_mmpx(ui_filter == crate::render_settings::UiFilter::Mmpx2x);
+        }
+        if let Some(scale) = apply.draw_distance_scale {
+            let _ = self.assets.scene.set_draw_distance_scale(scale);
+            if let Some(view) = &mut self.inspection {
+                let _ = view.scene.set_draw_distance_scale(scale);
+            }
+        }
+        if let Some(fog) = apply.fog {
+            self.fog_enabled = fog;
+        }
+        if let Some(show) = apply.show_fps_overlay {
+            self.fps_overlay.set_enabled(show);
+        }
+        if let Some(enabled) = apply.turbo_speed {
+            self.set_turbo_speed_enabled(enabled);
+        }
+        if let Some(enabled) = apply.modern_camera {
+            self.set_modern_camera(enabled);
+        }
     }
     /// Record a window key event in the city's physical key history and say
     /// whether a city shortcut may act on it; see `city_keys`. Called for
@@ -344,6 +407,15 @@ impl Intro {
                 return Ok(());
             }
         }
+        if pressed && matches!(key, NamedKey::F5 | NamedKey::F9) {
+            let action = if key == NamedKey::F5 {
+                quicksave::Action::Save
+            } else {
+                quicksave::Action::Load
+            };
+            self.handle_quicksave_key(action);
+            return Ok(());
+        }
         if key == NamedKey::Escape && pressed {
             if let Some(view) = &mut self.inspection
                 && (view.planning.take().is_some() || view.planning_pending.take().is_some())
@@ -393,6 +465,22 @@ impl Intro {
             }
         }
         Ok(())
+    }
+    fn handle_quicksave_key(&mut self, action: quicksave::Action) {
+        let menu_profile_root = self.menu.as_ref().and_then(|m| m.current_save_root());
+        if let quicksave::Outcome::StartQuickLoad { path, profile_root } = quicksave::dispatch(
+            action,
+            &mut self.inspection,
+            menu_profile_root,
+            self.loading.is_some(),
+            self.pending_quicksave_load.is_some(),
+            &mut self.quicksave_banner,
+            Instant::now(),
+        ) {
+            self.pending_quicksave_load = Some((path, Some(profile_root)));
+            self.retire_inspection();
+            self.last_sample = None;
+        }
     }
     pub(crate) fn chat_text_focused(&self) -> bool {
         self.inspection
@@ -589,8 +677,7 @@ impl Intro {
             if let Some(menu) = &self.menu {
                 view.panel_pointer_feedback(menu);
             }
-            view.world_pointer = if self.frame_layout == crate::render_settings::FrameLayout::Aspect
-            {
+            view.world_pointer = if self.frame_layout.preserves_ui_aspect_over_world() {
                 world_pointer(position, size, self.frame_layout)
             } else {
                 None
@@ -906,7 +993,7 @@ impl Intro {
         // Opt-in modern camera smooth wheel zoom over the 3D city view when no
         // UI panel or scrollable list consumed the wheel event.
         if self.camera_physical.modern_camera()
-            && !self.engine_page.visible()
+            && !self.engine_settings_ui.visible()
             && let Some(view) = &self.inspection
             && !view.strategic
             && !view.modern_camera_blocked()

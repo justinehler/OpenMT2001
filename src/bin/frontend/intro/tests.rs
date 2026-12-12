@@ -379,11 +379,11 @@ fn supplied_normal_city_camera_matches_pe_fov_and_projection() {
         // Original004f1480 full-clip focal scales at53 degrees and4:3.
         // Specified viewport only; not a claim about the recording's aspect.
         assert!(
-            (matrix[5] - 2.0056954286f32).abs() < 0.000001,
+            (matrix[5] - 2.005_695_3_f32).abs() < 0.000001,
             "{key} vertical focal scale"
         );
         assert!(
-            (matrix[0] - 1.5042715714f32).abs() < 0.000001,
+            (matrix[0] - 1.504_271_6_f32).abs() < 0.000001,
             "{key} aspect scaling"
         );
         assert_eq!(
@@ -2502,7 +2502,7 @@ fn building_tree_saved_snapshot_retention() {
                 let state = session.models.tree_state.as_ref().unwrap().clone();
                 let revision = state.borrow().revision();
                 let mut seen = std::collections::BTreeSet::new();
-                for (&slot, _) in &session.models.bindings {
+                for &slot in session.models.bindings.keys() {
                     use openmt2001::trees::building::{OWNER_COUNT_OFFSET, OWNER_INDICES_OFFSET};
                     let record = &session.world.buildings[slot];
                     let word = |at| u32::from_le_bytes(record[at..at+4].try_into().unwrap()) as usize;
@@ -3035,7 +3035,7 @@ fn capture_static_details_against_fresh_city() {
             };
             let before_pixels = pixels(before_path);
             let after_pixels = pixels(after_path);
-            let changed = before_pixels.chunks_exact(4).zip(after_pixels.chunks_exact(4))
+            let changed = before_pixels.as_chunks::<4>().0.iter().zip(after_pixels.as_chunks::<4>().0)
                 .filter(|(before, after)| before[..3] != after[..3]).count();
             assert!(changed > 16, "static meshes changed only {changed} GPU pixels");
             eprintln!("Static capture: {removed_vertices} submitted vertices, {changed} changed pixels; focus {focus:?}");
@@ -5224,6 +5224,51 @@ fn frame_layout_aspect_city_pointer_keeps_ui_and_world_coordinates_separate() {
             internal_pointer(point, [1920, 1080], Stretch)
         );
     }
+}
+
+#[test]
+fn frame_layout_widescreen_city_pointer_separates_hud_and_picks_both_wings() {
+    use crate::render_settings::FrameLayout::{Stretch, Widescreen};
+    for (window, left_edge, right_edge, left_wing, right_wing) in [
+        ([1440, 900], 120., 1320., 30., 1410.),
+        ([3024, 1964], 202., 2821., 50., 2970.),
+        ([1920, 1080], 240., 1680., 100., 1820.),
+        ([2560, 1440], 320., 2240., 100., 2460.),
+        ([3440, 1440], 760., 2680., 150., 3290.),
+    ] {
+        let mid_y = window[1] as f64 * 0.5;
+        assert_eq!(
+            internal_pointer([left_edge, mid_y], window, Widescreen),
+            Some([0, 480])
+        );
+        assert_eq!(
+            internal_pointer([right_edge, mid_y], window, Widescreen),
+            Some([1280, 480])
+        );
+        assert_eq!(
+            internal_pointer([left_wing, mid_y], window, Widescreen),
+            None
+        );
+        assert_eq!(
+            internal_pointer([right_wing, mid_y], window, Widescreen),
+            None
+        );
+        for x in [left_wing, left_edge, right_edge, right_wing] {
+            assert_eq!(
+                world_pointer([x, mid_y], window, Widescreen),
+                internal_pointer([x, mid_y], window, Stretch),
+                "{window:?} x={x}"
+            );
+        }
+    }
+    assert_eq!(
+        internal_pointer([512., 384.], [1024, 768], Widescreen),
+        Some([640, 480])
+    );
+    assert_eq!(
+        world_pointer([512., 384.], [1024, 768], Widescreen),
+        Some([640, 480])
+    );
 }
 
 #[test]

@@ -1,5 +1,21 @@
 pub use openmt2001::session::result::*;
 
+// performance_tests.rs needs intro, so it builds with the game binary
+// (game.rs `fresh_city_result_host_tests`, #99).
+
+// The moved module's imports, for its tests' `use super::*`.
+#[cfg(test)]
+#[allow(unused_imports)]
+use super::{CommandAssets, Session};
+#[cfg(test)]
+#[allow(unused_imports)]
+use openmt2001::level_script::random::zero_to as random_zero_to;
+#[cfg(test)]
+#[allow(unused_imports)]
+use openmt2001::{
+    business_binding, level_script, level_startup, lua4::Value, outcome_notice::Sequence,
+};
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -52,8 +68,8 @@ mod tests {
         let glyphs = std::fs::read(language.join("tycoon.bin")).unwrap();
         let mut at = 0;
         let mut selected = Vec::new();
-        for (index, length) in lengths.chunks_exact(2).enumerate() {
-            let end = at + usize::from(u16::from_le_bytes(length.try_into().unwrap()));
+        for (index, length) in lengths.as_chunks::<2>().0.iter().enumerate() {
+            let end = at + usize::from(u16::from_le_bytes(*length));
             if (1767..=1769).contains(&index) {
                 selected.push(glyphs[at..end].to_vec());
             }
@@ -313,18 +329,3 @@ mod tests {
             .unwrap();
     }
 }
-// performance_tests.rs needs intro, so it builds with the game binary
-// (game.rs `fresh_city_result_host_tests`, #99).
-
-// The moved module's imports, for its tests' `use super::*`.
-#[cfg(test)]
-#[allow(unused_imports)]
-use super::{CommandAssets, Session};
-#[cfg(test)]
-#[allow(unused_imports)]
-use openmt2001::level_script::random::zero_to as random_zero_to;
-#[cfg(test)]
-#[allow(unused_imports)]
-use openmt2001::{
-    business_binding, level_script, level_startup, lua4::Value, outcome_notice::Sequence,
-};

@@ -778,40 +778,18 @@ mod tests {
                 bytes: r.blob().to_vec(),
                 auxiliaries: vec![],
             };
-            let buildings: Vec<[u8; 0x394]> = r
-                .blob()
-                .chunks_exact(0x394)
-                .map(|b| b.try_into().unwrap())
-                .collect();
-            let businesses: Vec<[u8; 544]> = r
-                .blob()
-                .chunks_exact(544)
-                .map(|b| b.try_into().unwrap())
-                .collect();
-            let categories: Vec<[u8; 0x17c]> = r
-                .blob()
-                .chunks_exact(0x17c)
-                .map(|b| b.try_into().unwrap())
-                .collect();
+            let buildings: Vec<[u8; 0x394]> = r.blob().as_chunks::<0x394>().0.to_vec();
+            let businesses: Vec<[u8; 544]> = r.blob().as_chunks::<544>().0.to_vec();
+            let categories: Vec<[u8; 0x17c]> = r.blob().as_chunks::<0x17c>().0.to_vec();
             let catalog = BusinessCatalog::from_rows(
-                r.blob()
-                    .chunks_exact(116)
-                    .map(|b| b.try_into().unwrap())
-                    .collect::<Vec<_>>()
-                    .try_into()
-                    .unwrap(),
+                r.blob().as_chunks::<116>().0.to_vec().try_into().unwrap(),
             );
             let raw = r.blob();
             let products = std::array::from_fn(|i| {
                 std::array::from_fn(|j| [word(raw, i * 48 + j * 8), word(raw, i * 48 + j * 8 + 4)])
             });
-            let commodities: [[u8; 28]; 32] = r
-                .blob()
-                .chunks_exact(28)
-                .map(|b| b.try_into().unwrap())
-                .collect::<Vec<_>>()
-                .try_into()
-                .unwrap();
+            let commodities: [[u8; 28]; 32] =
+                r.blob().as_chunks::<28>().0.to_vec().try_into().unwrap();
             let expected = r.blob();
             let world = World {
                 buildings: &buildings,

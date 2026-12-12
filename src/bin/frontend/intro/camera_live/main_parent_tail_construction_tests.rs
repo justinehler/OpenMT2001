@@ -681,7 +681,7 @@ fn actual_assets_retains_layout_and_process_runtime_activity_then_rejects_failed
     let mut bad = paths(profile_scratch.0.clone(), save_scratch.0.clone());
     bad.executable = profile_scratch.0.join("absent-tail-original.exe");
     if let Ok(replacement) = crate::intro::Assets::load(bad) {
-        published = Box::new(replacement);
+        *published = replacement;
         panic!("missing original published")
     }
     assert_eq!(published.reordered_main().unwrap().root(), root);

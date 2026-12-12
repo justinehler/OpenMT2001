@@ -954,7 +954,7 @@ mod tests {
 
     #[test]
     fn frame_layout_wide_projection_picks_the_right_edge() {
-        use crate::render_settings::FrameLayout::{Aspect, Stretch};
+        use crate::render_settings::FrameLayout::{Aspect, Stretch, Widescreen};
         use glam::{Mat4, Vec3, Vec4};
         use openmt2001::camera;
         let sample = openmt2001::flyby::CameraSample {
@@ -963,7 +963,7 @@ mod tests {
             up: [0., 1., 0.],
             vertical_fov: openmt2001::gameplay_values::camera::CITY_VERTICAL_FOV,
         };
-        for layout in [Stretch, Aspect] {
+        for layout in [Stretch, Aspect, Widescreen] {
             let size = crate::frame_target::world_logical_size([1920, 1080], layout);
             let [near, far] = camera::city_clip(sample.eye[1]).unwrap();
             let projection =
@@ -1005,6 +1005,61 @@ mod tests {
                 matrix.inverse() * Vec4::new(clip.x / clip.w, clip.y / clip.w, clip.z / clip.w, 1.);
             assert!((restored.x / restored.w - x).abs() < 0.1);
             assert!((restored.z / restored.w - 800.).abs() < 0.1);
+        }
+    }
+
+    #[test]
+    fn frame_layout_widescreen_picks_left_and_right_wings_across_all_aspect_ratios() {
+        use crate::render_settings::FrameLayout::Widescreen;
+        use glam::{Mat4, Vec3};
+        use openmt2001::camera;
+        let sample = openmt2001::flyby::CameraSample {
+            eye: [0., 100., 0.],
+            target: [0., 100., 1.],
+            up: [0., 1., 0.],
+            vertical_fov: openmt2001::gameplay_values::camera::CITY_VERTICAL_FOV,
+        };
+        let [near, far] = camera::city_clip(sample.eye[1]).unwrap();
+        let view =
+            Mat4::from_cols_array(&camera::view_with_up(sample.eye, sample.target, sample.up));
+        for window in [
+            [1440, 900],  // 16:10
+            [3024, 1964], // 14" MacBook Pro Retina (2x)
+            [1920, 1080], // 16:9
+            [2560, 1440], // 16:9 QHD
+            [3440, 1440], // 21:9 ultrawide
+            [1024, 768],  // 4:3
+        ] {
+            let size = crate::frame_target::world_logical_size(window, Widescreen);
+            let projection =
+                camera::projection_for_size(sample.vertical_fov, near, far, size, [0., 1., 0., 1.])
+                    .unwrap();
+            let matrix = Mat4::from_cols_array(&projection) * view;
+            let frustum = CategoryFrustum::with_distance_scale(sample, 1., size).unwrap();
+            // Test left wing (-0.92 NDC), center (0.0 NDC), and right wing (+0.92 NDC).
+            for ndc_x in [-0.92_f32, 0.0, 0.92] {
+                let x = ndc_x * 800. / projection[0];
+                let (bounds, visible) = frustum.category(0, [x, 800.], Some(200.)).unwrap();
+                assert!(visible, "{window:?} ndc_x={ndc_x}");
+                let clip = matrix * Vec3::new(x, 100., 800.).extend(1.);
+                let ui = [(clip.x / clip.w + 1.) * 640., (1. - clip.y / clip.w) * 480.];
+                let point = world_pointer(ui.map(|v| v.round() as i32), size);
+                let categories = [openmt2001::picking::QueryCategory {
+                    bounds,
+                    visible,
+                    buildings: vec![],
+                }];
+                let hit = openmt2001::picking::hover(
+                    &frustum.projection,
+                    &PickingBoxFaces::authored(),
+                    &categories,
+                    None,
+                    point,
+                )
+                .unwrap()
+                .expect("widescreen mouse pick must hit target in wing");
+                assert_eq!(hit.category, 0, "{window:?} ndc_x={ndc_x}");
+            }
         }
     }
 

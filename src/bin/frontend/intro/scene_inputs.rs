@@ -376,14 +376,14 @@ impl SceneInputs {
             )
         };
 
-        if let Some(process) = &self.process_runtime {
-            if let Err(error) = process.world_controller_reset4c2b80() {
-                let _ = tx.stall_send(
-                    Err(error.to_string().into()),
-                    openmt2001::stall_site!("channel send"),
-                );
-                return None;
-            }
+        if let Some(process) = &self.process_runtime
+            && let Err(error) = process.world_controller_reset4c2b80()
+        {
+            let _ = tx.stall_send(
+                Err(error.to_string().into()),
+                openmt2001::stall_site!("channel send"),
+            );
+            return None;
         }
         let _offline_lease = camera_producer::OfflineLease {
             process: self.process_runtime.clone(),
@@ -604,12 +604,11 @@ impl SceneInputs {
                             return None;
                         }};
                     }
-                    if let Some(reader) = &ui_camera_reader {
-                        if let Err(error) = host.install_ui_camera_source(&session, reader.clone())
-                        {
-                            host.fail(error);
-                            return None;
-                        }
+                    if let Some(reader) = &ui_camera_reader
+                        && let Err(error) = host.install_ui_camera_source(&session, reader.clone())
+                    {
+                        host.fail(error);
+                        return None;
                     }
                     if session.connected.is_some() {
                         host.policy.scheduler.network_enabled = true;
@@ -1049,6 +1048,28 @@ impl SceneInputs {
                                     .ok_or("Save Game requires a selected V2 profile".to_owned())
                                     .and_then(|root| {
                                         host.emergency_save(
+                                            &mut session,
+                                            &image,
+                                            root,
+                                            camera,
+                                            game_mode,
+                                            interface_mode,
+                                        )
+                                    });
+                                let _ = reply
+                                    .stall_send(result, openmt2001::stall_site!("channel send"));
+                            }
+                            FreshRequest::QuickSave {
+                                camera,
+                                game_mode,
+                                interface_mode,
+                                reply,
+                            } => {
+                                let result = save_profile_root
+                                    .as_deref()
+                                    .ok_or("Quick-save requires a selected V2 profile".to_owned())
+                                    .and_then(|root| {
+                                        host.quicksave(
                                             &mut session,
                                             &image,
                                             root,

@@ -37,7 +37,7 @@ pub struct Owner {
 /// Resident fields require a live Host service loan and cannot enter this
 /// UI-only field-readable representation.
 #[derive(Clone, Copy)]
-pub(super) struct ResolvedSelected<'a> {
+pub(crate) struct ResolvedSelected<'a> {
     value: super::ui_selection::Selected,
     _owner: &'a Owner,
 }
@@ -313,12 +313,11 @@ impl Owner {
     }
     pub fn retire_property_source(&mut self) {
         self.property_epoch = None;
-        if let Some(pool) = &mut self.property_descriptors {
-            if let Err(error) = pool.retire_source_frame() {
-                if self.property_failure.is_none() {
-                    self.property_failure = Some(error);
-                }
-            }
+        if let Some(pool) = &mut self.property_descriptors
+            && let Err(error) = pool.retire_source_frame()
+            && self.property_failure.is_none()
+        {
+            self.property_failure = Some(error);
         }
     }
     pub fn property_descriptors(&self) -> Result<&super::property_descriptors::Pool, String> {

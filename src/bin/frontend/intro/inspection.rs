@@ -107,10 +107,7 @@ impl Inspection {
         adjustment_assets: Option<&crate::business_adjustment::Assets>,
     ) {
         let view = self;
-        loop {
-            let Some(front) = view.camera_turns.front() else {
-                break;
-            };
+        while let Some(front) = view.camera_turns.front() {
             let result = match front.reply.try_recv() {
                 Ok(value) => value,
                 Err(mpsc::TryRecvError::Empty) => break,
@@ -167,16 +164,16 @@ impl Inspection {
                         auto_rotate,
                         origin,
                     };
-                    if pending.open_adjustment {
-                        if let Some(assets) = adjustment_assets {
-                            pending.adjustment = assets.open_for_owner(
-                                &view.scene,
-                                index,
-                                view.live_status
-                                    .as_ref()
-                                    .and_then(|status| status.business_owner),
-                            )?;
-                        }
+                    if pending.open_adjustment
+                        && let Some(assets) = adjustment_assets
+                    {
+                        pending.adjustment = assets.open_for_owner(
+                            &view.scene,
+                            index,
+                            view.live_status
+                                .as_ref()
+                                .and_then(|status| status.business_owner),
+                        )?;
                     }
                 }
                 Ok::<(), String>(())
@@ -286,10 +283,9 @@ impl Inspection {
                             origin: camera_producer::ActorOrigin::Locator,
                             ..
                         }
-                    ) {
-                        if let Some(comparison) = &mut view.comparison {
-                            comparison.cancel_press();
-                        }
+                    ) && let Some(comparison) = &mut view.comparison
+                    {
+                        comparison.cancel_press();
                     }
                 },
             );

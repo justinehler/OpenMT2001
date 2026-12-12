@@ -247,9 +247,11 @@ fn original_notification_panel() {
     let bytes = fs::read(language.join("tycoon.bin")).unwrap();
     let mut at = 0;
     let strings = offsets
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|n| {
-            let end = at + usize::from(u16::from_le_bytes(n.try_into().unwrap()));
+            let end = at + usize::from(u16::from_le_bytes(*n));
             let s = &bytes[at..end];
             at = end;
             s

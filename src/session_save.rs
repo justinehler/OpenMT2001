@@ -627,7 +627,7 @@ pub(crate) fn restore_ai_runtime(
     for (dst, src) in roster
         .category_counts
         .iter_mut()
-        .zip(counts.chunks_exact(4))
+        .zip(counts.as_chunks::<4>().0)
     {
         if has_auction {
             *dst = word(src, 0);
@@ -1113,6 +1113,7 @@ impl<'data> Session<'data> {
                     model_frame_count,
                 });
         }
+        self.population.rebuild_binding_index();
         runtime.end()?;
         transport::restore(self, ext.required(11)?)?;
         let mut economy = Input::new(ext.required(12)?);

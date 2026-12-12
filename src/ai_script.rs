@@ -752,7 +752,7 @@ fn dispatch(
         )?,
         8 => crate::ai_parameters::set_base_value_multiplier(profile, values[0]),
         //4d6ef0 sets the AiChars linked runtime player, not its profile.
-        9 => twiddle_thumbs[index as usize] = true,
+        9 => twiddle_thumbs[index] = true,
         _ => return Err("unknown AI binding".into()),
     }
     Ok(None)

@@ -3,9 +3,11 @@
 //! Music uses its native nominal transfer. Effects retain the linear mapping
 //! until combined preference/source gain and application timing are implemented.
 use rodio::{mixer::Mixer, source::Zero};
+#[cfg(test)]
+use std::sync::mpsc::Sender;
 use std::{
     any::Any,
-    sync::mpsc::{self, Receiver, Sender, TryRecvError},
+    sync::mpsc::{self, Receiver, TryRecvError},
     sync::{Arc, OnceLock},
     time::{Duration, Instant},
 };

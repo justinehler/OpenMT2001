@@ -1,7 +1,7 @@
 //! Concrete41fae0/41fc60 model/overlay lifecycle over supplied actual mesh.
 //!43b5f0 prepare changes target/seeking and bounds; never snaps current frame.
 use super::main_panel::Access;
-use super::{owner::Owner, ui_graph::PanelId, ui_selection::Selected};
+use super::{owner::Owner, ui_selection::Selected};
 use openmt2001::{game_data::interface::PANEL_LAYOUT, mesh::CachedMesh, pe::PeImage};
 #[derive(Clone, Debug)]
 pub struct Frame {
@@ -64,7 +64,7 @@ impl Geometry {
             .map_err(|e| e.to_string())?;
         let desired = layout.names.overlay.as_slice();
         let mut toggle = None;
-        for record in mesh.opaque_records_35.chunks_exact(35) {
+        for record in mesh.opaque_records_35.as_chunks::<35>().0 {
             let end = record[..33]
                 .iter()
                 .position(|&b| b == 0)
@@ -170,10 +170,10 @@ pub fn prepare(view: &mut impl Access, frames: u32) -> Result<(), String> {
     let last = main(view)?.model.geometry.frames[(frames - 1) as usize].clone();
     let first = main(view)?.model.geometry.frames[0].clone();
     let model = &mut main_mut(view)?.model;
-    if count > 1 {
-        if let Some(bounds) = first.main {
-            model.closed_bounds = bounds;
-        }
+    if count > 1
+        && let Some(bounds) = first.main
+    {
+        model.closed_bounds = bounds;
     }
     model.open_bounds = last.parent;
     if let Some(bounds) = last.main {
@@ -286,6 +286,21 @@ pub fn step() -> super::main_panel::Step {
     }
 }
 
+//Concrete stored callback ABI; forwards once to the same finite owned transaction.
+fn process_check(
+    view: &super::main_panel::ProcessTextAccess<'_>,
+    owner: &Owner,
+    current: Option<Selected>,
+) -> Result<(), String> {
+    check(view, owner, current)
+}
+fn process_refresh(
+    view: &mut super::main_panel::ProcessTextAccess<'_>,
+    owner: &mut Owner,
+) -> Result<(), String> {
+    refresh(view, owner)
+}
+
 #[cfg(test)]
 mod direct_refresh_transaction_tests {
     use super::super::main_panel::regression_tests::{fixture, owner};
@@ -334,19 +349,4 @@ mod direct_refresh_transaction_tests {
                 ) -> Result<(), String>
         ));
     }
-}
-
-//Concrete stored callback ABI; forwards once to the same finite owned transaction.
-fn process_check(
-    view: &super::main_panel::ProcessTextAccess<'_>,
-    owner: &Owner,
-    current: Option<Selected>,
-) -> Result<(), String> {
-    check(view, owner, current)
-}
-fn process_refresh(
-    view: &mut super::main_panel::ProcessTextAccess<'_>,
-    owner: &mut Owner,
-) -> Result<(), String> {
-    refresh(view, owner)
 }

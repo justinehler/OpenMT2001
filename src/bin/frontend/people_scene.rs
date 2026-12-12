@@ -1616,7 +1616,7 @@ mod tests {
         assert_eq!(&bytes[..8], b"MTPPOSE1");
         let count = u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize;
         assert_eq!(bytes.len(), 12 + count * 452);
-        for (case, record) in bytes[12..].chunks_exact(452).enumerate() {
+        for (case, record) in bytes[12..].as_chunks::<452>().0.iter().enumerate() {
             let aux = record[..284].try_into().unwrap();
             let f = |at| f32::from_le_bytes(record[at..at + 4].try_into().unwrap());
             let view = std::array::from_fn(|i| f(284 + 4 * i));
@@ -1662,10 +1662,10 @@ mod tests {
             ]);
         }
         values.extend([0., 1., 0., 3., 3_f32.sqrt()]);
-        for (dst, value) in definition.chunks_exact_mut(4).zip(values) {
+        for (dst, value) in definition.as_chunks_mut::<4>().0.iter_mut().zip(values) {
             dst.copy_from_slice(&value.to_le_bytes());
         }
-        for (index, case) in bytes[12..].chunks_exact(308).enumerate() {
+        for (index, case) in bytes[12..].as_chunks::<308>().0.iter().enumerate() {
             let detail = u32::from_le_bytes(case[..4].try_into().unwrap());
             let policy = Policy::from_detail(detail, 1.).unwrap().distances;
             let f = |at| f32::from_le_bytes(case[at..at + 4].try_into().unwrap());

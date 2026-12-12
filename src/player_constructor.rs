@@ -353,10 +353,8 @@ mod tests {
             let mut reset = next(&bytes, &mut at) as u8;
             let case = std::str::from_utf8(take(&bytes, &mut at, name_len)).unwrap();
             let size = next(&bytes, &mut at) as usize;
-            let mut profiles: Vec<[u8; 0x650]> = take(&bytes, &mut at, size)
-                .chunks_exact(0x650)
-                .map(|p| p.try_into().unwrap())
-                .collect();
+            let mut profiles: Vec<[u8; 0x650]> =
+                take(&bytes, &mut at, size).as_chunks::<0x650>().0.to_vec();
             assert_eq!(profiles.len(), 10);
             let size = next(&bytes, &mut at) as usize;
             let expected_profiles = take(&bytes, &mut at, size);

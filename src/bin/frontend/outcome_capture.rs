@@ -29,9 +29,11 @@ pub fn capture(
     let bytes = std::fs::read(language.join("tycoon.bin")).unwrap();
     let mut at = 0;
     let strings: Vec<_> = lengths
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|b| {
-            let end = at + usize::from(u16::from_le_bytes(b.try_into().unwrap()));
+            let end = at + usize::from(u16::from_le_bytes(*b));
             let text = &bytes[at..end];
             at = end;
             text

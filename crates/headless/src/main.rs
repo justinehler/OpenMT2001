@@ -22,5 +22,8 @@ fn main() {
     if args.peek().map(String::as_str) == Some("headless") {
         args.next();
     }
+    if openmt_headless::dedicated_server::is_dedicated_invocation(args.peek().map(String::as_str)) {
+        std::process::exit(openmt_headless::dedicated_server::main(args));
+    }
     std::process::exit(headless::main(args));
 }

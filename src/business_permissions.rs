@@ -101,7 +101,7 @@ mod tests {
         assert_eq!(word(&data, 8), 1);
         assert_eq!(word(&data, 12), 0x037f);
         assert_eq!(data.len(), 20 + word(&data, 16) as usize * 88);
-        for (index, case) in data[20..].chunks_exact(88).enumerate() {
+        for (index, case) in data[20..].as_chunks::<88>().0.iter().enumerate() {
             let c: [u32; 12] = std::array::from_fn(|i| word(case, i * 4));
             let expected: [u32; 10] = std::array::from_fn(|i| word(case, (i + 12) * 4));
             let owner = |v| match v {

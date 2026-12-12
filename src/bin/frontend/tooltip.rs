@@ -692,8 +692,8 @@ mod tests {
         let bin = std::fs::read(language.join("tycoon.bin")).unwrap();
         let tab = std::fs::read(installer.join("Standard/fonts/cust640p.tab")).unwrap();
         let mut at = 0;
-        for (id, length) in off.chunks_exact(2).enumerate() {
-            let end = at + u16::from_le_bytes(length.try_into().unwrap()) as usize;
+        for (id, length) in off.as_chunks::<2>().0.iter().enumerate() {
+            let end = at + u16::from_le_bytes(*length) as usize;
             if super::ICON_IDS[..4].contains(&(id as u32)) || super::CITY_IDS.contains(&(id as u32))
             {
                 assert!(

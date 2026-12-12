@@ -107,27 +107,25 @@ fn matches_native_live_poll() {
             auxiliaries: vec![],
         };
         let categories: Box<[[u8; 380]; 52]> = take(&mut data, 52 * 380)
-            .chunks_exact(380)
-            .map(|r| r.try_into().unwrap())
-            .collect::<Vec<_>>()
+            .as_chunks::<380>()
+            .0
+            .to_vec()
             .into_boxed_slice()
             .try_into()
             .unwrap();
-        let buildings: Vec<[u8; 916]> = take(&mut data, 12 * 916)
-            .chunks_exact(916)
-            .map(|r| r.try_into().unwrap())
-            .collect();
-        let businesses: Vec<[u8; 544]> = take(&mut data, 12 * 544)
-            .chunks_exact(544)
-            .map(|r| r.try_into().unwrap())
-            .collect();
+        let buildings: Vec<[u8; 916]> = take(&mut data, 12 * 916).as_chunks::<916>().0.to_vec();
+        let businesses: Vec<[u8; 544]> = take(&mut data, 12 * 544).as_chunks::<544>().0.to_vec();
         let nodes = take(&mut data, 36 * 330)
-            .chunks_exact(330)
-            .map(|r| crate::resident::Resident::from_pool_bytes(r.try_into().unwrap(), 0))
+            .as_chunks::<330>()
+            .0
+            .iter()
+            .map(|r| crate::resident::Resident::from_pool_bytes(*r, 0))
             .collect();
         let accounts = take(&mut data, 36 * 144)
-            .chunks_exact(144)
-            .map(|r| crate::resident::SpendingAccount::from_bytes(r.try_into().unwrap()))
+            .as_chunks::<144>()
+            .0
+            .iter()
+            .map(|r| crate::resident::SpendingAccount::from_bytes(*r))
             .collect();
         let residents = ResidentAccounts {
             active_count: 0,

@@ -235,7 +235,7 @@ mod tests {
         assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), 0x037f);
         assert_eq!(u32::from_le_bytes(bytes[12..16].try_into().unwrap()), 24);
         assert_eq!(bytes.len(), 16 + 24 * 32);
-        for (case, record) in bytes[16..].chunks_exact(32).enumerate() {
+        for (case, record) in bytes[16..].as_chunks::<32>().0.iter().enumerate() {
             let word = |i: usize| u32::from_le_bytes(record[i * 4..i * 4 + 4].try_into().unwrap());
             let district = word(1) as usize;
             style.apply_source(lines[case]).unwrap();

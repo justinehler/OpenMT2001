@@ -150,11 +150,7 @@ mod tests {
                 auxiliaries: vec![],
             };
             let category: &[u8; 380] = r.blob().try_into().unwrap();
-            let buildings: Vec<[u8; 916]> = r
-                .blob()
-                .chunks_exact(916)
-                .map(|b| b.try_into().unwrap())
-                .collect();
+            let buildings: Vec<[u8; 916]> = r.blob().as_chunks::<916>().0.to_vec();
             let mut out = r.blob().to_vec();
             let pa = r.blob();
             let ca = r.blob();

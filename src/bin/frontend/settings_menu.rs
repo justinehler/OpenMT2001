@@ -172,6 +172,17 @@ impl Panel {
         Some([x, y, x + span, y + 16.])
     }
 }
+/// Read-only view of the engine's existing 2D UI font atlases and metric tables,
+/// shared by engine-owned overlays such as the F10 settings panel and F3 FPS HUD.
+pub struct OverlayFonts<'a> {
+    pub title: &'a [Surface],
+    pub title_tab: &'a [u8],
+    pub body: &'a [Surface],
+    pub body_tab: &'a [u8],
+    pub small: &'a [Surface],
+    pub small_tab: &'a [u8],
+}
+
 pub struct Assets {
     panels: [Panel; 5],
     pub(crate) boards: Vec<crate::board_selection::Entry>,
@@ -681,6 +692,27 @@ impl Assets {
             .map(Surface::draw)
             .collect::<Vec<_>>();
         renderer.prepare(&draws, VIEW, None)
+    }
+    pub fn overlay_fonts(&self) -> OverlayFonts<'_> {
+        OverlayFonts {
+            title: &self.fonts,
+            title_tab: &self.tab,
+            body: &self.font1,
+            body_tab: &self.tab1,
+            small: &self.font3,
+            small_tab: &self.tab3,
+        }
+    }
+    pub fn prepare_overlay(
+        &self,
+        renderer: &Renderer,
+        surfaces: &[Surface],
+    ) -> Result<PreparedScene, String> {
+        renderer.prepare(
+            &surfaces.iter().map(Surface::draw).collect::<Vec<_>>(),
+            VIEW,
+            None,
+        )
     }
     /// A separate engine-owned overlay. Original page surfaces never depend on
     /// engine settings, and no original control region is repurposed.

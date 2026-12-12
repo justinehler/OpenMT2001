@@ -50,8 +50,8 @@ pub fn character_names(
     }
     let mut strings = Vec::new();
     let mut at = 0;
-    for bytes in offsets.chunks_exact(2) {
-        let end = at + usize::from(u16::from_le_bytes(bytes.try_into().unwrap()));
+    for bytes in offsets.as_chunks::<2>().0 {
+        let end = at + usize::from(u16::from_le_bytes(*bytes));
         strings.push(text.get(at..end).ok_or("language entry outside text")?);
         at = end;
     }
@@ -986,10 +986,7 @@ impl<'data> Session<'data> {
         assets: &CommandAssets<'_, '_>,
         mut event: impl FnMut(crate::live_commands::Event) -> Result<(), String>,
     ) -> Result<(), String> {
-        use crate::{
-            building_geometry::{BuildingGeometry, RegisteredModel},
-            live_commands,
-        };
+        use crate::{building_geometry::BuildingGeometry, live_commands};
         let offline = self.connected.is_none();
         let mut event = |call: live_commands::Event| match call {
             live_commands::Event::PlayerMessageRoute {
@@ -1042,13 +1039,6 @@ impl<'data> Session<'data> {
         let mut utilities =
             std::mem::replace(&mut self.hooks.utilities, economy::Utilities::new([0; 4]));
         let result = (|| {
-            for index in 0..geometry.registrar().models.len() {
-                let definition = geometry.registrar().models[index].definition;
-                geometry.retain_model(RegisteredModel::from_definition(
-                    index as u32 + 1,
-                    &definition,
-                )?)?;
-            }
             let mut context = live_commands::CommandContext {
                 image: assets.image,
                 clock: &mut self.world.clock,
@@ -2476,7 +2466,7 @@ impl<'data> Session<'data> {
                 },
                 &mut world,
                 input.difficulty,
-                |size| allocate_roster(size),
+                allocate_roster,
             )?;
             allocation_next = roster_allocation_next.get();
             world.city.ai_demand.ready = demand_ready;
@@ -2716,6 +2706,11 @@ pub struct Hooks {
     pub utilities: economy::Utilities,
     pub frequency: crate::timers::CalendarFrequency,
     pub timers: Vec<crate::timers::Task>,
+}
+impl Default for Hooks {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 impl Hooks {
     /// Finish hides messages without invoking their dismissal catches.

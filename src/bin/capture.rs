@@ -220,7 +220,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     // A screen capture displays RGB; the legacy backbuffer alpha is not
     // display transparency (multiplicative water legitimately writes zero).
-    for pixel in rgba.chunks_exact_mut(4) {
+    for pixel in rgba.as_chunks_mut::<4>().0 {
         pixel[3] = 255;
     }
     let mut png = png::Encoder::new(

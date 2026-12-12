@@ -19,35 +19,46 @@ pub fn housed_demand(
             .ok_or("AI demand commodity leaves catalog")?,
         0x14,
     ));
-    let mut total = 0i32;
-    for resident in residents
+    let nodes = residents
         .nodes
         .get(..residents.active_count as usize)
-        .ok_or("AI demand prefix leaves resident pool")?
-        .iter()
-        .rev()
-    {
+        .ok_or("AI demand prefix leaves resident pool")?;
+    // Nonpositive prices skip spending reads, even when the account is absent.
+    if price.partial_cmp(&0.) != Some(std::cmp::Ordering::Greater) {
+        return Ok(0);
+    }
+    let price_sum = if price.is_finite() {
+        Some(Sum::from_f32(price)?)
+    } else {
+        None
+    };
+    let field_offset = 4 + commodity as usize * 4;
+    let mut total = 0i32;
+    for resident in nodes.iter().rev() {
         let row = resident.as_bytes();
         if word(row, 0) == 4 || i16::from_le_bytes(row[14..16].try_into().unwrap()) == -1 {
-            continue;
-        }
-        // Nonpositive prices skip spending reads, even when the account is absent.
-        if price.partial_cmp(&0.) != Some(std::cmp::Ordering::Greater) {
             continue;
         }
         let account = residents
             .accounts
             .get(resident.account_index() as usize)
             .ok_or("AI housed resident account unresolved")?;
-        let amount = f32::from_bits(word(account.as_bytes(), 4 + commodity as usize * 4));
-        let count = if amount.is_finite() && price.is_finite() {
-            let mut amount = Sum::from_f32(amount)?;
-            amount.div_f32(price)?;
-            amount.ftol_low_word()
+        let amount = f32::from_bits(word(account.as_bytes(), field_offset));
+        if let Some(price_sum) = price_sum
+            && amount.is_finite()
+        {
+            // For any finite amount < price with price > 0, amount/price < 1 - 2^-25
+            // in PC64, so truncated count.max(0) is guaranteed 0.
+            if amount < price {
+                continue;
+            }
+            let mut ratio = Sum::from_f32(amount)?;
+            ratio.div(price_sum)?;
+            total = total.wrapping_add(ratio.ftol_low_word().max(0));
         } else {
-            crate::economy::ftol_low_word(f64::from(amount) / f64::from(price))
-        };
-        total = total.wrapping_add(count.max(0));
+            let count = crate::economy::ftol_low_word(f64::from(amount) / f64::from(price));
+            total = total.wrapping_add(count.max(0));
+        }
     }
     Ok(total)
 }
@@ -309,17 +320,9 @@ mod tests {
                 bytes: before[0].to_vec(),
                 auxiliaries: vec![],
             };
-            let profiles: Vec<[u8; 0x650]> = before[1]
-                .chunks_exact(0x650)
-                .map(|x| x.try_into().unwrap())
-                .collect();
+            let profiles: Vec<[u8; 0x650]> = before[1].as_chunks::<0x650>().0.to_vec();
             let catalog = BusinessCatalog::from_rows(
-                before[2]
-                    .chunks_exact(116)
-                    .map(|x| x.try_into().unwrap())
-                    .collect::<Vec<_>>()
-                    .try_into()
-                    .unwrap(),
+                before[2].as_chunks::<116>().0.to_vec().try_into().unwrap(),
             );
             let products: [[[u32; 2]; 6]; 45] = std::array::from_fn(|i| {
                 std::array::from_fn(|j| {
@@ -332,7 +335,9 @@ mod tests {
             let residents = ResidentAccounts {
                 active_count,
                 nodes: before[4]
-                    .chunks_exact(336)
+                    .as_chunks::<336>()
+                    .0
+                    .iter()
                     .map(|b| {
                         crate::resident::Resident::from_pool_bytes(
                             b[..0x14a].try_into().unwrap(),
@@ -341,16 +346,13 @@ mod tests {
                     })
                     .collect(),
                 accounts: before[5]
-                    .chunks_exact(144)
-                    .map(|b| crate::resident::SpendingAccount::from_bytes(b.try_into().unwrap()))
+                    .as_chunks::<144>()
+                    .0
+                    .iter()
+                    .map(|b| crate::resident::SpendingAccount::from_bytes(*b))
                     .collect(),
             };
-            let commodities = before[6]
-                .chunks_exact(28)
-                .map(|b| b.try_into().unwrap())
-                .collect::<Vec<_>>()
-                .try_into()
-                .unwrap();
+            let commodities = before[6].as_chunks::<28>().0.to_vec().try_into().unwrap();
             let mut area = word(before[7], 0);
             let mut floors = word(before[7], 4);
             if entry == 0x470f60 {

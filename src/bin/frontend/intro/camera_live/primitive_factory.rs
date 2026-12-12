@@ -365,10 +365,10 @@ impl Builder {
             .model(model.ok_or("Prepare needs actual model reference")?)?;
         let a = self.cells.word(p + 0x33c)?;
         let b = self.cells.word(p + 0x340)?;
-        if self.cells.word(p + 0x178)? as i32 > 1 {
-            if let Some(r) = m.region(a, 0)? {
-                rect(&mut self.cells, p + 0x150, r)?
-            }
+        if self.cells.word(p + 0x178)? as i32 > 1
+            && let Some(r) = m.region(a, 0)?
+        {
+            rect(&mut self.cells, p + 0x150, r)?
         }
         let last = count.checked_sub(1).ok_or("Prepare frame underflow")? as usize;
         rect(&mut self.cells, p + 0x13c, m.parent(last)?)?;

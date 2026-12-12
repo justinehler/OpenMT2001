@@ -253,6 +253,40 @@ pub enum Target {
     ExistingSlot(String),
 }
 
+/// Default number of rolling autosaves kept in each profile (`autosave.sav`,
+/// `autosave-2.sav`, ..., `autosave-5.sav`).
+pub const DEFAULT_AUTOSAVE_RING_SIZE: usize = 5;
+
+/// Fixed filename for F5/F9 quick-save slots in each profile's `saves/` folder.
+pub const QUICKSAVE_FILENAME: &str = "quicksave.sav";
+
+/// Return the 1-based ring position (`1` for `autosave.sav`, `2` for
+/// `autosave-2.sav`, etc.) if `name` belongs to the rolling autosave ring.
+pub fn autosave_ring_slot(name: &str) -> Option<usize> {
+    let stem = name
+        .rsplit_once('.')
+        .filter(|(_, ext)| ext.eq_ignore_ascii_case("sav"))
+        .map_or(name, |(stem, _)| stem);
+    if stem.eq_ignore_ascii_case("autosave") {
+        return Some(1);
+    }
+    const PREFIX_LEN: usize = "autosave-".len();
+    if stem.len() > PREFIX_LEN
+        && stem.is_char_boundary(PREFIX_LEN)
+        && stem[..PREFIX_LEN].eq_ignore_ascii_case("autosave-")
+    {
+        let suffix = &stem[PREFIX_LEN..];
+        if !suffix.starts_with('0')
+            && suffix.bytes().all(|b| b.is_ascii_digit())
+            && let Ok(slot) = suffix.parse::<usize>()
+            && slot >= 2
+        {
+            return Some(slot);
+        }
+    }
+    None
+}
+
 /// Windows/NTFS enumeration used by 497660 and 494ac0 compares upper-case
 /// names ordinally. Use UTF-16 units, without locale collation or expanding
 /// characters such as sharp S into multiple letters. Non-ASCII uses Rust's
@@ -277,6 +311,27 @@ pub fn compare_save_names(left: &str, right: &str) -> std::cmp::Ordering {
         .cmp(folded(right))
         // Case-only duplicates cannot occur on NTFS, but can on other hosts.
         .then_with(|| left.as_bytes().cmp(right.as_bytes()))
+}
+
+/// Display order for Save/Load lists: ordinal name order with rolling autosave
+/// ring entries grouped together chronologically (`autosave.sav`,
+/// `autosave-2.sav`, ..., `autosave-5.sav`, newest first).
+pub fn compare_save_entries(left: &str, right: &str) -> std::cmp::Ordering {
+    let left_slot = autosave_ring_slot(left);
+    let right_slot = autosave_ring_slot(right);
+    let left_primary = if left_slot.is_some() {
+        "autosave.sav"
+    } else {
+        left
+    };
+    let right_primary = if right_slot.is_some() {
+        "autosave.sav"
+    } else {
+        right
+    };
+    compare_save_names(left_primary, right_primary)
+        .then_with(|| left_slot.cmp(&right_slot))
+        .then_with(|| compare_save_names(left, right))
 }
 
 /// Enumerate only writable V2-profile saves for the in-game Save Game panel.
@@ -356,7 +411,7 @@ pub fn list_slots(profile_root: &Path) -> Result<Vec<Slot>, String> {
             metadata,
         });
     }
-    slots.sort_by(|left, right| compare_save_names(&left.id, &right.id));
+    slots.sort_by(|left, right| compare_save_entries(&left.id, &right.id));
     Ok(slots)
 }
 
@@ -609,13 +664,16 @@ pub struct PreparedAutosave {
     stage: crate::durable_write::PreparedWrite,
     destination: PathBuf,
     previous: Option<fs::Metadata>,
+    ring_size: usize,
 }
-fn autosave_metadata(path: &Path) -> Result<Option<fs::Metadata>, String> {
+fn fixed_slot_metadata(path: &Path, label: &str) -> Result<Option<fs::Metadata>, String> {
     match fs::symlink_metadata(path) {
         Ok(metadata) if metadata.file_type().is_file() => Ok(Some(metadata)),
-        Ok(_) => Err("Autosave destination must be a regular file, not a link or directory".into()),
+        Ok(_) => Err(format!(
+            "{label} destination must be a regular file, not a link or directory"
+        )),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(format!("Inspect autosave destination: {error}")),
+        Err(error) => Err(format!("Inspect {label} destination: {error}")),
     }
 }
 fn same_autosave_file(a: &fs::Metadata, b: &fs::Metadata) -> bool {
@@ -628,36 +686,97 @@ fn same_autosave_file(a: &fs::Metadata, b: &fs::Metadata) -> bool {
     }
     a.len() == b.len() && a.modified().ok() == b.modified().ok()
 }
-fn autosave_destination(directory: &Path) -> Result<PathBuf, String> {
+fn existing_fixed_slot(
+    directory: &Path,
+    target_name: &str,
+    label: &str,
+) -> Result<Option<PathBuf>, String> {
     let mut destination = None;
-    for entry in fs::read_dir(directory).map_err(|e| format!("List autosave directory: {e}"))? {
+    for entry in fs::read_dir(directory).map_err(|e| format!("List {label} directory: {e}"))? {
         let entry = entry.map_err(|e| e.to_string())?;
         if let Some(name) = entry.file_name().to_str()
-            && name.eq_ignore_ascii_case("autosave.sav")
+            && name.eq_ignore_ascii_case(target_name)
         {
             if destination.is_some() {
-                return Err("Autosave fixed slot has case-colliding filenames".into());
+                return Err(format!("{label} fixed slot has case-colliding filenames"));
             }
-            // The manual name and midnight slot are one file on the
-            // original filesystem. Retain its spelling on every host.
             destination = Some(entry.path());
         }
     }
-    Ok(destination.unwrap_or_else(|| directory.join("autosave.sav")))
+    if let Some(path) = &destination {
+        let _ = fixed_slot_metadata(path, label)?;
+    }
+    Ok(destination)
+}
+fn fixed_slot_destination(
+    directory: &Path,
+    target_name: &str,
+    label: &str,
+) -> Result<PathBuf, String> {
+    Ok(existing_fixed_slot(directory, target_name, label)?
+        .unwrap_or_else(|| directory.join(target_name)))
+}
+fn autosave_destination(directory: &Path) -> Result<PathBuf, String> {
+    fixed_slot_destination(directory, "autosave.sav", "Autosave")
+}
+fn rotate_autosave_ring(directory: &Path, slot1: &Path, ring_size: usize) -> Result<(), String> {
+    if ring_size <= 1 {
+        return Ok(());
+    }
+    // Inspect slots 2..=ring_size up to the first empty slot (or the ring cap).
+    // Validating every touched slot up front ensures a bad entry (symlink,
+    // directory, case collision) refuses cleanly before any file is moved.
+    let mut slots: Vec<Option<PathBuf>> = Vec::with_capacity(ring_size + 1);
+    slots.push(None);
+    slots.push(Some(slot1.to_path_buf()));
+    let mut limit = ring_size;
+    for index in 2..=ring_size {
+        let name = format!("autosave-{index}.sav");
+        let existing = existing_fixed_slot(directory, &name, "Autosave")?;
+        let empty = existing.is_none();
+        slots.push(existing);
+        if empty {
+            limit = index;
+            break;
+        }
+    }
+    // Shift from the highest occupied source down to slot 1 so every move is a
+    // single atomic same-directory rename.
+    for index in (1..limit).rev() {
+        let source = slots[index]
+            .as_ref()
+            .ok_or("Autosave ring source slot disappeared")?;
+        let destination = slots[index + 1]
+            .clone()
+            .unwrap_or_else(|| directory.join(format!("autosave-{}.sav", index + 1)));
+        crate::durable_write::replace_file(source, &destination)
+            .map_err(|e| format!("Rotate autosave ring: {e}"))?;
+    }
+    Ok(())
 }
 impl PreparedAutosave {
     pub fn prepare(selected_profile_root: &Path) -> Result<Self, String> {
+        Self::prepare_with_ring_size(selected_profile_root, DEFAULT_AUTOSAVE_RING_SIZE)
+    }
+    pub fn prepare_with_ring_size(
+        selected_profile_root: &Path,
+        ring_size: usize,
+    ) -> Result<Self, String> {
+        if ring_size == 0 {
+            return Err("Autosave ring size must be at least 1".into());
+        }
         // Reuse the manual publisher's reference/containment and directory
         // checks. Reject case collisions and nonregular fixed-slot entries.
         let directory = writable_directory(selected_profile_root)?;
         let destination = autosave_destination(&directory)?;
-        let previous = autosave_metadata(&destination)?;
+        let previous = fixed_slot_metadata(&destination, "Autosave")?;
         let stage = crate::durable_write::PreparedWrite::new(&destination)
             .map_err(|e| format!("Create V2 save: {e}"))?;
         Ok(Self {
             stage,
             destination,
             previous,
+            ring_size,
         })
     }
     pub fn destination(&self) -> &Path {
@@ -691,17 +810,27 @@ impl PreparedAutosave {
             if autosave_destination(directory)? != self.destination {
                 return Err("Autosave slot changed during capture; prior file preserved".into());
             }
-            let now = autosave_metadata(&self.destination)?;
-            match (&self.previous, &now) {
-                (None, None) => self.stage.publish(false),
-                (Some(before), Some(after)) if same_autosave_file(before, after) => {
-                    self.stage.publish(true)
-                }
+            let now = fixed_slot_metadata(&self.destination, "Autosave")?;
+            let replace_existing = match (&self.previous, &now) {
+                (None, None) => false,
+                (Some(before), Some(after)) if same_autosave_file(before, after) => true,
                 _ => {
                     return Err("Autosave slot changed during capture; prior file preserved".into());
                 }
+            };
+            self.stage
+                .verify_staging_exists()
+                .map_err(|e| format!("Publish V2 save: {e}"))?;
+            if replace_existing && self.ring_size > 1 {
+                rotate_autosave_ring(directory, &self.destination, self.ring_size)?;
+                self.stage
+                    .publish(false)
+                    .map_err(|e| format!("Publish V2 save: {e}"))
+            } else {
+                self.stage
+                    .publish(replace_existing)
+                    .map_err(|e| format!("Publish V2 save: {e}"))
             }
-            .map_err(|e| format!("Publish V2 save: {e}"))
         };
         match source {
             Some((reader, snapshot)) => reader.with_live(snapshot, publish),
@@ -709,6 +838,86 @@ impl PreparedAutosave {
         }?;
         Ok(self.destination.clone())
     }
+}
+
+/// Locate the active profile's existing `quicksave.sav` without creating any
+/// directory or file. Returns `Ok(None)` if no quick-save exists yet.
+pub fn quicksave_path(profile_root: &Path) -> Result<Option<PathBuf>, String> {
+    reject_reference(profile_root)?;
+    if !profile_root.exists() {
+        return Ok(None);
+    }
+    let root = fs::canonicalize(profile_root).map_err(|e| {
+        format!(
+            "Save profile root: {}",
+            crate::stall::name_file(profile_root, e)
+        )
+    })?;
+    reject_reference(&root)?;
+    let directory = root.join("saves");
+    if !directory.exists() {
+        return Ok(None);
+    }
+    let canonical = fs::canonicalize(&directory)
+        .map_err(|e| format!("Save directory: {}", crate::stall::name_file(&directory, e)))?;
+    reject_reference(&canonical)?;
+    if !canonical.starts_with(&root) {
+        return Err("V2 save directory escapes its profile root".into());
+    }
+    existing_fixed_slot(&canonical, QUICKSAVE_FILENAME, "Quick-save")
+}
+
+/// Atomically publish `quicksave.sav` inside `profile_root/saves/`.
+pub fn write_quicksave(profile_root: &Path, bytes: &[u8]) -> Result<PathBuf, String> {
+    write_quicksave_inner(profile_root, bytes, None)
+}
+
+/// Atomically publish `quicksave.sav` while verifying the live UI camera
+/// snapshot epoch has not retired.
+pub fn write_quicksave_from_snapshot(
+    profile_root: &Path,
+    bytes: &[u8],
+    source: &camera_source::Reader,
+    snapshot: &camera_source::Snapshot,
+) -> Result<PathBuf, String> {
+    write_quicksave_inner(profile_root, bytes, Some((source, snapshot)))
+}
+
+fn write_quicksave_inner(
+    profile_root: &Path,
+    bytes: &[u8],
+    source: Option<(&camera_source::Reader, &camera_source::Snapshot)>,
+) -> Result<PathBuf, String> {
+    crate::save::SaveFile::parse(bytes)?;
+    let directory = writable_directory(profile_root)?;
+    let destination = fixed_slot_destination(&directory, QUICKSAVE_FILENAME, "Quick-save")?;
+    let previous = fixed_slot_metadata(&destination, "Quick-save")?;
+    let mut stage = crate::durable_write::PreparedWrite::new(&destination)
+        .map_err(|e| format!("Create V2 save: {e}"))?;
+    stage
+        .write_and_sync(bytes)
+        .map_err(|e| format!("Write V2 save: {e}"))?;
+    let publish = || {
+        if fixed_slot_destination(&directory, QUICKSAVE_FILENAME, "Quick-save")? != destination {
+            return Err("Quick-save slot changed during capture; prior file preserved".into());
+        }
+        let now = fixed_slot_metadata(&destination, "Quick-save")?;
+        let replace_existing = match (&previous, &now) {
+            (None, None) => false,
+            (Some(before), Some(after)) if same_autosave_file(before, after) => true,
+            _ => {
+                return Err("Quick-save slot changed during capture; prior file preserved".into());
+            }
+        };
+        stage
+            .publish(replace_existing)
+            .map_err(|e| format!("Publish V2 save: {e}"))
+    };
+    match source {
+        Some((reader, snapshot)) => reader.with_live(snapshot, publish),
+        None => publish(),
+    }?;
+    Ok(destination)
 }
 /// Called only after the Save Game panel's original 497c70 confirmation.
 /// The opaque ID must still name a regular file in the writable V2 profile.

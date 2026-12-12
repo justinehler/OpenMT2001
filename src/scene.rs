@@ -404,8 +404,10 @@ mod tests {
         let native = std::fs::read(crate::fixtures::path("NATIVE_BUILD_VARIANT_COUNT")).unwrap();
         assert_eq!(&native[..8], b"MTBVAR01");
         let mut words = native[8..]
-            .chunks_exact(4)
-            .map(|bytes| u32::from_le_bytes(bytes.try_into().unwrap()));
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|bytes| u32::from_le_bytes(*bytes));
         assert_eq!(words.next(), Some(0x037f));
         assert_eq!(words.next(), Some(45));
         let mut populated = 0;

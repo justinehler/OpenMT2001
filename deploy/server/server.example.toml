@@ -1,0 +1,41 @@
+# OpenMT2001 Dedicated Server Configuration
+
+# Local TCP bind address and port (LAN discovery uses UDP 2311 when enabled).
+bind = "0.0.0.0:2310"
+
+# Session name shown in the multiplayer lobby browser (1-31 printable characters).
+session_name = "OpenMT2001 Server"
+
+# Optional join password (reserved: current lobby handshake does not enforce
+# passwords on the wire yet; restrict access via LAN/VPN or firewall rules).
+password = ""
+
+# Multiplayer map filename under scripts/MAPS/ (e.g. "goodspread.lua", "empty.lua").
+map = "goodspread.lua"
+
+# Multiplayer level / objective ("net0".."net6" or numeric ID 300000..300006).
+objective = "net0"
+
+# Objective target value (0 uses the objective's default initial target).
+target = 0
+
+# Number of AI players (0-5). Total slots are capped at 6 (slot 0 is the server).
+ai_players = 2
+
+# AI and scenario difficulty: "easy" (0), "normal" (1), or "hard" (2).
+ai_difficulty = "normal"
+
+# Maximum human slots in the 6-slot match (1-6; max_humans + ai_players <= 6).
+max_humans = 4
+
+# Minimum connected remote human players required before auto-starting.
+min_humans_to_start = 1
+
+# Start automatically once min_humans_to_start remote players join and ready up.
+auto_start_when_ready = true
+
+# Automatically reopen a fresh lobby after a match finishes.
+auto_restart = true
+
+# Respond to UDP 2311 LAN discovery probes.
+lan_discovery = true

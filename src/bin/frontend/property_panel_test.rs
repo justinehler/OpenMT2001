@@ -57,7 +57,7 @@ fn original_rights_caption_layout() {
         let count = word(&mut bytes);
         let uvs = (0..count).map(|_| word(&mut bytes)).collect::<Vec<_>>();
         assert_eq!(page.vertices.len(), positions.len() / 12 * 6);
-        for (quad, vertices) in page.vertices.chunks_exact(6).enumerate() {
+        for (quad, vertices) in page.vertices.as_chunks::<6>().0.iter().enumerate() {
             for (&corner, actual) in [0, 1, 2, 0, 2, 3].iter().zip(vertices) {
                 for (axis, value) in actual[..3].iter().enumerate() {
                     let expected = positions[(quad * 4 + corner) * 3 + axis];
@@ -97,9 +97,11 @@ fn property_reports_and_offer_input() {
     let bin = fs::read(language.join("tycoon.bin")).unwrap();
     let mut offset = 0;
     let strings = off
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|n| {
-            let len = u16::from_le_bytes(n.try_into().unwrap()) as usize;
+            let len = u16::from_le_bytes(*n) as usize;
             let text = &bin[offset..offset + len];
             offset += len;
             text

@@ -34,7 +34,7 @@ pub struct World {
 pub struct SourceEpoch(u64);
 static NEXT_SOURCE_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 fn mint_source_epoch(next: &std::sync::atomic::AtomicU64) -> Result<SourceEpoch, String> {
-    next.fetch_update(
+    next.try_update(
         std::sync::atomic::Ordering::Relaxed,
         std::sync::atomic::Ordering::Relaxed,
         |value| value.checked_add(1),

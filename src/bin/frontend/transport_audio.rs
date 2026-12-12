@@ -110,8 +110,10 @@ fn pcm16(path: &Path) -> Result<Vec<f32>, String> {
         ));
     }
     Ok(bytes[44..44 + length]
-        .chunks_exact(2)
-        .map(|sample| f32::from(i16::from_le_bytes(sample.try_into().unwrap())) / 32768.)
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|sample| f32::from(i16::from_le_bytes(*sample)) / 32768.)
         .collect())
 }
 
@@ -1500,7 +1502,7 @@ mod tests {
         }
         player.update_road_motors(nearest, Some(&mixer));
         for (slot, (volume, frequency)) in [
-            (0.12175870, 34_300),
+            (0.121_758_7, 34_300),
             (0.07413103, 28_175),
             (0.04345102, 25_112),
         ]

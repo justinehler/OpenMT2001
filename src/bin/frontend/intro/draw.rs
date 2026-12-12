@@ -786,6 +786,7 @@ impl Intro {
         // Native startup enables gameplay; player pause owns reason3 separately.
         // The worker retains its Lua VM and world until inspection is dismissed.
         if !self.refreshing_fresh
+            && !self.loading_quicksave
             && self.menu.as_ref().is_some_and(|m| {
                 if self.loading_connected {
                     !m.multiplayer.busy
@@ -803,10 +804,9 @@ impl Intro {
         if self.loading.is_none()
             && self.inspection.is_some()
             && self.refresh_retry.due(Instant::now())
+            && let Err(error) = self.refresh_fresh_city()
         {
-            if let Err(error) = self.refresh_fresh_city() {
-                self.refresh_retry.reject(error);
-            }
+            self.refresh_retry.reject(error);
         }
         // Normal level startup4b9fa0->4b9d40 writes this mode6 overview
         // at4b9e5f..91. Represent the same pose in retained city controls;

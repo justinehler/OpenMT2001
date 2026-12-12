@@ -131,7 +131,7 @@ impl Options {
             .split('\0')
             .next()
             .unwrap_or("")
-            .split(|c: char| matches!(c, ' ' | ',' | '\t' | '\n' | '-' | '+'))
+            .split([' ', ',', '\t', '\n', '-', '+'])
             .filter(|s| !s.is_empty())
         {
             match token.to_ascii_uppercase().as_str() {
@@ -659,10 +659,10 @@ impl Handle {
                 return Err(Error::NoActiveCentral);
             }
             r.quit.requested = 1;
-            if r.quit.obligation.is_none() {
-                if let Some(id) = r.quit.active {
-                    r.quit.obligation = Some(TailObligation::Pending(id));
-                }
+            if r.quit.obligation.is_none()
+                && let Some(id) = r.quit.active
+            {
+                r.quit.obligation = Some(TailObligation::Pending(id));
             }
             Ok(())
         })

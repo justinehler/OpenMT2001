@@ -465,7 +465,7 @@ mod tests {
         }
     }
     fn rows<const N: usize>(b: &[u8]) -> Vec<[u8; N]> {
-        b.chunks_exact(N).map(|r| r.try_into().unwrap()).collect()
+        b.as_chunks::<N>().0.to_vec()
     }
     #[test]
     #[ignore = "requires complete original neighbor-selection observations"]
@@ -608,23 +608,15 @@ mod metric_tests {
             let expected_rows = r.blob();
             let mut object = b[0].to_vec();
             let mut cache = Cache {
-                rows: b[1]
-                    .chunks_exact(56)
-                    .map(|b| b.try_into().unwrap())
-                    .collect::<Vec<_>>()
-                    .try_into()
-                    .unwrap(),
+                rows: b[1].as_chunks::<56>().0.to_vec().try_into().unwrap(),
                 owned_properties: std::array::from_fn(|i| word(&object, 0x8c + i * 16) as i32),
                 completed_groups: std::array::from_fn(|i| word(&object, 0x94 + i * 16) as i32),
             };
-            let categories = b[2]
-                .chunks_exact(380)
-                .map(|b| b.try_into().unwrap())
-                .collect::<Vec<_>>()
-                .try_into()
-                .unwrap();
+            let categories = b[2].as_chunks::<380>().0.to_vec().try_into().unwrap();
             let players: Vec<_> = b[3]
-                .chunks_exact(0x1e50)
+                .as_chunks::<0x1e50>()
+                .0
+                .iter()
                 .enumerate()
                 .map(|(i, b)| Player {
                     reference: 0x10010000 + i as u32 * 0x1e50,
@@ -636,7 +628,9 @@ mod metric_tests {
             let residents = crate::economy::ResidentAccounts {
                 active_count: n,
                 nodes: b[4]
-                    .chunks_exact(336)
+                    .as_chunks::<336>()
+                    .0
+                    .iter()
                     .map(|b| crate::resident::Resident::from_bytes(b[..330].try_into().unwrap()))
                     .collect(),
                 accounts: vec![],

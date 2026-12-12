@@ -500,7 +500,7 @@ impl UiGraphState {
         //No production source installation uses the copied byte.
         #[cfg(test)]
         {
-            return Ok(self.dispatch_blocked);
+            Ok(self.dispatch_blocked)
         }
         #[cfg(not(test))]
         {
@@ -901,7 +901,7 @@ pub fn toolbar_mode(
 /// Narrow access to the actual owners used by picked-panel restore and
 /// navigation admission. Inspection supplies all concrete family checks.
 /// Tests can own this finite graph/Main/navigation state without GPU/Host.
-pub(super) trait SelectionAccess: super::main_panel::Access {
+pub(crate) trait SelectionAccess: super::main_panel::Access {
     fn selection_graph(&self) -> Result<&UiGraphState, String>;
     fn navigation_state(&self) -> Result<&super::navigation::State, String>;
     fn tutorial_session(&self) -> Result<bool, String>;
@@ -917,7 +917,7 @@ pub(super) trait SelectionAccess: super::main_panel::Access {
     fn check_upper_tree(&self) -> Result<(), String>;
     fn check_shown_phase11(&self, id: PanelId, owner: &Owner, shown: bool) -> Result<(), String>;
 }
-pub(super) trait LiveAccess: SelectionAccess {
+pub(crate) trait LiveAccess: SelectionAccess {
     fn inspection(&self) -> &Inspection;
     fn inspection_mut(&mut self) -> &mut Inspection;
 }

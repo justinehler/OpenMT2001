@@ -10,6 +10,11 @@ pub mod resources;
 /// Opaque move-stable resource allocation identity, never a native pointer/key.
 #[derive(Clone, Debug)]
 pub struct ResourceIdentity(std::sync::Arc<()>);
+impl Default for ResourceIdentity {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 impl ResourceIdentity {
     pub fn new() -> Self {
         Self(std::sync::Arc::new(()))

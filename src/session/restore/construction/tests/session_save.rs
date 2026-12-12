@@ -39,6 +39,8 @@ fn population(
         housing_settings: crate::housing::Settings::from_parameters("", image)?,
         routes: city.category_routes(&board),
         bindings: vec![],
+        binding_index: Default::default(),
+        chains_scratch: std::array::from_fn(|_| Vec::new()),
         animations: Default::default(),
         animation_settings: crate::resident::ResidentAnimationSettings::from_image(image)?,
         properties: economy::PropertyIncome {

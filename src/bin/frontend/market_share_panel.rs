@@ -429,6 +429,31 @@ impl View {
     }
 }
 
+// Inert resources for CPU input routing; never rendered or played.
+#[cfg(any(test, feature = "test-support"))]
+impl Assets {
+    pub fn mouse_admission_test_fixture() -> Self {
+        let mut assets = Self::routing_test_fixture();
+        assets.regions = vec![("VOTING_OK_BUTTON".into(), [10., 10., 20., 20.])];
+        assets.frame = [0., 0., 100., 100.];
+        assets
+    }
+    pub fn routing_test_fixture() -> Self {
+        Self {
+            base: Default::default(),
+            regions: Default::default(),
+            generic: Default::default(),
+            fonts: Default::default(),
+            tabs: Default::default(),
+            strings: Default::default(),
+            colors: Default::default(),
+            tokens: Default::default(),
+            body: Default::default(),
+            frame: Default::default(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -690,30 +715,5 @@ mod tests {
         };
         assert_eq!(row.percentage_text().unwrap(), "12.35%");
         assert_eq!(row.progress_text(), "-1");
-    }
-}
-
-// Inert resources for CPU input routing; never rendered or played.
-#[cfg(any(test, feature = "test-support"))]
-impl Assets {
-    pub fn mouse_admission_test_fixture() -> Self {
-        let mut assets = Self::routing_test_fixture();
-        assets.regions = vec![("VOTING_OK_BUTTON".into(), [10., 10., 20., 20.])];
-        assets.frame = [0., 0., 100., 100.];
-        assets
-    }
-    pub fn routing_test_fixture() -> Self {
-        Self {
-            base: Default::default(),
-            regions: Default::default(),
-            generic: Default::default(),
-            fonts: Default::default(),
-            tabs: Default::default(),
-            strings: Default::default(),
-            colors: Default::default(),
-            tokens: Default::default(),
-            body: Default::default(),
-            frame: Default::default(),
-        }
     }
 }

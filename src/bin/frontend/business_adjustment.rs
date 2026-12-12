@@ -2232,6 +2232,38 @@ pub fn refresh_assets_fixture() -> Assets {
     }
 }
 
+// Inert resources for CPU input routing; never rendered or played.
+#[cfg(any(test, feature = "test-support"))]
+impl Assets {
+    pub fn routing_test_fixture() -> Self {
+        Self {
+            base: Default::default(),
+            retail_bounds: Default::default(),
+            apartment_bounds: Default::default(),
+            body_color: Default::default(),
+            owner_colors: std::array::from_fn(|_| Default::default()),
+            apartment_base: Default::default(),
+            apartment_regions: Default::default(),
+            fonts: Default::default(),
+            tab: Default::default(),
+            strings: Default::default(),
+            regions: Default::default(),
+            products: Default::default(),
+            buttons: Default::default(),
+            apply_buttons: Default::default(),
+            commodity_icons: Default::default(),
+            housing_icon: crate::ui::Surface::solid(),
+            arrows: Default::default(),
+            retail_numeric: Default::default(),
+            apartment_numeric: Default::default(),
+            numeric_arrows: Default::default(),
+            block_names: Default::default(),
+            remembered_row: Default::default(),
+            remembered_apartment_modes: Default::default(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4226,8 +4258,10 @@ mod tests {
         .unwrap();
         assert_eq!(&bytes[..8], b"MTBAPCTL");
         let mut words = bytes[8..]
-            .chunks_exact(4)
-            .map(|b| u32::from_le_bytes(b.try_into().unwrap()));
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|b| u32::from_le_bytes(*b));
         assert_eq!(words.next(), Some(0x037f));
         assert_eq!(words.next(), Some(if apartment { 2 } else { 24 }));
         for (action, bounds) in controls {
@@ -4322,10 +4356,7 @@ mod tests {
                 let count = word(&bytes, &mut at);
                 let selected = word(&bytes, &mut at);
                 let actual = super::business_order(
-                    records
-                        .chunks_exact(544)
-                        .enumerate()
-                        .map(|(slot, r)| (slot, r.try_into().unwrap())),
+                    records.as_chunks::<544>().0.iter().enumerate(),
                     records[slot * 544 + 0xa],
                     kind,
                 );
@@ -4479,37 +4510,5 @@ mod tests {
             }
         }
         assert_eq!(at, bytes.len());
-    }
-}
-
-// Inert resources for CPU input routing; never rendered or played.
-#[cfg(any(test, feature = "test-support"))]
-impl Assets {
-    pub fn routing_test_fixture() -> Self {
-        Self {
-            base: Default::default(),
-            retail_bounds: Default::default(),
-            apartment_bounds: Default::default(),
-            body_color: Default::default(),
-            owner_colors: std::array::from_fn(|_| Default::default()),
-            apartment_base: Default::default(),
-            apartment_regions: Default::default(),
-            fonts: Default::default(),
-            tab: Default::default(),
-            strings: Default::default(),
-            regions: Default::default(),
-            products: Default::default(),
-            buttons: Default::default(),
-            apply_buttons: Default::default(),
-            commodity_icons: Default::default(),
-            housing_icon: crate::ui::Surface::solid(),
-            arrows: Default::default(),
-            retail_numeric: Default::default(),
-            apartment_numeric: Default::default(),
-            numeric_arrows: Default::default(),
-            block_names: Default::default(),
-            remembered_row: Default::default(),
-            remembered_apartment_modes: Default::default(),
-        }
     }
 }

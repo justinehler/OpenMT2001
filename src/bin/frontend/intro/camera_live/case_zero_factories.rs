@@ -206,10 +206,10 @@ pub fn other_resets(
             let node = nodes.get(&p).ok_or_else(|| {
                 format!("actual business subtype{p:08x} absent or multiply moved")
             })?;
-            if let Node::List(l) = node {
-                if l.key != p {
-                    return Err("actual business list address/key mismatch".into());
-                }
+            if let Node::List(l) = node
+                && l.key != p
+            {
+                return Err("actual business list address/key mismatch".into());
             }
         }
         if let Some((_, first, last)) = attachments {
@@ -585,7 +585,7 @@ mod binding_retention_regressions {
             texts: BTreeMap::new(),
             selectors: BTreeMap::from([(SELECTOR, fixture::selector())]),
         };
-        let mut fonts = Some(fixture::fonts());
+        let fonts = Some(fixture::fonts());
         let mut literals = Some(fixture::literals());
         let font_ptr = fonts.as_ref().unwrap().fonts[&0].table.as_ptr();
         let before = maps(&content);
@@ -644,7 +644,7 @@ mod binding_retention_regressions {
             selectors: BTreeMap::new(),
         };
         let before = maps(&content);
-        let mut fonts = Some(fixture::fonts());
+        let fonts = Some(fixture::fonts());
         let mut literals = Some(fixture::literals());
         assert!(
             case_zero(&c, &mut content, fonts.as_ref().unwrap(), &mut literals)

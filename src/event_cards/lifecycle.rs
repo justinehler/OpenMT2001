@@ -287,11 +287,7 @@ mod tests {
             let aux = r.blob().try_into().unwrap();
             let buildings = vec![r.blob().try_into().unwrap()];
             let businesses = vec![r.blob().try_into().unwrap()];
-            let categories: Vec<[u8; 0x17c]> = r
-                .blob()
-                .chunks_exact(0x17c)
-                .map(|v| v.try_into().unwrap())
-                .collect();
+            let categories: Vec<[u8; 0x17c]> = r.blob().as_chunks::<0x17c>().0.to_vec();
             let node = r.blob();
             let nodes = [Node {
                 reference: 0x10018000,

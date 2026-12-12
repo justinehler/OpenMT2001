@@ -1,0 +1,28 @@
+services:
+  openmt2001-server:
+    build:
+      context: ../..
+      dockerfile: deploy/server/Dockerfile
+    image: openmt2001-server:latest
+    container_name: openmt2001-server
+    restart: unless-stopped
+    stop_signal: SIGTERM
+    stop_grace_period: 15s
+    # Keep stdin/tty open so `docker attach openmt2001-server` can run admin
+    # console commands (`status`, `say`, `kick`, `start`, `restart`, `quit`).
+    stdin_open: true
+    tty: true
+    ports:
+      - "2310:2310/tcp"
+      - "2311:2311/udp"
+    volumes:
+      # Replace `./game-data` with the path to your own installed/extracted
+      # original game files. Mounted read-only — the server never modifies it.
+      - ./game-data:/data:ro
+      # Copy `server.example.toml` to `server.toml` and edit before starting.
+      - ./server.toml:/config/server.toml:ro
+    command:
+      - "--config"
+      - "/config/server.toml"
+      - "--data-dir"
+      - "/data"

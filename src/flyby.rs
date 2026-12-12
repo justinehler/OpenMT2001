@@ -168,8 +168,10 @@ impl<'a> Flyby<'a> {
         }
         let positions = &bytes[16..end];
         if positions
-            .chunks_exact(4)
-            .any(|p| !f32::from_le_bytes(p.try_into().unwrap()).is_finite())
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .any(|p| !f32::from_le_bytes(*p).is_finite())
         {
             return Err("non-finite flyby point".into());
         }

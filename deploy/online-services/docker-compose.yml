@@ -1,0 +1,39 @@
+# Self-hosted OpenMT2001 Public Server Directory + Room-Code TCP Relay.
+#
+# Usage from repository root:
+#   docker compose -f deploy/online-services/docker-compose.yml up --build
+
+services:
+  directory:
+    build:
+      context: ../..
+      dockerfile: deploy/online-services/Dockerfile
+    entrypoint: ["/usr/local/bin/openmt2001-directory"]
+    environment:
+      OPENMT_DIRECTORY_BIND: "0.0.0.0:8080"
+      OPENMT_DIRECTORY_TTL_SECS: "60"
+      OPENMT_DIRECTORY_MAX_LOBBIES: "256"
+    ports:
+      - "8080:8080"
+    restart: unless-stopped
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 64m
+
+  relay:
+    build:
+      context: ../..
+      dockerfile: deploy/online-services/Dockerfile
+    entrypoint: ["/usr/local/bin/openmt2001-relay"]
+    environment:
+      OPENMT_RELAY_BIND: "0.0.0.0:2312"
+      OPENMT_RELAY_MAX_ROOMS: "128"
+      OPENMT_RELAY_IDLE_TTL_SECS: "300"
+    ports:
+      - "2312:2312"
+    restart: unless-stopped
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 128m

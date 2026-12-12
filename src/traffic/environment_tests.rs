@@ -157,7 +157,7 @@ mod tests {
                 },
                 first_frame: false,
             };
-            for (index, chunk) in before.8.chunks_exact(20).enumerate() {
+            for (index, chunk) in before.8.as_chunks::<20>().0.iter().enumerate() {
                 scene.hourly.effects[index].copy_from_slice(chunk);
             }
             let mut calls = Vec::<(u32, Vec<u32>)>::new();

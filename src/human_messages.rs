@@ -311,22 +311,10 @@ fn replay_native(executable: &str) {
                 character: word(b[i], 0x150),
             })
             .collect();
-        let categories: Vec<[u8; 380]> = b[6]
-            .chunks_exact(380)
-            .map(|r| r.try_into().unwrap())
-            .collect();
-        let buildings: Vec<[u8; 916]> = b[7]
-            .chunks_exact(916)
-            .map(|r| r.try_into().unwrap())
-            .collect();
-        let businesses: Vec<[u8; 544]> = b[8]
-            .chunks_exact(544)
-            .map(|r| r.try_into().unwrap())
-            .collect();
-        let catalog: Vec<[u8; 116]> = b[9]
-            .chunks_exact(116)
-            .map(|r| r.try_into().unwrap())
-            .collect();
+        let categories: Vec<[u8; 380]> = b[6].as_chunks::<380>().0.to_vec();
+        let buildings: Vec<[u8; 916]> = b[7].as_chunks::<916>().0.to_vec();
+        let businesses: Vec<[u8; 544]> = b[8].as_chunks::<544>().0.to_vec();
+        let catalog: Vec<[u8; 116]> = b[9].as_chunks::<116>().0.to_vec();
         let world = World {
             image: &image,
             actors: &actors,

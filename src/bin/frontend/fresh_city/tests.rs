@@ -4961,9 +4961,11 @@ fn original_fresh_city_renders_live_records() {
     let text = fs::read(language.join("tycoon.bin")).unwrap();
     let mut at = 0;
     let strings = off
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|b| {
-            let n = usize::from(u16::from_le_bytes(b.try_into().unwrap()));
+            let n = usize::from(u16::from_le_bytes(*b));
             let t = &text[at..at + n];
             at += n;
             t

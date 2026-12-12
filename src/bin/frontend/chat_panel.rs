@@ -35,6 +35,19 @@ pub fn inspection_key_route<'a>(
         {
             None
         }
+        // Quick-save (F5) and quick-load (F9) are unmodified city shortcuts:
+        // Alt+F5 remains the screenshot shortcut, and typing in a text field
+        // ignores them.
+        Key::Named(NamedKey::F5 | NamedKey::F9)
+            if state == ElementState::Pressed
+                && (text_focused
+                    || modifiers.alt_key()
+                    || modifiers.control_key()
+                    || modifiers.super_key()
+                    || modifiers.shift_key()) =>
+        {
+            None
+        }
         Key::Named(key) => Some(InspectionKey::Named(*key)),
         Key::Character(text) if typing && (!text_focused || !synthetic) => {
             Some(InspectionKey::Text(text))
@@ -503,6 +516,47 @@ mod tests {
         assert_eq!((text.as_slice(), recipients.mask(0)), (&b"hello"[..], 0b10));
         assert!(panel.input.is_empty());
         assert_eq!(panel.take_submission(&chat), None);
+    }
+
+    #[test]
+    fn quicksave_and_quickload_keys_ignore_modifiers_and_focused_text_inputs() {
+        for key in [NamedKey::F5, NamedKey::F9] {
+            let logical = Key::Named(key);
+            assert_eq!(
+                inspection_key_route(
+                    &logical,
+                    ElementState::Pressed,
+                    ModifiersState::empty(),
+                    false,
+                    false,
+                ),
+                Some(InspectionKey::Named(key))
+            );
+            // Alt+F5 remains the screenshot shortcut; modified F5/F9 never route here.
+            for modifiers in [
+                ModifiersState::ALT,
+                ModifiersState::CONTROL,
+                ModifiersState::SUPER,
+                ModifiersState::SHIFT,
+            ] {
+                assert_eq!(
+                    inspection_key_route(&logical, ElementState::Pressed, modifiers, false, false),
+                    None,
+                    "key={key:?} modifiers={modifiers:?}"
+                );
+            }
+            // Typing in Chat or Save As ignores F5/F9.
+            assert_eq!(
+                inspection_key_route(
+                    &logical,
+                    ElementState::Pressed,
+                    ModifiersState::empty(),
+                    true,
+                    false,
+                ),
+                None
+            );
+        }
     }
     #[test]
     #[ignore = "requires original Chat mesh and UI textures"]

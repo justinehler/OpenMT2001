@@ -1,5 +1,5 @@
 use super::*;
-use crate::render_settings::FrameLayout::{self, Aspect, Pillarbox, Stretch};
+use crate::render_settings::FrameLayout::{self, Aspect, Pillarbox, Stretch, Widescreen};
 
 // Synthetic equivalents of Locator's leading footprint, projected civic icon
 // and short label draws, followed by a screen-anchored panel. No original data.
@@ -144,61 +144,63 @@ fn strategic_overlay_aspect_icons_footprints_labels_align_with_property_squares(
     let _gpu = crate::gpu_test::guard();
     let mut renderer = renderer(&_gpu);
     renderer.set_aspect_ui(true);
-    for window @ [width, height] in [[1920, 1080], [3440, 1440]] {
-        let pixels = strategic_pixels(&renderer, Aspect, window, RenderScale::Fixed, true);
-        let old = strategic_pixels(&renderer, Aspect, window, RenderScale::Fixed, false);
-        let pixel = |image: &[u8], x: f32, y: f32| {
-            let px = ((x + 1.) * width as f32 * 0.5) as usize;
-            let py = ((1. - y) * height as f32 * 0.5) as usize;
-            let at = (py * width as usize + px) * 4;
-            image[at..at + 3].to_vec()
-        };
-        for x in [-0.7, 0., 0.7] {
-            for (y, color) in [
-                (0.065, [0, 255, 0]),
-                (0., [255, 0, 0]),
-                (-0.07, [0, 0, 255]),
-            ] {
-                assert_eq!(
-                    pixel(&pixels, x, y),
-                    color,
-                    "{window:?} property at {x}, marker {y}"
-                );
-                if x != 0. {
-                    assert_ne!(
-                        pixel(&old, x, y),
+    for layout in [Aspect, Widescreen] {
+        for window @ [width, height] in [[1440, 900], [1920, 1080], [3440, 1440]] {
+            let pixels = strategic_pixels(&renderer, layout, window, RenderScale::Fixed, true);
+            let old = strategic_pixels(&renderer, layout, window, RenderScale::Fixed, false);
+            let pixel = |image: &[u8], x: f32, y: f32| {
+                let px = ((x + 1.) * width as f32 * 0.5) as usize;
+                let py = ((1. - y) * height as f32 * 0.5) as usize;
+                let at = (py * width as usize + px) * 4;
+                image[at..at + 3].to_vec()
+            };
+            for x in [-0.7, 0., 0.7] {
+                for (y, color) in [
+                    (0.065, [0, 255, 0]),
+                    (0., [255, 0, 0]),
+                    (-0.07, [0, 0, 255]),
+                ] {
+                    assert_eq!(
+                        pixel(&pixels, x, y),
                         color,
-                        "regression must fail on the old path"
+                        "{window:?} property at {x}, marker {y}"
                     );
+                    if x != 0. {
+                        assert_ne!(
+                            pixel(&old, x, y),
+                            color,
+                            "regression must fail on the old path"
+                        );
+                    }
+                }
+                assert_eq!(
+                    pixel(&pixels, x + 0.05, 0.),
+                    [80, 80, 80],
+                    "property square remains in place"
+                );
+            }
+            let mut icon_bounds = [width, height, 0, 0];
+            for (index, rgba) in pixels.as_chunks::<4>().0.iter().enumerate() {
+                let x = index as u32 % width;
+                let y = index as u32 / width;
+                if x < width / 3 && rgba[..3] == [255, 0, 0] {
+                    icon_bounds[0] = icon_bounds[0].min(x);
+                    icon_bounds[1] = icon_bounds[1].min(y);
+                    icon_bounds[2] = icon_bounds[2].max(x);
+                    icon_bounds[3] = icon_bounds[3].max(y);
                 }
             }
-            assert_eq!(
-                pixel(&pixels, x + 0.05, 0.),
-                [80, 80, 80],
-                "property square remains in place"
+            let icon_width = icon_bounds[2] - icon_bounds[0] + 1;
+            let icon_height = icon_bounds[3] - icon_bounds[1] + 1;
+            assert!(
+                icon_width.abs_diff(icon_height) <= 2,
+                "aspect icon remains square: {icon_bounds:?}"
             );
+            // HUD still starts at the centred 4:3 viewport, leaving the world outside.
+            let ui_left = 1. - (height as f32 * 4. / 3.) / width as f32;
+            assert_eq!(pixel(&pixels, -1. + ui_left + 0.01, 0.9), [255, 255, 0]);
+            assert_ne!(pixel(&pixels, -0.99, 0.9), [255, 255, 0]);
         }
-        let mut icon_bounds = [width, height, 0, 0];
-        for (index, rgba) in pixels.as_chunks::<4>().0.iter().enumerate() {
-            let x = index as u32 % width;
-            let y = index as u32 / width;
-            if x < width / 3 && rgba[..3] == [255, 0, 0] {
-                icon_bounds[0] = icon_bounds[0].min(x);
-                icon_bounds[1] = icon_bounds[1].min(y);
-                icon_bounds[2] = icon_bounds[2].max(x);
-                icon_bounds[3] = icon_bounds[3].max(y);
-            }
-        }
-        let icon_width = icon_bounds[2] - icon_bounds[0] + 1;
-        let icon_height = icon_bounds[3] - icon_bounds[1] + 1;
-        assert!(
-            icon_width.abs_diff(icon_height) <= 2,
-            "aspect icon remains square: {icon_bounds:?}"
-        );
-        // HUD still starts at the centred 4:3 viewport, leaving the world outside.
-        let ui_left = 1. - (height as f32 * 4. / 3.) / width as f32;
-        assert_eq!(pixel(&pixels, -1. + ui_left + 0.01, 0.9), [255, 255, 0]);
-        assert_ne!(pixel(&pixels, -0.99, 0.9), [255, 255, 0]);
     }
 }
 

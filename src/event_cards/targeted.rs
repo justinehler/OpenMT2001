@@ -339,28 +339,23 @@ mod tests {
         assert_eq!(r.word(), 0x037f);
         for _ in 0..r.word() {
             let [kind, variant, ui] = std::array::from_fn::<_, 3, _>(|_| r.word());
-            let mut players: Vec<Vec<u8>> =
-                r.blob().chunks_exact(0x600).map(|b| b.to_vec()).collect();
-            let mut buildings: Vec<[u8; 0x394]> = r
+            let mut players: Vec<Vec<u8>> = r
                 .blob()
-                .chunks_exact(0x394)
-                .map(|b| b.try_into().unwrap())
+                .as_chunks::<0x600>()
+                .0
+                .iter()
+                .map(|b| b.to_vec())
                 .collect();
-            let mut businesses: Vec<[u8; 544]> = r
-                .blob()
-                .chunks_exact(544)
-                .map(|b| b.try_into().unwrap())
-                .collect();
-            let categories: Vec<[u8; 0x17c]> = r
-                .blob()
-                .chunks_exact(0x17c)
-                .map(|b| b.try_into().unwrap())
-                .collect();
+            let mut buildings: Vec<[u8; 0x394]> = r.blob().as_chunks::<0x394>().0.to_vec();
+            let mut businesses: Vec<[u8; 544]> = r.blob().as_chunks::<544>().0.to_vec();
+            let categories: Vec<[u8; 0x17c]> = r.blob().as_chunks::<0x17c>().0.to_vec();
             let mut resident_records = r.blob().to_vec();
             let mut residents = crate::economy::ResidentAccounts {
                 active_count: 4,
                 nodes: resident_records
-                    .chunks_exact(0x150)
+                    .as_chunks::<0x150>()
+                    .0
+                    .iter()
                     .map(|b| {
                         crate::resident::Resident::from_runtime_bytes(
                             b[..0x14a].try_into().unwrap(),
@@ -372,12 +367,7 @@ mod tests {
                 accounts: vec![],
             };
             let catalog = crate::business_pool::BusinessCatalog::from_rows(
-                r.blob()
-                    .chunks_exact(0x74)
-                    .map(|b| b.try_into().unwrap())
-                    .collect::<Vec<_>>()
-                    .try_into()
-                    .unwrap(),
+                r.blob().as_chunks::<0x74>().0.to_vec().try_into().unwrap(),
             );
             let raw_products = r.blob();
             let products = std::array::from_fn(|i| {
@@ -388,13 +378,7 @@ mod tests {
                     ]
                 })
             });
-            let commodities = r
-                .blob()
-                .chunks_exact(0x1c)
-                .map(|b| b.try_into().unwrap())
-                .collect::<Vec<[u8; 0x1c]>>()
-                .try_into()
-                .unwrap();
+            let commodities = r.blob().as_chunks::<0x1c>().0.to_vec().try_into().unwrap();
             let expected_players = r.blob();
             let expected_buildings = r.blob();
             let expected_businesses = r.blob();
@@ -512,7 +496,9 @@ mod tests {
                 a.write_runtime(p).unwrap();
             }
             for (record, resident) in resident_records
-                .chunks_exact_mut(0x150)
+                .as_chunks_mut::<0x150>()
+                .0
+                .iter_mut()
                 .zip(&residents.nodes)
             {
                 record[..0x14a].copy_from_slice(resident.as_bytes());

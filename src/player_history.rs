@@ -49,21 +49,9 @@ mod tests {
             for (raw, prefix) in raw.iter().zip(&players) {
                 assert_eq!(&raw[4..444], prefix);
             }
-            let categories: Vec<[u8; 380]> = r
-                .blob()
-                .chunks_exact(380)
-                .map(|x| x.try_into().unwrap())
-                .collect();
-            let buildings: Vec<[u8; 916]> = r
-                .blob()
-                .chunks_exact(916)
-                .map(|x| x.try_into().unwrap())
-                .collect();
-            let businesses: Vec<[u8; 544]> = r
-                .blob()
-                .chunks_exact(544)
-                .map(|x| x.try_into().unwrap())
-                .collect();
+            let categories: Vec<[u8; 380]> = r.blob().as_chunks::<380>().0.to_vec();
+            let buildings: Vec<[u8; 916]> = r.blob().as_chunks::<916>().0.to_vec();
+            let businesses: Vec<[u8; 544]> = r.blob().as_chunks::<544>().0.to_vec();
             let cache_before = r.blob();
             let cache_after = r.blob();
             let initial: Vec<_> = (0..6).map(|_| r.blob()).collect();

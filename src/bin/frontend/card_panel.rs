@@ -331,6 +331,32 @@ impl Assets {
 }
 
 #[cfg(test)]
+impl Assets {
+    pub fn mouse_admission_test_fixture() -> Self {
+        let mut assets = Self::routing_test_fixture();
+        assets.main = [0., 0., 90., 40.];
+        assets.entry = [100., 10., 110., 20.];
+        assets.buttons = std::array::from_fn(|i| [i as f32 * 20., 10., i as f32 * 20. + 10., 20.]);
+        assets
+    }
+    pub fn routing_test_fixture() -> Self {
+        Self {
+            main: std::array::from_fn(|_| Default::default()),
+            base: Default::default(),
+            textures: Default::default(),
+            fonts: std::array::from_fn(|_| Default::default()),
+            tabs: std::array::from_fn(|_| Default::default()),
+            strings: Default::default(),
+            title: std::array::from_fn(|_| Default::default()),
+            body: std::array::from_fn(|_| Default::default()),
+            portrait: std::array::from_fn(|_| Default::default()),
+            entry: std::array::from_fn(|_| Default::default()),
+            buttons: std::array::from_fn(|_| std::array::from_fn(|_| Default::default())),
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
     #[test]
     fn city_press_click_card_enabled_buttons_and_entry_only() {
@@ -605,9 +631,11 @@ mod tests {
         let bytes = fs::read(language.join("tycoon.bin")).unwrap();
         let mut at = 0;
         let strings = offsets
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|n| {
-                let end = at + u16::from_le_bytes(n.try_into().unwrap()) as usize;
+                let end = at + u16::from_le_bytes(*n) as usize;
                 let text = &bytes[at..end];
                 at = end;
                 text
@@ -666,28 +694,3 @@ mod tests {
 }
 
 // Inert resources for CPU input routing; never rendered or played.
-#[cfg(test)]
-impl Assets {
-    pub fn mouse_admission_test_fixture() -> Self {
-        let mut assets = Self::routing_test_fixture();
-        assets.main = [0., 0., 90., 40.];
-        assets.entry = [100., 10., 110., 20.];
-        assets.buttons = std::array::from_fn(|i| [i as f32 * 20., 10., i as f32 * 20. + 10., 20.]);
-        assets
-    }
-    pub fn routing_test_fixture() -> Self {
-        Self {
-            main: std::array::from_fn(|_| Default::default()),
-            base: Default::default(),
-            textures: Default::default(),
-            fonts: std::array::from_fn(|_| Default::default()),
-            tabs: std::array::from_fn(|_| Default::default()),
-            strings: Default::default(),
-            title: std::array::from_fn(|_| Default::default()),
-            body: std::array::from_fn(|_| Default::default()),
-            portrait: std::array::from_fn(|_| Default::default()),
-            entry: std::array::from_fn(|_| Default::default()),
-            buttons: std::array::from_fn(|_| std::array::from_fn(|_| Default::default())),
-        }
-    }
-}

@@ -142,14 +142,8 @@ fn matches_native_live_leases() {
         let mut categories = Box::new(std::array::from_fn(|i| {
             before[0][i * 380..(i + 1) * 380].try_into().unwrap()
         }));
-        let mut buildings: Vec<[u8; 916]> = before[1]
-            .chunks_exact(916)
-            .map(|b| b.try_into().unwrap())
-            .collect();
-        let mut businesses: Vec<[u8; 544]> = before[2]
-            .chunks_exact(544)
-            .map(|b| b.try_into().unwrap())
-            .collect();
+        let mut buildings: Vec<[u8; 916]> = before[1].as_chunks::<916>().0.to_vec();
+        let mut businesses: Vec<[u8; 544]> = before[2].as_chunks::<544>().0.to_vec();
         let mut players = vec![Player {
             reference: 0x10020000,
             bytes: before[3].to_vec(),

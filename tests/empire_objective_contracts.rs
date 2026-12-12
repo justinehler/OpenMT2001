@@ -280,11 +280,11 @@ fn unspilled_final_cash_addition_does_not_round_into_threshold() {
     fixture.acquire();
     // Deliberately controlled metric-prefix input after acquisition; this is
     // not claimed to result from subtracting1000 from a5000f32 cash value.
-    put_float(&mut fixture.manager.players[0].bytes, 4, 4000.000732421875);
+    put_float(&mut fixture.manager.players[0].bytes, 4, 4_000.000_7);
     let expected = Sum::from_f64(6250.000732421875).unwrap();
     let actual = fixture.metric(0, &image);
     assert_eq!(actual.compare(expected), std::cmp::Ordering::Equal);
-    let mut state = threshold(6250.0009765625);
+    let mut state = threshold(6_250.001);
     // Independent negative control: premature f32 narrowing would equal target.
     assert_eq!(actual.to_f32().to_bits(), state.target.to_bits());
     assert!(

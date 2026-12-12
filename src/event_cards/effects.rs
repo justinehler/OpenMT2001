@@ -616,29 +616,25 @@ mod tests {
         assert_eq!(r.word(), 0x037f);
         for _ in 0..r.word() {
             let [card, variant, current, ui] = std::array::from_fn::<_, 4, _>(|_| r.word());
-            let mut players: Vec<Vec<u8>> =
-                r.blob().chunks_exact(0x600).map(|b| b.to_vec()).collect();
+            let mut players: Vec<Vec<u8>> = r
+                .blob()
+                .as_chunks::<0x600>()
+                .0
+                .iter()
+                .map(|b| b.to_vec())
+                .collect();
             let mut buildings = vec![[0; 0x394]; 600];
-            for (out, b) in buildings.iter_mut().zip(r.blob().chunks_exact(0x394)) {
+            for (out, b) in buildings.iter_mut().zip(r.blob().as_chunks::<0x394>().0) {
                 out.copy_from_slice(b);
             }
             let mut businesses = vec![[0; 544]; 600];
-            for (out, b) in businesses.iter_mut().zip(r.blob().chunks_exact(544)) {
+            for (out, b) in businesses.iter_mut().zip(r.blob().as_chunks::<544>().0) {
                 out.copy_from_slice(b);
             }
-            let categories: Vec<[u8; 0x17c]> = r
-                .blob()
-                .chunks_exact(0x17c)
-                .map(|b| b.try_into().unwrap())
-                .collect();
+            let categories: Vec<[u8; 0x17c]> = r.blob().as_chunks::<0x17c>().0.to_vec();
             let cache = r.blob();
             let catalog = crate::business_pool::BusinessCatalog::from_rows(
-                r.blob()
-                    .chunks_exact(0x74)
-                    .map(|b| b.try_into().unwrap())
-                    .collect::<Vec<_>>()
-                    .try_into()
-                    .unwrap(),
+                r.blob().as_chunks::<0x74>().0.to_vec().try_into().unwrap(),
             );
             let mut utilities = crate::economy::Utilities::new([0; 4]);
             let mut counts = crate::player_metrics::BusinessCounts {
@@ -714,8 +710,10 @@ mod tests {
             }
             let actual: Vec<_> = players.into_iter().flatten().collect();
             let differences: Vec<_> = actual
-                .chunks_exact(4)
-                .zip(expected_players.chunks_exact(4))
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(expected_players.as_chunks::<4>().0)
                 .enumerate()
                 .filter(|(_, (a, b))| a != b)
                 .map(|(i, (a, b))| (i * 4, word(a, 0), word(b, 0)))

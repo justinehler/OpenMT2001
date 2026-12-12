@@ -409,7 +409,7 @@ fn loads_supplied_original_saves_into_sessions_inner_mode(targeted_only: bool, r
             .ledgers
             .businesses
             .iter()
-            .zip(section(0x20).chunks_exact(0x220))
+            .zip(section(0x20).as_chunks::<0x220>().0)
         {
             assert_eq!(record.as_slice(), bytes);
         }
@@ -419,7 +419,7 @@ fn loads_supplied_original_saves_into_sessions_inner_mode(targeted_only: bool, r
             .residents
             .accounts
             .iter()
-            .zip(section(0x1000).chunks_exact(0x90))
+            .zip(section(0x1000).as_chunks::<0x90>().0)
         {
             assert_eq!(record.as_bytes(), bytes);
         }
@@ -1583,7 +1583,7 @@ fn assert_import_model_policy(session: &mut Session<'_>) {
     };
     let before_bindings = bindings(session);
     let controllers = session.population.animations.records().to_vec();
-    let clock = session.world.clock.clone();
+    let clock = session.world.clock;
     let rng = |s: &Session<'_>| {
         [
             s.world.creation.identity_rng,

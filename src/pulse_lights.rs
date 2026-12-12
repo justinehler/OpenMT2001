@@ -157,11 +157,11 @@ mod tests {
             if tick != 0 {
                 state.tick();
             }
-            for (row, original) in state
-                .rows
-                .iter()
-                .zip(fixture[12 + tick * 96..12 + (tick + 1) * 96].chunks_exact(24))
-            {
+            for (row, original) in state.rows.iter().zip(
+                fixture[12 + tick * 96..12 + (tick + 1) * 96]
+                    .as_chunks::<24>()
+                    .0,
+            ) {
                 let expected = std::array::from_fn::<_, 6, _>(|i| {
                     u32::from_le_bytes(original[i * 4..i * 4 + 4].try_into().unwrap())
                 });

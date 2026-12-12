@@ -105,7 +105,7 @@ impl Material {
     /// Read a fixed field at its documented original offset. Metadata +00..0f
     /// is intentionally absent: ValidateDevice success is a caller fact.
     pub fn field(&self, offset: usize) -> Option<u32> {
-        if offset % 4 != 0 {
+        if !offset.is_multiple_of(4) {
             return None;
         }
         match offset {
@@ -262,10 +262,10 @@ fn sky_color(direction: [f32; 3], sun: [f32; 3]) -> Result<[i32; 3], &'static st
         dot.mul_f32(value.to_f32())?;
     }
     let light = dot.to_f32();
-    for i in 0..2 {
+    for (i, slot) in base.iter_mut().take(2).enumerate() {
         value = Sum::from_f32(light)?;
         value.mul_f32(if i == 0 { 256. } else { 64. })?;
-        base[i] = base[i].wrapping_add(integer(value.to_f32()));
+        *slot = slot.wrapping_add(integer(value.to_f32()));
     }
     Ok(base.map(|v| v.clamp(0, 255)))
 }

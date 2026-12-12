@@ -90,10 +90,8 @@ pub(crate) mod ui_graph;
 #[path = "camera_live/ui_selection.rs"]
 pub(crate) mod ui_selection;
 
-pub(crate) use audio::service_available;
 pub(crate) use context::{
-    Globals, Intent, NavigationUi, OriginalGraphicsPolicy, SoundBoundary, State, UiContext,
-    UiJoins, ui_cursor_pass,
+    Globals, OriginalGraphicsPolicy, SoundBoundary, State, UiContext, UiJoins, ui_cursor_pass,
 };
 pub(crate) use cursor::{Cursor, WorldPick, pick_status_host_index};
 pub(crate) use input::PhysicalInput;

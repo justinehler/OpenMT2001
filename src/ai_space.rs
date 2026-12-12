@@ -85,7 +85,7 @@ mod tests {
         assert_eq!(&data[..8], b"MTAISPC1");
         let count = u32::from_le_bytes(data[8..12].try_into().unwrap()) as usize;
         assert_eq!(data.len(), 12 + count * (380 + 8));
-        for (i, row) in data[12..].chunks_exact(388).enumerate() {
+        for (i, row) in data[12..].as_chunks::<388>().0.iter().enumerate() {
             let expected = [
                 i32::from_le_bytes(row[380..384].try_into().unwrap()),
                 i32::from_le_bytes(row[384..].try_into().unwrap()),

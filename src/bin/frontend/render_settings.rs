@@ -1,14 +1,15 @@
 //! Opt-in engine settings; legacy engine.ini is a read-only fallback.
 //!
 //! Values use lowercase names: `preset = original|enhanced|custom`,
-//! `frame_layout = stretch|pillarbox|aspect|integer` (Original and Enhanced default to stretch),
+//! `frame_layout = stretch|pillarbox|aspect|widescreen|integer` (Original defaults to stretch;
+//! Enhanced defaults to widescreen),
 //! `render_scale = native|fixed|0.5..=2.0` (Original and Enhanced default to native: the world is
 //! rasterised at the window's own size like the original; `fixed` is the engine's 1280x960 target),
 //! `msaa = 1|2|4|8`,
 //! `post_aa = off|fxaa`, `anisotropy = 1|2|4|8|16` (integer bounds clamp to 1..=16),
 //! `present_filter = linear|nearest|sharp-bilinear`, `ui_filter = original|mmpx2x`,
 //! `draw_distance_scale = 1.0..=2.0`, `texture_overrides = true|false`, `fog = true|false`,
-//! `turbo_speed = true|false`, `modern_camera = true|false`.
+//! `turbo_speed = true|false`, `modern_camera = true|false`, `show_fps_overlay = true|false`.
 //! The last preset in a file selects its base; other keys override that base.
 use std::{fmt, fs, path::Path};
 
@@ -33,7 +34,20 @@ macro_rules! named_values {
 }
 named_values!(WindowMode { Windowed => "windowed", Borderless => "borderless" });
 named_values!(Preset { Original => "original", Enhanced => "enhanced", Custom => "custom" });
-named_values!(FrameLayout { Stretch => "stretch", Pillarbox => "pillarbox", Aspect => "aspect", Integer => "integer" });
+named_values!(FrameLayout {
+    Stretch => "stretch",
+    Pillarbox => "pillarbox",
+    Aspect => "aspect",
+    Widescreen => "widescreen",
+    Integer => "integer",
+});
+impl FrameLayout {
+    /// True when the 3D world renders at the window's true aspect ratio (Hor+)
+    /// while the 4:3 UI canvas stays centred and undistorted.
+    pub fn preserves_ui_aspect_over_world(self) -> bool {
+        matches!(self, Self::Aspect | Self::Widescreen)
+    }
+}
 named_values!(PostAa { Off => "off", Fxaa => "fxaa" });
 named_values!(PresentFilter { Linear => "linear", Nearest => "nearest", SharpBilinear => "sharp-bilinear" });
 named_values!(UiFilter { Original => "original", Mmpx2x => "mmpx2x" });
@@ -81,6 +95,8 @@ pub struct RenderSettings {
     pub turbo_speed: bool,
     /// Opt-in modern camera controls (WASD pan, middle-mouse drag orbit/pan, mouse wheel zoom).
     pub modern_camera: bool,
+    /// Optional corner FPS and frame-time HUD (OFF by default).
+    pub show_fps_overlay: bool,
 }
 impl Default for RenderSettings {
     fn default() -> Self {
@@ -105,11 +121,13 @@ impl RenderSettings {
             fog: true,
             turbo_speed: false,
             modern_camera: false,
+            show_fps_overlay: false,
         }
     }
     pub fn enhanced() -> Self {
         Self {
             preset: Preset::Enhanced,
+            frame_layout: FrameLayout::Widescreen,
             msaa: 4,
             anisotropy: 16,
             present_filter: PresentFilter::SharpBilinear,
@@ -209,7 +227,7 @@ impl RenderSettings {
     /// CLI precedence: file, then the selected preset, then overrides in order.
     pub fn apply_cli(&mut self, preset: Option<&str>, overrides: &[String]) {
         if let Some(value) = preset {
-            let window = (self.window_size, self.window_mode);
+            let preserved = (self.window_size, self.window_mode, self.show_fps_overlay);
             *self = match value {
                 "original" => Self::original(),
                 "enhanced" => Self::enhanced(),
@@ -218,7 +236,7 @@ impl RenderSettings {
                     Self::original()
                 }
             };
-            (self.window_size, self.window_mode) = window;
+            (self.window_size, self.window_mode, self.show_fps_overlay) = preserved;
         }
         for entry in overrides {
             let result = match entry.split_once('=') {
@@ -294,12 +312,22 @@ impl RenderSettings {
             "fog" => assign!(fog, value.parse::<bool>().ok()),
             "turbo_speed" => assign!(turbo_speed, value.parse::<bool>().ok()),
             "modern_camera" => assign!(modern_camera, value.parse::<bool>().ok()),
+            "show_fps_overlay" => match value.parse::<bool>().ok() {
+                Some(show) => {
+                    self.show_fps_overlay = show;
+                    return Ok(());
+                }
+                None => {
+                    self.show_fps_overlay = original.show_fps_overlay;
+                    return Err(format!("invalid show_fps_overlay={value:?}"));
+                }
+            },
             _ => return Err(format!("unknown key {key:?}; ignored")),
         }
         self.preset = Preset::Custom;
         Ok(())
     }
-    fn values(&self) -> [(&'static str, String); 14] {
+    fn values(&self) -> [(&'static str, String); 15] {
         [
             ("render_scale", self.render_scale.to_string()),
             ("msaa", self.msaa.to_string()),
@@ -315,6 +343,7 @@ impl RenderSettings {
             ("window_mode", self.window_mode.to_string()),
             ("turbo_speed", self.turbo_speed.to_string()),
             ("modern_camera", self.modern_camera.to_string()),
+            ("show_fps_overlay", self.show_fps_overlay.to_string()),
         ]
     }
     pub fn startup_line(&self) -> String {
@@ -395,7 +424,13 @@ impl EnginePage {
     }
     pub fn values(&self) -> Vec<String> {
         std::iter::once(self.settings.preset.to_string())
-            .chain(self.settings.values().into_iter().map(|(_, value)| value))
+            .chain(
+                self.settings
+                    .values()
+                    .into_iter()
+                    .take(Self::LABELS.len() - 1)
+                    .map(|(_, value)| value),
+            )
             .collect()
     }
     pub fn row_bounds(row: usize) -> [f32; 4] {
@@ -438,7 +473,7 @@ impl EnginePage {
         let s = &mut self.settings;
         match self.selected {
             0 => {
-                let window = (s.window_size, s.window_mode);
+                let preserved = (s.window_size, s.window_mode, s.show_fps_overlay);
                 *s = match next(
                     s.preset,
                     &[Preset::Original, Preset::Enhanced, Preset::Custom],
@@ -451,7 +486,7 @@ impl EnginePage {
                         ..s.clone()
                     },
                 };
-                (s.window_size, s.window_mode) = window;
+                (s.window_size, s.window_mode, s.show_fps_overlay) = preserved;
                 return;
             }
             1 => {
@@ -502,6 +537,7 @@ impl EnginePage {
                         FrameLayout::Stretch,
                         FrameLayout::Pillarbox,
                         FrameLayout::Aspect,
+                        FrameLayout::Widescreen,
                         FrameLayout::Integer,
                     ],
                     direction,
@@ -516,9 +552,11 @@ impl EnginePage {
                         Some((800, 600)),
                         Some((1024, 768)),
                         Some((1280, 720)),
+                        Some((1440, 900)),
                         Some((1600, 900)),
                         Some((1920, 1080)),
                         Some((2560, 1440)),
+                        Some((2560, 1600)),
                         Some((3840, 2160)),
                     ],
                     direction,
@@ -744,9 +782,9 @@ mod tests {
             (6, 2),
             (7, 5),
             (8, 2),
-            (9, 4),
+            (9, 5),
             (10, 2),
-            (11, 8),
+            (11, 10),
             (12, 2),
             (13, 2),
             (14, 2),
@@ -768,6 +806,8 @@ mod tests {
         assert_eq!(page.settings.frame_layout, FrameLayout::Pillarbox);
         page.cycle(1);
         assert_eq!(page.settings.frame_layout, FrameLayout::Aspect);
+        page.cycle(1);
+        assert_eq!(page.settings.frame_layout, FrameLayout::Widescreen);
         page.cycle(1);
         assert_eq!(page.settings.frame_layout, FrameLayout::Integer);
         page.cycle(1);
@@ -792,12 +832,14 @@ mod tests {
         );
         assert_eq!(
             RenderSettings::enhanced().frame_layout,
-            FrameLayout::Stretch
+            FrameLayout::Widescreen
         );
         let mut settings = RenderSettings::parse("frame_layout=pillarbox");
         assert_eq!(settings.frame_layout, FrameLayout::Pillarbox);
         settings.apply_cli(Some("original"), &[]);
         assert_eq!(settings.frame_layout, FrameLayout::Stretch);
+        settings.apply_cli(Some("enhanced"), &[]);
+        assert_eq!(settings.frame_layout, FrameLayout::Widescreen);
         settings.apply_cli(None, &["frame_layout=pillarbox".into()]);
         assert_eq!(settings.frame_layout, FrameLayout::Pillarbox);
         assert!(settings.startup_line().contains("frame_layout=pillarbox"));
@@ -806,6 +848,13 @@ mod tests {
         assert_eq!(
             RenderSettings::parse("frame_layout=aspect").frame_layout,
             FrameLayout::Aspect
+        );
+        settings.apply_cli(None, &["frame_layout=widescreen".into()]);
+        assert_eq!(settings.frame_layout, FrameLayout::Widescreen);
+        assert!(settings.startup_line().contains("frame_layout=widescreen"));
+        assert_eq!(
+            RenderSettings::parse("frame_layout=widescreen").frame_layout,
+            FrameLayout::Widescreen
         );
         settings.apply_cli(None, &["frame_layout=integer".into()]);
         assert_eq!(settings.frame_layout, FrameLayout::Integer);
@@ -844,7 +893,7 @@ mod tests {
         for (key, values) in [
             (
                 "frame_layout",
-                vec!["stretch", "pillarbox", "aspect", "integer"],
+                vec!["stretch", "pillarbox", "aspect", "widescreen", "integer"],
             ),
             ("render_scale", vec!["fixed", "native", "0.5", "1", "2"]),
             ("msaa", vec!["1", "2", "4", "8"]),
@@ -963,6 +1012,7 @@ mod tests {
             ("window_size", "0x720"),
             ("window_size", "not-a-size"),
             ("window_mode", "exclusive"),
+            ("show_fps_overlay", "yes"),
         ] {
             let mut warnings = Vec::new();
             let settings = RenderSettings::parse_with_warning(
@@ -1028,7 +1078,7 @@ mod tests {
         assert!(!enhanced.texture_overrides);
         assert_eq!(
             enhanced.startup_line(),
-            "Render settings: enhanced msaa=4 anisotropy=16 present_filter=sharp-bilinear ui_filter=mmpx2x"
+            "Render settings: enhanced msaa=4 anisotropy=16 present_filter=sharp-bilinear ui_filter=mmpx2x frame_layout=widescreen"
         );
         assert_eq!(RenderSettings::parse("msaa=2\npreset=enhanced").msaa, 2);
     }
@@ -1057,7 +1107,8 @@ mod tests {
         for text in [
             "window_size = 1280x720\n",
             "window_mode = borderless\n",
-            "preset = enhanced\nwindow_size = 1920x1080\nwindow_mode = borderless\n",
+            "show_fps_overlay = true\n",
+            "preset = enhanced\nwindow_size = 1920x1080\nwindow_mode = borderless\nshow_fps_overlay = true\n",
         ] {
             let parsed = RenderSettings::parse(text);
             assert_eq!(RenderSettings::parse(&parsed.to_ini()), parsed, "{text}");

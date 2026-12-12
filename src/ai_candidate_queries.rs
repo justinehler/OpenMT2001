@@ -53,7 +53,7 @@ pub fn feasible(
         if count > 22 {
             return Err("candidate feasibility footprint count leaves buffer".into());
         }
-        for row in rows[..count as usize * 2].chunks_exact(2) {
+        for row in rows[..count as usize * 2].as_chunks::<2>().0 {
             if footprint_probe(row[0], row[1]) {
                 return Ok(true);
             }
@@ -186,29 +186,16 @@ mod tests {
             let h: [u32; 4] = std::array::from_fn(|_| r.word());
             let categories: Box<[[u8; 380]; 52]> = r
                 .blob()
-                .chunks_exact(380)
-                .map(|b| b.try_into().unwrap())
-                .collect::<Vec<_>>()
+                .as_chunks::<380>()
+                .0
+                .to_vec()
                 .into_boxed_slice()
                 .try_into()
                 .unwrap();
-            let buildings: Vec<[u8; 916]> = r
-                .blob()
-                .chunks_exact(916)
-                .map(|b| b.try_into().unwrap())
-                .collect();
-            let businesses: Vec<[u8; 544]> = r
-                .blob()
-                .chunks_exact(544)
-                .map(|b| b.try_into().unwrap())
-                .collect();
+            let buildings: Vec<[u8; 916]> = r.blob().as_chunks::<916>().0.to_vec();
+            let businesses: Vec<[u8; 544]> = r.blob().as_chunks::<544>().0.to_vec();
             let catalog = crate::business_pool::BusinessCatalog::from_rows(
-                r.blob()
-                    .chunks_exact(116)
-                    .map(|b| b.try_into().unwrap())
-                    .collect::<Vec<_>>()
-                    .try_into()
-                    .unwrap(),
+                r.blob().as_chunks::<116>().0.to_vec().try_into().unwrap(),
             );
             let result = match h[0] {
                 0x46c900 | 0x46c9f0 => u32::from(
@@ -262,12 +249,7 @@ mod tests {
             let buildings = vec![r.blob().try_into().unwrap()];
             let businesses = vec![r.blob().try_into().unwrap()];
             let catalog = crate::business_pool::BusinessCatalog::from_rows(
-                r.blob()
-                    .chunks_exact(116)
-                    .map(|b| b.try_into().unwrap())
-                    .collect::<Vec<_>>()
-                    .try_into()
-                    .unwrap(),
+                r.blob().as_chunks::<116>().0.to_vec().try_into().unwrap(),
             );
             let result = if h[0] == 0x474be0 {
                 footprint_probe(h[2], h[3])

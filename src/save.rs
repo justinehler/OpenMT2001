@@ -395,13 +395,13 @@ impl<'a> SaveFile<'a> {
     pub fn buildings(&self) -> Result<Vec<SavedBuilding<'a>>, String> {
         let payload = self.table(4, 0xb270)?;
         let mut result = Vec::new();
-        for (category, record) in payload[0x9600..].chunks_exact(0x8c).enumerate() {
+        for (category, record) in payload[0x9600..].as_chunks::<0x8c>().0.iter().enumerate() {
             let count = i32::from_le_bytes(record[8..12].try_into().unwrap());
             if !(0..=32).contains(&count) {
                 return Err("saved building category count exceeds its ID array".into());
             }
-            for id in record[12..12 + count as usize * 4].chunks_exact(4) {
-                let id = i32::from_le_bytes(id.try_into().unwrap());
+            for id in record[12..12 + count as usize * 4].as_chunks::<4>().0 {
+                let id = i32::from_le_bytes(*id);
                 if id == -1 {
                     continue;
                 }
@@ -713,10 +713,10 @@ impl<'a> SavedEconomy<'a> {
 
     pub fn businesses(&self) -> impl ExactSizeIterator<Item = SavedBusiness<'a>> + '_ {
         self.businesses
-            .chunks_exact(0x220)
-            .map(|bytes| SavedBusiness {
-                bytes: bytes.try_into().unwrap(),
-            })
+            .as_chunks::<0x220>()
+            .0
+            .iter()
+            .map(|bytes| SavedBusiness { bytes })
     }
 
     /// BusinessInfo+50 is the serialized delay consumed by0045f660.

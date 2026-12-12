@@ -1,0 +1,29 @@
+[Unit]
+Description=OpenMT2001 Dedicated Multiplayer Server
+Documentation=https://github.com/justinehler/OpenMT2001
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=openmt
+Group=openmt
+WorkingDirectory=/etc/openmt2001
+ExecStart=/usr/local/bin/openmt-headless server --config /etc/openmt2001/server.toml --data-dir /srv/openmt2001/data
+KillSignal=SIGTERM
+TimeoutStopSec=15
+Restart=on-failure
+RestartSec=5
+
+# Read-only sandboxing (the server never writes to the original game data).
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadOnlyPaths=/srv/openmt2001/data /etc/openmt2001
+
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

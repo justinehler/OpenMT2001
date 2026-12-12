@@ -457,28 +457,15 @@ mod tests {
                 ],
             };
             let mut storage = crate::ai_ownership::Storage::default();
-            storage.lists.insert(
-                0x10020000,
-                b[3].chunks_exact(28)
-                    .map(|v| v.try_into().unwrap())
-                    .collect(),
-            );
-            let buildings: Vec<[u8; 916]> = b[4]
-                .chunks_exact(916)
-                .map(|v| v.try_into().unwrap())
-                .collect();
-            let businesses: Vec<[u8; 544]> = b[5]
-                .chunks_exact(544)
-                .map(|v| v.try_into().unwrap())
-                .collect();
+            storage
+                .lists
+                .insert(0x10020000, b[3].as_chunks::<28>().0.to_vec());
+            let buildings: Vec<[u8; 916]> = b[4].as_chunks::<916>().0.to_vec();
+            let businesses: Vec<[u8; 544]> = b[5].as_chunks::<544>().0.to_vec();
             let mut categories = [[0; 380]; 52];
             categories[0] = b[6].try_into().unwrap();
             let catalog = crate::business_pool::BusinessCatalog::from_rows(
-                b[7].chunks_exact(116)
-                    .map(|v| v.try_into().unwrap())
-                    .collect::<Vec<_>>()
-                    .try_into()
-                    .unwrap(),
+                b[7].as_chunks::<116>().0.to_vec().try_into().unwrap(),
             );
             let mut counts: [u32; 52 * 45] = std::array::from_fn(|i| word(b[8], i * 4));
             let mut profiles = [[0; 0x650]; 10];

@@ -399,12 +399,11 @@ fn run(boundary_hour: u32) {
             assert!(matches!(call, human::Call::Present(_) | human::Call::Activate)); Ok(())
         }).unwrap();
         for (domain,outer,inner,direct,c) in source.live_commands.snapshot().unwrap() {
-            if let Command::EventCard(c) = c {
-                if c.card == card && c.player as usize == human_slot {
+            if let Command::EventCard(c) = c
+                && c.card == card && c.player as usize == human_slot {
                     assert!(matches!(domain,openmt2001::scheduler::ClockDomain::Total));
                     assert_eq!(outer,tick+25); assert_eq!(inner,tick+25); assert!(!direct); submitted += 1; produced = Some(*c);
                 }
-            }
         }
         assert_eq!(submitted,1,"real human producer must admit one delayed card");
         let produced = produced.unwrap();

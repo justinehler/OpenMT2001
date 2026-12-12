@@ -13,15 +13,15 @@ fn fixture() -> (
 ) {
     let mut rows = [[0; 380]; 52];
     let mut blocks = Vec::new();
-    for i in 0..2 {
+    for (i, row) in rows.iter_mut().take(2).enumerate() {
         let center = [10.0 + i as f32 * 100., 20.0 + i as f32 * 100.];
         let size: [f32; 2] = [30., 40.];
-        put(&mut rows[i], 0, i as u32);
+        put(row, 0, i as u32);
         for axis in 0..2 {
-            put(&mut rows[i], 0xe0 + axis * 4, center[axis].to_bits());
-            put(&mut rows[i], 0xd0 + axis * 4, size[axis].to_bits());
+            put(row, 0xe0 + axis * 4, center[axis].to_bits());
+            put(row, 0xd0 + axis * 4, size[axis].to_bits());
         }
-        put(&mut rows[i], 0x94, 0xa0123456 + i as u32);
+        put(row, 0x94, 0xa0123456 + i as u32);
         blocks.push(Block {
             id: i,
             name: format!("authored{i}"),

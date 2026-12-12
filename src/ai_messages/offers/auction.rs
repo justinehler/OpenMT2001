@@ -310,7 +310,7 @@ fn matches_native_action_producers() {
     assert_eq!(&b[..8], b"MTAUAP01");
     assert_eq!(word(&b, 8), 0x037f);
     assert_eq!(b.len(), 16 + word(&b, 12) as usize * 44);
-    for (case, r) in b[16..].chunks_exact(44).enumerate() {
+    for (case, r) in b[16..].as_chunks::<44>().0.iter().enumerate() {
         assert_eq!(
             &action_descriptor(word(r, 0), word(r, 4), word(r, 8), [0xcc; 32]).unwrap(),
             &r[12..],

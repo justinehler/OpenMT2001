@@ -553,10 +553,7 @@ mod tests {
             let player = word(at) as u8;
             let count = word(at + 4) as usize;
             at += 8;
-            let entries = bytes[at..at + count * 28]
-                .chunks_exact(28)
-                .map(|r| r.try_into().unwrap())
-                .collect();
+            let entries = bytes[at..at + count * 28].as_chunks::<28>().0.to_vec();
             at += count * 28;
             let list = crate::ai_ownership::BusinessList {
                 entries,
@@ -589,10 +586,8 @@ mod tests {
             at += 128;
             assert_eq!([word(at), word(at + 4)], [600, 544]);
             at += 8;
-            let mut businesses: Vec<[u8; 544]> = bytes[at..at + 600 * 544]
-                .chunks_exact(544)
-                .map(|r| r.try_into().unwrap())
-                .collect();
+            let mut businesses: Vec<[u8; 544]> =
+                bytes[at..at + 600 * 544].as_chunks::<544>().0.to_vec();
             at += 600 * 544;
             let expected = &bytes[at..at + 600 * 544];
             at += 600 * 544;
@@ -760,10 +755,7 @@ mod tests {
         assert_eq!(source_at, catalog_oracle.len());
 
         let list = crate::ai_ownership::BusinessList {
-            entries: entries
-                .chunks_exact(28)
-                .map(|raw| raw.try_into().unwrap())
-                .collect(),
+            entries: entries.as_chunks::<28>().0.to_vec(),
             active_count: owned as u16,
         };
         assert_eq!(
@@ -773,10 +765,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![9, 10, 11, 12, 13, 14],
         );
-        let buildings: Vec<[u8; 64]> = building_prefixes
-            .chunks_exact(64)
-            .map(|raw| raw.try_into().unwrap())
-            .collect();
+        let buildings: Vec<[u8; 64]> = building_prefixes.as_chunks::<64>().0.to_vec();
         let info = crate::business_pool::BusinessCatalog::from_rows(std::array::from_fn(|i| {
             info_bytes[i * 116..(i + 1) * 116].try_into().unwrap()
         }));
@@ -803,10 +792,7 @@ mod tests {
             unit_prices: &prices,
             settings: &settings,
         };
-        let mut businesses: Vec<[u8; 544]> = before
-            .chunks_exact(544)
-            .map(|raw| raw.try_into().unwrap())
-            .collect();
+        let mut businesses: Vec<[u8; 544]> = before.as_chunks::<544>().0.to_vec();
         let mut commands = crate::economy::LocalBusinessCommands::default();
         update(
             &list,

@@ -7,6 +7,9 @@ use winit::{
     keyboard::{KeyCode, PhysicalKey},
 };
 
+/// Snapshot of physical camera arrows `[R, L, D, U]`, mouse buttons `[L, R]`, and relative `[dx, dy]`.
+pub type CameraSnapshot = ([bool; 4], [bool; 2], [i32; 2]);
+
 #[derive(Default)]
 pub struct PhysicalInput {
     left_shift: bool,
@@ -198,7 +201,7 @@ impl PhysicalInput {
         }
     }
 
-    pub fn snapshot(&self) -> Result<([bool; 4], [bool; 2], [i32; 2]), String> {
+    pub fn snapshot(&self) -> Result<CameraSnapshot, String> {
         if let Some(error) = &self.error {
             return Err(error.clone());
         }
@@ -218,7 +221,7 @@ impl PhysicalInput {
         &self,
         blocked: bool,
         invert_vertical: bool,
-    ) -> Result<([bool; 4], [bool; 2], [i32; 2]), String> {
+    ) -> Result<CameraSnapshot, String> {
         let (mut keys, mut buttons, mut delta) = self.snapshot()?;
         if !self.modern_camera || blocked {
             return Ok((keys, buttons, delta));

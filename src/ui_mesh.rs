@@ -39,7 +39,7 @@ pub fn parent_hit(bounds: [f32; 4], pointer: [f32; 2], offset: [f32; 2]) -> bool
 pub fn regions(mesh: &CachedMesh<'_>, frame: usize) -> Result<Vec<Region>, String> {
     let positions = mesh.positions(frame)?;
     let mut regions: Vec<Region> = Vec::new();
-    for record in mesh.opaque_records_35.chunks_exact(35) {
+    for record in mesh.opaque_records_35.as_chunks::<35>().0 {
         let end = record[..33]
             .iter()
             .position(|&b| b == 0)
@@ -108,7 +108,7 @@ mod tests {
         }
         let count = u32::from_le_bytes(bytes[32..36].try_into().unwrap()) as usize;
         assert_eq!(bytes.len(), 36 + count * 24);
-        for row in bytes[36..].chunks_exact(24) {
+        for row in bytes[36..].as_chunks::<24>().0 {
             let word = |at| u32::from_le_bytes(row[at..at + 4].try_into().unwrap());
             let offset = [f32::from_bits(word(0)), f32::from_bits(word(4))];
             let pointer = [word(12) as i32 as f32, word(16) as i32 as f32];

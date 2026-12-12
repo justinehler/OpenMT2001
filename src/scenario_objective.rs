@@ -89,7 +89,7 @@ mod tests {
         assert_eq!(&bytes[..8], b"MTOBJ001");
         let count = u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize;
         assert_eq!(bytes.len(), 12 + count * 38);
-        for row in bytes[12..].chunks_exact(38) {
+        for row in bytes[12..].as_chunks::<38>().0 {
             let number = |at| f64::from_le_bytes(row[at..at + 8].try_into().unwrap());
             let mut state = super::State {
                 kind: -7,

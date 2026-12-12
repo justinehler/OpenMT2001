@@ -107,16 +107,18 @@ pub fn renderer_templates(
     let layers = file.profile(selected.index, height)?;
     let model = file
         .models
-        .chunks_exact(28)
-        .nth(selected.index)
+        .as_chunks::<28>()
+        .0
+        .get(selected.index)
         .ok_or("saved appearance model leaves BuildFile")?;
     let first = word(model, 8) as usize;
     let mut result = Vec::new();
     for candidate in renderer_candidates(file, selected.index)? {
         let detail = file
             .details
-            .chunks_exact(32)
-            .nth(first + candidate.detail_slot as usize)
+            .as_chunks::<32>()
+            .0
+            .get(first + candidate.detail_slot as usize)
             .ok_or("saved appearance detail leaves BuildFile")?;
         let layer = layers
             .get(word(detail, 28) as usize)
@@ -212,8 +214,9 @@ pub fn renderer_candidates(
 ) -> Result<Vec<RendererCandidate>, String> {
     let model = file
         .models
-        .chunks_exact(28)
-        .nth(model_index)
+        .as_chunks::<28>()
+        .0
+        .get(model_index)
         .ok_or("saved appearance model leaves BuildFile")?;
     let word = |row: &[u8], at: usize| u32::from_le_bytes(row[at..at + 4].try_into().unwrap());
     let first = word(model, 8) as usize;
@@ -222,8 +225,9 @@ pub fn renderer_candidates(
     for slot in 0..count.min(32) {
         let row = file
             .details
-            .chunks_exact(32)
-            .nth(first + slot)
+            .as_chunks::<32>()
+            .0
+            .get(first + slot)
             .ok_or("saved appearance detail leaves BuildFile")?;
         let descriptor = word(row, 24);
         if matches!(
@@ -453,7 +457,9 @@ mod tests {
         let pinned = "1401be713210eec37f2eddfedb49afb358cc252a566c6bb0e0d6a64e1c7d4e2b";
         let sha: Vec<_> = pinned
             .as_bytes()
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
             .collect();
         assert_eq!(&fixture[8..40], sha);
@@ -628,7 +634,9 @@ mod tests {
         let pinned = "1401be713210eec37f2eddfedb49afb358cc252a566c6bb0e0d6a64e1c7d4e2b";
         let sha: Vec<_> = pinned
             .as_bytes()
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
             .collect();
         assert_eq!(&fixture[8..40], sha);
@@ -685,7 +693,9 @@ mod tests {
         let pinned = "1401be713210eec37f2eddfedb49afb358cc252a566c6bb0e0d6a64e1c7d4e2b";
         let hash: Vec<u8> = pinned
             .as_bytes()
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|part| u8::from_str_radix(std::str::from_utf8(part).unwrap(), 16).unwrap())
             .collect();
         assert_eq!(&bytes[8..40], hash);

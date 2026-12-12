@@ -114,6 +114,58 @@ impl Topology {
         })
     }
 
+    /// Refresh mutable building/category projections in-place using pre-resolved
+    /// category chains, reusing Vec allocations.
+    pub fn refresh_from_runtime(
+        &mut self,
+        records: &[[u8; 0x394]],
+        category_records: &[[u8; 0x17c]; 52],
+        chains: &[Vec<usize>; 52],
+    ) -> Result<(), String> {
+        let word = |bytes: &[u8], at| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+        self.buildings.clear();
+        self.active.clear();
+        for row in records {
+            let index = word(row, 0x1c) as i32;
+            let business = if index == -1 {
+                None
+            } else {
+                let index =
+                    usize::try_from(index).map_err(|_| "negative runtime business index")?;
+                if index >= 600 {
+                    return Err("runtime business index exceeds pool".into());
+                }
+                Some(index)
+            };
+            self.buildings.push(Building {
+                business,
+                category: -1,
+                attribute_2c: row[0x2c] as i8,
+                housing_position: std::array::from_fn(|axis| {
+                    f32::from_bits(word(row, 0x224 + axis * 4))
+                }),
+            });
+            self.active.push(row[0x3f] != 0);
+        }
+        for (index, category) in self.categories.iter_mut().enumerate() {
+            category.buildings.clear();
+            category.buildings.extend_from_slice(&chains[index]);
+            category.value = f32::from_bits(word(&category_records[index], 0x84));
+            category.center = Some([
+                f32::from_bits(word(&category_records[index], 0xe0)),
+                f32::from_bits(word(&category_records[index], 0xe4)),
+            ]);
+            category.resident_counter = word(&category_records[index], 0x88);
+            for &slot in &category.buildings {
+                if self.buildings[slot].category != -1 {
+                    return Err("duplicate runtime building membership".into());
+                }
+                self.buildings[slot].category = index as i8;
+            }
+        }
+        Ok(())
+    }
+
     /// Reconstruct residential entrance positions from the user's original
     /// BuildFile, saved footprint/model inputs and recovered board coordinates.
     pub fn reconstruct(
@@ -161,7 +213,13 @@ impl Topology {
     ) -> Result<Self, String> {
         let mut buildings = Vec::with_capacity(600);
         let mut active = Vec::with_capacity(600);
-        for (slot, prefix) in save.building_prefixes()?.chunks_exact(0x40).enumerate() {
+        for (slot, prefix) in save
+            .building_prefixes()?
+            .as_chunks::<0x40>()
+            .0
+            .iter()
+            .enumerate()
+        {
             let index = i32::from_le_bytes(prefix[0x1c..0x20].try_into().unwrap());
             let business = if index == -1 {
                 None
@@ -787,7 +845,9 @@ mod tests {
                 .collect();
             at += count * 12;
             let nodes = data[at..at + 4 * 0x150]
-                .chunks_exact(0x150)
+                .as_chunks::<0x150>()
+                .0
+                .iter()
                 .map(|r| Resident::from_bytes(r[..0x14a].try_into().unwrap()))
                 .collect();
             at += 4 * 0x150;
@@ -796,17 +856,13 @@ mod tests {
                 &data[at + 4 * 0x150..at + 8 * 0x150],
             ];
             at += 8 * 0x150;
-            let mut auxiliaries: Vec<[u8; 284]> = data[at..at + 4 * 284]
-                .chunks_exact(284)
-                .map(|r| r.try_into().unwrap())
-                .collect();
+            let mut auxiliaries: Vec<[u8; 284]> =
+                data[at..at + 4 * 284].as_chunks::<284>().0.to_vec();
             at += 4 * 284;
             let expected_aux = [&data[at..at + 4 * 284], &data[at + 4 * 284..at + 8 * 284]];
             at += 8 * 284;
-            let mut businesses: Vec<[u8; 544]> = data[at..at + 4 * 544]
-                .chunks_exact(544)
-                .map(|r| r.try_into().unwrap())
-                .collect();
+            let mut businesses: Vec<[u8; 544]> =
+                data[at..at + 4 * 544].as_chunks::<544>().0.to_vec();
             at += 4 * 544;
             let expected_businesses = &data[at..at + 4 * 544];
             at += 4 * 544;
@@ -1062,9 +1118,9 @@ mod tests {
                 let mut prefixes: Vec<[u8; 64]> = save
                     .building_prefixes()
                     .unwrap()
-                    .chunks_exact(64)
-                    .map(|p| p.try_into().unwrap())
-                    .collect();
+                    .as_chunks::<64>()
+                    .0
+                    .to_vec();
                 let mut utilities = crate::economy::Utilities::new(save.utility_owners().unwrap());
                 let mut properties = crate::economy::PropertyIncome {
                     owners: [0; 4],
@@ -1462,16 +1518,16 @@ mod tests {
                 .map(|i| word(at + i * 4) as usize)
                 .collect();
             at += after_count * 4;
-            let mut businesses: Vec<[u8; 0x220]> = bytes[at..at + 4 * 0x220]
-                .chunks_exact(0x220)
-                .map(|r| r.try_into().unwrap())
-                .collect();
+            let mut businesses: Vec<[u8; 0x220]> =
+                bytes[at..at + 4 * 0x220].as_chunks::<0x220>().0.to_vec();
             at += 4 * 0x220;
             let expected_businesses = &bytes[at..at + 4 * 0x220];
             at += 4 * 0x220;
             let nodes = bytes[at..at + 4 * 0x14a]
-                .chunks_exact(0x14a)
-                .map(|r| crate::resident::Resident::from_bytes(r.try_into().unwrap()))
+                .as_chunks::<0x14a>()
+                .0
+                .iter()
+                .map(|r| crate::resident::Resident::from_bytes(*r))
                 .collect();
             at += 4 * 0x14a;
             let expected_nodes = &bytes[at..at + 4 * 0x14a];
@@ -1578,14 +1634,14 @@ mod tests {
             assert_eq!(available, expected_available, "availability case {case}");
             for (business, expected) in businesses
                 .iter()
-                .zip(expected_businesses.chunks_exact(0x220))
+                .zip(expected_businesses.as_chunks::<0x220>().0)
             {
                 assert_eq!(&business[..], expected, "business case {case}");
             }
             for (node, expected) in residents
                 .nodes
                 .iter()
-                .zip(expected_nodes.chunks_exact(0x14a))
+                .zip(expected_nodes.as_chunks::<0x14a>().0)
             {
                 assert_eq!(&node.as_bytes()[..], expected, "resident case {case}");
             }

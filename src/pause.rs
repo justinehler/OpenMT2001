@@ -151,7 +151,7 @@ mod tests {
         assert_eq!(&data[..8], b"MTPAUSE2");
         let count = u32::from_le_bytes(data[8..12].try_into().unwrap()) as usize;
         assert_eq!(data.len(), 12 + count * 262);
-        for (case, row) in data[12..].chunks_exact(262).enumerate() {
+        for (case, row) in data[12..].as_chunks::<262>().0.iter().enumerate() {
             let mut tasks: [[u8; 20]; 6] =
                 std::array::from_fn(|i| row[22 + i * 20..42 + i * 20].try_into().unwrap());
             let mut state = State {

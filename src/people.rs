@@ -259,10 +259,7 @@ pub fn prepare_mesh<'m, 'a>(
         {
             return Err("people variant index ordering mismatch".into());
         }
-        let triangles: Vec<[u32; 3]> = indices
-            .chunks_exact(3)
-            .map(|t| t.try_into().unwrap())
-            .collect();
+        let triangles: Vec<[u32; 3]> = indices.as_chunks::<3>().0.to_vec();
         let registered = if geometry.flags & 0x1000 != 0 {
             //004e96f1 tests AH bit10 and returns without reordering.
             let source_vertices: Vec<_> = (source.first_vertex..=source.last_vertex).collect();

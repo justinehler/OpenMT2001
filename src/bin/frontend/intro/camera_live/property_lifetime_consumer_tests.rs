@@ -110,9 +110,9 @@ fn real_property_direct_entries_reject_stale_current_before_any_owned_write() {
     }
     let mut p = regression_tests::fixture();
     p.main.mode = 1;
-    rejected_property(&mut p, &mut f.owner, |p, o| property_child::activate(p, o));
-    rejected_property(&mut p, &mut f.owner, |p, o| property_child::enter(p, o));
-    rejected_property(&mut p, &mut f.owner, |p, o| property_child::exit(p, o));
+    rejected_property(&mut p, &mut f.owner, property_child::activate);
+    rejected_property(&mut p, &mut f.owner, property_child::enter);
+    rejected_property(&mut p, &mut f.owner, property_child::exit);
     rejected_property(&mut p, &mut f.owner, |p, o| {
         property_child::reset_no_selection(p, o)
     });
@@ -122,7 +122,7 @@ fn real_property_direct_entries_reject_stale_current_before_any_owned_write() {
     rejected_property(&mut p, &mut f.owner, |p, o| {
         property_child::select_report(p, o, 0)
     });
-    rejected_property(&mut p, &mut f.owner, |p, o| main_model::refresh(p, o));
+    rejected_property(&mut p, &mut f.owner, main_model::refresh);
     rejected_property(&mut p, &mut f.owner, |p, o| main_panel::switch(p, 1, o));
 }
 #[test]
@@ -433,5 +433,5 @@ fn null_current_and_pointer_only_c_hide_do_not_resolve_or_repair_unrelated_cells
     assert_eq!(f.owner.ui_selection().unwrap().current, Some(f.old));
     assert_eq!(f.owner.ui_selection().unwrap().published, Some(f.old));
     assert_eq!(f.owner.ui_selection().unwrap().transient, Some(f.old));
-    rejected_property(&mut p, &mut f.owner, |p, o| property_child::activate(p, o));
+    rejected_property(&mut p, &mut f.owner, property_child::activate);
 }

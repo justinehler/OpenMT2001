@@ -103,8 +103,10 @@ pub fn saved_memberships(categories: &[&[u8]]) -> Result<Vec<Vec<usize>>, String
                 return Err("property report saved category count".into());
             }
             Ok(category[12..12 + count as usize * 4]
-                .chunks_exact(4)
-                .map(|id| u32::from_le_bytes(id.try_into().unwrap()))
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|id| u32::from_le_bytes(*id))
                 .filter(|&id| id != u32::MAX)
                 .map(|id| id as usize)
                 .collect())
@@ -262,7 +264,7 @@ mod tests {
                 .collect::<Vec<_>>();
             let path = ["OPENMT2001_SAVE_ONE", "OPENMT2001_SAVE_TWO"]
                 .into_iter()
-                .map(|key| openmt2001::fixtures::path(key))
+                .map(openmt2001::fixtures::path)
                 .find(|p| p.file_name().unwrap() == name)
                 .unwrap();
             let bytes = std::fs::read(path).unwrap();

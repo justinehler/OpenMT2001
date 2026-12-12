@@ -172,6 +172,7 @@ impl Intro {
                     view.save_pending = None;
                 }
             }
+            quicksave::poll_reply(view, &mut self.quicksave_banner, Instant::now());
             if let Some(receiver) = &view.save_delete_pending {
                 let outcome = match receiver.try_recv() {
                     Ok(result) => Some(result),
@@ -365,10 +366,9 @@ impl Intro {
                         }
                         if let (Some(locator), Some(rows)) =
                             (&mut view.locator, status.city_people_rows.take())
+                            && !locator.activity_watched()
                         {
-                            if !locator.activity_watched() {
-                                locator.apply_people_rows(rows);
-                            }
+                            locator.apply_people_rows(rows);
                         }
                         if let (Some(comparison), Some(snapshot)) =
                             (&mut view.comparison, &status.comparison)

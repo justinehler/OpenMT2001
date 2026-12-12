@@ -16,7 +16,7 @@ fn identity() -> Result<u64> {
     identity_from(&NEXT_ID)
 }
 fn identity_from(next: &AtomicU64) -> Result<u64> {
-    next.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |v| v.checked_add(1))
+    next.try_update(Ordering::Relaxed, Ordering::Relaxed, |v| v.checked_add(1))
         .map_err(|_| "modern descriptor identity space exhausted".into())
 }
 fn word(bytes: &[u8], at: usize) -> u32 {
@@ -356,10 +356,11 @@ impl Pool {
         epoch: crate::live_host::camera_bridge::PropertyEpoch,
         allow_same_world_rebuild: bool,
     ) -> Result<()> {
-        if let Some(old) = self.source_high_water {
-            if !epoch.follows(old) && !(allow_same_world_rebuild && epoch == old) {
-                return Err("old or duplicate property Pool source epoch".into());
-            }
+        if let Some(old) = self.source_high_water
+            && !epoch.follows(old)
+            && !(allow_same_world_rebuild && epoch == old)
+        {
+            return Err("old or duplicate property Pool source epoch".into());
         }
         self.source_high_water = Some(epoch);
         Ok(())

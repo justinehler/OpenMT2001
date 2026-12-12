@@ -611,7 +611,7 @@ fn disabled_group_is_no_work_and_enabled_othergroups_are_read_when_reached() {
         Point::Visible(PanelId::Frontend(0)),
         vec![Action::Enable(T, 1)],
     );
-    central_source_boundary(&mut c).unwrap();
+    let _ = central_source_boundary(&mut c).unwrap();
     assert_eq!(
         c.visible(),
         vec![A, PanelId::Frontend(0), PanelId::Auction(0)]
@@ -624,7 +624,7 @@ fn live_primary_repeat_increases_then_decreases_and_gflag_is_reread_each_pass() 
     c.repeat = 1;
     c.script(Point::Visible(A), vec![Action::Repeat(4), Action::GFlag(1)]);
     c.script(Point::GPrelude, vec![Action::Repeat(2), Action::GFlag(0)]);
-    central_source_boundary(&mut c).unwrap();
+    let _ = central_source_boundary(&mut c).unwrap();
     assert_eq!(c.visible(), vec![A, A]);
     let reads: Vec<_> = c
         .log
@@ -644,11 +644,11 @@ fn zero_primary_repeat_still_runs_secondary_and_tertiary_once_and_suppression_sk
     c.repeat = 0;
     c.groups[1].enabled = 1;
     c.groups[2].enabled = 1;
-    central_source_boundary(&mut c).unwrap();
+    let _ = central_source_boundary(&mut c).unwrap();
     assert_eq!(c.visible(), vec![PanelId::Frontend(0), PanelId::Auction(0)]);
     let mut c = Synthetic::new(&[A]);
     c.suppressed = 1;
-    central_source_boundary(&mut c).unwrap();
+    let _ = central_source_boundary(&mut c).unwrap();
     assert!(c.visible().is_empty());
     assert!(c.log.contains(&Log::After));
 }
@@ -731,14 +731,14 @@ fn group_gate_is_entry_only_not_a_new_midpass_abort() {
 fn signed_gate_and_live_negative_repeat_preserve_native_central_branching() {
     let mut c = Synthetic::new(&[A]);
     c.signed = 1;
-    central_source_boundary(&mut c).unwrap();
+    let _ = central_source_boundary(&mut c).unwrap();
     assert!(c.visible().is_empty());
     assert!(c.log.contains(&Log::Increment));
     assert!(c.log.contains(&Log::After));
     let mut c = Synthetic::new(&[A]);
     c.repeat = 4;
     c.script(Point::Visible(A), vec![Action::Repeat(-1)]);
-    central_source_boundary(&mut c).unwrap();
+    let _ = central_source_boundary(&mut c).unwrap();
     assert_eq!(c.visible(), vec![A]);
     assert!(c.log.contains(&Log::Repeat(-1)));
 }
@@ -809,7 +809,7 @@ fn all_primary_passes_use_old_packet_before_required_continuation_poll0_then_pol
     c.hits.insert(A, Some(w(A)));
     c.repeat = 2;
     c.script(Point::After, vec![Action::Polls(0)]);
-    central_source_boundary(&mut c).unwrap();
+    let _ = central_source_boundary(&mut c).unwrap();
     assert_eq!(c.events().iter().filter(|(_, e, _, _)| *e == 4).count(), 2);
     let after = c.log.iter().position(|l| *l == Log::After).unwrap();
     let poll0 = c.log.iter().position(|l| *l == Log::Poll0).unwrap();

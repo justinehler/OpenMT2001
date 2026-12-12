@@ -508,11 +508,7 @@ mod tests {
                 bytes: r.blob().to_vec(),
                 auxiliaries: vec![],
             };
-            let mut profiles: Vec<[u8; 0x650]> = r
-                .blob()
-                .chunks_exact(0x650)
-                .map(|b| b.try_into().unwrap())
-                .collect();
+            let mut profiles: Vec<[u8; 0x650]> = r.blob().as_chunks::<0x650>().0.to_vec();
             let mut categories = [[0; 0x17c]; 52];
             categories[0][0x6c] = rejected;
             let mut trace = vec![];

@@ -23,29 +23,57 @@ impl Proximity {
         for row in &mut self.nearest {
             row[0] = 101_f32.to_bits();
         }
+        let camera_finite = camera[0].is_finite() && camera[1].is_finite() && camera[2].is_finite();
+        let cutoff_sq = extended(10_000.)?;
+        let cutoff = extended(100.)?;
+        let clamp = extended(10.)?;
+        let one = extended(1.)?;
         for vehicle in vehicles {
             if word(vehicle, 0x1c) != 9 {
                 continue;
             }
             let index = record_index(auxiliaries, auxiliary_base, word(vehicle, 0xc4))?;
             let auxiliary = &auxiliaries[index];
+            let pos = [
+                float(auxiliary, 4),
+                float(auxiliary, 8),
+                float(auxiliary, 12),
+            ];
+            // Exact rejection for finite coordinates outside the 101-unit cube:
+            // |pos[i] - camera[i]| > 101 guarantees sqrt(sum(delta^2)) > 101 > 100
+            // without altering any finite/non-finite error or rounding behavior.
+            if camera_finite
+                && pos[0].is_finite()
+                && pos[1].is_finite()
+                && pos[2].is_finite()
+                && ((f64::from(pos[0]) - f64::from(camera[0])).abs() > 101.
+                    || (f64::from(pos[1]) - f64::from(camera[1])).abs() > 101.
+                    || (f64::from(pos[2]) - f64::from(camera[2])).abs() > 101.)
+            {
+                continue;
+            }
             let mut squares = [extended(0.)?; 3];
             for axis in 0..3 {
-                let delta = difference(float(auxiliary, 4 + axis * 4), camera[axis])?;
+                let delta = difference(pos[axis], camera[axis])?;
                 squares[axis] = delta;
                 squares[axis].mul(delta);
             }
-            let mut distance = squares[2];
-            distance.add(squares[1]);
-            distance.add(squares[0]);
-            distance = distance.sqrt()?;
-            if !distance.compare(extended(100.)?).is_lt() {
+            let mut distance_sq = squares[2];
+            distance_sq.add(squares[1]);
+            distance_sq.add(squares[0]);
+            // sqrt is monotone and sqrt(10000.0) == 100.0 exactly, so any
+            // distance_sq >= 10000.0 cannot satisfy sqrt(distance_sq) < 100.0.
+            if !distance_sq.compare(cutoff_sq).is_lt() {
                 continue;
             }
-            if distance.compare(extended(10.)?).is_lt() {
-                distance = extended(10.)?;
+            let mut distance = distance_sq.sqrt()?;
+            if !distance.compare(cutoff).is_lt() {
+                continue;
             }
-            let mut weight = extended(1.)?;
+            if distance.compare(clamp).is_lt() {
+                distance = clamp;
+            }
+            let mut weight = one;
             weight
                 .div(distance)
                 .map_err(|e| format!("road sound distance attenuation: {e}"))?;

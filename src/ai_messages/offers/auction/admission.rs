@@ -261,8 +261,10 @@ mod tests {
                         let mut v = vec![1, additional_delay];
                         v.extend(
                             descriptor
-                                .chunks_exact(4)
-                                .map(|b| u32::from_le_bytes(b.try_into().unwrap())),
+                                .as_chunks::<4>()
+                                .0
+                                .iter()
+                                .map(|b| u32::from_le_bytes(*b)),
                         );
                         v
                     }

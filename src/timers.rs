@@ -328,17 +328,11 @@ mod tests {
             let logic = word(at + 4);
             let value = f64::from_le_bytes(data[at + 8..at + 16].try_into().unwrap());
             at += 16;
-            let mut tasks: Vec<Task> = data[at..at + 40]
-                .chunks_exact(20)
-                .map(|v| v.try_into().unwrap())
-                .collect();
+            let mut tasks: Vec<Task> = data[at..at + 40].as_chunks::<20>().0.to_vec();
             at += 40;
             let expected_frequency = word(at);
             at += 4;
-            let expected: Vec<Task> = data[at..at + 40]
-                .chunks_exact(20)
-                .map(|v| v.try_into().unwrap())
-                .collect();
+            let expected: Vec<Task> = data[at..at + 40].as_chunks::<20>().0.to_vec();
             at += 40;
             let constants = word(at);
             at += 4;

@@ -520,15 +520,7 @@ impl Session<'_> {
             assets.file,
             std::mem::take(&mut self.models),
         );
-        let result = (|| {
-            for index in 0..geometry.registrar().models.len() {
-                geometry.retain_model(
-                    crate::building_geometry::RegisteredModel::from_definition(
-                        index as u32 + 1,
-                        &geometry.registrar().models[index].definition,
-                    )?,
-                )?;
-            }
+        let result = {
             let players: Vec<_> = self
                 .roster
                 .manager
@@ -551,7 +543,7 @@ impl Session<'_> {
                 &mut geometry,
                 &mut self.hooks,
             )
-        })();
+        };
         self.models = std::mem::take(geometry.registrar_mut());
         if self.scripts.runtime.session_ended() {
             return Ok(());
@@ -680,14 +672,6 @@ impl Session<'_> {
         };
         policy.scheduler.iterations = admitted_iterations;
         let result = (|| {
-            for index in 0..geometry.registrar().models.len() {
-                geometry.retain_model(
-                    crate::building_geometry::RegisteredModel::from_definition(
-                        index as u32 + 1,
-                        &geometry.registrar().models[index].definition,
-                    )?,
-                )?;
-            }
             // 47f660 tests the network flag 93bbb9 at the rollover itself, so
             // a connected game never writes an autosave, for host or client,
             // whatever calendar controls the caller left behind.
@@ -1112,21 +1096,9 @@ impl Session<'_> {
                             )?;
                         }
                         scheduler::Event::Helper(0x4d5b40) => {
-                            script_context.update_clock(clock);
-                            let players: Vec<_> = self
-                                .roster
-                                .manager
-                                .players
-                                .iter()
-                                .map(|p| {
-                                    Some(business_binding::Player {
-                                        identity: p.reference,
-                                        kind: u32::from_le_bytes(
-                                            p.bytes[0x154..0x158].try_into().unwrap(),
-                                        ),
-                                    })
-                                })
-                                .collect();
+                            let mut level_script_invoked = false;
+                            let mut players_cache: Option<Vec<Option<business_binding::Player>>> =
+                                None;
                             std::mem::swap(context.utilities, &mut self.hooks.utilities);
                             let command_start = self.hooks.commands.len();
                             let bindings = &mut self.scripts.bindings;
@@ -1134,11 +1106,31 @@ impl Session<'_> {
                             let script_city = std::cell::RefCell::new(&mut *city);
                             let mut ai = AiEvents { roster: &roster, city: &script_city, hour: clock.hour() as i32, image };
                             let result = self.scripts.runtime.tick_events_with_ai(&mut self.scripts.events, &mut |vm,invocation,events|{
+                                    if !level_script_invoked {
+                                        level_script_invoked = true;
+                                        script_context.update_clock(clock);
+                                    }
+                                    let players = players_cache.get_or_insert_with(|| {
+                                        roster
+                                            .borrow()
+                                            .manager
+                                            .players
+                                            .iter()
+                                            .map(|p| {
+                                                Some(business_binding::Player {
+                                                    identity: p.reference,
+                                                    kind: u32::from_le_bytes(
+                                                        p.bytes[0x154..0x158].try_into().unwrap(),
+                                                    ),
+                                                })
+                                            })
+                                            .collect()
+                                    });
                                     let mut city = script_city.borrow_mut();
                                     let city = &mut **city;
                                     if self.hooks.forced_auction_handlers.is_empty() {
                                         return vm.call_reference(invocation.reference,invocation.argument,&mut |id,args|
-                                            bindings.handle(id,args,&mut city.script_state(clock, &players).with_current_player(roster.borrow().status.current_player),events,
+                                            bindings.handle(id,args,&mut city.script_state(clock, players).with_current_player(roster.borrow().status.current_player),events,
                                                 &script_context,&mut geometry,&mut self.hooks));
                                     }
                                     let identity=vm.event_reference_identity(invocation.reference)?;
@@ -1147,7 +1139,7 @@ impl Session<'_> {
                                     let first=self.hooks.commands.len();
                                     self.hooks.forced_auction_allowed=allowed;
                                     let result=vm.call_reference(invocation.reference,invocation.argument,&mut |id,args|
-                                        bindings.handle(id,args,&mut city.script_state(clock, &players).with_current_player(roster.borrow().status.current_player),events,
+                                        bindings.handle(id,args,&mut city.script_state(clock, players).with_current_player(roster.borrow().status.current_player),events,
                                             &script_context,&mut geometry,&mut self.hooks));
                                     self.hooks.forced_auction_allowed=false;
                                     let result=result?;
@@ -1184,16 +1176,20 @@ impl Session<'_> {
                                     Ok(result)
                                 }, &mut ai);
                             std::mem::swap(context.utilities, &mut self.hooks.utilities);
-                            script_context.update_clock(clock);
+                            if level_script_invoked {
+                                script_context.update_clock(clock);
+                            }
                             result?;
                             if self.scripts.runtime.session_ended() {
                                 return Err("Game.End retired the current simulation batch".into());
                             }
-                            dispatch.population.refresh_bindings_if_changed(city,&self.resident_models,&self.people)?;
-                            if self.hooks.commands.len() != command_start {
-                                boundary(Event::ScriptCommands(&self.hooks.commands[command_start..]), clock)?;
+                            if level_script_invoked {
+                                dispatch.population.refresh_bindings_if_changed(city,&self.resident_models,&self.people)?;
+                                if self.hooks.commands.len() != command_start {
+                                    boundary(Event::ScriptCommands(&self.hooks.commands[command_start..]), clock)?;
+                                }
+                                dispatch.population.refresh_city(city, board)?;
                             }
-                            dispatch.population.refresh_city(city, board)?;
                         }
                         scheduler::Event::Helper(0x465230)=>{
                             if self.connected.as_ref().is_some_and(|c|c.commands.auction_control_pending()){return Ok(0);}

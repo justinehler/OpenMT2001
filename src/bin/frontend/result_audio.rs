@@ -45,8 +45,10 @@ fn decode(ffmpeg: &Path, path: &Path) -> Result<Vec<f32>, String> {
         return Err("Incomplete decoded music samples".into());
     }
     Ok(output
-        .chunks_exact(4)
-        .map(|bytes| f32::from_le_bytes(bytes.try_into().unwrap()))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|bytes| f32::from_le_bytes(*bytes))
         .collect())
 }
 
@@ -306,7 +308,7 @@ mod focus_tests {
             assert_eq!(song.source_level(), 75);
             assert!(!song.is_paused());
             let expected = if sample == 0.5 {
-                0.192517415
+                0.192_517_41
             } else {
                 0.09625871
             };

@@ -59,7 +59,7 @@ mod tests {
     fn bounded_source_words_match_independent_nominal_literals() {
         // Fraction RN32 + Decimal100 expectations, not production-generated.
         for (factor_bits, source, bits, command, gain) in [
-            (0x3f800000, -2, 0xbca3d70a, -4432, 0.006081350),
+            (0x3f800000, -2, 0xbca3d70a, -4432, 0.006_081_35),
             (0x3f800000, 0, 0, -10000, 0.),
             (0x3f800000, 80, 0x3f4ccccc, -654, 0.47097734),
             (0x3e800000, 80, 0x3e4ccccc, -3173, 0.025911944),

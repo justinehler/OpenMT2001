@@ -53,8 +53,10 @@ fn compare_native_auction_announcement_order(
     let bytes = fs::read(path).unwrap();
     assert_eq!(&bytes[..8], b"MTTAOR01");
     let mut words = bytes[8..]
-        .chunks_exact(4)
-        .map(|b| u32::from_le_bytes(b.try_into().unwrap()));
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|b| u32::from_le_bytes(*b));
     assert_eq!(words.next(), Some(0x037f));
     assert_eq!(words.next(), Some(3));
     let auction = std::mem::take(&mut session.world.city.auction);
@@ -249,9 +251,11 @@ fn exercise_original_bonus_initialization() {
     let text = fs::read(language.join("tycoon.bin")).unwrap();
     let mut at = 0;
     let strings = offsets
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|length| {
-            let end = at + u16::from_le_bytes(length.try_into().unwrap()) as usize;
+            let end = at + u16::from_le_bytes(*length) as usize;
             let value = &text[at..end];
             at = end;
             value
@@ -476,8 +480,10 @@ fn exercise_original_bonus_initialization() {
         )
         .unwrap();
         let original_counts = accumulator.bytes[0x1c8..0x208]
-            .chunks_exact(2)
-            .map(|count| u16::from_le_bytes(count.try_into().unwrap()))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|count| u16::from_le_bytes(*count))
             .collect::<Vec<_>>();
         assert_eq!(
             poll.counts.as_slice(),
@@ -1302,9 +1308,11 @@ fn tutorial_eight(mode: crate::compatibility::Mode) {
     let text = fs::read(language.join("tycoon.bin")).unwrap();
     let mut at = 0;
     let strings = offsets
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|length| {
-            let end = at + u16::from_le_bytes(length.try_into().unwrap()) as usize;
+            let end = at + u16::from_le_bytes(*length) as usize;
             let value = &text[at..end];
             at = end;
             value
@@ -1796,9 +1804,11 @@ fn tutorial_three_to_five_body(
     let text = fs::read(language.join("tycoon.bin")).unwrap();
     let mut at = 0;
     let strings = offsets
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|length| {
-            let end = at + u16::from_le_bytes(length.try_into().unwrap()) as usize;
+            let end = at + u16::from_le_bytes(*length) as usize;
             let value = &text[at..end];
             at = end;
             value
@@ -2382,7 +2392,7 @@ fn tutorial_three_to_five_body(
             u32::from_le_bytes(fourth.world.buildings[slot][0x40..0x44].try_into().unwrap()),
             fourth.world.buildings[slot][0x3f],
             u32::from_le_bytes(fourth.world.buildings[slot][0x170..0x174].try_into().unwrap()),
-            fourth.world.categories[pacific][12..140].chunks_exact(4).map(|bytes|i32::from_le_bytes(bytes.try_into().unwrap())).collect::<Vec<_>>(),
+            fourth.world.categories[pacific][12..140].as_chunks::<4>().0.iter().map(|bytes|i32::from_le_bytes(*bytes)).collect::<Vec<_>>(),
             report.land_rent[pacific]));
     assert_eq!(selected.category, pacific);
     let expected_owner = report.land_rent[pacific]
@@ -3165,9 +3175,11 @@ fn tutorial_six_management_flow(hover_only: bool) {
     let text = fs::read(language.join("tycoon.bin")).unwrap();
     let mut at = 0;
     let strings = offsets
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|length| {
-            let end = at + u16::from_le_bytes(length.try_into().unwrap()) as usize;
+            let end = at + u16::from_le_bytes(*length) as usize;
             let value = &text[at..end];
             at = end;
             value
@@ -4158,9 +4170,11 @@ fn original_tutorial_twelve_lease_auction_flow() {
     let text = fs::read(language.join("tycoon.bin")).unwrap();
     let mut at = 0;
     let strings = offsets
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|length| {
-            let end = at + u16::from_le_bytes(length.try_into().unwrap()) as usize;
+            let end = at + u16::from_le_bytes(*length) as usize;
             let value = &text[at..end];
             at = end;
             value
@@ -5172,9 +5186,11 @@ fn tutorial_nine_auction_flow(lease_only: bool) {
     let text = fs::read(language.join("tycoon.bin")).unwrap();
     let mut at = 0;
     let strings = offsets
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|length| {
-            let end = at + u16::from_le_bytes(length.try_into().unwrap()) as usize;
+            let end = at + u16::from_le_bytes(*length) as usize;
             let value = &text[at..end];
             at = end;
             value

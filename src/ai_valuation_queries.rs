@@ -190,20 +190,14 @@ fn matches_native_world_queries() {
                 .collect(),
         );
         let categories: Box<[[u8; 380]; 52]> = take(&mut data, 52 * 380)
-            .chunks_exact(380)
-            .map(|r| r.try_into().unwrap())
-            .collect::<Vec<_>>()
+            .as_chunks::<380>()
+            .0
+            .to_vec()
             .into_boxed_slice()
             .try_into()
             .unwrap();
-        let buildings: Vec<[u8; 916]> = take(&mut data, 16 * 916)
-            .chunks_exact(916)
-            .map(|r| r.try_into().unwrap())
-            .collect();
-        let businesses: Vec<[u8; 544]> = take(&mut data, 16 * 544)
-            .chunks_exact(544)
-            .map(|r| r.try_into().unwrap())
-            .collect();
+        let buildings: Vec<[u8; 916]> = take(&mut data, 16 * 916).as_chunks::<916>().0.to_vec();
+        let businesses: Vec<[u8; 544]> = take(&mut data, 16 * 544).as_chunks::<544>().0.to_vec();
         let ids = category_group(&image, category).unwrap();
         let cat = &categories[category as usize];
         let leader = largest_owner(&ids, &categories, &players).unwrap();
@@ -409,20 +403,17 @@ fn matches_native_extra_queries() {
             auxiliaries: vec![],
         };
         let categories: Box<[[u8; 380]; 52]> = take(&mut data, 52 * 380)
-            .chunks_exact(380)
-            .map(|r| r.try_into().unwrap())
-            .collect::<Vec<_>>()
+            .as_chunks::<380>()
+            .0
+            .to_vec()
             .into_boxed_slice()
             .try_into()
             .unwrap();
-        let buildings: Vec<[u8; 916]> = take(&mut data, 16 * 916)
-            .chunks_exact(916)
-            .map(|r| r.try_into().unwrap())
-            .collect();
+        let buildings: Vec<[u8; 916]> = take(&mut data, 16 * 916).as_chunks::<916>().0.to_vec();
         let mut businesses = vec![[0u8; 544]; 600];
         for (out, bytes) in businesses
             .iter_mut()
-            .zip(take(&mut data, 16 * 544).chunks_exact(544))
+            .zip(take(&mut data, 16 * 544).as_chunks::<544>().0)
         {
             out.copy_from_slice(bytes);
         }

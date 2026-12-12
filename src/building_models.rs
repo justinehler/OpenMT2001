@@ -153,6 +153,11 @@ impl ModelRegistrar for Models {
             .map(|model| model.demolition_height)
             .ok_or_else(|| "demolition model handle unresolved".into())
     }
+    fn retained_model_height(&self, handle: u32) -> Option<Result<f32, String>> {
+        let model = self.models.get(handle.checked_sub(1)? as usize)?;
+        let max_y = f32::from_le_bytes(model.definition[88..92].try_into().unwrap());
+        Some(RegisteredModel::new(handle, max_y).map(|registered| registered.max_y))
+    }
     fn finish_binding(
         &mut self,
         _: &SceneBuilding,

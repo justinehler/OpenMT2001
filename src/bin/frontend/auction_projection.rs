@@ -20,9 +20,9 @@ impl Projection {
     pub fn new(world_size: [f32; 2], layout: FrameLayout, target: [u32; 2]) -> Self {
         Self {
             world_size,
-            display: target,
+            display: crate::ui::display_bank_size(target, layout),
             camera: None,
-            aspect_target: (layout == FrameLayout::Aspect).then_some(target),
+            aspect_target: layout.preserves_ui_aspect_over_world().then_some(target),
         }
     }
 

@@ -610,7 +610,9 @@ mod tests {
             .unwrap()
             .at(0x53bdc4, 45 * 4)
             .unwrap()
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .map(|bytes| word(bytes, 0))
             .collect();
         for key in ["EXE_10", "EXE_12", "EXE_13", "EXE"] {

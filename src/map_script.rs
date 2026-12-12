@@ -2080,7 +2080,7 @@ mod tests {
                                                     // original scenario VM; no synthetic script body.
                                                     {
                                                         let mut state = crate::level_script::State {
-                            clock: clock,
+                            clock,
                     ai_demand: &mut crate::ai_demand::State::default(),
                                                             objective: &mut objective, settings: &mut settings,
                                                             configuration: &mut config, welfare: &mut welfare,
@@ -2131,7 +2131,7 @@ mod tests {
                                 context.update_clock(clock);
                                 let previous = hooks.prompts.len();
                                                         let mut state = crate::level_script::State {
-                            clock: clock,
+                            clock,
                     ai_demand: &mut crate::ai_demand::State::default(),
                                                             objective: &mut objective, settings: &mut settings,
                                                             configuration: &mut config, welfare: &mut welfare,

@@ -68,10 +68,14 @@ pub mod cursor;
 pub mod desktop_quit;
 #[path = "../../../src/bin/frontend/dust_scene.rs"]
 pub mod dust_scene;
+#[path = "../../../src/bin/frontend/engine_settings_ui.rs"]
+pub mod engine_settings_ui;
 #[path = "../../../src/bin/frontend/era_audio.rs"]
 pub mod era_audio;
 #[path = "../../../src/bin/frontend/event_list.rs"]
 pub mod event_list;
+#[path = "../../../src/bin/frontend/fps_overlay.rs"]
+pub mod fps_overlay;
 #[path = "../../../src/bin/frontend/frame_profile.rs"]
 pub mod frame_profile;
 #[path = "../../../src/bin/frontend/frame_target.rs"]

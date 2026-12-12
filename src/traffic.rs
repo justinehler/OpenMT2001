@@ -566,10 +566,12 @@ pub fn spawn_secondary(
     Ok(true)
 }
 
+#[inline]
 fn word(bytes: &[u8], at: usize) -> u32 {
     u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap())
 }
 
+#[inline]
 fn put(bytes: &mut [u8], at: usize, value: u32) {
     bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
 }
@@ -1307,10 +1309,7 @@ mod tests {
         for case in 0..word(8) {
             let mut signals = super::Signals::from_v14(&image, word(at)).unwrap();
             at += 4;
-            let mut lanes: Vec<[u8; 32]> = data[at..at + 96]
-                .chunks_exact(32)
-                .map(|r| r.try_into().unwrap())
-                .collect();
+            let mut lanes: Vec<[u8; 32]> = data[at..at + 96].as_chunks::<32>().0.to_vec();
             at += 96;
             signals.advance(&mut lanes);
             assert_eq!(signals.counter, word(at), "case {case} counter");

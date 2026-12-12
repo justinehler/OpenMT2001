@@ -5,7 +5,7 @@ fn rows<const N: usize>(r: &mut Input<'_>, dst: &mut [[u8; N]]) -> Result<(), St
     if b.len() != dst.len() * N {
         return Err("V2 transport pool size differs from reconstructed level".into());
     }
-    for (row, source) in dst.iter_mut().zip(b.chunks_exact(N)) {
+    for (row, source) in dst.iter_mut().zip(b.as_chunks::<N>().0) {
         row.copy_from_slice(source);
     }
     Ok(())
@@ -113,13 +113,8 @@ pub fn restore(s: &mut Session<'_>, bytes: &[u8]) -> Result<(), String> {
     if bytes.len() != 200 * 284 {
         return Err("V2 vehicle auxiliary pool size invalid".into());
     }
-    s.road_traffic.auxiliaries = crate::resident::AuxiliaryPool::from_slots(
-        bytes
-            .chunks_exact(284)
-            .map(|b| b.try_into().unwrap())
-            .collect(),
-        used,
-    )?;
+    s.road_traffic.auxiliaries =
+        crate::resident::AuxiliaryPool::from_slots(bytes.as_chunks::<284>().0.to_vec(), used)?;
     for value in &mut s.road_traffic.admission.random {
         *value = r.word()?;
     }

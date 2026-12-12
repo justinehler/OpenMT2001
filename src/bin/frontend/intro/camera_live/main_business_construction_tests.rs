@@ -627,7 +627,7 @@ fn actual_assets_calls_child2_once_and_failed_replacement_preserves_live_product
     let mut missing = paths(profile_scratch.0.clone(), save_scratch.0.clone());
     missing.executable = profile_scratch.0.join("intentionally-missing-original.exe");
     if let Ok(candidate) = crate::intro::Assets::load(missing) {
-        published = Box::new(candidate);
+        *published = candidate;
         panic!("failed candidate unexpectedly published")
     }
     assert_eq!(published.reordered_main().unwrap().root(), root);

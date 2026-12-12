@@ -368,8 +368,8 @@ impl Product {
                 }
                 let position = descriptor.position;
                 let divisor = Sum::from_i32(count.wrapping_sub(1));
-                for i in 0..2 {
-                    let mut velocity = sum(position[i])?;
+                for (i, &pos) in position.iter().enumerate() {
+                    let mut velocity = sum(pos)?;
                     velocity.div(divisor).map_err(str::to_owned)?;
                     self.parent_word(
                         p,

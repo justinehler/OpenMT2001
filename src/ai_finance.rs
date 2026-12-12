@@ -37,14 +37,30 @@ pub fn projected_income(
     utility_income: &[f32; 4],
     image: &crate::pe::PeImage<'_>,
 ) -> Result<i32, String> {
+    let data = image.game_data()?;
+    let catalog = data
+        .get(crate::game_data::world::CATEGORY_CATALOG)
+        .map_err(|e| e.to_string())?;
+    let mut parameters = None;
     let mut count = 0i32;
     let mut subtotal = 0.0;
     for category in 0..52 {
-        let group = crate::ai_strategy_queries::category_district(image, category as u32)?;
+        let group = catalog
+            .rows
+            .get(category)
+            .ok_or("AI district query leaves category table")?
+            .district as i32;
         if !matches!(group, 10 | 11) {
             continue;
         }
-        let parameters = image.item(TARGET_PARAMETERS)?;
+        let parameters = match parameters {
+            Some(existing) => existing,
+            None => {
+                let resolved = data.get(TARGET_PARAMETERS).map_err(|e| e.to_string())?;
+                parameters = Some(resolved);
+                resolved
+            }
+        };
         let table = parameters.utility_categories[usize::from(group == 10)];
         let mut owned = [false; 4];
         for (owned, id) in owned.iter_mut().zip(table) {

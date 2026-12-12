@@ -376,22 +376,10 @@ mod tests {
                 auxiliaries: vec![],
             };
             let after = r.blob();
-            let categories: Vec<[u8; 380]> = r
-                .blob()
-                .chunks_exact(380)
-                .map(|b| b.try_into().unwrap())
-                .collect();
-            let buildings: Vec<[u8; 916]> = r
-                .blob()
-                .chunks_exact(916)
-                .map(|b| b.try_into().unwrap())
-                .collect();
+            let categories: Vec<[u8; 380]> = r.blob().as_chunks::<380>().0.to_vec();
+            let buildings: Vec<[u8; 916]> = r.blob().as_chunks::<916>().0.to_vec();
             let types = r.blob();
-            let businesses: Vec<[u8; 544]> = r
-                .blob()
-                .chunks_exact(544)
-                .map(|b| b.try_into().unwrap())
-                .collect();
+            let businesses: Vec<[u8; 544]> = r.blob().as_chunks::<544>().0.to_vec();
             let _groups = r.blob();
             // The observation's category records begin at their kind byte.
             let data = crate::game_data::testing::original_with_category_kinds(
@@ -508,7 +496,9 @@ mod tests {
                 trace.push((header, r.blob(), r.blob(), r.blob(), r.blob()));
             }
             let decode = |raw: &[u8]| -> Vec<Candidate> {
-                raw.chunks_exact(8)
+                raw.as_chunks::<8>()
+                    .0
+                    .iter()
                     .map(|row| Candidate {
                         category: word(row, 0) as i32,
                         score: word(row, 4) as i32,

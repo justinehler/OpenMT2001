@@ -4,7 +4,10 @@ use openmt2001::{
     render::{PreparedScene, Renderer},
     save_menu::{AutosaveFailure, AutosaveStatus},
 };
-use std::cell::RefCell;
+use std::{
+    cell::RefCell,
+    time::{Duration, Instant},
+};
 
 fn notice_lines(status: Option<&AutosaveStatus>) -> Option<[String; 3]> {
     let AutosaveStatus::Failed { error, .. } = status? else {
@@ -142,6 +145,69 @@ impl SaveFailureOverlay {
     }
 }
 
+/// Duration a brief, non-blocking quick-save/quick-load confirmation or notice
+/// remains on screen.
+pub const QUICKSAVE_BANNER_DURATION: Duration = Duration::from_secs(3);
+
+/// Timed state for the F5/F9 quick-save and quick-load banner.
+#[derive(Default, Debug, Clone)]
+pub struct QuickSaveBanner {
+    active: Option<([String; 3], Instant)>,
+}
+impl QuickSaveBanner {
+    pub fn show(&mut self, headline: impl Into<String>, detail: impl Into<String>, now: Instant) {
+        self.active = Some(([headline.into(), detail.into(), String::new()], now));
+    }
+    pub fn show_saved(&mut self, now: Instant) {
+        self.show(
+            "Quick-saved",
+            "Saved to quicksave.sav. Press F9 to quick-load.",
+            now,
+        );
+    }
+    pub fn show_loaded(&mut self, now: Instant) {
+        self.show("Quick-loaded", "Restored quicksave.sav.", now);
+    }
+    pub fn show_missing(&mut self, now: Instant) {
+        self.show(
+            "No quick-save found",
+            "Press F5 in a single-player city to create a quick-save.",
+            now,
+        );
+    }
+    pub fn show_save_failed(&mut self, reason: &str, now: Instant) {
+        self.show("Quick-save failed", format!("Reason: {reason}"), now);
+    }
+    pub fn show_load_failed(&mut self, reason: &str, now: Instant) {
+        self.show("Quick-load failed", format!("Reason: {reason}"), now);
+    }
+    pub fn lines(&self, now: Instant) -> Option<[String; 3]> {
+        let (lines, shown) = self.active.as_ref()?;
+        (now.saturating_duration_since(*shown) < QUICKSAVE_BANNER_DURATION).then(|| lines.clone())
+    }
+    pub fn headline(&self, now: Instant) -> Option<String> {
+        self.lines(now).map(|[headline, _, _]| headline)
+    }
+}
+
+/// Draws the timed F5/F9 banner without blocking input or gameplay.
+#[derive(Default)]
+pub struct QuickSaveOverlay {
+    prepared: RefCell<Option<([String; 3], PreparedScene)>>,
+}
+impl QuickSaveOverlay {
+    pub fn draw(
+        &self,
+        banner: &QuickSaveBanner,
+        now: Instant,
+        assets: &crate::settings_menu::Assets,
+        renderer: &Renderer,
+        target: &crate::frame_target::FrameTarget,
+    ) -> Result<(), String> {
+        draw_lines(&self.prepared, banner.lines(now), assets, renderer, target)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -216,5 +282,24 @@ mod tests {
                     .all(|line| line.is_ascii() && line.len() <= 100)
             );
         }
+    }
+
+    #[test]
+    fn quicksave_banner_shows_briefly_and_clears_after_timeout() {
+        let mut banner = QuickSaveBanner::default();
+        let t0 = Instant::now();
+        assert!(banner.lines(t0).is_none());
+
+        banner.show_saved(t0);
+        let lines = banner.lines(t0 + Duration::from_secs(1)).unwrap();
+        assert_eq!(lines[0], "Quick-saved");
+        assert!(lines.iter().all(|l| l.is_ascii() && l.len() <= 100));
+        assert!(banner.lines(t0 + QUICKSAVE_BANNER_DURATION).is_none());
+
+        banner.show_missing(t0);
+        assert_eq!(banner.headline(t0).as_deref(), Some("No quick-save found"));
+
+        banner.show_loaded(t0);
+        assert_eq!(banner.headline(t0).as_deref(), Some("Quick-loaded"));
     }
 }

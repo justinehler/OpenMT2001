@@ -121,4 +121,5 @@ pub const WORLD_LAYOUT_RESET_ORDER: [super::navigation::Group; 3] = [
 ];
 
 // Moved into the library with the save decoder (#99).
+#[cfg(test)]
 pub use openmt2001::save::restore_timing400;

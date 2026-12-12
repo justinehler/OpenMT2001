@@ -9,10 +9,7 @@ use crate::live_host::camera_bridge::{Admission, NativeOperation, Operation, Tas
 use openmt2001::camera::bank::Capture;
 use openmt2001::stall::SenderExt;
 use openmt2001::{
-    camera::{
-        bank::StrategicTransition,
-        primary::{CursorRequest, Mode12Input, Mode13Input},
-    },
+    camera::primary::{CursorRequest, Mode12Input, Mode13Input},
     flyby::CameraSample,
 };
 use std::{collections::VecDeque, sync::mpsc};
@@ -349,10 +346,10 @@ fn validate_owner_packets(
             value.upper.as_deref(),
         )?;
     }
-    if let (Some(c), Some(f)) = (&value.strategic, &value.upper) {
-        if c.categories != f.rows || c.tables.property_labels != f.property_labels {
-            return Err("C/F supplier category/table identities disagree".into());
-        }
+    if let (Some(c), Some(f)) = (&value.strategic, &value.upper)
+        && (c.categories != f.rows || c.tables.property_labels != f.property_labels)
+    {
+        return Err("C/F supplier category/table identities disagree".into());
     }
     Ok(())
 }

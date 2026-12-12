@@ -345,23 +345,10 @@ mod tests {
                 bytes: before[0].to_vec(),
                 auxiliaries: vec![],
             };
-            let mut profiles: Vec<[u8; 0x650]> = before[1]
-                .chunks_exact(0x650)
-                .map(|x| x.try_into().unwrap())
-                .collect();
-            let categories = before[2]
-                .chunks_exact(380)
-                .map(|x| x.try_into().unwrap())
-                .collect::<Vec<_>>()
-                .try_into()
-                .unwrap();
+            let mut profiles: Vec<[u8; 0x650]> = before[1].as_chunks::<0x650>().0.to_vec();
+            let categories = before[2].as_chunks::<380>().0.to_vec().try_into().unwrap();
             let catalog = BusinessCatalog::from_rows(
-                before[3]
-                    .chunks_exact(116)
-                    .map(|x| x.try_into().unwrap())
-                    .collect::<Vec<_>>()
-                    .try_into()
-                    .unwrap(),
+                before[3].as_chunks::<116>().0.to_vec().try_into().unwrap(),
             );
             let products = std::array::from_fn(|i| {
                 std::array::from_fn(|j| {
@@ -374,7 +361,9 @@ mod tests {
             let residents = ResidentAccounts {
                 active_count: 6,
                 nodes: before[5]
-                    .chunks_exact(336)
+                    .as_chunks::<336>()
+                    .0
+                    .iter()
                     .map(|b| {
                         crate::resident::Resident::from_pool_bytes(
                             b[..0x14a].try_into().unwrap(),
@@ -383,20 +372,14 @@ mod tests {
                     })
                     .collect(),
                 accounts: before[6]
-                    .chunks_exact(144)
-                    .map(|b| crate::resident::SpendingAccount::from_bytes(b.try_into().unwrap()))
+                    .as_chunks::<144>()
+                    .0
+                    .iter()
+                    .map(|b| crate::resident::SpendingAccount::from_bytes(*b))
                     .collect(),
             };
-            let commodities = before[7]
-                .chunks_exact(28)
-                .map(|x| x.try_into().unwrap())
-                .collect::<Vec<_>>()
-                .try_into()
-                .unwrap();
-            let buildings: Vec<[u8; 916]> = before[8]
-                .chunks_exact(916)
-                .map(|x| x.try_into().unwrap())
-                .collect();
+            let commodities = before[7].as_chunks::<28>().0.to_vec().try_into().unwrap();
+            let buildings: Vec<[u8; 916]> = before[8].as_chunks::<916>().0.to_vec();
             let mut counts = std::array::from_fn(|i| word(before[9], i * 4));
             let mut components = std::array::from_fn(|i| f32::from_bits(word(before[10], i * 4)));
             let mut identity = 0;
@@ -530,7 +513,7 @@ mod configured_parameter_tests {
             [30.0f32, 0.0, 6.0, 0.0].map(f32::to_bits)
         );
         // Release the borrowed AI proposal view before independent demolition.
-        drop(world);
+        let _ = world;
         categories[0][0x84..0x88].copy_from_slice(&2f32.to_le_bytes());
         buildings[0][4..8].copy_from_slice(&[0, 0, 1, 2]);
         buildings[0][8] = 2;

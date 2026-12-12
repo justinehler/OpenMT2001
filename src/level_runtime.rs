@@ -29,6 +29,8 @@ pub struct Population {
     pub housing_settings: crate::housing::Settings,
     pub routes: crate::routing::CategoryRoutes,
     pub bindings: Vec<shopping::ResidentBinding>,
+    pub binding_index: shopping::BindingIndex,
+    pub chains_scratch: [Vec<usize>; 52],
     pub animations: crate::resident::ResidentAnimationPool,
     pub animation_settings: crate::resident::ResidentAnimationSettings,
     pub properties: crate::economy::PropertyIncome,
@@ -299,14 +301,13 @@ impl Population {
             }
             Event::EveningResidents => {
                 self.refresh_city(city, board)?;
-                let buildings = building_prefixes(city);
                 let mut average_rent = |businesses: &[[u8; 544]]| {
-                    self.market.residential_rent(&crate::market::Inputs {
+                    self.market.residential_rent_rows(
                         businesses,
-                        buildings: &buildings,
-                        catalogs: &self.settings.catalogs,
-                        commodities: &self.settings.commodities,
-                    })
+                        city.buildings.as_slice(),
+                        &self.settings.catalogs,
+                        &self.settings.commodities,
+                    )
                 };
                 let mut housing = crate::housing::World {
                     demand: Some(&mut city.ai_demand),
@@ -351,14 +352,13 @@ impl Population {
         command: &crate::economy::PendingBusinessTerms,
     ) -> Result<(), String> {
         self.refresh_city(city, board)?;
-        let buildings = building_prefixes(city);
         let mut average_rent = |businesses: &[[u8; 544]]| {
-            self.market.residential_rent(&crate::market::Inputs {
+            self.market.residential_rent_rows(
                 businesses,
-                buildings: &buildings,
-                catalogs: &self.settings.catalogs,
-                commodities: &self.settings.commodities,
-            })
+                city.buildings.as_slice(),
+                &self.settings.catalogs,
+                &self.settings.commodities,
+            )
         };
         let mut housing = crate::housing::World {
             demand: Some(&mut city.ai_demand),
@@ -411,6 +411,8 @@ impl Population {
             housing_settings: crate::housing::Settings::from_parameters(parameters, image)?,
             routes: world.category_routes(board),
             bindings: Vec::new(),
+            binding_index: shopping::BindingIndex::default(),
+            chains_scratch: std::array::from_fn(|_| Vec::new()),
             animations: crate::resident::ResidentAnimationPool::default(),
             animation_settings: crate::resident::ResidentAnimationSettings::from_image(image)?,
             properties: crate::economy::PropertyIncome {
@@ -435,18 +437,35 @@ impl Population {
     pub fn refresh_city(
         &mut self,
         world: &City,
-        board: &crate::board::Board,
+        _board: &crate::board::Board,
     ) -> Result<(), String> {
-        self.shopping =
-            shopping::Topology::from_runtime(&world.buildings, &world.categories, 0x591318, board)?;
-        self.housing =
-            crate::housing::Topology::from_runtime(&world.buildings, &world.categories, 0x591318)?;
-        self.settings = shopping::Settings::from_runtime(
+        crate::building_pool::category_chains_into(
+            &world.categories,
+            &world.buildings,
+            0x591318,
+            &mut self.chains_scratch,
+        )?;
+        self.shopping.refresh_from_runtime(
+            &world.buildings,
+            &world.categories,
+            &self.chains_scratch,
+        )?;
+        self.housing.refresh_from_runtime(
+            &world.buildings,
+            &world.categories,
+            &self.chains_scratch,
+        )?;
+        self.settings.refresh_from_runtime(
             &world.catalog,
             &world.commodities,
             &world.configuration,
         )?;
         Ok(())
+    }
+    /// Rebuild the O(1) resident auxiliary lookup table after external
+    /// updates to [`Self::bindings`] (for example V2 save restore).
+    pub fn rebuild_binding_index(&mut self) {
+        self.binding_index.rebuild(&self.bindings);
     }
     pub fn refresh_bindings(
         &mut self,
@@ -493,6 +512,7 @@ impl Population {
                 })
             })
             .collect::<Result<_, String>>()?;
+        self.binding_index.rebuild(&self.bindings);
         Ok(())
     }
     /// People.Create appends residents and auxiliaries while running a script.
@@ -523,7 +543,6 @@ impl Population {
         ) -> Result<bool, String>,
     ) -> Result<(), String> {
         let enabled = world.categories.map(|row| row[4]);
-        let buildings = building_prefixes(world);
         let mut rng = [
             world.creation.initialization_rng.constructor,
             0x343fd,
@@ -552,7 +571,7 @@ impl Population {
                 housing: &self.housing,
                 housing_settings: &self.housing_settings,
                 market: &mut self.market,
-                buildings: &buildings,
+                buildings: world.buildings.as_slice(),
                 welfare: &world.welfare,
                 objectives: &world.configuration.objectives,
                 objective_rng: &mut world.creation.initialization_rng.objective,
@@ -576,6 +595,14 @@ impl Population {
         );
         world.creation.initialization_rng.constructor = rng[0];
         self.shopping.write_resident_counts(&mut world.categories);
+        for (category, &count) in self
+            .housing
+            .categories
+            .iter_mut()
+            .zip(&self.shopping.category_counts)
+        {
+            category.resident_counter = count;
+        }
         result
     }
     pub fn advance_animations(
@@ -587,6 +614,9 @@ impl Population {
             &mut crate::resident::AuxiliaryPool,
         ) -> Result<(), String>,
     ) -> Result<(), String> {
+        if self.binding_index.len() != self.bindings.len() {
+            self.binding_index.rebuild(&self.bindings);
+        }
         shopping::Population {
             postings: &mut Vec::new(),
             topology: &mut self.shopping,
@@ -598,7 +628,11 @@ impl Population {
             animation_settings: &self.animation_settings,
             bindings: &self.bindings,
         }
-        .advance_animations(&mut world.ledgers.residents, other)
+        .advance_animations_indexed(
+            &mut world.ledgers.residents,
+            &self.binding_index,
+            other,
+        )
     }
 }
 
