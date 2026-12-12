@@ -165,6 +165,7 @@ pub struct State {
     name: Vec<u8>,
     map: Option<Vec<u8>>,
     maps: Vec<Vec<u8>>,
+    map_labels: Vec<Vec<u8>>,
     map_selected: Option<usize>,
     map_first: usize,
     /// The content has no map picker; `map` is the launch each hub expects.
@@ -194,6 +195,7 @@ impl State {
             name: name.iter().copied().take_while(|&b| b != 0).collect(),
             map: None,
             maps: vec![],
+            map_labels: vec![],
             map_selected: None,
             map_first: 0,
             hub_maps: false,
@@ -239,6 +241,7 @@ impl State {
             .filter(|m| !m.is_empty())
             .into_iter()
             .collect();
+        self.map_labels = self.maps.clone();
         self.map_selected = (!self.maps.is_empty()).then_some(0);
         self.map = self.maps.first().cloned();
         self.map_first = 0;
@@ -263,7 +266,16 @@ impl State {
                 .map(|name| name.as_bytes().to_vec())
                 .collect(),
             catalog.default_index(),
-        )
+        )?;
+        self.map_labels = (0..catalog.names().len())
+            .map(|i| {
+                catalog
+                    .display_label(i)
+                    .unwrap_or_else(|| catalog.names()[i].clone())
+                    .into_bytes()
+            })
+            .collect();
+        Ok(())
     }
     /// Host-validated bare basenames in host order; no discovery, sorting or I/O.
     /// Preserve the current identity if retained, otherwise default/first. Invalid
@@ -279,6 +291,7 @@ impl State {
             .or(default)
             .or_else(|| (!rows.is_empty()).then_some(0));
         self.map = selected.map(|i| rows[i].clone());
+        self.map_labels = rows.clone();
         self.maps = rows;
         self.map_selected = selected;
         self.hub_maps = false;
@@ -1080,13 +1093,11 @@ impl SetupPanel {
                     selected == Some(Action::MapRow(i)),
                     self.ui_tick,
                 );
-                ui::list_text(
-                    &mut pages[1],
-                    tab,
-                    &self.encoded(identity)?,
-                    layout,
-                    i - first,
-                )?;
+                let label = state
+                    .map_labels
+                    .get(i)
+                    .map_or(identity.as_slice(), Vec::as_slice);
+                ui::list_text(&mut pages[1], tab, &self.encoded(label)?, layout, i - first)?;
             }
             if state.hub_maps {
                 for (row, line) in HUB_MAPS_NOTE.iter().enumerate() {
@@ -1810,6 +1821,7 @@ mod map_catalog_state_tests {
             name: b"Player".to_vec(),
             map: None,
             maps: vec![],
+            map_labels: vec![],
             map_selected: None,
             map_first: 0,
             hub_maps: false,

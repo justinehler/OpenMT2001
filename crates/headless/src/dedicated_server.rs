@@ -80,6 +80,12 @@ impl DataPaths {
     /// Discover paths from a single player-supplied original game folder (`--data-dir`).
     pub fn from_data_dir(folder: &Path, locale: Option<&str>) -> Result<Self, String> {
         let discovered = openmt2001::player_config::discover(folder, locale)?;
+        Self::from_game_paths(discovered)
+    }
+
+    pub(crate) fn from_game_paths(
+        discovered: openmt2001::player_config::GamePaths,
+    ) -> Result<Self, String> {
         let scripts = discovered
             .intro_map
             .parent()
@@ -101,7 +107,18 @@ impl DataPaths {
         })
     }
 
-    fn derive(
+    /// Best-effort auto-discovery from the per-user saved `config.json`.
+    pub(crate) fn from_saved_config() -> Option<Self> {
+        let config_path = openmt2001::player_config::config_path().ok()?;
+        let config = openmt2001::player_config::Config::load(&config_path).ok()?;
+        let game = config.game?;
+        if !game.executable.is_file() || !game.assets.is_dir() || !game.scene_root.is_dir() {
+            return None;
+        }
+        Self::from_game_paths(game).ok()
+    }
+
+    pub(crate) fn derive(
         installer: PathBuf,
         scene: PathBuf,
         executable: PathBuf,
@@ -128,7 +145,10 @@ impl DataPaths {
         })
     }
 
-    fn from_fixtures(scripts: Option<PathBuf>, language: Option<PathBuf>) -> Result<Self, String> {
+    pub(crate) fn from_fixtures(
+        scripts: Option<PathBuf>,
+        language: Option<PathBuf>,
+    ) -> Result<Self, String> {
         let fixture = |name: &str| {
             openmt2001::fixtures::optional(name).ok_or_else(|| {
                 format!("--fixtures: {name} is not configured (OPENMT2001_FIXTURES)")

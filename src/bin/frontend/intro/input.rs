@@ -210,6 +210,12 @@ impl Intro {
         if let Some(show) = apply.show_fps_overlay {
             self.fps_overlay.set_enabled(show);
         }
+        if let Some(enabled) = apply.turbo_speed {
+            self.set_turbo_speed_enabled(enabled);
+        }
+        if let Some(enabled) = apply.modern_camera {
+            self.set_modern_camera(enabled);
+        }
     }
     /// Record a window key event in the city's physical key history and say
     /// whether a city shortcut may act on it; see `city_keys`. Called for
@@ -982,6 +988,17 @@ impl Intro {
                 right_held: view.mouse_buttons[1],
             }
             .wheel(delta);
+            return;
+        }
+        // Opt-in modern camera smooth wheel zoom over the 3D city view when no
+        // UI panel or scrollable list consumed the wheel event.
+        if self.camera_physical.modern_camera()
+            && !self.engine_settings_ui.visible()
+            && let Some(view) = &self.inspection
+            && !view.strategic
+            && !view.modern_camera_blocked()
+        {
+            self.camera_physical.wheel_zoom(delta);
         }
     }
     pub fn inspection_mouse(&mut self, button: winit::event::MouseButton, pressed: bool) {
@@ -2532,6 +2549,34 @@ impl Inspection {
     }
     pub(crate) fn text_focused(&self) -> bool {
         self.chat_text_focused() || self.save_name_focused()
+    }
+    /// True whenever text entry, a modal overlay, or a script camera-input lock
+    /// must block opt-in modern camera controls and turbo speed hotkeys.
+    pub(crate) fn modern_camera_blocked(&self) -> bool {
+        self.text_focused()
+            || self.chat_panel.open
+            || self.save_visible()
+            || self.options_visible()
+            || self.settings_visible()
+            || self.auction_visible()
+            || self.stats_requested
+            || self.result.is_some()
+            || self.result_pending.is_some()
+            || self.live_status.as_ref().is_some_and(|s| {
+                s.stats.is_some()
+                    || s.result_request.is_some()
+                    || s.tutorial_controls.camera_input_disabled()
+            })
+            || self.ui_graph.as_ref().is_some_and(|graph| {
+                graph.body(camera_live::ui_graph::PanelId::OtherPrimary(3))
+                    || [
+                        camera_live::navigation::Group::Primary,
+                        camera_live::navigation::Group::Secondary,
+                        camera_live::navigation::Group::Tertiary,
+                    ]
+                    .into_iter()
+                    .any(|group| graph.group(group).key_target.is_some())
+            })
     }
     pub(super) fn apply_player_pause_reason(&mut self, reason3: i8, suppressed: bool) {
         let enabled = reason3 <= 0 && !suppressed;

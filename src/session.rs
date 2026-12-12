@@ -1855,6 +1855,34 @@ impl<'data> Session<'data> {
         process: Option<crate::process_runtime::Handle>,
         dispatch: Option<crate::process_dispatch::Seed>,
     ) -> Result<Self, String> {
+        Self::initialize_joined_with_custom_maps(
+            input,
+            policy,
+            supplied_catalog,
+            profile_path,
+            load_mode,
+            style,
+            compatibility,
+            skirmish,
+            process,
+            dispatch,
+            None,
+        )
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub fn initialize_joined_with_custom_maps(
+        input: Inputs<'_, 'data>,
+        policy: Policy,
+        supplied_catalog: Option<crate::level_catalog::Catalog>,
+        profile_path: Option<std::path::PathBuf>,
+        load_mode: bool,
+        style: Option<&crate::board_style::Style>,
+        compatibility: crate::compatibility::Mode,
+        skirmish: Option<SkirmishLaunch>,
+        process: Option<crate::process_runtime::Handle>,
+        dispatch: Option<crate::process_dispatch::Seed>,
+        custom_maps_dir: Option<&Path>,
+    ) -> Result<Self, String> {
         Self::initialize_joined_inner(
             input,
             policy,
@@ -1868,6 +1896,7 @@ impl<'data> Session<'data> {
             dispatch,
             None,
             None,
+            custom_maps_dir,
         )
     }
     pub fn initialize_connected_joined(
@@ -1895,6 +1924,7 @@ impl<'data> Session<'data> {
             dispatch,
             Some(stage),
             None,
+            None,
         )
     }
     #[allow(clippy::too_many_arguments)]
@@ -1911,6 +1941,7 @@ impl<'data> Session<'data> {
         mut dispatch: Option<crate::process_dispatch::Seed>,
         connected: Option<&crate::skirmish::launch::Staged>,
         load_save: Option<&crate::save::SaveFile<'_>>,
+        custom_maps_dir: Option<&Path>,
     ) -> Result<Self, String> {
         if !load_mode
             && dispatch
@@ -1989,8 +2020,12 @@ impl<'data> Session<'data> {
             Some(if let Some(stage) = connected {
                 stage.map.clone()
             } else {
-                crate::skirmish_maps::Catalog::discover_for(input.scripts, input.image.release())?
-                    .resolve_launch(input.scripts, &launch.map)?
+                crate::skirmish_maps::Catalog::discover_with_custom(
+                    input.scripts,
+                    input.image.release(),
+                    custom_maps_dir,
+                )?
+                .resolve_launch(input.scripts, &launch.map)?
             })
         } else {
             None
