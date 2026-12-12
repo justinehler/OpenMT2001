@@ -136,6 +136,8 @@ pub mod screenshot_toast;
 pub mod selection;
 #[path = "../../../src/bin/frontend/settings_menu.rs"]
 pub mod settings_menu;
+#[path = "../../../src/bin/frontend/spectator_overlay.rs"]
+pub mod spectator_overlay;
 #[path = "../../../src/bin/frontend/static_detail.rs"]
 pub mod static_detail;
 #[path = "../../../src/bin/frontend/stats_panel.rs"]

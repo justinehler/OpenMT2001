@@ -416,7 +416,10 @@ impl Intro {
                         view.chat_panel.input.pop();
                     }
                     NamedKey::Enter => {
-                        if let Some(chat) = view.live_status.as_ref().and_then(|s| s.chat.as_ref())
+                        let spectating = view.live_status.as_ref().is_some_and(|s| s.is_spectating);
+                        if !crate::spectator_overlay::blocks_gameplay_mutation(spectating)
+                            && let Some(chat) =
+                                view.live_status.as_ref().and_then(|s| s.chat.as_ref())
                             && let Some((text, recipients)) = view.chat_panel.take_submission(chat)
                             && let Some(sender) = &view._fresh_session
                         {
@@ -1687,7 +1690,10 @@ impl Intro {
                     {
                         eprintln!("Auction button press sound: {error}");
                     }
-                    if let (Some(button), Some(sender)) = (activation, &view._fresh_session) {
+                    let spectating = view.live_status.as_ref().is_some_and(|s| s.is_spectating);
+                    if !crate::spectator_overlay::blocks_gameplay_mutation(spectating)
+                        && let (Some(button), Some(sender)) = (activation, &view._fresh_session)
+                    {
                         let _ = sender.stall_send(
                             FreshRequest::AuctionButton(button),
                             openmt2001::stall_site!("channel send"),
@@ -2768,6 +2774,7 @@ impl Inspection {
             {
                 if self.interface_input_enabled()
                     && !self.toolbar_right_held
+                    && !crate::spectator_overlay::blocks_gameplay_mutation(status.is_spectating)
                     && button == winit::event::MouseButton::Left
                     && let Some(action) = self.card_input.mouse(
                         assets,

@@ -959,6 +959,14 @@ impl SceneInputs {
                                 activate,
                                 reply,
                             } => {
+                                let spectating = session
+                                    .connected
+                                    .as_ref()
+                                    .is_some_and(|c| c.commands.is_spectator());
+                                let activate = activate
+                                    && !crate::spectator_overlay::blocks_gameplay_mutation(
+                                        spectating,
+                                    );
                                 let _ = reply.stall_send(
                                     host.property_rights(
                                         &mut session,
@@ -971,13 +979,23 @@ impl SceneInputs {
                                 );
                             }
                             FreshRequest::PropertyOffer { request, reply } => {
+                                let spectating = session
+                                    .connected
+                                    .as_ref()
+                                    .is_some_and(|c| c.commands.is_spectator());
                                 let result = if request.submit {
-                                    host.property_offer(
-                                        &mut session,
-                                        &assets,
-                                        request.category,
-                                        request.panel,
-                                    )
+                                    if crate::spectator_overlay::blocks_gameplay_mutation(
+                                        spectating,
+                                    ) {
+                                        Err("Spectators cannot submit property offers".into())
+                                    } else {
+                                        host.property_offer(
+                                            &mut session,
+                                            &assets,
+                                            request.category,
+                                            request.panel,
+                                        )
+                                    }
                                 } else {
                                     host.inspect_property_offer(
                                         &mut session,
@@ -1160,18 +1178,29 @@ impl SceneInputs {
                                 action,
                                 reply,
                             } => {
-                                let _ = reply.stall_send(
-                                    host.business_operation(
-                                        &mut session,
-                                        &assets,
-                                        building,
-                                        action,
-                                    ),
-                                    openmt2001::stall_site!("channel send"),
-                                );
+                                let spectating = session
+                                    .connected
+                                    .as_ref()
+                                    .is_some_and(|c| c.commands.is_spectator());
+                                let result = if crate::spectator_overlay::blocks_gameplay_mutation(
+                                    spectating,
+                                ) {
+                                    Ok(false)
+                                } else {
+                                    host.business_operation(&mut session, &assets, building, action)
+                                };
+                                let _ = reply
+                                    .stall_send(result, openmt2001::stall_site!("channel send"));
                             }
                             FreshRequest::Card(action) => {
-                                if let Err(error) = host.human_card(&mut session, &assets, action) {
+                                let spectating = session
+                                    .connected
+                                    .as_ref()
+                                    .is_some_and(|c| c.commands.is_spectator());
+                                if !crate::spectator_overlay::blocks_gameplay_mutation(spectating)
+                                    && let Err(error) =
+                                        host.human_card(&mut session, &assets, action)
+                                {
                                     host.fail(error);
                                 }
                             }
@@ -1187,8 +1216,13 @@ impl SceneInputs {
                                 );
                             }
                             FreshRequest::AuctionButton(button) => {
-                                if let Err(error) =
-                                    host.auction_button(&mut session, &assets, button)
+                                let spectating = session
+                                    .connected
+                                    .as_ref()
+                                    .is_some_and(|c| c.commands.is_spectator());
+                                if !crate::spectator_overlay::blocks_gameplay_mutation(spectating)
+                                    && let Err(error) =
+                                        host.auction_button(&mut session, &assets, button)
                                 {
                                     host.fail(error);
                                 }
@@ -1285,7 +1319,15 @@ impl SceneInputs {
                                 steps,
                                 reply,
                             } => {
-                                let result = if host.failure.is_some() {
+                                let spectating = session
+                                    .connected
+                                    .as_ref()
+                                    .is_some_and(|c| c.commands.is_spectator());
+                                let result = if crate::spectator_overlay::blocks_gameplay_mutation(
+                                    spectating,
+                                ) {
+                                    Err("Spectators cannot edit businesses".into())
+                                } else if host.failure.is_some() {
                                     Err("Stopped session cannot edit businesses".into())
                                 } else {
                                     crate::business_edit::edit_steps(
@@ -1344,7 +1386,13 @@ impl SceneInputs {
                             }
                             FreshRequest::DismissMarketShare => host.dismiss_market_share(),
                             FreshRequest::ToggleSpeed => {
-                                host.toggle_speed_control(&session.world.pause);
+                                let spectating = session
+                                    .connected
+                                    .as_ref()
+                                    .is_some_and(|c| c.commands.is_spectator());
+                                if !crate::spectator_overlay::blocks_gameplay_mutation(spectating) {
+                                    host.toggle_speed_control(&session.world.pause);
+                                }
                             }
                             FreshRequest::StepSpeed {
                                 action,
@@ -1358,6 +1406,9 @@ impl SceneInputs {
                             }
                             FreshRequest::Chat(text, recipients) => {
                                 if let Some(connection) = &session.connected
+                                    && !crate::spectator_overlay::blocks_gameplay_mutation(
+                                        connection.commands.is_spectator(),
+                                    )
                                     && let Err(error) =
                                         connection.worker.submit_chat(text, Some(recipients))
                                 {
@@ -1502,13 +1553,23 @@ impl SceneInputs {
                                 host.watch_planner(activity);
                             }
                             FreshRequest::BuildDrag { category, reply } => {
-                                let result = (|| {
-                                    session.clear_build_preview(assets.image)?;
-                                    if session.planning_exits(category)? {
-                                        return Ok(None);
-                                    }
-                                    host.complete_build_drag(&mut session, &assets).map(Some)
-                                })();
+                                let spectating = session
+                                    .connected
+                                    .as_ref()
+                                    .is_some_and(|c| c.commands.is_spectator());
+                                let result = if crate::spectator_overlay::blocks_gameplay_mutation(
+                                    spectating,
+                                ) {
+                                    Ok(None)
+                                } else {
+                                    (|| {
+                                        session.clear_build_preview(assets.image)?;
+                                        if session.planning_exits(category)? {
+                                            return Ok(None);
+                                        }
+                                        host.complete_build_drag(&mut session, &assets).map(Some)
+                                    })()
+                                };
                                 if let Err(error) = &result {
                                     host.fail(error.clone());
                                 }
@@ -1525,7 +1586,18 @@ impl SceneInputs {
                                 submit,
                                 reply,
                             } => {
+                                let spectating = session
+                                    .connected
+                                    .as_ref()
+                                    .is_some_and(|c| c.commands.is_spectator());
                                 let result = (|| {
+                                    if submit
+                                        && crate::spectator_overlay::blocks_gameplay_mutation(
+                                            spectating,
+                                        )
+                                    {
+                                        return Ok(None);
+                                    }
                                     if submit && host.failure.is_some() {
                                         return Err(
                                             "Stopped session cannot submit construction".into()

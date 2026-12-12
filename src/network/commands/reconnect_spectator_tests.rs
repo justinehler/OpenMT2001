@@ -1389,3 +1389,279 @@ fn spectator_limit_and_lobby_spectator_do_not_occupy_slots_or_block_start() {
     assert_worlds_identical(&mut host_session, &mut client_session, &roads);
     assert_worlds_identical(&mut host_session, &mut spec_session, &roads);
 }
+
+#[test]
+fn hashed_password_handshake_loopback_players_spectators_and_reconnect() {
+    let lobby_snapshot = || Snapshot::host(test_settings(), b"Host".to_vec(), 0).unwrap();
+    let wait_lobby = |handle: &Handle| {
+        let Update::Lobby(view) = wait_update(handle, |u| matches!(u, Update::Lobby(_))) else {
+            unreachable!()
+        };
+        view
+    };
+    let wait_probe = |handle: &Handle| {
+        let Update::Probed(sel) = wait_update(handle, |u| matches!(u, Update::Probed(_))) else {
+            unreachable!()
+        };
+        sel
+    };
+    let wait_prepare = |handle: &Handle| {
+        let Update::Prepare(ticket) = wait_update(handle, |u| matches!(u, Update::Prepare(_)))
+        else {
+            unreachable!()
+        };
+        ticket
+    };
+    let wait_validated = |handle: &Handle| {
+        let _ = wait_update(handle, |u| matches!(u, Update::Validated));
+    };
+
+    // 1. Passwordless host remains 100% identical to existing protocol (direct Welcome, no AuthChallenge).
+    let open_host = Handle::open_isolated(
+        Open::Host {
+            address: "127.0.0.1:0".parse().unwrap(),
+            snapshot: lobby_snapshot(),
+            token_names: token_names(),
+        },
+        None,
+    )
+    .unwrap();
+    let open_addr = wait_lobby(&open_host).address;
+    {
+        let mut raw = std::net::TcpStream::connect(open_addr).unwrap();
+        raw.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let hello = codec::encode(&Frame {
+            session: [0; 16],
+            sequence: 0,
+            message: Message::Hello,
+        })
+        .unwrap();
+        raw.write_all(&hello).unwrap();
+        let mut hdr = [0u8; codec::HEADER];
+        raw.read_exact(&mut hdr).unwrap();
+        let len = u32::from_le_bytes(hdr[8..12].try_into().unwrap()) as usize;
+        let mut buf = hdr.to_vec();
+        buf.resize(codec::HEADER + len, 0);
+        raw.read_exact(&mut buf[codec::HEADER..]).unwrap();
+        let reply = codec::decode(&buf).unwrap();
+        assert!(
+            matches!(reply.message, Message::Welcome { .. }),
+            "passwordless host must send Welcome directly, got {:?}",
+            reply.message
+        );
+    }
+    drop(open_host);
+
+    // 2. Password-protected host issues random per-connection AuthChallenge and never accepts plaintext.
+    let secret = "boardwalk-park-place-2001";
+    let host = Handle::open_isolated(
+        Open::Host {
+            address: "127.0.0.1:0".parse().unwrap(),
+            snapshot: lobby_snapshot(),
+            token_names: token_names(),
+        }
+        .with_password(secret.as_bytes()),
+        None,
+    )
+    .unwrap();
+    let addr = wait_lobby(&host).address;
+
+    // Read-only Probe still returns metadata so server browsers can list the lobby.
+    let probe = Handle::open_isolated(Open::Probe(addr), None).unwrap();
+    let selection = wait_probe(&probe);
+
+    // Raw TCP verification: host responds to Hello with AuthChallenge (never Welcome),
+    // and two separate connections receive distinct random nonces.
+    let mut nonces = Vec::new();
+    for _ in 0..2 {
+        let mut raw = std::net::TcpStream::connect(addr).unwrap();
+        raw.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let hello = codec::encode(&Frame {
+            session: [0; 16],
+            sequence: 0,
+            message: Message::Hello,
+        })
+        .unwrap();
+        raw.write_all(&hello).unwrap();
+        let mut hdr = [0u8; codec::HEADER];
+        raw.read_exact(&mut hdr).unwrap();
+        let len = u32::from_le_bytes(hdr[8..12].try_into().unwrap()) as usize;
+        let mut buf = hdr.to_vec();
+        buf.resize(codec::HEADER + len, 0);
+        raw.read_exact(&mut buf[codec::HEADER..]).unwrap();
+        let reply = codec::decode(&buf).unwrap();
+        let Message::AuthChallenge { nonce } = reply.message else {
+            panic!("expected AuthChallenge, got {:?}", reply.message);
+        };
+        assert_ne!(nonce, [0; 16]);
+        nonces.push(nonce);
+    }
+    assert_ne!(nonces[0], nonces[1], "per-connection nonces must be unique");
+
+    // 3. Missing password rejected with RejectReason::WrongPassword.
+    let no_pw = Handle::open_isolated(
+        Open::Join {
+            selection: selection.clone(),
+            name: b"NoPassword".to_vec(),
+            token: 1,
+            release: Release::V1_4,
+        },
+        None,
+    )
+    .unwrap();
+    assert_eq!(wait_rejected(&no_pw), RejectReason::WrongPassword);
+
+    // 4. Wrong password rejected with RejectReason::WrongPassword.
+    let bad_pw = Handle::open_isolated(
+        Open::Join {
+            selection: selection.clone(),
+            name: b"BadPassword".to_vec(),
+            token: 1,
+            release: Release::V1_4,
+        }
+        .with_password(b"wrong-pass"),
+        None,
+    )
+    .unwrap();
+    assert_eq!(wait_rejected(&bad_pw), RejectReason::WrongPassword);
+
+    // 5. Wrong password spectator rejected with RejectReason::WrongPassword.
+    let bad_spec = Handle::open_isolated(
+        Open::Spectate {
+            address: addr,
+            name: b"BadSpec".to_vec(),
+            release: Release::V1_4,
+        }
+        .with_password(b"wrong-pass"),
+        None,
+    )
+    .unwrap();
+    assert_eq!(wait_rejected(&bad_spec), RejectReason::WrongPassword);
+
+    // 6. Correct password player joins and receives ReconnectCredentials.
+    let client = Handle::open_isolated(
+        Open::Join {
+            selection: selection.clone(),
+            name: b"AuthPlayer".to_vec(),
+            token: 1,
+            release: Release::V1_4,
+        }
+        .with_password(secret.as_bytes()),
+        None,
+    )
+    .unwrap();
+    let client_view = wait_lobby(&client);
+    assert_eq!(client_view.role(), JoinRole::Player);
+    let mut creds = None;
+    until(
+        "authenticated player receives reconnect credentials",
+        || {
+            let _ = host.poll();
+            let _ = client.poll();
+            creds = client.reconnect_credentials();
+            creds.is_some()
+        },
+    );
+    let creds = creds.unwrap();
+
+    // 7. Correct password spectator joins the open lobby cleanly.
+    let spec_lobby = Handle::open_isolated(
+        Open::Spectate {
+            address: addr,
+            name: b"LobbyWatcher".to_vec(),
+            release: Release::V1_4,
+        }
+        .with_password(secret.as_bytes()),
+        None,
+    )
+    .unwrap();
+    let spec_view = wait_lobby(&spec_lobby);
+    assert_eq!(spec_view.role(), JoinRole::Spectator);
+
+    // 8. Start the match, then verify:
+    //    (a) mid-game spectator with wrong password -> WrongPassword
+    //    (b) mid-game spectator with right password -> admitted
+    //    (c) disconnected player reconnecting with ReconnectCredentials bypasses password cleanly!
+    client.action(Action::Ready).unwrap();
+    until(
+        "host sees AuthPlayer ready",
+        || matches!(host.poll(), Some(Update::Lobby(v)) if v.snapshot.start_enabled()),
+    );
+    host.start_with_name(None).unwrap();
+    let _host_ticket = wait_prepare(&host);
+    let content = test_content();
+    host.prepared(Ok(content)).unwrap();
+    let _client_ticket = wait_prepare(&client);
+    client.prepared(Ok(content)).unwrap();
+    wait_validated(&host);
+    wait_validated(&client);
+    let host_binding = host.bind_world(1).unwrap();
+    let _client_binding = client.bind_world(2).unwrap();
+
+    // Drain initial SnapshotNeeded for spec_lobby.
+    until("host emits SnapshotNeeded for lobby spectator", || {
+        matches!(
+            host.poll_gameplay(),
+            Some(Gameplay::SnapshotNeeded { binding, connection })
+                if binding == host_binding && connection.is_spectator()
+        )
+    });
+
+    // Mid-game spectator with wrong password -> WrongPassword.
+    let mid_bad_spec = Handle::open_isolated(
+        Open::Spectate {
+            address: addr,
+            name: b"MidBad".to_vec(),
+            release: Release::V1_4,
+        }
+        .with_password(b"nope"),
+        None,
+    )
+    .unwrap();
+    assert_eq!(wait_rejected(&mid_bad_spec), RejectReason::WrongPassword);
+
+    // Mid-game spectator with correct password -> admitted (host sees SnapshotNeeded).
+    let mid_good_spec = Handle::open_isolated(
+        Open::Spectate {
+            address: addr,
+            name: b"MidGood".to_vec(),
+            release: Release::V1_4,
+        }
+        .with_password(secret.as_bytes()),
+        None,
+    )
+    .unwrap();
+    until("host admits passworded mid-game spectator", || {
+        matches!(
+            host.poll_gameplay(),
+            Some(Gameplay::SnapshotNeeded { binding, connection })
+                if binding == host_binding && connection.is_spectator()
+        )
+    });
+
+    // Drop the player and reconnect using ReconnectCredentials (no password supplied!):
+    // reconnect token honors the authenticated session directly.
+    drop(client);
+    until("host observes player disconnect", || {
+        matches!(
+            host.poll_gameplay(),
+            Some(Gameplay::Lost { binding, connection })
+                if binding == host_binding && connection.slot() == creds.slot
+        )
+    });
+    let reconnected = Handle::open_isolated(Open::Reconnect(creds.clone()), None).unwrap();
+    until(
+        "host admits reconnecting player via token without password",
+        || {
+            matches!(
+                host.poll_gameplay(),
+                Some(Gameplay::SnapshotNeeded { binding, connection })
+                    if binding == host_binding && !connection.is_spectator() && connection.slot() == creds.slot
+            )
+        },
+    );
+    drop(reconnected);
+    drop(mid_good_spec);
+    drop(spec_lobby);
+    drop(host);
+}

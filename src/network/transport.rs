@@ -14,12 +14,60 @@ use super::{
     Attempt, Connection, Frame, MAX_SPECTATORS, Message, Owner, Phase, SLOTS, SessionBinding,
     State, codec, is_spectator_slot, snapshot_transfer::RejectReason, stream::Stream,
 };
+use sha2::{Digest, Sha256};
 use std::{
-    collections::VecDeque,
+    collections::{VecDeque, hash_map::RandomState},
+    hash::{BuildHasher, Hasher},
     io,
     net::{SocketAddr, TcpListener, TcpStream},
-    time::{Duration, Instant},
+    sync::atomic::{AtomicU64, Ordering},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
+
+/// Compute the salted password authentication digest `SHA-256(nonce || password)`.
+/// Plaintext passwords never travel over the wire.
+pub fn auth_digest(nonce: [u8; 16], password: &[u8]) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    hasher.update(nonce);
+    hasher.update(password);
+    hasher.finalize().into()
+}
+
+fn constant_time_eq(a: &[u8; 32], b: &[u8; 32]) -> bool {
+    let mut diff = 0u8;
+    for i in 0..32 {
+        diff |= a[i] ^ b[i];
+    }
+    diff == 0
+}
+
+fn generate_auth_nonce() -> [u8; 16] {
+    static COUNTER: AtomicU64 = AtomicU64::new(1);
+    let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let wall = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let mut hasher = Sha256::new();
+    hasher.update(b"openmt2001-auth-nonce-v1");
+    hasher.update(seq.to_le_bytes());
+    hasher.update(wall.to_le_bytes());
+    for _ in 0..2 {
+        let mut h = RandomState::new().build_hasher();
+        h.write_u64(seq);
+        hasher.update(h.finish().to_le_bytes());
+    }
+    let digest = hasher.finalize();
+    let mut nonce = [0u8; 16];
+    nonce.copy_from_slice(&digest[..16]);
+    if nonce == [0; 16] {
+        nonce[0] = 1;
+    }
+    nonce
+}
+
+fn normalize_password(password: Option<Vec<u8>>) -> Option<Vec<u8>> {
+    password.filter(|p| !p.is_empty())
+}
 
 /// Reliable encoded bytes behind the 16-frame write window, per link. At
 /// 6 players * 20 frames/s * 128 bytes/frame this retains over 72 minutes.
@@ -99,12 +147,38 @@ pub enum Event {
 }
 
 #[derive(Clone, Copy)]
+enum AuthKind {
+    Player,
+    Spectator {
+        release: crate::executable::release::Release,
+    },
+}
+
+#[derive(Clone, Copy)]
 enum Admission {
     Hello,
     WelcomePending,
     ProbePending,
     HelloPending,
     Welcome,
+    /// Host flushing an `AuthChallenge` to a password-gated peer.
+    AuthChallengePending {
+        nonce: [u8; 16],
+        kind: AuthKind,
+    },
+    /// Host awaiting `AuthResponse` matching `nonce` before admitting `kind`.
+    AuthWait {
+        nonce: [u8; 16],
+        kind: AuthKind,
+    },
+    /// Client flushing `AuthResponse` back to a password-protected host.
+    AuthResponsePending {
+        spectator: bool,
+    },
+    /// Player client awaiting `Welcome` or `ReconnectRejected` after auth.
+    WelcomeAfterAuth,
+    /// Spectator client awaiting `SpectatorWelcome` or `ReconnectRejected` after auth.
+    SpectatorWelcomeAfterAuth,
     /// Mid-game or overflow incoming socket awaiting its first handshake frame.
     Incoming,
     /// Sending `Welcome` to a reconnecting player before adopting at `slot`.
@@ -258,10 +332,61 @@ pub(super) struct Transport {
     links: [Option<Link>; SLOTS],
     spectator_links: [Option<Link>; MAX_SPECTATORS],
     pending_handshakes: Vec<Link>,
+    /// Optional password enforced by hosts or answered by joining clients.
+    /// `None` means passwordless (100% identical to the unauthenticated wire flow).
+    password: Option<Vec<u8>>,
     pub(in crate::network) silence_limit: Duration,
     silence_notice_delay: Duration,
 }
 impl Transport {
+    fn issue_auth_challenge(
+        &self,
+        state: &State,
+        link: &mut Link,
+        kind: AuthKind,
+    ) -> Result<(), Error> {
+        let session = state.session.ok_or(super::Error::Session)?;
+        let nonce = generate_auth_nonce();
+        link.stream.enqueue(codec::encode(&Frame {
+            session,
+            sequence: 0,
+            message: Message::AuthChallenge { nonce },
+        })?)?;
+        link.admission = Admission::AuthChallengePending { nonce, kind };
+        Ok(())
+    }
+    fn respond_auth_challenge(
+        &self,
+        link: &mut Link,
+        session: [u8; 16],
+        nonce: [u8; 16],
+        spectator: bool,
+    ) -> Result<(), Error> {
+        let digest = auth_digest(nonce, self.password.as_deref().unwrap_or(&[]));
+        link.stream.enqueue(codec::encode(&Frame {
+            session,
+            sequence: 0,
+            message: Message::AuthResponse { digest },
+        })?)?;
+        link.admission = Admission::AuthResponsePending { spectator };
+        Ok(())
+    }
+    fn verify_auth_response(
+        &self,
+        state: &State,
+        frame: &Frame,
+        nonce: [u8; 16],
+    ) -> Result<bool, Error> {
+        let Message::AuthResponse { digest } = frame.message else {
+            return Err(Error::Handshake);
+        };
+        let host_session = state.session.ok_or(super::Error::Session)?;
+        if frame.session != host_session {
+            return Err(Error::Handshake);
+        }
+        let expected = auth_digest(nonce, self.password.as_deref().unwrap_or(&[]));
+        Ok(constant_time_eq(&digest, &expected))
+    }
     fn reject_link(
         &self,
         state: &State,
@@ -446,15 +571,27 @@ impl Transport {
                                 }
                             }
                             Message::SpectatorHello { release, .. } => {
-                                match self.admit_spectator_handshake(state, &mut link, release) {
-                                    Ok(Some(idx)) => {
-                                        moved_spectator = Some(idx);
-                                        break;
-                                    }
-                                    Ok(None) => {}
-                                    Err(error) => {
+                                if self.password.is_some() {
+                                    if let Err(error) = self.issue_auth_challenge(
+                                        state,
+                                        &mut link,
+                                        AuthKind::Spectator { release },
+                                    ) {
                                         failure = Some(error);
                                         break;
+                                    }
+                                } else {
+                                    match self.admit_spectator_handshake(state, &mut link, release)
+                                    {
+                                        Ok(Some(idx)) => {
+                                            moved_spectator = Some(idx);
+                                            break;
+                                        }
+                                        Ok(None) => {}
+                                        Err(error) => {
+                                            failure = Some(error);
+                                            break;
+                                        }
                                     }
                                 }
                             }
@@ -492,6 +629,39 @@ impl Transport {
                             break;
                         }
                     },
+                    Admission::AuthWait {
+                        nonce,
+                        kind: AuthKind::Spectator { release },
+                    } => match codec::decode(&bytes)
+                        .map_err(Error::from)
+                        .and_then(|frame| self.verify_auth_response(state, &frame, nonce))
+                    {
+                        Ok(true) => {
+                            match self.admit_spectator_handshake(state, &mut link, release) {
+                                Ok(Some(idx)) => {
+                                    moved_spectator = Some(idx);
+                                    break;
+                                }
+                                Ok(None) => {}
+                                Err(error) => {
+                                    failure = Some(error);
+                                    break;
+                                }
+                            }
+                        }
+                        Ok(false) => {
+                            if let Err(error) =
+                                self.reject_link(state, &mut link, RejectReason::WrongPassword)
+                            {
+                                failure = Some(error);
+                                break;
+                            }
+                        }
+                        Err(error) => {
+                            failure = Some(error);
+                            break;
+                        }
+                    },
                     Admission::RejectPending | Admission::ProbePending => {
                         failure = Some(Error::Handshake);
                         break;
@@ -513,6 +683,12 @@ impl Transport {
             failure = failure.or(batch.terminal);
             if failure.is_none() {
                 failure = link.flush().err();
+            }
+            if failure.is_none()
+                && let Admission::AuthChallengePending { nonce, kind } = link.admission
+                && link.stream.drained()
+            {
+                link.admission = Admission::AuthWait { nonce, kind };
             }
             if failure.is_some()
                 || (matches!(
@@ -653,6 +829,16 @@ impl Transport {
                     && let Ok(frame) = codec::decode(&bytes)
                 {
                     if let Message::SpectatorHello { release, .. } = frame.message {
+                        if self.password.is_some() {
+                            if let Err(error) = self.issue_auth_challenge(
+                                state,
+                                &mut link,
+                                AuthKind::Spectator { release },
+                            ) {
+                                failure = Some(error);
+                            }
+                            break;
+                        }
                         match self.admit_spectator_handshake(state, &mut link, release) {
                             Ok(Some(idx)) => {
                                 moved_to_spectator = Some(idx);
@@ -671,6 +857,42 @@ impl Transport {
                             failure = Some(error);
                         }
                         break;
+                    }
+                }
+                if let Admission::AuthWait {
+                    nonce,
+                    kind: AuthKind::Spectator { release },
+                } = link.admission
+                {
+                    match codec::decode(&bytes)
+                        .map_err(Error::from)
+                        .and_then(|frame| self.verify_auth_response(state, &frame, nonce))
+                    {
+                        Ok(true) => {
+                            match self.admit_spectator_handshake(state, &mut link, release) {
+                                Ok(Some(idx)) => {
+                                    moved_to_spectator = Some(idx);
+                                    break;
+                                }
+                                Ok(None) => break,
+                                Err(error) => {
+                                    failure = Some(error);
+                                    break;
+                                }
+                            }
+                        }
+                        Ok(false) => {
+                            if let Err(error) =
+                                self.reject_link(state, &mut link, RejectReason::WrongPassword)
+                            {
+                                failure = Some(error);
+                            }
+                            break;
+                        }
+                        Err(error) => {
+                            failure = Some(error);
+                            break;
+                        }
                     }
                 }
                 match self.receive(state, &mut link, slot as u8, binding, &bytes, &mut events) {
@@ -746,6 +968,22 @@ impl Transport {
                 && link.stream.drained()
             {
                 link.admission = Admission::SpectatorWelcome;
+            }
+            if failure.is_none()
+                && let Admission::AuthChallengePending { nonce, kind } = link.admission
+                && link.stream.drained()
+            {
+                link.admission = Admission::AuthWait { nonce, kind };
+            }
+            if failure.is_none()
+                && let Admission::AuthResponsePending { spectator } = link.admission
+                && link.stream.drained()
+            {
+                link.admission = if spectator {
+                    Admission::SpectatorWelcomeAfterAuth
+                } else {
+                    Admission::WelcomeAfterAuth
+                };
             }
             if failure.is_none()
                 && matches!(link.admission, Admission::WelcomePending)
@@ -825,27 +1063,77 @@ impl Transport {
                 if slot == 0 || hello.message != Message::Hello {
                     return Err(Error::Handshake);
                 }
-                link.stream.enqueue(codec::encode(&Frame {
-                    session: state.session.ok_or(super::Error::Session)?,
-                    sequence: 0,
-                    message: Message::Welcome { slot },
-                })?)?;
-                link.admission = Admission::WelcomePending;
+                if self.password.is_some() {
+                    self.issue_auth_challenge(state, link, AuthKind::Player)?;
+                } else {
+                    link.stream.enqueue(codec::encode(&Frame {
+                        session: state.session.ok_or(super::Error::Session)?,
+                        sequence: 0,
+                        message: Message::Welcome { slot },
+                    })?)?;
+                    link.admission = Admission::WelcomePending;
+                }
+            }
+            Admission::AuthWait {
+                nonce,
+                kind: AuthKind::Player,
+            } => {
+                let frame = codec::decode(bytes)?;
+                if !self.verify_auth_response(state, &frame, nonce)? {
+                    self.reject_link(state, link, RejectReason::WrongPassword)?;
+                } else if state.phase != Phase::Lobby {
+                    self.reject_link(state, link, RejectReason::NotPlaying)?;
+                } else if slot == 0 {
+                    return Err(Error::Handshake);
+                } else {
+                    link.stream.enqueue(codec::encode(&Frame {
+                        session: state.session.ok_or(super::Error::Session)?,
+                        sequence: 0,
+                        message: Message::Welcome { slot },
+                    })?)?;
+                    link.admission = Admission::WelcomePending;
+                }
             }
             Admission::Welcome => {
-                let welcome = codec::decode(bytes)?;
-                let Message::Welcome { slot: local_slot } = welcome.message else {
-                    return Err(Error::Handshake);
-                };
-                // The host's session and assignment are authoritative. The client
-                // never supplies either a local slot or an authority flag.
-                state.opened(self.attempt, welcome.session)?;
-                let connection = state.adopt(self.attempt, 0, true)?;
-                link.admission = Admission::Connected(connection);
-                events.push(Event::Connected {
-                    connection,
-                    local_slot,
-                });
+                let reply = codec::decode(bytes)?;
+                match reply.message {
+                    Message::Welcome { slot: local_slot } => {
+                        // The host's session and assignment are authoritative. The client
+                        // never supplies either a local slot or an authority flag.
+                        state.opened(self.attempt, reply.session)?;
+                        let connection = state.adopt(self.attempt, 0, true)?;
+                        link.admission = Admission::Connected(connection);
+                        events.push(Event::Connected {
+                            connection,
+                            local_slot,
+                        });
+                    }
+                    Message::AuthChallenge { nonce } => {
+                        self.respond_auth_challenge(link, reply.session, nonce, false)?;
+                    }
+                    Message::ReconnectRejected { reason } => {
+                        return Err(Error::Rejected(reason));
+                    }
+                    _ => return Err(Error::Handshake),
+                }
+            }
+            Admission::WelcomeAfterAuth => {
+                let reply = codec::decode(bytes)?;
+                match reply.message {
+                    Message::Welcome { slot: local_slot } => {
+                        state.opened(self.attempt, reply.session)?;
+                        let connection = state.adopt(self.attempt, 0, true)?;
+                        link.admission = Admission::Connected(connection);
+                        events.push(Event::Connected {
+                            connection,
+                            local_slot,
+                        });
+                    }
+                    Message::ReconnectRejected { reason } => {
+                        return Err(Error::Rejected(reason));
+                    }
+                    _ => return Err(Error::Handshake),
+                }
             }
             Admission::ReconnectWelcome { expected_slot } => {
                 let reply = codec::decode(bytes)?;
@@ -879,6 +1167,29 @@ impl Transport {
                             local_slot,
                         });
                     }
+                    Message::AuthChallenge { nonce } => {
+                        self.respond_auth_challenge(link, reply.session, nonce, true)?;
+                    }
+                    Message::ReconnectRejected { reason } => {
+                        return Err(Error::Rejected(reason));
+                    }
+                    _ => return Err(Error::Handshake),
+                }
+            }
+            Admission::SpectatorWelcomeAfterAuth => {
+                let reply = codec::decode(bytes)?;
+                match reply.message {
+                    Message::SpectatorWelcome {
+                        slot: local_slot, ..
+                    } => {
+                        state.opened(self.attempt, reply.session)?;
+                        let connection = state.adopt(self.attempt, 0, true)?;
+                        link.admission = Admission::Connected(connection);
+                        events.push(Event::Connected {
+                            connection,
+                            local_slot,
+                        });
+                    }
                     Message::ReconnectRejected { reason } => {
                         return Err(Error::Rejected(reason));
                     }
@@ -897,6 +1208,9 @@ impl Transport {
             | Admission::HelloPending
             | Admission::ProbePending
             | Admission::Incoming
+            | Admission::AuthChallengePending { .. }
+            | Admission::AuthWait { .. }
+            | Admission::AuthResponsePending { .. }
             | Admission::ReconnectWelcomePending { .. }
             | Admission::SpectatorWelcomePending { .. }
             | Admission::RejectPending
@@ -924,6 +1238,8 @@ impl Transport {
                 | Message::ReconnectRejected { .. }
                 | Message::SpectatorHello { .. }
                 | Message::SpectatorWelcome { .. }
+                | Message::AuthChallenge { .. }
+                | Message::AuthResponse { .. }
         ) {
             return Err(Error::Handshake);
         }
@@ -954,6 +1270,17 @@ impl Owner {
         address: SocketAddr,
         session: [u8; 16],
     ) -> Result<SocketAddr, Error> {
+        self.listen_with_password(attempt, address, session, None)
+    }
+    /// Bind and enter the host lobby with an optional join password.
+    /// When `password` is `None` or empty, the handshake is 100% passwordless.
+    pub fn listen_with_password(
+        &self,
+        attempt: Attempt,
+        address: SocketAddr,
+        session: [u8; 16],
+        password: Option<Vec<u8>>,
+    ) -> Result<SocketAddr, Error> {
         {
             let state = self.lock()?;
             state.attempt(attempt)?;
@@ -982,6 +1309,7 @@ impl Owner {
             links: std::array::from_fn(|_| None),
             spectator_links: std::array::from_fn(|_| None),
             pending_handshakes: Vec::new(),
+            password: normalize_password(password),
             silence_limit: SILENCE_LIMIT,
             silence_notice_delay: SILENCE_NOTICE_DELAY,
         });
@@ -995,6 +1323,17 @@ impl Owner {
         attempt: Attempt,
         address: SocketAddr,
         timeout: Duration,
+    ) -> Result<(), Error> {
+        self.connect_with_password(attempt, address, timeout, None)
+    }
+    /// Connect to a host lobby, optionally answering a salted SHA-256 challenge
+    /// with `password` if the host requires one.
+    pub fn connect_with_password(
+        &self,
+        attempt: Attempt,
+        address: SocketAddr,
+        timeout: Duration,
+        password: Option<Vec<u8>>,
     ) -> Result<(), Error> {
         {
             let state = self.lock()?;
@@ -1029,7 +1368,7 @@ impl Owner {
             sequence: 0,
             message: Message::Hello,
         })?)?;
-        self.install_client(attempt, link)
+        self.install_client(attempt, link, password)
     }
     /// Connect to an active host to reconnect a disconnected human seat.
     #[allow(clippy::too_many_arguments)]
@@ -1064,7 +1403,7 @@ impl Owner {
             },
         )?;
         link.stream.enqueue(encoded)?;
-        self.install_client(attempt, link)
+        self.install_client(attempt, link, None)
     }
     /// Connect to an open lobby or in-progress match as a read-only spectator.
     pub fn connect_spectator(
@@ -1074,6 +1413,19 @@ impl Owner {
         name: Vec<u8>,
         release: crate::executable::release::Release,
         timeout: Duration,
+    ) -> Result<(), Error> {
+        self.connect_spectator_with_password(attempt, address, name, release, timeout, None)
+    }
+    /// Connect as a read-only spectator, answering a salted SHA-256 password
+    /// challenge with `password` if the host requires one.
+    pub fn connect_spectator_with_password(
+        &self,
+        attempt: Attempt,
+        address: SocketAddr,
+        name: Vec<u8>,
+        release: crate::executable::release::Release,
+        timeout: Duration,
+        password: Option<Vec<u8>>,
     ) -> Result<(), Error> {
         {
             let state = self.lock()?;
@@ -1091,9 +1443,14 @@ impl Owner {
         let socket = TcpStream::connect_timeout(&address, timeout)?;
         let mut link = Link::new(socket, Admission::SpectatorHelloPending)?;
         link.stream.enqueue(encoded)?;
-        self.install_client(attempt, link)
+        self.install_client(attempt, link, password)
     }
-    fn install_client(&self, attempt: Attempt, link: Link) -> Result<(), Error> {
+    fn install_client(
+        &self,
+        attempt: Attempt,
+        link: Link,
+        password: Option<Vec<u8>>,
+    ) -> Result<(), Error> {
         let mut state = self.lock()?;
         state.attempt(attempt)?;
         state.phase(Phase::Opening)?;
@@ -1110,6 +1467,7 @@ impl Owner {
             links,
             spectator_links: std::array::from_fn(|_| None),
             pending_handshakes: Vec::new(),
+            password: normalize_password(password),
             silence_limit: SILENCE_LIMIT,
             silence_notice_delay: SILENCE_NOTICE_DELAY,
         });

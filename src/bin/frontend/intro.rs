@@ -1933,6 +1933,7 @@ pub struct Intro {
     fps_overlay: crate::fps_overlay::FpsOverlay,
     screenshot_toast: crate::screenshot_toast::ScreenshotToast,
     screenshot_toast_overlay: crate::screenshot_toast::ScreenshotToastOverlay,
+    spectator_overlay: crate::spectator_overlay::SpectatorOverlay,
     started: Instant,
     city_ui_clock: crate::menu::front_main::Clock,
     city_ui_updated: Instant,
@@ -2488,6 +2489,7 @@ impl Intro {
             fps_overlay,
             screenshot_toast: Default::default(),
             screenshot_toast_overlay: Default::default(),
+            spectator_overlay: crate::spectator_overlay::SpectatorOverlay::new(),
             started: Instant::now(),
             city_ui_clock: Default::default(),
             city_ui_updated: Instant::now(),
@@ -2624,6 +2626,12 @@ impl Intro {
                 .as_ref()
                 .is_some_and(crate::menu::Menu::is_editing)
     }
+    pub(crate) fn is_spectating(&self) -> bool {
+        self.inspection
+            .as_ref()
+            .and_then(|view| view.live_status.as_ref())
+            .is_some_and(|status| status.is_spectating)
+    }
     fn present_frame(&mut self, presenter: &Presenter) -> Result<(), String> {
         // 0x458af0 captures the fully painted frame, interface included, strictly
         // BEFORE engine HUD toasts are drawn so the toast is never in the capture.
@@ -2690,6 +2698,12 @@ impl Intro {
         self.screenshot_toast_overlay.draw(
             &self.screenshot_toast,
             Instant::now(),
+            &self.assets.settings_menu,
+            &self.renderer,
+            &self.frame_target,
+        )?;
+        self.spectator_overlay.draw(
+            self.is_spectating(),
             &self.assets.settings_menu,
             &self.renderer,
             &self.frame_target,

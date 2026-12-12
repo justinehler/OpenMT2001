@@ -78,6 +78,7 @@ pub(super) fn input_host(assets: Assets, root: &std::path::Path) -> Intro {
         fps_overlay,
         screenshot_toast: Default::default(),
         screenshot_toast_overlay: Default::default(),
+        spectator_overlay: Default::default(),
         started: Instant::now(),
         city_ui_clock: Default::default(),
         city_ui_updated: Instant::now(),

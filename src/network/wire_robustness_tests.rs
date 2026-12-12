@@ -165,6 +165,11 @@ fn corpus() -> Vec<Frame> {
         Message::ReconnectRejected {
             reason: snapshot_transfer::RejectReason::SpectatorsFull,
         },
+        Message::ReconnectRejected {
+            reason: snapshot_transfer::RejectReason::WrongPassword,
+        },
+        Message::AuthChallenge { nonce: [0x3C; 16] },
+        Message::AuthResponse { digest: [0x7E; 32] },
         Message::SpectatorHello {
             name: b"Watcher".to_vec(),
             release: crate::executable::release::Release::V1_4,
@@ -406,10 +411,15 @@ fn wire_robustness_nested_lengths_counts_and_booleans_fail_closed() {
                 }
             }
             Message::ReconnectRejected { .. } => {
-                for code in 6..=255 {
+                for code in 7..=255 {
                     bytes[HEADER] = code;
                     assert_eq!(codec::decode(&bytes), Err(Error::Row));
                 }
+            }
+            Message::AuthChallenge { .. } => {
+                let mut zero_nonce = bytes.clone();
+                zero_nonce[HEADER..HEADER + 16].fill(0);
+                assert_eq!(codec::decode(&zero_nonce), Err(Error::Content));
             }
             Message::SpectatorWelcome { .. } => {
                 for bad_slot in [0, 1, 5, TOTAL_PEERS as u8, 255] {
@@ -507,5 +517,79 @@ fn wire_robustness_spectator_cannot_inject_any_gameplay_or_lobby_message() {
     assert_eq!(
         owner.receive(spectator, Some(binding), &ping),
         Ok(Message::Ping)
+    );
+}
+
+#[test]
+fn password_auth_wire_frames_round_trip_and_reject_invalid_envelopes() {
+    let nonce = [0x42; 16];
+    let digest = transport::auth_digest(nonce, b"super-secret");
+    assert_ne!(digest, transport::auth_digest([0x43; 16], b"super-secret"));
+    assert_ne!(digest, transport::auth_digest(nonce, b"wrong-secret"));
+    assert_eq!(digest, transport::auth_digest(nonce, b"super-secret"));
+
+    let challenge = Frame {
+        session: [9; 16],
+        sequence: 0,
+        message: Message::AuthChallenge { nonce },
+    };
+    let challenge_bytes = codec::encode(&challenge).unwrap();
+    assert_eq!(
+        u16::from_le_bytes(challenge_bytes[6..8].try_into().unwrap()),
+        41
+    );
+    assert_eq!(codec::decode(&challenge_bytes).unwrap(), challenge);
+
+    let response = Frame {
+        session: [9; 16],
+        sequence: 0,
+        message: Message::AuthResponse { digest },
+    };
+    let response_bytes = codec::encode(&response).unwrap();
+    assert_eq!(
+        u16::from_le_bytes(response_bytes[6..8].try_into().unwrap()),
+        42
+    );
+    assert_eq!(codec::decode(&response_bytes).unwrap(), response);
+
+    let rejected = Frame {
+        session: [9; 16],
+        sequence: 0,
+        message: Message::ReconnectRejected {
+            reason: snapshot_transfer::RejectReason::WrongPassword,
+        },
+    };
+    let rejected_bytes = codec::encode(&rejected).unwrap();
+    assert_eq!(rejected_bytes[HEADER], 6);
+    assert_eq!(codec::decode(&rejected_bytes).unwrap(), rejected);
+
+    // Admission frames must use nonzero session and sequence zero, and are
+    // rejected by the application Decoder.
+    let mut decoder = codec::Decoder::new([9; 16]).unwrap();
+    assert_eq!(decoder.decode(&challenge_bytes), Err(Error::Tag));
+    assert_eq!(decoder.decode(&response_bytes), Err(Error::Tag));
+    assert_eq!(
+        codec::encode(&Frame {
+            session: [0; 16],
+            sequence: 0,
+            message: Message::AuthChallenge { nonce },
+        }),
+        Err(Error::Session)
+    );
+    assert_eq!(
+        codec::encode(&Frame {
+            session: [9; 16],
+            sequence: 1,
+            message: Message::AuthResponse { digest },
+        }),
+        Err(Error::Sequence)
+    );
+    assert_eq!(
+        codec::encode(&Frame {
+            session: [9; 16],
+            sequence: 0,
+            message: Message::AuthChallenge { nonce: [0; 16] },
+        }),
+        Err(Error::Content)
     );
 }

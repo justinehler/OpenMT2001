@@ -7,11 +7,12 @@ use openmt2001::{
     game_data::interface::{MAP_TRANSFER_NOTICES, MapTransferNotices},
     level_catalog::{Catalog, Labels},
     network::{
-        RowKind, discovery,
+        JoinRole, RowKind, discovery,
         lobby::{
             Action, Settings, Snapshot,
-            worker::{Handle, MapStatus, Open, Selection, Update, View},
+            worker::{Handle, MapStatus, Open, ReconnectCredentials, Selection, Update, View},
         },
+        snapshot_transfer::RejectReason,
     },
     render::{PreparedScene, Renderer},
     skirmish::roster::{Kind, Participant},
@@ -19,8 +20,13 @@ use openmt2001::{
 use std::path::{Path, PathBuf};
 #[path = "multiplayer_browser.rs"]
 mod browser_panel;
-use crate::multiplayer_launch::{DEFAULT_PORT, Mode, Options};
+use crate::multiplayer_launch::{DEFAULT_PORT, MAX_PASSWORD_LEN, Mode, Options};
 use browser_panel::{BrowserPanel, Text};
+
+/// Mask a password string into `*` bytes for UI display without exposing plaintext.
+pub(crate) fn masked_password(password: &str) -> Vec<u8> {
+    vec![b'*'; password.chars().count()]
+}
 
 fn direct_address(text: &str, port: u16) -> Result<std::net::SocketAddr, String> {
     text.parse()
@@ -73,6 +79,7 @@ impl JoinPrompt {
 }
 struct Browser {
     address: String,
+    password: String,
     results: Vec<Selection>,
     direct: Vec<[u8; 16]>,
     discovery: Option<discovery::Browser>,
@@ -80,6 +87,8 @@ struct Browser {
     selected: Option<usize>,
     scroll: browser_panel::Scroll,
     editing: bool,
+    password_editing: bool,
+    spectate_mode: bool,
     port: u16,
     join_only: bool,
     map_missing: bool,
@@ -88,6 +97,7 @@ impl Default for Browser {
     fn default() -> Self {
         Self {
             address: String::new(),
+            password: String::new(),
             results: Vec::new(),
             direct: Vec::new(),
             discovery: None,
@@ -95,6 +105,8 @@ impl Default for Browser {
             selected: None,
             scroll: Default::default(),
             editing: false,
+            password_editing: false,
+            spectate_mode: false,
             port: DEFAULT_PORT,
             join_only: false,
             map_missing: false,
@@ -143,8 +155,16 @@ impl Browser {
     fn selection(&self) -> Option<&Selection> {
         self.selected.and_then(|i| self.results.get(i)).filter(|r| {
             direct_address(&self.address, self.port).ok() == Some(r.address)
-                && r.snapshot.capacity().0 < r.snapshot.capacity().1
+                && (self.spectate_mode || r.snapshot.capacity().0 < r.snapshot.capacity().1)
         })
+    }
+    /// Target address for a read-only spectator join: either the selected
+    /// session (even if all player slots are full) or a valid typed direct-IP.
+    fn spectate_address(&self) -> Option<std::net::SocketAddr> {
+        self.selected
+            .and_then(|i| self.results.get(i))
+            .map(|r| r.address)
+            .or_else(|| direct_address(&self.address, self.port).ok())
     }
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -224,6 +244,9 @@ pub struct Route {
     join_prompt: Option<JoinPrompt>,
     join_modal: crate::desktop_quit::Modal,
     join_button: [f32; 4],
+    /// Last active multiplayer match credentials retained in memory after an
+    /// unexpected disconnect so the player can reconnect without re-entering a lobby.
+    reconnect_credentials: Option<ReconnectCredentials>,
 }
 /// The map popup title and buttons are language text IDs.
 const MAP_POPUP_TITLE: usize = 0x8bb;
@@ -348,11 +371,25 @@ impl Route {
             join_prompt: None,
             join_modal: Default::default(),
             join_button: [0.; 4],
+            reconnect_credentials: None,
         })
     }
     pub(crate) fn configure_launch(&mut self, options: Options) {
         self.browser.port = options.port;
+        self.browser.spectate_mode = options.spectate;
+        if let Some(password) = &options.password {
+            self.browser.password = password.clone();
+        }
         self.launch = options;
+    }
+    /// Retain or clear in-memory reconnect credentials after a live match ends.
+    pub(crate) fn retain_reconnect(&mut self, credentials: Option<ReconnectCredentials>) {
+        self.reconnect_credentials = credentials;
+    }
+    /// Currently retained in-memory reconnect credentials, if any.
+    #[allow(dead_code)]
+    pub(crate) fn reconnect_credentials(&self) -> Option<&ReconnectCredentials> {
+        self.reconnect_credentials.as_ref()
     }
     pub fn open(&mut self, catalog: Catalog, name: &[u8], token: usize, save_root: PathBuf) {
         self.save_root = save_root;
@@ -380,13 +417,23 @@ impl Route {
         self.clear_join_prompt();
         self.browser.join_only = false;
         self.browser.editing = false;
+        self.browser.password_editing = false;
+        self.browser.spectate_mode = self.launch.spectate;
+        if let Some(password) = &self.launch.password {
+            self.browser.password = password.clone();
+        }
         let result = match self.launch.mode.take() {
             Some(Mode::Host) => self.open_host_setup(),
             Some(Mode::Join(ip)) => {
                 self.browser.join_only = true;
-                self.browser.address =
-                    std::net::SocketAddr::from((ip, self.browser.port)).to_string();
-                self.activate_inner(Some(Target::Browser(2)), None)
+                let addr = std::net::SocketAddr::from((ip, self.browser.port));
+                self.browser.address = addr.to_string();
+                if self.launch.spectate {
+                    self.spectate(addr, Handle::open_with_scripts);
+                    Ok(())
+                } else {
+                    self.activate_inner(Some(Target::Browser(2)), None)
+                }
             }
             None => Ok(()),
         };
@@ -436,16 +483,59 @@ impl Route {
         self.join_prompt = Some(JoinPrompt::Connecting);
         self.join_modal.open(None);
         self.press = None;
-        let result = open(
-            Open::Join {
-                selection,
-                name: self.name.clone(),
-                token: self.token,
-                release: self.release,
-            },
-            self.scripts.clone(),
-        );
+        let role = if self.browser.spectate_mode {
+            JoinRole::Spectator
+        } else {
+            JoinRole::Player
+        };
+        let open_req =
+            Open::join_with_role(selection, self.name.clone(), self.token, self.release, role)
+                .with_password(self.browser.password.as_bytes());
+        let result = open(open_req, self.scripts.clone());
         match result {
+            Ok(worker) => self.worker = Some(worker),
+            Err(error) => self.apply_update(Update::Failed(error)),
+        }
+    }
+    fn spectate(
+        &mut self,
+        address: std::net::SocketAddr,
+        open: impl FnOnce(Open, PathBuf) -> Result<Handle, String>,
+    ) {
+        self.page = Page::Waiting;
+        self.join_prompt = Some(JoinPrompt::Connecting);
+        self.join_modal.open(None);
+        self.press = None;
+        self.browser.editing = false;
+        self.browser.password_editing = false;
+        let name = if self.name.is_empty() {
+            b"Spectator".to_vec()
+        } else {
+            self.name.clone()
+        };
+        let open_req = Open::Spectate {
+            address,
+            name,
+            release: self.release,
+        }
+        .with_password(self.browser.password.as_bytes());
+        match open(open_req, self.scripts.clone()) {
+            Ok(worker) => self.worker = Some(worker),
+            Err(error) => self.apply_update(Update::Failed(error)),
+        }
+    }
+    fn reconnect(
+        &mut self,
+        credentials: ReconnectCredentials,
+        open: impl FnOnce(Open, PathBuf) -> Result<Handle, String>,
+    ) {
+        self.page = Page::Waiting;
+        self.join_prompt = Some(JoinPrompt::Connecting);
+        self.join_modal.open(None);
+        self.press = None;
+        self.browser.editing = false;
+        self.browser.password_editing = false;
+        match open(Open::Reconnect(credentials), self.scripts.clone()) {
             Ok(worker) => self.worker = Some(worker),
             Err(error) => self.apply_update(Update::Failed(error)),
         }
@@ -593,6 +683,8 @@ impl Route {
         self.visible = true;
         self.page = Page::Browser;
         self.browser.invalidate();
+        self.browser.editing = false;
+        self.browser.password_editing = false;
         self.map_prompt = None;
         self.clear_join_prompt();
         self.notice = None;
@@ -642,6 +734,22 @@ impl Route {
         while let Some(update) = self.worker.as_ref().and_then(Handle::poll) {
             self.apply_update(update);
         }
+        if let Some(snapshot) = self.worker.as_ref().and_then(Handle::poll_snapshot) {
+            self.name_input = None;
+            self.name_submitted = false;
+            self.lobby_focus = LobbyFocus::None;
+            self.cancellation = self.worker.as_ref().map(Handle::cancellation);
+            if let Some(worker) = self.worker.take() {
+                self.clear_join_prompt();
+                self.request = Some(crate::intro::connected_start::Request::Snapshot {
+                    snapshot: Box::new(snapshot),
+                    worker,
+                });
+                self.busy = true;
+                self.page = Page::Waiting;
+                self.map_prompt = None;
+            }
+        }
         if self.page != Page::Browser || !self.visible {
             self.browser.stop_discovery();
         }
@@ -656,7 +764,10 @@ impl Route {
                 let Some(worker) = self.worker.take() else {
                     return;
                 };
-                self.request = Some(crate::intro::connected_start::Request { ticket, worker });
+                self.request = Some(crate::intro::connected_start::Request::Fresh {
+                    ticket: Box::new(ticket),
+                    worker,
+                });
                 self.busy = true;
                 self.page = Page::Waiting;
                 self.map_prompt = None;
@@ -690,7 +801,11 @@ impl Route {
                 {
                     view.snapshot.rows[row].player.ready = old.snapshot.rows[old_row].player.ready;
                 }
-                if view.snapshot.local_row(view.local_peer).is_none() {
+                if view.role() == JoinRole::Spectator {
+                    self.name_input = None;
+                    self.name_submitted = false;
+                    self.lobby_focus = LobbyFocus::None;
+                } else if view.snapshot.local_row(view.local_peer).is_none() {
                     self.name_input = None;
                     self.name_submitted = false;
                     self.lobby_focus = LobbyFocus::Chat;
@@ -719,12 +834,19 @@ impl Route {
             Update::Notice(message) => fail(message),
             Update::Refused(message) => {
                 fail(&message);
+                let rejected = self.worker.as_ref().and_then(Handle::rejected_reason);
                 // A joining player has left the session; a host stays in its lobby.
                 if !self.view.as_ref().is_some_and(|view| view.host) {
                     self.return_to_browser();
                 }
-                self.notices
-                    .push((openmt2001::engine_wording::VERSION_MISMATCH_TITLE, message));
+                let title = match rejected {
+                    Some(RejectReason::WrongPassword) => {
+                        openmt2001::engine_wording::WRONG_PASSWORD_TITLE
+                    }
+                    Some(_) => openmt2001::engine_wording::JOIN_REFUSED_TITLE,
+                    None => openmt2001::engine_wording::VERSION_MISMATCH_TITLE,
+                };
+                self.notices.push((title, message));
             }
             Update::Unreachable(message) => {
                 fail(&message);
@@ -747,7 +869,7 @@ impl Route {
     }
     fn browser_controls(&self) -> Vec<(usize, [f32; 4], Vec<u8>, bool)> {
         let busy = self.worker.is_some();
-        [
+        let mut controls: Vec<(usize, [f32; 4], Vec<u8>, bool)> = [
             (0, Text::Host, !busy && !self.browser.join_only),
             (4, Text::Join, !busy && self.browser.selection().is_some()),
             (5, Text::Back, true),
@@ -761,7 +883,20 @@ impl Route {
                 enabled,
             )
         })
-        .collect()
+        .collect();
+        controls.push((
+            9,
+            self.browser_panel.control_bounds(9),
+            openmt2001::prompt_format::map_text_lossy(b"Spectate", &self.map),
+            !busy && self.browser.spectate_address().is_some(),
+        ));
+        controls.push((
+            10,
+            self.browser_panel.control_bounds(10),
+            openmt2001::prompt_format::map_text_lossy(b"Reconnect", &self.map),
+            !busy && self.reconnect_credentials.is_some(),
+        ));
+        controls
     }
     fn browser_rows(&self) -> Result<Vec<Vec<u8>>, String> {
         self.browser
@@ -850,6 +985,9 @@ impl Route {
         let Some(view) = &self.view else {
             return false;
         };
+        if view.role() == JoinRole::Spectator {
+            return id == 24;
+        }
         let local = view.snapshot.local_row(view.local_peer);
         match id {
             0..=11 => {
@@ -881,6 +1019,10 @@ impl Route {
                 .or_else(|| {
                     if self.worker.is_none() && inside(self.browser_panel.control_bounds(1), p) {
                         Some(Target::Browser(1))
+                    } else if self.worker.is_none()
+                        && inside(self.browser_panel.control_bounds(8), p)
+                    {
+                        Some(Target::Browser(8))
                     } else if self.worker.is_none() {
                         self.browser_panel
                             .scroll_hit(p)
@@ -911,13 +1053,15 @@ impl Route {
                 .map(|(id, ..)| Target::Browser(*id)),
             Page::Lobby => {
                 let view = self.view.as_ref()?;
-                if let Some(row) = view.snapshot.local_row(view.local_peer)
-                    && inside(self.roster_panel.name_bounds(row).ok()?, p)
-                {
-                    return Some(Target::Name);
-                }
-                if inside(self.roster_panel.chat_bounds().ok()?, p) {
-                    return Some(Target::Chat);
+                if view.role() != JoinRole::Spectator {
+                    if let Some(row) = view.snapshot.local_row(view.local_peer)
+                        && inside(self.roster_panel.name_bounds(row).ok()?, p)
+                    {
+                        return Some(Target::Name);
+                    }
+                    if inside(self.roster_panel.chat_bounds().ok()?, p) {
+                        return Some(Target::Chat);
+                    }
                 }
                 for id in 0..26 {
                     if self.enabled(id) && inside(self.roster_panel.action_bounds(id).ok()?, p) {
@@ -951,7 +1095,7 @@ impl Route {
             Target::BrowserScroll(a) if a.part < 2 => {
                 Some(200 + usize::from(a.description) * 2 + a.part)
             }
-            Target::Browser(i) if matches!(i, 0 | 4 | 5 | 7) => Some(i),
+            Target::Browser(i) if matches!(i, 0 | 4 | 5 | 7 | 9 | 10) => Some(i),
             Target::Setup(action) => action.cue_id().map(|i| 100 + i),
             Target::Lobby(i) => Some(32 + i),
             _ => None,
@@ -1003,7 +1147,7 @@ impl Route {
         }
         let target = p.and_then(|p| self.target(p));
         if self.browser_input.picker.retain_button(
-            matches!(target, Some(Target::Browser(0 | 4 | 5 | 7))),
+            matches!(target, Some(Target::Browser(0 | 4 | 5 | 7 | 9 | 10))),
             press || service,
         ) {
             return;
@@ -1133,12 +1277,20 @@ impl Route {
         match target {
             Some(Target::Name) => (),
             Some(Target::Browser(0)) if !self.browser.join_only => self.open_host_setup()?,
-            Some(Target::Browser(1)) => self.browser.editing = true,
+            Some(Target::Browser(1)) => {
+                self.browser.editing = true;
+                self.browser.password_editing = false;
+            }
+            Some(Target::Browser(8)) => {
+                self.browser.password_editing = true;
+                self.browser.editing = false;
+            }
             Some(Target::Browser(2)) => {
                 let address = direct_address(&self.browser.address, self.browser.port)?;
                 self.browser.selected = None;
                 self.browser.scroll.description_first = 0;
                 self.browser.editing = false;
+                self.browser.password_editing = false;
                 self.worker = Some(Handle::open(Open::Probe(address))?);
             }
             Some(Target::BrowserRow(row)) => {
@@ -1147,6 +1299,7 @@ impl Route {
                     self.browser.address = result.address.to_string();
                     self.browser.selected = Some(row);
                     self.browser.editing = false;
+                    self.browser.password_editing = false;
                     self.browser.scroll.description_first = 0;
                 }
             }
@@ -1173,6 +1326,20 @@ impl Route {
             Some(Target::Browser(5)) => self.back(),
             Some(Target::Browser(7)) => {
                 self.worker.as_ref().ok_or("Lobby closed")?.download_map()?
+            }
+            Some(Target::Browser(9)) => {
+                let address = self
+                    .browser
+                    .spectate_address()
+                    .ok_or("Select a session or enter a host IP address to spectate.")?;
+                self.spectate(address, Handle::open_with_scripts);
+            }
+            Some(Target::Browser(10)) => {
+                let creds = self
+                    .reconnect_credentials
+                    .clone()
+                    .ok_or("No previous multiplayer session available to reconnect.")?;
+                self.reconnect(creds, Handle::open_with_scripts);
             }
             Some(Target::Setup(action)) => {
                 let state = self.setup.as_mut().ok_or("Setup missing")?;
@@ -1211,7 +1378,8 @@ impl Route {
                                 snapshot: Snapshot::host(settings, self.name.clone(), self.token)
                                     .map_err(|e| e.to_string())?,
                                 token_names: self.token_names.clone(),
-                            },
+                            }
+                            .with_password(self.browser.password.as_bytes()),
                             self.scripts.clone(),
                         )?);
                         self.page = Page::Waiting;
@@ -1277,6 +1445,15 @@ impl Route {
     /// Lobby chat submits its text and stays focused.
     pub fn commit_text(&mut self) {
         match self.page {
+            Page::Browser if self.browser.password_editing && self.worker.is_none() => {
+                self.browser.password_editing = false;
+                if self.browser.selection().is_none()
+                    && direct_address(&self.browser.address, self.browser.port).is_ok()
+                    && let Err(error) = self.activate_inner(Some(Target::Browser(2)), None)
+                {
+                    fail(error);
+                }
+            }
             Page::Browser if self.is_editing() => {
                 if let Err(error) = self.activate_inner(Some(Target::Browser(2)), None) {
                     fail(error);
@@ -1313,7 +1490,9 @@ impl Route {
             return false;
         }
         match self.page {
-            Page::Browser => self.browser.editing && self.worker.is_none(),
+            Page::Browser => {
+                (self.browser.editing || self.browser.password_editing) && self.worker.is_none()
+            }
             Page::Setup => self.setup.as_ref().is_some_and(|s| s.name_focused),
             Page::Lobby => self.lobby_focus != LobbyFocus::None,
             _ => false,
@@ -1343,6 +1522,12 @@ impl Route {
             if let Some(s) = &mut self.setup {
                 s.text(text);
             }
+        } else if self.browser.password_editing && self.worker.is_none() {
+            self.browser.password.extend(
+                text.chars()
+                    .filter(|c| c.is_ascii() && !c.is_ascii_control())
+                    .take(MAX_PASSWORD_LEN.saturating_sub(self.browser.password.len())),
+            );
         } else if self.is_editing() {
             self.browser.selected = None;
             self.browser.scroll.description_first = 0;
@@ -1370,6 +1555,8 @@ impl Route {
             if let Some(s) = &mut self.setup {
                 s.backspace();
             }
+        } else if self.browser.password_editing && self.worker.is_none() {
+            self.browser.password.pop();
         } else if self.is_editing() {
             self.browser.selected = None;
             self.browser.scroll.description_first = 0;
@@ -1432,6 +1619,7 @@ impl Route {
         self.map_prompt = None;
         self.browser.invalidate();
         self.browser.editing = false;
+        self.browser.password_editing = false;
         if self.page == Page::Browser {
             self.visible = false;
         } else {
@@ -1551,6 +1739,7 @@ impl Route {
         };
         if self.page == Page::Browser || self.join_prompt.is_some() {
             let controls = self.browser_controls();
+            let masked = masked_password(&self.browser.password);
             return self.browser_panel.draw(
                 renderer,
                 browser_panel::Presentation {
@@ -1559,6 +1748,8 @@ impl Route {
                     controls: &controls,
                     address: &encode(&self.map, self.browser.address.as_bytes())?,
                     editing: self.browser.editing,
+                    password_masked: &encode(&self.map, &masked)?,
+                    password_editing: self.browser.password_editing,
                     probing: self.worker.is_some(),
                     rows: &self.browser_rows()?,
                     selected: self.browser.selected,
@@ -1727,6 +1918,7 @@ mod tests {
             mode: Some(Mode::Host),
             port: 2510,
             session_name: Some(b"Game night".to_vec()),
+            ..Options::default()
         });
         route.open(Catalog::default(), b"Player", 2, PathBuf::new());
         assert!(route.page == Page::Setup);
@@ -2515,6 +2707,7 @@ mod tests {
             join_prompt: None,
             join_modal: Default::default(),
             join_button: [0.; 4],
+            reconnect_credentials: None,
         }
     }
     pub(super) fn host_route() -> Route {
@@ -3333,12 +3526,12 @@ mod tests {
             assert!(std::time::Instant::now() < deadline, "Start missing");
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
-        assert_eq!(
-            route.request.as_ref().unwrap().ticket.view.snapshot.rows[0]
-                .player
-                .name,
-            b"Draft"
-        );
+        let Some(crate::intro::connected_start::Request::Fresh { ticket, .. }) =
+            route.request.as_ref()
+        else {
+            panic!("expected fresh connected start request");
+        };
+        assert_eq!(ticket.view.snapshot.rows[0].player.name, b"Draft");
         route.back();
     }
 
@@ -3703,6 +3896,200 @@ mod held_routing_tests {
             menu.multiplayer.busy = true;
             silent(&mut menu, center(controls[0].1));
             menu.multiplayer.busy = false;
+        }
+    }
+
+    #[test]
+    fn password_entry_masks_text_and_wrong_password_shows_user_notice() {
+        let mut route = tests::test_route();
+        route.browser_panel = BrowserPanel::input_fixture();
+        route.visible = true;
+
+        // Focus password field (id 8), type password, verify masking and backspace.
+        route
+            .activate_inner(Some(Target::Browser(8)), None)
+            .unwrap();
+        assert!(route.is_editing());
+        assert!(route.browser.password_editing);
+        assert!(!route.browser.editing);
+        route.text("s3cr3t!");
+        assert_eq!(route.browser.password, "s3cr3t!");
+        assert_eq!(masked_password(&route.browser.password), b"*******");
+        assert!(route.browser.address.is_empty());
+        route.erase();
+        assert_eq!(route.browser.password, "s3cr3t");
+        assert_eq!(masked_password(&route.browser.password), b"******");
+
+        // Loopback host with password "correct-pass".
+        let host = Handle::open_isolated(
+            Open::Host {
+                address: "127.0.0.1:0".parse().unwrap(),
+                snapshot: Snapshot::host(
+                    Settings {
+                        name: b"Locked".to_vec(),
+                        level: 300001,
+                        parameter_bits: 10000f32.to_bits(),
+                        difficulty: 0,
+                        map: b"a.lua".to_vec(),
+                        map_checksum: 0,
+                        release: Release::V1_4,
+                    },
+                    b"Host".to_vec(),
+                    0,
+                )
+                .unwrap(),
+                token_names: route.token_names.clone(),
+            }
+            .with_password(b"correct-pass"),
+            None,
+        )
+        .unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let host_addr = loop {
+            if let Some(Update::Lobby(view)) = host.poll() {
+                break view.address;
+            }
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
+        let probe = Handle::open_isolated(Open::Probe(host_addr), None).unwrap();
+        let selection = loop {
+            if let Some(Update::Probed(sel)) = probe.poll() {
+                break sel;
+            }
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
+
+        // Join with wrong password -> returns to browser with "Wrong password" notice.
+        route.name = b"Guest".to_vec();
+        route.browser.password = "wrong-pass".into();
+        route.join(selection.clone(), |open, _| {
+            Handle::open_isolated(open, None)
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while route.notices.is_empty() {
+            route.poll();
+            let _ = host.poll();
+            assert!(
+                std::time::Instant::now() < deadline,
+                "expected wrong password notice"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let (title, body) = route.notices.remove(0);
+        assert_eq!(title, openmt2001::engine_wording::WRONG_PASSWORD_TITLE);
+        assert!(body.contains("Wrong password"), "unexpected body: {body}");
+        assert_eq!(route.page, Page::Browser);
+
+        // Retry with correct password -> enters Page::Lobby cleanly.
+        route.browser.password = "correct-pass".into();
+        route.join(selection, |open, _| Handle::open_isolated(open, None));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while route.page != Page::Lobby {
+            route.poll();
+            let _ = host.poll();
+            assert!(
+                std::time::Instant::now() < deadline,
+                "correct password join did not reach lobby"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(route.view.as_ref().unwrap().role(), JoinRole::Player);
+    }
+
+    #[test]
+    fn spectator_lobby_is_read_only_and_reconnect_credentials_enable_button() {
+        let mut route = tests::test_route();
+        route.browser_panel = BrowserPanel::input_fixture();
+        route.visible = true;
+
+        // Reconnect control (id 10) is disabled until credentials are retained.
+        let reconnect_enabled = |r: &Route| {
+            r.browser_controls()
+                .into_iter()
+                .find(|c| c.0 == 10)
+                .unwrap()
+                .3
+        };
+        assert!(!reconnect_enabled(&route));
+        let creds = ReconnectCredentials {
+            address: "127.0.0.1:2310".parse().unwrap(),
+            session: [0x55; 16],
+            slot: 1,
+            token: [0x99; 16],
+            name: b"Player".to_vec(),
+        };
+        route.retain_reconnect(Some(creds.clone()));
+        assert_eq!(route.reconnect_credentials(), Some(&creds));
+        assert!(reconnect_enabled(&route));
+        route.retain_reconnect(None);
+        assert!(!reconnect_enabled(&route));
+
+        // Spectate button (id 9) enables as soon as a valid direct IP is entered.
+        let spectate_enabled = |r: &Route| {
+            r.browser_controls()
+                .into_iter()
+                .find(|c| c.0 == 9)
+                .unwrap()
+                .3
+        };
+        assert!(!spectate_enabled(&route));
+        route.browser.address = "127.0.0.1:2310".into();
+        assert!(spectate_enabled(&route));
+
+        // Join a loopback host as a spectator via Route::spectate and verify
+        // read-only lobby state (only Back id 24 enabled, focus cleared).
+        let host = Handle::open_isolated(
+            Open::Host {
+                address: "127.0.0.1:0".parse().unwrap(),
+                snapshot: Snapshot::host(
+                    Settings {
+                        name: b"Watchable".to_vec(),
+                        level: 300001,
+                        parameter_bits: 10000f32.to_bits(),
+                        difficulty: 0,
+                        map: b"a.lua".to_vec(),
+                        map_checksum: 0,
+                        release: Release::V1_4,
+                    },
+                    b"Host".to_vec(),
+                    0,
+                )
+                .unwrap(),
+                token_names: route.token_names.clone(),
+            },
+            None,
+        )
+        .unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let host_addr = loop {
+            if let Some(Update::Lobby(view)) = host.poll() {
+                break view.address;
+            }
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
+        route.name = b"Watcher".to_vec();
+        route.spectate(host_addr, |open, _| Handle::open_isolated(open, None));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while route.page != Page::Lobby {
+            route.poll();
+            let _ = host.poll();
+            assert!(
+                std::time::Instant::now() < deadline,
+                "spectator did not reach lobby"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(route.view.as_ref().unwrap().role(), JoinRole::Spectator);
+        assert!(route.lobby_focus == LobbyFocus::None);
+        for id in 0..26 {
+            assert_eq!(
+                route.enabled(id),
+                id == 24,
+                "spectator lobby control {id} must be disabled except Back (24)"
+            );
         }
     }
 }
