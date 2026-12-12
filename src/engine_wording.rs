@@ -178,6 +178,31 @@ pub fn silent_peer_lines(name: &[u8], was_host: bool, seconds: u64) -> [String; 
     }
 }
 
+/// Title of the notice shown on the menu after this player's shared session
+/// ended because they were dropped or stopped answering.
+pub const SESSION_LOST_TITLE: &str = "Connection lost";
+
+/// Told to the player who was dropped by the authority, woke after stalling
+/// past the silence limit, or was replaced during host migration.
+pub fn session_lost_notice(
+    reason: crate::network::lobby::worker::SessionLost,
+    seconds: u64,
+) -> String {
+    use crate::network::lobby::worker::SessionLost;
+    match reason {
+        SessionLost::Dropped => format!(
+            "You were dropped from the shared game: the host had no answer for {seconds} seconds. The other players have moved on without you."
+        ),
+        SessionLost::Stalled => format!(
+            "The shared game was lost: this computer stopped answering for about {seconds} seconds and the other players disconnected. The game did not continue alone."
+        ),
+        SessionLost::Replaced => {
+            "The shared game was lost: this computer was not responding while the host was replaced. The other players have moved on without you."
+                .into()
+        }
+    }
+}
+
 /// Told to every player when a connected game could not start because the
 /// players' game content differs without the versions telling (a patched or
 /// changed copy, a different map).
@@ -440,6 +465,20 @@ mod tests {
         assert!(lines[2].contains("60 seconds"), "{lines:?}");
         assert!(waiting_for_peer_lines(b"", false, 60)[0].contains("the other player"));
         assert!(waiting_for_peer_lines(&[0x80, b'x'], true, 60)[0].contains("?x"));
+    }
+
+    #[test]
+    fn every_lost_session_reason_has_a_plain_notice() {
+        use crate::network::lobby::worker::SessionLost;
+        let dropped = session_lost_notice(SessionLost::Dropped, 60);
+        assert!(dropped.contains("dropped") && dropped.contains("60 seconds"));
+        let stalled = session_lost_notice(SessionLost::Stalled, 60);
+        assert!(stalled.contains("60 seconds") && stalled.contains("not continue alone"));
+        let replaced = session_lost_notice(SessionLost::Replaced, 60);
+        assert!(replaced.contains("host was replaced"));
+        for text in [&dropped, &stalled, &replaced] {
+            assert!(text.is_ascii() && !text.is_empty(), "{text}");
+        }
     }
 
     fn absent<T: GameItem>(builder: &mut StoreBuilder, key: ItemKey<T>, feature: &'static str) {

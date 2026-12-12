@@ -245,7 +245,7 @@ impl State {
             | Message::PlayerMessage(_)
             | Message::Barrier { .. }
             | Message::StateSample(_) => self.binding(binding.ok_or(Error::World)?)?,
-            Message::Chat(_) | Message::Ping | Message::Pong => {
+            Message::Chat(_) | Message::Ping | Message::Pong | Message::Dropped => {
                 if !matches!(self.phase, Phase::Lobby | Phase::Starting | Phase::Playing) {
                     return Err(Error::Phase);
                 }
@@ -586,6 +586,10 @@ pub enum Message {
     Ping,
     /// The answer to a ping, or sent unasked while a peer is not reading.
     Pong,
+    /// Authority only: sent before closing a client link that stopped
+    /// answering, so a dropped client treats its session as lost instead of
+    /// promoting itself into a second authority.
+    Dropped,
     /// Standby handshake. A survivor says whether it follows this candidate or
     /// has given up on it; a successor sends `follow: false` when its session
     /// is lost.

@@ -934,11 +934,13 @@ impl Menu {
         &self,
         scene: &openmt2001::render_scene::Scene,
     ) -> Result<(), String> {
-        for business in scene
-            .inspection_buildings
-            .iter()
-            .filter_map(|b| b.business())
-        {
+        self.validate_inspection_building_names(&scene.inspection_buildings)
+    }
+    pub fn validate_inspection_building_names(
+        &self,
+        buildings: &[openmt2001::render_scene::InspectionBuilding],
+    ) -> Result<(), String> {
+        for business in buildings.iter().filter_map(|b| b.business()) {
             self.assets
                 .language
                 .get(business.name_text_id as usize)
@@ -1026,6 +1028,11 @@ impl Menu {
         }
         let mut posted = self.user_notices.borrow_mut();
         (!posted.is_empty()).then(|| posted.remove(0))
+    }
+    /// Queue a plain-words network notice (title and text) to show once the
+    /// menu is visible.
+    pub(crate) fn post_network_notice(&mut self, notice: (&'static str, String)) {
+        self.multiplayer.notices.push(notice);
     }
     /// The next plain-words notice from the network game screens (title and
     /// text) that the window has not shown.

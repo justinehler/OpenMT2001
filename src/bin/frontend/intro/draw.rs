@@ -16,7 +16,7 @@ mod city_panel_order;
 #[path = "draw/inspection.rs"]
 mod inspection;
 #[path = "draw/loading.rs"]
-mod loading;
+pub(super) mod loading;
 #[path = "draw/planning.rs"]
 mod planning;
 #[path = "draw/selection.rs"]
@@ -59,9 +59,16 @@ impl Intro {
                     return Ok(true);
                 }
                 crate::live_host::ResultReview::Menu(target) => {
+                    let lost_notice = view
+                        .live_status
+                        .as_ref()
+                        .and_then(|s| s.session_lost_notice.clone());
                     self.retire_inspection();
                     if let Some(menu) = &mut self.menu {
                         menu.finish_result(target)?;
+                        if let Some(notice) = lost_notice {
+                            menu.post_network_notice(notice);
+                        }
                     }
                     return Ok(false);
                 }
@@ -655,6 +662,8 @@ impl Intro {
             let _scope = self.assets.inputs.capabilities.enter();
             self.draw_inner(presenter)
         };
+        // A frame that returned before presenting must not leave passes pending.
+        self.renderer.flush_batch();
         if saved_city || self.presenting_saved_city() {
             result.map_err(|error| format!("Load Game: present saved city: {error}"))
         } else {

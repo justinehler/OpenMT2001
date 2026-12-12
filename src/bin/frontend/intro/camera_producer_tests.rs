@@ -668,7 +668,7 @@ fn capture_untouched_campaign_and_skirmish_start() {
                 for (suffix, sample) in
                     [("before", before.camera), ("after", initial.active.camera)]
                 {
-                    let scene = &mut loaded.scene;
+                    let scene = loaded.full_scene_mut();
                     scene.reframe(sample).unwrap();
                     let path = output.join(format!("{name}-{suffix}.png"));
                     crate::capture_test::capture_scene_at_size(

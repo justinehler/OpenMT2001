@@ -1027,6 +1027,62 @@ impl DetailVisibility {
     }
 }
 
+/// Incremental city snapshot payload when the worker reuses the retained city
+/// geometry/layout without cloning or shipping the full `Scene`.
+struct RetainedCityUpdate {
+    saved_business_catalog: Option<openmt2001::business_pool::BusinessCatalog>,
+    saved_commodity_rows: Option<[[u8; 0x1c]; 32]>,
+    inspection_buildings: Vec<openmt2001::render_scene::InspectionBuilding>,
+    /// Current game hour; when it differs from `Inspection::relight_hour`, the
+    /// draw thread runs `Scene::relight_for_hour(hour, camera)` (sampling
+    /// counter 0 and re-baking inactive fallback water) before `advance_daylight`.
+    hour: u32,
+    /// Active 64x64 night window texture `(revision, pixels)` if present.
+    window_texture: Option<(u64, Arc<[u8]>)>,
+    /// Updated scaffold draws (same count as `scaffold_range`) when active or
+    /// transitioning back to idle.
+    scaffold_draws: Option<Vec<openmt2001::render_scene::OwnedDraw>>,
+    /// Scaffold draw range in the retained scene.
+    scaffold_range: std::ops::Range<usize>,
+    /// Building count of the retained city (for assertions and diagnostics).
+    #[cfg(test)]
+    building_count: usize,
+    /// Total draw count of the retained city + overlays before draw-side pulse/smoke.
+    draw_count: usize,
+}
+
+enum LoadedScene {
+    /// Initial load, structural rebuild, or overlay/texture layout change.
+    Full(Box<Scene>),
+    /// Unchanged city geometry/layout: draw thread keeps `previous.scene` and
+    /// `previous.prepared` and applies only this small delta in place.
+    Retained(Box<RetainedCityUpdate>),
+}
+
+#[cfg(test)]
+impl LoadedScene {
+    fn full(&self) -> &Scene {
+        match self {
+            Self::Full(scene) => scene,
+            Self::Retained(_) => panic!("expected full Scene, got RetainedCityUpdate"),
+        }
+    }
+
+    fn full_mut(&mut self) -> &mut Scene {
+        match self {
+            Self::Full(scene) => scene,
+            Self::Retained(_) => panic!("expected full Scene, got RetainedCityUpdate"),
+        }
+    }
+
+    fn into_full(self) -> Scene {
+        match self {
+            Self::Full(scene) => *scene,
+            Self::Retained(_) => panic!("expected full Scene, got RetainedCityUpdate"),
+        }
+    }
+}
+
 struct LoadedInspection {
     tutorial_session: bool,
     navigator_input: Option<crate::live_host::navigator_input::Ui>,
@@ -1040,6 +1096,17 @@ struct LoadedInspection {
     construction: Option<construction_scaffold::Layer>,
     music_era: Option<u32>,
     environment_time: Option<(u32, u32)>,
+    /// Game hour at the time of snapshot (used to track `relight_for_hour` on
+    /// the draw thread across retained refreshes).
+    snapshot_hour: Option<u32>,
+    /// Active night window texture revision at the time of snapshot.
+    window_texture_revision: Option<u64>,
+    /// Monotonic layout version bumped whenever a `LoadedScene::Full` is emitted.
+    layout_version: u64,
+    /// Shared with the worker's `SnapshotCache`: the draw thread stores
+    /// `layout_version` on commit so retries after a deferred full refresh
+    /// automatically resend `LoadedScene::Full`.
+    committed_layout: Option<Arc<std::sync::atomic::AtomicU64>>,
     // Import provenance only. A later live owner must move across refresh;
     // never export this stale pair as current state after camera movement.
     imported_cameras: Option<openmt2001::camera::bank::Capture>,
@@ -1070,7 +1137,7 @@ struct LoadedInspection {
     transport: Option<crate::transport_scene::Layer>,
     // Dropping this channel releases the worker's thread-affine Lua VM/world.
     fresh_session: Option<mpsc::Sender<FreshRequest>>,
-    scene: Scene,
+    scene: LoadedScene,
     detail_visibility: DetailVisibility,
     /// Retained material draws whose initialized building pose changed.
     updated_city_draws: Vec<usize>,
@@ -1078,15 +1145,68 @@ struct LoadedInspection {
     landlord_medallion_draws: std::ops::Range<usize>,
     status: Option<(String, u32, u32)>,
 }
+
+#[cfg(test)]
+impl LoadedInspection {
+    fn is_retained(&self) -> bool {
+        matches!(self.scene, LoadedScene::Retained(_))
+    }
+
+    fn commit_layout(&self) {
+        if let Some(committed) = &self.committed_layout {
+            committed.store(self.layout_version, std::sync::atomic::Ordering::Release);
+        }
+    }
+
+    fn full_scene(&self) -> &Scene {
+        match &self.scene {
+            LoadedScene::Full(scene) => scene,
+            LoadedScene::Retained(_) => panic!("expected full Scene, got RetainedCityUpdate"),
+        }
+    }
+
+    fn full_scene_mut(&mut self) -> &mut Scene {
+        match &mut self.scene {
+            LoadedScene::Full(scene) => scene,
+            LoadedScene::Retained(_) => panic!("expected full Scene, got RetainedCityUpdate"),
+        }
+    }
+
+    fn into_full_scene(self) -> Scene {
+        match self.scene {
+            LoadedScene::Full(scene) => *scene,
+            LoadedScene::Retained(_) => panic!("expected full Scene, got RetainedCityUpdate"),
+        }
+    }
+}
+
 #[derive(Default)]
 struct SnapshotCache {
     /// Converted era road textures for the retained city's road pages.
     road_textures: openmt2001::road_textures::Loader,
+    /// Cached styled board (deterministic from executable + style).
+    styled_board: Option<openmt2001::board::Board>,
     /// Exact renderer inputs, compared directly; simulation remains authoritative.
     buildings: Vec<[u8; 0x394]>,
     /// Linked business+6c values consumed by the category detail renderer.
     appearance_business_states: std::collections::BTreeMap<usize, u32>,
     hour: u32,
+    /// Hour `city` itself was last relit to; may lag `hour` on retained
+    /// refreshes and is caught up lazily only when `city` is cloned for a full
+    /// scene delivery.
+    city_hour: u32,
+    /// Game era (decade) last applied to `city`.
+    era: Option<u32>,
+    /// Last 4b3230 landlord medallion ownership table sent in a full scene.
+    landlord_medallion_characters: Option<[Option<u8>; 52]>,
+    scaffold_range: std::ops::Range<usize>,
+    landlord_medallion_draws: std::ops::Range<usize>,
+    snapshot_draw_count: usize,
+    has_trees: bool,
+    layout_version: u64,
+    committed_layout: Arc<std::sync::atomic::AtomicU64>,
+    #[cfg(test)]
+    city_clone_count: usize,
     city: Option<Scene>,
     detail_visibility: DetailVisibility,
     appearance_assets: Option<crate::save_appearance::Assets>,
@@ -1501,6 +1621,12 @@ struct Inspection {
     locator: Option<crate::locator::Locator>,
     locator_blocked: bool,
     scene: Scene,
+    /// Layout version matching the worker's last committed `LoadedScene::Full`.
+    layout_version: u64,
+    /// Last hour `Scene::relight_for_hour` was applied to `scene`.
+    relight_hour: Option<u32>,
+    /// Last published 64x64 night window texture revision on `scene`.
+    window_texture_revision: Option<u64>,
     /// Scene draws holding the normal-city 4b3230 landlord medallions.
     landlord_medallion_draws: std::ops::Range<usize>,
     detail_visibility: DetailVisibility,
@@ -2217,6 +2343,10 @@ impl Intro {
             texture_override_directory.map(openmt2001::texture_override::OverrideIndex::new),
         );
         renderer.set_surface_anisotropy(settings.anisotropy);
+        // One command encoder and queue submission for all of a frame's UI
+        // overlay passes. OPENMT2001_BATCH_OVERLAYS=0 restores one per pass.
+        renderer
+            .set_batching(std::env::var_os("OPENMT2001_BATCH_OVERLAYS").is_none_or(|v| v != "0"));
         if let Some(profile) = &presenter.frame_profile {
             renderer.submission_profile = Some(profile.renderer_hook());
         }
@@ -2483,6 +2613,8 @@ impl Intro {
             )?;
         }
 
+        // Recorded overlay passes must reach the queue before the presenter's own submit.
+        self.renderer.flush_batch();
         presenter
             .present_binding(&self.frame_target.binding)
             .map_err(|e| e.to_string())

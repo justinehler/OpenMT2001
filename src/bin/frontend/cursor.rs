@@ -806,6 +806,41 @@ mod mode_tests {
         );
     }
     #[test]
+    fn frame_layout_integer_cursor_uses_exact_integer_scale_and_rejects_border() {
+        assert_eq!(
+            ui_scale([1920, 1080], false, FrameLayout::Integer),
+            [2., 2.]
+        );
+        assert_eq!(
+            ui_scale([2560, 1440], false, FrameLayout::Integer),
+            [3., 3.]
+        );
+        assert_eq!(
+            ui_scale([3840, 2160], false, FrameLayout::Integer),
+            [4., 4.]
+        );
+        assert_eq!(
+            pointer([320., 60.], [1920, 1080], FrameLayout::Integer),
+            Some([0., 0.])
+        );
+        assert_eq!(
+            pointer([960., 540.], [1920, 1080], FrameLayout::Integer),
+            Some([320., 240.])
+        );
+        assert_eq!(
+            pointer([319., 540.], [1920, 1080], FrameLayout::Integer),
+            None
+        );
+        assert_eq!(
+            pointer([960., 59.], [1920, 1080], FrameLayout::Integer),
+            None
+        );
+        assert_eq!(
+            pointer([1600., 540.], [1920, 1080], FrameLayout::Integer),
+            None
+        );
+    }
+    #[test]
     fn flag_selects_cursor_owner_and_focus_or_leaving_restores_system_pointer() {
         for kind in 0..COUNT {
             assert_eq!(

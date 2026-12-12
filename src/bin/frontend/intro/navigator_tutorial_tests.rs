@@ -237,7 +237,7 @@ fn original_tutorial_one_minimap_window_press_v10() {
             let publisher = loaded.camera_publisher.take().unwrap();
             let mut view = Inspection::camera_refresh_test_fixture(
                 &fixture_inputs,
-                loaded.scene,
+                loaded.scene.into_full(),
                 &intro.assets.navigation,
             );
             view.camera_ui = None;
