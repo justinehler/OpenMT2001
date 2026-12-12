@@ -1046,7 +1046,7 @@ impl SceneInputs {
                                             if review_camera {
                                                 eprintln!("[camera] serializing captured raw pair");
                                             }
-                                            capture.into_records()
+                                            (*capture).into_records()
                                         }
                                         None => crate::save_menu::cameras(
                                             session.saved_cameras,
@@ -1341,6 +1341,7 @@ impl SceneInputs {
                                 let _ = reply
                                     .stall_send(result, openmt2001::stall_site!("channel send"));
                             }
+                            #[cfg(test)]
                             FreshRequest::Run(running) => {
                                 let elapsed = timing.elapsed_now();
                                 {
@@ -1519,8 +1520,6 @@ impl SceneInputs {
                                             session.hooks.frequency.calendar_timer,
                                             session.hooks.frequency.logic_timer,
                                         ),
-                                        frame: timing.frame.clone(),
-                                        epoch: timing.epoch,
                                     },
                                     openmt2001::stall_site!("channel send"),
                                 );

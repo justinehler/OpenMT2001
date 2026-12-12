@@ -1,4 +1,4 @@
-# Alpha tester guide
+# Alpha tester guide (`v0.1.0`)
 
 OpenMT2001 is an independent engine for player-owned Monopoly Tycoon files.
 This alpha is for testing versions **1.0, 1.2, 1.3 and 1.4**, with **1.4
@@ -159,10 +159,32 @@ source or patch. To choose again, launch with `--setup`; on macOS use
 Missing configured files prompt repair on a desktop launch. Completed older
 imports remain on disk when a new source is selected.
 
-Create/select an engine profile, start a city, try saving and loading, and check
-continued play across midnight. Use separate profiles when comparing versions.
-Engine saves contain extensions; loading them in the original game is not
-established. Keep backups before trying another nightly.
+Create/select an engine profile, start a city, try saving and loading (including
+`F5` quick-save / `F9` quick-load and the 5-slot rolling autosave ring), and
+check continued play across midnight. Use separate profiles when comparing
+versions. Engine saves contain extensions; loading them in the original game is
+not established. Keep backups before trying another nightly.
+
+## Engine hotkeys and quality-of-life controls
+
+| Hotkey | Action |
+| --- | --- |
+| `F10` | Open or close the tabbed **Engine Settings** overlay (**Display**, **Controls & Sim**, **Audio**) anywhere in menus or live play. |
+| `F3` | Toggle the live FPS and frame-time HUD. |
+| `F5` / `F9` | Quick-Save / Quick-Load (`quicksave.sav`) during single-player play (alongside the 5-slot rolling autosave ring). |
+| `F8` or `Alt+Shift+M` | Global quick-mute toggle (mutes or unmutes all audio anywhere). |
+| `Alt+Enter` or `F11` | Toggle borderless fullscreen / windowed mode. |
+| `Alt+M` | Toggle Modern Camera controls (WASD pan, middle-drag orbit, wheel zoom, edge scroll). |
+| `Shift+4` | Cycle opt-in `8x`/`16x` Turbo Speed (enable Turbo Speed in `F10` → **Controls & Sim**; disabled in multiplayer). |
+| `Alt+F5` or `F12` | Capture a PNG screenshot with an on-screen HUD confirmation toast. |
+
+Audio mixer, camera feel, FPS cap, FPS HUD, and turbo speed apply live; display
+and GPU pipeline changes (such as switching presets or `frame_layout = widescreen`,
+the `Enhanced` preset default for true Hor+ 3D over a centred 4:3 UI canvas)
+apply on restart.
+
+For custom `<user_data>/maps/` Skirmish `.lua` maps, player-local HD PNG texture
+overrides, and headless benchmarking, see [docs/MODDING.md](MODDING.md).
 
 ## Modes and current limits
 
@@ -176,9 +198,14 @@ than the executable's version label alone. Missing modes/data are not supplied
 by the engine.
 
 Multiplayer is experimental; see [docs/MULTIPLAYER.md](MULTIPLAYER.md) for the
-full setup, hosting, joining and disconnect guide. Engine peers (up to 6 players,
+full setup, hosting, joining and disconnect guide, and
+[docs/DEDICATED-SERVER.md](DEDICATED-SERVER.md) for running an always-on
+headless dedicated server (with interactive admin console and Docker/systemd
+deployment files). Engine peers (up to 6 players,
 humans and AI combined) can discover sessions on a local network (UDP port 2311),
-host or join by direct IP (TCP port 2310 by default, or `-port`), chat in the
+host or join by direct IP (TCP port 2310 by default, or `-port`), protect
+lobbies with an optional salted server password, join as read-only spectators,
+reconnect mid-game after a drop, chat in the
 lobby and start connected cities. If the host quits or closes during play, the
 remaining human players migrate automatically to the next human in lobby
 admission order (reconnecting and reconciling committed commands in 3+ human
@@ -214,8 +241,10 @@ progress, `options/` stores per-player preferences, and
 An explicit `--profile-dir` changes this root. `--save-dir` adds a load source;
 new saves still go under the selected engine profile.
 
-Press F10 from the game's preferences screen to edit engine preferences; save
-and restart to apply changes. Normal precedence is command line, shared
+Press **F10** anywhere in menus or live play to open the tabbed **Engine
+Settings** overlay; Audio, Camera, FPS cap, FPS HUD, and Turbo Speed changes
+apply live, while Display/GPU changes take effect on restart. Normal precedence
+is command line, shared
 `config.json` engine fields, profile-root `engine.ini`, then defaults.
 With `--profile-dir` or all five path flags, engine preferences use that
 profile's `engine.ini` instead of shared JSON. Command-line preferences are

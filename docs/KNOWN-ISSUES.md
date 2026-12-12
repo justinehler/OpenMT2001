@@ -1,19 +1,15 @@
 # Known issues
 
-Last checked against the nightly of 2026-12-12 (built from main 8d2193d).
+Last checked for `v0.1.0` (2026-12-12).
 
 This is a plain list of the problems we have confirmed in the alpha, and a way around each one when we know one. Issue numbers link to GitHub; you need no account to read them. If you hit something that is not here, please [open a bug report](https://github.com/justinehler/OpenMT2001/issues/new/choose).
 
-Contents: [Setup and first run](#setup-and-first-run) | [Gameplay](#gameplay) | [Game versions 1.0, 1.2 and 1.3](#game-versions-10-12-and-13) | [Multiplayer](#multiplayer) | [Windows, Linux and macOS](#platform-specific)
+Contents: [Setup and first run](#setup-and-first-run) | [Game versions 1.0, 1.2 and 1.3](#game-versions-10-12-and-13) | [Multiplayer](#multiplayer) | [Windows, Linux and macOS](#platform-specific)
 
 ## Setup and first run
 
 - **If setup does not find your game by itself, browse to it.** Setup first looks for an installed game, a mounted disc and a disc image in the usual places and offers what it finds. If you have a copied disc folder or the game somewhere unusual, choose it yourself.
 - **Windows: the setup questions use Yes, No and Cancel buttons.** The question text says what each button means (for example "Yes: Folder or disc. No: ISO file."). *Affects:* Windows. No issue yet.
-
-## Gameplay
-
-- **The dates in the save list are shown in UTC** (a world time standard), not your local time. No issue yet.
 
 ## Game versions 1.0, 1.2 and 1.3
 

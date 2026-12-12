@@ -69,7 +69,7 @@ fn exchange(
     let handle = thread::spawn(move || {
         let result = worker.request(Operation::Install {
             property,
-            capture: capture(),
+            capture: Box::new(capture()),
             admission: Admission::default(),
         });
         sent.send(()).unwrap();

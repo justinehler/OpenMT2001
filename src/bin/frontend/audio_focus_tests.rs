@@ -81,9 +81,11 @@ fn constructor_saved_defaults_are_not_overwritten_by_initial_preferences() {
     assert_eq!(song.len(), 1);
 }
 
+type MusicLog = Rc<RefCell<Vec<(&'static str, u32, u8)>>>;
+
 struct Recorder {
     audio: SharedAudio,
-    log: Rc<RefCell<Vec<(&'static str, u32, u8)>>>,
+    log: MusicLog,
     mutate: bool,
 }
 impl MusicControl for Recorder {

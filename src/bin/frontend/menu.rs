@@ -79,6 +79,7 @@ impl Assets {
             route.configure_launch(options);
         }
     }
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)] // Independent original-input roots and V2 output roots.
     pub fn load(
         index: &ArchiveIndex,
@@ -1429,6 +1430,7 @@ impl Menu {
         .position(|&[l, t, r, b]| p[0] >= l && p[0] <= r && p[1] >= t && p[1] <= b)
         .filter(|&i| !self.single_mode || self.mode_available(i))
     }
+    #[cfg(test)]
     pub fn mouse_button(&mut self, pressed: bool) {
         self.mouse_button_with_participant_press(pressed, false);
     }

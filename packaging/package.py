@@ -52,6 +52,7 @@ DOCS = (
     "docs/ALPHA.md",
     "docs/MULTIPLAYER.md",
     "docs/DEDICATED-SERVER.md",
+    "docs/MODDING.md",
 )
 START_GUIDE = "START HERE.txt"
 # Preserve the relative destinations referenced by THIRD_PARTY_NOTICES.md.

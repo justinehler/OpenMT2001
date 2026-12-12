@@ -993,6 +993,7 @@ fn result_tick(log: &str) -> Option<u32> {
 /// at the same Total tick with the same digest for every shared tag, no
 /// desync sample on the host, and a clean end on every peer. Returns the
 /// summary line, or the first problem found.
+#[cfg(test)]
 pub fn compare_logs(host: &str, clients: &[&str]) -> Result<String, String> {
     compare_logs_with(host, clients, &[])
 }

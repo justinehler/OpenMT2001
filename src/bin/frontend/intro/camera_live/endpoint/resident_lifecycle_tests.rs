@@ -43,7 +43,7 @@ fn install(
         worker
             .request(Operation::Install {
                 property: Some(source),
-                capture: capture(),
+                capture: Box::new(capture()),
                 admission: Admission::default(),
             })
             .unwrap();
@@ -146,7 +146,7 @@ fn mismatched_resident_source_rejects_actual_install_before_any_restore() {
     let client = thread::spawn(move || {
         worker.request(Operation::Install {
             property: Some(captured),
-            capture: capture(),
+            capture: Box::new(capture()),
             admission: Admission::default(),
         })
     });

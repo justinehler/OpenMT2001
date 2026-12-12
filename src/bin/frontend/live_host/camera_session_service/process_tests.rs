@@ -22,7 +22,9 @@ fn install() -> Operation {
     Operation::Install {
         property: None,
         admission: Admission::default(),
-        capture: openmt2001::camera::bank::Capture::from_records([[0; 196]; 2]),
+        capture: Box::new(openmt2001::camera::bank::Capture::from_records(
+            [[0; 196]; 2],
+        )),
     }
 }
 #[test]

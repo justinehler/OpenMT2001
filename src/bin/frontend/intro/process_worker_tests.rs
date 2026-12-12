@@ -470,7 +470,7 @@ fn options_quit_then_load_and_start_in_one_process_advances_clock() {
             let (reply, saved) = mpsc::channel();
             run.send(FreshRequest::SaveSelected {
                 target: crate::save_menu::Target::NewName("city-switch".into()),
-                capture: Some(run.producer.as_ref().unwrap().capture()),
+                capture: Some(Box::new(run.producer.as_ref().unwrap().capture())),
                 camera: fresh_city_camera().0,
                 game_mode: 1,
                 interface_mode: 0,

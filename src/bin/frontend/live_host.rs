@@ -390,14 +390,14 @@ impl ResultMenu {
 pub enum CameraSupplierPolicy {
     CameraOnly,
     Graph {
-        upper: openmt2001::navigator_inputs::Producer,
+        upper: Box<openmt2001::navigator_inputs::Producer>,
     },
 }
 pub enum CameraSuppliers {
     CameraOnly,
     Graph {
         tables: Option<std::sync::Arc<openmt2001::strategic_inputs::Tables>>,
-        upper: openmt2001::navigator_inputs::Producer,
+        upper: Box<openmt2001::navigator_inputs::Producer>,
     },
 }
 
@@ -891,7 +891,7 @@ impl Host {
         });
         let admission = self.supplied_camera_admission(session, true)?;
         let operation = camera_bridge::Operation::Install {
-            capture,
+            capture: Box::new(capture),
             admission,
             property: Some(std::sync::Arc::new(camera_bridge::PropertySource::capture(
                 session, pavement,
@@ -5843,7 +5843,9 @@ mod camera_finalization_fault_tests {
         });
         host.exchange_camera(camera_bridge::Operation::Install {
             property: None,
-            capture: openmt2001::camera::bank::Capture::from_records([[0; 196]; 2]),
+            capture: Box::new(openmt2001::camera::bank::Capture::from_records(
+                [[0; 196]; 2],
+            )),
             admission: camera_bridge::Admission::default(),
         })
         .unwrap()

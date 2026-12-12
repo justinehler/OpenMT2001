@@ -683,7 +683,7 @@ impl Intro {
         let request = FreshRequest::SaveSelected {
             target,
             camera: view.camera,
-            capture,
+            capture: capture.map(Box::new),
             game_mode: if view.auction.scene.is_some() { 2 } else { 1 },
             interface_mode: if view.strategic { 3 } else { 0 },
             reply,
