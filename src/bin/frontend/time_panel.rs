@@ -217,6 +217,53 @@ fn text_quads_with_offset(
     }
     Ok(quads)
 }
+/// Fits the Options button caption inside its bounds with horizontal margin
+/// when a localized single-line label is wider than the button, while keeping
+/// every label that already fits bit-for-bit identical to the original layout.
+fn options_caption_quads(
+    tab: &[u8],
+    value: &[u8],
+    bounds: [f32; 4],
+) -> Result<Vec<openmt2001::font::GlyphQuad>, String> {
+    const HORIZONTAL_PADDING: f64 = 2.;
+    let span = f64::from(bounds[2]) - f64::from(bounds[0]);
+    let inner = span - HORIZONTAL_PADDING * 2.;
+    let (offsets, wrapped) =
+        openmt2001::prompt_queue::wrap_with_gap(tab, value, span.trunc() as i32, -1)?;
+    if offsets.len() == 2 && inner > 1. {
+        let row = &wrapped[offsets[0]..offsets[1].min(wrapped.len())];
+        let row = row.strip_suffix(&[0]).unwrap_or(row);
+        let full_width = ui::text_width(tab, row, 1.)?;
+        if f64::from(full_width) > inner {
+            let font = openmt2001::font::Font::parse(tab)?;
+            // Reserve 1 px for the final glyph's body beyond its -1 gap advance.
+            let scale = ((inner - 1.).max(1.) / f64::from(full_width)).min(1.) as f32;
+            let height = i32::from_le_bytes(
+                tab[4 + usize::from(b'W' - 32) * 44 + 36..][..4]
+                    .try_into()
+                    .unwrap(),
+            );
+            let scaled_height = (f64::from(height) * f64::from(scale)).trunc();
+            let top = bounds[1].trunc()
+                + ((f64::from(bounds[3]) - f64::from(bounds[1]) - scaled_height) * 0.5).trunc()
+                    as f32;
+            let scaled_width = ui::text_width(tab, row, scale)?;
+            let left =
+                bounds[0].trunc() + ((span - f64::from(scaled_width)) * 0.5 + 0.5).trunc() as f32;
+            return font.layout(
+                row,
+                openmt2001::font::Layout {
+                    origin: [left, top],
+                    depth: 0.5,
+                    scale,
+                    gap: -1,
+                    baseline: 0,
+                },
+            );
+        }
+    }
+    text_quads_with_offset(tab, value, bounds, true, 0)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Button {
@@ -780,7 +827,7 @@ impl Assets {
             label(&text, regions[12], false, if cash < 0. { 6 } else { 0 })?;
         }
         let mut buttons = self.button_font.clone();
-        for quad in text_quads_with_offset(&self.button_tab, &self.options, options, true, 0)? {
+        for quad in options_caption_quads(&self.button_tab, &self.options, options)? {
             buttons
                 .get_mut(quad.page)
                 .ok_or("Options glyph font page missing")?
@@ -1378,6 +1425,97 @@ mod tests {
             assert_eq!(actual.len(), expected.len());
         }
         assert_eq!(status.financial.as_ref().unwrap().records[0], record);
+    }
+
+    #[test]
+    fn oversized_options_caption_fits_inside_button_with_margin() {
+        let mut assets = synthetic_assets();
+        let button = [574.75, 5.8, 634.78, 29.78];
+        assets.regions[9] = button;
+        assets.auction_regions[9] = button;
+        // Synthetic 6px-wide glyphs (advance 5px with -1 gap) and 10px height.
+        for glyph in 0..256 {
+            let at = 4 + glyph * 44;
+            assets.button_tab[at + 32..at + 36].copy_from_slice(&6i32.to_le_bytes());
+            assets.button_tab[at + 36..at + 40].copy_from_slice(&10i32.to_le_bytes());
+        }
+        let display = || super::Display {
+            year: 1930,
+            hour: 9,
+            fraction: 0,
+            speed: 1,
+            name: b"Player",
+            cash: None,
+            character: None,
+            cash_icon_phase: 0,
+        };
+        // Invented 13-glyph wide caption (13 * 5 = 65px on a 60.03px button).
+        assets.options = vec![b'A' - 32; 13];
+        let surfaces = assets
+            .surfaces_with_controls(display(), true, false, None, None)
+            .unwrap();
+        let button_verts: Vec<[f32; 2]> = surfaces[surfaces.len() - 2..]
+            .iter()
+            .flat_map(|s| s.vertices.iter().map(|v| [v[0], v[1]]))
+            .collect();
+        assert!(!button_verts.is_empty());
+        let min_x = button_verts
+            .iter()
+            .map(|p| p[0])
+            .fold(f32::INFINITY, f32::min);
+        let max_x = button_verts
+            .iter()
+            .map(|p| p[0])
+            .fold(f32::NEG_INFINITY, f32::max);
+        let min_y = button_verts
+            .iter()
+            .map(|p| p[1])
+            .fold(f32::INFINITY, f32::min);
+        let max_y = button_verts
+            .iter()
+            .map(|p| p[1])
+            .fold(f32::NEG_INFINITY, f32::max);
+        assert!(
+            min_x >= button[0] + 1.0 && max_x <= button[2] - 1.0,
+            "oversized caption [{min_x}, {max_x}] must fit inside button [{}, {}] with margin",
+            button[0],
+            button[2]
+        );
+        assert!(
+            min_y >= button[1] && max_y <= button[3],
+            "caption [{min_y}, {max_y}] must stay within button vertical bounds [{}, {}]",
+            button[1],
+            button[3]
+        );
+        // A normal-width invented caption (7 * 5 = 35px) stays bit-for-bit identical
+        // to the original unscaled layout.
+        assets.options = vec![b'B' - 32; 7];
+        let short_surfaces = assets
+            .surfaces_with_controls(display(), true, false, None, None)
+            .unwrap();
+        let expected_quads =
+            super::text_quads_with_offset(&assets.button_tab, &assets.options, button, true, 0)
+                .unwrap();
+        let short_button_verts: Vec<[f32; 2]> = short_surfaces[short_surfaces.len() - 2..]
+            .iter()
+            .flat_map(|s| s.vertices.iter().map(|v| [v[0], v[1]]))
+            .collect();
+        let expected_verts: Vec<[f32; 2]> = expected_quads
+            .iter()
+            .flat_map(|q| {
+                [
+                    q.positions[0],
+                    q.positions[1],
+                    q.positions[2],
+                    q.positions[0],
+                    q.positions[2],
+                    q.positions[3],
+                ]
+                .into_iter()
+                .map(|p| [p[0], p[1]])
+            })
+            .collect();
+        assert_eq!(short_button_verts, expected_verts);
     }
 
     #[test]
