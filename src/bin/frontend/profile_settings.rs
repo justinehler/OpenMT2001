@@ -177,6 +177,27 @@ pub fn load_session_name(path: &Path, default: &[u8]) -> Result<Vec<u8>, String>
     Ok(name)
 }
 
+/// The saved session name as Skirmish or Multiplayer opens it. A damaged or
+/// unreadable file never blocks setup: it is kept under another name, the
+/// player's name is used instead, and the second value is the notice that
+/// says so.
+pub fn load_session_name_or_keep(path: &Path, default: &[u8]) -> (Vec<u8>, Option<String>) {
+    match load_session_name(path, default) {
+        Ok(name) => (name, None),
+        Err(reason) => {
+            eprintln!("Session name {} cannot be used: {reason}", path.display());
+            let kept = openmt2001::user_files::keep_or_block(path);
+            let notice = openmt2001::user_files::player_file_damaged(
+                path,
+                "session name",
+                "your player name is used",
+                &kept,
+            );
+            (default.to_vec(), Some(notice))
+        }
+    }
+}
+
 fn validate_session_name(name: &[u8]) -> Result<(), String> {
     if name.len() > crate::ui::text_field::HARD_CAP || name.iter().any(|&byte| byte < 32) {
         return Err("invalid V2 session name".into());
@@ -252,6 +273,46 @@ mod tests {
         let (snapshot, notice) = Snapshot::load_or_keep(&path, &root.0, "Ann");
         assert_eq!(snapshot, good);
         assert!(notice.is_none());
+    }
+
+    #[test]
+    fn damaged_session_name_is_kept_and_player_name_is_used() {
+        let root = test_root();
+        let path = session_name_path(&root.0);
+        for (what, bytes) in [
+            ("control byte", b"Bad\x00Name".to_vec()),
+            ("newline", b"Bad\nName".to_vec()),
+            ("oversized", vec![b'x'; crate::ui::text_field::HARD_CAP + 1]),
+        ] {
+            fs::write(&path, &bytes).unwrap();
+            let (name, notice) = load_session_name_or_keep(&path, b"Ann");
+            assert_eq!(name, b"Ann", "{what}");
+            let notice = notice.unwrap_or_else(|| panic!("{what}: no notice"));
+            assert!(notice.contains("session name file"), "{what}: {notice}");
+            assert!(notice.contains(".damaged"), "{what}: {notice}");
+            assert!(
+                notice.contains("your player name is used"),
+                "{what}: {notice}"
+            );
+            assert!(notice.is_ascii() && notice.len() < 400, "{what}: {notice}");
+            assert!(!path.exists(), "{what}");
+            let moved = path.with_file_name("session-name.bin.damaged");
+            assert_eq!(fs::read(&moved).unwrap(), bytes, "{what}");
+            fs::remove_file(moved).unwrap();
+        }
+        // A directory in place of session-name.bin is moved aside without blocking setup.
+        fs::create_dir(&path).unwrap();
+        let (name, notice) = load_session_name_or_keep(&path, b"Ann");
+        assert_eq!(name, b"Ann");
+        assert!(notice.is_some());
+        assert!(!path.exists());
+        fs::remove_dir(path.with_file_name("session-name.bin.damaged")).unwrap();
+        // A valid session name loads silently.
+        save_session_name(&path, b"Custom Room").unwrap();
+        assert_eq!(
+            load_session_name_or_keep(&path, b"Ann"),
+            (b"Custom Room".to_vec(), None)
+        );
     }
 
     #[test]

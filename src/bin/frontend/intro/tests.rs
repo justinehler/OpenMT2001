@@ -44,6 +44,7 @@ fn retired_camera_host_keeps_world_clock_and_committed_timers() {
                 directory: read("OPENMT2001_ARCHIVE_DIR"),
                 archive: read("OPENMT2001_ARCHIVE_BIN"),
                 suncols: read("OPENMT2001_SUNCOLS"),
+                shared_assets: Default::default(),
             };
             let camera = CameraSample {
                 eye: [0., 180., 220.],
@@ -2342,6 +2343,7 @@ fn sandbox_and_bonus_launch_use_retained_hubs() {
                 directory: read("OPENMT2001_ARCHIVE_DIR"),
                 archive: read("OPENMT2001_ARCHIVE_BIN"),
                 suncols: read("OPENMT2001_SUNCOLS"),
+                shared_assets: Default::default(),
             };
             let catalog = crate::campaign_store::load_catalog(
                 &openmt2001::pe::PeImage::parse(&inputs.executable).unwrap(),
@@ -2489,6 +2491,7 @@ fn building_tree_saved_snapshot_retention() {
                 build_file: read("OPENMT2001_BUILD_FILE"), executable,
                 directory: read("OPENMT2001_ARCHIVE_DIR"), archive: read("OPENMT2001_ARCHIVE_BIN"),
                 suncols: read("OPENMT2001_SUNCOLS"),
+                shared_assets: Default::default(),
             };
             let camera = CameraSample { eye: [0., 180., 220.], target: [0.; 3],
                 up: [0., 1., 0.], vertical_fov: 45. };
@@ -2626,6 +2629,7 @@ fn load_menu_uses_retained_original_session() {
             build_file: read("OPENMT2001_BUILD_FILE"), executable,
             directory: read("OPENMT2001_ARCHIVE_DIR"), archive: read("OPENMT2001_ARCHIVE_BIN"),
             suncols: read("OPENMT2001_SUNCOLS"),
+                shared_assets: Default::default(),
         };
         let camera = CameraSample { eye: [0., 180., 220.], target: [0.; 3],
             up: [0., 1., 0.], vertical_fov: 45.,
@@ -2906,6 +2910,7 @@ fn capture_saved_appearance_against_plain_city() {
                 directory: read("OPENMT2001_ARCHIVE_DIR"),
                 archive: read("OPENMT2001_ARCHIVE_BIN"),
                 suncols: read("OPENMT2001_SUNCOLS"),
+                shared_assets: Default::default(),
             };
             let camera = CameraSample {
                 eye: [0., 180., 220.],
@@ -2979,6 +2984,7 @@ fn capture_static_details_against_fresh_city() {
                 build_file: read("OPENMT2001_BUILD_FILE"), executable,
                 directory: read("OPENMT2001_ARCHIVE_DIR"),
                 archive: read("OPENMT2001_ARCHIVE_BIN"), suncols: read("OPENMT2001_SUNCOLS"),
+                shared_assets: Default::default(),
             };
             let catalog = crate::campaign_store::load_catalog(
                 &openmt2001::pe::PeImage::parse(&inputs.executable).unwrap(),
@@ -3076,6 +3082,7 @@ fn custom_fresh_save_and_cold_selected_profile_ownership() {
                 directory: read("OPENMT2001_ARCHIVE_DIR"),
                 archive: read("OPENMT2001_ARCHIVE_BIN"),
                 suncols: read("OPENMT2001_SUNCOLS"),
+                shared_assets: Default::default(),
             };
             let image = openmt2001::pe::PeImage::parse(&inputs.executable).unwrap();
             let catalog =
@@ -3219,6 +3226,7 @@ fn fresh_preview_worker_retains_session_until_inspection_closes_body() {
         directory: read("OPENMT2001_ARCHIVE_DIR"),
         archive: read("OPENMT2001_ARCHIVE_BIN"),
         suncols: read("OPENMT2001_SUNCOLS"),
+        shared_assets: Default::default(),
     };
     let inputs = Arc::new(inputs);
     let scripts = inputs.maps.parent().unwrap();
@@ -4605,6 +4613,7 @@ fn starting_out_early_controls_and_options_remain_live() {
         directory: read("OPENMT2001_ARCHIVE_DIR"),
         archive: read("OPENMT2001_ARCHIVE_BIN"),
         suncols: read("OPENMT2001_SUNCOLS"),
+        shared_assets: Default::default(),
     };
     let inputs = Arc::new(inputs);
     let scripts = inputs.maps.parent().unwrap();
@@ -5009,6 +5018,7 @@ fn normal_city_draws_landlord_corner_medallions() {
                 directory: read("OPENMT2001_ARCHIVE_DIR"),
                 archive: read("OPENMT2001_ARCHIVE_BIN"),
                 suncols: read("OPENMT2001_SUNCOLS"),
+                shared_assets: Default::default(),
             };
             let board = inputs
                 .styled_board(&openmt2001::pe::PeImage::parse(&inputs.executable).unwrap())
@@ -5140,6 +5150,7 @@ fn capture_landlord_medallions_at_saved_camera() {
                 directory: read("OPENMT2001_ARCHIVE_DIR"),
                 archive: read("OPENMT2001_ARCHIVE_BIN"),
                 suncols: read("OPENMT2001_SUNCOLS"),
+                shared_assets: Default::default(),
             };
             let camera = CameraSample {
                 eye: [0., 180., 220.],
@@ -5256,6 +5267,7 @@ fn actor_coalesce_matches_immediate_under_live_city_motion() {
         directory: read("OPENMT2001_ARCHIVE_DIR"),
         archive: read("OPENMT2001_ARCHIVE_BIN"),
         suncols: read("OPENMT2001_SUNCOLS"),
+        shared_assets: Default::default(),
     });
     let scripts = inputs.maps.parent().unwrap();
     let catalog = crate::campaign_store::load_catalog(

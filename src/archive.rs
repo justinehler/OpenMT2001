@@ -10,6 +10,8 @@
 //! rather than being treated as padding.
 
 use core::fmt;
+use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
 
 const HEADER_SIZE: usize = 32;
 const RECORD_SIZE: usize = 308;
@@ -134,6 +136,53 @@ impl ArchiveIndex {
         self.entries
             .iter()
             .find(|entry| normalized_paths_equal(&entry.path, requested_path))
+    }
+
+    /// Build a zero-allocation O(1) lookup view over the current entries,
+    /// preserving the exact ASCII-case/slash-folding and first-match semantics
+    /// of [`Self::find`].
+    pub fn lookup(&self) -> ArchiveLookup<'_> {
+        let mut by_path = HashMap::with_capacity(self.entries.len());
+        for entry in &self.entries {
+            by_path.entry(NormalizedPath(&entry.path)).or_insert(entry);
+        }
+        ArchiveLookup { by_path }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct NormalizedPath<'a>(&'a str);
+
+impl PartialEq for NormalizedPath<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        normalized_paths_equal(self.0, other.0)
+    }
+}
+
+impl Eq for NormalizedPath<'_> {}
+
+impl Hash for NormalizedPath<'_> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        state.write_usize(self.0.len());
+        for byte in self.0.bytes() {
+            state.write_u8(if byte == b'\\' {
+                b'/'
+            } else {
+                byte.to_ascii_lowercase()
+            });
+        }
+    }
+}
+
+/// Borrowed O(1) lookup table for [`ArchiveIndex`].
+pub struct ArchiveLookup<'a> {
+    by_path: HashMap<NormalizedPath<'a>, &'a ArchiveEntry>,
+}
+
+impl<'a> ArchiveLookup<'a> {
+    /// Same matching rules and first-match precedence as [`ArchiveIndex::find`].
+    pub fn find(&self, requested_path: &str) -> Option<&'a ArchiveEntry> {
+        self.by_path.get(&NormalizedPath(requested_path)).copied()
     }
 }
 
@@ -300,12 +349,22 @@ mod tests {
         ];
         for stored in paths {
             index.entries[0].path = stored.into();
+            let lookup = index.lookup();
             for requested in paths {
                 let expected = legacy_find(&index, requested).map(|entry| entry.offset);
                 assert_eq!(
                     index.find(requested).map(|entry| entry.offset),
                     expected,
                     "stored {stored:?}, requested {requested:?}"
+                );
+                assert_eq!(
+                    lookup
+                        .find(requested)
+                        .map(|entry| entry as *const ArchiveEntry),
+                    index
+                        .find(requested)
+                        .map(|entry| entry as *const ArchiveEntry),
+                    "lookup mismatch for stored {stored:?}, requested {requested:?}"
                 );
             }
         }
@@ -321,9 +380,13 @@ mod tests {
         duplicate.metadata[1] = 1;
         index.entries.push(duplicate);
         assert_eq!(index.find("GAMEDATA2/FOO.TM").unwrap().offset, 0);
+        assert_eq!(index.lookup().find("GAMEDATA2/FOO.TM").unwrap().offset, 0);
         index.entries[0].path = "another/file.tm".into();
         assert_eq!(index.find("GAMEDATA2/FOO.TM").unwrap().offset, 1);
         assert_eq!(index.find("ANOTHER\\FILE.TM").unwrap().offset, 0);
+        let lookup = index.lookup();
+        assert_eq!(lookup.find("GAMEDATA2/FOO.TM").unwrap().offset, 1);
+        assert_eq!(lookup.find("ANOTHER\\FILE.TM").unwrap().offset, 0);
     }
 
     #[test]

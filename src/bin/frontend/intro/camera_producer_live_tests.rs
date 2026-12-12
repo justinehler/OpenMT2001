@@ -43,6 +43,7 @@ pub(super) fn inputs(root: PathBuf) -> Arc<SceneInputs> {
         directory: read("OPENMT2001_ARCHIVE_DIR"),
         archive: read("OPENMT2001_ARCHIVE_BIN"),
         suncols: read("OPENMT2001_SUNCOLS"),
+        shared_assets: Default::default(),
     })
 }
 pub(super) fn setup(inputs: &SceneInputs) -> crate::singleplayer::Setup {

@@ -4,7 +4,234 @@ use super::*;
 mod end_requests;
 use openmt2001::stall::{ReceiverExt, SenderExt};
 
+fn fast_bytes_hash(bytes: &[u8]) -> [u64; 2] {
+    const M1: u64 = 0x9e37_79b9_7f4a_7c15;
+    const M2: u64 = 0xbf58_476d_1ce4_e5b9;
+    const M3: u64 = 0x94d0_49bb_1331_11eb;
+    const M4: u64 = 0xd6e8_feb8_6659_fd93;
+    let seed = bytes.len() as u64;
+    let mut a = seed.wrapping_add(M1);
+    let mut b = seed.rotate_left(17) ^ M2;
+    let mut c = seed.rotate_right(23).wrapping_add(M3);
+    let mut d = seed ^ M4;
+    let (blocks, tail) = bytes.as_chunks::<32>();
+    for block in blocks {
+        let w0 = u64::from_le_bytes(block[0..8].try_into().unwrap());
+        let w1 = u64::from_le_bytes(block[8..16].try_into().unwrap());
+        let w2 = u64::from_le_bytes(block[16..24].try_into().unwrap());
+        let w3 = u64::from_le_bytes(block[24..32].try_into().unwrap());
+        a = (a ^ w0).wrapping_mul(M1);
+        b = (b ^ w1).wrapping_mul(M2);
+        c = (c ^ w2).wrapping_mul(M3);
+        d = (d ^ w3).wrapping_mul(M4);
+    }
+    let (words, rem) = tail.as_chunks::<8>();
+    for word in words {
+        let w = u64::from_le_bytes(*word);
+        a = (a ^ w).wrapping_mul(M1);
+        c = c.wrapping_add(w).wrapping_mul(M3);
+    }
+    if !rem.is_empty() {
+        let mut last = [0u8; 8];
+        last[..rem.len()].copy_from_slice(rem);
+        let w = u64::from_le_bytes(last);
+        b = (b ^ w).wrapping_mul(M2);
+        d = (d ^ (rem.len() as u64)).wrapping_mul(M4);
+    }
+    let mix = |mut x: u64| {
+        x ^= x >> 30;
+        x = x.wrapping_mul(M2);
+        x ^= x >> 27;
+        x = x.wrapping_mul(M3);
+        x ^ (x >> 31)
+    };
+    let lo = mix(a ^ c.rotate_left(31) ^ seed);
+    let hi = mix(b ^ d.rotate_right(29) ^ lo);
+    [lo, hi]
+}
+
+impl SharedCityAssets {
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn seeded(
+        executable: &[u8],
+        directory: &[u8],
+        archive_len: usize,
+        suncols: &[u8],
+        installer: &std::path::Path,
+        language: &std::path::Path,
+        static_assembly: openmt2001::render_scene::StaticAssemblyCache,
+        archive_index: Arc<openmt2001::archive::ArchiveIndex>,
+    ) -> Self {
+        Self {
+            key: Some(SharedAssetsKey {
+                executable_len: executable.len(),
+                executable_hash: fast_bytes_hash(executable),
+                directory_len: directory.len(),
+                directory_hash: fast_bytes_hash(directory),
+                archive_len,
+                suncols_len: suncols.len(),
+                suncols_hash: fast_bytes_hash(suncols),
+                installer: installer.to_path_buf(),
+                language: language.to_path_buf(),
+            }),
+            static_assembly: Some(static_assembly),
+            archive_index: Some(archive_index),
+            ..Self::default()
+        }
+    }
+
+    fn reset_if_key_changed(&mut self, key: &SharedAssetsKey) {
+        if self.key.as_ref() != Some(key) {
+            // Keep `static_assembly`: it validates its own per-range byte digests.
+            self.key = Some(key.clone());
+            self.archive_index = None;
+            self.styled_board = None;
+            self.road_textures = None;
+            self.appearance_assets = None;
+            self.static_details = None;
+            self.trees = None;
+            self.people = None;
+            self.vehicles = None;
+            self.transport = None;
+            self.scaffolds = None;
+            self.landlord_medallions = None;
+        }
+    }
+}
+
+pub(super) struct SnapshotCacheGuard<'a> {
+    inputs: &'a SceneInputs,
+    cache: SnapshotCache,
+}
+
+impl core::ops::Deref for SnapshotCacheGuard<'_> {
+    type Target = SnapshotCache;
+    fn deref(&self) -> &Self::Target {
+        &self.cache
+    }
+}
+
+impl core::ops::DerefMut for SnapshotCacheGuard<'_> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.cache
+    }
+}
+
+impl Drop for SnapshotCacheGuard<'_> {
+    fn drop(&mut self) {
+        self.inputs.return_snapshot_cache(&mut self.cache);
+    }
+}
+
 impl SceneInputs {
+    fn shared_assets_key(&self) -> SharedAssetsKey {
+        SharedAssetsKey {
+            executable_len: self.executable.len(),
+            executable_hash: fast_bytes_hash(&self.executable),
+            directory_len: self.directory.len(),
+            directory_hash: fast_bytes_hash(&self.directory),
+            archive_len: self.archive.len(),
+            suncols_len: self.suncols.len(),
+            suncols_hash: fast_bytes_hash(&self.suncols),
+            installer: self.installer.clone(),
+            language: self.language.clone(),
+        }
+    }
+
+    pub(super) fn archive_index(&self) -> Result<Arc<openmt2001::archive::ArchiveIndex>, String> {
+        let key = self.shared_assets_key();
+        if let Ok(mut shared) = self.shared_assets.lock() {
+            shared.reset_if_key_changed(&key);
+            if let Some(index) = &shared.archive_index {
+                return Ok(Arc::clone(index));
+            }
+        }
+        let parsed = Arc::new(
+            openmt2001::archive::ArchiveIndex::parse(&self.directory, self.archive.len() as u64)
+                .map_err(|error| error.to_string())?,
+        );
+        if let Ok(mut shared) = self.shared_assets.lock() {
+            shared.reset_if_key_changed(&key);
+            shared.archive_index = Some(Arc::clone(&parsed));
+        }
+        Ok(parsed)
+    }
+
+    pub(super) fn seeded_snapshot_cache(&self) -> SnapshotCacheGuard<'_> {
+        let key = self.shared_assets_key();
+        let mut cache = SnapshotCache::default();
+        if let Ok(mut shared) = self.shared_assets.lock() {
+            shared.reset_if_key_changed(&key);
+            if let Some(static_assembly) = shared.static_assembly.take() {
+                cache.static_assembly = static_assembly;
+            }
+            if let Some(road_textures) = shared.road_textures.take() {
+                cache.road_textures = road_textures;
+            }
+            if let Some((style, board)) = &shared.styled_board
+                && *style == self.style
+            {
+                cache.styled_board = Some(Arc::clone(board));
+            }
+            cache.appearance_assets = shared.appearance_assets.clone();
+            cache.static_details = shared.static_details.clone();
+            cache.trees = shared.trees.clone();
+            cache.people = shared.people.clone();
+            cache.vehicles = shared.vehicles.clone();
+            cache.transport = shared.transport.clone();
+            cache.scaffolds = shared.scaffolds.clone();
+            cache.landlord_medallions = shared.landlord_medallions.clone();
+        }
+        SnapshotCacheGuard {
+            inputs: self,
+            cache,
+        }
+    }
+
+    pub(super) fn publish_shared_assets(&self, cache: &SnapshotCache) {
+        let key = self.shared_assets_key();
+        if let Ok(mut shared) = self.shared_assets.lock() {
+            shared.reset_if_key_changed(&key);
+            if let Some(board) = &cache.styled_board {
+                shared.styled_board = Some((self.style.clone(), Arc::clone(board)));
+            }
+            if let Some(value) = &cache.appearance_assets {
+                shared.appearance_assets = Some(Arc::clone(value));
+            }
+            if let Some(value) = &cache.static_details {
+                shared.static_details = Some(Arc::clone(value));
+            }
+            if let Some(value) = &cache.trees {
+                shared.trees = Some(Arc::clone(value));
+            }
+            if let Some(value) = &cache.people {
+                shared.people = Some(Arc::clone(value));
+            }
+            if let Some(value) = &cache.vehicles {
+                shared.vehicles = Some(Arc::clone(value));
+            }
+            if let Some(value) = &cache.transport {
+                shared.transport = Some(Arc::clone(value));
+            }
+            if let Some(value) = &cache.scaffolds {
+                shared.scaffolds = Some(Arc::clone(value));
+            }
+            if let Some(value) = &cache.landlord_medallions {
+                shared.landlord_medallions = Some(Arc::clone(value));
+            }
+        }
+    }
+
+    fn return_snapshot_cache(&self, cache: &mut SnapshotCache) {
+        self.publish_shared_assets(cache);
+        let key = self.shared_assets_key();
+        if let Ok(mut shared) = self.shared_assets.lock() {
+            shared.reset_if_key_changed(&key);
+            shared.static_assembly = Some(std::mem::take(&mut cache.static_assembly));
+            shared.road_textures = Some(std::mem::take(&mut cache.road_textures));
+        }
+    }
+
     pub(super) fn image(&self) -> Result<openmt2001::pe::PeImage<'_>, String> {
         openmt2001::pe::PeImage::with_game_data(&self.executable, &self.game_data)
     }
@@ -174,7 +401,7 @@ impl SceneInputs {
             );
             return None;
         }
-        let mut cache = SnapshotCache::default();
+        let mut cache = self.seeded_snapshot_cache();
         let selected_save_root = match &start {
             WorkerStart::Connected(_) => None,
             WorkerStart::Saved(_, root) => root.clone(),
@@ -238,12 +465,9 @@ impl SceneInputs {
         };
         match result {
             Ok((mut loaded, mut session)) => {
+                self.publish_shared_assets(&cache);
                 let binding = (|| -> Result<(), String> {
-                    let index = openmt2001::archive::ArchiveIndex::parse(
-                        &self.directory,
-                        self.archive.len() as u64,
-                    )
-                    .map_err(|error| error.to_string())?;
+                    let index = self.archive_index()?;
                     let entry = index
                         .find("gamedata2/BuildingTextures/textures.gtd")
                         .ok_or("window texture collection missing")?;
@@ -1341,9 +1565,7 @@ impl SceneInputs {
         let image = self.image()?;
         let board = self.styled_board(&image)?;
         let file = openmt2001::build_file::BuildFile::parse(&self.build_file)?;
-        let index =
-            openmt2001::archive::ArchiveIndex::parse(&self.directory, self.archive.len() as u64)
-                .map_err(|e| e.to_string())?;
+        let index = self.archive_index()?;
         let people = openmt2001::people::PeopleModels::load(&image, &index, &self.archive)?;
         let parameters = openmt2001::stall::read_to_string(
             self.installer.content_join("parameters/parameter.prm"),
@@ -1470,9 +1692,7 @@ impl SceneInputs {
         let image = self.image()?;
         let board = self.styled_board(&image)?;
         let file = openmt2001::build_file::BuildFile::parse(&self.build_file)?;
-        let index =
-            openmt2001::archive::ArchiveIndex::parse(&self.directory, self.archive.len() as u64)
-                .map_err(|e| e.to_string())?;
+        let index = self.archive_index()?;
         let people = openmt2001::people::PeopleModels::load(&image, &index, &self.archive)?;
         let parameters = openmt2001::stall::read_to_string(
             self.installer.content_join("parameters/parameter.prm"),
@@ -1647,9 +1867,7 @@ impl SceneInputs {
             i32::try_from(difficulty).map_err(|_| "saved difficulty exceeds signed range")?;
         let board = self.styled_board(&image)?;
         let file = openmt2001::build_file::BuildFile::parse(&self.build_file)?;
-        let index =
-            openmt2001::archive::ArchiveIndex::parse(&self.directory, self.archive.len() as u64)
-                .map_err(|e| e.to_string())?;
+        let index = self.archive_index()?;
         let parameters = openmt2001::stall::read_to_string(
             self.installer.content_join("parameters/parameter.prm"),
             openmt2001::stall_site!("scenario file read"),
@@ -1837,10 +2055,10 @@ impl SceneInputs {
                 openmt2001::stall_site!("scenario/audio file read"),
             )
             .map_err(|e| format!("saved appearance language glyphs: {e}"))?;
-            cache.appearance_assets = Some(
+            cache.appearance_assets = Some(Arc::new(
                 crate::save_appearance::Assets::from_original(&self.directory, &self.archive)?
                     .with_language(&tab, &offsets, &glyphs)?,
-            );
+            ));
         }
         Ok(())
     }
@@ -1898,16 +2116,12 @@ impl SceneInputs {
             return Ok(());
         }
         if cache.static_details.is_none() {
-            let index = openmt2001::archive::ArchiveIndex::parse(
-                &self.directory,
-                self.archive.len() as u64,
-            )
-            .map_err(|error| error.to_string())?;
-            cache.static_details = Some(crate::static_detail::Resources::load(
+            let index = self.archive_index()?;
+            cache.static_details = Some(Arc::new(crate::static_detail::Resources::load(
                 context.image,
                 &index,
                 &self.archive,
-            )?);
+            )?));
         }
         let load_elapsed = started.elapsed();
         let (draws, spans, mut lighting) = cache
@@ -2352,7 +2566,7 @@ impl SceneInputs {
     ) -> Result<LoadedInspection, String> {
         let started = Instant::now();
         let image = self.image()?;
-        let mut archive_index: Option<openmt2001::archive::ArchiveIndex> = None;
+        let mut archive_index: Option<Arc<openmt2001::archive::ArchiveIndex>> = None;
         let input_elapsed = started.elapsed();
         let hour = session.world.clock.hour();
         let era = session.world.clock.calendar[2];
@@ -2554,7 +2768,7 @@ impl SceneInputs {
             full_scene = Some(scene);
         }
         if cache.styled_board.is_none() {
-            cache.styled_board = Some(self.styled_board(&image)?);
+            cache.styled_board = Some(Arc::new(self.styled_board(&image)?));
         }
         let scaffold_started = Instant::now();
         let has_scaffolds = construction_scaffold::has_active(&session.world.pending_world);
@@ -2611,7 +2825,7 @@ impl SceneInputs {
             // Reserve their pages even while idle: planning may suppress full
             // snapshots when another building begins transitioning.
             if cache.scaffolds.is_none() {
-                let index = load_archive_index(&mut archive_index, &self.directory, &self.archive)?;
+                let index = load_archive_index(&mut archive_index, self)?;
                 cache.scaffolds = Some(Arc::new(construction_scaffold::Resources::new(
                     &image,
                     index,
@@ -2636,12 +2850,10 @@ impl SceneInputs {
             // city hardware surfaces, so the medallions follow the current
             // landlords: auctions, buy-outs and blocks returned to the city.
             if cache.landlord_medallions.is_none() {
-                let index = load_archive_index(&mut archive_index, &self.directory, &self.archive)?;
-                cache.landlord_medallions = Some(crate::landlord_medallions::Assets::load(
-                    &image,
-                    index,
-                    &self.archive,
-                )?);
+                let index = load_archive_index(&mut archive_index, self)?;
+                cache.landlord_medallions = Some(Arc::new(
+                    crate::landlord_medallions::Assets::load(&image, index, &self.archive)?,
+                ));
             }
             let medallions_start = scene.draws.len();
             scene.draws.extend(
@@ -2659,8 +2871,7 @@ impl SceneInputs {
             let city_elapsed = started.elapsed();
             let trees = if has_tree_data {
                 if cache.trees.is_none() {
-                    let index =
-                        load_archive_index(&mut archive_index, &self.directory, &self.archive)?;
+                    let index = load_archive_index(&mut archive_index, self)?;
                     cache.trees = Some(std::sync::Arc::new(crate::tree_scene::Resources::load(
                         &image,
                         index,
@@ -2695,13 +2906,13 @@ impl SceneInputs {
                 None
             };
             if cache.people.is_none() {
-                let index = load_archive_index(&mut archive_index, &self.directory, &self.archive)?;
-                cache.people = Some(crate::people_scene::Resources::new(
+                let index = load_archive_index(&mut archive_index, self)?;
+                cache.people = Some(Arc::new(crate::people_scene::Resources::new(
                     session,
                     &image,
                     index,
                     &self.archive,
-                )?);
+                )?));
             }
             let mut people = crate::people_scene::Layer::from_resources(
                 session,
@@ -2710,13 +2921,13 @@ impl SceneInputs {
             )?;
             people.attach(&mut scene);
             if cache.vehicles.is_none() {
-                let index = load_archive_index(&mut archive_index, &self.directory, &self.archive)?;
-                cache.vehicles = Some(crate::vehicle_scene::Resources::new(
+                let index = load_archive_index(&mut archive_index, self)?;
+                cache.vehicles = Some(Arc::new(crate::vehicle_scene::Resources::new(
                     session,
                     &image,
                     index,
                     &self.archive,
-                )?);
+                )?));
             }
             session.project_road_traffic()?;
             let mut vehicles = crate::vehicle_scene::Layer::from_resources(
@@ -2726,13 +2937,13 @@ impl SceneInputs {
             )?;
             vehicles.attach(&mut scene);
             if cache.transport.is_none() {
-                let index = load_archive_index(&mut archive_index, &self.directory, &self.archive)?;
-                cache.transport = Some(crate::transport_scene::Resources::new(
+                let index = load_archive_index(&mut archive_index, self)?;
+                cache.transport = Some(Arc::new(crate::transport_scene::Resources::new(
                     &session.transport_models,
                     &image,
                     index,
                     &self.archive,
-                )?);
+                )?));
             }
             let mut transport_auxiliaries = Vec::new();
             session.advance_transport_frame(|auxiliary| {
@@ -3003,17 +3214,13 @@ impl SceneInputs {
 }
 
 fn load_archive_index<'a>(
-    slot: &'a mut Option<openmt2001::archive::ArchiveIndex>,
-    directory: &[u8],
-    archive: &[u8],
+    slot: &'a mut Option<Arc<openmt2001::archive::ArchiveIndex>>,
+    inputs: &SceneInputs,
 ) -> Result<&'a openmt2001::archive::ArchiveIndex, String> {
     if slot.is_none() {
-        *slot = Some(
-            openmt2001::archive::ArchiveIndex::parse(directory, archive.len() as u64)
-                .map_err(|e| e.to_string())?,
-        );
+        *slot = Some(inputs.archive_index()?);
     }
-    Ok(slot.as_ref().unwrap())
+    Ok(slot.as_deref().unwrap())
 }
 
 fn launch_epoch_seed() -> Result<u32, String> {

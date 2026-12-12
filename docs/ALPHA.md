@@ -175,16 +175,27 @@ Availability follows the actual content, including any patch overlay, rather
 than the executable's version label alone. Missing modes/data are not supplied
 by the engine.
 
-Multiplayer is experimental: engine peers can discover LAN sessions, host/join
-by IP, chat, transfer maps and start connected cities. The implemented command
-families include construction, business changes, property transfers/offers,
-cards, auctions, player messages and player status/results/removal. Other command
-kinds/schemas remain unsupported; full multiplayer equivalence is unverified.
-It uses an OpenMT2001 protocol, so it cannot connect to the original game.
-Use the same engine build and matching content on a trusted private network:
-the transport provides no authentication or encryption. Defaults are TCP 2310
-and UDP 2311 for discovery. A received map can be written to both map directories
-in the configured scripts tree; keep a private writable copy for network tests.
+Multiplayer is experimental; see [docs/MULTIPLAYER.md](MULTIPLAYER.md) for the
+full setup, hosting, joining and disconnect guide. Engine peers (up to 6 players,
+humans and AI combined) can discover sessions on a local network (UDP port 2311),
+host or join by direct IP (TCP port 2310 by default, or `-port`), chat in the
+lobby and start connected cities. If the host quits or closes during play, the
+remaining human players migrate automatically to the next human in lobby
+admission order (reconnecting and reconciling committed commands in 3+ human
+games). Unresponsive peers trigger a waiting notice after 5 seconds and are
+dropped after 60 seconds of silence, with explicit `Dropped` notices and
+split-authority protection so dropped or stalled peers return to the menu with a
+**Connection lost** notice instead of continuing alone.
+
+Implemented command families include construction, business changes, property
+transfers/offers, cards, auctions, player messages and player
+status/results/removal; other command kinds/schemas remain unsupported, and full
+multiplayer equivalence is unverified. Multiplayer uses OpenMT2001's own TCP
+protocol, so it cannot connect to the original 2001 game. Use the same engine
+build and matching original game version, files and maps on a trusted private
+network: connections are neither authenticated nor encrypted, and supplied game
+directories are treated as read-only so players need a matching local copy of
+the selected map.
 
 ## Your data and settings
 
@@ -218,6 +229,9 @@ macOS where examples use `openmt2001`. `--help` lists all options.
 
 - `--version` (or `-V`): print the engine name, crate version and build commit,
   then exit without opening the game or reading game files.
+- `--help`: print the full list of command-line options and exit.
+- `--install-desktop-entry` / `--uninstall-desktop-entry`: on Linux, add or
+  remove the per-user applications menu entry and icon, then exit.
 - `--setup`: select source/patch again, or save unattended preparation.
 - `--source PATH --non-interactive --setup`: prepare/validate and exit, saving
   setup; omit `--setup` to leave saved config unchanged. Optional `--patch PATH`,
@@ -229,15 +243,34 @@ macOS where examples use `openmt2001`. `--help` lists all options.
   [source-build example](../README.md#running-a-source-build) for their layout.
 - `--profile-dir PATH`: choose a separate writable engine data root.
 - `--save-dir PATH`: read existing saves from a separate directory.
-- `--menu`: skip the opening presentation. `--ffmpeg PATH` (or
-  `OPENMT2001_FFMPEG`) overrides the bundled decoder, which is still required.
+- `--menu`: skip the opening presentation and go straight to the main menu.
+  `--skip-splash` skips only the opening splash/movie into the 3D intro.
+  `--intro-quality low|medium|high` caps the intro backdrop quality (0, 1 or 2)
+  instead of following live process performance.
+- `--ffmpeg PATH` (or `OPENMT2001_FFMPEG`): override the bundled decoder, which
+  is still required for original movies and compressed audio.
+- `--no-3d`: use the fallback non-3D sound presentation.
+- `--seed VALUE`: set a deterministic decimal or `0x` hexadecimal `u32` seed for
+  offline fresh starts (network hosts choose their shared seed).
 - `--window-size 1280x720 --window-mode windowed`: temporary window choices;
-  `borderless` is also supported. `--preset original|enhanced` and repeatable
-  `--render key=value` override rendering for one run.
+  `borderless` is also supported.
+- `--preset original|enhanced` and repeatable `--render key=value`: override
+  rendering settings for one run (applied after `--preset`, in order). Supported
+  keys include `frame_layout=stretch|pillarbox|aspect|integer` (`integer` enables
+  pixel-aligned integer UI scaling), `render_scale=native|fixed|0.5..=2.0`,
+  `msaa=1|2|4|8`, `post_aa=off|fxaa`, `anisotropy=1|2|4|8|16`,
+  `present_filter=linear|nearest|sharp-bilinear`, `ui_filter=original|mmpx2x`,
+  `draw_distance_scale=1.0..=2.0`, `texture_overrides=true|false` and
+  `fog=true|false`.
 - `--strict-v14`: disable the intentional fixes described in
   [compatibility notes](../COMPATIBILITY.md); it does not select an input version.
-- `-host`, `-join IP`, `-port NUMBER`, `-sessionname NAME`: network launch choices
-  (single dash). For example, use an invented session name such as `Cedar Test`.
+- `--exit-after SECONDS`: exit automatically after the given duration (for smoke
+  checks). `--source-options STRING` passes original native option switches to
+  the source parser.
+- `-host`, `-join IP`, `-port 1..65535`, `-sessionname NAME`: single-dash
+  network launch choices (case-insensitive; `-port` defaults to `2310`, and
+  `-host` / `-join` skip the opening presentation). For example, use an invented
+  session name such as `Cedar Test`. See [docs/MULTIPLAYER.md](MULTIPLAYER.md).
 
 CI/test launches suppress setup dialogs even with `--setup`. Use the source
 options for unattended preparation.
@@ -257,8 +290,12 @@ Do not attach original game files, installers, patches, saves, extracted data,
 local data packs, or screenshots/video/audio captures containing original
 assets. Do not paste original dialogue, descriptions or interface wording.
 
-macOS Finder launches log to
+Windows desktop launches (without an attached console) log automatically to
+`%LOCALAPPDATA%\OpenMT2001\openmt2001.log` (previous log:
+`openmt2001.previous.log`, rotated at 8 MiB); running from PowerShell or Command
+Prompt attaches to that console instead. macOS Finder launches log to
 `~/Library/Logs/OpenMT2001/openmt2001.log` (previous log:
-`openmt2001.previous.log`). On Windows/Linux, run from a terminal to retain
-stderr and the startup build line; there is no equivalent automatic log file
-configured in this launcher. Review logs before sharing any excerpt.
+`openmt2001.previous.log`). Linux has no automatic launcher log file; start from
+a terminal to retain stderr and the startup build line (if setup cannot open, its
+details are written to `${XDG_DATA_HOME:-~/.local/share}/OpenMT2001/setup.log`).
+Review logs before sharing any excerpt.

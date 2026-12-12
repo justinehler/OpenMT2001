@@ -76,7 +76,16 @@ impl TextNamespace {
     }
 
     pub(crate) fn for_executable(bytes: &[u8]) -> Option<Self> {
-        let runs = super::text_banks::executable_runs(bytes)?;
+        Self::from_runs(super::text_banks::executable_runs(bytes)?)
+    }
+
+    pub(crate) fn for_raw(raw: &super::raw_pe::RawPe<'_>) -> Option<Self> {
+        Self::from_runs(super::text_banks::executable_runs_for_digest(
+            &raw.sha256_hex(),
+        )?)
+    }
+
+    fn from_runs(runs: &'static [super::text_banks::OffsetRun]) -> Option<Self> {
         let native_rows = runs.iter().map(|r| r.native + r.count).max()? as usize;
         let mut result = Self {
             bank: Some([0; 32]),

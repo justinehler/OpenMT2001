@@ -11,7 +11,7 @@ impl Intro {
         }
         let inputs = &self.assets.inputs;
         let board = menu.settings.board_language(&inputs.installer)?;
-        let image = openmt2001::pe::PeImage::parse(&inputs.executable)?;
+        let image = inputs.image()?;
         let style =
             crate::block_sidewalk_labels::load_board_style(&image, &inputs.installer, name)?;
         let index = openmt2001::archive::ArchiveIndex::parse(

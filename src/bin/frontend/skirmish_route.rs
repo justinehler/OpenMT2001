@@ -36,6 +36,8 @@ pub struct Route {
     /// click or key. Set when Start finds the chosen map gone from the game
     /// folder.
     pub notice: Option<String>,
+    /// Notices about the player's files, for the window to show.
+    pub(crate) user_notices: Vec<String>,
 }
 // Original language row0 maps code-page byte32 onward to glyph indices.
 pub(super) fn encode(map: &[u8], bytes: &[u8]) -> Result<Vec<u8>, String> {
@@ -84,6 +86,7 @@ impl Route {
         self.roster_panel.apply_board(board)
     }
 
+    #[allow(dead_code)]
     pub fn new(
         index: &openmt2001::archive::ArchiveIndex,
         archive: &[u8],
@@ -92,14 +95,27 @@ impl Route {
         strings: &[&[u8]],
         exe: &[u8],
     ) -> Result<Self, String> {
+        let image = PeImage::parse(exe)?;
+        Self::new_with_image(index, archive, installer, scripts, strings, exe, &image)
+    }
+
+    pub fn new_with_image(
+        index: &openmt2001::archive::ArchiveIndex,
+        archive: &[u8],
+        installer: &Path,
+        scripts: &Path,
+        strings: &[&[u8]],
+        exe: &[u8],
+        image: &PeImage<'_>,
+    ) -> Result<Self, String> {
         Ok(Self {
             press: None,
             keyboard: None,
-            setup_panel: setup::SetupPanel::new(
-                index, archive, installer, strings, exe, 0xbb000a28,
+            setup_panel: setup::SetupPanel::new_with_image(
+                index, archive, installer, strings, image, 0xbb000a28,
             )?,
-            roster_panel: roster::RosterPanel::new(
-                index, archive, installer, strings, exe, 0xbb000a28,
+            roster_panel: roster::RosterPanel::new_with_image(
+                index, archive, installer, strings, image, 0xbb000a28,
             )?,
             executable: exe.to_vec(),
             scripts: scripts.to_owned(),
@@ -115,6 +131,7 @@ impl Route {
             request: None,
             busy: false,
             notice: None,
+            user_notices: Vec::new(),
         })
     }
     pub fn open(
@@ -133,10 +150,14 @@ impl Route {
         let session_name = if save_root.as_os_str().is_empty() {
             name.to_vec()
         } else {
-            crate::profile_settings::load_session_name(
+            let (session_name, notice) = crate::profile_settings::load_session_name_or_keep(
                 &crate::profile_settings::session_name_path(&save_root),
                 name,
-            )?
+            );
+            if let Some(text) = notice {
+                self.user_notices.push(text);
+            }
+            session_name
         };
         let exe = &self.executable;
         let scripts = &self.scripts;
@@ -614,6 +635,7 @@ mod route_contract_tests {
             request: None,
             busy: false,
             notice: None,
+            user_notices: Vec::new(),
         };
         route
             .open(Catalog::default(), b"Player", 0, PathBuf::new())
@@ -864,6 +886,7 @@ mod failure_tests {
             request: None,
             busy: false,
             notice: None,
+            user_notices: Vec::new(),
         }
     }
     #[test]
@@ -922,6 +945,7 @@ mod failure_tests {
             request: None,
             busy: false,
             notice: None,
+            user_notices: Vec::new(),
         };
         route.mouse(Some([150., 110.]), true);
         assert!(route.is_editing());
@@ -1073,6 +1097,7 @@ impl Route {
             request: None,
             busy: false,
             notice: None,
+            user_notices: Vec::new(),
         }
     }
 }
@@ -1389,6 +1414,7 @@ mod reopen_tests {
                 request: None,
                 busy: false,
                 notice: None,
+                user_notices: Vec::new(),
             },
             catalog,
         )
@@ -1556,6 +1582,7 @@ mod missing_map_tests {
             request: None,
             busy: false,
             notice: None,
+            user_notices: Vec::new(),
         }
     }
     const START: PointerTarget = PointerTarget::Roster(25);

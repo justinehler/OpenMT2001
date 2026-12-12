@@ -4,7 +4,6 @@ use super::{raw_pe::RawPe, schema::UserVa};
 use crate::game_data::{self, Absence, GameItem, ItemKey, Requirement, SourceId, StoreBuilder};
 use crate::gameplay_values;
 use game_data::residents::*;
-use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 
 mod instructions;
@@ -80,10 +79,9 @@ impl<'a, 'b> Source<'a, 'b> {
     fn new(raw: &'a RawPe<'b>) -> Self {
         Self {
             raw,
-            known: super::known::resolve(raw.file_bytes()).ok().flatten(),
+            known: super::known::resolve_raw(raw).ok().flatten(),
             // Authenticated whole-file metadata is only a fast path.
-            reference: format!("{:x}", Sha256::digest(raw.file_bytes()))
-                == "1401be713210eec37f2eddfedb49afb358cc252a566c6bb0e0d6a64e1c7d4e2b",
+            reference: raw.sha256() == super::model_references::KNOWN_BUILDS[3],
         }
     }
     fn bytes(&self, canonical: u32, native: u32, len: usize) -> Result<&[u8], Absence> {

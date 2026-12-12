@@ -276,7 +276,7 @@ impl City {
             environment_changed,
         )?;
         let draws = scene.draws.iter().map(|d| d.borrowed()).collect::<Vec<_>>();
-        let mut prepared = renderer.prepare(&draws, scene.camera, scene.fog)?;
+        let mut prepared = renderer.prepare_city(&draws, scene.camera, scene.fog)?;
         renderer.sync_light_table(
             &mut prepared,
             scene.light_table(),
@@ -428,6 +428,7 @@ fn draw_frame(
         camera,
         city.graphics.distance,
     )?;
+    let encoding = std::time::Instant::now();
     renderer.draw_city_with_pavement_labels(
         &frame.world_color_view,
         &frame.world_depth_view,
@@ -436,6 +437,13 @@ fn draw_frame(
         None,
         &city.scene.city_light_passes(),
     );
+    if std::env::var_os("OPENMT2001_GATE_STATS").is_some() {
+        let stats = renderer.last_submit_stats();
+        eprintln!(
+            "city frame gate: submit stats {stats:?} encode+submit {:?}",
+            encoding.elapsed()
+        );
+    }
     frame.finish_world(renderer);
     Ok(readback(renderer, &frame.color))
 }

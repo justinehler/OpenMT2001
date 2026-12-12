@@ -49,13 +49,26 @@ fn same_structure(before: &TexturedDraw<'_>, after: &TexturedDraw<'_>) -> bool {
         }
 }
 
+fn slice_eq<T: PartialEq>(a: &[T], b: &[T]) -> bool {
+    a.len() == b.len() && (std::ptr::eq(a.as_ptr(), b.as_ptr()) || a == b)
+}
+
+fn opt_slice_eq<T: PartialEq>(a: Option<&[T]>, b: Option<&[T]>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => slice_eq(a, b),
+        _ => false,
+    }
+}
+
 /// Every per-vertex input of `expand_vertices` is equal.
 fn same_vertices(before: &TexturedDraw<'_>, after: &TexturedDraw<'_>) -> bool {
-    before.vertices == after.vertices
-        && before.specular == after.specular
-        && before.diffuse_alpha == after.diffuse_alpha
+    slice_eq(before.vertices, after.vertices)
+        && opt_slice_eq(before.specular, after.specular)
+        && opt_slice_eq(before.diffuse_alpha, after.diffuse_alpha)
+        && opt_slice_eq(before.light_keys, after.light_keys)
         && match (&before.secondary, &after.secondary) {
-            (Some(a), Some(b)) => a.uv == b.uv && a.diffuse_alpha == b.diffuse_alpha,
+            (Some(a), Some(b)) => slice_eq(a.uv, b.uv) && a.diffuse_alpha == b.diffuse_alpha,
             _ => true,
         }
 }
@@ -108,12 +121,40 @@ impl Renderer {
         if previous.draws.iter().any(|draw| &draw.camera != slots) {
             return Ok(None);
         }
+        // Draws sharing a camera slot (`prepare_city`) must agree on the bytes
+        // written to that slot; otherwise fall back to a fresh prepare.
+        let mut wanted: Vec<(u64, [f32; 24])> = Vec::new();
+        let mut last_cam: Option<(SurfaceMode, [f32; 16], [f32; 24])> = None;
+        for (old, after) in previous.draws.iter().zip(draws) {
+            if old.shared_camera {
+                let cam = after.view_projection.unwrap_or(camera);
+                let values = match last_cam {
+                    Some((mode, prev_cam, vals)) if mode == after.mode && prev_cam == cam => vals,
+                    _ => {
+                        let vals = camera_uniform(after.mode, cam, fog)?;
+                        last_cam = Some((after.mode, cam, vals));
+                        vals
+                    }
+                };
+                if let Some((_, existing)) = wanted
+                    .iter()
+                    .find(|(offset, _)| *offset == old.camera_offset)
+                {
+                    if *existing != values {
+                        return Ok(None);
+                    }
+                } else {
+                    wanted.push((old.camera_offset, values));
+                }
+            }
+        }
         let mut force = vec![false; count];
         for &index in forced {
             if let Some(flag) = force.get_mut(index) {
                 *flag = true;
             }
         }
+        let mut bind_cache = Arc::clone(&previous.bind_cache);
         let mut kept = Vec::with_capacity(count);
         let mut updates = Vec::new();
         for (index, (old, (before, after))) in previous
@@ -122,19 +163,34 @@ impl Renderer {
             .zip(previous_draws.iter().zip(draws))
             .enumerate()
         {
-            let reusable = !force[index]
-                && !old.world_overlay
-                && old.mode == after.mode
-                && same_structure(before, after);
-            if reusable {
-                kept.push(old.clone());
-                if old.count as usize != after.vertices.len() || !same_vertices(before, after) {
-                    updates.push((index, *after));
+            if !force[index] && !old.world_overlay && old.mode == after.mode {
+                if old.resources.is_none() && after.vertices.is_empty() {
+                    validate_expansion(after)?;
+                    self.validate_draw_textures(after)?;
+                    kept.push(old.clone());
+                    continue;
                 }
-            } else {
-                // Same slot of the shared camera allocation as before.
-                kept.push(self.upload_draw(after, old.camera.clone(), old.camera_offset)?);
+                if old.resources.is_some() && same_structure(before, after) {
+                    kept.push(old.clone());
+                    if old.count as usize != after.vertices.len() || !same_vertices(before, after) {
+                        updates.push((index, *after));
+                    }
+                    continue;
+                }
             }
+            // Same slot of the shared camera allocation as before.
+            let cache = old.shared_camera.then_some(&mut bind_cache);
+            let mut rebuilt = self.upload_draw_in(
+                after,
+                old.camera.clone(),
+                old.camera_offset,
+                None,
+                None,
+                cache,
+            )?;
+            rebuilt.shared_camera = old.shared_camera;
+            rebuilt.state_sorted = false;
+            kept.push(rebuilt);
         }
         let mut scene = PreparedScene {
             draws: kept,
@@ -142,6 +198,7 @@ impl Renderer {
             // The same table buffer and bindings; the caller's `sync_light_table`
             // writes it only when the scene's generation moved.
             light_table: previous.light_table.clone(),
+            bind_cache,
         };
         self.update_dynamic_vertices_batch(&mut scene, &updates)?;
         let cameras = draws
@@ -159,7 +216,14 @@ impl Renderer {
     pub fn fingerprint(&self, scene: &PreparedScene) -> Result<Vec<DrawFingerprint>, String> {
         let mut sources: Vec<&wgpu::Buffer> = Vec::new();
         for draw in &scene.draws {
-            for buffer in [&draw.vertices, &draw.colours, &draw.camera] {
+            for buffer in [
+                draw.vertices.as_ref(),
+                draw.colours.as_ref(),
+                Some(&draw.camera),
+            ]
+            .into_iter()
+            .flatten()
+            {
                 if !sources.contains(&buffer) {
                     sources.push(buffer);
                 }
@@ -207,23 +271,35 @@ impl Renderer {
             .draws
             .iter()
             .map(|draw| {
-                let start = at(&draw.vertices);
-                let vertices = &bytes[start..start + draw.count as usize * STATIC_STRIDE as usize];
-                let cstart = at(&draw.colours) + draw.colour_offset as usize;
-                let colours = &bytes[cstart..cstart + draw.count as usize * COLOUR_STRIDE as usize];
+                let (vertices, colours, texture, secondary) = if draw.count == 0 {
+                    (hash_bytes(&[]), hash_bytes(&[]), [0; 3], None)
+                } else {
+                    let vstart = at(draw.vertices.as_ref().expect("non-empty draw vertices"))
+                        + draw.vertex_offset as usize;
+                    let vbytes =
+                        &bytes[vstart..vstart + draw.count as usize * STATIC_STRIDE as usize];
+                    let cstart = at(draw.colours.as_ref().expect("non-empty draw colours"))
+                        + draw.colour_offset as usize;
+                    let cbytes =
+                        &bytes[cstart..cstart + draw.count as usize * COLOUR_STRIDE as usize];
+                    let res = draw.resources.as_ref().expect("non-empty draw resources");
+                    (
+                        hash_bytes(vbytes),
+                        hash_bytes(cbytes),
+                        dimensions(&res.texture),
+                        res.secondary.as_ref().map(|(tex, _)| dimensions(tex)),
+                    )
+                };
                 let slot = at(&draw.camera) + draw.camera_offset as usize;
                 DrawFingerprint {
                     mode: draw.mode,
                     count: draw.count,
                     world_overlay: draw.world_overlay,
-                    vertices: hash_bytes(vertices),
-                    colours: hash_bytes(colours),
+                    vertices,
+                    colours,
                     camera: hash_bytes(&bytes[slot..slot + 96]),
-                    texture: dimensions(&draw.texture),
-                    secondary: draw
-                        .secondary
-                        .as_ref()
-                        .map(|(texture, _)| dimensions(texture)),
+                    texture,
+                    secondary,
                 }
             })
             .collect())

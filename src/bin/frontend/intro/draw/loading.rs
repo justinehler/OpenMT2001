@@ -24,7 +24,7 @@ impl Intro {
                 previous.hover_colour.tinted_draws(),
             )? {
                 if std::env::var_os("OPENMT2001_VERIFY_RETAIN").is_some() {
-                    let fresh = self.renderer.prepare(draws, scene.camera, scene.fog)?;
+                    let fresh = self.renderer.prepare_city(draws, scene.camera, scene.fog)?;
                     let (kept, expected) = (
                         self.renderer.fingerprint(&prepared)?,
                         self.renderer.fingerprint(&fresh)?,
@@ -52,7 +52,7 @@ impl Intro {
             }
         }
         Ok((
-            self.renderer.prepare(draws, scene.camera, scene.fog)?,
+            self.renderer.prepare_city(draws, scene.camera, scene.fog)?,
             false,
         ))
     }
@@ -559,7 +559,7 @@ impl Intro {
                         return Err("scene refresh must retain its actual endpoint".into());
                     }
                     let property_install = if camera_inbox.is_some() {
-                        let image=openmt2001::pe::PeImage::parse(&self.assets.inputs.executable)?;
+                        let image = self.assets.inputs.image()?;
                         Some(camera_live::endpoint::PropertyInstall::capture(&self.assets.selection,&image)?)
                     } else {None};
                     let plan = if refreshing {
@@ -878,7 +878,7 @@ impl Intro {
                                 if let Some(previous) = &mut self.inspection {
                                     let draws: Vec<_> =
                                         previous.scene.draws.iter().map(|d| d.borrowed()).collect();
-                                    match self.renderer.prepare(
+                                    match self.renderer.prepare_city(
                                         &draws,
                                         previous.scene.camera,
                                         previous.scene.fog,

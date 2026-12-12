@@ -752,25 +752,39 @@ pub fn page_mipmaps(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<Vec<u8>>
         return Err("mipmaps require a complete nonzero RGBA page".into());
     }
     let (mut w, mut h) = (width as usize, height as usize);
-    let mut levels: Vec<Vec<u8>> = Vec::new();
+    let mut levels: Vec<Vec<u8>> = Vec::with_capacity(w.min(h).ilog2() as usize);
     while w > 1 && h > 1 {
         let source = levels.last().map_or(rgba, Vec::as_slice);
-        let mut next = vec![0; (w / 2) * (h / 2) * 4];
-        for y in 0..h / 2 {
-            for x in 0..w / 2 {
-                let at = (y * 2 * w + x * 2) * 4;
+        let next_w = w / 2;
+        let next_h = h / 2;
+        let row_stride = w * 4;
+        let pair_bytes = next_w * 8;
+        let dst_stride = next_w * 4;
+        let mut next = vec![0u8; next_w * next_h * 4];
+        for (y, dst_row) in next.chunks_exact_mut(dst_stride).enumerate() {
+            let row0_start = y * 2 * row_stride;
+            let row1_start = row0_start + row_stride;
+            let row0 = &source[row0_start..row0_start + pair_bytes];
+            let row1 = &source[row1_start..row1_start + pair_bytes];
+            for ((dst, p0), p1) in dst_row
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .zip(row0.as_chunks::<8>().0)
+                .zip(row1.as_chunks::<8>().0)
+            {
                 for c in 0..4 {
-                    let sum = u16::from(source[at + c])
-                        + u16::from(source[at + 4 + c])
-                        + u16::from(source[at + w * 4 + c])
-                        + u16::from(source[at + w * 4 + 4 + c]);
-                    next[(y * (w / 2) + x) * 4 + c] = ((sum + 2) >> 2) as u8;
+                    let sum = u16::from(p0[c])
+                        + u16::from(p0[c + 4])
+                        + u16::from(p1[c])
+                        + u16::from(p1[c + 4]);
+                    dst[c] = ((sum + 2) >> 2) as u8;
                 }
             }
         }
         levels.push(next);
-        w /= 2;
-        h /= 2;
+        w = next_w;
+        h = next_h;
     }
     Ok(levels)
 }
@@ -787,6 +801,58 @@ mod tests {
         assert_eq!(levels[1], [42, 0, 0, 255]);
         assert!(super::page_mipmaps(0, 1, &[]).is_err());
         assert!(super::page_mipmaps(6, 6, &pixels[..100]).is_err());
+    }
+
+    #[test]
+    fn page_mipmaps_matches_scalar_box_filter_across_dimensions() {
+        fn reference(width: u32, height: u32, rgba: &[u8]) -> Vec<Vec<u8>> {
+            let (mut w, mut h) = (width as usize, height as usize);
+            let mut levels: Vec<Vec<u8>> = Vec::new();
+            while w > 1 && h > 1 {
+                let source = levels.last().map_or(rgba, Vec::as_slice);
+                let mut next = vec![0; (w / 2) * (h / 2) * 4];
+                for y in 0..h / 2 {
+                    for x in 0..w / 2 {
+                        let at = (y * 2 * w + x * 2) * 4;
+                        for c in 0..4 {
+                            let sum = u16::from(source[at + c])
+                                + u16::from(source[at + 4 + c])
+                                + u16::from(source[at + w * 4 + c])
+                                + u16::from(source[at + w * 4 + 4 + c]);
+                            next[(y * (w / 2) + x) * 4 + c] = ((sum + 2) >> 2) as u8;
+                        }
+                    }
+                }
+                levels.push(next);
+                w /= 2;
+                h /= 2;
+            }
+            levels
+        }
+
+        for (w, h) in [
+            (1, 1),
+            (2, 2),
+            (3, 3),
+            (4, 4),
+            (5, 7),
+            (6, 6),
+            (8, 4),
+            (9, 5),
+            (15, 13),
+            (16, 32),
+            (64, 64),
+            (256, 256),
+        ] {
+            let pixels: Vec<u8> = (0..(w as usize * h as usize * 4))
+                .map(|i| ((i.wrapping_mul(131).wrapping_add(i >> 3)) & 255) as u8)
+                .collect();
+            assert_eq!(
+                super::page_mipmaps(w, h, &pixels).unwrap(),
+                reference(w, h, &pixels),
+                "mipmap mismatch for {w}x{h}"
+            );
+        }
     }
 
     #[test]

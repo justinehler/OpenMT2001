@@ -528,7 +528,7 @@ impl super::endpoint::Context for UiContext<'_> {
     }
 
     fn script_paths(&self) -> Result<openmt2001::camera::script_api::Paths, String> {
-        let image = openmt2001::pe::PeImage::parse(&self.assets.inputs.executable)?;
+        let image = self.assets.inputs.image()?;
         openmt2001::camera::script_api::Paths::from_image(&image)
     }
     fn script_view(&mut self, mode: u32, owner: &mut Owner) -> Result<(), String> {

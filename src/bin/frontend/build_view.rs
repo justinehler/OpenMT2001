@@ -271,12 +271,24 @@ impl Assets {
         crate::board_selection::overlay(&mut self.strings, board)
     }
 
+    #[allow(dead_code)]
     pub fn load(
         index: &ArchiveIndex,
         archive: &[u8],
         installer: &Path,
         strings: &[&[u8]],
         exe: &[u8],
+    ) -> Result<Self, String> {
+        let image = openmt2001::pe::PeImage::parse(exe)?;
+        Self::load_with_image(index, archive, installer, strings, &image)
+    }
+
+    pub fn load_with_image(
+        index: &ArchiveIndex,
+        archive: &[u8],
+        installer: &Path,
+        strings: &[&[u8]],
+        image: &openmt2001::pe::PeImage<'_>,
     ) -> Result<Self, String> {
         let name = "gamedata2/brand_new_panels/main_panel_v2.tm";
         let (mut base, regions) =
@@ -289,10 +301,9 @@ impl Assets {
                 .get(entry.offset as usize..(entry.offset + entry.length) as usize)
                 .ok_or("Planning asset bounds".into())
         };
-        let image = openmt2001::pe::PeImage::parse(exe)?;
         let mesh = openmt2001::mesh::CachedMesh::parse(payload(name)?)?;
         // 423409..423459 replaces the shared grey backing with the block colour.
-        base.push(ui::mpp_background_title(&mesh, 9, &image, Some([0; 4]))?);
+        base.push(ui::mpp_background_title(&mesh, 9, image, Some([0; 4]))?);
         let title_bounds = openmt2001::ui_mesh::regions(&mesh, 9)?
             .into_iter()
             .find(|region| region.name == "P_MAIN_TITLE_AREA_BACKING")
@@ -347,7 +358,7 @@ impl Assets {
             .map_err(|e| e.to_string())?
             .business_order;
         let mut block_titles = [None; 52];
-        for block in openmt2001::board::Board::from_v14(&image)?.blocks {
+        for block in openmt2001::board::Board::from_v14(image)?.blocks {
             *block_titles
                 .get_mut(block.id)
                 .ok_or("Planning block outside category range")? =
@@ -355,7 +366,7 @@ impl Assets {
         }
         let mut special_residential_groups = [[-1; 4]; 52];
         for (identity, members) in special_residential_groups.iter_mut().enumerate() {
-            *members = build_panel::special_residential_group(&image, identity as u32)?;
+            *members = build_panel::special_residential_group(image, identity as u32)?;
         }
         Ok(Self {
             base,

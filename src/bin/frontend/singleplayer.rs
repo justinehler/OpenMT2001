@@ -2526,6 +2526,7 @@ impl SinglePlayer {
         Ok(())
     }
 
+    #[allow(dead_code)]
     pub fn new(
         index: &ArchiveIndex,
         archive: &[u8],
@@ -2533,6 +2534,18 @@ impl SinglePlayer {
         scripts: &Path,
         strings: &[&[u8]],
         executable: &[u8],
+    ) -> Result<Self, String> {
+        let pe = PeImage::parse(executable)?;
+        Self::new_with_image(index, archive, installer, scripts, strings, &pe)
+    }
+
+    pub fn new_with_image(
+        index: &ArchiveIndex,
+        archive: &[u8],
+        installer: &Path,
+        scripts: &Path,
+        strings: &[&[u8]],
+        pe: &PeImage<'_>,
     ) -> Result<Self, String> {
         let panel = |name: &str, parts: &[usize]| -> Result<Panel, String> {
             let (base, bounds) = ui::panel_base(index, archive, name, parts)?;
@@ -2554,7 +2567,6 @@ impl SinglePlayer {
             .iter()
             .map(Surface::from_cached_texture)
             .collect();
-        let pe = PeImage::parse(executable)?;
         // 4a8c68 indexes these40-byte descriptors; 4a8cb2/4a8cd9 draw token/portrait.
         let characters = pe
             .game_data()?

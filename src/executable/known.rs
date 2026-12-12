@@ -55,7 +55,7 @@ pub(crate) fn auction_retry(
     raw: &RawPe<'_>,
     bytes: &[u8],
 ) -> Result<Option<Binding>, ResolveError> {
-    if bytes.len() != V10.source_length || <[u8; 32]>::from(Sha256::digest(bytes)) != V10.sha256 {
+    if bytes.len() != V10.source_length || raw.sha256() != V10.sha256 {
         return Ok(None);
     }
     super::derived::disc_auction_retry(raw).map(Some)
@@ -79,6 +79,22 @@ pub fn resolve(bytes: &[u8]) -> Result<Option<Resolution>, ResolveError> {
         return Resolution::new(vec![super::derived::disc_auction_retry(&raw)?], vec![]).map(Some);
     }
     resolve_families(&raw, build.families).map(Some)
+}
+
+pub(crate) fn resolve_raw(raw: &RawPe<'_>) -> Result<Option<Resolution>, ResolveError> {
+    let hash = raw.sha256();
+    let Some(build) = find(&hash) else {
+        return Ok(None);
+    };
+    if build.schema_version != SCHEMA_VERSION || build.source_length != raw.file_bytes().len() {
+        return Err(ResolveError::Malformed(
+            "known metadata version or length".into(),
+        ));
+    }
+    if build.sha256 == V10.sha256 {
+        return Resolution::new(vec![super::derived::disc_auction_retry(raw)?], vec![]).map(Some);
+    }
+    resolve_families(raw, build.families).map(Some)
 }
 
 fn resolve_families(raw: &RawPe<'_>, families: &[RawFamily]) -> Result<Resolution, ResolveError> {

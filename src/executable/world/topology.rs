@@ -5,6 +5,7 @@ use crate::executable::{
     raw_pe::RawPe,
     schema::{FileOffset, SourceSpan, UserVa},
 };
+#[cfg(test)]
 use sha2::{Digest, Sha256};
 
 pub const TOPOLOGY: &str = "world.topology";
@@ -49,7 +50,7 @@ fn at<'a>(raw: &'a RawPe<'_>, offset: usize, len: usize) -> Result<&'a [u8], Str
     })
 }
 pub fn extract(raw: &RawPe<'_>) -> Result<Topology, String> {
-    let hash = format!("{:x}", Sha256::digest(raw.file_bytes()));
+    let hash = raw.sha256_hex();
     if let Some(i) = KNOWN.iter().position(|(known, _)| *known == hash) {
         let [cells, coordinates] = OFFSETS[i];
         if let (Ok(cells), Ok(coordinates)) = (at(raw, cells, 7910), at(raw, coordinates, 16))

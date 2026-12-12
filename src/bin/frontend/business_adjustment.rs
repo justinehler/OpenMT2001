@@ -1319,6 +1319,16 @@ impl Assets {
         strings: &[&[u8]],
         exe: &[u8],
     ) -> Result<Self, String> {
+        let image = openmt2001::pe::PeImage::parse(exe)?;
+        Self::load_with_image(index, archive, installer, strings, &image)
+    }
+    pub fn load_with_image(
+        index: &ArchiveIndex,
+        archive: &[u8],
+        installer: &Path,
+        strings: &[&[u8]],
+        image: &openmt2001::pe::PeImage<'_>,
+    ) -> Result<Self, String> {
         let (base, regions) = retail_panel_frame(index, archive)?;
         let (apartment_base, apartment_regions) = ui::panel_frame_base(
             index,
@@ -1381,7 +1391,6 @@ impl Assets {
             .collect();
         let tab = fs::read(installer.content_join("Standard/fonts/tahoma10bldnoantip.tab"))
             .map_err(|e| e.to_string())?;
-        let image = openmt2001::pe::PeImage::parse(exe)?;
         let body_color = image
             .game_data()?
             .get(openmt2001::game_data::front_end::PANEL_COLORS)
@@ -1393,17 +1402,17 @@ impl Assets {
             .map_err(|error| error.to_string())?
             .rows
             .map(|row| row.color);
-        let block_names = openmt2001::board::Board::from_v14(&image)?
+        let block_names = openmt2001::board::Board::from_v14(image)?
             .blocks
             .iter()
             .map(|b| b.text_id)
             .collect();
-        let mut commodity = openmt2001::commodity_script::State::from_v14(&image, [0; 5])?;
-        let mut state = openmt2001::business_script::State::from_v14(&image)?;
+        let mut commodity = openmt2001::commodity_script::State::from_v14(image, [0; 5])?;
+        let mut state = openmt2001::business_script::State::from_v14(image)?;
         let mut runtime = openmt2001::lua4::Runtime::new()?;
-        let business = openmt2001::business_script::Bindings::register(&mut runtime, &image, 100)?;
+        let business = openmt2001::business_script::Bindings::register(&mut runtime, image, 100)?;
         let commodities =
-            openmt2001::commodity_script::Bindings::register(&mut runtime, &image, 200)?;
+            openmt2001::commodity_script::Bindings::register(&mut runtime, image, 200)?;
         runtime.execute(
             "Business Adjustment default commodity catalog",
             &fs::read(installer.content_join("scripts/DEFAULT/commoditysettings.lua"))

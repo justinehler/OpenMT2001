@@ -673,6 +673,17 @@ impl Assets {
         strings: &[&[u8]],
         exe: &[u8],
     ) -> Result<Self, String> {
+        let image = PeImage::parse(exe)?;
+        Self::load_with_image(index, archive, installer, strings, &image)
+    }
+
+    pub fn load_with_image(
+        index: &ArchiveIndex,
+        archive: &[u8],
+        installer: &Path,
+        strings: &[&[u8]],
+        image: &PeImage<'_>,
+    ) -> Result<Self, String> {
         let payload = |name: &str| -> Result<&[u8], String> {
             let e = index
                 .find(name)
@@ -681,7 +692,6 @@ impl Assets {
                 .get(e.offset as usize..(e.offset + e.length) as usize)
                 .ok_or("Auction panel range".into())
         };
-        let image = PeImage::parse(exe)?;
         let palette = image
             .game_data()?
             .get(openmt2001::game_data::panels::TEXT_PALETTE)

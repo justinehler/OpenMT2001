@@ -1,6 +1,4 @@
 //! Whole-file identities, source addresses and extents only; no symbol payload.
-use sha2::{Digest, Sha256};
-
 use super::{RawPe, UserVa};
 
 pub(super) const LOCATIONS: &[(&str, u32, usize)] = &[
@@ -27,7 +25,7 @@ pub(super) const LOCATIONS: &[(&str, u32, usize)] = &[
 ];
 
 pub(super) fn known(raw: &RawPe<'_>) -> Option<(UserVa, usize)> {
-    let digest = format!("{:x}", Sha256::digest(raw.file_bytes()));
+    let digest = raw.sha256_hex();
     LOCATIONS
         .iter()
         .find_map(|&(hash, start, count)| (hash == digest).then_some((UserVa(start), count)))

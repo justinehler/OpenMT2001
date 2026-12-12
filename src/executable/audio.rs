@@ -4,6 +4,7 @@ use super::{
     schema::{FileOffset, SourceSpan, UserVa},
 };
 use crate::game_data::{Absence, audio::AuctionVoices};
+#[cfg(test)]
 use sha2::{Digest, Sha256};
 
 const KNOWN: [(&str, usize); 4] = [
@@ -131,7 +132,7 @@ pub(crate) fn auction_voices(
     fast: bool,
 ) -> Result<(AuctionVoices, usize), Absence> {
     if fast {
-        let hash = format!("{:x}", Sha256::digest(raw.file_bytes()));
+        let hash = raw.sha256_hex();
         if let Some((_, offset)) = KNOWN.iter().find(|(id, _)| *id == hash) {
             let source = SourceSpan {
                 offset: FileOffset(*offset),

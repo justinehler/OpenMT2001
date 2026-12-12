@@ -299,7 +299,7 @@ pub(super) fn locate<const N: usize>(
     known: Option<&[(&str, [u32; N])]>,
 ) -> Result<Vec<std::collections::BTreeSet<u32>>, Absence> {
     if let Some(known) = known {
-        let hash: [u8; 32] = Sha256::digest(raw.file_bytes()).into();
+        let hash: [u8; 32] = raw.sha256();
         let mut positions = known
             .iter()
             .find(|(expected, _)| hash == digest(expected))

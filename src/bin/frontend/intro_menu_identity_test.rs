@@ -28,6 +28,7 @@ fn menu_profile_identity_reaches_live_hud_with_and_without_locator() {
             build_file: read("OPENMT2001_BUILD_FILE"), executable,
             directory: read("OPENMT2001_ARCHIVE_DIR"),
             archive: read("OPENMT2001_ARCHIVE_BIN"), suncols: read("OPENMT2001_SUNCOLS"),
+            shared_assets: Default::default(),
         };
         let image = openmt2001::pe::PeImage::parse(&inputs.executable).unwrap();
         let index = openmt2001::archive::ArchiveIndex::parse(&inputs.directory,
@@ -137,6 +138,7 @@ fn proven_tutorial_menu_rows_launch_retained_city_worker() {
                 directory: read("OPENMT2001_ARCHIVE_DIR"),
                 archive: read("OPENMT2001_ARCHIVE_BIN"),
                 suncols: read("OPENMT2001_SUNCOLS"),
+                shared_assets: Default::default(),
             });
             let index = openmt2001::archive::ArchiveIndex::parse(
                 &inputs.directory,

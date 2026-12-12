@@ -351,6 +351,16 @@ impl Assets {
         strings: &[&[u8]],
         exe: &[u8],
     ) -> Result<Self, String> {
+        let image = PeImage::parse(exe)?;
+        Self::load_with_image(index, archive, installer, strings, &image)
+    }
+    pub fn load_with_image(
+        index: &ArchiveIndex,
+        archive: &[u8],
+        installer: &Path,
+        strings: &[&[u8]],
+        image: &PeImage<'_>,
+    ) -> Result<Self, String> {
         let (mut base, regions) = ui::panel_frame_base(
             index,
             archive,
@@ -433,10 +443,10 @@ impl Assets {
         property_base.push(ui::mpp_background_title(
             &panel_mesh,
             9,
-            &PeImage::parse(exe)?,
+            image,
             Some([0; 4]),
         )?);
-        base.push(ui::mpp_background(&panel_mesh, 9, &PeImage::parse(exe)?)?);
+        base.push(ui::mpp_background(&panel_mesh, 9, image)?);
         let generic = TextureSet::parse(payload("gamedata2/GenericTextures640/textures.gtd")?)
             .map_err(|e| e.to_string())?;
         // Shared MPP mode1 icon, submitted by original 41edb0 at (35,5).
@@ -559,14 +569,15 @@ impl Assets {
             icon
         });
         let locator_tabs = [70, 24, 73].map(|i| Surface::from_cached_texture(&generic.textures[i]));
+        let board = openmt2001::board::Board::from_v14(image)?;
         let mut owned_eligible = [false; 52];
-        for block in openmt2001::board::Board::from_v14(&PeImage::parse(exe)?)?.blocks {
+        for block in &board.blocks {
             owned_eligible[block.id] = block.flags & 1 == 0 && block.id <= 45;
         }
         let property_tabs =
             [291, 197, 65, 64, 67].map(|i| Surface::from_cached_texture(&generic.textures[i]));
         let mut property_lease_available = [false; 52];
-        for block in openmt2001::board::Board::from_v14(&PeImage::parse(exe)?)?.blocks {
+        for block in &board.blocks {
             property_lease_available[block.id] = block.kind != 0;
         }
         let [l, t, r, _] = regions[9];
@@ -615,18 +626,15 @@ impl Assets {
         let property_title_tab =
             fs::read(installer.content_join("Standard/fonts/tahoma12bldnoantip.tab"))
                 .map_err(|e| e.to_string())?;
-        let image = PeImage::parse(exe)?;
         let order = image
             .game_data()?
             .get(openmt2001::game_data::presentation::STRATEGIC_SELECTORS)
             .map_err(|e| e.to_string())?
             .business_order;
         validate_order(&order)?;
-        let category_centers = openmt2001::board::Board::from_v14(&image)?
-            .category_geometry()
-            .centers;
+        let category_centers = board.category_geometry().centers;
         let mut block_labels: [Vec<u8>; 52] = std::array::from_fn(|_| Vec::new());
-        for block in openmt2001::board::Board::from_v14(&image)?.blocks {
+        for block in &board.blocks {
             block_labels[block.id] = strings
                 .get(block.text_id as usize)
                 .filter(|s| s.iter().any(|&b| b != 0))
@@ -654,9 +662,9 @@ impl Assets {
             .get(openmt2001::game_data::presentation::STRATEGIC_SELECTORS)
             .map_err(|e| e.to_string())?
             .commodity_order;
-        let mut commodity = openmt2001::commodity_script::State::from_v14(&image, [0; 5])?;
+        let mut commodity = openmt2001::commodity_script::State::from_v14(image, [0; 5])?;
         let mut runtime = openmt2001::lua4::Runtime::new()?;
-        let bindings = openmt2001::commodity_script::Bindings::register(&mut runtime, &image, 100)?;
+        let bindings = openmt2001::commodity_script::Bindings::register(&mut runtime, image, 100)?;
         let source = fs::read(installer.content_join("scripts/DEFAULT/commoditysettings.lua"))
             .map_err(|e| e.to_string())?;
         runtime.execute(
@@ -681,7 +689,7 @@ impl Assets {
         let mut ownership_report_labels: [Vec<u8>; 52] = std::array::from_fn(|_| Vec::new());
         let mut title_labels: [Vec<u8>; 52] = std::array::from_fn(|_| Vec::new());
         let mut civic_icons = std::array::from_fn(|_| None);
-        for block in openmt2001::board::Board::from_v14(&image)?.blocks {
+        for block in &board.blocks {
             let name = names
                 .get((block.text_id - 2242 + 2) as usize)
                 .ok_or("strategic short name missing")?;
@@ -703,17 +711,16 @@ impl Assets {
                 .get((block.text_id - 2242 + 4) as usize)
                 .ok_or("block uppercase short title missing")?
                 .clone();
-            civic_icons[block.id] =
-                crate::strategic_labels::icon(&image, block.text_id)?.map(|v| {
-                    (
-                        Surface::from_cached_texture(&generic.textures[v.texture]),
-                        v.color,
-                    )
-                });
+            civic_icons[block.id] = crate::strategic_labels::icon(image, block.text_id)?.map(|v| {
+                (
+                    Surface::from_cached_texture(&generic.textures[v.texture]),
+                    v.color,
+                )
+            });
             ownership_label_widths[block.id] = ui::text_width(&ownership_tab, name, 1.)? as f32;
         }
         let ownership_styles: Vec<_> = (0..11)
-            .map(|i| crate::ownership_badges::style(&image, if i == 10 { None } else { Some(i) }))
+            .map(|i| crate::ownership_badges::style(image, if i == 10 { None } else { Some(i) }))
             .collect::<Result<_, _>>()?;
         let ownership_icons = std::array::from_fn(|i| {
             Surface::from_cached_texture(&generic.textures[ownership_styles[i].1.unwrap()])
@@ -741,8 +748,7 @@ impl Assets {
             property_base,
             welcome_body_bounds,
             welcome_version: {
-                let [major, minor] =
-                    openmt2001::executable::release::Release::identify(exe).caption_numbers();
+                let [major, minor] = image.release().caption_numbers();
                 format!("{major}.{minor}")
             },
             property_title_bounds,

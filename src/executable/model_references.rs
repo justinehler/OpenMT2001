@@ -462,8 +462,7 @@ fn word(b: &[u8], at: usize) -> Option<u32> {
 pub(super) mod tests;
 
 fn source_sha256(raw: &RawPe<'_>) -> [u8; 32] {
-    use sha2::{Digest, Sha256};
-    Sha256::digest(raw.file_bytes()).into()
+    raw.sha256()
 }
 
 // Whole executable identities only (all inputs exceed one MiB).

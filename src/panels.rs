@@ -31,8 +31,9 @@ impl<'a> FontPanels<'a> {
         display_width: u32,
         mut ranges: Option<&mut Vec<(usize, usize)>>,
     ) -> Result<Self, String> {
+        let lookup = index.lookup();
         let mut payload = |path: &str| -> Result<&'a [u8], String> {
-            let entry = index
+            let entry = lookup
                 .find(path)
                 .ok_or_else(|| format!("missing panel resource {path}"))?;
             let end = entry

@@ -701,6 +701,7 @@ pub(crate) fn headless_inputs(
         archive: read(scene.content_join("archive.bin"))?,
         suncols: read(installer.content_join("Standard/SUNCOLS.tga"))?,
         executable,
+        shared_assets: Default::default(),
     }))
 }
 
