@@ -1113,6 +1113,7 @@ impl<'data> Session<'data> {
                     model_frame_count,
                 });
         }
+        self.population.rebuild_binding_index();
         runtime.end()?;
         transport::restore(self, ext.required(11)?)?;
         let mut economy = Input::new(ext.required(12)?);

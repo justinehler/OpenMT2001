@@ -691,7 +691,19 @@ pub fn category_chains(
     base: u32,
 ) -> Result<[Vec<usize>; 52], String> {
     let mut result = std::array::from_fn(|_| Vec::new());
+    category_chains_into(categories, buildings, base, &mut result)?;
+    Ok(result)
+}
+
+/// Populate caller-owned category chain buffers in-place, reusing their allocations.
+pub fn category_chains_into(
+    categories: &[[u8; 0x17c]; 52],
+    buildings: &[[u8; RECORD_SIZE]],
+    base: u32,
+    result: &mut [Vec<usize>; 52],
+) -> Result<(), String> {
     for (category, chain) in categories.iter().zip(result.iter_mut()) {
+        chain.clear();
         let mut reference = u32::from_le_bytes(category[0x15c..0x160].try_into().unwrap());
         while reference != 0 {
             let offset = reference
@@ -711,7 +723,7 @@ pub fn category_chains(
             reference = u32::from_le_bytes(building[0x44..0x48].try_into().unwrap());
         }
     }
-    Ok(result)
+    Ok(())
 }
 
 #[cfg(test)]

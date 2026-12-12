@@ -1067,6 +1067,7 @@ impl ResidentAnimationSettings {
 /// remain opaque32-bit handles; they are never dereferenced as Rust pointers.
 pub struct ResidentAnimationPool {
     records: Vec<[u8; 44]>,
+    occupied: [u64; 34],
 }
 pub struct ResidentAnimationRequest {
     pub action: u32,
@@ -1078,6 +1079,7 @@ impl Default for ResidentAnimationPool {
     fn default() -> Self {
         Self {
             records: vec![[0; 44]; 2120],
+            occupied: [0; 34],
         }
     }
 }
@@ -1086,10 +1088,37 @@ impl ResidentAnimationPool {
         if records.len() > 2120 {
             return Err("animation pool exceeds original capacity".into());
         }
-        Ok(Self { records })
+        let mut occupied = [0u64; 34];
+        for (index, record) in records.iter().enumerate() {
+            if record[4] != 0 {
+                occupied[index >> 6] |= 1u64 << (index & 63);
+            }
+        }
+        Ok(Self { records, occupied })
     }
     pub fn records(&self) -> &[[u8; 44]] {
         &self.records
+    }
+    #[inline]
+    fn set_occupied(&mut self, index: usize) {
+        self.occupied[index >> 6] |= 1u64 << (index & 63);
+    }
+    #[inline]
+    fn clear_occupied(&mut self, index: usize) {
+        self.occupied[index >> 6] &= !(1u64 << (index & 63));
+    }
+    #[inline]
+    fn first_free(&self) -> Option<usize> {
+        let len = self.records.len();
+        let words = len.div_ceil(64);
+        for (word_index, &word) in self.occupied[..words].iter().enumerate() {
+            let free = !word;
+            if free != 0 {
+                let index = (word_index << 6) + free.trailing_zeros() as usize;
+                return (index < len).then_some(index);
+            }
+        }
+        None
     }
 
     /// Original004ece30 visits occupied slots in pool order. Dispatch remains
@@ -1100,9 +1129,25 @@ impl ResidentAnimationPool {
         &mut self,
         mut controller: impl FnMut(usize, &mut Self) -> Result<(), String>,
     ) -> Result<(), String> {
-        for index in 0..self.records.len() {
-            if self.records[index][4] != 0 {
+        let len = self.records.len();
+        let words = len.div_ceil(64);
+        for word_index in 0..words {
+            let mut mask = u64::MAX;
+            loop {
+                let pending = self.occupied[word_index] & mask;
+                if pending == 0 {
+                    break;
+                }
+                let bit = pending.trailing_zeros();
+                let index = (word_index << 6) + bit as usize;
+                if index >= len {
+                    break;
+                }
                 controller(index, self)?;
+                if bit == 63 {
+                    break;
+                }
+                mask = u64::MAX << (bit + 1);
             }
         }
         Ok(())
@@ -1787,6 +1832,7 @@ impl Resident {
     }
     /// One004ece30 manager visit to a resident controller. Call in pool-index
     /// order at the host's animation-manager boundary, separately from ticks.
+    #[inline]
     pub fn advance_animation_slot(
         &mut self,
         auxiliary: &mut [u8; 284],
@@ -1992,6 +2038,7 @@ impl Resident {
         }
         old[0x14..0x18].fill(0);
         old[4] = 0;
+        pool.clear_occupied(index);
         Ok(())
     }
 
@@ -2021,11 +2068,8 @@ impl Resident {
                 auxiliary_reference,
             )?;
         }
-        let index = pool
-            .records
-            .iter()
-            .position(|r| r[4] == 0)
-            .ok_or("animation pool exhausted")?;
+        let index = pool.first_free().ok_or("animation pool exhausted")?;
+        pool.set_occupied(index);
         let record = &mut pool.records[index];
         record[4] = 1;
         for (at, value) in [
@@ -3012,19 +3056,21 @@ impl Resident {
         }
         if !done {
             let remaining = read(&self.bytes, 0x11c);
-            let speed = read(&self.bytes, 0x120);
+            let speed_f32 = f32::from_le_bytes(self.bytes[0x120..0x124].try_into().unwrap());
+            let speed = f64::from(speed_f32);
             if remaining > speed {
-                let step = |velocity, position| {
-                    let retained = || -> Result<f32, &'static str> {
-                        let mut value = Sum::from_f64(velocity)?;
-                        value.mul(Sum::from_f64(speed)?);
-                        value.add(Sum::from_f64(position)?);
-                        Ok(value.to_f32())
-                    };
-                    retained().map_or(velocity * speed + position, f64::from)
+                let step = |vel_at: usize, pos_at: usize| {
+                    let velocity =
+                        f32::from_le_bytes(self.bytes[vel_at..vel_at + 4].try_into().unwrap());
+                    let position =
+                        f32::from_le_bytes(self.bytes[pos_at..pos_at + 4].try_into().unwrap());
+                    Sum::fma_f32(velocity, speed_f32, position).map_or_else(
+                        |_| f64::from(velocity) * speed + f64::from(position),
+                        f64::from,
+                    )
                 };
-                let x = step(read(&self.bytes, 0x110), read(&self.bytes, 0xf4));
-                let z = step(read(&self.bytes, 0x118), read(&self.bytes, 0xfc));
+                let x = step(0x110, 0xf4);
+                let z = step(0x118, 0xfc);
                 write(&mut self.bytes, 0xf4, x);
                 write(&mut self.bytes, 0xfc, z);
                 write(&mut self.bytes, 0x11c, remaining - speed);

@@ -428,6 +428,9 @@ pub struct Host {
     operations_activity: Option<openmt2001::primary_report_activity::OperationsWatch>,
     resident_activity: Option<openmt2001::primary_report_activity::ResidentWatch>,
     market_share: openmt2001::market_share_panel::State,
+    market_share_players: Vec<Vec<u8>>,
+    cached_block_random: Option<(u32, u32)>,
+    cached_city_people: Option<(u32, [[u32; 3]; 3], Vec<openmt2001::city_people::Row>)>,
     pub cash_arrow: openmt2001::cash_arrow::State,
     player_panels: [bool; 2],
     card: Option<openmt2001::card_panel::Panel>,
@@ -713,6 +716,9 @@ impl Host {
             operations_activity: None,
             resident_activity: None,
             market_share: Default::default(),
+            market_share_players: Vec::new(),
+            cached_block_random: None,
+            cached_city_people: None,
             cash_arrow: openmt2001::cash_arrow::State::default(),
             player_panels: [true; 2],
             card: None,
@@ -1730,6 +1736,32 @@ impl Host {
         let data = Self::comparison_data(session, assets)?;
         self.comparison.as_mut().unwrap().select(mode, data)
     }
+    /// Headless interaction poll: drains prompts and refreshes active auction
+    /// controls identically to [`Self::status`], skipping UI-only report panels.
+    pub fn poll_headless_interaction(
+        &mut self,
+        session: &Session<'_>,
+    ) -> (Option<Auction>, Vec<prompt_queue::Request>) {
+        self.collect_script_prompts(session);
+        let _ = self.publish_prompts();
+        let prompts = std::mem::take(&mut self.pending_prompts);
+        self.prompt_promotions_seen = 0;
+        self.prompt_closes_seen = 0;
+        let mut auction = self.auction.clone();
+        if let Some(auction) = &mut auction {
+            auction.hidden_bid_toggle_enabled = !self.policy.scheduler.network_enabled;
+            auction.bid_voice_gate = self.policy.ai_event_gate;
+            if let Err(error) = auction.refresh_participants(session) {
+                self.fail(error);
+            }
+            match openmt2001::auction_panel::Info::from_session(session) {
+                Ok(info) => auction.info = Some(info),
+                Err(error) => self.fail(error),
+            }
+        }
+        (auction, prompts)
+    }
+
     pub fn status(&mut self, session: &Session<'_>) -> Status {
         self.collect_script_prompts(session);
         let prompt_state = self.publish_prompts();
@@ -1796,8 +1828,26 @@ impl Host {
                 None
             }
         };
-        let city_people_rows = match openmt2001::city_people::Report::live_rows(&session.world) {
-            Ok(rows) => Some(rows),
+        let city_people_rows = match openmt2001::city_people::Report::live_counts(&session.world) {
+            Ok((total, counts)) => {
+                if let Some((cached_total, cached_counts, rows)) = &self.cached_city_people
+                    && *cached_total == total
+                    && *cached_counts == counts
+                {
+                    Some(rows.clone())
+                } else {
+                    match openmt2001::city_people::Report::rows_from_counts(total, counts) {
+                        Ok(rows) => {
+                            self.cached_city_people = Some((total, counts, rows.clone()));
+                            Some(rows)
+                        }
+                        Err(error) => {
+                            self.fail(error);
+                            None
+                        }
+                    }
+                }
+            }
             Err(error) => {
                 self.fail(error);
                 None
@@ -2629,8 +2679,15 @@ impl Host {
         let auction_audio = self.auction_audio.clone();
         let camera = self.policy.camera;
         let block_previous_tick = session.world.clock.timing[0];
-        let block_random_state =
-            openmt2001::startup_rng::Snapshot::from_seed(session.policy.seed).state(0x8af3ec);
+        let block_random_state = match self.cached_block_random {
+            Some((seed, state)) if seed == session.policy.seed => state,
+            _ => {
+                let state = openmt2001::startup_rng::Snapshot::from_seed(session.policy.seed)
+                    .state(0x8af3ec);
+                self.cached_block_random = Some((session.policy.seed, state));
+                state
+            }
+        };
         let mut construction_sounds = transport_requests::ConstructionSources::default();
         let era_audio = self.era_audio.clone();
         let gameplay_sound = self.gameplay_sound.clone();
@@ -2660,13 +2717,21 @@ impl Host {
             .iter()
             .find(|p| p.reference == session.roster.status.current_player)
             .map(|p| p.bytes[0x1bc]);
-        let players: Vec<_> = session
-            .roster
-            .manager
-            .players
-            .iter()
-            .map(|p| p.bytes.clone())
-            .collect();
+        let roster_players = &session.roster.manager.players;
+        self.market_share_players
+            .resize_with(roster_players.len(), || Vec::with_capacity(0x1b8));
+        for (dst, player) in self.market_share_players.iter_mut().zip(roster_players) {
+            let len = player.bytes.len().min(0x1b8);
+            // Market-share, auction-prepare and event-card callbacks only read
+            // immutable identity bytes [0x150..0x1b8]; avoid copying changing
+            // accounting bytes [0..0x150] every tick.
+            let check_from = 0x150.min(len);
+            if dst.len() != len || dst[check_from..len] != player.bytes[check_from..len] {
+                dst.clear();
+                dst.extend_from_slice(&player.bytes[..len]);
+            }
+        }
+        let player_prefixes = &self.market_share_players;
         let cash_arrow = std::cell::RefCell::new(self.cash_arrow);
         let result = session.advance_session_with_animations(assets, &mut self.policy,
             || {
@@ -2835,7 +2900,7 @@ impl Host {
                     | openmt2001::player_share::Call::Kind1ProfileSelect { .. }
                     | openmt2001::player_share::Call::ProfileSelect { .. }
                     | openmt2001::player_share::Call::PlayerShare { .. })) => {
-                    market_share.apply(call, objective_kind, &players)?;
+                    market_share.apply(call, objective_kind, player_prefixes)?;
                     Ok(0)
                 }
                 Event::Calendar(openmt2001::level_runtime::CalendarEvent::Clock(
@@ -2860,7 +2925,7 @@ impl Host {
                 )) => era_requests::request(
                     &era_audio, era_requests::Operation::BeforeSixRelease(handle)),
                 Event::Command(openmt2001::live_commands::Event::AuctionScenePrepare) => {
-                    let characters = players
+                    let characters = player_prefixes
                         .iter()
                         .map(|p| {
                             p.get(0x150..0x154)
@@ -3081,7 +3146,7 @@ impl Host {
                     if notice.enabled {
                         prompts.push(prompt_queue::card_request(
                             assets.image,
-                            players
+                            player_prefixes
                                 .get(notice.player)
                                 .ok_or("card notice player outside roster")?,
                             notice,

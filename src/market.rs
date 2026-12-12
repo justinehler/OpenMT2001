@@ -2,6 +2,57 @@
 
 use crate::x87::exceptional::{add, div, mul};
 
+/// Read-only view over either saved 64-byte building prefixes or full live
+/// 0x394-byte building records, avoiding per-tick prefix copies.
+pub trait BuildingRows {
+    fn row_count(&self) -> usize;
+    fn prefix(&self, index: usize) -> &[u8];
+}
+
+impl BuildingRows for [[u8; 64]] {
+    #[inline]
+    fn row_count(&self) -> usize {
+        self.len()
+    }
+    #[inline]
+    fn prefix(&self, index: usize) -> &[u8] {
+        &self[index]
+    }
+}
+
+impl BuildingRows for [[u8; crate::building_pool::RECORD_SIZE]] {
+    #[inline]
+    fn row_count(&self) -> usize {
+        self.len()
+    }
+    #[inline]
+    fn prefix(&self, index: usize) -> &[u8] {
+        &self[index][..64]
+    }
+}
+
+impl BuildingRows for Vec<[u8; 64]> {
+    #[inline]
+    fn row_count(&self) -> usize {
+        self.len()
+    }
+    #[inline]
+    fn prefix(&self, index: usize) -> &[u8] {
+        &self[index]
+    }
+}
+
+impl BuildingRows for Vec<[u8; crate::building_pool::RECORD_SIZE]> {
+    #[inline]
+    fn row_count(&self) -> usize {
+        self.len()
+    }
+    #[inline]
+    fn prefix(&self, index: usize) -> &[u8] {
+        &self[index][..64]
+    }
+}
+
 pub struct Inputs<'a> {
     pub businesses: &'a [[u8; 544]],
     pub buildings: &'a [[u8; 64]],
@@ -37,28 +88,53 @@ impl Cache {
         Ok(self.rent)
     }
 
+    pub fn residential_rent_rows<B: BuildingRows + ?Sized>(
+        &mut self,
+        businesses: &[[u8; 544]],
+        buildings: &B,
+        catalogs: &crate::shopping::Catalogs,
+        commodities: &[crate::resident::Commodity; 32],
+    ) -> Result<f32, String> {
+        self.ensure_current_rows(businesses, buildings, catalogs, commodities)?;
+        Ok(self.rent)
+    }
+
     fn ensure_current(&mut self, inputs: &Inputs<'_>) -> Result<(), String> {
+        self.ensure_current_rows(
+            inputs.businesses,
+            inputs.buildings,
+            inputs.catalogs,
+            inputs.commodities,
+        )
+    }
+
+    fn ensure_current_rows<B: BuildingRows + ?Sized>(
+        &mut self,
+        businesses: &[[u8; 544]],
+        buildings: &B,
+        catalogs: &crate::shopping::Catalogs,
+        commodities: &[crate::resident::Commodity; 32],
+    ) -> Result<(), String> {
         if !self.dirty {
             return Ok(());
         }
         // Both native getters clear this before calling0047faa0. Failed
         // validation preserves mutations already made and does not retry.
         self.dirty = false;
-        if inputs.businesses.len() != 600 || !(600..=601).contains(&inputs.buildings.len()) {
+        if businesses.len() != 600 || !(600..=601).contains(&buildings.row_count()) {
             return Err("market refresh requires complete business/building pools".into());
         }
         self.prices.fill(0.);
         for (commodity, cached) in self.prices.iter_mut().enumerate() {
             let mut count = 0_i32;
-            for business in inputs.businesses {
+            for business in businesses {
                 if business[8..10] == [255, 255] {
                     continue;
                 }
                 // Eligibility462ec0 uses catalog membership, not the business
                 // active flag, discriminator, stock or opening hours.
                 let kind = u32::from_le_bytes(business[4..8].try_into().unwrap()) as usize;
-                let catalog = inputs
-                    .catalogs
+                let catalog = catalogs
                     .commodities
                     .get(kind)
                     .ok_or("market business kind outside catalog table")?;
@@ -73,7 +149,7 @@ impl Cache {
                 *cached = add(f64::from(*cached), f64::from(price)) as f32;
                 count += 1;
             }
-            let baseline = inputs.commodities[commodity];
+            let baseline = commodities[commodity];
             if [baseline.markup, baseline.value, *cached]
                 .iter()
                 .all(|v| v.is_finite())
@@ -95,7 +171,8 @@ impl Cache {
         }
         self.rent = 0.;
         let mut capacity = 0_i32;
-        for building in inputs.buildings.iter().take(600) {
+        for row_index in 0..buildings.row_count().min(600) {
+            let building = buildings.prefix(row_index);
             if building[0x3f] == 0 {
                 continue;
             }
@@ -103,8 +180,7 @@ impl Cache {
             if index == u32::MAX {
                 continue;
             }
-            let business = inputs
-                .businesses
+            let business = businesses
                 .get(index as usize)
                 .ok_or("market building business outside pool")?;
             if u32::from_le_bytes(business[..4].try_into().unwrap()) != 1 {
