@@ -1,6 +1,6 @@
 # Known issues
 
-Last checked against the nightly of 2026-12-06 (built from main 59ed78a).
+Last checked against the nightly of 2026-12-12 (built from main 8d2193d).
 
 This is a plain list of the problems we have confirmed in the alpha, and a way around each one when we know one. Issue numbers link to GitHub; you need no account to read them. If you hit something that is not here, please [open a bug report](https://github.com/justinehler/OpenMT2001/issues/new/choose).
 
@@ -13,11 +13,7 @@ Contents: [Setup and first run](#setup-and-first-run) | [Gameplay](#gameplay) | 
 
 ## Gameplay
 
-- **Tutorial 13 can show a red banner saying that automatic saving failed** if you leave its prompt open past midnight. The tutorial still finishes. Seen on 1.2; not checked on the others. Use **Save Game** yourself. Issue [#1499](https://github.com/justinehler/OpenMT2001/issues/1499).
-- **Options can still fail to open if you press it just as an auction window opens.** The game stays paused with no menu; press Options again (it can take about half a minute to appear). Part of this was fixed ([#1502](https://github.com/justinehler/OpenMT2001/issues/1502)); another case is open ([#1520](https://github.com/justinehler/OpenMT2001/issues/1520)).
-- **A short hitch (about 0.2 to 0.8 seconds) remains when a building is started, appears or is finished, or a business changes.** On a heavily loaded computer it can last up to about a second. It carries on by itself ([#1505](https://github.com/justinehler/OpenMT2001/issues/1505) and the later hourly-hitch fix).
 - **The dates in the save list are shown in UTC** (a world time standard), not your local time. No issue yet.
-- **Loading a save may not restore the exact view you were in when you saved.** The city comes back, but you may land in a different view than the one you saved in. Issue [#20](https://github.com/justinehler/OpenMT2001/issues/20).
 
 ## Game versions 1.0, 1.2 and 1.3
 
@@ -27,7 +23,7 @@ All four versions play by the 1.4 rules. Choosing an older source does **not** g
 
 ## Multiplayer
 
-- **Multiplayer is experimental.** Players using the same OpenMT2001 build can find games on the local network, join by IP address, download missing maps, chat and start a game. It uses an OpenMT2001 protocol and cannot connect to the original game. The connection is neither authenticated nor encrypted, so use it on a private network only. Full multiplayer equivalence remains under verification. Issue [#30](https://github.com/justinehler/OpenMT2001/issues/30).
+- **Multiplayer is experimental.** Players using the same OpenMT2001 build can find games on the local network, join by IP address, chat, start a game and recover from host disconnects. It uses an OpenMT2001 protocol and cannot connect to the original game. The connection is neither authenticated nor encrypted, so use it on a private network only. Full multiplayer equivalence remains under verification. See [docs/MULTIPLAYER.md](MULTIPLAYER.md) for setup and current limits.
 
 ## Platform specific
 
