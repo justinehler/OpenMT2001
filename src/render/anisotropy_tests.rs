@@ -123,7 +123,7 @@ fn diffuse_mip_bias_selects_native_levels_on_minified_textures() {
             )
             .unwrap();
         // Distinct solid mip colors make the selected level unambiguous.
-        let texture = &scene.draws[0].texture;
+        let texture = scene.draws[0].texture();
         for (level, color) in [(1, [0, 255, 0, 255]), (2, [0, 0, 255, 255])] {
             let side = 128 >> level;
             renderer.queue.write_texture(
@@ -231,7 +231,7 @@ fn static_point_mips_follow_the_larger_footprint_axis_and_target_resolution() {
                 None,
             )
             .unwrap();
-        let texture = &scene.draws[0].texture;
+        let texture = scene.draws[0].texture();
         for (level, color) in colors.iter().enumerate() {
             let side = 32u32 >> level;
             renderer.queue.write_texture(
@@ -344,7 +344,7 @@ fn angled_checkerboard_capture_preserves_original_and_changes_far_ground() {
         let scene = renderer
             .prepare(&[TexturedDraw { mode, ..draw }], camera, None)
             .unwrap();
-        assert_eq!(scene.draws[0].sampler, renderer.surface_sampler);
+        assert_eq!(*scene.draws[0].sampler(), renderer.surface_sampler);
     }
     // Check actual mip counts: mipmaps=true on a 1x1 image still has no mips.
     let one_pixel = [255; 4];
@@ -362,7 +362,7 @@ fn angled_checkerboard_capture_preserves_original_and_changes_far_ground() {
     ] {
         let enhanced = capture(&renderer, draw);
         let scene = renderer.prepare(&[draw], camera, None).unwrap();
-        assert_eq!(scene.draws[0].sampler, renderer.surface_sampler);
+        assert_eq!(*scene.draws[0].sampler(), renderer.surface_sampler);
         renderer.set_surface_anisotropy(1);
         assert_eq!(enhanced, capture(&renderer, draw));
         renderer.set_surface_anisotropy(16);
@@ -390,7 +390,7 @@ fn angled_checkerboard_capture_preserves_original_and_changes_far_ground() {
             None,
         )
         .unwrap();
-    assert_eq!(mixed.draws[0].sampler, renderer.surface_sampler);
+    assert_eq!(*mixed.draws[0].sampler(), renderer.surface_sampler);
 
     renderer.set_surface_anisotropy(1);
     assert_eq!(

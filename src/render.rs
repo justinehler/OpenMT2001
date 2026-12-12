@@ -48,11 +48,26 @@ fn content_hash(bytes: &[u8]) -> u64 {
 }
 struct CachedTexture {
     key: (u32, u32, bool, bool, u64),
-    source_hint: usize,
+    source_hints: [usize; 8],
+    source_hint_next: u8,
     rgba: Arc<[u8]>,
     texture: wgpu::Texture,
     view: wgpu::TextureView,
     resident_bytes: usize,
+}
+
+impl CachedTexture {
+    fn has_hint(&self, ptr: usize) -> bool {
+        self.source_hints.contains(&ptr)
+    }
+
+    fn record_hint(&mut self, ptr: usize) {
+        if !self.has_hint(ptr) {
+            let slot = (self.source_hint_next as usize) & 7;
+            self.source_hints[slot] = ptr;
+            self.source_hint_next = self.source_hint_next.wrapping_add(1);
+        }
+    }
 }
 #[derive(Default)]
 struct TextureCache {
@@ -130,7 +145,7 @@ impl EyeFog {
 }
 
 /// Material state for one textured surface draw.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SurfaceMode {
     Diagnostic,
     /// Screen-space textured UI, diffuse alpha modulation and no depth test.
@@ -338,6 +353,83 @@ struct GpuLightTable {
     generation: u64,
 }
 
+/// Counters recorded by the most recent `Renderer::submit` pass.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SubmitStats {
+    /// Non-empty draws visited before coalescing.
+    pub input_draws: u32,
+    /// `RenderPass::draw` calls recorded.
+    pub draw_calls: u32,
+    /// `RenderPass::set_pipeline` calls recorded.
+    pub pipeline_binds: u32,
+    /// `RenderPass::set_bind_group` calls recorded (group 0 and group 1).
+    pub bind_group_binds: u32,
+    /// `RenderPass::set_vertex_buffer` calls recorded (slot 0 and slot 1).
+    pub vertex_buffer_binds: u32,
+}
+
+/// Bind-group-0 layout equivalence class. Modes that share an explicit layout
+/// can share a bind group when their camera slot, textures, and sampler match.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Group0Layout {
+    StaticLit,
+    Facade,
+    Mode(SurfaceMode),
+}
+
+fn group0_layout(mode: SurfaceMode) -> Group0Layout {
+    match mode {
+        SurfaceMode::StaticLit | SurfaceMode::StaticCutout | SurfaceMode::StaticOpaque => {
+            Group0Layout::StaticLit
+        }
+        SurfaceMode::FacadeBlend | SurfaceMode::FacadeOpaque => Group0Layout::Facade,
+        other => Group0Layout::Mode(other),
+    }
+}
+
+/// Camera uniform equivalence class when `view_projection` is `None`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum CameraClass {
+    WorldFogged,
+    TreeFoliage,
+}
+
+fn shared_camera_class(mode: SurfaceMode) -> Option<CameraClass> {
+    match mode {
+        SurfaceMode::Overlay | SurfaceMode::UiDepth => None,
+        SurfaceMode::TreeFoliage => Some(CameraClass::TreeFoliage),
+        _ => Some(CameraClass::WorldFogged),
+    }
+}
+
+/// What a shared bind group binds: group-0 layout class, camera slot offset,
+/// primary texture, sampler, and optional secondary texture.
+type BindKey = (
+    Group0Layout,
+    u64,
+    wgpu::Texture,
+    wgpu::Sampler,
+    Option<wgpu::Texture>,
+);
+
+type Bound = (wgpu::BindGroup, u64);
+
+#[derive(Clone, Default)]
+#[allow(clippy::mutable_key_type)]
+struct BindCache(HashMap<BindKey, Bound>);
+
+/// Per-`prepare_with` memoization key for immutably borrowed texture slices:
+/// `(rgba_ptr, rgba_len, width, height, mipmaps, mmpx, is_facade_window)`.
+/// Valid only within one `prepare_with` call while all `&[u8]` slices remain borrowed.
+type TextureSliceKey = (usize, usize, u32, u32, bool, bool, bool);
+type TextureSliceMemo = HashMap<TextureSliceKey, (wgpu::Texture, wgpu::TextureView)>;
+
+static NEXT_BIND_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+fn new_bind_id() -> u64 {
+    NEXT_BIND_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 /// GPU surfaces whose textures and bindings persist between frames.
 #[derive(Default)]
 pub struct PreparedScene {
@@ -346,6 +438,11 @@ pub struct PreparedScene {
     /// samplers and textures follow the settings of that moment.
     generation: u64,
     light_table: Option<GpuLightTable>,
+    /// Shared bind-group cache for `prepare_city` scenes (keyed on this
+    /// scene's shared camera buffer), reused across dynamic facade rebinds and
+    /// newly populated empty draws. Copy-on-write via `Arc` so unchanged
+    /// `prepare_retaining` snapshots avoid cloning the map.
+    bind_cache: Arc<BindCache>,
 }
 
 impl PreparedScene {
@@ -370,35 +467,152 @@ struct WindowTextureGpu {
 
 const NO_PIXEL_CENTRE: u64 = u64::MAX;
 
+/// Where a draw's vertex streams live: slots inside the scene's shared buffers
+/// (or `None` when empty with capacity 0).
+struct StreamSlots {
+    vertices: Option<wgpu::Buffer>,
+    vertex_offset: u64,
+    vertex_capacity: u64,
+    colours: Option<wgpu::Buffer>,
+    colour_offset: u64,
+    colour_capacity: u64,
+}
+
+/// Textures, sampler, and bind group for a non-empty draw. Absent (`None`) on
+/// draws prepared with zero vertices so empty draws allocate zero GPU objects.
+#[derive(Clone)]
+struct DrawResources {
+    texture: wgpu::Texture,
+    texture_view: wgpu::TextureView,
+    sampler: wgpu::Sampler,
+    bind_group: wgpu::BindGroup,
+    bind_id: u64,
+    secondary: Option<(wgpu::Texture, wgpu::TextureView)>,
+}
+
 impl GpuDraw {
     /// A whole-slot camera write puts zeros where the pixel-centre shift lives.
     fn forget_pixel_centre(&self) {
         self.pixel_centre
             .store(NO_PIXEL_CENTRE, std::sync::atomic::Ordering::Relaxed);
     }
+
+    /// The vertex index both streams start at when laid out in lockstep.
+    fn first_vertex(&self) -> Option<u32> {
+        if !self.vertex_offset.is_multiple_of(STATIC_STRIDE)
+            || !self.colour_offset.is_multiple_of(COLOUR_STRIDE)
+        {
+            return None;
+        }
+        let first = self.vertex_offset / STATIC_STRIDE;
+        (first == self.colour_offset / COLOUR_STRIDE)
+            .then(|| u32::try_from(first).ok())
+            .flatten()
+    }
+
+    /// True when `next`, submitted straight after a run of `total` vertices
+    /// starting at `self`, can be merged into the same `RenderPass::draw` call.
+    fn continues_into(&self, total: u32, next: &GpuDraw) -> bool {
+        if self.mode != next.mode
+            || self.mode == SurfaceMode::Stars
+            || self.world_overlay != next.world_overlay
+            || total.checked_add(next.count).is_none()
+        {
+            return false;
+        }
+        let (Some(a), Some(b)) = (&self.resources, &next.resources) else {
+            return false;
+        };
+        if a.bind_id != b.bind_id {
+            return false;
+        }
+        let (Some(va), Some(vb)) = (&self.vertices, &next.vertices) else {
+            return false;
+        };
+        let (Some(ca), Some(cb)) = (&self.colours, &next.colours) else {
+            return false;
+        };
+        va == vb
+            && ca == cb
+            && self.vertex_offset + u64::from(total) * STATIC_STRIDE == next.vertex_offset
+            && self.colour_offset + u64::from(total) * COLOUR_STRIDE == next.colour_offset
+            && self
+                .first_vertex()
+                .is_some_and(|first| first.checked_add(total + next.count).is_some())
+    }
+
+    #[cfg(test)]
+    fn texture(&self) -> &wgpu::Texture {
+        &self
+            .resources
+            .as_ref()
+            .expect("test draw has GPU resources")
+            .texture
+    }
+
+    #[cfg(test)]
+    fn sampler(&self) -> &wgpu::Sampler {
+        &self
+            .resources
+            .as_ref()
+            .expect("test draw has GPU resources")
+            .sampler
+    }
+
+    #[cfg(test)]
+    fn secondary_texture(&self) -> Option<&wgpu::Texture> {
+        self.resources
+            .as_ref()
+            .and_then(|res| res.secondary.as_ref().map(|(tex, _)| tex))
+    }
+
+    #[cfg(test)]
+    fn bind_group(&self) -> Option<&wgpu::BindGroup> {
+        self.resources.as_ref().map(|res| &res.bind_group)
+    }
 }
 
 struct GpuDraw {
     camera: wgpu::Buffer,
     camera_offset: u64,
+    /// True when multiple draws share this camera slot (`prepare_city`).
+    shared_camera: bool,
     /// The UI pixel-centre shift last written into this draw's camera slot
     /// (`u64::MAX`: none). Any write of the whole slot resets it to zeros.
     pixel_centre: std::sync::atomic::AtomicU64,
     mode: SurfaceMode,
     world_overlay: bool,
-    vertices: wgpu::Buffer,
+    /// Geometry stream: a slot of `vertex_capacity` bytes at `vertex_offset`
+    /// in a buffer that `prepare` shares between all its draws (a draw that
+    /// outgrows its slot gets a buffer of its own). `None` when empty.
+    vertices: Option<wgpu::Buffer>,
+    vertex_offset: u64,
+    vertex_capacity: u64,
     /// Colour stream: a slot of `colour_capacity` bytes at `colour_offset` in
     /// a buffer that `prepare` shares between all its draws (a draw that
-    /// outgrows its slot gets a buffer of its own).
-    colours: wgpu::Buffer,
+    /// outgrows its slot gets a buffer of its own). `None` when empty.
+    colours: Option<wgpu::Buffer>,
     colour_offset: u64,
     colour_capacity: u64,
     count: u32,
-    texture: wgpu::Texture,
-    texture_view: wgpu::TextureView,
-    sampler: wgpu::Sampler,
-    bind_group: wgpu::BindGroup,
-    secondary: Option<(wgpu::Texture, wgpu::TextureView)>,
+    /// Render textures, sampler, and bind group (`None` until non-empty).
+    resources: Option<DrawResources>,
+    /// True when this draw was placed into the scene's coplanar-safe state
+    /// layout (`layout_rank`) and still resides in its original shared slot.
+    layout_eligible: bool,
+    /// True when this draw can currently be submitted at `layout_rank`.
+    state_sorted: bool,
+    /// True when every triangle in this draw is degenerate (zero area).
+    degenerate: bool,
+    /// Position of this draw in the scene's state-sorted layout.
+    layout_rank: u32,
+    /// Original vertex count and geometry signature at layout time, used to
+    /// keep `state_sorted` valid across colour-only, facade-material, and
+    /// 1-ULP identity-scale detail visibility updates.
+    original_count: u32,
+    xz_hash: u64,
+    original_y_bounds: [f32; 2],
+    original_y_sum: f64,
 }
 
 /// A retained copy shares every GPU resource and starts with the pixel-centre
@@ -408,23 +622,706 @@ impl Clone for GpuDraw {
         Self {
             camera: self.camera.clone(),
             camera_offset: self.camera_offset,
+            shared_camera: self.shared_camera,
             pixel_centre: std::sync::atomic::AtomicU64::new(
                 self.pixel_centre.load(std::sync::atomic::Ordering::Relaxed),
             ),
             mode: self.mode,
             world_overlay: self.world_overlay,
             vertices: self.vertices.clone(),
+            vertex_offset: self.vertex_offset,
+            vertex_capacity: self.vertex_capacity,
             colours: self.colours.clone(),
             colour_offset: self.colour_offset,
             colour_capacity: self.colour_capacity,
             count: self.count,
-            texture: self.texture.clone(),
-            texture_view: self.texture_view.clone(),
-            sampler: self.sampler.clone(),
-            bind_group: self.bind_group.clone(),
-            secondary: self.secondary.clone(),
+            resources: self.resources.clone(),
+            layout_eligible: self.layout_eligible,
+            state_sorted: self.state_sorted,
+            degenerate: self.degenerate,
+            layout_rank: self.layout_rank,
+            original_count: self.original_count,
+            xz_hash: self.xz_hash,
+            original_y_bounds: self.original_y_bounds,
+            original_y_sum: self.original_y_sum,
         }
     }
+}
+
+/// Modes whose pipeline is opaque (`blend: None`), depth-tested (`LessEqual`),
+/// and depth-writing. Two draws of these modes can only produce a different
+/// pixel when reordered if their triangles share a depth tie at some pixel.
+fn opaque_depth_tested(mode: SurfaceMode) -> bool {
+    matches!(
+        mode,
+        SurfaceMode::StaticOpaque
+            | SurfaceMode::StaticCutout
+            | SurfaceMode::FacadeOpaque
+            | SurfaceMode::FacadeBlend
+    )
+}
+
+/// True when `mode` is a triangle list and every triangle has zero area
+/// (at least two vertices share identical XYZ coordinates).
+fn all_degenerate_triangles(mode: SurfaceMode, vertices: &[[f32; 8]]) -> bool {
+    if mode == SurfaceMode::Stars || vertices.is_empty() {
+        return false;
+    }
+    let (tris, rem) = vertices.as_chunks::<3>();
+    rem.is_empty()
+        && tris.iter().all(|tri| {
+            tri[0][..3] == tri[1][..3] || tri[1][..3] == tri[2][..3] || tri[0][..3] == tri[2][..3]
+        })
+}
+
+/// Fast hash of vertex X and Z coordinates (invariant under Y-only ULP rounding).
+fn xz_position_hash(vertices: &[[f32; 8]]) -> u64 {
+    const MUL: u64 = 0x9e37_79b9_7f4a_7c15;
+    let mut state = (vertices.len() as u64).wrapping_mul(MUL);
+    for v in vertices {
+        let xz = u64::from(v[0].to_bits()) | (u64::from(v[2].to_bits()) << 32);
+        state = (state.rotate_left(19) ^ xz).wrapping_mul(MUL);
+    }
+    state ^ (state >> 31)
+}
+
+/// `[min_y, max_y]` and sum of Y coordinates across all vertices.
+fn y_stats(vertices: &[[f32; 8]]) -> ([f32; 2], f64) {
+    let mut low = f32::MAX;
+    let mut high = f32::MIN;
+    let mut sum = 0.0f64;
+    for v in vertices {
+        low = low.min(v[1]);
+        high = high.max(v[1]);
+        sum += f64::from(v[1]);
+    }
+    if low <= high {
+        ([low, high], sum)
+    } else {
+        ([0., 0.], 0.0)
+    }
+}
+
+/// Refresh `degenerate` and `state_sorted` after a draw's vertices change.
+fn refresh_layout_state(surface: &mut GpuDraw, mode: SurfaceMode, vertices: &[[f32; 8]]) {
+    let degenerate = all_degenerate_triangles(mode, vertices);
+    surface.degenerate = degenerate;
+    if !surface.layout_eligible {
+        surface.state_sorted = false;
+        return;
+    }
+    if vertices.is_empty() || degenerate {
+        surface.state_sorted = true;
+        return;
+    }
+    let count = vertices.len() as u32;
+    if count != surface.original_count
+        || u64::from(count) * STATIC_STRIDE > surface.vertex_capacity
+        || xz_position_hash(vertices) != surface.xz_hash
+    {
+        surface.state_sorted = false;
+        return;
+    }
+    let ([low, high], sum) = y_stats(vertices);
+    let tol = 1e-3;
+    let sum_tol = (vertices.len() as f64) * 1e-4;
+    surface.state_sorted = (low - surface.original_y_bounds[0]).abs() <= tol
+        && (high - surface.original_y_bounds[1]).abs() <= tol
+        && (sum - surface.original_y_sum).abs() <= sum_tol;
+}
+
+/// Precomputed vertex geometry metadata collected in one pass during `prepare_with`.
+#[derive(Clone, Copy, Default)]
+struct DrawGeometryMeta {
+    all_finite: bool,
+    degenerate: bool,
+    xz_hash: u64,
+    y_bounds: [f32; 2],
+    y_sum: f64,
+}
+
+fn analyze_draw_geometry(
+    mode: SurfaceMode,
+    vertices: &[[f32; 8]],
+    need_layout_sig: bool,
+) -> DrawGeometryMeta {
+    if vertices.is_empty() {
+        return DrawGeometryMeta {
+            all_finite: true,
+            degenerate: false,
+            xz_hash: 0,
+            y_bounds: [0., 0.],
+            y_sum: 0.0,
+        };
+    }
+    let degenerate = all_degenerate_triangles(mode, vertices);
+    if !need_layout_sig {
+        return DrawGeometryMeta {
+            all_finite: false,
+            degenerate,
+            xz_hash: 0,
+            y_bounds: [0., 0.],
+            y_sum: 0.0,
+        };
+    }
+    const MUL: u64 = 0x9e37_79b9_7f4a_7c15;
+    let mut state = (vertices.len() as u64).wrapping_mul(MUL);
+    let mut low = f32::MAX;
+    let mut high = f32::MIN;
+    let mut sum = 0.0f64;
+    let mut all_finite = true;
+    for v in vertices {
+        let (x, y, z) = (v[0], v[1], v[2]);
+        all_finite &= x.is_finite() && y.is_finite() && z.is_finite();
+        let xz = u64::from(x.to_bits()) | (u64::from(z.to_bits()) << 32);
+        state = (state.rotate_left(19) ^ xz).wrapping_mul(MUL);
+        low = low.min(y);
+        high = high.max(y);
+        sum += f64::from(y);
+    }
+    let y_bounds = if low <= high { [low, high] } else { [0., 0.] };
+    DrawGeometryMeta {
+        all_finite,
+        degenerate,
+        xz_hash: state ^ (state >> 31),
+        y_bounds,
+        y_sum: sum,
+    }
+}
+
+/// Half-margin added around each triangle's 3D bounding box when checking
+/// whether two opaque draws could have coplanar or touching surfaces.
+const STATE_SORT_MARGIN: f32 = 0.25;
+const BVH_LEAF_SIZE: usize = 4;
+
+type Aabb = [[f32; 3]; 2];
+
+struct LayoutKey<'a> {
+    opaque: bool,
+    mode: SurfaceMode,
+    bind_id: u64,
+    vertices: &'a [[f32; 8]],
+}
+
+#[inline]
+fn boxes_overlap(a: &Aabb, b: &Aabb) -> bool {
+    a[0][0] <= b[1][0]
+        && b[0][0] <= a[1][0]
+        && a[0][1] <= b[1][1]
+        && b[0][1] <= a[1][1]
+        && a[0][2] <= b[1][2]
+        && b[0][2] <= a[1][2]
+}
+
+#[inline]
+fn box_extent_sum(b: &Aabb) -> f32 {
+    (b[1][0] - b[0][0]) + (b[1][1] - b[0][1]) + (b[1][2] - b[0][2])
+}
+
+#[derive(Clone, Copy)]
+struct BvhNode {
+    bbox: Aabb,
+    /// When `count > 0`, leaf covering `all_tris[first..first + count]`.
+    /// When `count == 0`, internal node with left child `node_idx + 1` and right child `first`.
+    first: u32,
+    count: u32,
+}
+
+fn build_bvh_node(tris: &mut [Aabb], first: u32, depth: u32, nodes: &mut Vec<BvhNode>) {
+    let first_box = tris[0];
+    let mut bmin = first_box[0];
+    let mut bmax = first_box[1];
+    let count = tris.len();
+    if count <= BVH_LEAF_SIZE {
+        for b in &tris[1..] {
+            bmin[0] = bmin[0].min(b[0][0]);
+            bmin[1] = bmin[1].min(b[0][1]);
+            bmin[2] = bmin[2].min(b[0][2]);
+            bmax[0] = bmax[0].max(b[1][0]);
+            bmax[1] = bmax[1].max(b[1][1]);
+            bmax[2] = bmax[2].max(b[1][2]);
+        }
+        nodes.push(BvhNode {
+            bbox: [bmin, bmax],
+            first,
+            count: count as u32,
+        });
+        return;
+    }
+    let mut cmin = [bmin[0] + bmax[0], bmin[1] + bmax[1], bmin[2] + bmax[2]];
+    let mut cmax = cmin;
+    for b in &tris[1..] {
+        bmin[0] = bmin[0].min(b[0][0]);
+        bmin[1] = bmin[1].min(b[0][1]);
+        bmin[2] = bmin[2].min(b[0][2]);
+        bmax[0] = bmax[0].max(b[1][0]);
+        bmax[1] = bmax[1].max(b[1][1]);
+        bmax[2] = bmax[2].max(b[1][2]);
+        let cx = b[0][0] + b[1][0];
+        let cy = b[0][1] + b[1][1];
+        let cz = b[0][2] + b[1][2];
+        cmin[0] = cmin[0].min(cx);
+        cmin[1] = cmin[1].min(cy);
+        cmin[2] = cmin[2].min(cz);
+        cmax[0] = cmax[0].max(cx);
+        cmax[1] = cmax[1].max(cy);
+        cmax[2] = cmax[2].max(cz);
+    }
+    let bbox = [bmin, bmax];
+    let mid = if depth >= 40 {
+        count / 2
+    } else {
+        let ext = [cmax[0] - cmin[0], cmax[1] - cmin[1], cmax[2] - cmin[2]];
+        let axis = if ext[0] >= ext[1] && ext[0] >= ext[2] {
+            0
+        } else if ext[1] >= ext[2] {
+            1
+        } else {
+            2
+        };
+        if ext[axis] > 0.0 {
+            let split_val = 0.5 * (cmin[axis] + cmax[axis]);
+            let mut i = 0;
+            let mut j = count;
+            while i < j {
+                if tris[i][0][axis] + tris[i][1][axis] < split_val {
+                    i += 1;
+                } else {
+                    j -= 1;
+                    tris.swap(i, j);
+                }
+            }
+            if i == 0 || i == count { count / 2 } else { i }
+        } else {
+            count / 2
+        }
+    };
+    let node_idx = nodes.len();
+    nodes.push(BvhNode {
+        bbox,
+        first: 0,
+        count: 0,
+    });
+    let (left, right) = tris.split_at_mut(mid);
+    build_bvh_node(left, first, depth + 1, nodes);
+    let right_idx = nodes.len() as u32;
+    nodes[node_idx].first = right_idx;
+    build_bvh_node(right, first + mid as u32, depth + 1, nodes);
+}
+
+fn bvhs_overlap(
+    tris: &[Aabb],
+    nodes: &[BvhNode],
+    root_a: u32,
+    root_b: u32,
+    overflow_stack: &mut Vec<(u32, u32)>,
+) -> bool {
+    let na0 = &nodes[root_a as usize];
+    let nb0 = &nodes[root_b as usize];
+    if na0.count > 0 && nb0.count > 0 {
+        let ta = &tris[na0.first as usize..(na0.first + na0.count) as usize];
+        let tb = &tris[nb0.first as usize..(nb0.first + nb0.count) as usize];
+        for ba in ta {
+            if !boxes_overlap(ba, &nb0.bbox) {
+                continue;
+            }
+            for bb in tb {
+                if boxes_overlap(ba, bb) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    let mut local = [(0u32, 0u32); 64];
+    let mut top = 1usize;
+    local[0] = (root_a, root_b);
+    overflow_stack.clear();
+
+    #[inline]
+    fn push_pair(
+        local: &mut [(u32, u32); 64],
+        top: &mut usize,
+        overflow: &mut Vec<(u32, u32)>,
+        pair: (u32, u32),
+    ) {
+        if *top < local.len() {
+            local[*top] = pair;
+            *top += 1;
+        } else {
+            overflow.push(pair);
+        }
+    }
+
+    loop {
+        let (ia, ib) = if let Some(pair) = overflow_stack.pop() {
+            pair
+        } else if top > 0 {
+            top -= 1;
+            local[top]
+        } else {
+            return false;
+        };
+        let na = &nodes[ia as usize];
+        let nb = &nodes[ib as usize];
+        match (na.count > 0, nb.count > 0) {
+            (true, true) => {
+                let ta = &tris[na.first as usize..(na.first + na.count) as usize];
+                let tb = &tris[nb.first as usize..(nb.first + nb.count) as usize];
+                for ba in ta {
+                    if !boxes_overlap(ba, &nb.bbox) {
+                        continue;
+                    }
+                    for bb in tb {
+                        if boxes_overlap(ba, bb) {
+                            return true;
+                        }
+                    }
+                }
+            }
+            (true, false) => {
+                let right = nb.first;
+                if boxes_overlap(&na.bbox, &nodes[right as usize].bbox) {
+                    push_pair(&mut local, &mut top, overflow_stack, (ia, right));
+                }
+                let left = ib + 1;
+                if boxes_overlap(&na.bbox, &nodes[left as usize].bbox) {
+                    push_pair(&mut local, &mut top, overflow_stack, (ia, left));
+                }
+            }
+            (false, true) => {
+                let right = na.first;
+                if boxes_overlap(&nodes[right as usize].bbox, &nb.bbox) {
+                    push_pair(&mut local, &mut top, overflow_stack, (right, ib));
+                }
+                let left = ia + 1;
+                if boxes_overlap(&nodes[left as usize].bbox, &nb.bbox) {
+                    push_pair(&mut local, &mut top, overflow_stack, (left, ib));
+                }
+            }
+            (false, false) => {
+                if box_extent_sum(&na.bbox) >= box_extent_sum(&nb.bbox) {
+                    let right = na.first;
+                    if boxes_overlap(&nodes[right as usize].bbox, &nb.bbox) {
+                        push_pair(&mut local, &mut top, overflow_stack, (right, ib));
+                    }
+                    let left = ia + 1;
+                    if boxes_overlap(&nodes[left as usize].bbox, &nb.bbox) {
+                        push_pair(&mut local, &mut top, overflow_stack, (left, ib));
+                    }
+                } else {
+                    let right = nb.first;
+                    if boxes_overlap(&na.bbox, &nodes[right as usize].bbox) {
+                        push_pair(&mut local, &mut top, overflow_stack, (ia, right));
+                    }
+                    let left = ib + 1;
+                    if boxes_overlap(&na.bbox, &nodes[left as usize].bbox) {
+                        push_pair(&mut local, &mut top, overflow_stack, (ia, left));
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Coplanar-safe draw order for a scene's non-empty draws.
+///
+/// Non-opaque draws keep their exact scene positions as barriers. Between two
+/// barriers, opaque depth-tested draws are grouped by `(mode, bind_id)` via
+/// topological sort while preserving the original relative order between:
+/// - any two draws of the same state, and
+/// - any two draws of different states that have a pair of non-degenerate
+///   triangles whose 3D bounding boxes overlap within `2 * margin`.
+fn layout_order(keys: &[LayoutKey<'_>], margin: f32) -> Vec<usize> {
+    let mut out = Vec::with_capacity(keys.len());
+    let mut run = Vec::new();
+    for (position, key) in keys.iter().enumerate() {
+        if key.opaque {
+            run.push(position);
+        } else {
+            out.extend(schedule_opaque_run(keys, &run, margin));
+            run.clear();
+            out.push(position);
+        }
+    }
+    out.extend(schedule_opaque_run(keys, &run, margin));
+    out
+}
+
+/// Find every cross-state draw pair `(a, b)` (`a < b`) in `run` that has at
+/// least one pair of non-degenerate triangles whose expanded 3D AABBs overlap.
+///
+/// Extracts expanded triangle AABBs into one flat array while computing draw
+/// bounds, runs draw-level sweep-and-prune on `min_x` to emit each overlapping
+/// cross-state draw pair once, then lazily builds compact per-draw BVHs inside
+/// one flat node array only for draws with at least one overlapping neighbour
+/// and runs exact dual-tree overlap tests.
+fn close_cross_state_pairs(
+    keys: &[LayoutKey<'_>],
+    run: &[usize],
+    group: &[usize],
+    margin: f32,
+) -> Vec<(u32, u32)> {
+    #[derive(Clone, Copy)]
+    struct SweepBox {
+        min_x: f32,
+        max_x: f32,
+        min_y: f32,
+        max_y: f32,
+        min_z: f32,
+        max_z: f32,
+        idx: u32,
+        group: u32,
+    }
+
+    let total_tri_cap: usize = run.iter().map(|&p| keys[p].vertices.len() / 3).sum();
+    let mut all_tris: Vec<Aabb> = Vec::with_capacity(total_tri_cap);
+    let mut tri_ranges: Vec<(u32, u32)> = Vec::with_capacity(run.len());
+    let mut active: Vec<SweepBox> = Vec::with_capacity(run.len());
+
+    for (i, &p) in run.iter().enumerate() {
+        let verts = keys[p].vertices;
+        let start = all_tris.len() as u32;
+        let mut lo = [f32::INFINITY; 3];
+        let mut hi = [f32::NEG_INFINITY; 3];
+        for tri in verts.as_chunks::<3>().0 {
+            if tri[0][..3] == tri[1][..3]
+                || tri[1][..3] == tri[2][..3]
+                || tri[0][..3] == tri[2][..3]
+            {
+                continue;
+            }
+            let tlo = [
+                tri[0][0].min(tri[1][0]).min(tri[2][0]) - margin,
+                tri[0][1].min(tri[1][1]).min(tri[2][1]) - margin,
+                tri[0][2].min(tri[1][2]).min(tri[2][2]) - margin,
+            ];
+            let thi = [
+                tri[0][0].max(tri[1][0]).max(tri[2][0]) + margin,
+                tri[0][1].max(tri[1][1]).max(tri[2][1]) + margin,
+                tri[0][2].max(tri[1][2]).max(tri[2][2]) + margin,
+            ];
+            lo[0] = lo[0].min(tlo[0]);
+            lo[1] = lo[1].min(tlo[1]);
+            lo[2] = lo[2].min(tlo[2]);
+            hi[0] = hi[0].max(thi[0]);
+            hi[1] = hi[1].max(thi[1]);
+            hi[2] = hi[2].max(thi[2]);
+            all_tris.push([tlo, thi]);
+        }
+        let count = all_tris.len() as u32 - start;
+        tri_ranges.push((start, count));
+        if count > 0 {
+            active.push(SweepBox {
+                min_x: lo[0],
+                max_x: hi[0],
+                min_y: lo[1],
+                max_y: hi[1],
+                min_z: lo[2],
+                max_z: hi[2],
+                idx: i as u32,
+                group: group[i] as u32,
+            });
+        }
+    }
+    if active.len() <= 1 {
+        return Vec::new();
+    }
+    active.sort_unstable_by(|a, b| a.min_x.total_cmp(&b.min_x));
+    let mut candidates: Vec<(u32, u32)> = Vec::new();
+    let mut needs_bvh = vec![false; run.len()];
+    let mut pairs: Vec<(u32, u32)> = Vec::new();
+    for i in 0..active.len() {
+        let a = active[i];
+        for &b in &active[i + 1..] {
+            if b.min_x > a.max_x {
+                break;
+            }
+            if a.group == b.group {
+                continue;
+            }
+            if a.min_z <= b.max_z && b.min_z <= a.max_z && a.min_y <= b.max_y && b.min_y <= a.max_y
+            {
+                let (da, db) = if a.idx < b.idx {
+                    (a.idx, b.idx)
+                } else {
+                    (b.idx, a.idx)
+                };
+                if tri_ranges[da as usize].1 == 1 && tri_ranges[db as usize].1 == 1 {
+                    pairs.push((da, db));
+                } else {
+                    needs_bvh[da as usize] = true;
+                    needs_bvh[db as usize] = true;
+                    candidates.push((da, db));
+                }
+            }
+        }
+    }
+    if !candidates.is_empty() {
+        let mut nodes: Vec<BvhNode> = Vec::with_capacity(all_tris.len() / 2 + run.len());
+        let mut roots = vec![u32::MAX; run.len()];
+        for i in 0..run.len() {
+            if needs_bvh[i] {
+                let (start, count) = tri_ranges[i];
+                roots[i] = nodes.len() as u32;
+                let s = start as usize;
+                let e = s + count as usize;
+                build_bvh_node(&mut all_tris[s..e], start, 0, &mut nodes);
+            }
+        }
+        let mut overflow = Vec::new();
+        for &(da, db) in &candidates {
+            if bvhs_overlap(
+                &all_tris,
+                &nodes,
+                roots[da as usize],
+                roots[db as usize],
+                &mut overflow,
+            ) {
+                pairs.push((da, db));
+            }
+        }
+    }
+    pairs.sort_unstable();
+    pairs
+}
+
+fn schedule_opaque_run(keys: &[LayoutKey<'_>], run: &[usize], margin: f32) -> Vec<usize> {
+    let n = run.len();
+    if n <= 1 {
+        return run.to_vec();
+    }
+    let mut state_ids: HashMap<(SurfaceMode, u64), usize> = HashMap::new();
+    let mut group_mode: Vec<SurfaceMode> = Vec::new();
+    let mut group = Vec::with_capacity(n);
+    for &pos in run {
+        let key = (keys[pos].mode, keys[pos].bind_id);
+        let id = *state_ids.entry(key).or_insert_with(|| {
+            let id = group_mode.len();
+            group_mode.push(key.0);
+            id
+        });
+        group.push(id);
+    }
+    let groups = group_mode.len();
+    if groups <= 1 {
+        return run.to_vec();
+    }
+    let pairs = close_cross_state_pairs(keys, run, &group, margin);
+    if pairs.is_empty() {
+        // No cross-state conflicts: every group is unblocked, so emit each
+        // group intact, chaining matching pipeline modes then earliest scene index.
+        let mut by_group: Vec<Vec<usize>> = vec![Vec::new(); groups];
+        for (i, &g) in group.iter().enumerate() {
+            by_group[g].push(run[i]);
+        }
+        let mut emitted = vec![false; groups];
+        let mut out = Vec::with_capacity(n);
+        let mut last_mode: Option<SurfaceMode> = None;
+        for _ in 0..groups {
+            let mut best: Option<usize> = None;
+            for g in 0..groups {
+                if emitted[g] {
+                    continue;
+                }
+                let matches_mode = last_mode == Some(group_mode[g]);
+                let take = match best {
+                    None => true,
+                    Some(prev) => matches_mode && last_mode != Some(group_mode[prev]),
+                };
+                if take {
+                    best = Some(g);
+                    if matches_mode {
+                        break;
+                    }
+                }
+            }
+            let g = best.expect("remaining group exists");
+            emitted[g] = true;
+            last_mode = Some(group_mode[g]);
+            out.extend_from_slice(&by_group[g]);
+        }
+        return out;
+    }
+    let mut successors: Vec<Vec<u32>> = vec![Vec::new(); n];
+    let mut waiting = vec![0u32; n];
+    let mut cross_waiting = vec![0u32; n];
+    let mut cross_blocked = vec![0usize; groups];
+    let mut last_in_group: Vec<Option<u32>> = vec![None; groups];
+    for (i, &g) in group.iter().enumerate() {
+        if let Some(prev) = last_in_group[g] {
+            successors[prev as usize].push(i as u32);
+            waiting[i] += 1;
+        }
+        last_in_group[g] = Some(i as u32);
+    }
+    for &(first, second) in &pairs {
+        let second_idx = second as usize;
+        successors[first as usize].push(second);
+        waiting[second_idx] += 1;
+        if cross_waiting[second_idx] == 0 {
+            cross_blocked[group[second_idx]] += 1;
+        }
+        cross_waiting[second_idx] += 1;
+    }
+
+    // Because nodes within each group form a strict linear chain in scene order,
+    // at most one node per group can have `waiting == 0` at any instant.
+    use std::cmp::Reverse;
+    let mut ready: Vec<Option<usize>> = vec![None; groups];
+    for i in 0..n {
+        if waiting[i] == 0 {
+            ready[group[i]] = Some(i);
+        }
+    }
+
+    let mut out = Vec::with_capacity(n);
+    let mut active: Option<usize> = None;
+    let mut last_mode: Option<SurfaceMode> = None;
+    while out.len() < n {
+        let g = match active {
+            Some(g) if ready[g].is_some() => g,
+            _ => {
+                // Pick the next ready state: prefer states with zero remaining
+                // cross-state blockers (so the entire state emits in one call),
+                // then matching pipeline mode, then earliest scene position.
+                let mut best = None;
+                for g in 0..groups {
+                    if let Some(first) = ready[g] {
+                        let key = (
+                            cross_blocked[g] == 0,
+                            last_mode == Some(group_mode[g]),
+                            Reverse(first),
+                        );
+                        if best.is_none_or(|(_, best_key)| key > best_key) {
+                            best = Some((g, key));
+                        }
+                    }
+                }
+                best.expect("conflict graph is a DAG (all edges go forward)")
+                    .0
+            }
+        };
+        active = Some(g);
+        last_mode = Some(group_mode[g]);
+        let node = ready[g].take().unwrap();
+        out.push(run[node]);
+        for &next in &successors[node] {
+            let next = next as usize;
+            if group[next] != g {
+                cross_waiting[next] -= 1;
+                if cross_waiting[next] == 0 {
+                    cross_blocked[group[next]] -= 1;
+                }
+            }
+            waiting[next] -= 1;
+            if waiting[next] == 0 {
+                ready[group[next]] = Some(next);
+            }
+        }
+    }
+    out
 }
 
 /// Optional CPU timings for command encoding (including finish) and queue submit.
@@ -541,6 +1438,11 @@ pub struct Renderer {
     ui_mmpx: bool,
     aspect_ui: bool,
     anisotropic_surface_sampler: Option<wgpu::Sampler>,
+    /// Submit-time opaque draw state sorting (enabled by default; override with
+    /// `OPENMT2001_STATE_SORT=0` or `set_state_sort`).
+    state_sort: Cell<bool>,
+    state_sort_margin: Cell<f32>,
+    submit_stats: Cell<SubmitStats>,
     /// Overlay passes are recorded into `batch` instead of being submitted one by one.
     batching: Cell<bool>,
     batch: RefCell<Option<PendingBatch>>,
@@ -587,6 +1489,17 @@ impl Renderer {
     /// Whether world-anchored screen markers need a canvas matching the world.
     pub fn aspect_ui_enabled(&self) -> bool {
         self.aspect_ui
+    }
+
+    fn texture_cache_bypassed(&self) -> bool {
+        #[cfg(any(test, feature = "capture"))]
+        {
+            self.bypass_texture_cache.get()
+        }
+        #[cfg(not(any(test, feature = "capture")))]
+        {
+            false
+        }
     }
 
     fn upload_primary(
@@ -1139,6 +2052,17 @@ impl Renderer {
             ui_mmpx: false,
             aspect_ui: false,
             anisotropic_surface_sampler: None,
+            state_sort: Cell::new(
+                std::env::var_os("OPENMT2001_STATE_SORT").is_none_or(|value| value != "0"),
+            ),
+            state_sort_margin: Cell::new(
+                std::env::var("OPENMT2001_STATE_SORT_MARGIN")
+                    .ok()
+                    .and_then(|value| value.parse().ok())
+                    .filter(|margin: &f32| margin.is_finite() && *margin >= 0.)
+                    .unwrap_or(STATE_SORT_MARGIN),
+            ),
+            submit_stats: Cell::default(),
             batching: Cell::new(false),
             batch: RefCell::new(None),
             #[cfg(any(test, feature = "capture"))]
@@ -1232,6 +2156,17 @@ impl Renderer {
         self.sample_count
     }
 
+    /// Enable or disable state-sorted submission of opaque draws in
+    /// `prepare_city` scenes (enabled by default unless `OPENMT2001_STATE_SORT=0`).
+    pub fn set_state_sort(&self, enabled: bool) {
+        self.state_sort.set(enabled);
+    }
+
+    /// Counters from the most recent `submit` pass.
+    pub fn last_submit_stats(&self) -> SubmitStats {
+        self.submit_stats.get()
+    }
+
     /// Vertices contain world position followed by diagnostic RGB color.
     /// A white 1x1 texture and zero UV preserve the solid-draw behavior.
     pub fn draw(
@@ -1285,25 +2220,81 @@ impl Renderer {
 
     /// Upload textures and geometry once. Subsequent frames can update vertex
     /// values and camera buffers without recreating image resources or bindings.
+    ///
+    /// Non-empty draws share one geometry buffer and one colour buffer per
+    /// scene (a draw that later outgrows its slot gets buffers of its own), and
+    /// empty draws allocate zero vertex/colour buffers, textures, or bindings
+    /// until an update supplies vertices.
     pub fn prepare(
         &self,
         draws: &[TexturedDraw<'_>],
         camera: [f32; 16],
         fog: Option<EyeFog>,
     ) -> Result<PreparedScene, String> {
+        self.prepare_with(draws, camera, fog, false)
+    }
+
+    /// `prepare` for a city scene whose draws follow the shared scene camera:
+    /// draws in the same camera class share one camera uniform slot, draws
+    /// with the same layout/camera/textures/sampler share one bind group, and
+    /// opaque depth-tested draws are laid out in coplanar-safe state order so
+    /// `submit` skips redundant state binds and coalesces adjacent draws.
+    pub fn prepare_city(
+        &self,
+        draws: &[TexturedDraw<'_>],
+        camera: [f32; 16],
+        fog: Option<EyeFog>,
+    ) -> Result<PreparedScene, String> {
+        self.prepare_with(draws, camera, fog, true)
+    }
+
+    #[allow(clippy::mutable_key_type)]
+    fn prepare_with(
+        &self,
+        draws: &[TexturedDraw<'_>],
+        camera: [f32; 16],
+        fog: Option<EyeFog>,
+        share_state: bool,
+    ) -> Result<PreparedScene, String> {
         if draws.is_empty() {
             return Ok(PreparedScene::default());
         }
-        // Static offsets preserve independent per-draw camera semantics while
-        // placing their uniforms in one upload allocation. No dynamic shader
-        // binding or pipeline layout change is needed.
         let alignment = self
             .device
             .limits()
             .min_uniform_buffer_offset_alignment
             .max(1) as usize;
         let stride = 96usize.div_ceil(alignment) * alignment;
-        let bytes = draws
+
+        // Map each draw to a camera slot. `prepare` keeps independent per-draw
+        // slots; `prepare_city` shares slots across draws of the same fog class
+        // that follow the scene camera, enabling shared bind groups.
+        let mut slot_of = Vec::with_capacity(draws.len());
+        let mut slot_draws: Vec<usize> = Vec::new();
+        let mut slot_shared: Vec<bool> = Vec::new();
+        let mut shared_slots: HashMap<CameraClass, usize> = HashMap::new();
+        for (index, draw) in draws.iter().enumerate() {
+            let class = if share_state && draw.view_projection.is_none() {
+                shared_camera_class(draw.mode)
+            } else {
+                None
+            };
+            let slot = match class.and_then(|c| shared_slots.get(&c).copied()) {
+                Some(slot) => slot,
+                None => {
+                    let slot = slot_draws.len();
+                    slot_draws.push(index);
+                    slot_shared.push(class.is_some());
+                    if let Some(c) = class {
+                        shared_slots.insert(c, slot);
+                    }
+                    slot
+                }
+            };
+            slot_of.push(slot);
+        }
+
+        let bytes = slot_draws
             .len()
             .checked_mul(stride)
             .ok_or("camera uniform allocation overflow")?;
@@ -1311,9 +2302,10 @@ impl Renderer {
             return Err("camera uniform allocation exceeds device limits".into());
         }
         let mut uniforms = vec![0u8; bytes];
-        for (index, draw) in draws.iter().enumerate() {
+        for (slot, &index) in slot_draws.iter().enumerate() {
+            let draw = &draws[index];
             let values = camera_uniform(draw.mode, draw.view_projection.unwrap_or(camera), fog)?;
-            uniforms[index * stride..index * stride + 96]
+            uniforms[slot * stride..slot * stride + 96]
                 .copy_from_slice(bytemuck::cast_slice(&values));
         }
         let uniform = self
@@ -1325,38 +2317,259 @@ impl Renderer {
                     | wgpu::BufferUsages::COPY_DST
                     | wgpu::BufferUsages::COPY_SRC,
             });
-        // One buffer holds every draw's colours, so a relight can rewrite them
-        // with a few large copies; each draw reads its own slot of it.
-        let mut slots = Vec::with_capacity(draws.len());
-        let mut colour_bytes = 0u64;
+
         for draw in draws {
             validate_expansion(draw)?;
-            let size = draw.vertices.len() as u64 * COLOUR_STRIDE;
-            slots.push((colour_bytes, size));
-            colour_bytes += size;
+            if draw.vertices.is_empty() {
+                self.validate_draw_textures(draw)?;
+            }
         }
-        let shared = self.stream_buffer("retained scene colours", colour_bytes, |bytes| {
-            let mut bytes = bytes;
-            for (draw, &(offset, size)) in draws.iter().zip(&slots) {
-                if size != 0 {
-                    write_colours(draw, bytes.slice(offset as usize..(offset + size) as usize));
+
+        // Create GPU resources only for non-empty draws. Keep a per-call memo
+        // keyed by borrowed slice pointer so repeated textures within this
+        // snapshot skip TextureCache scanning and byte comparisons.
+        let mut bind_cache = Arc::new(BindCache::default());
+        let mut tex_memo: Option<TextureSliceMemo> =
+            (!self.texture_cache_bypassed()).then(HashMap::new);
+        let mut resources: Vec<Option<DrawResources>> = vec![None; draws.len()];
+        for (index, draw) in draws.iter().enumerate() {
+            if !draw.vertices.is_empty() {
+                resources[index] = Some(self.create_draw_resources_in(
+                    draw,
+                    &uniform,
+                    (slot_of[index] * stride) as u64,
+                    share_state.then_some(&mut bind_cache),
+                    tex_memo.as_mut(),
+                )?);
+            }
+        }
+
+        // Single-pass vertex geometry analysis (finiteness, degeneracy, and
+        // layout-invalidation signature) reused by both `layout_order` and
+        // `GpuDraw` construction.
+        let mut geom_meta: Vec<DrawGeometryMeta> = Vec::with_capacity(draws.len());
+        for draw in draws {
+            let need_sig = share_state
+                && !draw.vertices.is_empty()
+                && opaque_depth_tested(draw.mode)
+                && draw.view_projection.is_none();
+            geom_meta.push(analyze_draw_geometry(draw.mode, draw.vertices, need_sig));
+        }
+
+        // Compute buffer layout order: in `prepare_city`, non-empty opaque
+        // depth-tested draws are grouped by state within each opaque run while
+        // preserving coplanar draw order.
+        let order: Vec<usize> = if share_state {
+            let present: Vec<usize> = (0..draws.len())
+                .filter(|&index| resources[index].is_some())
+                .collect();
+            let keys: Vec<LayoutKey<'_>> = present
+                .iter()
+                .map(|&index| LayoutKey {
+                    opaque: opaque_depth_tested(draws[index].mode)
+                        && draws[index].view_projection.is_none()
+                        && geom_meta[index].all_finite,
+                    mode: draws[index].mode,
+                    bind_id: resources[index].as_ref().map_or(0, |r| r.bind_id),
+                    vertices: draws[index].vertices,
+                })
+                .collect();
+            layout_order(&keys, self.state_sort_margin.get())
+                .into_iter()
+                .map(|position| present[position])
+                .collect()
+        } else {
+            (0..draws.len())
+                .filter(|&index| !draws[index].vertices.is_empty())
+                .collect()
+        };
+
+        let mut layout_rank = vec![0u32; draws.len()];
+        let mut slots = vec![(0u64, 0u64, 0u64, 0u64); draws.len()];
+        let (mut vertex_bytes, mut colour_bytes) = (0u64, 0u64);
+        for (rank, &index) in order.iter().enumerate() {
+            layout_rank[index] = rank as u32;
+            let count = draws[index].vertices.len() as u64;
+            let v_size = count * STATIC_STRIDE;
+            let c_size = count * COLOUR_STRIDE;
+            slots[index] = (vertex_bytes, v_size, colour_bytes, c_size);
+            vertex_bytes += v_size;
+            colour_bytes += c_size;
+        }
+
+        let limit = self.device.limits().max_buffer_size;
+        let (shared_vertices, shared_colours) = if vertex_bytes > 0
+            && vertex_bytes <= limit
+            && colour_bytes > 0
+            && colour_bytes <= limit
+        {
+            // Map both buffers together and write each draw's static and
+            // colour streams back-to-back so `draw.vertices` stays hot in L1.
+            let vbuf = self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("retained scene vertices"),
+                size: vertex_bytes,
+                usage: wgpu::BufferUsages::VERTEX
+                    | wgpu::BufferUsages::COPY_DST
+                    | wgpu::BufferUsages::COPY_SRC,
+                mapped_at_creation: true,
+            });
+            let cbuf = self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("retained scene colours"),
+                size: colour_bytes,
+                usage: wgpu::BufferUsages::VERTEX
+                    | wgpu::BufferUsages::COPY_DST
+                    | wgpu::BufferUsages::COPY_SRC,
+                mapped_at_creation: true,
+            });
+            {
+                let mut vrange = vbuf
+                    .get_mapped_range_mut(..)
+                    .map_err(|error| format!("map new vertex buffer: {error:?}"))?;
+                let mut crange = cbuf
+                    .get_mapped_range_mut(..)
+                    .map_err(|error| format!("map new vertex buffer: {error:?}"))?;
+                let mut vbytes = vrange.slice(..);
+                let mut cbytes = crange.slice(..);
+                for &index in &order {
+                    let (v_off, v_size, c_off, c_size) = slots[index];
+                    if v_size != 0 {
+                        write_static(
+                            &draws[index],
+                            vbytes.slice(v_off as usize..(v_off + v_size) as usize),
+                        );
+                        write_colours(
+                            &draws[index],
+                            cbytes.slice(c_off as usize..(c_off + c_size) as usize),
+                        );
+                    }
                 }
             }
-        })?;
+            vbuf.unmap();
+            cbuf.unmap();
+            (Some(vbuf), Some(cbuf))
+        } else {
+            let sv = if vertex_bytes > 0 && vertex_bytes <= limit {
+                Some(
+                    self.stream_buffer("retained scene vertices", vertex_bytes, |bytes| {
+                        let mut bytes = bytes;
+                        for &index in &order {
+                            let (offset, size, _, _) = slots[index];
+                            if size != 0 {
+                                write_static(
+                                    &draws[index],
+                                    bytes.slice(offset as usize..(offset + size) as usize),
+                                );
+                            }
+                        }
+                    })?,
+                )
+            } else {
+                None
+            };
+            let sc = if colour_bytes > 0 && colour_bytes <= limit {
+                Some(
+                    self.stream_buffer("retained scene colours", colour_bytes, |bytes| {
+                        let mut bytes = bytes;
+                        for &index in &order {
+                            let (_, _, offset, size) = slots[index];
+                            if size != 0 {
+                                write_colours(
+                                    &draws[index],
+                                    bytes.slice(offset as usize..(offset + size) as usize),
+                                );
+                            }
+                        }
+                    })?,
+                )
+            } else {
+                None
+            };
+            (sv, sc)
+        };
+
         let mut prepared = Vec::with_capacity(draws.len());
         for (index, draw) in draws.iter().enumerate() {
-            let (offset, size) = slots[index];
-            prepared.push(self.upload_draw_in(
-                draw,
-                uniform.clone(),
-                (index * stride) as u64,
-                Some((shared.clone(), offset, size)),
-            )?);
+            let camera_offset = (slot_of[index] * stride) as u64;
+            let shared_camera = slot_shared[slot_of[index]];
+            let (v_off, v_size, c_off, c_size) = slots[index];
+            let (vertices, vertex_offset, vertex_capacity, colours, colour_offset, colour_capacity) =
+                if draw.vertices.is_empty() {
+                    (None, 0, 0, None, 0, 0)
+                } else {
+                    let (vertices, vertex_offset, vertex_capacity) = match &shared_vertices {
+                        Some(buf) => (Some(buf.clone()), v_off, v_size),
+                        None => {
+                            let buf =
+                                self.stream_buffer("textured scene vertices", v_size, |bytes| {
+                                    write_static(draw, bytes);
+                                })?;
+                            (Some(buf), 0, v_size)
+                        }
+                    };
+                    let (colours, colour_offset, colour_capacity) = match &shared_colours {
+                        Some(buf) => (Some(buf.clone()), c_off, c_size),
+                        None => {
+                            let buf =
+                                self.stream_buffer("textured scene colours", c_size, |bytes| {
+                                    write_colours(draw, bytes);
+                                })?;
+                            (Some(buf), 0, c_size)
+                        }
+                    };
+                    (
+                        vertices,
+                        vertex_offset,
+                        vertex_capacity,
+                        colours,
+                        colour_offset,
+                        colour_capacity,
+                    )
+                };
+            let meta = geom_meta[index];
+            let state_sorted = share_state
+                && !draw.vertices.is_empty()
+                && opaque_depth_tested(draw.mode)
+                && draw.view_projection.is_none()
+                && meta.all_finite;
+            let gpu = GpuDraw {
+                camera: uniform.clone(),
+                camera_offset,
+                shared_camera,
+                pixel_centre: std::sync::atomic::AtomicU64::new(NO_PIXEL_CENTRE),
+                mode: draw.mode,
+                world_overlay: false,
+                vertices,
+                vertex_offset,
+                vertex_capacity,
+                colours,
+                colour_offset,
+                colour_capacity,
+                count: draw.vertices.len() as u32,
+                resources: resources[index].take(),
+                layout_eligible: state_sorted,
+                state_sorted,
+                degenerate: meta.degenerate,
+                layout_rank: layout_rank[index],
+                original_count: if state_sorted {
+                    draw.vertices.len() as u32
+                } else {
+                    0
+                },
+                xz_hash: if state_sorted { meta.xz_hash } else { 0 },
+                original_y_bounds: if state_sorted {
+                    meta.y_bounds
+                } else {
+                    [0., 0.]
+                },
+                original_y_sum: if state_sorted { meta.y_sum } else { 0.0 },
+            };
+            prepared.push(gpu);
         }
         Ok(PreparedScene {
             draws: prepared,
             generation: self.settings_generation,
             light_table: None,
+            bind_cache,
         })
     }
 
@@ -1527,16 +2740,33 @@ impl Renderer {
         }
         let mut updates = Vec::with_capacity(draws.len());
         for (index, draw) in draws.iter().enumerate() {
-            let primary = self.upload_primary(draw)?;
-            let secondary = draw
-                .secondary
-                .as_ref()
-                .map(|image| self.upload_secondary(draw.mode, image))
+            if draw.vertices.is_empty() {
+                validate_expansion(draw)?;
+                self.validate_draw_textures(draw)?;
+                if scene.draws[index].mode == draw.mode {
+                    if scene.draws[index].count != 0 {
+                        updates.push((index, *draw));
+                    }
+                    continue;
+                }
+            }
+            let primary = (!draw.vertices.is_empty())
+                .then(|| self.upload_primary(draw))
                 .transpose()?;
+            let secondary = (!draw.vertices.is_empty())
+                .then(|| {
+                    draw.secondary
+                        .as_ref()
+                        .map(|image| self.upload_secondary(draw.mode, image))
+                        .transpose()
+                })
+                .transpose()?
+                .flatten();
             let old = &scene.draws[index];
-            if old.mode == draw.mode
-                && old.texture == primary.0
-                && old.secondary.as_ref().map(|image| &image.0)
+            if let (Some(primary), Some(res)) = (&primary, &old.resources)
+                && old.mode == draw.mode
+                && res.texture == primary.0
+                && res.secondary.as_ref().map(|image| &image.0)
                     == secondary.as_ref().map(|image| &image.0)
             {
                 updates.push((index, *draw));
@@ -1669,10 +2899,10 @@ impl Renderer {
     ) -> Result<(), String> {
         let caller = std::panic::Location::caller();
         let needed = draw.vertices.len() as u64 * STATIC_STRIDE;
-        let surface = scene
-            .draws
-            .get_mut(index)
-            .ok_or("missing retained surface")?;
+        let PreparedScene {
+            draws, bind_cache, ..
+        } = scene;
+        let surface = draws.get_mut(index).ok_or("missing retained surface")?;
         if !retained_material_compatible(surface.mode, draw.mode) {
             report_surface_repair(
                 caller,
@@ -1695,27 +2925,44 @@ impl Renderer {
             let world_overlay = surface.world_overlay;
             let mut rebuilt = self.upload_draw(draw, uniform, 0)?;
             rebuilt.world_overlay = world_overlay;
-            scene.draws[index] = rebuilt;
+            draws[index] = rebuilt;
             return Ok(());
         }
-        if needed > surface.vertices.size() {
-            let size = needed.max(surface.vertices.size().saturating_mul(2));
-            report_surface_repair(
-                caller,
-                index,
-                &format!(
-                    "needs {needed} vertex bytes but holds {}, growing to {size}",
-                    surface.vertices.size()
-                ),
-            );
-            surface.vertices = self.vertex_stream("grown retained vertices", size);
-        }
-        self.grow_colours(surface, draw.vertices.len() as u64 * COLOUR_STRIDE, true);
         validate_expansion(draw)?;
         let values = camera_uniform(draw.mode, draw.view_projection.unwrap_or(camera), fog)?;
-        if let Some(secondary) = self.retained_facade_image(draw)? {
-            self.bind_retained_facade(surface, secondary);
+        if draw.vertices.is_empty() {
+            self.validate_draw_textures(draw)?;
+        } else {
+            let cache = surface.shared_camera.then_some(bind_cache);
+            if surface.resources.is_none() {
+                surface.resources = Some(self.create_draw_resources(
+                    draw,
+                    &surface.camera,
+                    surface.camera_offset,
+                    cache,
+                )?);
+            } else if let Some(secondary) = self.retained_facade_image(draw)? {
+                self.bind_retained_facade_in(surface, secondary, cache);
+            }
+            if needed > surface.vertex_capacity {
+                let size = needed.max(surface.vertex_capacity.saturating_mul(2));
+                report_surface_repair(
+                    caller,
+                    index,
+                    &format!(
+                        "needs {needed} vertex bytes but holds {}, growing to {size}",
+                        surface.vertex_capacity
+                    ),
+                );
+                surface.vertices = Some(self.vertex_stream("grown retained vertices", size));
+                surface.vertex_offset = 0;
+                surface.vertex_capacity = size;
+                surface.layout_eligible = false;
+                surface.state_sorted = false;
+            }
+            self.grow_colours(surface, draw.vertices.len() as u64 * COLOUR_STRIDE, true);
         }
+        refresh_layout_state(surface, draw.mode, draw.vertices);
         surface.mode = draw.mode;
         self.write_checked(
             &surface.camera,
@@ -1723,7 +2970,9 @@ impl Renderer {
             bytemuck::cast_slice(&values),
         );
         surface.forget_pixel_centre();
-        self.write_vertices(surface, draw);
+        if !draw.vertices.is_empty() {
+            self.write_vertices(surface, draw);
+        }
         surface.count = draw.vertices.len() as u32;
         Ok(())
     }
@@ -1758,20 +3007,35 @@ impl Renderer {
         index: usize,
         draw: &TexturedDraw<'_>,
     ) -> Result<(), String> {
-        let surface = scene
-            .draws
-            .get_mut(index)
-            .ok_or("missing retained surface")?;
+        let PreparedScene {
+            draws, bind_cache, ..
+        } = scene;
+        let surface = draws.get_mut(index).ok_or("missing retained surface")?;
         if !retained_material_compatible(surface.mode, draw.mode) {
             return Err("dynamic surface material changed".into());
         }
         validate_expansion(draw)?;
-        if let Some(secondary) = self.retained_facade_image(draw)? {
-            self.bind_retained_facade(surface, secondary);
+        if draw.vertices.is_empty() {
+            self.validate_draw_textures(draw)?;
+        } else {
+            let cache = surface.shared_camera.then_some(bind_cache);
+            if surface.resources.is_none() {
+                surface.resources = Some(self.create_draw_resources(
+                    draw,
+                    &surface.camera,
+                    surface.camera_offset,
+                    cache,
+                )?);
+            } else if let Some(secondary) = self.retained_facade_image(draw)? {
+                self.bind_retained_facade_in(surface, secondary, cache);
+            }
         }
         surface.mode = draw.mode;
         self.grow_streams(surface, draw.vertices.len() as u64, false);
-        self.write_vertices(surface, draw);
+        refresh_layout_state(surface, draw.mode, draw.vertices);
+        if !draw.vertices.is_empty() {
+            self.write_vertices(surface, draw);
+        }
         surface.count = draw.vertices.len() as u32;
         Ok(())
     }
@@ -1793,10 +3057,14 @@ impl Renderer {
         let Some(size) = wgpu::BufferSize::new(draw.vertices.len() as u64 * COLOUR_STRIDE) else {
             return Ok(());
         };
-        self.flush_if_pending_reads(&surface.colours, surface.colour_offset, size.get());
+        let colours = surface
+            .colours
+            .as_ref()
+            .ok_or("colour stream missing for non-empty draw")?;
+        self.flush_if_pending_reads(colours, surface.colour_offset, size.get());
         let mut view = self
             .queue
-            .write_buffer_with(&surface.colours, surface.colour_offset, size)
+            .write_buffer_with(colours, surface.colour_offset, size)
             .ok_or("colour stream smaller than the draw")?;
         write_colours(draw, view.slice(..));
         Ok(())
@@ -1857,17 +3125,15 @@ impl Renderer {
                 label: Some("batched colour copies"),
             });
         // Draws sharing one destination buffer whose slots are back to back
-        // (prepare lays them out in draw order) copy as a single run.
+        // copy as a single run.
         let mut run: Option<(usize, u64, u64, u64)> = None; // (draw, source, destination, size)
         let flush = |run: Option<(usize, u64, u64, u64)>, encoder: &mut wgpu::CommandEncoder| {
             if let Some((index, source, destination, size)) = run {
-                encoder.copy_buffer_to_buffer(
-                    &upload,
-                    source,
-                    &scene.draws[index].colours,
-                    destination,
-                    size,
-                );
+                let dst = scene.draws[index]
+                    .colours
+                    .as_ref()
+                    .expect("non-empty draw holds colour buffer");
+                encoder.copy_buffer_to_buffer(&upload, source, dst, destination, size);
             }
         };
         for &(index, _, offset, size) in &eligible {
@@ -1902,6 +3168,22 @@ impl Renderer {
         })
     }
 
+    /// Grow the geometry stream to hold `bytes` (doubling when asked).
+    fn grow_vertices(&self, surface: &mut GpuDraw, bytes: u64, double: bool) {
+        if bytes > surface.vertex_capacity {
+            let size = if double {
+                bytes.max(surface.vertex_capacity.saturating_mul(2))
+            } else {
+                bytes
+            };
+            surface.vertices = Some(self.vertex_stream("live population vertices", size));
+            surface.vertex_offset = 0;
+            surface.vertex_capacity = size;
+            surface.layout_eligible = false;
+            surface.state_sorted = false;
+        }
+    }
+
     /// Grow the colour stream to hold `bytes` (doubling when asked).
     fn grow_colours(&self, surface: &mut GpuDraw, bytes: u64, double: bool) {
         if bytes > surface.colour_capacity {
@@ -1910,7 +3192,7 @@ impl Renderer {
             } else {
                 bytes
             };
-            surface.colours = self.vertex_stream("grown retained colours", size);
+            surface.colours = Some(self.vertex_stream("grown retained colours", size));
             surface.colour_offset = 0;
             surface.colour_capacity = size;
         }
@@ -1918,15 +3200,7 @@ impl Renderer {
 
     /// Grow both streams to hold `vertices` vertices.
     fn grow_streams(&self, surface: &mut GpuDraw, vertices: u64, double: bool) {
-        let bytes = vertices * STATIC_STRIDE;
-        if bytes > surface.vertices.size() {
-            let size = if double {
-                bytes.max(surface.vertices.size().saturating_mul(2))
-            } else {
-                bytes
-            };
-            surface.vertices = self.vertex_stream("live population vertices", size);
-        }
+        self.grow_vertices(surface, vertices * STATIC_STRIDE, double);
         self.grow_colours(surface, vertices * COLOUR_STRIDE, double);
     }
 
@@ -1961,44 +3235,63 @@ impl Renderer {
 
     /// New geometry and colour streams holding the draw's vertices, written
     /// straight into the buffers' mapped memory.
-    fn vertex_buffers(
-        &self,
-        draw: &TexturedDraw<'_>,
-    ) -> Result<(wgpu::Buffer, wgpu::Buffer), String> {
+    fn vertex_buffers(&self, draw: &TexturedDraw<'_>) -> Result<StreamSlots, String> {
         validate_expansion(draw)?;
+        if draw.vertices.is_empty() {
+            return Ok(StreamSlots {
+                vertices: None,
+                vertex_offset: 0,
+                vertex_capacity: 0,
+                colours: None,
+                colour_offset: 0,
+                colour_capacity: 0,
+            });
+        }
         let vertices = draw.vertices.len() as u64;
-        Ok((
-            self.stream_buffer(
-                "textured scene vertices",
-                vertices * STATIC_STRIDE,
-                |bytes| write_static(draw, bytes),
-            )?,
-            self.stream_buffer(
-                "textured scene colours",
-                vertices * COLOUR_STRIDE,
-                |bytes| write_colours(draw, bytes),
-            )?,
-        ))
+        let v_size = vertices * STATIC_STRIDE;
+        let c_size = vertices * COLOUR_STRIDE;
+        Ok(StreamSlots {
+            vertices: Some(
+                self.stream_buffer("textured scene vertices", v_size, |bytes| {
+                    write_static(draw, bytes)
+                })?,
+            ),
+            vertex_offset: 0,
+            vertex_capacity: v_size,
+            colours: Some(
+                self.stream_buffer("textured scene colours", c_size, |bytes| {
+                    write_colours(draw, bytes)
+                })?,
+            ),
+            colour_offset: 0,
+            colour_capacity: c_size,
+        })
     }
 
-    /// Write a validated draw's vertices into both streams of `surface`,
+    /// Write a validated non-empty draw's vertices into both streams of `surface`,
     /// straight into the queue's staging memory rather than through a
     /// temporary `Vec` that `write_buffer` would copy again.
     fn write_vertices(&self, surface: &GpuDraw, draw: &TexturedDraw<'_>) {
         let vertices = draw.vertices.len() as u64;
+        if vertices == 0 {
+            return;
+        }
+        let vbuf = surface
+            .vertices
+            .as_ref()
+            .expect("non-empty draw holds geometry buffer");
+        let cbuf = surface
+            .colours
+            .as_ref()
+            .expect("non-empty draw holds colour buffer");
         for (buffer, offset, stride, write) in [
             (
-                &surface.vertices,
-                0,
+                vbuf,
+                surface.vertex_offset,
                 STATIC_STRIDE,
                 write_static as fn(&TexturedDraw<'_>, wgpu::WriteOnly<'_, [u8]>),
             ),
-            (
-                &surface.colours,
-                surface.colour_offset,
-                COLOUR_STRIDE,
-                write_colours,
-            ),
+            (cbuf, surface.colour_offset, COLOUR_STRIDE, write_colours),
         ] {
             let Some(size) = wgpu::BufferSize::new(vertices * stride) else {
                 continue;
@@ -2039,7 +3332,10 @@ impl Renderer {
         let mut geometry = Vec::<[u32; 9]>::new();
         let mut colours = Vec::<[f32; 6]>::new();
         let mut copies = Vec::with_capacity(updates.len());
+        let mut materialized: Vec<(usize, DrawResources)> = Vec::new();
+        let mut materialized_indices: HashSet<usize> = HashSet::new();
         let mut facades = Vec::new();
+        let mut batch_cache = Arc::new(BindCache::default());
         for (index, draw) in updates {
             let surface = scene.draws.get(*index).ok_or("missing retained surface")?;
             if !retained_material_compatible(surface.mode, draw.mode) {
@@ -2050,7 +3346,19 @@ impl Renderer {
                 geometry.len() as u64 * STATIC_STRIDE,
                 colours.len() as u64 * COLOUR_STRIDE,
             );
-            if let Some(secondary) = self.retained_facade_image(draw)? {
+            if draw.vertices.is_empty() {
+                self.validate_draw_textures(draw)?;
+            } else if surface.resources.is_none() && !materialized_indices.contains(index) {
+                let cache = surface.shared_camera.then_some(&mut batch_cache);
+                let res = self.create_draw_resources(
+                    draw,
+                    &surface.camera,
+                    surface.camera_offset,
+                    cache,
+                )?;
+                materialized.push((*index, res));
+                materialized_indices.insert(*index);
+            } else if let Some(secondary) = self.retained_facade_image(draw)? {
                 facades.push((*index, secondary));
             }
             if !oversized {
@@ -2075,14 +3383,32 @@ impl Renderer {
             return Ok(());
         }
         for (index, draw) in updates {
-            scene.draws[*index].mode = draw.mode;
+            let surface = &mut scene.draws[*index];
+            surface.mode = draw.mode;
         }
-        for (index, secondary) in facades {
-            self.bind_retained_facade(&mut scene.draws[index], secondary);
+        for (index, res) in materialized {
+            scene.draws[index].resources = Some(res);
         }
-        for &(index, count, _) in &copies {
-            let surface = &mut scene.draws[index];
+        if !batch_cache.0.is_empty() {
+            Arc::make_mut(&mut scene.bind_cache)
+                .0
+                .extend(batch_cache.0.iter().map(|(k, v)| (k.clone(), v.clone())));
+        }
+        {
+            let PreparedScene {
+                draws, bind_cache, ..
+            } = scene;
+            for (index, secondary) in facades {
+                let surface = &mut draws[index];
+                let cache = surface.shared_camera.then_some(&mut *bind_cache);
+                self.bind_retained_facade_in(surface, secondary, cache);
+            }
+        }
+        for (index, draw) in updates {
+            let surface = &mut scene.draws[*index];
+            let count = draw.vertices.len() as u32;
             self.grow_streams(surface, u64::from(count), false);
+            refresh_layout_state(surface, draw.mode, draw.vertices);
             surface.count = count;
         }
         if geometry.is_empty() {
@@ -2114,17 +3440,25 @@ impl Renderer {
             let surface = &scene.draws[index];
             let vertices = u64::from(count);
             if vertices != 0 {
+                let vbuf = surface
+                    .vertices
+                    .as_ref()
+                    .expect("non-empty draw holds geometry buffer");
+                let cbuf = surface
+                    .colours
+                    .as_ref()
+                    .expect("non-empty draw holds colour buffer");
                 encoder.copy_buffer_to_buffer(
                     &geometry_upload,
                     geometry_offset,
-                    &surface.vertices,
-                    0,
+                    vbuf,
+                    surface.vertex_offset,
                     vertices * STATIC_STRIDE,
                 );
                 encoder.copy_buffer_to_buffer(
                     &colour_upload,
                     colour_offset,
-                    &surface.colours,
+                    cbuf,
                     surface.colour_offset,
                     vertices * COLOUR_STRIDE,
                 );
@@ -2156,8 +3490,16 @@ impl Renderer {
             return Ok(());
         }
         let mut bytes = vec![0u8; first.camera.size() as usize];
+        let mut last: Option<(SurfaceMode, [f32; 16], [f32; 24])> = None;
         for (draw, &camera) in scene.draws.iter().zip(cameras) {
-            let values = camera_uniform(draw.mode, camera, fog)?;
+            let values = match last {
+                Some((mode, cam, vals)) if mode == draw.mode && cam == camera => vals,
+                _ => {
+                    let vals = camera_uniform(draw.mode, camera, fog)?;
+                    last = Some((draw.mode, camera, vals));
+                    vals
+                }
+            };
             let offset = draw.camera_offset as usize;
             bytes[offset..offset + 96].copy_from_slice(bytemuck::cast_slice(&values));
         }
@@ -2220,22 +3562,74 @@ impl Renderer {
         self.upload_secondary(draw.mode, image).map(Some)
     }
 
-    fn bind_retained_facade(
+    #[allow(clippy::mutable_key_type)]
+    fn bind_retained_facade_in(
         &self,
         surface: &mut GpuDraw,
         secondary: (wgpu::Texture, wgpu::TextureView),
+        cache: Option<&mut Arc<BindCache>>,
     ) {
-        let sampler = self.sampler_for_textures(surface.mode, &surface.texture, Some(&secondary.0));
-        if surface
+        let Some(res) = surface.resources.as_mut() else {
+            return;
+        };
+        let sampler = self.sampler_for_textures(surface.mode, &res.texture, Some(&secondary.0));
+        if res
             .secondary
             .as_ref()
             .is_some_and(|old| old.0 == secondary.0)
-            && surface.sampler == *sampler
+            && res.sampler == *sampler
         {
             return;
         }
-        surface.sampler = sampler.clone();
-        surface.bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+        res.sampler = sampler.clone();
+        let key: BindKey = (
+            Group0Layout::Facade,
+            surface.camera_offset,
+            res.texture.clone(),
+            res.sampler.clone(),
+            Some(secondary.0.clone()),
+        );
+        if let Some(cache) = cache {
+            if let Some((group, id)) = cache.0.get(&key) {
+                res.bind_group = group.clone();
+                res.bind_id = *id;
+                res.secondary = Some(secondary);
+                return;
+            }
+            let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("retained facade texture bindings"),
+                layout: &self.facade_pipeline.get_bind_group_layout(0),
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                            buffer: &surface.camera,
+                            offset: surface.camera_offset,
+                            size: std::num::NonZeroU64::new(96),
+                        }),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(&res.texture_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::Sampler(&res.sampler),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: wgpu::BindingResource::TextureView(&secondary.1),
+                    },
+                ],
+            });
+            let id = new_bind_id();
+            Arc::make_mut(cache).0.insert(key, (group.clone(), id));
+            res.bind_group = group;
+            res.bind_id = id;
+            res.secondary = Some(secondary);
+            return;
+        }
+        res.bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("retained facade texture bindings"),
             layout: &self.facade_pipeline.get_bind_group_layout(0),
             entries: &[
@@ -2249,11 +3643,11 @@ impl Renderer {
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&surface.texture_view),
+                    resource: wgpu::BindingResource::TextureView(&res.texture_view),
                 },
                 wgpu::BindGroupEntry {
                     binding: 2,
-                    resource: wgpu::BindingResource::Sampler(&surface.sampler),
+                    resource: wgpu::BindingResource::Sampler(&res.sampler),
                 },
                 wgpu::BindGroupEntry {
                     binding: 3,
@@ -2261,7 +3655,184 @@ impl Renderer {
                 },
             ],
         });
-        surface.secondary = Some(secondary);
+        res.bind_id = new_bind_id();
+        res.secondary = Some(secondary);
+    }
+
+    fn validate_draw_textures(&self, draw: &TexturedDraw<'_>) -> Result<(), String> {
+        self.validate_texture(draw.width, draw.height, draw.rgba)?;
+        if let Some(secondary) = &draw.secondary {
+            self.validate_texture(secondary.width, secondary.height, secondary.rgba)?;
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::mutable_key_type)]
+    fn create_draw_resources(
+        &self,
+        draw: &TexturedDraw<'_>,
+        camera: &wgpu::Buffer,
+        camera_offset: u64,
+        cache: Option<&mut Arc<BindCache>>,
+    ) -> Result<DrawResources, String> {
+        self.create_draw_resources_in(draw, camera, camera_offset, cache, None)
+    }
+
+    #[allow(clippy::mutable_key_type)]
+    fn create_draw_resources_in(
+        &self,
+        draw: &TexturedDraw<'_>,
+        camera: &wgpu::Buffer,
+        camera_offset: u64,
+        cache: Option<&mut Arc<BindCache>>,
+        mut tex_memo: Option<&mut TextureSliceMemo>,
+    ) -> Result<DrawResources, String> {
+        let (texture, texture_view) = if let Some(memo) = &mut tex_memo {
+            let mmpx =
+                self.ui_mmpx && matches!(draw.mode, SurfaceMode::Overlay | SurfaceMode::UiDepth);
+            let tkey = (
+                draw.rgba.as_ptr() as usize,
+                draw.rgba.len(),
+                draw.width,
+                draw.height,
+                draw.mipmaps,
+                mmpx,
+                false,
+            );
+            if let Some(hit) = memo.get(&tkey) {
+                hit.clone()
+            } else {
+                let uploaded = self.upload_primary(draw)?;
+                memo.insert(tkey, uploaded.clone());
+                uploaded
+            }
+        } else {
+            self.upload_primary(draw)?
+        };
+        let secondary = match &draw.secondary {
+            None => None,
+            Some(image) => Some(if let Some(memo) = tex_memo {
+                let window_candidate = draw.mode == SurfaceMode::FacadeBlend
+                    && image.width == 64
+                    && image.height == 64
+                    && image.mipmaps;
+                let tkey = (
+                    image.rgba.as_ptr() as usize,
+                    image.rgba.len(),
+                    image.width,
+                    image.height,
+                    image.mipmaps,
+                    false,
+                    window_candidate,
+                );
+                if let Some(hit) = memo.get(&tkey) {
+                    hit.clone()
+                } else {
+                    let uploaded = self.upload_secondary(draw.mode, image)?;
+                    memo.insert(tkey, uploaded.clone());
+                    uploaded
+                }
+            } else {
+                self.upload_secondary(draw.mode, image)?
+            }),
+        };
+        let sampler = self
+            .sampler_for_textures(
+                draw.mode,
+                &texture,
+                secondary.as_ref().map(|image| &image.0),
+            )
+            .clone();
+        let (bind_group, bind_id) = if let Some(cache) = cache {
+            let key: BindKey = (
+                group0_layout(draw.mode),
+                camera_offset,
+                texture.clone(),
+                sampler.clone(),
+                secondary.as_ref().map(|(tex, _)| tex.clone()),
+            );
+            if let Some((group, id)) = cache.0.get(&key) {
+                (group.clone(), *id)
+            } else {
+                let group = self.build_surface_bind_group(
+                    draw.mode,
+                    camera,
+                    camera_offset,
+                    &texture_view,
+                    &sampler,
+                    secondary.as_ref().map(|(_, view)| view),
+                );
+                let id = new_bind_id();
+                Arc::make_mut(cache).0.insert(key, (group.clone(), id));
+                (group, id)
+            }
+        } else {
+            let group = self.build_surface_bind_group(
+                draw.mode,
+                camera,
+                camera_offset,
+                &texture_view,
+                &sampler,
+                secondary.as_ref().map(|(_, view)| view),
+            );
+            (group, new_bind_id())
+        };
+        Ok(DrawResources {
+            texture,
+            texture_view,
+            sampler,
+            bind_group,
+            bind_id,
+            secondary,
+        })
+    }
+
+    fn build_surface_bind_group(
+        &self,
+        mode: SurfaceMode,
+        camera: &wgpu::Buffer,
+        camera_offset: u64,
+        texture_view: &wgpu::TextureView,
+        sampler: &wgpu::Sampler,
+        secondary_view: Option<&wgpu::TextureView>,
+    ) -> wgpu::BindGroup {
+        let mut entries = vec![
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                    buffer: camera,
+                    offset: camera_offset,
+                    size: std::num::NonZeroU64::new(96),
+                }),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::TextureView(texture_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: wgpu::BindingResource::Sampler(sampler),
+            },
+        ];
+        if let Some(view) = secondary_view {
+            entries.push(wgpu::BindGroupEntry {
+                binding: 3,
+                resource: wgpu::BindingResource::TextureView(view),
+            });
+        }
+        if mode == SurfaceMode::Stars
+            && let Some(buffer) = &self.star_size
+        {
+            entries.push(wgpu::BindGroupEntry {
+                binding: 4,
+                resource: buffer.as_entire_binding(),
+            });
+        }
+        self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("surface texture bindings"),
+            layout: &self.pipeline_for(mode).get_bind_group_layout(0),
+            entries: &entries,
+        })
     }
 
     fn upload_draw(
@@ -2270,104 +3841,59 @@ impl Renderer {
         camera: wgpu::Buffer,
         camera_offset: u64,
     ) -> Result<GpuDraw, String> {
-        self.upload_draw_in(draw, camera, camera_offset, None)
+        self.upload_draw_in(draw, camera, camera_offset, None, None, None)
     }
 
-    /// `upload_draw`, with the colours already written into a slot of a
-    /// shared buffer: `(buffer, offset, capacity)`.
+    /// `upload_draw`, optionally reusing pre-packed shared vertex/colour slots,
+    /// pre-built draw resources, or a shared bind-group cache.
     fn upload_draw_in(
         &self,
         draw: &TexturedDraw<'_>,
         camera: wgpu::Buffer,
         camera_offset: u64,
-        shared: Option<(wgpu::Buffer, u64, u64)>,
+        slots: Option<StreamSlots>,
+        ready_resources: Option<DrawResources>,
+        cache: Option<&mut Arc<BindCache>>,
     ) -> Result<GpuDraw, String> {
-        let (vertices, colours, colour_offset, colour_capacity) = match shared {
-            Some((buffer, offset, capacity)) => {
+        let slots = match slots {
+            Some(slots) => {
                 validate_expansion(draw)?;
-                (
-                    self.stream_buffer(
-                        "textured scene vertices",
-                        draw.vertices.len() as u64 * STATIC_STRIDE,
-                        |bytes| write_static(draw, bytes),
-                    )?,
-                    buffer,
-                    offset,
-                    capacity,
-                )
+                slots
             }
-            None => {
-                let (vertices, colours) = self.vertex_buffers(draw)?;
-                let capacity = colours.size();
-                (vertices, colours, 0, capacity)
-            }
+            None => self.vertex_buffers(draw)?,
         };
-        let (texture, texture_view) = self.upload_primary(draw)?;
-        let secondary = draw
-            .secondary
-            .as_ref()
-            .map(|image| self.upload_secondary(draw.mode, image))
-            .transpose()?;
-        let sampler = self
-            .sampler_for_textures(
-                draw.mode,
-                &texture,
-                secondary.as_ref().map(|image| &image.0),
-            )
-            .clone();
-        let mut entries = vec![
-            wgpu::BindGroupEntry {
-                binding: 0,
-                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                    buffer: &camera,
-                    offset: camera_offset,
-                    size: std::num::NonZeroU64::new(96),
-                }),
-            },
-            wgpu::BindGroupEntry {
-                binding: 1,
-                resource: wgpu::BindingResource::TextureView(&texture_view),
-            },
-            wgpu::BindGroupEntry {
-                binding: 2,
-                resource: wgpu::BindingResource::Sampler(&sampler),
-            },
-        ];
-        if let Some((_, view)) = &secondary {
-            entries.push(wgpu::BindGroupEntry {
-                binding: 3,
-                resource: wgpu::BindingResource::TextureView(view),
-            });
-        }
-        if draw.mode == SurfaceMode::Stars
-            && let Some(buffer) = &self.star_size
-        {
-            entries.push(wgpu::BindGroupEntry {
-                binding: 4,
-                resource: buffer.as_entire_binding(),
-            });
-        }
-        let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("surface texture bindings"),
-            layout: &self.pipeline_for(draw.mode).get_bind_group_layout(0),
-            entries: &entries,
-        });
+        let resources = if draw.vertices.is_empty() {
+            self.validate_draw_textures(draw)?;
+            None
+        } else {
+            Some(match ready_resources {
+                Some(res) => res,
+                None => self.create_draw_resources(draw, &camera, camera_offset, cache)?,
+            })
+        };
         Ok(GpuDraw {
             camera,
             camera_offset,
+            shared_camera: false,
             pixel_centre: std::sync::atomic::AtomicU64::new(NO_PIXEL_CENTRE),
             mode: draw.mode,
             world_overlay: false,
-            vertices,
-            colours,
-            colour_offset,
-            colour_capacity,
+            vertices: slots.vertices,
+            vertex_offset: slots.vertex_offset,
+            vertex_capacity: slots.vertex_capacity,
+            colours: slots.colours,
+            colour_offset: slots.colour_offset,
+            colour_capacity: slots.colour_capacity,
             count: draw.vertices.len() as u32,
-            texture,
-            texture_view,
-            sampler,
-            bind_group,
-            secondary,
+            resources,
+            layout_eligible: false,
+            state_sorted: false,
+            degenerate: all_degenerate_triangles(draw.mode, draw.vertices),
+            layout_rank: 0,
+            original_count: 0,
+            xz_hash: 0,
+            original_y_bounds: [0., 0.],
+            original_y_sum: 0.0,
         })
     }
 
@@ -2459,8 +3985,8 @@ impl Renderer {
         }
         let source_hint = rgba.as_ptr() as usize;
         let mut cache = self.texture_cache.borrow_mut();
-        if let Some(index) = cache.entries.iter().position(|entry| {
-            entry.source_hint == source_hint
+        if let Some(index) = cache.entries.iter().rposition(|entry| {
+            entry.has_hint(source_hint)
                 && (entry.key.0, entry.key.1, entry.key.2, entry.key.3)
                     == (width, height, mipmaps, mmpx)
                 && entry.rgba.as_ref() == rgba
@@ -2474,10 +4000,10 @@ impl Renderer {
         if let Some(index) = cache
             .entries
             .iter()
-            .position(|entry| entry.key == key && entry.rgba.as_ref() == rgba)
+            .rposition(|entry| entry.key == key && entry.rgba.as_ref() == rgba)
         {
             let mut entry = cache.entries.remove(index).unwrap();
-            entry.source_hint = source_hint;
+            entry.record_hint(source_hint);
             let result = (entry.texture.clone(), entry.view.clone());
             cache.entries.push_back(entry);
             return Ok(result);
@@ -2499,7 +4025,8 @@ impl Renderer {
             }
             cache.entries.push_back(CachedTexture {
                 key,
-                source_hint,
+                source_hints: [source_hint, 0, 0, 0, 0, 0, 0, 0],
+                source_hint_next: 1,
                 rgba: Arc::from(rgba),
                 texture: result.0.clone(),
                 view: result.1.clone(),
@@ -2708,12 +4235,47 @@ impl Renderer {
             )
         };
         for draw in draws.clone() {
+            if draw.count == 0 {
+                continue;
+            }
             let (_, pixel_center) = geometry(draw);
             if target.texture().sample_count() == 1
                 && matches!(draw.mode, SurfaceMode::Overlay | SurfaceMode::UiDepth)
             {
                 self.write_pixel_center(draw, pixel_center);
             }
+        }
+        let state_sort = self.state_sort.get();
+        let mut ordered: Vec<&'a GpuDraw> = Vec::new();
+        let mut run_start: Option<usize> = None;
+        for draw in draws {
+            if draw.count == 0 || draw.resources.is_none() {
+                continue;
+            }
+            let sortable = state_sort && draw.state_sorted && opaque_depth_tested(draw.mode);
+            if draw.degenerate && !sortable {
+                continue;
+            }
+            if sortable {
+                if let Some(start) = run_start
+                    && ordered[start].camera != draw.camera
+                {
+                    ordered[start..].sort_by_key(|d| d.layout_rank);
+                    run_start = Some(ordered.len());
+                } else if run_start.is_none() {
+                    run_start = Some(ordered.len());
+                }
+            } else if let Some(start) = run_start.take()
+                && ordered.len() - start > 1
+            {
+                ordered[start..].sort_by_key(|d| d.layout_rank);
+            }
+            ordered.push(draw);
+        }
+        if let Some(start) = run_start
+            && ordered.len() - start > 1
+        {
+            ordered[start..].sort_by_key(|d| d.layout_rank);
         }
         let record_started = std::time::Instant::now();
         let mut local = None;
@@ -2730,6 +4292,7 @@ impl Renderer {
             )
         };
         let mut used = Vec::new();
+        let mut stats = SubmitStats::default();
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -2769,12 +4332,33 @@ impl Renderer {
                 ..Default::default()
             });
             let light_table = light_table.unwrap_or(&self.empty_light_table);
+            let target_samples = target.texture().sample_count();
+            let mut current_pipeline: Option<*const wgpu::RenderPipeline> = None;
+            let mut current_bind_group0: Option<u64> = None;
             let mut light_table_group0: Option<u8> = None;
+            let mut current_vb0: Option<(&wgpu::Buffer, u64)> = None;
+            let mut current_vb1: Option<(&wgpu::Buffer, u64)> = None;
             let mut previous_viewport = None;
-            for draw in draws {
-                if draw.count == 0 {
+            let mut i = 0;
+            while i < ordered.len() {
+                let draw = ordered[i];
+                if draw.degenerate {
+                    i += 1;
                     continue;
                 }
+                let mut total = draw.count;
+                let mut visible_total = draw.count;
+                let mut next = i + 1;
+                while next < ordered.len() && draw.continues_into(total, ordered[next]) {
+                    total += ordered[next].count;
+                    if !ordered[next].degenerate {
+                        visible_total = total;
+                    }
+                    next += 1;
+                }
+                let total = visible_total;
+                stats.input_draws +=
+                    ordered[i..next].iter().filter(|d| !d.degenerate).count() as u32;
                 if batched {
                     used.push(draw);
                 }
@@ -2792,25 +4376,34 @@ impl Renderer {
                         previous_viewport = Some(viewport);
                     }
                 }
-                let pipeline = match (
-                    &self.single_sample_ui,
-                    target.texture().sample_count(),
-                    draw.mode,
-                ) {
+                let pipeline = match (&self.single_sample_ui, target_samples, draw.mode) {
                     (Some([overlay, _]), 1, SurfaceMode::Overlay) => overlay,
                     (Some([_, ui_depth]), 1, SurfaceMode::UiDepth) => ui_depth,
                     _ => self.pipeline_for(draw.mode),
                 };
-                pass.set_pipeline(pipeline);
+                let pipeline_ptr = std::ptr::from_ref(pipeline);
+                if current_pipeline != Some(pipeline_ptr) {
+                    pass.set_pipeline(pipeline);
+                    current_pipeline = Some(pipeline_ptr);
+                    stats.pipeline_binds += 1;
+                }
+                let res = draw
+                    .resources
+                    .as_ref()
+                    .expect("non-empty draw holds GPU resources");
                 // Keep texture, view, and sampler owned until submission; the
                 // bind group references each resource for this pass.
                 let _keep_alive = (
-                    &draw.texture,
-                    &draw.texture_view,
-                    &draw.sampler,
-                    &draw.secondary,
+                    &res.texture,
+                    &res.texture_view,
+                    &res.sampler,
+                    &res.secondary,
                 );
-                pass.set_bind_group(0, &draw.bind_group, &[]);
+                if current_bind_group0 != Some(res.bind_id) {
+                    pass.set_bind_group(0, &res.bind_group, &[]);
+                    current_bind_group0 = Some(res.bind_id);
+                    stats.bind_group_binds += 1;
+                }
                 if mode_supports_light_table(draw.mode) {
                     let group0 = u8::from(matches!(
                         draw.mode,
@@ -2819,19 +4412,57 @@ impl Renderer {
                     if light_table_group0 != Some(group0) {
                         pass.set_bind_group(1, light_table, &[]);
                         light_table_group0 = Some(group0);
+                        stats.bind_group_binds += 1;
                     }
                 } else {
                     light_table_group0 = None;
                 }
-                pass.set_vertex_buffer(0, draw.vertices.slice(..));
-                pass.set_vertex_buffer(1, draw.colours.slice(draw.colour_offset..));
-                if draw.mode == SurfaceMode::Stars && self.star_size.is_some() {
-                    pass.draw(0..6, 0..draw.count);
+                let vbuf = draw
+                    .vertices
+                    .as_ref()
+                    .expect("non-empty draw holds geometry buffer");
+                let cbuf = draw
+                    .colours
+                    .as_ref()
+                    .expect("non-empty draw holds colour buffer");
+                let scaled_stars = draw.mode == SurfaceMode::Stars && self.star_size.is_some();
+                if let Some(first) = draw
+                    .first_vertex()
+                    .filter(|&first| !scaled_stars && first.checked_add(total).is_some())
+                {
+                    if current_vb0 != Some((vbuf, 0)) {
+                        pass.set_vertex_buffer(0, vbuf.slice(..));
+                        current_vb0 = Some((vbuf, 0));
+                        stats.vertex_buffer_binds += 1;
+                    }
+                    if current_vb1 != Some((cbuf, 0)) {
+                        pass.set_vertex_buffer(1, cbuf.slice(..));
+                        current_vb1 = Some((cbuf, 0));
+                        stats.vertex_buffer_binds += 1;
+                    }
+                    pass.draw(first..first + total, 0..1);
                 } else {
-                    pass.draw(0..draw.count, 0..1);
+                    if current_vb0 != Some((vbuf, draw.vertex_offset)) {
+                        pass.set_vertex_buffer(0, vbuf.slice(draw.vertex_offset..));
+                        current_vb0 = Some((vbuf, draw.vertex_offset));
+                        stats.vertex_buffer_binds += 1;
+                    }
+                    if current_vb1 != Some((cbuf, draw.colour_offset)) {
+                        pass.set_vertex_buffer(1, cbuf.slice(draw.colour_offset..));
+                        current_vb1 = Some((cbuf, draw.colour_offset));
+                        stats.vertex_buffer_binds += 1;
+                    }
+                    if scaled_stars {
+                        pass.draw(0..6, 0..draw.count);
+                    } else {
+                        pass.draw(0..total, 0..1);
+                    }
                 }
+                stats.draw_calls += 1;
+                i = next;
             }
         }
+        self.submit_stats.set(stats);
         if batched {
             let batch = pending.as_mut().expect("batch created above");
             for draw in used {
@@ -2840,8 +4471,12 @@ impl Renderer {
                     .entry(draw.camera.clone())
                     .or_default()
                     .push(draw.camera_offset);
-                batch.vertex_buffers.insert(draw.vertices.clone());
-                batch.vertex_buffers.insert(draw.colours.clone());
+                if let Some(vbuf) = &draw.vertices {
+                    batch.vertex_buffers.insert(vbuf.clone());
+                }
+                if let Some(cbuf) = &draw.colours {
+                    batch.vertex_buffers.insert(cbuf.clone());
+                }
             }
             batch.encode += record_started.elapsed();
         } else {
@@ -3089,6 +4724,10 @@ mod ui_pixel_center_tests;
 #[cfg(test)]
 mod batching_tests;
 
+#[cfg(test)]
+#[path = "render/draw_batching_tests.rs"]
+mod draw_batching_tests;
+
 fn camera_uniform(
     mode: SurfaceMode,
     camera: [f32; 16],
@@ -3259,32 +4898,116 @@ fn colour_half(e: &[f32; 14]) -> [f32; 6] {
     [e[3], e[4], e[5], e[8], e[9], e[10]]
 }
 
-fn bytes_of<const N: usize, const M: usize>(values: &[f32; N]) -> [u8; M] {
-    let mut out = [0u8; M];
-    out.copy_from_slice(bytemuck::cast_slice(values));
-    out
-}
-
 /// Write the draw's geometry stream (36 bytes a vertex) into mapped memory.
 fn write_static(draw: &TexturedDraw<'_>, bytes: wgpu::WriteOnly<'_, [u8]>) {
     let (vertices, _) = bytes.into_chunks::<36>();
-    vertices.write_iter(draw.vertices.iter().enumerate().map(|(i, vertex)| {
-        let words = static_vertex_words(draw, i, &expand_vertex(draw, i, vertex));
-        let mut out = [0u8; 36];
-        out.copy_from_slice(bytemuck::cast_slice(&words));
-        out
-    }));
+    let const_alpha_bits = match &draw.secondary {
+        Some(sec) if draw.mode != SurfaceMode::FacadeOpaque => {
+            (f32::from(sec.diffuse_alpha) / 255.).to_bits()
+        }
+        _ => 1.0f32.to_bits(),
+    };
+    match (&draw.secondary, draw.diffuse_alpha, draw.light_keys) {
+        (None, None, Some(keys)) => {
+            vertices.write_iter(draw.vertices.iter().zip(keys).map(|(v, &key)| {
+                bytemuck::cast::<[u32; 9], [u8; 36]>([
+                    v[0].to_bits(),
+                    v[1].to_bits(),
+                    v[2].to_bits(),
+                    v[6].to_bits(),
+                    v[7].to_bits(),
+                    0,
+                    0,
+                    const_alpha_bits,
+                    key,
+                ])
+            }));
+        }
+        (None, None, None) => {
+            vertices.write_iter(draw.vertices.iter().map(|v| {
+                bytemuck::cast::<[u32; 9], [u8; 36]>([
+                    v[0].to_bits(),
+                    v[1].to_bits(),
+                    v[2].to_bits(),
+                    v[6].to_bits(),
+                    v[7].to_bits(),
+                    0,
+                    0,
+                    const_alpha_bits,
+                    0,
+                ])
+            }));
+        }
+        (Some(sec), None, Some(keys)) => {
+            vertices.write_iter(draw.vertices.iter().zip(sec.uv).zip(keys).map(
+                |((v, suv), &key)| {
+                    bytemuck::cast::<[u32; 9], [u8; 36]>([
+                        v[0].to_bits(),
+                        v[1].to_bits(),
+                        v[2].to_bits(),
+                        v[6].to_bits(),
+                        v[7].to_bits(),
+                        suv[0].to_bits(),
+                        suv[1].to_bits(),
+                        const_alpha_bits,
+                        key,
+                    ])
+                },
+            ));
+        }
+        (Some(sec), None, None) => {
+            vertices.write_iter(draw.vertices.iter().zip(sec.uv).map(|(v, suv)| {
+                bytemuck::cast::<[u32; 9], [u8; 36]>([
+                    v[0].to_bits(),
+                    v[1].to_bits(),
+                    v[2].to_bits(),
+                    v[6].to_bits(),
+                    v[7].to_bits(),
+                    suv[0].to_bits(),
+                    suv[1].to_bits(),
+                    const_alpha_bits,
+                    0,
+                ])
+            }));
+        }
+        _ => {
+            let sec_uv = draw.secondary.as_ref().map(|s| s.uv);
+            let alphas = draw.diffuse_alpha;
+            let keys = draw.light_keys;
+            vertices.write_iter(draw.vertices.iter().enumerate().map(|(i, v)| {
+                let (su, sv) = sec_uv.map_or((0, 0), |uv| (uv[i][0].to_bits(), uv[i][1].to_bits()));
+                let alpha = alphas.map_or(const_alpha_bits, |a| (f32::from(a[i]) / 255.).to_bits());
+                let key = keys.map_or(0, |k| k[i]);
+                bytemuck::cast::<[u32; 9], [u8; 36]>([
+                    v[0].to_bits(),
+                    v[1].to_bits(),
+                    v[2].to_bits(),
+                    v[6].to_bits(),
+                    v[7].to_bits(),
+                    su,
+                    sv,
+                    alpha,
+                    key,
+                ])
+            }));
+        }
+    }
 }
 
 /// Write the draw's colour stream (24 bytes a vertex) into mapped memory.
 fn write_colours(draw: &TexturedDraw<'_>, bytes: wgpu::WriteOnly<'_, [u8]>) {
     let (vertices, _) = bytes.into_chunks::<24>();
-    vertices.write_iter(
-        draw.vertices
-            .iter()
-            .enumerate()
-            .map(|(i, vertex)| bytes_of::<6, 24>(&colour_half(&expand_vertex(draw, i, vertex)))),
-    );
+    if let Some(specular) = draw.specular {
+        vertices.write_iter(draw.vertices.iter().zip(specular).map(|(v, s)| {
+            bytemuck::cast::<[f32; 6], [u8; 24]>([v[3], v[4], v[5], s[0], s[1], s[2]])
+        }));
+    } else {
+        vertices.write_iter(
+            draw.vertices
+                .iter()
+                .map(|v| bytemuck::cast::<[f32; 6], [u8; 24]>([v[3], v[4], v[5], 0.0, 0.0, 0.0])),
+        );
+    }
 }
 
 /// The whole expanded vertex list of a draw, for tests of the byte layout.
@@ -3435,12 +5158,12 @@ mod texture_override_tests {
         let enhanced = renderer.prepare(&[draw], identity, None).unwrap();
         assert_eq!(
             (
-                enhanced.draws[0].texture.width(),
-                enhanced.draws[0].texture.height()
+                enhanced.draws[0].texture().width(),
+                enhanced.draws[0].texture().height()
             ),
             (4, 4)
         );
-        assert_eq!(enhanced.draws[0].texture.mip_level_count(), 3);
+        assert_eq!(enhanced.draws[0].texture().mip_level_count(), 3);
         let green = uniform(&capture(&renderer, &enhanced));
         assert!(green[1] > green[0] && green[1] > green[2], "{green:?}");
         assert_eq!(
@@ -3452,8 +5175,8 @@ mod texture_override_tests {
         assert_eq!(capture(&renderer, &restored), baseline);
         assert_eq!(
             (
-                restored.draws[0].texture.width(),
-                restored.draws[0].texture.height()
+                restored.draws[0].texture().width(),
+                restored.draws[0].texture().height()
             ),
             (2, 2)
         );
@@ -3478,8 +5201,8 @@ mod texture_override_tests {
         assert!(green[1] > green[0] && green[1] > green[2], "{green:?}");
         assert_eq!(
             (
-                filtered.draws[0].texture.width(),
-                filtered.draws[0].texture.height()
+                filtered.draws[0].texture().width(),
+                filtered.draws[0].texture().height()
             ),
             (4, 4)
         );
@@ -3576,14 +5299,14 @@ mod depth_tests {
             1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.,
         ];
         let mut scene = renderer.prepare(&[draw(&lit)], camera, None).unwrap();
-        assert_eq!(scene.draws[0].secondary.as_ref().unwrap().0, texture);
+        assert_eq!(scene.draws[0].secondary_texture(), Some(&texture));
         let vertices = scene.draws[0].vertices.clone();
         let unlit: Arc<[u8]> = vec![0; 64 * 64 * 4].into();
         renderer.publish_window_texture(unlit.clone()).unwrap();
         renderer
             .update_dynamic_vertices(&mut scene, 0, &draw(&unlit))
             .unwrap();
-        assert_eq!(scene.draws[0].secondary.as_ref().unwrap().0, texture);
+        assert_eq!(scene.draws[0].secondary_texture(), Some(&texture));
         assert_eq!(scene.draws[0].vertices, vertices);
         assert_eq!(
             renderer.window_texture.borrow().as_ref().unwrap().pixels,
@@ -3591,7 +5314,7 @@ mod depth_tests {
         );
         // A detached scene prepared later also selects the mutable image.
         let replacement = renderer.prepare(&[draw(&unlit)], camera, None).unwrap();
-        assert_eq!(replacement.draws[0].secondary.as_ref().unwrap().0, texture);
+        assert_eq!(replacement.draws[0].secondary_texture(), Some(&texture));
         renderer.queue.submit([]);
         renderer
             .device
@@ -3869,7 +5592,7 @@ mod depth_tests {
             .unwrap();
         assert_eq!(scene.draws[0].count, 9);
         assert_eq!(scene.draws[1].count, 0);
-        assert!(scene.draws[0].vertices.size() >= 9 * STATIC_STRIDE);
+        assert!(scene.draws[0].vertex_capacity >= 9 * STATIC_STRIDE);
         assert!(scene.draws[0].colour_capacity >= 9 * COLOUR_STRIDE);
         for (draw, camera) in scene.draws.iter().zip(&cameras) {
             assert_eq!(&draw.camera, camera);
@@ -4383,7 +6106,7 @@ mod retained_facade_upload_regressions {
                 .unwrap();
             let original_camera = scene.draws[0].camera.clone();
             let original_vertices = scene.draws[0].vertices.clone();
-            let original_primary = scene.draws[0].texture.clone();
+            let original_primary = scene.draws[0].texture().clone();
             for daytime in [true, false, true] {
                 let draw = draw_for(daytime);
                 match path {
@@ -4404,10 +6127,10 @@ mod retained_facade_upload_regressions {
                 let expected = renderer
                     .upload_texture(image.width, image.height, image.rgba, true)
                     .unwrap();
-                assert_eq!(scene.draws[0].secondary.as_ref().unwrap().0, expected.0);
+                assert_eq!(scene.draws[0].secondary_texture(), Some(&expected.0));
                 assert_eq!(scene.draws[0].camera, original_camera);
                 assert_eq!(scene.draws[0].vertices, original_vertices);
-                assert_eq!(scene.draws[0].texture, original_primary);
+                assert_eq!(*scene.draws[0].texture(), original_primary);
                 assert_eq!(scene.draws[0].mode, SurfaceMode::FacadeBlend);
             }
         }
