@@ -1377,6 +1377,8 @@ impl Renderer {
             .as_mut()
             .filter(|table| table.entries == entries.len())
         {
+            // A recorded overlay pass may still read the old table.
+            self.flush_batch();
             self.queue.write_buffer(&table.buffer, 0, slice);
             table.generation = generation;
             return Ok(());

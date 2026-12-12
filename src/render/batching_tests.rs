@@ -56,6 +56,7 @@ fn draw<'a>(vertices: &'a [[f32; 8]], mode: SurfaceMode) -> TexturedDraw<'a> {
         vertices,
         specular: None,
         diffuse_alpha: None,
+        light_keys: None,
         mode,
         width: 1,
         height: 1,
