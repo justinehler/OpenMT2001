@@ -2086,6 +2086,9 @@ impl Intro {
                             !status.tutorial_session
                                 || status.tutorial_enabled_controls.contains(&91)
                         });
+                        if pressed && let Ok(counter) = self.assets.process_runtime.count822d38() {
+                            view.utility_report.ui_tick = counter;
+                        }
                         if view
                             .utility_report
                             .mouse_with_rights_admission(pressed, rights_enabled)
