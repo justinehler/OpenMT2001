@@ -23,6 +23,12 @@ impl Intro {
                 }
                 self.camera_worker_failure = Some(error.clone());
                 self.loading = None;
+                if std::mem::take(&mut self.loading_quicksave)
+                    || self.pending_quicksave_load.take().is_some()
+                {
+                    self.quicksave_banner
+                        .show_load_failed(&error, Instant::now());
+                }
                 self.retire_inspection();
                 eprintln!("City worker failed; replacement startup blocked: {error}");
                 if let Some(menu) = &mut self.menu {

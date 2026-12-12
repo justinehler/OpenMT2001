@@ -290,7 +290,8 @@ fn run(era: bool) {
             assert!(matches!(real_host.autosave_status,Some(crate::save_menu::AutosaveStatus::Failed{
                 error:crate::save_menu::AutosaveFailure::UnsupportedState(_),..})));
             assert_eq!(std::fs::read(&prior).unwrap(),automatic);
-            assert_save_directory(prior.parent().unwrap(), &["autosave.sav", "SameSnapshot.sav"]);
+            assert_eq!(std::fs::read(prior.parent().unwrap().join("autosave-2.sav")).unwrap(),bytes);
+            assert_save_directory(prior.parent().unwrap(), &["autosave-2.sav", "autosave.sav", "SameSnapshot.sav"]);
         }
 
     }).unwrap().join().unwrap();
@@ -405,7 +406,8 @@ fn tutorial_midnight_publishes_overwrites_and_restarts_original_scripts() {
         let replaced = std::fs::read(&destination).unwrap();
         assert_ne!(bytes, replaced);
         assert_eq!(SaveFile::parse(&replaced).unwrap().clock().unwrap().calendar, [0, 0, 0, 23, 2]);
-        assert_save_directory(destination.parent().unwrap(), &["autosave.sav"]);
+        assert_eq!(std::fs::read(destination.parent().unwrap().join("autosave-2.sav")).unwrap(), bytes);
+        assert_save_directory(destination.parent().unwrap(), &["autosave-2.sav", "autosave.sav"]);
         source.world.clock.calendar = [23, 0, 0, 23, 2];
         source.world.clock.timing = [3000, 1874, 624, 14999, 0, 1];
         host.policy.scheduler.network_enabled = true;

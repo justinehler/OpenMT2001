@@ -49,6 +49,8 @@ mod options_ack;
 mod pause_keys;
 #[path = "intro/process_frontend.rs"]
 pub(crate) mod process_frontend;
+#[path = "intro/quicksave.rs"]
+mod quicksave;
 #[path = "intro/refresh.rs"]
 mod refresh;
 #[path = "intro/result_cut_scene.rs"]
@@ -1411,6 +1413,13 @@ enum FreshRequest {
         interface_mode: u32,
         reply: mpsc::Sender<Result<PathBuf, String>>,
     },
+    /// Instant F5 quick-save to the active profile's `quicksave.sav`.
+    QuickSave {
+        camera: CameraSample,
+        game_mode: u32,
+        interface_mode: u32,
+        reply: mpsc::Sender<Result<PathBuf, String>>,
+    },
     DeleteSave {
         id: String,
         reply: mpsc::Sender<Result<(), String>>,
@@ -1584,6 +1593,8 @@ pub(crate) struct Inspection {
     /// Secondary-group panel fade behind the 88c0d4 confirmations.
     secondary_fade: crate::modal_frame::GroupFade,
     save_pending: Option<mpsc::Receiver<Result<PathBuf, String>>>,
+    quicksave_pending: Option<mpsc::Receiver<Result<PathBuf, String>>>,
+    connected: bool,
     options_ack: options_ack::Gate,
     save_delete_pending: Option<mpsc::Receiver<Result<(), String>>>,
     settings_menu: crate::settings_menu::View,
@@ -1894,6 +1905,8 @@ pub struct Intro {
     autosave_notice: autosave_notice::Overlay,
     save_failure_notice: autosave_notice::SaveFailureOverlay,
     connection_notice: autosave_notice::ConnectionOverlay,
+    quicksave_notice: autosave_notice::QuickSaveOverlay,
+    quicksave_banner: autosave_notice::QuickSaveBanner,
     engine_settings_ui: crate::engine_settings_ui::EngineSettingsUi,
     engine_store: crate::render_settings::storage::Store,
     pending_window_mode: Option<crate::render_settings::WindowMode>,
@@ -1919,6 +1932,8 @@ pub struct Intro {
     pending_connected: Option<connected_start::Pending>,
     loading_connected: bool,
     loading_skirmish: bool,
+    pending_quicksave_load: Option<(PathBuf, Option<PathBuf>)>,
+    loading_quicksave: bool,
     refreshing_fresh: bool,
     refresh_retry: refresh::Retry,
     /// Actor layers replaced this frame whose scene draws still await a rebuild.
@@ -2433,6 +2448,8 @@ impl Intro {
             autosave_notice: Default::default(),
             save_failure_notice: Default::default(),
             connection_notice: Default::default(),
+            quicksave_notice: Default::default(),
+            quicksave_banner: Default::default(),
             engine_settings_ui,
             engine_store: engine_store.clone(),
             pending_window_mode: None,
@@ -2458,6 +2475,8 @@ impl Intro {
             pending_connected: None,
             loading_connected: false,
             loading_skirmish: false,
+            pending_quicksave_load: None,
+            loading_quicksave: false,
             refreshing_fresh: false,
             refresh_retry: refresh::Retry::default(),
             actor_reframes: Default::default(),
@@ -2586,6 +2605,13 @@ impl Intro {
                 .as_ref()
                 .filter(|view| view.save_dialog.visible)
                 .and_then(|view| view.save_dialog.failure.as_deref()),
+            &self.assets.settings_menu,
+            &self.renderer,
+            &self.frame_target,
+        )?;
+        self.quicksave_notice.draw(
+            &self.quicksave_banner,
+            Instant::now(),
             &self.assets.settings_menu,
             &self.renderer,
             &self.frame_target,

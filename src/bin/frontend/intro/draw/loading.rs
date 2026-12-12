@@ -71,6 +71,7 @@ impl Intro {
             if let Some(result) = result {
                 self.loading = None;
                 let refreshing = self.refreshing_fresh;
+                let quicksave_load = std::mem::take(&mut self.loading_quicksave);
                 self.refreshing_fresh = false;
                 if let Ok(loaded) = &result
                     && matches!(loaded.scene, LoadedScene::Retained(_))
@@ -427,6 +428,8 @@ impl Intro {
                         save_dialog: crate::save_dialog::View::default(),
                         secondary_fade: Default::default(),
                         save_pending: None,
+                        quicksave_pending: None,
+                        connected: self.loading_connected,
                         options_ack: options_ack::Gate::default(),
                         save_delete_pending: None,
                         settings_menu,
@@ -702,6 +705,8 @@ impl Intro {
                                 view.save_profile_root = previous.save_profile_root.take();
                                 view.save_dialog = std::mem::take(&mut previous.save_dialog);
                                 view.save_pending = previous.save_pending.take();
+                                view.quicksave_pending = previous.quicksave_pending.take();
+                                view.connected = previous.connected;
                                 view.options_ack = std::mem::take(&mut previous.options_ack);
                                 view.save_delete_pending = previous.save_delete_pending.take();
                                 view.settings_menu = std::mem::take(&mut previous.settings_menu);
@@ -861,7 +866,9 @@ impl Intro {
                                     process.borrow_mut().note_sent(self.focus.sent());
                                 }
                             }
-                            if self.loading_connected {
+                            if quicksave_load {
+                                self.quicksave_banner.show_loaded(Instant::now());
+                            } else if self.loading_connected {
                                 menu.multiplayer.finish(None);
                             } else if self.loading_skirmish {
                                 menu.skirmish.finish(None);
@@ -897,7 +904,11 @@ impl Intro {
                                 self.refresh_retry.reject(e.to_string());
                                 eprintln!("Scene refresh deferred: {e}");
                             }
-                            if self.loading_connected {
+                            if quicksave_load {
+                                eprintln!("Quick-load failed: {e}");
+                                self.quicksave_banner
+                                    .show_load_failed(&e.to_string(), Instant::now());
+                            } else if self.loading_connected {
                                 menu.multiplayer.finish(Some(e.to_string()));
                             } else if self.loading_skirmish {
                                 menu.skirmish.finish(Some(e.to_string()));

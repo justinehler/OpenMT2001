@@ -8,8 +8,39 @@ impl Intro {
     ) -> Result<(), String> {
         if self.process_start_ready()
             && self.loading.is_none()
+            && let Some((path, save_profile_root)) = self.pending_quicksave_load.take()
+        {
+            self.loading_connected = false;
+            self.loading_skirmish = false;
+            self.loading_from_setup = false;
+            self.loading_quicksave = true;
+            let pavement = self
+                .assets
+                .selection
+                .pavement_resource()
+                .binding()?
+                .handle();
+            let inputs = self.assets.inputs.clone();
+            let focus_enabled = self.focus.enabled();
+            let custody = self.start_custody(false)?;
+            let (tx, rx) = mpsc::channel();
+            self.loading = Some(rx);
+            self.camera_worker = Some(camera_producer::spawn_session_joined(
+                "quicksave-city-simulation",
+                inputs,
+                WorkerStart::Saved(path, save_profile_root),
+                inspection_camera,
+                tx,
+                Some(pavement),
+                focus_enabled,
+                custody,
+            )?);
+        }
+        if self.process_start_ready()
+            && self.loading.is_none()
             && let Some(path) = self.menu.as_mut().and_then(|m| m.load.request.take())
         {
+            self.loading_quicksave = false;
             self.loading_connected = false;
             self.loading_skirmish = false;
             self.loading_from_setup = false;
@@ -88,6 +119,7 @@ impl Intro {
             self.loading_connected = true;
             self.loading_skirmish = false;
             self.loading_from_setup = true;
+            self.loading_quicksave = false;
             let inputs = self.assets.inputs.clone();
             let focus_enabled = self.focus.enabled();
             let custody = self.start_custody(true)?;
@@ -124,6 +156,7 @@ impl Intro {
         {
             self.loading_skirmish = true;
             self.loading_from_setup = true;
+            self.loading_quicksave = false;
             let inputs = self.assets.inputs.clone();
             let focus_enabled = self.focus.enabled();
             let custody = self.start_custody(true)?;
@@ -163,6 +196,7 @@ impl Intro {
             self.loading_connected = false;
             self.loading_skirmish = false;
             self.loading_from_setup = true;
+            self.loading_quicksave = false;
             let inputs = self.assets.inputs.clone();
             let focus_enabled = self.focus.enabled();
             let custody = self.start_custody(true)?;

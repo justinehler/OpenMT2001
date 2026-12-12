@@ -24,6 +24,8 @@ mod hover_colour_timer;
 mod planner_activity;
 #[path = "live_host/primary_report_activity.rs"]
 mod primary_report_activity;
+#[path = "live_host/quicksave.rs"]
+mod quicksave;
 #[path = "live_host/strategic_activity.rs"]
 mod strategic_activity;
 use auction_camera::AuctionCamera;
