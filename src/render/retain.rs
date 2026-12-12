@@ -139,6 +139,9 @@ impl Renderer {
         let mut scene = PreparedScene {
             draws: kept,
             generation: self.settings_generation,
+            // The same table buffer and bindings; the caller's `sync_light_table`
+            // writes it only when the scene's generation moved.
+            light_table: previous.light_table.clone(),
         };
         self.update_dynamic_vertices_batch(&mut scene, &updates)?;
         let cameras = draws

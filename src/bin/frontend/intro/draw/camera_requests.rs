@@ -195,13 +195,15 @@ fn present_auction_operation(
         operation,
         if view.strategic { 3 } else { 0 },
     )?;
-    if prepare {
-        // 0x465490 hides the active secondary panel and remembers its base mode.
+    if prepare || restore {
+        // 0x465490 (room open) and 0x464cca (room close) both switch away from
+        // the secondary group (mode 1 on open; restored city mode on close).
         // Options also holds the simulation on the worker (0x49e860), and the
         // worker takes that hold when it reads the click's request, after the
-        // frame that is preparing this room. Hiding the menu here without a
-        // matching close left a paused game with no menu to resume it (#1502).
-        // The close queues behind the open, so the hold ends either way.
+        // frame that prepares or restores this room. Hiding the menu here
+        // without a matching close left a paused game with no menu to resume
+        // it (#1502, #1520). The close queues behind the open, so the hold
+        // ends either way.
         let secondary_open =
             view.game_options.open || view.settings_menu.page.is_some() || view.save_dialog.visible;
         if secondary_open && let Err(error) = view.close_options() {
@@ -281,6 +283,85 @@ mod auction_menu_handoff_tests {
                 "network={network}: the game is paused with no menu"
             );
             assert!(host.running, "network={network}");
+        }
+    }
+
+    /// #1520: the same race at room close. Clicking Options in the frame the
+    /// room restores the city UI queues an open request that the worker reads
+    /// after Restore. Closing the menu on Restore must queue the matching close
+    /// so no pause hold or hidden menu is left behind.
+    #[test]
+    fn options_clicked_as_the_room_closes_leaves_no_hold_behind() {
+        for network in [false, true] {
+            for secondary in 0..3 {
+                let mut view = camera_live::host_primary_containing_tests::inspection_products(
+                    openmt2001::render_scene::Scene::routing_test_fixture(),
+                    [0.; 4],
+                    [0.; 4],
+                    [0.; 4],
+                    crate::auction_audio::Assets::routing_test_fixture(),
+                    crate::transport_audio::Assets::routing_test_fixture(),
+                    crate::era_audio::Assets::routing_test_fixture(),
+                    crate::gameplay_sound::Assets::default(),
+                );
+                let (requests, queued) = mpsc::channel();
+                view._fresh_session = Some(requests);
+                let (_, events) = mpsc::channel();
+                for operation in [
+                    crate::auction_bridge::Operation::Prepare {
+                        characters: vec![0],
+                        actor_events: events,
+                    },
+                    crate::auction_bridge::Operation::Activate,
+                ] {
+                    present_auction_operation(&mut view, operation, |_, _, mode| Ok(mode)).unwrap();
+                }
+                // The real click: press and release on the Options button while
+                // the room is active, optionally drilling into Settings or Save.
+                view.time_mouse(Some(crate::time_panel::Button::Options), true);
+                view.time_mouse(Some(crate::time_panel::Button::Options), false);
+                if secondary == 1 {
+                    view.settings_menu.open_in_game();
+                }
+                if secondary == 2 {
+                    view.save_dialog.visible = true;
+                }
+                assert!(view.game_options.open);
+                // The room's Restore reaches the UI before the worker reads it.
+                present_auction_operation(
+                    &mut view,
+                    crate::auction_bridge::Operation::Restore,
+                    |_, _, mode| Ok(mode),
+                )
+                .unwrap();
+                assert!(
+                    !view.options_visible() && !view.settings_visible() && !view.save_visible(),
+                    "network={network} secondary={secondary}: secondary panel stayed open"
+                );
+                assert!(!view.options_ack.ready());
+                // The worker now reads what the UI queued, in order.
+                let mut host = crate::live_host::Host::new([0.; 3]);
+                host.policy.scheduler.network_enabled = network;
+                host.set_running(true);
+                let mut pause = openmt2001::pause::State::default();
+                let mut timers = openmt2001::timers::startup_tasks([0; 20]);
+                let mut seen = 0;
+                while let Ok(request) = queued.try_recv() {
+                    if let FreshRequest::Options { open, reply } = request {
+                        seen += 1;
+                        let _ = reply.send(host.options(&mut pause, &mut timers, open));
+                    }
+                }
+                assert!(
+                    seen >= 2,
+                    "network={network} secondary={secondary}: open then close, got {seen}"
+                );
+                assert!(
+                    !pause.has_reason(),
+                    "network={network} secondary={secondary}: the game is paused with no menu"
+                );
+                assert!(host.running, "network={network} secondary={secondary}");
+            }
         }
     }
     #[test]

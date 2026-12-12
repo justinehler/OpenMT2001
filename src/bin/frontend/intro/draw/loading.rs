@@ -158,6 +158,11 @@ impl Intro {
                         &scene,
                     )?;
                     shared_previous.set(shared);
+                    self.renderer.sync_light_table(
+                        &mut prepared,
+                        scene.light_table(),
+                        scene.light_table_generation(),
+                    )?;
                     if let Some(started) = profile_prepare {
                         eprintln!(
                             "Snapshot frontend tick{:?} refreshing{refreshing} reuse_city{} full_prepare{} draws{} detached_prepare host elapsed {:?}; includes waits, excludes subsequent updates and GPU execution",
@@ -193,6 +198,11 @@ impl Intro {
                         let cameras = scene.draws.iter().map(|draw|
                             draw.view_projection.unwrap_or(scene.camera)).collect::<Vec<_>>();
                         self.renderer.update_cameras(&prepared, &cameras, scene.fog)?;
+                        self.renderer.sync_light_table(
+                            &mut prepared,
+                            scene.light_table(),
+                            scene.light_table_generation(),
+                        )?;
                     }
                     let gameplay_levels = self.inspection.as_ref().map_or(self.gameplay_levels,
                         |view| view.settings_menu.gameplay);

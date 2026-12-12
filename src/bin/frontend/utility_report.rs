@@ -252,6 +252,10 @@ pub struct View {
     pub property_control_hover: Option<u32>,
     property_control_pressed: Option<u32>,
     property_amount_repeat: ui::ButtonRepeat,
+    /// The central 50 Hz counter (0x4ba580) at the last redraw or press, and
+    /// the value the held amount arrow was last serviced at.
+    pub ui_tick: u32,
+    amount_service_tick: u32,
     property_decrement_disabled: bool,
     property_amount_initialized: bool,
 }
@@ -405,6 +409,7 @@ impl View {
                 }
                 if let Some(control @ (100 | 101)) = self.property_control_pressed {
                     self.property_amount_repeat.press();
+                    self.amount_service_tick = self.ui_tick;
                     self.adjust_property_amount(control == 101);
                 }
             } else if let Some(control) = self.property_control_pressed.take()
@@ -522,6 +527,29 @@ impl View {
             && self.property_amount_repeat.held()
         {
             self.adjust_property_amount(control == 101);
+        }
+    }
+    /// The held amount arrow is serviced by the central 50 Hz counter, as in
+    /// the original, not once per redraw: replay the ticks elapsed since the
+    /// last service (bounded, so a stalled frame cannot run the amount away).
+    pub fn service_held(&mut self) {
+        let ticks = self
+            .ui_tick
+            .wrapping_sub(self.amount_service_tick)
+            .min(ui::HELD_CATCH_UP_TICKS);
+        self.amount_service_tick = self.ui_tick;
+        if ticks == 0 {
+            // No tick elapsed: only the loss-of-panel cancellation applies.
+            if !self.property_offer_open
+                || self.property_panel.visible == 0
+                || self.property_panel.amount_visible == 0
+            {
+                self.property_amount_repeat.cancel();
+            }
+            return;
+        }
+        for _ in 0..ticks {
+            self.held_update();
         }
     }
     /// Original402390 toggles the Lease/Sell mode without reconstructing the
@@ -880,6 +908,66 @@ mod tests {
         );
         view
     }
+    /// Hold the amount's increase arrow with a fake 50 Hz clock; `frames` are
+    /// the redraw times in ms. Returns the steps taken before and after release.
+    fn held_amount_run(frames: &[u32], release_ms: u32) -> (u32, u32) {
+        let mut view = offer_view();
+        view.property_panel.step = 1.;
+        view.property_panel.minimum = 0.;
+        view.property_panel.maximum = 1.0e9;
+        view.property_panel.amount = 1000.;
+        let base = 5000u32;
+        view.ui_tick = base;
+        view.property_control_pointer(Some(101));
+        assert!(view.mouse(true));
+        let (mut before, mut released) = (0, false);
+        for &now in frames {
+            if now >= release_ms && !released {
+                released = true;
+                view.mouse(false);
+            }
+            view.ui_tick = base + now / 20;
+            view.service_held();
+            if !released {
+                before = (view.property_panel.amount - 1000.) as u32;
+            }
+        }
+        (before, (view.property_panel.amount - 1000.) as u32)
+    }
+
+    #[test]
+    fn held_amount_arrow_steps_follow_ticks_not_frames() {
+        let pause = u32::from(openmt2001::gameplay_values::panels::BUTTON_REPEAT_PAUSE_TICKS);
+        for frame_ms in [20, 40, 100, 167, 250, 333] {
+            let frames: Vec<u32> = (1..=7000 / frame_ms).map(|n| n * frame_ms).collect();
+            let last_before = *frames.iter().rev().find(|&&t| t < 3000).unwrap();
+            let (before, after) = held_amount_run(&frames, 3000);
+            // The press step plus one step per held tick after the delay.
+            assert_eq!(
+                before,
+                1 + (last_before / 20).saturating_sub(pause),
+                "{frame_ms} ms frames: steps in a 3 s hold"
+            );
+            assert_eq!(
+                before, after,
+                "{frame_ms} ms frames: release ends the repeat"
+            );
+        }
+    }
+
+    #[test]
+    fn stalled_frame_cannot_run_a_held_amount_arrow_away() {
+        let pause = u32::from(openmt2001::gameplay_values::panels::BUTTON_REPEAT_PAUSE_TICKS);
+        let mut frames: Vec<u32> = (1..=50).map(|n| n * 20).collect();
+        frames.push(31_000);
+        let (before, _) = held_amount_run(&frames, 40_000);
+        let normal = 1 + 50 - pause;
+        assert!(
+            before > normal && before <= normal + ui::HELD_CATCH_UP_TICKS,
+            "a 30 s stall adds at most one bounded catch-up, got {before}"
+        );
+    }
+
     #[test]
     fn property_amount_above_maximum_keeps_directional_clamps_and_pending_reply() {
         let mut view = offer_view();

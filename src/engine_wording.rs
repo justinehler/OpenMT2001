@@ -119,12 +119,8 @@ pub fn unreachable_notice(address: std::net::SocketAddr, why: Unreachable, secon
     )
 }
 
-/// The banner for a player whose game lost a peer that stopped answering
-/// (`seconds` is the silence the game waited out). The game's own messages
-/// say the player left; this says why, that the shared game is over for that
-/// player, and what happens next. The original has no such notice: its
-/// network layer drops a lost player as one who quit.
-pub fn silent_peer_lines(name: &[u8], was_host: bool, seconds: u64) -> [String; 3] {
+/// Safe ASCII display name for a peer in engine-authored connection notices.
+fn peer_display_name(name: &[u8]) -> String {
     let who: String = name
         .iter()
         .map(|&b| {
@@ -135,11 +131,37 @@ pub fn silent_peer_lines(name: &[u8], was_host: bool, seconds: u64) -> [String; 
             }
         })
         .collect();
-    let who = if who.trim().is_empty() {
+    if who.trim().is_empty() {
         "the other player".to_string()
     } else {
         who
+    }
+}
+
+/// The banner shown while an admitted peer has gone unanswered for several
+/// seconds (`limit_seconds` is when the transport drops the peer). Clears as
+/// soon as the peer answers again; replaced by `silent_peer_lines` if it times
+/// out.
+pub fn waiting_for_peer_lines(name: &[u8], was_host: bool, limit_seconds: u64) -> [String; 3] {
+    let who = peer_display_name(name);
+    let first = format!("Waiting for {who} to answer.");
+    let second = if was_host {
+        "The host has not answered for several seconds.".into()
+    } else {
+        "Their computer has not answered for several seconds.".into()
     };
+    let third =
+        format!("The game will resume if they answer, or drop them after {limit_seconds} seconds.");
+    [first, second, third]
+}
+
+/// The banner for a player whose game lost a peer that stopped answering
+/// (`seconds` is the silence the game waited out). The game's own messages
+/// say the player left; this says why, that the shared game is over for that
+/// player, and what happens next. The original has no such notice: its
+/// network layer drops a lost player as one who quit.
+pub fn silent_peer_lines(name: &[u8], was_host: bool, seconds: u64) -> [String; 3] {
+    let who = peer_display_name(name);
     let first = format!("The connection to {who} was lost: no answer for {seconds} seconds.");
     if was_host {
         [
@@ -399,6 +421,25 @@ mod tests {
         assert!(lines[2].contains("goes on"), "{lines:?}");
         assert!(silent_peer_lines(b"", false, 60)[0].contains("the other player"));
         assert!(silent_peer_lines(&[0x80, b'x'], true, 60)[0].contains("?x"));
+    }
+
+    #[test]
+    fn waiting_for_peer_names_the_player_and_the_timeout() {
+        let lines = waiting_for_peer_lines(b"alpha", true, 60);
+        assert_eq!(
+            lines,
+            [
+                "Waiting for alpha to answer.",
+                "The host has not answered for several seconds.",
+                "The game will resume if they answer, or drop them after 60 seconds.",
+            ]
+        );
+        let lines = waiting_for_peer_lines(b"bravo", false, 60);
+        assert!(lines[0].contains("bravo"), "{lines:?}");
+        assert!(lines[1].contains("computer"), "{lines:?}");
+        assert!(lines[2].contains("60 seconds"), "{lines:?}");
+        assert!(waiting_for_peer_lines(b"", false, 60)[0].contains("the other player"));
+        assert!(waiting_for_peer_lines(&[0x80, b'x'], true, 60)[0].contains("?x"));
     }
 
     fn absent<T: GameItem>(builder: &mut StoreBuilder, key: ItemKey<T>, feature: &'static str) {

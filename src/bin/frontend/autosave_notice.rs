@@ -70,8 +70,10 @@ impl Overlay {
     }
 }
 
-/// The banner for a peer the network dropped for silence. The game's own
-/// messages say that a player left; this says why and what happens next.
+/// The banner for an unanswered peer (after a few seconds of silence) or a peer
+/// dropped once the silence limit runs out. The game's own messages only say
+/// that a player left; this tells the player what is happening and what comes
+/// next.
 #[derive(Default)]
 pub struct ConnectionOverlay {
     prepared: RefCell<Option<([String; 3], PreparedScene)>>,

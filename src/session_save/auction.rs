@@ -99,8 +99,8 @@ impl AuctionContinuation {
                     .into(),
             );
         }
-        if tutorial_state != 0 {
-            return Err("Tutorial auction saving is unsupported".into());
+        if tutorial_state > 1 {
+            return Err("Unsupported tutorial state".into());
         }
         let p = &auction.presentation;
         Ok(Self {

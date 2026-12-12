@@ -29,6 +29,20 @@ pub fn edit(
     target: Target,
     action: Action,
 ) -> Result<[u8; 544], String> {
+    edit_steps(session, assets, target, action, 1)
+}
+
+/// `edit` for an arrow held across redraws: `steps` identical pulses applied
+/// in order to one draft. A pulse that cannot apply after the first ends the
+/// batch with what was done; the first pulse reports its error as `edit` does.
+pub fn edit_steps(
+    session: &mut Session<'_>,
+    assets: &CommandAssets<'_, '_>,
+    target: Target,
+    action: Action,
+    steps: u32,
+) -> Result<[u8; 544], String> {
+    let steps = steps.max(1);
     let building = session
         .world
         .buildings
@@ -71,32 +85,43 @@ pub fn edit(
                 return Err("Adjustment target is not a retail product".into());
             }
             if matches!(action, Action::Price { .. }) {
-                monetary_step(&mut draft, 0x1ec + slot * 4, increase, false);
+                for _ in 0..steps {
+                    monetary_step(&mut draft, 0x1ec + slot * 4, increase, false);
+                }
             } else {
                 let at = 0x1e0 + slot * 2;
-                let old = i16::from_le_bytes(record[at..at + 2].try_into().unwrap());
-                let quantity = if increase {
-                    old.wrapping_add(1)
-                } else {
-                    old.wrapping_sub(1)
-                };
                 let catalog = session.world.catalog.products[kind].map(|p| p[0]);
-                openmt2001::economy::adjust_stock_target(
-                    &mut draft,
-                    building[..64].try_into().unwrap(),
-                    f32::from_le_bytes(info[0x58..0x5c].try_into().unwrap()),
-                    &catalog,
-                    f32::from_bits(session.world.catalog.products[kind][slot][1]),
-                    slot,
-                    quantity,
-                )?;
+                for step in 0..steps {
+                    let mut next = draft;
+                    let old = i16::from_le_bytes(next[at..at + 2].try_into().unwrap());
+                    let quantity = if increase {
+                        old.wrapping_add(1)
+                    } else {
+                        old.wrapping_sub(1)
+                    };
+                    match openmt2001::economy::adjust_stock_target(
+                        &mut next,
+                        building[..64].try_into().unwrap(),
+                        f32::from_le_bytes(info[0x58..0x5c].try_into().unwrap()),
+                        &catalog,
+                        f32::from_bits(session.world.catalog.products[kind][slot][1]),
+                        slot,
+                        quantity,
+                    ) {
+                        Ok(()) => draft = next,
+                        Err(error) if step == 0 => return Err(error),
+                        Err(_) => break,
+                    }
+                }
             }
         }
         Action::Rent { increase } => {
             if record[..4] != [1, 0, 0, 0] {
                 return Err("Rent adjustment requires an apartment".into());
             }
-            monetary_step(&mut draft, 0x204, increase, true);
+            for _ in 0..steps {
+                monetary_step(&mut draft, 0x204, increase, true);
+            }
         }
         Action::Apply => {
             // Original464060 clears dirty before scheduling all of this player's

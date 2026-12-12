@@ -89,6 +89,7 @@ fn ui_pixel_centers_preserve_a_one_texel_glyph_outline_at_multiple_scales() {
                         vertices: &vertices,
                         specular: None,
                         diffuse_alpha: None,
+                        light_keys: None,
                         mode,
                         width: 3,
                         height: 3,

@@ -125,6 +125,7 @@ impl Assets {
                 vertices,
                 specular: None,
                 diffuse_alpha: None,
+                light_keys: None,
                 mode: SurfaceMode::Overlay,
                 width: source.width,
                 height: source.height,
