@@ -139,11 +139,14 @@ fn a_retained_scene_equals_a_fresh_prepare() {
     // Untouched draws kept their GPU resources; changed images were replaced.
     for index in [0usize, 5, 7, 8, 9] {
         assert_eq!(
-            retained.draws[index].bind_group,
-            previous.draws[index].bind_group
+            retained.draws[index].bind_group(),
+            previous.draws[index].bind_group()
         );
     }
-    assert_ne!(retained.draws[4].bind_group, previous.draws[4].bind_group);
+    assert_ne!(
+        retained.draws[4].bind_group(),
+        previous.draws[4].bind_group()
+    );
     assert_ne!(
         previous_fingerprint,
         renderer.fingerprint(&retained).unwrap()
@@ -177,8 +180,8 @@ fn forced_draws_and_unmatched_scenes_are_handled() {
         .unwrap();
     assert_equals_fresh(&renderer, &forced, &draws, IDENTITY, None);
     assert_ne!(
-        forced.draws[2].bind_group,
-        renderer.prepare(&draws, IDENTITY, None).unwrap().draws[2].bind_group
+        forced.draws[2].bind_group(),
+        renderer.prepare(&draws, IDENTITY, None).unwrap().draws[2].bind_group()
     );
 
     // Different length: no match.

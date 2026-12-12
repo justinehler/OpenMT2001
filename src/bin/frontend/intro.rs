@@ -2359,7 +2359,7 @@ impl Intro {
             .map(|images| crate::cursor::Software::new(images, &renderer))
             .transpose()?;
         let draws: Vec<_> = assets.scene.draws.iter().map(|d| d.borrowed()).collect();
-        let mut prepared = renderer.prepare(&draws, assets.scene.camera, assets.scene.fog)?;
+        let mut prepared = renderer.prepare_city(&draws, assets.scene.camera, assets.scene.fog)?;
         renderer.sync_light_table(
             &mut prepared,
             assets.scene.light_table(),

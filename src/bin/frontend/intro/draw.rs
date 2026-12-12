@@ -204,9 +204,11 @@ impl Intro {
                             .iter()
                             .map(|draw| draw.borrowed())
                             .collect::<Vec<_>>();
-                        view.prepared =
-                            self.renderer
-                                .prepare(&draws, view.scene.camera, view.scene.fog)?;
+                        view.prepared = self.renderer.prepare_city(
+                            &draws,
+                            view.scene.camera,
+                            view.scene.fog,
+                        )?;
                         self.renderer.sync_light_table(
                             &mut view.prepared,
                             view.scene.light_table(),
