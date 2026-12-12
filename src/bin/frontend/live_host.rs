@@ -3026,6 +3026,7 @@ impl Host {
                         auction_renderer,
                         auction_requests::Operation::Restore,
                     )?;
+                    dismiss_network_auction_options(network_options, options_resume);
                     time_runtime.lock().map_err(|_| "Time runtime poisoned")?.hide(1)?;
                     *auction = None;
                     *auction_actor_events.borrow_mut() = None;
@@ -5784,8 +5785,9 @@ impl Status {
     }
 }
 
-/// 0x465490 retires the connected menu hold when the room takes UI ownership.
-/// No local pause reason is owned by a connected Options screen (0x49e860).
+/// 0x465490 / 0x464cca retire the connected menu hold when the room takes or
+/// restores UI ownership. No local pause reason is owned by a connected Options
+/// screen (0x49e860).
 fn dismiss_network_auction_options(network: bool, options_resume: &mut Option<bool>) {
     if network {
         *options_resume = None;
