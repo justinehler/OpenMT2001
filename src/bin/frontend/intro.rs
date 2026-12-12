@@ -1747,6 +1747,7 @@ pub struct Intro {
     content_notice: content_notice::Overlay,
     autosave_notice: autosave_notice::Overlay,
     save_failure_notice: autosave_notice::SaveFailureOverlay,
+    connection_notice: autosave_notice::ConnectionOverlay,
     engine_page: crate::render_settings::EnginePage,
     engine_store: crate::render_settings::storage::Store,
     engine_page_prepared: Option<(
@@ -2275,6 +2276,7 @@ impl Intro {
             content_notice: Default::default(),
             autosave_notice: Default::default(),
             save_failure_notice: Default::default(),
+            connection_notice: Default::default(),
             engine_page,
             engine_store: engine_store.clone(),
             engine_page_prepared: None,
@@ -2423,6 +2425,16 @@ impl Intro {
                 .filter(|view| !view.options_visible() && view.result.is_none())
                 .and_then(|view| view.live_status.as_ref())
                 .and_then(|status| status.autosave.as_ref()),
+            &self.assets.settings_menu,
+            &self.renderer,
+            &self.frame_target,
+        )?;
+        self.connection_notice.draw(
+            self.inspection
+                .as_ref()
+                .filter(|view| !view.options_visible() && view.result.is_none())
+                .and_then(|view| view.live_status.as_ref())
+                .and_then(|status| status.connection_lost.clone()),
             &self.assets.settings_menu,
             &self.renderer,
             &self.frame_target,
@@ -3177,7 +3189,6 @@ impl Intro {
         review: Option<crate::live_host::ResultReview>,
     ) -> Result<(), String> {
         if self.menu.is_some() && self.last_sample.is_none() {
-            presenter.set_title("OpenMT2001 - main menu / screens in development");
             eprintln!("Main menu: original mode15 orbit and seven original buttons");
         }
         // Original startup registers camera callback4ba580 at50Hz; presentation
@@ -3296,7 +3307,6 @@ impl Intro {
             self.ended = true;
             self.open_menu();
             eprintln!("FlybyEnded: main menu");
-            presenter.set_title("OpenMT2001 - main menu");
         }
         let submit_started = presenter.profile_menu_prepare(prepare_started);
         for layer in frontend_draw::layers(review) {
@@ -3402,6 +3412,9 @@ mod particle_fog_tests;
 mod marker_growth_tests;
 
 #[cfg(test)]
+#[path = "intro/city_tick_probe_tests.rs"]
+mod city_tick_probe_tests;
+#[cfg(test)]
 #[path = "intro/scene_rebuild_tests.rs"]
 mod scene_rebuild_tests;
 #[cfg(test)]
@@ -3446,8 +3459,16 @@ mod board_names;
 mod panel_tooltip_tests;
 
 #[cfg(test)]
+#[path = "intro/hud_hover_gap_tests.rs"]
+mod hud_hover_gap_tests;
+
+#[cfg(test)]
 #[path = "intro/city_audio_retirement_tests.rs"]
 mod city_audio_retirement_tests;
+
+#[cfg(all(test, feature = "capture"))]
+#[path = "intro/city_frame_gate_tests.rs"]
+mod city_frame_gate_tests;
 
 #[cfg(all(test, target_os = "linux"))]
 #[path = "intro/chat_open_tests.rs"]

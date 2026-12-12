@@ -1,13 +1,13 @@
 //! Bounded v1 codec, deliberately distinct from DirectPlay (send: 0x4e2410).
 //! Fixed 36-byte header, all integers little-endian:
-//! [0..4] "OMT1", [4..6] version u16, [6..8] tag u16,
+//! [0..4] "OMT1", [4..6] version u16 (2), [6..8] tag u16,
 //! [8..12] payload byte length u32, [12..28] session bytes, [28..36] sequence u64.
 //! Tags: 1=roster, 2=start, 3=committed transfer, 4=Hello, 5=Welcome,
 //! 6=lobby snapshot, 7=client lobby request, 8=denied, 9=read-only probe,
 //! Lobby request subtypes: 0=join, 1=legacy absolute edit, 2=character direction
 //! (signed byte), 3=ready toggle, 4=owned name (blob). New actions require peers
-//! supporting their subtype;
-//! existing request and snapshot encodings are unchanged.
+//! supporting their subtype. Version 2 added the release byte to the lobby
+//! snapshot (after the map checksum) and to the join request (after the token).
 //! 10=validated startup content, 11=start commit, 12=start content failure,
 //! 13=command request, 14=ordered command commit, 15=kind8 deadline, 16=command rejected, 17=barrier, 18=state sample, 19=chat (payload sender, recipient mask, text),
 //! 20=player inbox message (the 48 descriptor bytes), 21=map request (name),
@@ -24,6 +24,9 @@ use super::lobby::{Request, Settings, Slot, Snapshot};
 use super::{Content, Error, Frame, Message, Result, Row, RowKind, SLOTS, Start, Transfer};
 
 pub const HEADER: usize = 36;
+/// Version 2: the lobby snapshot and the join request carry the original
+/// release (one byte after the map checksum, and after the token).
+const VERSION: u16 = 2;
 /// Large enough for one map piece: 2048 data bytes plus a 255-byte name.
 pub const MAX_FRAME: usize = 2560;
 
@@ -202,6 +205,7 @@ pub fn encode(frame: &Frame) -> Result<Vec<u8>> {
             payload.push(settings.difficulty);
             blob(&mut payload, &settings.map);
             payload.extend_from_slice(&settings.map_checksum.to_le_bytes());
+            payload.push(settings.release.wire_code());
             payload.extend_from_slice(&snapshot.revision.to_le_bytes());
             for slot in &snapshot.rows {
                 payload.push(match slot.player.kind {
@@ -218,8 +222,12 @@ pub fn encode(frame: &Frame) -> Result<Vec<u8>> {
         }
         Message::LobbyRequest(request) => {
             match request {
-                Request::Join { name, token } => {
-                    payload.extend_from_slice(&[0, *token as u8]);
+                Request::Join {
+                    name,
+                    token,
+                    release,
+                } => {
+                    payload.extend_from_slice(&[0, *token as u8, release.wire_code()]);
                     blob(&mut payload, name);
                 }
                 Request::Edit { token, ready } => {
@@ -401,7 +409,7 @@ pub fn encode(frame: &Frame) -> Result<Vec<u8>> {
     }
     let mut out = Vec::with_capacity(HEADER + payload.len());
     out.extend_from_slice(b"OMT1");
-    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&VERSION.to_le_bytes());
     out.extend_from_slice(&tag.to_le_bytes());
     out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
     out.extend_from_slice(&frame.session);
@@ -434,6 +442,9 @@ impl<'a> Reader<'a> {
             .to_vec();
         self.at = end;
         Ok(bytes)
+    }
+    fn release(&mut self) -> Result<crate::executable::release::Release> {
+        crate::executable::release::Release::from_wire_code(self.byte()?).ok_or(Error::Content)
     }
     fn boolean(&mut self) -> Result<bool> {
         match self.byte()? {
@@ -498,7 +509,7 @@ pub fn decode(bytes: &[u8]) -> Result<Frame> {
     if header.take::<4>()? != *b"OMT1" {
         return Err(Error::Magic);
     }
-    if u16::from_le_bytes(header.take()?) != 1 {
+    if u16::from_le_bytes(header.take()?) != VERSION {
         return Err(Error::Version);
     }
     let tag = u16::from_le_bytes(header.take()?);
@@ -655,6 +666,7 @@ pub fn decode(bytes: &[u8]) -> Result<Frame> {
                 difficulty: reader.byte()?,
                 map: reader.blob()?,
                 map_checksum: reader.word()?,
+                release: reader.release()?,
             };
             let revision = u64::from_le_bytes(reader.take()?);
             let mut rows = Vec::with_capacity(SLOTS);
@@ -679,9 +691,11 @@ pub fn decode(bytes: &[u8]) -> Result<Frame> {
         7 => Message::LobbyRequest(match reader.byte()? {
             0 => {
                 let token = reader.byte()? as i8;
+                let release = reader.release()?;
                 Request::Join {
                     name: reader.blob()?,
                     token,
+                    release,
                 }
             }
             1 => Request::Edit {

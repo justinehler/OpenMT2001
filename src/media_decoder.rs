@@ -132,12 +132,15 @@ fn collect(
     }
 }
 pub fn record_unavailable(report: &crate::executable::notice::Report, reason: &str) {
-    report.record(
+    // The technical reason is for the log; the player reads the plain sentence.
+    if report.record_new(
         "Movies or compressed music skipped",
-        reason,
+        crate::content_notice::MOVIES_AND_MUSIC,
         crate::executable::notice::State::Missing,
-        "Re-extract engine archive or re-copy game media; check Windows security or macOS Privacy & Security.",
-    );
+        crate::content_notice::MOVIES_AND_MUSIC_REMEDY,
+    ) {
+        eprintln!("openmt2001: game files: movies or compressed music skipped: {reason}");
+    }
 }
 
 /// Movies/music are optional; keep gameplay available when decoding fails.
@@ -180,7 +183,7 @@ mod tests {
         }
         let notices = report.notices();
         assert_eq!(notices.len(), 1);
-        assert!(notices[0].remedy.contains("Re-extract"));
+        assert!(notices[0].remedy.contains("Extract the download again"));
         assert!(notices[0].remedy.contains("Windows"));
         assert!(notices[0].remedy.contains("macOS"));
         assert_eq!(optional_audio(&report, Ok(vec![0.5])), [0.5]);

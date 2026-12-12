@@ -258,6 +258,7 @@ fn chat_pointer_move_requests_control_cursor_for_children_and_editor() {
                 openmt2001::network::lobby::Request::Join {
                     name: b"Test Visitor".to_vec(),
                     token: 1,
+                    release: openmt2001::executable::release::Release::V1_4,
                 },
             )
             .unwrap();
