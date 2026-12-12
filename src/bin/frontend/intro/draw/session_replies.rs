@@ -299,6 +299,7 @@ impl Intro {
                                     &view.scene.draws[index].borrowed(),
                                 )?;
                             }
+                            view.window_texture_revision = Some(image.revision);
                             if let Some(sender) = &view._fresh_session {
                                 sender
                                     .stall_send(

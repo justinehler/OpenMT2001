@@ -111,7 +111,7 @@ impl Resources {
         scene.draws.extend(draws);
         Ok(start..scene.draws.len())
     }
-    fn draws(
+    pub fn draws(
         &self,
         pending: &openmt2001::pending_world::State,
         buildings: &[[u8; 0x394]],
@@ -164,6 +164,15 @@ impl Resources {
             }
         }
         Ok(draws)
+    }
+
+    pub fn empty_draws(&self) -> Vec<OwnedDraw> {
+        let mut draws = self.surfaces.clone();
+        for draw in &mut draws {
+            draw.vertices.resize(3, [0.; 8]);
+            draw.specular.as_mut().unwrap().resize(3, [0.; 3]);
+        }
+        draws
     }
 }
 
@@ -252,6 +261,32 @@ impl Layer {
             last: None,
             tick,
         }
+    }
+
+    pub fn range(&self) -> std::ops::Range<usize> {
+        self.range.clone()
+    }
+
+    pub fn buildings(&self) -> &[openmt2001::pending_world::Building] {
+        &self.buildings
+    }
+
+    pub fn clear_draws(&self, scene: &mut Scene) -> Result<Vec<usize>, String> {
+        let Some(resources) = &self.resources else {
+            return Ok(Vec::new());
+        };
+        let draws = resources.empty_draws();
+        if draws.len() != self.range.len() || self.range.end > scene.draws.len() {
+            return Err("scaffold render page layout changed".into());
+        }
+        let mut changed = Vec::with_capacity(self.range.len());
+        for (index, draw) in self.range.clone().zip(draws) {
+            scene.vertex_count -= scene.draws[index].vertices.len();
+            scene.vertex_count += draw.vertices.len();
+            scene.draws[index] = draw;
+            changed.push(index);
+        }
+        Ok(changed)
     }
 
     pub fn dust(&self) -> &[openmt2001::demolition_effect::Point] {

@@ -934,11 +934,13 @@ impl Menu {
         &self,
         scene: &openmt2001::render_scene::Scene,
     ) -> Result<(), String> {
-        for business in scene
-            .inspection_buildings
-            .iter()
-            .filter_map(|b| b.business())
-        {
+        self.validate_inspection_building_names(&scene.inspection_buildings)
+    }
+    pub fn validate_inspection_building_names(
+        &self,
+        buildings: &[openmt2001::render_scene::InspectionBuilding],
+    ) -> Result<(), String> {
+        for business in buildings.iter().filter_map(|b| b.business()) {
             self.assets
                 .language
                 .get(business.name_text_id as usize)

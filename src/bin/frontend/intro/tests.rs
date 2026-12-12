@@ -2432,7 +2432,7 @@ fn sandbox_and_bonus_launch_use_retained_hubs() {
                     assert!(session.world.ledgers.residents.active_count > 0);
                 }
                 assert!(loaded.player_info.is_some());
-                assert!(!loaded.scene.draws.is_empty());
+                assert!(!loaded.full_scene().draws.is_empty());
                 if id == 100001 {
                     let plain = session
                         .scene(
@@ -2634,7 +2634,7 @@ fn load_menu_uses_retained_original_session() {
                 &mut cache,
                         ).unwrap();
             if key == "OPENMT2001_SAVE_ONE" {
-                assert!(loaded.scene.diagnostics.iter().any(|line|
+                assert!(loaded.full_scene().diagnostics.iter().any(|line|
                     line.contains("45 native-order detail replacements")));
                 let baseline = session.scene(&inputs.build_file,
                     OriginalAssets { executable: &inputs.executable,
@@ -2833,7 +2833,7 @@ fn load_menu_uses_retained_original_session() {
             assert!((page_up_height - visible.eye[1]).abs() <= 10.);
             assert!(loaded.fresh_session.is_none());
             assert!(session.saved_logic_mode.is_some(), "{key} did not retain saved mode");
-            assert!(!loaded.scene.draws.is_empty(), "{key} did not assemble a live city");
+            assert!(!loaded.full_scene().draws.is_empty(), "{key} did not assemble a live city");
             assert!(session.campaign_profile.is_none(), "arbitrary save attached a V2 profile");
             if key == "OPENMT2001_SAVE_ONE" {
                 // A renderer becomes available only after the load result is
@@ -3264,11 +3264,11 @@ fn fresh_preview_worker_retains_session_until_inspection_closes_body() {
         "retained city must bind transport materials"
     );
     assert!(loaded.status.is_none());
-    assert_eq!(loaded.scene.building_count, 9);
+    assert_eq!(loaded.full_scene().building_count, 9);
     #[cfg(feature = "capture")]
     if let Ok(path) = std::env::var("OPENMT2001_SIDEWALK_CAPTURE") {
         crate::block_sidewalk_labels::capture_marvin(
-            &loaded.scene,
+            loaded.full_scene(),
             loaded.block_information.as_ref().unwrap(),
             &path,
         );
@@ -3429,7 +3429,10 @@ fn fresh_preview_worker_retains_session_until_inspection_closes_body() {
         .unwrap()
         .join()
         .unwrap();
-    assert_eq!(restored.scene.building_count, loaded.scene.building_count);
+    assert_eq!(
+        restored.full_scene().building_count,
+        loaded.full_scene().building_count
+    );
     assert_eq!(restored.saved_viewpoint.unwrap().0.eye, camera.eye);
     let (delete_reply, delete_result) = mpsc::channel();
     sender
@@ -3461,14 +3464,14 @@ fn fresh_preview_worker_retains_session_until_inspection_closes_body() {
         assert!(!status.running, "speed control does not unpause the city");
     }
     crate::prompt::verify_card_panel(
-        &loaded.scene,
+        loaded.full_scene(),
         &loaded.player_info.as_ref().unwrap().records[0],
     );
     crate::auction_notice::verify_panel(
-        &loaded.scene,
+        loaded.full_scene(),
         &loaded.player_info.as_ref().unwrap().records[0],
     );
-    crate::business_adjustment::verify_live_panels(&loaded.scene);
+    crate::business_adjustment::verify_live_panels(loaded.full_scene());
     assert!(!worker.is_finished());
     let (reply, answer) = mpsc::channel();
     loaded
@@ -3499,7 +3502,7 @@ fn fresh_preview_worker_retains_session_until_inspection_closes_body() {
     let preview_worker = loaded.fresh_session.as_ref().unwrap().clone();
     crate::build_view::verify_live_context(
         planning,
-        &mut loaded.scene,
+        loaded.full_scene_mut(),
         |form| {
             let (reply, answer) = mpsc::channel();
             preview_worker
@@ -3597,7 +3600,8 @@ fn fresh_preview_worker_retains_session_until_inspection_closes_body() {
         "paused snapshot reuses exact city geometry"
     );
     assert_eq!(
-        refreshed.scene.building_count, loaded.scene.building_count,
+        refreshed.full_scene().building_count,
+        loaded.full_scene().building_count,
         "paused worker must not secretly execute queued construction"
     );
     assert_eq!(
@@ -3639,13 +3643,13 @@ fn fresh_preview_worker_retains_session_until_inspection_closes_body() {
         depth > 200. && depth <= 500.,
         "fixture camera should cross the native detail0/100 far bounds: {depth}"
     );
-    let base_vertices = loaded.scene.draws[0].vertices.clone();
+    let base_vertices = loaded.full_scene().draws[0].vertices.clone();
     let started = Instant::now();
     loaded
         .detail_visibility
-        .reframe(&mut loaded.scene, detail_camera, 0)
+        .reframe(loaded.scene.full_mut(), detail_camera, 0)
         .unwrap();
-    let hidden = loaded.scene.draws[first_detail.draw].vertices
+    let hidden = loaded.full_scene().draws[first_detail.draw].vertices
         [first_detail.start..first_detail.start + first_detail.positions.len()]
         .iter()
         .map(|v| [v[0], v[1], v[2]])
@@ -3670,9 +3674,9 @@ fn fresh_preview_worker_retains_session_until_inspection_closes_body() {
     );
     loaded
         .detail_visibility
-        .reframe(&mut loaded.scene, band_camera, 35)
+        .reframe(loaded.scene.full_mut(), band_camera, 35)
         .unwrap();
-    let faded = loaded.scene.draws[first_detail.draw].vertices
+    let faded = loaded.full_scene().draws[first_detail.draw].vertices
         [first_detail.start..first_detail.start + first_detail.positions.len()]
         .iter()
         .map(|v| [v[0], v[1], v[2]])
@@ -3693,9 +3697,9 @@ fn fresh_preview_worker_retains_session_until_inspection_closes_body() {
     );
     loaded
         .detail_visibility
-        .reframe(&mut loaded.scene, detail_camera, 100)
+        .reframe(loaded.scene.full_mut(), detail_camera, 100)
         .unwrap();
-    let restored = loaded.scene.draws[first_detail.draw].vertices
+    let restored = loaded.full_scene().draws[first_detail.draw].vertices
         [first_detail.start..first_detail.start + first_detail.positions.len()]
         .iter()
         .map(|v| [v[0], v[1], v[2]])
@@ -3705,7 +3709,8 @@ fn fresh_preview_worker_retains_session_until_inspection_closes_body() {
         "raising distance restores the original detail triangles"
     );
     assert_eq!(
-        loaded.scene.draws[0].vertices, base_vertices,
+        loaded.full_scene().draws[0].vertices,
+        base_vertices,
         "the mode1 city base must remain untouched"
     );
     eprintln!(
@@ -3732,13 +3737,13 @@ fn fresh_preview_worker_retains_session_until_inspection_closes_body() {
         let mut prepared = renderer
             .prepare(
                 &loaded
-                    .scene
+                    .full_scene()
                     .draws
                     .iter()
                     .map(|d| d.borrowed())
                     .collect::<Vec<_>>(),
-                loaded.scene.camera,
-                loaded.scene.fog,
+                loaded.full_scene().camera,
+                loaded.full_scene().fog,
             )
             .unwrap();
         for (name, sample) in [
@@ -3759,14 +3764,14 @@ fn fresh_preview_worker_retains_session_until_inspection_closes_body() {
             ),
             ("return", near_camera),
         ] {
-            let mut changed = loaded.scene.reframe(sample).unwrap();
+            let mut changed = loaded.scene.full_mut().reframe(sample).unwrap();
             let residents = loaded
                 .people
                 .as_ref()
                 .unwrap()
-                .reframe(&mut loaded.scene, sample, 35)
+                .reframe(loaded.scene.full_mut(), sample, 35)
                 .unwrap();
-            let count: usize = loaded.scene.draws[residents.clone()]
+            let count: usize = loaded.full_scene().draws[residents.clone()]
                 .iter()
                 .map(|d| d.vertices.len())
                 .sum();
@@ -3777,15 +3782,15 @@ fn fresh_preview_worker_retains_session_until_inspection_closes_body() {
             }
             let dynamic = residents.clone();
             changed.extend(residents);
-            for (i, draw) in loaded.scene.draws.iter().enumerate() {
+            for (i, draw) in loaded.full_scene().draws.iter().enumerate() {
                 if dynamic.contains(&i) {
                     renderer
                         .update_dynamic_surface(
                             &mut prepared,
                             i,
                             &draw.borrowed(),
-                            loaded.scene.camera,
-                            loaded.scene.fog,
+                            loaded.full_scene().camera,
+                            loaded.full_scene().fog,
                         )
                         .unwrap_or_else(|error| {
                             panic!(
@@ -3800,8 +3805,8 @@ fn fresh_preview_worker_retains_session_until_inspection_closes_body() {
                             &mut prepared,
                             i,
                             &draw.borrowed(),
-                            loaded.scene.camera,
-                            loaded.scene.fog,
+                            loaded.full_scene().camera,
+                            loaded.full_scene().fog,
                         )
                         .unwrap_or_else(|error| {
                             panic!(
@@ -3815,15 +3820,15 @@ fn fresh_preview_worker_retains_session_until_inspection_closes_body() {
                         .update_camera(
                             &prepared,
                             i,
-                            draw.view_projection.unwrap_or(loaded.scene.camera),
-                            loaded.scene.fog,
+                            draw.view_projection.unwrap_or(loaded.full_scene().camera),
+                            loaded.full_scene().fog,
                         )
                         .unwrap();
                 }
             }
             crate::capture_test::capture_prepared(
                 &renderer,
-                &loaded.scene,
+                loaded.full_scene(),
                 &prepared,
                 &format!("{path}-{name}.png"),
             );
@@ -3837,35 +3842,35 @@ fn fresh_preview_worker_retains_session_until_inspection_closes_body() {
         };
         let mut distance_counts = Vec::new();
         for detail in [0, 35, 100] {
-            loaded.scene.reframe(distance_camera).unwrap();
+            loaded.scene.full_mut().reframe(distance_camera).unwrap();
             loaded
                 .detail_visibility
-                .reframe(&mut loaded.scene, distance_camera, detail as u8)
+                .reframe(loaded.scene.full_mut(), distance_camera, detail as u8)
                 .unwrap();
             let residents = loaded
                 .people
                 .as_ref()
                 .unwrap()
-                .reframe(&mut loaded.scene, distance_camera, detail)
+                .reframe(loaded.scene.full_mut(), distance_camera, detail)
                 .unwrap();
             distance_counts.push(
-                loaded.scene.draws[residents]
+                loaded.full_scene().draws[residents]
                     .iter()
                     .map(|draw| draw.vertices.len())
                     .sum::<usize>(),
             );
             let draws = loaded
-                .scene
+                .full_scene()
                 .draws
                 .iter()
                 .map(|draw| draw.borrowed())
                 .collect::<Vec<_>>();
             let distance_prepared = renderer
-                .prepare(&draws, loaded.scene.camera, loaded.scene.fog)
+                .prepare(&draws, loaded.full_scene().camera, loaded.full_scene().fog)
                 .unwrap();
             crate::capture_test::capture_prepared(
                 &renderer,
-                &loaded.scene,
+                loaded.full_scene(),
                 &distance_prepared,
                 &format!("{path}-distance-{detail}.png"),
             );
@@ -3877,29 +3882,29 @@ fn fresh_preview_worker_retains_session_until_inspection_closes_body() {
         // The same native control gates category registry details in pass3.
         // This camera holds the first original detail category in frame.
         for detail in [0, 35, 100] {
-            loaded.scene.reframe(detail_camera).unwrap();
+            loaded.scene.full_mut().reframe(detail_camera).unwrap();
             loaded
                 .detail_visibility
-                .reframe(&mut loaded.scene, detail_camera, detail as u8)
+                .reframe(loaded.scene.full_mut(), detail_camera, detail as u8)
                 .unwrap();
             loaded
                 .people
                 .as_ref()
                 .unwrap()
-                .reframe(&mut loaded.scene, detail_camera, detail)
+                .reframe(loaded.scene.full_mut(), detail_camera, detail)
                 .unwrap();
             let draws = loaded
-                .scene
+                .full_scene()
                 .draws
                 .iter()
                 .map(|draw| draw.borrowed())
                 .collect::<Vec<_>>();
             let captured = renderer
-                .prepare(&draws, loaded.scene.camera, loaded.scene.fog)
+                .prepare(&draws, loaded.full_scene().camera, loaded.full_scene().fog)
                 .unwrap();
             crate::capture_test::capture_prepared(
                 &renderer,
-                &loaded.scene,
+                loaded.full_scene(),
                 &captured,
                 &format!("{path}-category-detail-{detail}.png"),
             );
@@ -3909,10 +3914,10 @@ fn fresh_preview_worker_retains_session_until_inspection_closes_body() {
         .people
         .as_ref()
         .unwrap()
-        .reframe(&mut loaded.scene, near_camera, 35)
+        .reframe(loaded.scene.full_mut(), near_camera, 35)
         .unwrap();
     assert!(
-        loaded.scene.draws[residents]
+        loaded.full_scene().draws[residents]
             .iter()
             .any(|d| !d.vertices.is_empty())
     );
@@ -4020,7 +4025,7 @@ fn fresh_preview_worker_retains_session_until_inspection_closes_body() {
                 crate::capture_test::capture(
                     &renderer,
                     None,
-                    &foundation.scene,
+                    foundation.full_scene(),
                     &format!("{prefix}-foundation-{}.png", status.ticks),
                 );
             }
@@ -4047,8 +4052,8 @@ fn fresh_preview_worker_retains_session_until_inspection_closes_body() {
                 "growing pose invalidates the cached city"
             );
             assert_eq!(
-                partial.scene.building_count,
-                loaded.scene.building_count + 1,
+                partial.full_scene().building_count,
+                loaded.full_scene().building_count + 1,
                 "live snapshot must include the actively growing building"
             );
             #[cfg(feature = "capture")]
@@ -4061,7 +4066,7 @@ fn fresh_preview_worker_retains_session_until_inspection_closes_body() {
                 crate::capture_test::capture(
                     &renderer,
                     None,
-                    &partial.scene,
+                    partial.full_scene(),
                     &format!("{prefix}-partial-{}.png", status.ticks),
                 );
             }
@@ -4103,7 +4108,7 @@ fn fresh_preview_worker_retains_session_until_inspection_closes_body() {
                 crate::capture_test::capture(
                     &renderer,
                     None,
-                    &growing.scene,
+                    growing.full_scene(),
                     &format!("{prefix}-growing-{}.png", status.ticks),
                 );
             }
@@ -4141,21 +4146,21 @@ fn fresh_preview_worker_retains_session_until_inspection_closes_body() {
     assert!(!built.construction_active);
     assert!(!built.reuse_city, "construction invalidates city geometry");
     assert_eq!(
-        built.scene.building_count,
-        loaded.scene.building_count + 1,
+        built.full_scene().building_count,
+        loaded.full_scene().building_count + 1,
         "live command creates a real scene building"
     );
     assert!(
         built
-            .scene
+            .full_scene()
             .inspection_buildings
             .iter()
             .any(|b| b.initialized_business.is_some()),
         "construction opens its authoritative business after its separate delayed open command"
     );
-    crate::business_adjustment::verify_live_panels(&built.scene);
+    crate::business_adjustment::verify_live_panels(built.full_scene());
     let shop = built
-        .scene
+        .full_scene()
         .inspection_buildings
         .iter()
         .find(|b| b.initialized_business.is_some())
@@ -4303,7 +4308,7 @@ fn fresh_preview_worker_retains_session_until_inspection_closes_body() {
         "business terms preserve city geometry"
     );
     let final_shop = final_snapshot
-        .scene
+        .full_scene()
         .inspection_buildings
         .iter()
         .find(|b| b.runtime_slot == Some(target.building))
@@ -4332,7 +4337,7 @@ fn fresh_preview_worker_retains_session_until_inspection_closes_body() {
         target: focus,
         ..camera
     };
-    let mut road_scene = final_snapshot.scene.clone();
+    let mut road_scene = final_snapshot.full_scene().clone();
     road_scene.reframe(near_road).unwrap();
     // The worker's road tick carries the shared crossing masks that pick
     // the junction traffic-light glows (0x44dbe0). Every crossing row gets
@@ -4402,7 +4407,7 @@ fn fresh_preview_worker_retains_session_until_inspection_closes_body() {
         .unwrap();
     #[cfg(feature = "capture")]
     if let Ok(path) = std::env::var("OPENMT2001_LIVE_RESIDENT_CAPTURE") {
-        let scene = &mut final_snapshot.scene.clone();
+        let scene = &mut final_snapshot.full_scene().clone();
         let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
         if cfg!(windows) {
             descriptor.backends = wgpu::Backends::DX12;
@@ -4481,7 +4486,7 @@ fn fresh_preview_worker_retains_session_until_inspection_closes_body() {
     #[cfg(feature = "capture")]
     crate::business_view::capture_inspection(&shop_controls);
     let apartment = final_snapshot
-        .scene
+        .full_scene()
         .inspection_buildings
         .iter()
         .find(|b| b.initialized_apartment.is_some())
@@ -4907,14 +4912,16 @@ fn starting_out_early_controls_and_options_remain_live() {
         references.iter().any(|reference| ships.contains(reference)),
         "actual noon frame did not submit an hourly ship: {references:x?}"
     );
-    transport.reframe(&mut snapshot.scene, camera, 35).unwrap();
+    transport
+        .reframe(snapshot.scene.full_mut(), camera, 35)
+        .unwrap();
     let focus = transport.first_position().unwrap();
     let near_transport = CameraSample {
         eye: [focus[0], focus[1] + 8., focus[2] - 24.],
         target: focus,
         ..camera
     };
-    let mut transport_scene = snapshot.scene.clone();
+    let mut transport_scene = snapshot.full_scene().clone();
     transport_scene.reframe(near_transport).unwrap();
     let transport_draws = transport
         .reframe(&mut transport_scene, near_transport, 35)
@@ -5009,7 +5016,7 @@ fn normal_city_draws_landlord_corner_medallions() {
                 vertical_fov: 45.,
             };
             let medallion_vertices = |loaded: &LoadedInspection| {
-                loaded.scene.draws[loaded.landlord_medallion_draws.clone()]
+                loaded.full_scene().draws[loaded.landlord_medallion_draws.clone()]
                     .iter()
                     .map(|draw| draw.vertices.len())
                     .sum::<usize>()
@@ -5153,11 +5160,11 @@ fn capture_landlord_medallions_at_saved_camera() {
                 !with.landlord_medallion_draws.is_empty(),
                 "save has no player landlord"
             );
-            with.scene.reframe(viewpoint).unwrap();
+            with.full_scene_mut().reframe(viewpoint).unwrap();
             crate::capture_test::capture(
                 &renderer,
                 None,
-                &with.scene,
+                with.full_scene(),
                 "landlord/with-medallions.png",
             );
             for category in &mut session.world.categories {
@@ -5167,11 +5174,11 @@ fn capture_landlord_medallions_at_saved_camera() {
                 .inspect_fresh(&mut session, viewpoint, &mut cache)
                 .unwrap();
             assert!(without.landlord_medallion_draws.is_empty());
-            without.scene.reframe(viewpoint).unwrap();
+            without.full_scene_mut().reframe(viewpoint).unwrap();
             crate::capture_test::capture(
                 &renderer,
                 None,
-                &without.scene,
+                without.full_scene(),
                 "landlord/without-medallions.png",
             );
         })

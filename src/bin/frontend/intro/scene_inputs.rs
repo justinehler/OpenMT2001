@@ -2350,12 +2350,48 @@ impl SceneInputs {
     ) -> Result<LoadedInspection, String> {
         let started = Instant::now();
         let image = self.image()?;
-        let index =
-            openmt2001::archive::ArchiveIndex::parse(&self.directory, self.archive.len() as u64)
-                .map_err(|e| e.to_string())?;
+        let mut archive_index: Option<openmt2001::archive::ArchiveIndex> = None;
         let input_elapsed = started.elapsed();
         let hour = session.world.clock.hour();
+        let era = session.world.clock.calendar[2];
         let business_states = Self::appearance_business_states(session)?;
+        let medallion_characters = session.landlord_medallion_characters()?;
+        let current_window = session.window_texture.current();
+        let window_texture_revision = current_window.as_ref().map(|image| image.revision);
+        let has_tree_data = image
+            .game_data()?
+            .get(openmt2001::game_data::presentation::TREES)
+            .is_ok();
+        let trees_unchanged = if has_tree_data {
+            cache.has_trees
+                && cache.trees.is_some()
+                && match &session.models.tree_state {
+                    Some(state) => {
+                        let pool = state.borrow();
+                        cache
+                            .tree_instances
+                            .as_ref()
+                            .is_some_and(|(revision, instances)| {
+                                *revision == pool.revision() && instances.matches(pool.pool())
+                            })
+                    }
+                    None => cache.tree_instances.is_none(),
+                }
+        } else {
+            !cache.has_trees
+        };
+        let can_deliver_retained = cache.layout_version != 0
+            && cache
+                .committed_layout
+                .load(std::sync::atomic::Ordering::Acquire)
+                == cache.layout_version
+            && cache.era == Some(era)
+            && cache.landlord_medallion_characters == Some(medallion_characters)
+            && trees_unchanged
+            && cache.scaffolds.is_some()
+            && cache.people.is_some()
+            && cache.vehicles.is_some()
+            && cache.transport.is_some();
         let profile_snapshot = std::env::var_os("OPENMT2001_PROFILE_SNAPSHOTS").is_some();
         let cache_observation = profile_snapshot.then(|| {
             (
@@ -2369,19 +2405,18 @@ impl SceneInputs {
         let mut updated_city_draws = Vec::new();
         let mut assembly_elapsed = std::time::Duration::ZERO;
         let mut appearance_elapsed = std::time::Duration::ZERO;
-        let mut retained = None;
-        // A new game hour no longer forces a rebuild: the retained city is relit
-        // to it (`Scene::relight_for_hour`), which gives the draws a cold
-        // assembly at that hour starts from. Building and business changes
-        // still rebuild.
+        let mut retained_city_update: Option<RetainedCityUpdate> = None;
+        let mut full_scene: Option<Scene> = None;
+        let mut detail_visibility = DetailVisibility::default();
+        let mut scaffold_range = 0..0;
+        let mut landlord_medallion_draws = 0..0;
+        // A new game hour no longer forces a rebuild: on retained refreshes the
+        // draw thread runs `Scene::relight_for_hour` in place, and on full-scene
+        // reuse the worker brings `cache.city` to the hour lazily before cloning.
+        // Building and business changes still rebuild structurally.
         if cache.appearance_business_states == business_states
             && let Some(mut city) = cache.city.take()
         {
-            let relit = if cache.hour != hour {
-                city.relight_for_hour(hour, camera)?
-            } else {
-                Vec::new()
-            };
             if cache.buildings.as_slice() == session.world.buildings.as_slice() {
                 reuse_city = true;
             } else if let Some(draws) =
@@ -2393,33 +2428,69 @@ impl SceneInputs {
             }
             if reuse_city {
                 cache.hour = hour;
-                updated_city_draws.extend(relit);
                 // Move the base out while patching: a pose/metadata error can
-                // leave partial writes, and must discard that base. Successful
-                // snapshots clone only once for their actor layers.
-                updated_city_draws
-                    .extend(city.set_street_furniture_era(session.world.clock.calendar[2])?);
-                updated_city_draws.extend(self.set_road_era(
-                    &mut city,
-                    session.world.clock.calendar[2],
-                    &mut cache.road_textures,
-                )?);
+                // leave partial writes, and must discard that base.
                 session.refresh_scene_records(&mut city)?;
-                if let Some(image) = session.window_texture.current() {
-                    updated_city_draws.extend(city.set_window_pixels(image.pixels)?);
+                if can_deliver_retained {
+                    let has_scaffolds =
+                        construction_scaffold::has_active(&session.world.pending_world);
+                    let scaffold_draws = if has_scaffolds || cache.scaffolds_active {
+                        let draws = cache.scaffolds.as_ref().unwrap().draws(
+                            &session.world.pending_world,
+                            &session.world.buildings,
+                            &self.suncols,
+                            hour,
+                        )?;
+                        if has_scaffolds {
+                            updated_city_draws.extend(cache.scaffold_range.clone());
+                        }
+                        Some(draws)
+                    } else {
+                        None
+                    };
+                    cache.scaffolds_active = has_scaffolds;
+                    scaffold_range = cache.scaffold_range.clone();
+                    landlord_medallion_draws = cache.landlord_medallion_draws.clone();
+                    retained_city_update = Some(RetainedCityUpdate {
+                        saved_business_catalog: city.saved_business_catalog.clone(),
+                        saved_commodity_rows: city.saved_commodity_rows,
+                        inspection_buildings: city.inspection_buildings.clone(),
+                        hour,
+                        window_texture: current_window
+                            .as_ref()
+                            .map(|image| (image.revision, image.pixels.clone())),
+                        scaffold_draws,
+                        scaffold_range: scaffold_range.clone(),
+                        #[cfg(test)]
+                        building_count: city.building_count,
+                        draw_count: cache.snapshot_draw_count,
+                    });
+                    cache.city = Some(city);
+                } else {
+                    if cache.city_hour != hour {
+                        updated_city_draws.extend(city.relight_for_hour(hour, camera)?);
+                        cache.city_hour = hour;
+                    }
+                    updated_city_draws.extend(city.set_street_furniture_era(era)?);
+                    updated_city_draws.extend(self.set_road_era(
+                        &mut city,
+                        era,
+                        &mut cache.road_textures,
+                    )?);
+                    if let Some(image) = &current_window {
+                        updated_city_draws.extend(city.set_window_pixels(image.pixels.clone())?);
+                    }
+                    #[cfg(test)]
+                    {
+                        cache.city_clone_count += 1;
+                    }
+                    full_scene = Some(city.clone());
+                    detail_visibility = cache.detail_visibility.clone();
+                    cache.city = Some(city);
                 }
-                retained = Some(city.clone());
-                cache.city = Some(city);
             }
         }
-        let mut detail_visibility = if retained.is_some() {
-            cache.detail_visibility.clone()
-        } else {
-            DetailVisibility::default()
-        };
-        let mut scene = if let Some(scene) = retained {
-            scene
-        } else {
+        if retained_city_update.is_none() && full_scene.is_none() {
             #[cfg(test)]
             cache.static_detail_ranges.clear();
             #[cfg(test)]
@@ -2445,11 +2516,7 @@ impl SceneInputs {
                 retained_data,
             )?;
             // A new scene holds roads.tm's built-in pages until its first draw.
-            self.set_road_era(
-                &mut scene,
-                session.world.clock.calendar[2],
-                &mut cache.road_textures,
-            )?;
+            self.set_road_era(&mut scene, era, &mut cache.road_textures)?;
             assembly_elapsed = assembly_started.elapsed();
             let appearance_started = Instant::now();
             if session.saved_logic_mode.is_some() {
@@ -2472,150 +2539,227 @@ impl SceneInputs {
             }
             appearance_elapsed = appearance_started.elapsed();
             cache.hour = hour;
+            cache.city_hour = hour;
             cache.appearance_business_states = business_states;
             cache.buildings = session.world.buildings.to_vec();
             cache.detail_visibility = detail_visibility.clone();
             cache.city = Some(scene.clone());
-            scene
-        };
+            full_scene = Some(scene);
+        }
+        if cache.styled_board.is_none() {
+            cache.styled_board = Some(self.styled_board(&image)?);
+        }
         let scaffold_started = Instant::now();
         let has_scaffolds = construction_scaffold::has_active(&session.world.pending_world);
-        cache.scaffolds_active = has_scaffolds;
-        // 0x4bdc2e registers scaffold assets before normal city rendering.
-        // Reserve their pages even while idle: planning may suppress full
-        // snapshots when another building begins transitioning.
-        if cache.scaffolds.is_none() {
-            cache.scaffolds = Some(Arc::new(construction_scaffold::Resources::new(
-                &image,
-                &index,
-                &self.archive,
-            )?));
-        }
-        let mut scaffold_range = scene.draws.len()..scene.draws.len();
-        if let Some(scaffolds) = &cache.scaffolds {
-            let range = scaffolds.append(
-                &mut scene,
-                &session.world.pending_world,
-                &session.world.buildings,
+        let retained_delta = retained_city_update.is_some();
+        let (
+            loaded_scene,
+            trees,
+            people,
+            vehicles,
+            transport,
+            draw_count,
+            scaffold_elapsed,
+            city_elapsed,
+        ) = if let Some(update) = retained_city_update {
+            let scaffold_elapsed = scaffold_started.elapsed();
+            let city_elapsed = started.elapsed();
+            let people = crate::people_scene::Layer::from_resources(
+                session,
                 &self.suncols,
-                hour,
+                cache.people.as_ref().unwrap(),
             )?;
-            scaffold_range = range.clone();
-            if has_scaffolds {
-                updated_city_draws.extend(range);
-            }
-        }
-        // Normal city pass 4b3870 calls 4b3230 every frame right after the
-        // city hardware surfaces, so the medallions follow the current
-        // landlords: auctions, buy-outs and blocks returned to the city.
-        if cache.landlord_medallions.is_none() {
-            cache.landlord_medallions = Some(crate::landlord_medallions::Assets::load(
-                &image,
-                &index,
-                &self.archive,
-            )?);
-        }
-        let board = self.styled_board(&image)?;
-        let medallions_start = scene.draws.len();
-        scene.draws.extend(
-            cache
-                .landlord_medallions
-                .as_ref()
-                .ok_or("landlord medallion assets missing")?
-                .draws(&board.blocks, &session.landlord_medallion_characters()?)?,
-        );
-        let landlord_medallion_draws = medallions_start..scene.draws.len();
-        let scaffold_elapsed = scaffold_started.elapsed();
-        let city_elapsed = started.elapsed();
-        let trees = if image
-            .game_data()?
-            .get(openmt2001::game_data::presentation::TREES)
-            .is_ok()
-        {
-            if cache.trees.is_none() {
-                cache.trees = Some(std::sync::Arc::new(crate::tree_scene::Resources::load(
+            session.project_road_traffic()?;
+            let vehicles = crate::vehicle_scene::Layer::from_resources(
+                session,
+                &self.suncols,
+                cache.vehicles.as_ref().unwrap(),
+            )?;
+            let mut transport_auxiliaries = Vec::new();
+            session.advance_transport_frame(|auxiliary| {
+                transport_auxiliaries.push(*auxiliary);
+                Ok(())
+            })?;
+            let transport = crate::transport_scene::Layer::from_resources(
+                session,
+                &self.suncols,
+                cache.transport.as_ref().unwrap(),
+                transport_auxiliaries,
+            )?;
+            let draw_count = update.draw_count;
+            (
+                LoadedScene::Retained(Box::new(update)),
+                None,
+                people,
+                vehicles,
+                transport,
+                draw_count,
+                scaffold_elapsed,
+                city_elapsed,
+            )
+        } else {
+            let mut scene = full_scene.expect("full scene prepared");
+            cache.scaffolds_active = has_scaffolds;
+            // 0x4bdc2e registers scaffold assets before normal city rendering.
+            // Reserve their pages even while idle: planning may suppress full
+            // snapshots when another building begins transitioning.
+            if cache.scaffolds.is_none() {
+                let index = load_archive_index(&mut archive_index, &self.directory, &self.archive)?;
+                cache.scaffolds = Some(Arc::new(construction_scaffold::Resources::new(
                     &image,
-                    &index,
+                    index,
                     &self.archive,
-                    &self.suncols,
                 )?));
             }
-            let resources = cache.trees.as_ref().unwrap().clone();
-            let mut trees = if let Some(state) = &session.models.tree_state {
-                let pool = state.borrow();
-                if !cache
-                    .tree_instances
-                    .as_ref()
-                    .is_some_and(|(revision, instances)| {
-                        *revision == pool.revision() && instances.matches(pool.pool())
-                    })
-                {
-                    cache.tree_instances =
-                        Some((pool.revision(), resources.instances(pool.pool().clone())?));
+            scaffold_range = scene.draws.len()..scene.draws.len();
+            if let Some(scaffolds) = &cache.scaffolds {
+                let range = scaffolds.append(
+                    &mut scene,
+                    &session.world.pending_world,
+                    &session.world.buildings,
+                    &self.suncols,
+                    hour,
+                )?;
+                scaffold_range = range.clone();
+                if has_scaffolds {
+                    updated_city_draws.extend(range);
                 }
-                crate::tree_scene::Layer::with_instances(
-                    resources,
-                    cache.tree_instances.as_ref().unwrap().1.clone(),
-                    self.compatibility,
-                )
+            }
+            // Normal city pass 4b3870 calls 4b3230 every frame right after the
+            // city hardware surfaces, so the medallions follow the current
+            // landlords: auctions, buy-outs and blocks returned to the city.
+            if cache.landlord_medallions.is_none() {
+                let index = load_archive_index(&mut archive_index, &self.directory, &self.archive)?;
+                cache.landlord_medallions = Some(crate::landlord_medallions::Assets::load(
+                    &image,
+                    index,
+                    &self.archive,
+                )?);
+            }
+            let medallions_start = scene.draws.len();
+            scene.draws.extend(
+                cache
+                    .landlord_medallions
+                    .as_ref()
+                    .ok_or("landlord medallion assets missing")?
+                    .draws(
+                        &cache.styled_board.as_ref().unwrap().blocks,
+                        &medallion_characters,
+                    )?,
+            );
+            landlord_medallion_draws = medallions_start..scene.draws.len();
+            let scaffold_elapsed = scaffold_started.elapsed();
+            let city_elapsed = started.elapsed();
+            let trees = if has_tree_data {
+                if cache.trees.is_none() {
+                    let index =
+                        load_archive_index(&mut archive_index, &self.directory, &self.archive)?;
+                    cache.trees = Some(std::sync::Arc::new(crate::tree_scene::Resources::load(
+                        &image,
+                        index,
+                        &self.archive,
+                        &self.suncols,
+                    )?));
+                }
+                let resources = cache.trees.as_ref().unwrap().clone();
+                let mut trees = if let Some(state) = &session.models.tree_state {
+                    let pool = state.borrow();
+                    if !cache
+                        .tree_instances
+                        .as_ref()
+                        .is_some_and(|(revision, instances)| {
+                            *revision == pool.revision() && instances.matches(pool.pool())
+                        })
+                    {
+                        cache.tree_instances =
+                            Some((pool.revision(), resources.instances(pool.pool().clone())?));
+                    }
+                    crate::tree_scene::Layer::with_instances(
+                        resources,
+                        cache.tree_instances.as_ref().unwrap().1.clone(),
+                        self.compatibility,
+                    )
+                } else {
+                    crate::tree_scene::Layer::new(resources, self.compatibility)
+                };
+                trees.attach(&mut scene);
+                Some(trees)
             } else {
-                crate::tree_scene::Layer::new(resources, self.compatibility)
+                None
             };
-            trees.attach(&mut scene);
-            Some(trees)
-        } else {
-            None
+            if cache.people.is_none() {
+                let index = load_archive_index(&mut archive_index, &self.directory, &self.archive)?;
+                cache.people = Some(crate::people_scene::Resources::new(
+                    session,
+                    &image,
+                    index,
+                    &self.archive,
+                )?);
+            }
+            let mut people = crate::people_scene::Layer::from_resources(
+                session,
+                &self.suncols,
+                cache.people.as_ref().unwrap(),
+            )?;
+            people.attach(&mut scene);
+            if cache.vehicles.is_none() {
+                let index = load_archive_index(&mut archive_index, &self.directory, &self.archive)?;
+                cache.vehicles = Some(crate::vehicle_scene::Resources::new(
+                    session,
+                    &image,
+                    index,
+                    &self.archive,
+                )?);
+            }
+            session.project_road_traffic()?;
+            let mut vehicles = crate::vehicle_scene::Layer::from_resources(
+                session,
+                &self.suncols,
+                cache.vehicles.as_ref().unwrap(),
+            )?;
+            vehicles.attach(&mut scene);
+            if cache.transport.is_none() {
+                let index = load_archive_index(&mut archive_index, &self.directory, &self.archive)?;
+                cache.transport = Some(crate::transport_scene::Resources::new(
+                    &session.transport_models,
+                    &image,
+                    index,
+                    &self.archive,
+                )?);
+            }
+            let mut transport_auxiliaries = Vec::new();
+            session.advance_transport_frame(|auxiliary| {
+                transport_auxiliaries.push(*auxiliary);
+                Ok(())
+            })?;
+            let mut transport = crate::transport_scene::Layer::from_resources(
+                session,
+                &self.suncols,
+                cache.transport.as_ref().unwrap(),
+                transport_auxiliaries,
+            )?;
+            transport.attach(&mut scene);
+            let draw_count = scene.draws.len();
+            cache.era = Some(era);
+            cache.landlord_medallion_characters = Some(medallion_characters);
+            cache.scaffold_range = scaffold_range.clone();
+            cache.landlord_medallion_draws = landlord_medallion_draws.clone();
+            cache.snapshot_draw_count = draw_count;
+            cache.has_trees = trees.is_some();
+            cache.layout_version += 1;
+            (
+                LoadedScene::Full(Box::new(scene)),
+                trees,
+                people,
+                vehicles,
+                transport,
+                draw_count,
+                scaffold_elapsed,
+                city_elapsed,
+            )
         };
-        if cache.people.is_none() {
-            cache.people = Some(crate::people_scene::Resources::new(
-                session,
-                &image,
-                &index,
-                &self.archive,
-            )?);
-        }
-        let mut people = crate::people_scene::Layer::from_resources(
-            session,
-            &self.suncols,
-            cache.people.as_ref().unwrap(),
-        )?;
-        people.attach(&mut scene);
-        if cache.vehicles.is_none() {
-            cache.vehicles = Some(crate::vehicle_scene::Resources::new(
-                session,
-                &image,
-                &index,
-                &self.archive,
-            )?);
-        }
-        session.project_road_traffic()?;
-        let mut vehicles = crate::vehicle_scene::Layer::from_resources(
-            session,
-            &self.suncols,
-            cache.vehicles.as_ref().unwrap(),
-        )?;
-        vehicles.attach(&mut scene);
-        if cache.transport.is_none() {
-            cache.transport = Some(crate::transport_scene::Resources::new(
-                &session.transport_models,
-                &image,
-                &index,
-                &self.archive,
-            )?);
-        }
-        let mut transport_auxiliaries = Vec::new();
-        session.advance_transport_frame(|auxiliary| {
-            transport_auxiliaries.push(*auxiliary);
-            Ok(())
-        })?;
-        let mut transport = crate::transport_scene::Layer::from_resources(
-            session,
-            &self.suncols,
-            cache.transport.as_ref().unwrap(),
-            transport_auxiliaries,
-        )?;
-        transport.attach(&mut scene);
         let render_elapsed = started.elapsed();
+        let board = cache.styled_board.as_ref().unwrap();
         let city_people = Some(crate::city_people::Report::from_world(
             &session.world,
             &image,
@@ -2656,7 +2800,7 @@ impl SceneInputs {
         )?;
         let city_prestige = Some(crate::city_prestige::Prestige::from_runtime(
             &session.world,
-            &board,
+            board,
         )?);
         if let Some((previous_hour, had_city, buildings_equal, previous_scaffolds)) =
             cache_observation
@@ -2669,9 +2813,8 @@ impl SceneInputs {
                 started.elapsed()
             );
             eprintln!(
-                "Snapshot cache tick{} previous_hour{previous_hour} hour{hour} had_city{had_city} buildings_equal{buildings_equal} previous_scaffolds{previous_scaffolds} scaffolds{has_scaffolds} reuse_city{reuse_city} draws{}; host elapsed durations include waits; not thread CPU time or GPU execution",
+                "Snapshot cache tick{} previous_hour{previous_hour} hour{hour} had_city{had_city} buildings_equal{buildings_equal} previous_scaffolds{previous_scaffolds} scaffolds{has_scaffolds} reuse_city{reuse_city} retained_delta{retained_delta} draws{draw_count}; host elapsed durations include waits; not thread CPU time or GPU execution",
                 session.world.clock.timing[0],
-                scene.draws.len(),
             );
         }
         cache.construction_source.publish(
@@ -2703,8 +2846,12 @@ impl SceneInputs {
                 .records
                 .iter()
                 .any(|row| matches!(row[2], 1 | 2)),
-            music_era: Some(session.world.clock.calendar[2]),
-            environment_time: Some((session.world.clock.hour(), session.world.clock.timing[2])),
+            music_era: Some(era),
+            environment_time: Some((hour, session.world.clock.timing[2])),
+            snapshot_hour: Some(hour),
+            window_texture_revision,
+            layout_version: cache.layout_version,
+            committed_layout: Some(Arc::clone(&cache.committed_layout)),
             imported_cameras: session
                 .saved_cameras
                 .map(openmt2001::camera::bank::Capture::from_records),
@@ -2736,7 +2883,7 @@ impl SceneInputs {
             )?,
             block_information,
             city_prestige,
-            scene,
+            scene: loaded_scene,
             detail_visibility,
             status: None,
             fresh_session: None,
@@ -2808,6 +2955,10 @@ impl SceneInputs {
             construction: None,
             music_era: None,
             environment_time: None,
+            snapshot_hour: None,
+            window_texture_revision: None,
+            layout_version: 0,
+            committed_layout: None,
             imported_cameras: None,
             saved_viewpoint: None,
             saved_prior_mode: None,
@@ -2837,11 +2988,25 @@ impl SceneInputs {
             people: None,
             vehicles: None,
             transport: None,
-            scene,
+            scene: LoadedScene::Full(Box::new(scene)),
             detail_visibility: DetailVisibility::default(),
             status: None,
         })
     }
+}
+
+fn load_archive_index<'a>(
+    slot: &'a mut Option<openmt2001::archive::ArchiveIndex>,
+    directory: &[u8],
+    archive: &[u8],
+) -> Result<&'a openmt2001::archive::ArchiveIndex, String> {
+    if slot.is_none() {
+        *slot = Some(
+            openmt2001::archive::ArchiveIndex::parse(directory, archive.len() as u64)
+                .map_err(|e| e.to_string())?,
+        );
+    }
+    Ok(slot.as_ref().unwrap())
 }
 
 fn launch_epoch_seed() -> Result<u32, String> {

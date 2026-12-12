@@ -93,7 +93,7 @@ fn menu_profile_identity_reaches_live_hud_with_and_without_locator() {
             time.update(&time_assets, &renderer, &status).unwrap();
             assert_eq!(time.displayed_name(), Some("Justin"));
         }
-        crate::capture_test::capture(&renderer, None, &loaded.scene,
+        crate::capture_test::capture(&renderer, None, loaded.full_scene(),
             "frontend/fresh-native-startup-overview.png");
     }).unwrap().join().unwrap();
 }
@@ -202,7 +202,7 @@ fn proven_tutorial_menu_rows_launch_retained_city_worker() {
                     "tutorial {id} fell through to a static, noninteractive preview"
                 );
                 assert!(
-                    !loaded.scene.draws.is_empty(),
+                    !loaded.full_scene().draws.is_empty(),
                     "tutorial {id} lacks its live city scene"
                 );
                 let (reply, status) = mpsc::channel();

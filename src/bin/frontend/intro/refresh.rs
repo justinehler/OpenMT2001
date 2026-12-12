@@ -286,6 +286,35 @@ pub(super) fn commit(
     retry.complete();
 }
 
+/// Commit a validated refresh directly into the retained `Inspection` owners
+/// without constructing or swapping a replacement `Inspection`.
+pub(super) fn commit_in_place(
+    previous: &mut Owners<'_>,
+    mut next_locator: Option<Locator>,
+    next_ui: Option<camera_live::State>,
+    prepared: Prepared,
+    retry: &mut Retry,
+) {
+    if let (Some(locator), Some(old)) = (next_locator.as_mut(), previous.locator.as_mut()) {
+        locator.commit_strategic_refresh(old);
+    }
+    *previous.locator = next_locator;
+    if previous.ui.is_none() {
+        *previous.ui = next_ui;
+    }
+    if let Some(prepared) = prepared.adjustment {
+        let adjustment = previous
+            .adjustment
+            .as_mut()
+            .expect("prepared actual adjustment owner");
+        prepared.commit(adjustment);
+    } else {
+        // The stable building/business disappeared: close only at commit.
+        *previous.adjustment = None;
+    }
+    retry.complete();
+}
+
 #[cfg(test)]
 #[path = "refresh_tests.rs"]
 mod tests;
